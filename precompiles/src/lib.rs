@@ -39,6 +39,7 @@ use pallet_evm_precompile_sha3fips::Sha3FIPS256;
 use pallet_evm_precompile_simple::{ECRecover, ECRecoverPublicKey, Identity, Ripemd160, Sha256};
 use pallet_subtensor_proxy as pallet_proxy;
 pub use proxy::ProxyPrecompile;
+pub use rails::RailsPrecompile;
 pub use registry::PrecompileRegistry;
 pub use runtime_configuration::RuntimeConfigurationPrecompile;
 pub use scheduler::SchedulerPrecompile;
@@ -66,6 +67,8 @@ mod leasing;
 mod metagraph;
 mod neuron;
 mod proxy;
+mod rails;
+pub mod rails_wire;
 mod registry;
 mod runtime_configuration;
 mod scheduler;
@@ -96,6 +99,7 @@ where
         + pallet_proxy::Config<ProxyType = ProxyType>
         + pallet_crowdloan::Config
         + pallet_drand::Config
+        + pallet_rails::Config
         + pallet_evm_chain_id::Config
         + pallet_scheduler::Config
         + pallet_shield::Config
@@ -114,6 +118,7 @@ where
         + From<pallet_balances::Call<R>>
         + From<pallet_admin_utils::Call<R>>
         + From<pallet_crowdloan::Call<R>>
+        + From<pallet_rails::Call<R>>
         + GetDispatchInfo
         + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
         + IsSubType<pallet_balances::Call<R>>
@@ -141,6 +146,7 @@ where
         + pallet_proxy::Config<ProxyType = ProxyType>
         + pallet_crowdloan::Config
         + pallet_drand::Config
+        + pallet_rails::Config
         + pallet_evm_chain_id::Config
         + pallet_scheduler::Config
         + pallet_shield::Config
@@ -159,6 +165,7 @@ where
         + From<pallet_balances::Call<R>>
         + From<pallet_admin_utils::Call<R>>
         + From<pallet_crowdloan::Call<R>>
+        + From<pallet_rails::Call<R>>
         + GetDispatchInfo
         + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
         + IsSubType<pallet_balances::Call<R>>
@@ -201,7 +208,7 @@ where
             || address == hash(PrecompileRegistry::<R>::INDEX)
     }
 
-    pub fn used_addresses() -> [H160; 41] {
+    pub fn used_addresses() -> [H160; 42] {
         [
             hash(1),
             hash(2),
@@ -244,6 +251,7 @@ where
             hash(RuntimeConfigurationPrecompile::<R>::INDEX),
             hash(PrecompileRegistry::<R>::INDEX),
             hash(GammaPrecompile::<R>::INDEX),
+            hash(RailsPrecompile::<R>::INDEX),
         ]
     }
 }
@@ -258,6 +266,7 @@ where
         + pallet_proxy::Config<ProxyType = ProxyType>
         + pallet_crowdloan::Config
         + pallet_drand::Config
+        + pallet_rails::Config
         + pallet_evm_chain_id::Config
         + pallet_scheduler::Config
         + pallet_shield::Config
@@ -276,6 +285,7 @@ where
         + From<pallet_balances::Call<R>>
         + From<pallet_admin_utils::Call<R>>
         + From<pallet_crowdloan::Call<R>>
+        + From<pallet_rails::Call<R>>
         + GetDispatchInfo
         + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
         + IsSubType<pallet_balances::Call<R>>
@@ -407,6 +417,9 @@ where
             a if a == hash(GammaPrecompile::<R>::INDEX) => {
                 GammaPrecompile::<R>::try_execute::<R>(handle, PrecompileEnum::Gamma)
             }
+            a if a == hash(RailsPrecompile::<R>::INDEX) => {
+                RailsPrecompile::<R>::try_execute::<R>(handle, PrecompileEnum::Rails)
+            }
             _ => None,
         }
     }
@@ -523,6 +536,7 @@ mod address_and_selector_tests {
                 hash(ProxyPrecompile::<Runtime>::INDEX),
                 hash(BalancePrecompile::<Runtime>::INDEX),
                 hash(GammaPrecompile::<Runtime>::INDEX),
+                hash(RailsPrecompile::<Runtime>::INDEX),
             ] {
                 assert_eq!(
                     execute_with_foreign_frame(address, alloc::vec::Vec::new()),
@@ -626,6 +640,7 @@ mod address_and_selector_tests {
         assert_eq!(RuntimeConfigurationPrecompile::<Runtime>::INDEX, 2066);
         assert_eq!(PrecompileRegistry::<Runtime>::INDEX, 2067);
         assert_eq!(GammaPrecompile::<Runtime>::INDEX, 2068);
+        assert_eq!(RailsPrecompile::<Runtime>::INDEX, 2069);
     }
 
     #[test]
@@ -650,6 +665,7 @@ mod address_and_selector_tests {
             (PrecompileEnum::RuntimeConfiguration, 16),
             (PrecompileEnum::PrecompileRegistry, 17),
             (PrecompileEnum::Gamma, 18),
+            (PrecompileEnum::Rails, 19),
         ];
 
         for (variant, expected_index) in variants {
@@ -758,6 +774,21 @@ mod address_and_selector_tests {
             assert!(
                 gamma::GammaPrecompileCall::<Runtime>::supports_selector(selector_u32(signature)),
                 "missing Gamma selector {signature}"
+            );
+        }
+        for signature in [
+            "execute(uint32,bytes32,bytes)",
+            "ackOutbound(uint64)",
+            "nextOutbound()",
+            "quote(uint32,bytes)",
+            "receipt(uint32,uint64)",
+            "nextOrder(uint32)",
+            "alphaRate(uint16)",
+            "creditsOf(uint16,bytes32,address)",
+        ] {
+            assert!(
+                rails::RailsPrecompileCall::<Runtime>::supports_selector(selector_u32(signature)),
+                "missing Rails selector {signature}"
             );
         }
     }
