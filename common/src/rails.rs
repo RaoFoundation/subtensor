@@ -165,16 +165,18 @@ pub trait RailsStaking<AccountId> {
         payment: BridgedPayment<AccountId>,
     ) -> Result<(AlphaBalance, GammaBalance), DispatchError>;
 
-    /// At least the weight of the staking that any one route does: an unstake and then a
-    /// stake or a spend.
-    fn weight() -> Weight;
-
     /// At least the weight of [`RailsStaking::open_index`].
     fn open_index_weight() -> Weight;
 
-    /// Benchmark setup: makes sure a subnet lives and returns its netuid.
+    /// Benchmark setup: makes sure a subnet lives on which a vault can stake, unstake and
+    /// buy credits, and returns its netuid. Each `index` is another subnet.
     #[cfg(feature = "runtime-benchmarks")]
-    fn benchmark_subnet() -> NetUid;
+    fn benchmark_subnet(index: u16) -> NetUid;
+
+    /// Benchmark setup: makes sure a service takes credits on the subnet at `netuid`, and
+    /// returns its account.
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_service(netuid: NetUid) -> AccountId;
 }
 
 /// The stablecoin a bridge locks on its origin chain.

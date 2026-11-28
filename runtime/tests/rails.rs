@@ -20,6 +20,8 @@ use precompile_utils::{
 use sp_core::{H160, H256, U256};
 use sp_runtime::{DispatchError, Permill};
 use subtensor_precompiles::{PrecompileExt, Precompiles, RailsPrecompile, rails_wire};
+#[cfg(feature = "runtime-benchmarks")]
+use subtensor_runtime_common::rails::RailsStaking;
 use subtensor_runtime_common::{
     AlphaBalance, NetUid, TaoBalance, TusdBalance,
     rails::{OriginChain, Payer, StableAsset},
@@ -364,5 +366,77 @@ fn the_guardian_pauses_every_rail_and_cannot_resume_one() {
             0.into()
         ));
         assert!(Balances::free_balance(account(0x11)) > TaoBalance::from(40_000 * UNIT));
+    });
+}
+
+/// The benchmarks of the hub run every route of an order on this runtime, through the
+/// staking pallet. They get their subnets and their service from the staking pallet's
+/// benchmark fixtures. This runs the same routes on those fixtures: if a fixture falls
+/// behind what staking needs, the reference benchmarks would fail, and so does this.
+#[cfg(feature = "runtime-benchmarks")]
+#[test]
+fn the_staking_fixtures_of_the_benchmarks_carry_every_route() {
+    rails_ext().execute_with(|| {
+        let sold = <SubtensorModule as RailsStaking<AccountId>>::benchmark_subnet(4);
+        let bought = <SubtensorModule as RailsStaking<AccountId>>::benchmark_subnet(5);
+        let service = <SubtensorModule as RailsStaking<AccountId>>::benchmark_service(sold);
+        assert_ne!(sold, bought);
+        for (netuid, token) in [(sold, 0x65), (bought, 0x66)] {
+            assert_ok!(Rails::open_market(
+                RuntimeOrigin::root(),
+                netuid,
+                (1_000_000 * UNIT).into()
+            ));
+            assert_ok!(Rails::list_market(
+                RuntimeOrigin::root(),
+                netuid,
+                BASE,
+                H160::repeat_byte(token)
+            ));
+        }
+        let settle = |nonce: u64, source: SpokeAsset, amount: u64, destination| {
+            let (status, amount_out, gas) = deliver(&Order {
+                source,
+                ..order(nonce, amount, destination)
+            });
+            assert_eq!(status, 1, "order {nonce} did not settle");
+            assert!(gas < GAS_LIMIT, "{gas}");
+            amount_out
+        };
+        let to_stable = Destination::Stable { to: wallet() };
+        let credits = |netuid| Destination::Credits {
+            netuid,
+            service: service.clone(),
+            beneficiary: wallet(),
+        };
+        let alpha = |netuid| Destination::Alpha {
+            netuid,
+            to: wallet(),
+        };
+
+        // The stablecoin for an alpha token, and for credits.
+        let shares = settle(0, SpokeAsset::Stable, 4_000 * UNIT, alpha(sold));
+        assert!(settle(1, SpokeAsset::Stable, 100 * UNIT, credits(sold)) > 0);
+        // An alpha token for another, for the stablecoin, and for credits.
+        let source = SpokeAsset::Alpha(sold);
+        assert!(settle(2, source, shares / 4, alpha(bought)) > 0);
+        assert!(settle(3, source, shares / 4, to_stable) > 0);
+        assert!(settle(4, source, shares / 4, credits(sold)) > 0);
+
+        // A route that fails at its last step is refunded, and leaves nothing behind.
+        let supply = pallet_rails::AlphaSupply::<Runtime>::get(sold, BASE);
+        let (status, ..) = deliver(&Order {
+            source,
+            min_out: u64::MAX,
+            ..order(5, shares / 8, alpha(bought))
+        });
+        assert_eq!(status, 2);
+        assert_eq!(
+            pallet_rails::AlphaSupply::<Runtime>::get(sold, BASE),
+            supply
+        );
+        assert_ok!(Rails::do_try_state());
+        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(Tusd::do_try_state());
     });
 }

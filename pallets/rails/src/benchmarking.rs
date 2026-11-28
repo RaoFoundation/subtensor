@@ -1,9 +1,24 @@
 //! Benchmarks for `pallet_rails`.
 //!
-//! They measure the hub's own work. The staking that `execute`, `bridge_out` and
-//! `open_market` reach through [`RailsStaking`] is not measured here. The first two add
-//! `RailsStaking::weight()` and the third adds `RailsStaking::open_index_weight()`, both
-//! built from the weights of the pallet behind it.
+//! An order takes one of many routes, and the routes differ in what they cost. So
+//! `execute` and `bridge_out` have a benchmark for each route that can be the heaviest,
+//! and the weight of the call is the highest of them:
+//!
+//! - `execute`: the stablecoin for canonical TAO, which needs no staking;
+//! - `execute_stable_for_alpha` and `execute_stable_for_credits`: a mint, a swap, and a
+//!   stake or a spend at a service;
+//! - `execute_alpha_for_alpha`, `execute_alpha_for_stable` and
+//!   `execute_alpha_for_credits`: an unstake, and then a stake, a swap and a burn, or a
+//!   spend at a service;
+//! - `execute_alpha_for_alpha_refunded`: a route that fails at its last step, so that the
+//!   hub does all the work, discards it, and queues the refund;
+//! - `bridge_out` and `bridge_out_for_alpha`: a swap and a burn, or a swap and a stake.
+//!
+//! Every other route does a part of what one of these does. On the runtime the
+//! benchmarks stake, unstake and spend through the real staking pallet
+//! ([`RailsStaking`]), with the hub's vault as the staker, as an order does in
+//! production. `open_market` opens an index on an empty subnet, so its call adds
+//! `RailsStaking::open_index_weight()` for a subnet at its largest.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -23,10 +38,10 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    Call, Config, CurrencyOf, Deferred, Destination, Gateway, Guardian, Market, Markets,
-    MaxOrderSlots, Message, MessageCeiling, MessageReserve, NativeAsset, NextMessage, NextOrder,
-    NextOutbound, Order, OrderLimit, Outbox, Outcome, Pallet, Paused, RailsStaking, Receipt,
-    Receipts, SpokeAsset, TaoCap, TaoSupply, Tokens,
+    AlphaSupply, Call, Config, CurrencyOf, Deferred, Destination, Error, Gateway, Guardian, Market,
+    Markets, MaxOrderSlots, Message, MessageCeiling, MessageReserve, NativeAsset, NextMessage,
+    NextOrder, NextOutbound, Order, OrderLimit, Outbox, Outcome, Pallet, Paused, RailsStaking,
+    Receipt, Receipts, SpokeAsset, TaoCap, TaoSupply, Tokens,
 };
 
 const UNIT: u64 = 1_000_000_000;
@@ -87,22 +102,108 @@ fn rails<T: Config>() -> Result<T::AccountId, BenchmarkError> {
     Pallet::<T>::register_token(admin::<T>()?, BRIDGE, SpokeAsset::Tao, wallet())?;
     TaoCap::<T>::insert(BRIDGE, TaoBalance::from(u64::MAX / 2));
 
-    // The next order drops the oldest receipt kept.
+    // The hub has taken as many orders as it keeps receipts of.
     let kept = T::ReceiptsKept::get();
     NextOrder::<T>::insert(BRIDGE, kept);
     // The portal holds order slots, so that an order uses one and its answer raises the
     // limit by one, as in production.
     MaxOrderSlots::<T>::insert(BRIDGE, ORDER_SLOTS);
     OrderLimit::<T>::insert(BRIDGE, kept.saturating_add(u64::from(ORDER_SLOTS)));
-    Receipts::<T>::insert(
-        BRIDGE,
-        0,
-        Receipt {
-            block: 0,
-            outcome: Outcome::Skipped,
-        },
-    );
     Ok(gateway)
+}
+
+/// The next order of the benchmarks' bridge: `amount` of `source` for `destination`.
+/// The order drops the oldest receipt that the hub keeps: this makes sure there is one.
+fn order<T: Config>(
+    source: SpokeAsset,
+    amount: u64,
+    destination: Destination<T::AccountId>,
+    min_out: u64,
+) -> Order<T::AccountId> {
+    let nonce = NextOrder::<T>::get(BRIDGE);
+    if let Some(oldest) = nonce.checked_sub(T::ReceiptsKept::get()) {
+        Receipts::<T>::insert(
+            BRIDGE,
+            oldest,
+            Receipt {
+                block: 0,
+                outcome: Outcome::Skipped,
+            },
+        );
+    }
+    Order {
+        nonce,
+        payer: wallet(),
+        source,
+        amount,
+        destination,
+        min_out,
+        deadline: u64::MAX,
+    }
+}
+
+/// What became of order `nonce` of the benchmarks' bridge.
+fn outcome<T: Config>(nonce: u64) -> Option<Outcome> {
+    Receipts::<T>::get(BRIDGE, nonce).map(|receipt| receipt.outcome)
+}
+
+/// Whether order `nonce` of the benchmarks' bridge settled.
+fn settled<T: Config>(nonce: u64) -> bool {
+    matches!(outcome::<T>(nonce), Some(Outcome::Settled { .. }))
+}
+
+/// The gateway takes every message of the benchmarks' bridge that waits, at no charge:
+/// a benchmark starts with an empty queue, as a bridge with a keeper has.
+fn flush<T: Config>(gateway: &T::AccountId) -> Result<(), BenchmarkError> {
+    for nonce in NextOutbound::<T>::get(BRIDGE)..NextMessage::<T>::get(BRIDGE) {
+        Pallet::<T>::ack_outbound(
+            RawOrigin::Signed(gateway.clone()).into(),
+            BRIDGE,
+            nonce,
+            TaoBalance::from(0),
+        )?;
+    }
+    Ok(())
+}
+
+/// A market on a subnet where the hub's vault can stake, with its alpha token listed on
+/// the benchmarks' bridge. Each `index` is another subnet.
+fn market<T: Config>(gateway: &T::AccountId, index: u16) -> Result<NetUid, BenchmarkError> {
+    let netuid = T::Staking::benchmark_subnet(index);
+    Pallet::<T>::open_market(admin::<T>()?, netuid, AlphaBalance::from(u64::MAX / 2))?;
+    Pallet::<T>::list_market(admin::<T>()?, netuid, BRIDGE, wallet())?;
+    flush::<T>(gateway)?;
+    Ok(netuid)
+}
+
+/// A market as [`market`] makes one, of whose alpha token the benchmarks' spoke holds
+/// some: an order bought it with the stablecoin. Returns the subnet and those shares.
+fn market_with_supply<T: Config>(
+    gateway: &T::AccountId,
+    index: u16,
+) -> Result<(NetUid, u64), BenchmarkError> {
+    let netuid = market::<T>(gateway, index)?;
+    let buy = order::<T>(
+        SpokeAsset::Stable,
+        4_000 * UNIT,
+        Destination::Alpha {
+            netuid,
+            to: wallet(),
+        },
+        1,
+    );
+    let nonce = buy.nonce;
+    Pallet::<T>::execute(
+        RawOrigin::Signed(gateway.clone()).into(),
+        DOMAIN,
+        portal(),
+        buy,
+    )?;
+    if !settled::<T>(nonce) {
+        return Err(BenchmarkError::Stop("the hub did not settle the purchase"));
+    }
+    flush::<T>(gateway)?;
+    Ok((netuid, AlphaSupply::<T>::get(netuid, BRIDGE)))
 }
 
 #[benchmarks]
@@ -114,21 +215,183 @@ mod benchmarks {
     #[benchmark]
     fn execute() -> Result<(), BenchmarkError> {
         let gateway = rails::<T>()?;
-        let order = Order {
-            nonce: NextOrder::<T>::get(BRIDGE),
-            payer: wallet(),
-            source: SpokeAsset::Stable,
-            amount: 4_000 * UNIT,
-            destination: Destination::Tao { to: wallet() },
-            min_out: 1,
-            deadline: u64::MAX,
-        };
+        let order = order::<T>(
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Tao { to: wallet() },
+            1,
+        );
+        let nonce = order.nonce;
 
         #[extrinsic_call]
         _(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
 
+        assert!(settled::<T>(nonce));
         assert!(TaoSupply::<T>::get(BRIDGE) > TaoBalance::from(UNIT));
         assert!(!Receipts::<T>::contains_key(BRIDGE, 0));
+        Ok(())
+    }
+
+    /// The stablecoin for an alpha token: a mint, a swap, a stake at the subnet's index
+    /// hotkey, the vault's shares and a message.
+    #[benchmark]
+    fn execute_stable_for_alpha() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let netuid = market::<T>(&gateway, 0)?;
+        let order = order::<T>(
+            SpokeAsset::Stable,
+            4_000 * UNIT,
+            Destination::Alpha {
+                netuid,
+                to: wallet(),
+            },
+            1,
+        );
+        let nonce = order.nonce;
+
+        #[extrinsic_call]
+        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+
+        assert!(settled::<T>(nonce));
+        assert!(AlphaSupply::<T>::get(netuid, BRIDGE) > 0);
+        Ok(())
+    }
+
+    /// The stablecoin for service credits: a mint, a swap, and a purchase of alpha that
+    /// is burned and spent as gamma at the service.
+    #[benchmark]
+    fn execute_stable_for_credits() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let netuid = market::<T>(&gateway, 0)?;
+        let service = T::Staking::benchmark_service(netuid);
+        let order = order::<T>(
+            SpokeAsset::Stable,
+            100 * UNIT,
+            Destination::Credits {
+                netuid,
+                service,
+                beneficiary: wallet(),
+            },
+            1,
+        );
+        let nonce = order.nonce;
+
+        #[extrinsic_call]
+        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+
+        assert!(settled::<T>(nonce));
+        Ok(())
+    }
+
+    /// One alpha token for another: an unstake on one subnet, a stake on the other, the
+    /// shares of both vaults and a message.
+    #[benchmark]
+    fn execute_alpha_for_alpha() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let (sold, shares) = market_with_supply::<T>(&gateway, 0)?;
+        let bought = market::<T>(&gateway, 1)?;
+        let order = order::<T>(
+            SpokeAsset::Alpha(sold),
+            shares / 2,
+            Destination::Alpha {
+                netuid: bought,
+                to: wallet(),
+            },
+            1,
+        );
+        let nonce = order.nonce;
+
+        #[extrinsic_call]
+        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+
+        assert!(settled::<T>(nonce));
+        assert!(AlphaSupply::<T>::get(bought, BRIDGE) > 0);
+        assert!(AlphaSupply::<T>::get(sold, BRIDGE) < shares);
+        Ok(())
+    }
+
+    /// An alpha token for the stablecoin: an unstake, a swap, a burn at the bridge and a
+    /// message.
+    #[benchmark]
+    fn execute_alpha_for_stable() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let (netuid, shares) = market_with_supply::<T>(&gateway, 0)?;
+        let order = order::<T>(
+            SpokeAsset::Alpha(netuid),
+            shares / 2,
+            Destination::Stable { to: wallet() },
+            1,
+        );
+        let nonce = order.nonce;
+
+        #[extrinsic_call]
+        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+
+        assert!(settled::<T>(nonce));
+        assert!(AlphaSupply::<T>::get(netuid, BRIDGE) < shares);
+        Ok(())
+    }
+
+    /// An alpha token for service credits: an unstake, and a purchase of alpha that is
+    /// burned and spent as gamma at the service.
+    #[benchmark]
+    fn execute_alpha_for_credits() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let (netuid, shares) = market_with_supply::<T>(&gateway, 0)?;
+        let service = T::Staking::benchmark_service(netuid);
+        let order = order::<T>(
+            SpokeAsset::Alpha(netuid),
+            shares / 2,
+            Destination::Credits {
+                netuid,
+                service,
+                beneficiary: wallet(),
+            },
+            1,
+        );
+        let nonce = order.nonce;
+
+        #[extrinsic_call]
+        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+
+        assert!(settled::<T>(nonce));
+        assert!(AlphaSupply::<T>::get(netuid, BRIDGE) < shares);
+        Ok(())
+    }
+
+    /// A route that fails at its last step. The order sells one alpha token for another
+    /// and asks for more than it can get: the hub unstakes, stakes, finds the shares
+    /// short, discards it all, and queues the refund of the tokens that were sold.
+    #[benchmark]
+    fn execute_alpha_for_alpha_refunded() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let (sold, shares) = market_with_supply::<T>(&gateway, 0)?;
+        let bought = market::<T>(&gateway, 1)?;
+        let order = order::<T>(
+            SpokeAsset::Alpha(sold),
+            shares / 2,
+            Destination::Alpha {
+                netuid: bought,
+                to: wallet(),
+            },
+            u64::MAX,
+        );
+        let nonce = order.nonce;
+        let tail = NextMessage::<T>::get(BRIDGE);
+
+        #[extrinsic_call]
+        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+
+        assert_eq!(
+            outcome::<T>(nonce),
+            Some(Outcome::Refunded {
+                error: Error::<T>::SlippageExceeded.into()
+            })
+        );
+        // Nothing of the route is left, and the refund waits for the gateway.
+        assert_eq!(AlphaSupply::<T>::get(sold, BRIDGE), shares);
+        assert_eq!(AlphaSupply::<T>::get(bought, BRIDGE), 0);
+        assert_eq!(NextMessage::<T>::get(BRIDGE), tail + 1);
         Ok(())
     }
 
@@ -210,6 +473,35 @@ mod benchmarks {
         Ok(())
     }
 
+    /// tUSD for an alpha token: a swap, a stake at the subnet's index hotkey, the vault's
+    /// shares and a message.
+    #[benchmark]
+    fn bridge_out_for_alpha() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let netuid = market::<T>(&gateway, 0)?;
+        let caller: T::AccountId = account("caller", 0, 0);
+        CurrencyOf::<T>::set_balance(&caller, TaoBalance::from(100 * UNIT));
+        pallet_tusd::Pallet::<T>::mint(BRIDGE, &caller, TusdBalance::from(100_000 * UNIT))?;
+        let tail = NextMessage::<T>::get(BRIDGE);
+
+        #[extrinsic_call]
+        bridge_out(
+            RawOrigin::Signed(caller),
+            BRIDGE,
+            NativeAsset::Tusd,
+            4_000 * UNIT,
+            Destination::Alpha {
+                netuid,
+                to: wallet(),
+            },
+            1,
+        );
+
+        assert!(AlphaSupply::<T>::get(netuid, BRIDGE) > 0);
+        assert_eq!(NextMessage::<T>::get(BRIDGE), tail + 1);
+        Ok(())
+    }
+
     #[benchmark]
     fn set_gateway() -> Result<(), BenchmarkError> {
         let gateway: T::AccountId = account("gateway", 0, 0);
@@ -273,7 +565,7 @@ mod benchmarks {
 
     #[benchmark]
     fn open_market() -> Result<(), BenchmarkError> {
-        let netuid = T::Staking::benchmark_subnet();
+        let netuid = T::Staking::benchmark_subnet(0);
 
         #[extrinsic_call]
         _(

@@ -28,7 +28,7 @@ use pallet_evm::{
     AddressMapping, BalanceConverter, EvmBalance, GasWeightMapping, PrecompileHandle,
     SubstrateBalance,
 };
-use pallet_rails::{Outcome, RailsStaking, WeightInfo};
+use pallet_rails::Outcome;
 use precompile_utils::{
     EvmResult,
     prelude::{Address, BoundedBytes, UnboundedBytes, UnboundedString},
@@ -242,14 +242,21 @@ where
         bridge: u32,
         order: Order,
     ) -> EvmResult<(bool, u64, UnboundedString)> {
-        let weight = <R as pallet_rails::Config>::WeightInfo::execute()
-            .saturating_add(<R as pallet_rails::Config>::Staking::weight());
+        let order = decode_order::<R>(&order)?;
+        // The quote does what settling the order does: it costs what the hub charges for
+        // that call.
+        let weight = pallet_rails::Call::<R>::execute {
+            domain: 0,
+            sender: H256::zero(),
+            order: order.clone(),
+        }
+        .get_dispatch_info()
+        .total_weight();
         handle.record_external_cost(Some(weight.ref_time()), Some(weight.proof_size()), None)?;
         handle.record_cost(<R as pallet_evm::Config>::GasWeightMapping::weight_to_gas(
             weight,
         ))?;
 
-        let order = decode_order::<R>(&order)?;
         Ok(
             match pallet_rails::Pallet::<R>::quote_order(
                 bridge,
@@ -392,7 +399,7 @@ mod tests {
         new_test_ext, precompiles, selector_u32,
     };
     use frame_support::{BoundedVec, assert_ok};
-    use pallet_rails::{Destination, Message, Outbound, SpokeAsset};
+    use pallet_rails::{Destination, Message, Outbound, SpokeAsset, WeightInfo};
     use precompile_utils::{solidity::encode_with_selector, testing::PrecompileTesterExt};
     use sp_core::H160;
     use sp_runtime::Permill;
@@ -1121,8 +1128,23 @@ mod tests {
                 UNIT,
                 Destination::NativeTusd { to: account(0x21) },
             );
-            let weight = <Runtime as pallet_rails::Config>::WeightInfo::execute()
-                .saturating_add(<Runtime as pallet_rails::Config>::Staking::weight());
+            let weight = pallet_rails::Call::<Runtime>::execute {
+                domain: BASE,
+                sender: H256::zero(),
+                order: order.clone(),
+            }
+            .get_dispatch_info()
+            .total_weight();
+            // It is the weight of the heaviest route, which the benchmarks of the hub
+            // measure one by one.
+            assert!(
+                weight.all_gte(
+                    <Runtime as pallet_rails::Config>::WeightInfo::execute_alpha_for_alpha()
+                )
+            );
+            assert!(weight.all_gte(
+                <Runtime as pallet_rails::Config>::WeightInfo::execute_alpha_for_credits()
+            ));
             precompiles::<RailsPrecompile<Runtime>>()
                 .prepare_test(
                     stranger(),

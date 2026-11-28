@@ -11,10 +11,14 @@
 
 use frame_support::weights::Weight;
 use frame_system::RawOrigin;
+#[cfg(feature = "runtime-benchmarks")]
+use sp_runtime::traits::AccountIdConversion;
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance,
     rails::{BridgedPayment, RailsStaking, SubnetStatus},
 };
+#[cfg(feature = "runtime-benchmarks")]
+use subtensor_swap_interface::SwapHandler;
 
 use super::*;
 use crate::weights::WeightInfo;
@@ -97,12 +101,6 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
             .map(|(_, alpha, gamma)| (alpha, gamma))
     }
 
-    fn weight() -> Weight {
-        <T as Config>::WeightInfo::remove_stake().saturating_add(
-            <T as Config>::WeightInfo::add_stake().max(<T as Config>::WeightInfo::mint_gamma()),
-        )
-    }
-
     fn open_index_weight() -> Weight {
         // Opening checks the owner, writes the owner, the take and the list of index
         // subnets, and then sets the children: that last part is a refresh.
@@ -112,11 +110,39 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
     }
 
     #[cfg(feature = "runtime-benchmarks")]
-    fn benchmark_subnet() -> NetUid {
-        let netuid = NetUid::from(1);
+    fn benchmark_subnet(index: u16) -> NetUid {
+        const TAO: u64 = 1_000_000_000;
+        let netuid = NetUid::from(index.saturating_add(1));
         if !Self::if_subnet_exist(netuid) {
             Self::init_new_network(netuid, 360);
         }
+        // The subnet's pool trades, and its account holds the TAO that an unstake pays.
+        SubtokenEnabled::<T>::insert(netuid, true);
+        FirstEmissionBlockNumber::<T>::insert(netuid, 0);
+        SubnetTAO::<T>::insert(netuid, TaoBalance::from(10_000 * TAO));
+        SubnetAlphaIn::<T>::insert(netuid, AlphaBalance::from(20_000 * TAO));
+        if let Some(account) = Self::get_subnet_account_id(netuid) {
+            let tao = TaoBalance::from(10_000 * TAO);
+            let _ = Self::spend_tao(&account, Self::mint_tao(tao), tao);
+        }
+        // Gamma mints on the subnet, at a TAO price of 400 dollars that was fed now.
+        GammaEnabled::<T>::put(true);
+        SubnetGammaEnabled::<T>::insert(netuid, true);
+        SubnetGammaPrice::<T>::insert(netuid, T::SwapInterface::current_alpha_price(netuid));
+        TaoUsdPrice::<T>::put(TaoUsdPriceState {
+            accepted: 400 * TAO,
+            feed: 400 * TAO,
+            fed_at: Self::get_current_block_as_u64(),
+        });
         netuid
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_service(netuid: NetUid) -> T::AccountId {
+        let service: T::AccountId =
+            T::SubtensorPalletId::get().into_sub_account_truncating((*b"svc/", netuid));
+        let url = BoundedVec::truncate_from(vec![b'a'; crate::MAX_SERVICE_URL_LEN as usize]);
+        Services::<T>::insert(netuid, &service, ServiceInfo { url });
+        service
     }
 }

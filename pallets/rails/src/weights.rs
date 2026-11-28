@@ -5,10 +5,11 @@
 //! measures `benchmarking.rs` on the reference machine and rewrites this file; that must
 //! happen before a production network enables the pallet.
 //!
-//! `execute`, `bridge_out` and `open_market` also call into staking. The benchmarks do not
-//! go there. The first two add `RailsStaking::weight()` and the third adds
-//! `RailsStaking::open_index_weight()`, which the runtime builds from the weights of the
-//! subtensor pallet.
+//! `execute` and `bridge_out` have one benchmark for each route that can be the heaviest
+//! (see `benchmarking.rs`), and the weight of each call is the highest of its routes. The
+//! placeholders of the routes that stake, unstake or spend count the accesses of the
+//! staking pallet too. `open_market` adds `RailsStaking::open_index_weight()`, which the
+//! runtime builds from the weights of the subtensor pallet.
 
 #![cfg_attr(rustfmt, rustfmt_skip)]
 #![allow(unused_parens)]
@@ -22,8 +23,15 @@ use core::marker::PhantomData;
 /// Weight functions needed for `pallet_rails`.
 pub trait WeightInfo {
 	fn execute() -> Weight;
+	fn execute_stable_for_alpha() -> Weight;
+	fn execute_stable_for_credits() -> Weight;
+	fn execute_alpha_for_alpha() -> Weight;
+	fn execute_alpha_for_stable() -> Weight;
+	fn execute_alpha_for_credits() -> Weight;
+	fn execute_alpha_for_alpha_refunded() -> Weight;
 	fn ack_outbound() -> Weight;
 	fn bridge_out() -> Weight;
+	fn bridge_out_for_alpha() -> Weight;
 	fn set_gateway() -> Weight;
 	fn set_guardian() -> Weight;
 	fn set_paused() -> Weight;
@@ -50,11 +58,47 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(43_u64))
 			.saturating_add(T::DbWeight::get().writes(28_u64))
 	}
+	/// A mint, a swap, a stake, the vault's shares, a queued message and a receipt.
+	fn execute_stable_for_alpha() -> Weight {
+		Weight::from_parts(1_500_000_000, 60_000)
+			.saturating_add(T::DbWeight::get().reads(84_u64))
+			.saturating_add(T::DbWeight::get().writes(50_u64))
+	}
+	/// A mint, a swap, a spend at a service and a receipt.
+	fn execute_stable_for_credits() -> Weight {
+		Weight::from_parts(1_500_000_000, 60_000)
+			.saturating_add(T::DbWeight::get().reads(89_u64))
+			.saturating_add(T::DbWeight::get().writes(52_u64))
+	}
+	/// An unstake, a stake, the shares of two vaults, a queued message and a receipt.
+	fn execute_alpha_for_alpha() -> Weight {
+		Weight::from_parts(2_000_000_000, 60_000)
+			.saturating_add(T::DbWeight::get().reads(114_u64))
+			.saturating_add(T::DbWeight::get().writes(62_u64))
+	}
+	/// An unstake, a swap, a tUSD burn, a queued message and a receipt.
+	fn execute_alpha_for_stable() -> Weight {
+		Weight::from_parts(2_000_000_000, 60_000)
+			.saturating_add(T::DbWeight::get().reads(88_u64))
+			.saturating_add(T::DbWeight::get().writes(48_u64))
+	}
+	/// An unstake, a spend at a service and a receipt.
+	fn execute_alpha_for_credits() -> Weight {
+		Weight::from_parts(2_000_000_000, 60_000)
+			.saturating_add(T::DbWeight::get().reads(109_u64))
+			.saturating_add(T::DbWeight::get().writes(54_u64))
+	}
+	/// What `execute_alpha_for_alpha` reads, discarded, and a queued refund and a receipt.
+	fn execute_alpha_for_alpha_refunded() -> Weight {
+		Weight::from_parts(2_000_000_000, 60_000)
+			.saturating_add(T::DbWeight::get().reads(114_u64))
+			.saturating_add(T::DbWeight::get().writes(10_u64))
+	}
 	/// Storage: `Rails::{Gateway, Paused, NextOutbound, NextMessage, Deferred, OrderLimit,
 	/// NextOrder, MessageReserve, MessageCeiling, Outbox, HeadSince}`, `System::Account` x2
 	/// (r:12 w:5)
 	fn ack_outbound() -> Weight {
-		Weight::from_parts(60_000_000, 8_000)
+		Weight::from_parts(150_000_000, 8_000)
 			.saturating_add(T::DbWeight::get().reads(12_u64))
 			.saturating_add(T::DbWeight::get().writes(5_u64))
 	}
@@ -63,6 +107,13 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(500_000_000, 30_000)
 			.saturating_add(T::DbWeight::get().reads(40_u64))
 			.saturating_add(T::DbWeight::get().writes(27_u64))
+	}
+	/// A payment into the bridge's account, a swap, a stake, the vault's shares and a
+	/// queued message.
+	fn bridge_out_for_alpha() -> Weight {
+		Weight::from_parts(1_500_000_000, 60_000)
+			.saturating_add(T::DbWeight::get().reads(81_u64))
+			.saturating_add(T::DbWeight::get().writes(49_u64))
 	}
 	/// Storage: `System::Account` (r:1 w:0), `Rails::Gateway` (r:0 w:1)
 	fn set_gateway() -> Weight {
@@ -94,7 +145,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	}
 	/// Storage: `Rails::Markets` (r:1 w:1)
 	fn open_market() -> Weight {
-		Weight::from_parts(50_000_000, 4_000)
+		Weight::from_parts(150_000_000, 12_000)
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
@@ -121,13 +172,13 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Storage: `Tusd::Bridges`, `Rails::{NextMessage, NextOutbound, Deferred, OrderLimit,
 	/// NextOrder, MessageReserve, MessageCeiling}`, `System::Account` (r:7 w:2)
 	fn set_message_reserve() -> Weight {
-		Weight::from_parts(40_000_000, 6_000)
+		Weight::from_parts(80_000_000, 6_000)
 			.saturating_add(T::DbWeight::get().reads(7_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 	/// Storage: `Tusd::Bridges`, `System::Account` x2 (r:3 w:2)
 	fn fund_messages() -> Weight {
-		Weight::from_parts(60_000_000, 8_000)
+		Weight::from_parts(120_000_000, 8_000)
 			.saturating_add(T::DbWeight::get().reads(3_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
@@ -145,12 +196,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// A payment into the bridge's account and a queued message. Storage:
-	/// `Rails::{Paused, MessageReserve, NextMessage, NextOutbound, Deferred, OrderLimit,
-	/// NextOrder, MaxOrderSlots, Outbox, HeadSince}`, `Tusd::Bridges`, `System::Account` x2
-	/// (r:11 w:6)
+	/// `Rails::{Paused, MessageReserve, MessageCeiling, NextMessage, NextOutbound, Deferred,
+	/// OrderLimit, NextOrder, MaxOrderSlots, Outbox, HeadSince}`, `Tusd::Bridges`,
+	/// `System::Account` x2 (r:12 w:6)
 	fn grant_slots() -> Weight {
-		Weight::from_parts(100_000_000, 10_000)
-			.saturating_add(T::DbWeight::get().reads(11_u64))
+		Weight::from_parts(200_000_000, 10_000)
+			.saturating_add(T::DbWeight::get().reads(12_u64))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
 }
@@ -162,8 +213,44 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(43_u64))
 			.saturating_add(RocksDbWeight::get().writes(28_u64))
 	}
+	/// A mint, a swap, a stake, the vault's shares, a queued message and a receipt.
+	fn execute_stable_for_alpha() -> Weight {
+		Weight::from_parts(1_500_000_000, 60_000)
+			.saturating_add(RocksDbWeight::get().reads(84_u64))
+			.saturating_add(RocksDbWeight::get().writes(50_u64))
+	}
+	/// A mint, a swap, a spend at a service and a receipt.
+	fn execute_stable_for_credits() -> Weight {
+		Weight::from_parts(1_500_000_000, 60_000)
+			.saturating_add(RocksDbWeight::get().reads(89_u64))
+			.saturating_add(RocksDbWeight::get().writes(52_u64))
+	}
+	/// An unstake, a stake, the shares of two vaults, a queued message and a receipt.
+	fn execute_alpha_for_alpha() -> Weight {
+		Weight::from_parts(2_000_000_000, 60_000)
+			.saturating_add(RocksDbWeight::get().reads(114_u64))
+			.saturating_add(RocksDbWeight::get().writes(62_u64))
+	}
+	/// An unstake, a swap, a tUSD burn, a queued message and a receipt.
+	fn execute_alpha_for_stable() -> Weight {
+		Weight::from_parts(2_000_000_000, 60_000)
+			.saturating_add(RocksDbWeight::get().reads(88_u64))
+			.saturating_add(RocksDbWeight::get().writes(48_u64))
+	}
+	/// An unstake, a spend at a service and a receipt.
+	fn execute_alpha_for_credits() -> Weight {
+		Weight::from_parts(2_000_000_000, 60_000)
+			.saturating_add(RocksDbWeight::get().reads(109_u64))
+			.saturating_add(RocksDbWeight::get().writes(54_u64))
+	}
+	/// What `execute_alpha_for_alpha` reads, discarded, and a queued refund and a receipt.
+	fn execute_alpha_for_alpha_refunded() -> Weight {
+		Weight::from_parts(2_000_000_000, 60_000)
+			.saturating_add(RocksDbWeight::get().reads(114_u64))
+			.saturating_add(RocksDbWeight::get().writes(10_u64))
+	}
 	fn ack_outbound() -> Weight {
-		Weight::from_parts(60_000_000, 8_000)
+		Weight::from_parts(150_000_000, 8_000)
 			.saturating_add(RocksDbWeight::get().reads(12_u64))
 			.saturating_add(RocksDbWeight::get().writes(5_u64))
 	}
@@ -171,6 +258,13 @@ impl WeightInfo for () {
 		Weight::from_parts(500_000_000, 30_000)
 			.saturating_add(RocksDbWeight::get().reads(40_u64))
 			.saturating_add(RocksDbWeight::get().writes(27_u64))
+	}
+	/// A payment into the bridge's account, a swap, a stake, the vault's shares and a
+	/// queued message.
+	fn bridge_out_for_alpha() -> Weight {
+		Weight::from_parts(1_500_000_000, 60_000)
+			.saturating_add(RocksDbWeight::get().reads(81_u64))
+			.saturating_add(RocksDbWeight::get().writes(49_u64))
 	}
 	fn set_gateway() -> Weight {
 		Weight::from_parts(30_000_000, 4_000)
@@ -196,7 +290,7 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	fn open_market() -> Weight {
-		Weight::from_parts(50_000_000, 4_000)
+		Weight::from_parts(150_000_000, 12_000)
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
@@ -216,12 +310,12 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
 	}
 	fn set_message_reserve() -> Weight {
-		Weight::from_parts(40_000_000, 6_000)
+		Weight::from_parts(80_000_000, 6_000)
 			.saturating_add(RocksDbWeight::get().reads(7_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 	fn fund_messages() -> Weight {
-		Weight::from_parts(60_000_000, 8_000)
+		Weight::from_parts(120_000_000, 8_000)
 			.saturating_add(RocksDbWeight::get().reads(3_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
@@ -236,8 +330,8 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	fn grant_slots() -> Weight {
-		Weight::from_parts(100_000_000, 10_000)
-			.saturating_add(RocksDbWeight::get().reads(11_u64))
+		Weight::from_parts(200_000_000, 10_000)
+			.saturating_add(RocksDbWeight::get().reads(12_u64))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
 }

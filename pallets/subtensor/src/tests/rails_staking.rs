@@ -245,20 +245,6 @@ fn a_spend_for_a_bridged_payer_goes_through_the_credits_path() {
 }
 
 #[test]
-fn the_weight_covers_the_staking_of_any_route() {
-    new_test_ext(1).execute_with(|| {
-        let weight = <Staking as RailsStaking<U256>>::weight();
-        let unstake = <Test as Config>::WeightInfo::remove_stake();
-        for then in [
-            <Test as Config>::WeightInfo::add_stake(),
-            <Test as Config>::WeightInfo::mint_gamma(),
-        ] {
-            assert!(weight.all_gte(unstake.saturating_add(then)));
-        }
-    });
-}
-
-#[test]
 fn the_weight_of_opening_an_index_covers_a_refresh() {
     new_test_ext(1).execute_with(|| {
         let weight = <Staking as RailsStaking<U256>>::open_index_weight();

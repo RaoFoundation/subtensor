@@ -591,8 +591,20 @@ pub mod pallet {
         /// limit, so it used an order slot, and the hub set aside a place in the queue and
         /// a reserve when it gave the slot ([`OrderLimit`]). An order that is not below
         /// the limit used no slot: it is taken only if its answer has room all the same.
+        ///
+        /// The weight is that of the heaviest route. Each of these benchmarks runs an order
+        /// to its end, through the staking pallet where the route stakes, unstakes or
+        /// spends, and every other route does a part of what one of them does.
         #[pallet::call_index(0)]
-        #[pallet::weight(<T as Config>::WeightInfo::execute().saturating_add(T::Staking::weight()))]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::execute()
+                .max(<T as Config>::WeightInfo::execute_stable_for_alpha())
+                .max(<T as Config>::WeightInfo::execute_stable_for_credits())
+                .max(<T as Config>::WeightInfo::execute_alpha_for_alpha())
+                .max(<T as Config>::WeightInfo::execute_alpha_for_stable())
+                .max(<T as Config>::WeightInfo::execute_alpha_for_credits())
+                .max(<T as Config>::WeightInfo::execute_alpha_for_alpha_refunded())
+        )]
         pub fn execute(
             origin: OriginFor<T>,
             domain: u32,
@@ -705,8 +717,14 @@ pub mod pallet {
         /// spoke of `bridge`: the stablecoin, canonical TAO or an alpha token. Fails as a
         /// whole if it would deliver less than `min_out`. The signer also pays the
         /// bridge's [`MessageReserve`] in TAO into the bridge's account, for the message.
+        ///
+        /// The weight is that of the heavier of two routes: a swap and a burn at the
+        /// bridge, or a swap and a stake. Every other route does a part of one of them.
         #[pallet::call_index(2)]
-        #[pallet::weight(<T as Config>::WeightInfo::bridge_out().saturating_add(T::Staking::weight()))]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::bridge_out()
+                .max(<T as Config>::WeightInfo::bridge_out_for_alpha())
+        )]
         pub fn bridge_out(
             origin: OriginFor<T>,
             bridge: BridgeId,

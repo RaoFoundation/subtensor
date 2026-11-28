@@ -290,18 +290,21 @@ impl RailsStaking<AccountId> for MockStaking {
         Ok(((u64::from(tao) * ALPHA_PER_TAO).into(), gamma.into()))
     }
 
-    fn weight() -> Weight {
-        Weight::from_parts(1_000, 0)
-    }
-
     fn open_index_weight() -> Weight {
         Weight::from_parts(1_000, 0)
     }
 
     #[cfg(feature = "runtime-benchmarks")]
-    fn benchmark_subnet() -> NetUid {
-        add_subnet(1, "Benchmark");
-        NetUid::from(1)
+    fn benchmark_subnet(index: u16) -> NetUid {
+        add_subnet(index + 1, "Benchmark");
+        NetUid::from(index + 1)
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_service(netuid: NetUid) -> AccountId {
+        let service = account(79);
+        add_service(netuid.into(), service.clone());
+        service
     }
 }
 
