@@ -89,9 +89,11 @@ MESSAGE_BUDGET=1000000000
 ORDER_SLOTS=4
 LIMIT_PATIENCE=15
 
-# Pinned versions of the transport's tooling.
+# Pinned versions of the transport's tooling. The image of the agents is pinned by its
+# digest: a tag can be moved to another image, and the agents run with the rig's state
+# mounted. The tag only says which release the digest is.
 HYPERLANE_CLI="@hyperlane-xyz/cli@45.2.0"
-HYPERLANE_AGENT_IMAGE="gcr.io/abacus-labs-dev/hyperlane-agent:agents-v1.4.0"
+HYPERLANE_AGENT_IMAGE="gcr.io/abacus-labs-dev/hyperlane-agent:agents-v1.4.0@sha256:d7f5453a00e47b5a596910d6628df0babfd945b33862ef8c7c599611c13cbe3b"
 
 # The node that scripts/localnet.sh builds and runs.
 NODE_BINARY="$RAILS_REPO/target/fast-runtime/release/node-subtensor"
