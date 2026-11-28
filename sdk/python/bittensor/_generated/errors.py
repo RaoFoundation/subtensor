@@ -536,4 +536,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (36, 26): ErrorInfo('Rails', 'GatewayNotFunded', 'The account does not hold the existential deposit, so it could not hold what the hub hands the gateway for the transport.'),
     (36, 27): ErrorInfo('Rails', 'NoSlotsToGrant', "The bridge has no order slot that a message could tell its portal of: none is out, and the hub can give none. The admin allows none, or the bridge's queue or account has no room for one."),
     (36, 28): ErrorInfo('Rails', 'NotStale', 'The message has not been at the head of its queue for long enough: only the gateway and the admin may defer it now.'),
+    (36, 29): ErrorInfo('Rails', 'TooManyOrderSlots', "The order slots would take every place of the bridge's queue. One place at least stays free of them ([`Config::MaxOutbox`]), so that the hub can always queue a message of the order limit when the queue is empty."),
 }

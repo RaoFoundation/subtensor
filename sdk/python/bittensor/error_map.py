@@ -587,6 +587,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "GatewayNotFunded": _C.INSUFFICIENT_BALANCE,
     "NoSlotsToGrant": _C.TOO_EARLY,
     "NotStale": _C.TOO_EARLY,
+    "TooManyOrderSlots": _C.LIMIT_EXCEEDED,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

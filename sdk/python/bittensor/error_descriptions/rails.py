@@ -200,4 +200,10 @@ DESCRIPTIONS: dict[str, str] = {
         "blocks. Until then only the gateway and the admin defer it. Retry when it has "
         "waited that long."
     ),
+    "TooManyOrderSlots": (
+        "A bridge can have fewer order slots than its queue has places (`Rails.MaxOutbox`). "
+        "The slots that are out keep their places, and one place at least must stay free, "
+        "so that the hub can always send the bridge's portal its order limit. Set a "
+        "smaller number."
+    ),
 }

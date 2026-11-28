@@ -2125,7 +2125,7 @@ class Rails:
 
     @staticmethod
     def set_max_order_slots(bridge: 'u32', max: 'u32') -> Call:
-        "Sets the most order slots of `bridge` that are out at one time: the most orders that the bridge's portal can have on their way before an answer arrives. The hub keeps a place in the bridge's queue and a reserve for each, so set it well below the queue's size. Lowering it takes no slot back: the hub does not raise the bridge's order limit until fewer are out."
+        "Sets the most order slots of `bridge` that are out at one time: the most orders that the bridge's portal can have on their way before an answer arrives. The hub keeps a place in the bridge's queue and a reserve for each, so set it well below the queue's size. Lowering it takes no slot back: the hub does not raise the bridge's order limit until fewer are out.  Fails unless `max` is below the places of the queue ([`Config::MaxOutbox`]). The slots that are out keep their places while the queue is empty. If they took every place, the hub could not queue the message that tells the portal its order limit again, and a portal that missed the limit would stay without slots."
         return Call('Rails', 'set_max_order_slots', {'bridge': bridge, 'max': max})
 
     @staticmethod

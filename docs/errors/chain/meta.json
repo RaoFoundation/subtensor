@@ -447,6 +447,7 @@
     "TooManyGammaShares",
     "TooManyHolds",
     "TooManyIndexSubnets",
+    "TooManyOrderSlots",
     "TooManyPendingExtrinsics",
     "TooManyRegistrationsThisBlock",
     "TooManyRegistrationsThisInterval",
