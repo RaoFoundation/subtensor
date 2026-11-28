@@ -123,8 +123,14 @@ impl<T: Config> Pallet<T> {
     ///
     /// With four children or more all of the stake weight is lent. With fewer, a quarter
     /// goes to each and the rest earns nothing until more validators qualify.
+    ///
+    /// The rule reads only the length of a candidate's list of parents. A list that was
+    /// stored before [`MAX_PARENTS_PER_CHILD`] existed can be long, and the rule must not
+    /// do more work for it. A child that the index has already counts the index among
+    /// its parents, so it needs no room.
     pub fn index_children(netuid: NetUid) -> Vec<(u64, T::AccountId)> {
         let index = Self::index_hotkey(netuid);
+        let current = ChildKeys::<T>::get(&index, netuid);
         let dividends = Dividends::<T>::get(netuid);
         let mut candidates: Vec<(PerU16, u16)> = ValidatorPermit::<T>::get(netuid)
             .into_iter()
@@ -141,9 +147,9 @@ impl<T: Config> Pallet<T> {
             let Ok(hotkey) = Keys::<T>::try_get(netuid, uid) else {
                 continue;
             };
-            let parents = ParentKeys::<T>::get(&hotkey, netuid);
-            let has_room = parents.len() < crate::staking::set_children::MAX_PARENTS_PER_CHILD
-                || parents.iter().any(|(_, parent)| *parent == index);
+            let parents = ParentKeys::<T>::decode_len(&hotkey, netuid).unwrap_or_default();
+            let has_room = parents < crate::staking::set_children::MAX_PARENTS_PER_CHILD
+                || current.iter().any(|(_, child)| *child == hotkey);
             if has_room
                 && !Self::is_index_hotkey(&hotkey)
                 && !children.contains(&hotkey)
@@ -188,11 +194,13 @@ impl<T: Config> Pallet<T> {
     /// refresh: the same time an ordinary parent waits for a change of children. Returns
     /// the weight used.
     ///
-    /// Both weights of the step are benchmarked, in time and in storage proof: the step
-    /// at its worst, which reads the epoch's vectors and the parents of every candidate
-    /// and replaces every child (`refresh_index`), and the step when the index on turn
-    /// is not due (`index_refresh_scan`). The step reads nothing unless `limit` covers
-    /// the worst case in both, and it reports one of the two.
+    /// The step has two weights, each with a benchmark, and each counts time and storage
+    /// proof: the step at its worst, which reads the epoch's vectors and the parents of
+    /// every candidate and replaces every child (`refresh_index`), and the step when the
+    /// index on turn is not due (`index_refresh_scan`). The step reads nothing unless
+    /// `limit` covers the worst case in both, and it reports one of the two. Until the
+    /// reference machine has measured the benchmarks, the two weights are envelopes of
+    /// measured calls (see `weights.rs`).
     pub fn process_index_refresh(limit: Weight) -> Weight {
         let scan = <T as Config>::WeightInfo::index_refresh_scan();
         let refresh = <T as Config>::WeightInfo::refresh_index().max(scan);

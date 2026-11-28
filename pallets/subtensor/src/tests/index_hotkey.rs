@@ -296,6 +296,59 @@ fn rule_skips_validators_that_cannot_take_another_parent() {
 }
 
 #[test]
+fn a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = subnet();
+        let index = SubtensorModule::index_hotkey(netuid);
+        epoch_result(netuid, &[900, 800]);
+        // The first validator has one parent less than the limit: the index fills its list.
+        for parent in 1..100u64 {
+            SubtensorModule::persist_pending_chidren_ok(
+                netuid,
+                &U256::from(parent),
+                &vec![(1, validator(0))],
+            );
+        }
+        assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
+        let children = children_of_index(netuid);
+        assert_eq!(children.len(), 2);
+        let parents = ParentKeys::<Test>::get(validator(0), netuid);
+        assert_eq!(parents.len(), 100);
+        assert!(parents.contains(&(MAX_INDEX_CHILD_PROPORTION, index)));
+
+        // The list is full, and the index is in it: the rule keeps the validator.
+        assert_eq!(SubtensorModule::index_children(netuid).len(), 2);
+        SubtensorModule::refresh_index(netuid);
+        assert_eq!(children_of_index(netuid), children);
+    });
+}
+
+#[test]
+fn rule_reads_only_the_length_of_a_list_of_parents_from_before_the_limit() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = subnet();
+        epoch_result(netuid, &[900, 800]);
+        // A list that was stored before the limit existed: longer than any that the
+        // pallet writes now.
+        let before_the_limit: Vec<(u64, U256)> =
+            (1..=250u64).map(|parent| (1, U256::from(parent))).collect();
+        ParentKeys::<Test>::insert(validator(0), netuid, before_the_limit.clone());
+
+        assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
+
+        // The validator has no room, and its list is as it was.
+        assert_eq!(
+            children_of_index(netuid),
+            vec![(MAX_INDEX_CHILD_PROPORTION, validator(1))]
+        );
+        assert_eq!(
+            ParentKeys::<Test>::get(validator(0), netuid),
+            before_the_limit
+        );
+    });
+}
+
+#[test]
 fn rule_examines_a_bounded_number_of_validators() {
     new_test_ext(1).execute_with(|| {
         let netuid = subnet();

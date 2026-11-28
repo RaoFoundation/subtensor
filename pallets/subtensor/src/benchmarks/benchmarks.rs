@@ -4301,6 +4301,10 @@ mod pallet_benchmarks {
             IndexRefreshedAt::<T>::get(netuid),
             Subtensor::<T>::get_current_block_as_u64()
         );
+        assert_eq!(
+            IndexSubnets::<T>::get().len(),
+            crate::staking::index_hotkey::MAX_INDEX_SUBNETS as usize
+        );
     }
 
     /// The idle step for index hotkeys when the index on turn is not due: the step reads
@@ -4319,6 +4323,16 @@ mod pallet_benchmarks {
 
         assert_eq!(ChildKeys::<T>::get(&index, netuid), children);
         assert_eq!(IndexRefreshedAt::<T>::get(netuid), refreshed_at);
+        // The step looked at this subnet's index, and at no entry that it had to remove.
+        assert_eq!(
+            Subtensor::<T>::get_current_block_as_u64(),
+            refreshed_at,
+            "the block number moved after the setup"
+        );
+        assert_eq!(
+            IndexSubnets::<T>::get().len(),
+            crate::staking::index_hotkey::MAX_INDEX_SUBNETS as usize
+        );
     }
 
     impl_benchmark_test_suite!(

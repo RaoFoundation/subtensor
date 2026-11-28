@@ -46,7 +46,7 @@ pub trait WeightInfo {
     /// The idle step for index hotkeys at its worst: the index on turn is due, the rule
     /// walks all of its candidates, and every child is replaced. Conservative envelope
     /// until reference measurement: a registration reads and writes several times what
-    /// the step does, by the count in `staking/index_hotkey.rs`.
+    /// the step does, by the count that `tests/index_hotkey.rs` checks.
     fn refresh_index() -> Weight { Self::register() }
     /// The idle step for index hotkeys when the index on turn is not due. Conservative
     /// envelope until reference measurement: the call that schedules children reads the

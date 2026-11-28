@@ -1105,11 +1105,19 @@ pub(super) fn setup_null_commit_queue<T: Config>(netuid: NetUid, winner: &T::Acc
 ///
 /// The subnet has the most UIDs, and each holds a permit and earned a dividend: the rule
 /// orders them all. The first [`MAX_INDEX_CANDIDATES`] earned the most. Each has a list
-/// of parents one short of full. All but the last [`MAX_INDEX_CHILDREN`] of them take
-/// more than the rule accepts, so the rule walks every candidate. The index has as many
-/// other children now, each with a full list of parents. The list of index subnets is at
-/// its longest. The index is due a refresh if `due`. If not, the step only looks.
+/// of parents one short of full: the longest that still has room for the index. All but
+/// the last [`MAX_INDEX_CHILDREN`] of them take more than the rule accepts, so the rule
+/// walks every candidate. The index has as many other children now, each with a full
+/// list of parents, and every one of those lists is rewritten. The list of index subnets
+/// is at its longest. The index is due a refresh if `due`. If not, the step only looks.
+///
+/// A list of parents that was stored before [`MAX_PARENTS_PER_CHILD`] existed can be
+/// longer than this. The rule decodes only the length of a candidate's list, and it
+/// rewrites only lists of at most that limit: the lists of its children.
 pub(super) fn setup_index_refresh_benchmark<T: Config>(due: bool) -> (NetUid, Vec<T::AccountId>) {
+    // The step takes its turn from the block number. A benchmark on the runtime starts at
+    // block zero, and the block number is set to one after this setup: fix it here.
+    set_benchmark_block_number::<T>(7_000);
     let netuid = NetUid::from(1);
     Subtensor::<T>::init_new_network(netuid, 1);
     let index = Subtensor::<T>::index_hotkey(netuid);
