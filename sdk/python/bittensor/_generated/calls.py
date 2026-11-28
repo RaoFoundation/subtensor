@@ -2070,7 +2070,7 @@ class Rails:
 
     @staticmethod
     def bridge_out(bridge: 'u32', source: 'NativeAsset', amount: 'u64', destination: 'Destination', min_out: 'u64') -> Call:
-        "Pays `amount` of the signer's TAO or tUSD for `destination`, delivered on the spoke of `bridge`: the stablecoin, canonical TAO or an alpha token. Fails as a whole if it would deliver less than `min_out`. The signer also pays the bridge's [`MessageReserve`] in TAO into the bridge's account, for the message."
+        "Pays `amount` of the signer's TAO or tUSD for `destination`, delivered on the spoke of `bridge`: the stablecoin, canonical TAO or an alpha token. Fails as a whole if it would deliver less than `min_out`. The signer also pays the bridge's [`MessageReserve`] in TAO into the bridge's account, for the message.  The weight is that of the heavier of two routes: a swap and a burn at the bridge, or a swap and a stake. Every other route does a part of one of them."
         return Call('Rails', 'bridge_out', {'bridge': bridge, 'source': source, 'amount': amount, 'destination': destination, 'min_out': min_out})
 
     @staticmethod
@@ -2080,7 +2080,7 @@ class Rails:
 
     @staticmethod
     def execute(domain: 'u32', sender: 'H256', order: 'Order') -> Call:
-        "Settles the order that the portal `sender` on transport domain `domain` sent. Only the gateway may call this.  Fails, and so leaves the order with the transport to deliver again, only if the hub is paused, the portal or its bridge is not live, or the order is out of sequence. An order that cannot be settled for any other reason is taken and refunded. The answer always has room: the order is below the bridge's order limit, so it used an order slot, and the hub set aside a place in the queue and a reserve when it gave the slot ([`OrderLimit`]). An order that is not below the limit used no slot: it is taken only if its answer has room all the same."
+        "Settles the order that the portal `sender` on transport domain `domain` sent. Only the gateway may call this.  Fails, and so leaves the order with the transport to deliver again, only if the hub is paused, the portal or its bridge is not live, or the order is out of sequence. An order that cannot be settled for any other reason is taken and refunded. The answer always has room: the order is below the bridge's order limit, so it used an order slot, and the hub set aside a place in the queue and a reserve when it gave the slot ([`OrderLimit`]). An order that is not below the limit used no slot: it is taken only if its answer has room all the same.  The weight is that of the heaviest route. Each of these benchmarks runs an order to its end, through the staking pallet where the route stakes, unstakes or spends, and every other route does a part of what one of them does."
         return Call('Rails', 'execute', {'domain': domain, 'sender': sender, 'order': order})
 
     @staticmethod
