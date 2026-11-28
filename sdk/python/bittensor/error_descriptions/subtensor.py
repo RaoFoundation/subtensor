@@ -958,6 +958,12 @@ DESCRIPTIONS: dict[str, str] = {
         "No more subnets can have an index hotkey: the list of index subnets is full. An index "
         "closes when its subnet is dissolved; check `SubtensorModule.IndexSubnets`."
     ),
+    "ParentKeysTooLong": (
+        "No index hotkey can open on this chain: a hotkey has a list of parents from before the "
+        "limit of parents that is longer than an index hotkey can read (256 entries), or the "
+        "runtime upgrade that measures those lists has not run. Check "
+        "`SubtensorModule.LongestParentKeys`: it has no value before the measurement."
+    ),
     "TooManyChildren": (
         "`set_children` was called with more than 5 child hotkeys for a parent on the subnet. "
         "Trim the children list to at most 5 entries."

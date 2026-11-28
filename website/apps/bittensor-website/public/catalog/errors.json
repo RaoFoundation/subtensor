@@ -5825,6 +5825,24 @@
         }
       ]
     },
+    "ParentKeysTooLong": {
+      "code": "disabled",
+      "description": "No index hotkey can open on this chain: a hotkey has a list of parents from before the limit of parents that is longer than an index hotkey can read (256 entries), or the runtime upgrade that measures those lists has not run. Check `SubtensorModule.LongestParentKeys`: it has no value before the measurement.",
+      "docs_url": "/docs/errors/chain/ParentKeysTooLong",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ParentKeysTooLong/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 516,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L516",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
     "PartialFillNotSupportedForLinkedAmount": {
       "code": "invalid_argument",
       "description": "A `partial_fill` was submitted against a linked (consuming) order. Linked amounts must execute in one shot; omit `partial_fill` and execute the resolved amount in full.",

@@ -351,6 +351,7 @@
     "OwnerEmissionAboveMaximum",
     "POWRegistrationDisabled",
     "PalletHotkeyNotRegistered",
+    "ParentKeysTooLong",
     "PartialFillNotSupportedForLinkedAmount",
     "PartialFillNotSupportedForProvider",
     "PartialFillsNotEnabled",

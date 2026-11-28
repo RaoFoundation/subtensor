@@ -151,6 +151,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "ProportionOverflow": _C.INVALID_ARGUMENT,
     "TooManyChildren": _C.LIMIT_EXCEEDED,
     "TooManyIndexSubnets": _C.LIMIT_EXCEEDED,
+    "ParentKeysTooLong": _C.DISABLED,
     "TxRateLimitExceeded": _C.RATE_LIMITED,
     "ColdkeySwapAnnouncementNotFound": _C.NOT_FOUND,
     "ColdkeySwapTooEarly": _C.TOO_EARLY,
