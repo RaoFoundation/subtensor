@@ -681,9 +681,9 @@ mod benchmarks {
         rails::<T>()?;
 
         #[extrinsic_call]
-        _(admin::<T>()? as T::RuntimeOrigin, BRIDGE, 2 * ORDER_SLOTS);
+        _(admin::<T>()? as T::RuntimeOrigin, BRIDGE, ORDER_SLOTS + 1);
 
-        assert_eq!(MaxOrderSlots::<T>::get(BRIDGE), 2 * ORDER_SLOTS);
+        assert_eq!(MaxOrderSlots::<T>::get(BRIDGE), ORDER_SLOTS + 1);
         Ok(())
     }
 

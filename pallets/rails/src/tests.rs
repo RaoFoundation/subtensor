@@ -1567,7 +1567,7 @@ fn the_hub_gives_slots_only_as_far_as_it_has_room_for_their_answers() {
 
         // Only the admin says how many slots a portal may have, and only for a bridge.
         assert_noop!(
-            Rails::set_max_order_slots(RuntimeOrigin::signed(BOB), BASE, 9),
+            Rails::set_max_order_slots(RuntimeOrigin::signed(BOB), BASE, 5),
             DispatchError::BadOrigin
         );
         assert_noop!(
@@ -1854,6 +1854,46 @@ fn the_order_limit_never_falls() {
         settled(SpokeAsset::Stable, 40 * UNIT, to_spoke);
         assert_eq!(limit_with_last_payment(BASE), 9);
         assert_eq!((order_limit(BASE), slots(BASE)), (9, 2));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_slots_never_take_the_place_that_a_message_of_the_limit_needs() {
+    new_test_ext().execute_with(|| {
+        open_message_accounts();
+        set_reserve(BASE, RESERVE);
+        fund(BASE, 100 * RESERVE);
+        fund_tao(BOB, UNIT);
+
+        // As many slots as the queue has places would take them all, and more would too.
+        for max in [MAX_OUTBOX, MAX_OUTBOX + 1, u32::MAX] {
+            assert_noop!(
+                Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, max),
+                Error::<Test>::TooManyOrderSlots
+            );
+        }
+
+        // One fewer is the most. The hub gives them all, and the message that carried the
+        // limit leaves: the queue is empty, and the slots keep all places but one.
+        open_slots(BASE, MAX_OUTBOX - 1);
+        assert_eq!(slots(BASE), u64::from(MAX_OUTBOX - 1));
+        assert_eq!(Rails::next_outbound(BASE), None);
+
+        // The portal did not get the limit, so no order can arrive to free a place. The
+        // hub still has room to say the limit again, and again when that message left.
+        for _ in 0..3 {
+            assert_ok!(grant_slots(BASE));
+            assert_eq!(
+                last_message(BASE),
+                Message::OrderLimit {
+                    limit: u64::from(MAX_OUTBOX - 1)
+                }
+            );
+            // While that message waits, the queue has no place for another.
+            assert_noop!(grant_slots(BASE), Error::<Test>::OutboxFull);
+            assert_ok!(send_head(BASE, RESERVE));
+        }
         assert_invariants();
     });
 }
@@ -2329,14 +2369,18 @@ fn message_accounts_hold_under_random_operations() {
                         seen[3] += 1;
                     }
                 }
-                // The admin says how many slots the portal may hold.
+                // The admin says how many slots the portal may hold: fewer than the queue
+                // has places.
                 10 => {
-                    slots_max[index] = next(2 * places);
-                    assert_ok!(Rails::set_max_order_slots(
-                        RuntimeOrigin::root(),
-                        bridge,
-                        slots_max[index] as u32
-                    ));
+                    let wanted = next(2 * places);
+                    let set =
+                        || Rails::set_max_order_slots(RuntimeOrigin::root(), bridge, wanted as u32);
+                    if wanted < places {
+                        assert_ok!(set());
+                        slots_max[index] = wanted;
+                    } else {
+                        assert_noop!(set(), Error::<Test>::TooManyOrderSlots);
+                    }
                 }
                 // Anyone has the hub send the limit alone, and pays the ceiling for that
                 // message: if the message has room, and it tells the portal of one slot at

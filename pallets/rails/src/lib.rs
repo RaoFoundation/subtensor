@@ -135,6 +135,8 @@
 //!    limit above it. So a portal that keeps the highest limit it has seen holds no slot
 //!    that the hub does not count, in whatever order the messages arrive, and however
 //!    often a limit is sent.
+//! 9. The order slots of a bridge that are out are fewer than the places of its queue.
+//!    So an empty queue always has a place for a message of the order limit.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -232,9 +234,10 @@ pub mod pallet {
         type PalletId: Get<PalletId>;
 
         /// The places in the queue of one bridge: for the messages that wait in it, and
-        /// for the answers to the orders that the bridge's order slots allow. Deferred
-        /// messages do not count: like every message that has not left, each holds its
-        /// reserve in the bridge's account, and that is their bound.
+        /// for the answers to the orders that the bridge's order slots allow. The slots
+        /// never take every place ([`MaxOrderSlots`] is below this). Deferred messages do
+        /// not count: like every message that has not left, each holds its reserve in the
+        /// bridge's account, and that is their bound.
         #[pallet::constant]
         type MaxOutbox: Get<u32>;
 
@@ -543,6 +546,10 @@ pub mod pallet {
         /// The message has not been at the head of its queue for long enough: only the
         /// gateway and the admin may defer it now.
         NotStale,
+        /// The order slots would take every place of the bridge's queue. One place at
+        /// least stays free of them ([`Config::MaxOutbox`]), so that the hub can always
+        /// queue a message of the order limit when the queue is empty.
+        TooManyOrderSlots,
     }
 
     #[pallet::hooks]
@@ -1023,6 +1030,12 @@ pub mod pallet {
         /// hub keeps a place in the bridge's queue and a reserve for each, so set it well
         /// below the queue's size. Lowering it takes no slot back: the hub does not raise
         /// the bridge's order limit until fewer are out.
+        ///
+        /// Fails unless `max` is below the places of the queue ([`Config::MaxOutbox`]).
+        /// The slots that are out keep their places while the queue is empty. If they
+        /// took every place, the hub could not queue the message that tells the portal
+        /// its order limit again, and a portal that missed the limit would stay without
+        /// slots.
         #[pallet::call_index(15)]
         #[pallet::weight(<T as Config>::WeightInfo::set_max_order_slots())]
         pub fn set_max_order_slots(
@@ -1032,6 +1045,7 @@ pub mod pallet {
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             Self::ensure_bridge_known(bridge)?;
+            ensure!(max < T::MaxOutbox::get(), Error::<T>::TooManyOrderSlots);
             MaxOrderSlots::<T>::insert(bridge, max);
             Self::deposit_event(Event::MaxOrderSlotsSet { bridge, max });
             Ok(())
@@ -1220,6 +1234,13 @@ impl<T: Config> Pallet<T> {
             ensure!(
                 on_spokes == u128::from(market.shares),
                 "a market's shares differ from what its spokes have outstanding"
+            );
+        }
+        for (bridge, max) in MaxOrderSlots::<T>::iter() {
+            let places = T::MaxOutbox::get();
+            ensure!(
+                max < places && Self::order_slots(bridge) < u64::from(places),
+                "a bridge's order slots take every place of its queue"
             );
         }
         for (bridge, tail) in NextMessage::<T>::iter() {
