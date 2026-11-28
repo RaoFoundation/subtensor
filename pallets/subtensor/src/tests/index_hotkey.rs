@@ -11,7 +11,9 @@ use sp_runtime::PerU16;
 use subtensor_runtime_common::{AlphaBalance, NetUid, NetUidStorageIndex, TaoBalance};
 
 use super::mock::*;
-use crate::migrations::migrate_measure_longest_parent_keys::migrate_measure_longest_parent_keys;
+use crate::migrations::migrate_measure_longest_parent_keys::{
+    continue_measure_longest_parent_keys, kickoff_measure_longest_parent_keys,
+};
 use crate::staking::index_hotkey::{
     INDEX_REFRESH_PROOF_BOUND, INDEX_REFRESH_READS, INDEX_REFRESH_WRITES, INDEX_SCAN_PROOF_BOUND,
     INDEX_SCAN_READS, MAX_INDEX_CANDIDATES, MAX_INDEX_CHILD_PROPORTION, MAX_INDEX_CHILDREN,
@@ -61,6 +63,13 @@ fn validator(uid: usize) -> U256 {
 
 fn children_of_index(netuid: NetUid) -> Vec<(u64, U256)> {
     ChildKeys::<Test>::get(SubtensorModule::index_hotkey(netuid), netuid)
+}
+
+/// The measurement of the lists of parents, as a runtime upgrade starts it and the idle
+/// time of the next blocks carries it out.
+fn measure_parent_keys() {
+    kickoff_measure_longest_parent_keys::<Test>();
+    continue_measure_longest_parent_keys::<Test>(Weight::MAX);
 }
 
 /// A list of parents that was stored before the limit existed: no call writes one that is
@@ -345,13 +354,14 @@ fn a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full() {
 
 #[test]
 fn a_validator_with_a_list_of_parents_from_before_the_limit_has_no_room() {
-    new_chain().execute_with(|| {
+    // A chain with older state: its lists are measured after an upgrade.
+    new_test_ext(1).execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[900, 800]);
         // The longest list that the index reads. The upgrade measures it.
         let before_the_limit = parents_from_before_the_limit(MAX_LEGACY_PARENTS);
         ParentKeys::<Test>::insert(validator(0), netuid, before_the_limit.clone());
-        migrate_measure_longest_parent_keys::<Test>();
+        measure_parent_keys();
         assert_eq!(
             LongestParentKeys::<Test>::get(),
             Some(MAX_LEGACY_PARENTS as u32)
@@ -373,7 +383,8 @@ fn a_validator_with_a_list_of_parents_from_before_the_limit_has_no_room() {
 
 #[test]
 fn no_index_opens_on_a_chain_with_a_list_of_parents_that_it_cannot_read() {
-    new_chain().execute_with(|| {
+    // A chain with older state: its lists are measured after an upgrade.
+    new_test_ext(1).execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[900, 800]);
         // One entry more than the weight of the index covers, on another subnet.
@@ -382,7 +393,7 @@ fn no_index_opens_on_a_chain_with_a_list_of_parents_that_it_cannot_read() {
             NetUid::from(2),
             parents_from_before_the_limit(MAX_LEGACY_PARENTS + 1),
         );
-        migrate_measure_longest_parent_keys::<Test>();
+        measure_parent_keys();
         assert!(!SubtensorModule::index_can_read_parents());
 
         assert_noop!(
@@ -406,8 +417,15 @@ fn no_index_opens_before_the_lists_of_parents_are_measured() {
             Error::<Test>::ParentKeysTooLong
         );
 
-        // The upgrade measures the lists, and the index opens.
-        migrate_measure_longest_parent_keys::<Test>();
+        // The upgrade starts the measurement. While it runs, no index opens.
+        kickoff_measure_longest_parent_keys::<Test>();
+        assert_noop!(
+            SubtensorModule::do_open_index(netuid, &U256::from(VAULT)),
+            Error::<Test>::ParentKeysTooLong
+        );
+
+        // The idle time of a block carries it out, and the index opens.
+        idle();
         assert_eq!(LongestParentKeys::<Test>::get(), Some(0));
         assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
         assert_eq!(children_of_index(netuid).len(), 2);
@@ -442,11 +460,12 @@ fn the_idle_step_reads_no_list_of_parents_on_a_chain_with_one_that_it_cannot_rea
 #[cfg(feature = "try-runtime")]
 #[test]
 fn try_state_checks_what_the_weight_of_a_refresh_rests_on() {
-    new_chain().execute_with(|| {
+    // A chain with older state: its lists are measured after an upgrade.
+    new_test_ext(1).execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[900, 800]);
         ParentKeys::<Test>::insert(validator(0), netuid, parents_from_before_the_limit(129));
-        migrate_measure_longest_parent_keys::<Test>();
+        measure_parent_keys();
         assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
         assert_ok!(SubtensorModule::check_parent_keys_bound());
 

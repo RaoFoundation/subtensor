@@ -43,10 +43,11 @@ pub const MAX_INDEX_SUBNETS: u32 = 1_024;
 /// a list longer than that. But a list that was stored before that limit existed can hold
 /// more, and it stays as it is until its parents leave it. The index reads the list of
 /// each of its candidates, so the weight of that work must cover the longest list on the
-/// chain. The upgrade that brings index hotkeys measures that list once
-/// ([`LongestParentKeys`]), and no index opens or refreshes on a chain where it is longer
-/// than this constant, or where it was not measured. When this was written, the longest
-/// list on a public network had 129 entries (testnet); mainnet had none above the limit.
+/// chain. The upgrade that brings index hotkeys starts a measurement of that list, which
+/// runs once in the idle time of the blocks that follow ([`LongestParentKeys`]). No index
+/// opens or refreshes on a chain where the list is longer than this constant, or where it
+/// is not measured yet. When this was written, the longest list on a public network had
+/// 129 entries (testnet); mainnet had none above the limit.
 pub const MAX_LEGACY_PARENTS: usize = 256;
 
 // A list at the limit is one that the index reads.
@@ -83,8 +84,13 @@ pub const PROOF_PATH_BYTES: u64 = 5 * 495;
 /// account of 32 bytes.
 const RELATION_BYTES: u64 = 8 + 32;
 
+/// The bytes of a list of parents with `entries` entries.
+pub const fn parents_bytes(entries: u64) -> u64 {
+    entries.saturating_mul(RELATION_BYTES).saturating_add(4)
+}
+
 /// The bytes of the longest list of parents that the index reads.
-const PARENTS_BYTES: u64 = 4 + MAX_LEGACY_PARENTS as u64 * RELATION_BYTES;
+const PARENTS_BYTES: u64 = parents_bytes(MAX_LEGACY_PARENTS as u64);
 
 /// The bytes of the list of index subnets at its longest: two for each netuid.
 const INDEX_SUBNETS_BYTES: u64 = 4 + 2 * MAX_INDEX_SUBNETS as u64;

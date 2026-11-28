@@ -1,43 +1,154 @@
-use crate::{Config, HasMigrationRun, LongestParentKeys, ParentKeys};
-use frame_support::{traits::Get, weights::Weight};
+use crate::staking::index_hotkey::{MAX_LEGACY_PARENTS, PROOF_PATH_BYTES, parents_bytes};
+use crate::{Config, HasMigrationRun, LongestParentKeys, Pallet, ParentKeys};
+use codec::{Decode, DecodeWithMemTracking, Encode};
+use frame_support::{pallet_prelude::OptionQuery, storage_alias, traits::Get, weights::Weight};
+use scale_info::TypeInfo;
+use sp_std::vec::Vec;
 
-const MIGRATION_NAME: &[u8] = b"migrate_measure_longest_parent_keys";
+pub const MIGRATION_NAME: &[u8] = b"migrate_measure_longest_parent_keys";
 
-/// Measures the longest list of parents on the chain, once, for the index hotkeys.
+/// How far the measurement of the lists of parents has come.
+#[derive(Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo)]
+pub struct ParentKeysScanProgress {
+    /// The hashed key of the last list that was measured.
+    pub after: Option<Vec<u8>>,
+    /// The length of the longest list so far.
+    pub longest: u32,
+    /// How many lists were measured.
+    pub lists: u64,
+}
+
+#[storage_alias]
+pub type ParentKeysScan<T: Config> = StorageValue<Pallet<T>, ParentKeysScanProgress, OptionQuery>;
+
+/// The bytes of the progress in a storage proof: the key of a list, and two numbers.
+const PROGRESS_BYTES: u64 = 256;
+
+/// Starts the measurement of the longest list of parents, for the index hotkeys. It reads no
+/// list in the block of the runtime upgrade: [`continue_measure_longest_parent_keys`] does
+/// the work in the idle time of the blocks that follow.
 ///
 /// A list of parents holds at most `MAX_PARENTS_PER_CHILD` entries, and no write makes a
 /// list longer than that. A list that was stored before that limit existed can hold more.
 /// An index hotkey reads the lists of its candidates, and its weight covers a list of at
-/// most `MAX_LEGACY_PARENTS` entries. This records the longest list in
-/// [`LongestParentKeys`], and no index opens if it is longer than that.
+/// most [`MAX_LEGACY_PARENTS`] entries. So the chain measures its longest list once
+/// ([`LongestParentKeys`]), and no index opens before that, or if the list is longer.
 ///
-/// The scan of every list happens once, in the runtime upgrade.
-pub fn migrate_measure_longest_parent_keys<T: Config>() -> Weight {
-    let migration_name = MIGRATION_NAME.to_vec();
-    let mut reads = 1u64;
-
-    if HasMigrationRun::<T>::get(&migration_name) {
-        return T::DbWeight::get().reads(reads);
+/// A chain that starts with this runtime has the measurement from its genesis.
+pub fn kickoff_measure_longest_parent_keys<T: Config>() -> Weight {
+    let weight = T::DbWeight::get().reads(3);
+    if HasMigrationRun::<T>::get(MIGRATION_NAME)
+        || ParentKeysScan::<T>::exists()
+        || LongestParentKeys::<T>::exists()
+    {
+        return weight;
     }
 
-    let mut longest = 0usize;
-    for parents in ParentKeys::<T>::iter_values() {
-        reads = reads.saturating_add(1);
-        longest = longest.max(parents.len());
-    }
-
-    LongestParentKeys::<T>::put(u32::try_from(longest).unwrap_or(u32::MAX));
-    HasMigrationRun::<T>::insert(&migration_name, true);
+    ParentKeysScan::<T>::put(ParentKeysScanProgress {
+        after: None,
+        longest: 0,
+        lists: 0,
+    });
     log::info!(
         target: "runtime",
-        "Migration 'migrate_measure_longest_parent_keys' completed - the longest of {} lists of parents has {} entries.",
-        reads.saturating_sub(1),
-        longest
+        "Migration 'migrate_measure_longest_parent_keys' scheduled for bounded on_idle execution"
     );
-    T::DbWeight::get().reads_writes(reads, 2)
+    weight.saturating_add(T::DbWeight::get().writes(1))
+}
+
+/// The weight of measuring one list of `entries` entries: the read of the next key and the
+/// read of the list. The length is all that is decoded, but a storage proof holds the
+/// whole list, and the trie path of each read.
+fn list_weight<T: Config>(entries: usize) -> Weight {
+    T::DbWeight::get()
+        .reads(2)
+        .saturating_add(Weight::from_parts(
+            0,
+            parents_bytes(entries as u64).saturating_add(2 * PROOF_PATH_BYTES),
+        ))
+}
+
+/// The weight of a pass apart from its lists: the progress is read, and then it is written
+/// again, or the result and the marker are written and the progress is removed.
+fn pass_weight<T: Config>() -> Weight {
+    T::DbWeight::get()
+        .reads_writes(1, 3)
+        .saturating_add(Weight::from_parts(0, PROGRESS_BYTES + PROOF_PATH_BYTES))
+}
+
+/// The weight of a pass that only looks for the progress.
+fn look_weight<T: Config>() -> Weight {
+    T::DbWeight::get()
+        .reads(1)
+        .saturating_add(Weight::from_parts(0, PROGRESS_BYTES + PROOF_PATH_BYTES))
+}
+
+/// Measures as many lists of parents as fit in `limit`, and records the longest when all
+/// are measured. Returns the weight used.
+///
+/// A pass measures a list only if `limit` has room for a list of [`MAX_LEGACY_PARENTS`]
+/// entries. Nothing says how long a list is before it is read. A list from before the
+/// limit that is longer than that is charged for what it is, so a pass can use more than
+/// `limit`, by one such list. An index hotkey cannot open on a chain that has one.
+pub fn continue_measure_longest_parent_keys<T: Config>(limit: Weight) -> Weight {
+    let overhead = pass_weight::<T>();
+    if !overhead.all_lte(limit) {
+        return Weight::zero();
+    }
+    let Some(mut progress) = ParentKeysScan::<T>::get() else {
+        return look_weight::<T>();
+    };
+
+    let room = limit.saturating_sub(overhead);
+    let one_list = list_weight::<T>(MAX_LEGACY_PARENTS);
+    let before = progress.lists;
+    let mut used = Weight::zero();
+    let mut finished = false;
+    let mut keys = match progress.after.as_ref() {
+        Some(raw) => ParentKeys::<T>::iter_keys_from(raw.clone()),
+        None => ParentKeys::<T>::iter_keys(),
+    };
+    while used.saturating_add(one_list).all_lte(room) {
+        let Some((hotkey, netuid)) = keys.next() else {
+            // The look for a next key found none: one read.
+            used.saturating_accrue(
+                T::DbWeight::get()
+                    .reads(1)
+                    .saturating_add(Weight::from_parts(0, PROOF_PATH_BYTES)),
+            );
+            finished = true;
+            break;
+        };
+        let entries = ParentKeys::<T>::decode_len(&hotkey, netuid).unwrap_or_default();
+        used.saturating_accrue(list_weight::<T>(entries.max(MAX_LEGACY_PARENTS)));
+        progress.longest = progress
+            .longest
+            .max(u32::try_from(entries).unwrap_or(u32::MAX));
+        progress.lists = progress.lists.saturating_add(1);
+        progress.after = Some(ParentKeys::<T>::hashed_key_for(&hotkey, netuid));
+    }
+
+    if finished {
+        LongestParentKeys::<T>::put(progress.longest);
+        HasMigrationRun::<T>::insert(MIGRATION_NAME, true);
+        ParentKeysScan::<T>::kill();
+        log::info!(
+            target: "runtime",
+            "Migration 'migrate_measure_longest_parent_keys' completed - the longest of {} lists of parents has {} entries.",
+            progress.lists,
+            progress.longest
+        );
+    } else if progress.lists == before {
+        // No room for one list in this block: nothing changed.
+        return look_weight::<T>();
+    } else {
+        ParentKeysScan::<T>::put(progress);
+    }
+    overhead.saturating_add(used)
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::tests::mock::*;
@@ -50,40 +161,201 @@ mod tests {
             .collect()
     }
 
+    /// Lists of these lengths, each for another hotkey, on two subnets.
+    fn lists(lengths: &[u64]) {
+        for (position, entries) in lengths.iter().enumerate() {
+            ParentKeys::<Test>::insert(
+                U256::from(1_000 + position as u64),
+                NetUid::from(1 + (position % 2) as u16),
+                parents(*entries),
+            );
+        }
+    }
+
+    /// Room for `count` lists of the longest that the index reads, and for no more.
+    fn room_for(count: u64) -> Weight {
+        let mut limit = pass_weight::<Test>();
+        for _ in 0..count {
+            limit.saturating_accrue(list_weight::<Test>(MAX_LEGACY_PARENTS));
+        }
+        limit
+    }
+
+    fn done() -> bool {
+        HasMigrationRun::<Test>::get(MIGRATION_NAME)
+    }
+
     #[test]
-    fn migration_measures_the_longest_list_of_parents_once() {
+    fn the_upgrade_starts_the_measurement_and_reads_no_list() {
         new_test_ext(1).execute_with(|| {
-            ParentKeys::<Test>::insert(U256::from(1_000), NetUid::from(1), parents(3));
-            ParentKeys::<Test>::insert(U256::from(1_001), NetUid::from(1), parents(129));
-            ParentKeys::<Test>::insert(U256::from(1_000), NetUid::from(2), parents(61));
+            lists(&[3, 129, 61]);
+            let db = <Test as frame_system::Config>::DbWeight::get();
 
-            let weight = migrate_measure_longest_parent_keys::<Test>();
+            assert_eq!(
+                kickoff_measure_longest_parent_keys::<Test>(),
+                db.reads_writes(3, 1)
+            );
 
+            assert_eq!(
+                ParentKeysScan::<Test>::get(),
+                Some(ParentKeysScanProgress {
+                    after: None,
+                    longest: 0,
+                    lists: 0
+                })
+            );
+            assert_eq!(LongestParentKeys::<Test>::get(), None);
+            assert!(!done());
+
+            // A second upgrade starts nothing new.
+            ParentKeysScan::<Test>::mutate(|progress| {
+                if let Some(progress) = progress {
+                    progress.lists = 2;
+                }
+            });
+            assert_eq!(kickoff_measure_longest_parent_keys::<Test>(), db.reads(3));
+            assert_eq!(
+                ParentKeysScan::<Test>::get().map(|progress| progress.lists),
+                Some(2)
+            );
+        });
+    }
+
+    #[test]
+    fn a_chain_with_the_measurement_from_its_genesis_starts_none() {
+        new_test_ext(1).execute_with(|| {
+            LongestParentKeys::<Test>::put(0);
+            kickoff_measure_longest_parent_keys::<Test>();
+            assert!(!ParentKeysScan::<Test>::exists());
+            assert_eq!(LongestParentKeys::<Test>::get(), Some(0));
+        });
+    }
+
+    #[test]
+    fn the_measurement_runs_in_parts_and_ends_with_the_longest_list() {
+        new_test_ext(1).execute_with(|| {
+            lists(&[3, 61, 129, 100, 7, 1, 99]);
+            kickoff_measure_longest_parent_keys::<Test>();
+
+            // Two lists a pass: seven lists need four passes, and the last one finds the end.
+            let limit = room_for(2);
+            let mut passes = 0;
+            while !done() {
+                let measured = ParentKeysScan::<Test>::get().unwrap().lists;
+                assert_eq!(measured, 2 * passes);
+                assert_eq!(LongestParentKeys::<Test>::get(), None);
+                let used = continue_measure_longest_parent_keys::<Test>(limit);
+                assert!(used.all_lte(limit), "{used:?} is more than {limit:?}");
+                assert!(used.proof_size() > 0);
+                passes += 1;
+                assert!(passes <= 4);
+            }
+
+            assert_eq!(passes, 4);
             assert_eq!(LongestParentKeys::<Test>::get(), Some(129));
-            assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
-            assert_eq!(
-                weight,
-                <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 2)
-            );
+            assert!(!ParentKeysScan::<Test>::exists());
 
-            // It runs once. A list that is written by hand afterwards is not measured: no
-            // call of the pallet writes a list that is longer than the limit.
-            ParentKeys::<Test>::insert(U256::from(1_002), NetUid::from(1), parents(300));
+            // It is done: a later pass only looks, and a later upgrade starts nothing.
             assert_eq!(
-                migrate_measure_longest_parent_keys::<Test>(),
-                <Test as frame_system::Config>::DbWeight::get().reads(1)
+                continue_measure_longest_parent_keys::<Test>(Weight::MAX),
+                look_weight::<Test>()
             );
+            kickoff_measure_longest_parent_keys::<Test>();
+            assert!(!ParentKeysScan::<Test>::exists());
             assert_eq!(LongestParentKeys::<Test>::get(), Some(129));
         });
     }
 
     #[test]
-    fn migration_measures_nothing_on_a_chain_without_parents() {
+    fn a_pass_without_room_for_one_list_changes_nothing() {
         new_test_ext(1).execute_with(|| {
-            assert_eq!(LongestParentKeys::<Test>::get(), None);
-            migrate_measure_longest_parent_keys::<Test>();
-            assert_eq!(LongestParentKeys::<Test>::get(), Some(0));
-            assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
+            lists(&[3, 61]);
+            kickoff_measure_longest_parent_keys::<Test>();
+            let started = ParentKeysScan::<Test>::get();
+
+            // Less than the pass itself needs: nothing is read.
+            let overhead = pass_weight::<Test>();
+            for limit in [
+                Weight::zero(),
+                Weight::from_parts(overhead.ref_time() - 1, u64::MAX),
+                Weight::from_parts(u64::MAX, overhead.proof_size() - 1),
+            ] {
+                assert_eq!(
+                    continue_measure_longest_parent_keys::<Test>(limit),
+                    Weight::zero()
+                );
+            }
+            // Room for the pass, and one unit short of room for a list, in time or in proof.
+            let one = room_for(1);
+            for limit in [
+                Weight::from_parts(one.ref_time() - 1, u64::MAX),
+                Weight::from_parts(u64::MAX, one.proof_size() - 1),
+            ] {
+                let used = continue_measure_longest_parent_keys::<Test>(limit);
+                assert!(used.all_lte(limit));
+                assert_eq!(ParentKeysScan::<Test>::get(), started);
+            }
+            assert!(!done());
+        });
+    }
+
+    #[test]
+    fn lists_that_change_between_passes_do_not_stop_the_measurement() {
+        new_test_ext(1).execute_with(|| {
+            lists(&[3, 61, 129, 100, 7]);
+            kickoff_measure_longest_parent_keys::<Test>();
+            continue_measure_longest_parent_keys::<Test>(room_for(2));
+            let progress = ParentKeysScan::<Test>::get().unwrap();
+            assert_eq!(progress.lists, 2);
+
+            // The list that the scan stopped at is removed, and every other list changes: a
+            // list within the limit can grow to the limit, and a longer one can only shrink.
+            let stopped_at = progress.after.unwrap();
+            for (hotkey, netuid) in ParentKeys::<Test>::iter_keys().collect::<Vec<_>>() {
+                if ParentKeys::<Test>::hashed_key_for(hotkey, netuid) == stopped_at {
+                    ParentKeys::<Test>::remove(hotkey, netuid);
+                } else {
+                    ParentKeys::<Test>::mutate(hotkey, netuid, |list| {
+                        *list = parents(if list.len() > 100 { 120 } else { 100 });
+                    });
+                }
+            }
+
+            while !done() {
+                continue_measure_longest_parent_keys::<Test>(room_for(2));
+            }
+            // What it recorded is no less than any list that is longer than the limit now.
+            let longest_now = ParentKeys::<Test>::iter_values()
+                .map(|list| list.len())
+                .max()
+                .unwrap();
+            let recorded = LongestParentKeys::<Test>::get().unwrap() as usize;
+            assert!(recorded.max(100) >= longest_now);
+        });
+    }
+
+    #[test]
+    fn a_list_longer_than_the_index_reads_is_charged_for_what_it_is() {
+        new_test_ext(1).execute_with(|| {
+            let entries = MAX_LEGACY_PARENTS as u64 + 44;
+            lists(&[entries]);
+            kickoff_measure_longest_parent_keys::<Test>();
+
+            // Room for one list of the longest that the index reads. The list is longer, and
+            // nothing said so before it was read: the pass is charged for the whole list,
+            // which is more than its limit by what the list has above that length.
+            let limit = room_for(1);
+            let used = continue_measure_longest_parent_keys::<Test>(limit);
+            let excess = parents_bytes(entries) - parents_bytes(MAX_LEGACY_PARENTS as u64);
+            assert_eq!(used.ref_time(), limit.ref_time());
+            assert_eq!(used.proof_size(), limit.proof_size() + excess);
+            assert!(!done());
+
+            // The next pass finds the end. No index opens on this chain.
+            continue_measure_longest_parent_keys::<Test>(limit);
+            assert!(done());
+            assert_eq!(LongestParentKeys::<Test>::get(), Some(entries as u32));
+            assert!(!Pallet::<Test>::index_can_read_parents());
         });
     }
 }
