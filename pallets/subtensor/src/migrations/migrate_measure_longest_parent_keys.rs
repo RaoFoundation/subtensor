@@ -25,10 +25,15 @@ pub fn migrate_measure_longest_parent_keys<T: Config>() -> Weight {
         reads = reads.saturating_add(1);
         longest = longest.max(parents.len());
     }
-    log::info!("The longest list of parents has {longest} entries.");
 
     LongestParentKeys::<T>::put(u32::try_from(longest).unwrap_or(u32::MAX));
     HasMigrationRun::<T>::insert(&migration_name, true);
+    log::info!(
+        target: "runtime",
+        "Migration 'migrate_measure_longest_parent_keys' completed - the longest of {} lists of parents has {} entries.",
+        reads.saturating_sub(1),
+        longest
+    );
     T::DbWeight::get().reads_writes(reads, 2)
 }
 
