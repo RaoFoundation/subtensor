@@ -92,7 +92,8 @@
 //!
 //! - The admin sets two amounts for the bridge. The reserve ([`MessageReserve`]) is what
 //!   the hub sets aside for each message. The ceiling ([`MessageCeiling`]) is the most it
-//!   pays for one. Until they are set the bridge takes no order.
+//!   pays for one. Until they are set the bridge takes no order. The reserve is never
+//!   zero: it is what bounds the messages that have not left.
 //! - The account always holds the reserve for every message of the bridge that has not
 //!   left: in line or deferred. The hub queues a message only if that still holds with
 //!   the new message. With less, the hub does not take the bridge's next order: it stays
@@ -137,6 +138,9 @@
 //!    often a limit is sent.
 //! 9. The order slots of a bridge that are out are fewer than the places of its queue.
 //!    So an empty queue always has a place for a message of the order limit.
+//! 10. The reserve of a bridge is never zero. So every message that has not left, in line
+//!     or deferred, has TAO behind it in the bridge's account, and that bounds their
+//!     number.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -550,6 +554,9 @@ pub mod pallet {
         /// least stays free of them ([`Config::MaxOutbox`]), so that the hub can always
         /// queue a message of the order limit when the queue is empty.
         TooManyOrderSlots,
+        /// The reserve for a message cannot be zero: with no TAO behind each message,
+        /// nothing would bound the messages that have not left.
+        ZeroReserve,
     }
 
     #[pallet::hooks]
@@ -958,7 +965,9 @@ pub mod pallet {
         /// Sets what the hub pays the transport for one message to the spoke of `bridge`.
         ///
         /// - `reserve`: what the hub sets aside for each message that has not left. Set it
-        ///   above what the transport charges. Zero says that the hub sets nothing aside.
+        ///   above what the transport charges. Zero is refused: the reserve is what bounds
+        ///   the messages that have not left, and what a message of the order limit costs
+        ///   the account that asks for it.
         /// - `ceiling`: the most the hub pays for one message, at least `reserve`. What a
         ///   message costs above the reserve comes from what the bridge's account holds
         ///   beyond the reserves of those messages. It is the bound on what a wrong price
@@ -977,6 +986,7 @@ pub mod pallet {
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             Self::ensure_bridge_known(bridge)?;
+            ensure!(!reserve.is_zero(), Error::<T>::ZeroReserve);
             ensure!(ceiling >= reserve, Error::<T>::CeilingBelowReserve);
             ensure!(
                 Self::holds_reserve(bridge, reserve, Self::backed(bridge)),
@@ -1073,9 +1083,7 @@ pub mod pallet {
             Self::ensure_bridge_enabled(bridge)?;
             let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
             let price = MessageCeiling::<T>::get(bridge).max(reserve);
-            if !price.is_zero() {
-                Self::pay_for_messages(&who, bridge, price)?;
-            }
+            Self::pay_for_messages(&who, bridge, price)?;
             Self::enqueue(bridge, Message::OrderLimit { limit: 0 })?;
             ensure!(Self::order_slots(bridge) != 0, Error::<T>::NoSlotsToGrant);
             Ok(())
@@ -1243,6 +1251,10 @@ impl<T: Config> Pallet<T> {
                 "a bridge's order slots take every place of its queue"
             );
         }
+        ensure!(
+            MessageReserve::<T>::iter_values().all(|reserve| !reserve.is_zero()),
+            "a bridge's reserve for a message is zero"
+        );
         for (bridge, tail) in NextMessage::<T>::iter() {
             let head = NextOutbound::<T>::get(bridge);
             let places = tail

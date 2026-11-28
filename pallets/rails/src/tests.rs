@@ -861,6 +861,8 @@ fn an_exit_to_the_zero_address_fails() {
 #[test]
 fn the_stablecoin_minimum_counts_what_the_spoke_can_pay() {
     new_test_ext().execute_with(|| {
+        // An exit pays the bridge's reserve for its message, in TAO.
+        fund_tao(ALICE, UNIT);
         // One unit of USDC is 1,000 of the hub's units.
         settled(
             SpokeAsset::Stable,
@@ -924,11 +926,18 @@ fn gateway_tao() -> u64 {
 }
 
 /// The accounts of both bridges exist and can pay nothing: they hold the existential
-/// deposit, which an account keeps.
+/// deposit, which an account keeps, and none of what a test chain starts them with.
 fn open_message_accounts() {
     for bridge in SPOKES {
-        fund_tao(Rails::message_account(bridge), EXISTENTIAL_DEPOSIT);
+        set_tao(Rails::message_account(bridge), EXISTENTIAL_DEPOSIT);
         assert_eq!(budget(bridge), 0);
+    }
+}
+
+/// The accounts of both bridges do not exist: nobody paid into them yet.
+fn no_message_accounts() {
+    for bridge in SPOKES {
+        set_tao(Rails::message_account(bridge), 0);
     }
 }
 
@@ -1030,13 +1039,20 @@ fn a_bridge_takes_no_order_before_its_reserve_is_set() {
             Error::<Test>::MessagesNotFunded
         );
 
-        // Zero is a decision too: the hub pays this transport nothing.
-        set_reserve(BASE, 0);
+        // Zero is refused, whatever the ceiling: the reserve is the TAO behind each message
+        // that has not left, and with none nothing would bound those messages.
+        for ceiling in [0, RESERVE] {
+            assert_noop!(
+                Rails::set_message_reserve(RuntimeOrigin::root(), BASE, 0.into(), ceiling.into()),
+                Error::<Test>::ZeroReserve
+            );
+        }
+        set_reserve(BASE, 1);
         System::assert_last_event(
             Event::MessageReserveSet {
                 bridge: BASE,
-                reserve: 0.into(),
-                ceiling: 0.into(),
+                reserve: 1.into(),
+                ceiling: 1.into(),
             }
             .into(),
         );
@@ -1057,6 +1073,7 @@ fn a_bridge_takes_no_order_before_its_reserve_is_set() {
 #[test]
 fn anyone_pays_into_a_bridges_account() {
     new_test_ext().execute_with(|| {
+        no_message_accounts();
         fund_tao(ALICE, 10 * UNIT);
         let account = Rails::message_account(BASE);
         assert_ne!(account, Rails::message_account(ETHEREUM));
@@ -1165,6 +1182,7 @@ fn a_bridges_account_holds_the_reserve_for_each_queued_message() {
 #[test]
 fn a_bridges_account_keeps_the_existential_deposit() {
     new_test_ext().execute_with(|| {
+        no_message_accounts();
         set_reserve(BASE, RESERVE);
         // The first payment into an empty account: the existential deposit stays in it.
         fund(BASE, RESERVE);
@@ -2161,7 +2179,6 @@ fn a_new_gateway_is_paid_from_the_same_accounts() {
 #[test]
 fn message_accounts_hold_under_random_operations() {
     new_test_ext().execute_with(|| {
-        open_message_accounts();
         fund_tao(ALICE, 1_000 * UNIT);
         fund_tao(BOB, 1_000 * UNIT);
         // Each bridge brings in the stablecoin that the exits below take out.
@@ -2179,6 +2196,8 @@ fn message_accounts_hold_under_random_operations() {
                 deposit
             ));
         }
+        // From here on the accounts hold only what the steps below pay in.
+        open_message_accounts();
         let mut state = 0x9E37_79B9_7F4A_7C15u64;
         let mut next = move |bound: u64| {
             state ^= state << 13;
@@ -2289,7 +2308,9 @@ fn message_accounts_hold_under_random_operations() {
                             ceiling.into(),
                         )
                     };
-                    if budget(bridge) >= reserve * in_use {
+                    if reserve == 0 {
+                        assert_noop!(change(), Error::<Test>::ZeroReserve);
+                    } else if budget(bridge) >= reserve * in_use {
                         assert_ok!(change());
                     } else {
                         assert_noop!(change(), Error::<Test>::MessagesNotFunded);
@@ -3239,6 +3260,8 @@ fn admin_passes_over_an_order_that_cannot_be_delivered() {
 #[test]
 fn an_account_exits_tusd_to_the_stablecoin() {
     new_test_ext().execute_with(|| {
+        // An exit pays the bridge's reserve for its message, in TAO.
+        fund_tao(ALICE, UNIT);
         // The dollars came in through Base.
         settled(
             SpokeAsset::Stable,
@@ -3277,7 +3300,8 @@ fn an_account_exits_tusd_to_the_stablecoin() {
                 amount: 200 * UNIT,
                 destination: Destination::Stable { to: wallet() },
                 amount_out: 200 * UNIT,
-                fee: TaoBalance::from(0),
+                // The bridge's reserve for one message.
+                fee: TaoBalance::from(1),
             }
             .into(),
         );
@@ -3332,7 +3356,11 @@ fn an_account_wraps_tao_and_buys_alpha_tokens() {
             AlphaSupply::<Test>::get(netuid(CHUTES), BASE),
             10 * UNIT * ALPHA_PER_TAO
         );
-        assert_eq!(Balances::free_balance(ALICE), TaoBalance::from(51 * UNIT));
+        // Each of the two exits also paid the bridge's reserve for its message: one rao.
+        assert_eq!(
+            Balances::free_balance(ALICE),
+            TaoBalance::from(51 * UNIT - 2)
+        );
         assert_eq!(flush().len(), 2);
         assert_invariants();
     });
@@ -3603,7 +3631,9 @@ fn a_payment_from_bittensor_is_quoted_as_it_then_settles() {
                 quote
             ));
         }
-        // What would fail is quoted as its error.
+        // What would fail is quoted as its error. Bob can pay the reserve of the message,
+        // and has no tUSD.
+        fund_tao(BOB, UNIT);
         assert_eq!(
             Rails::quote_bridge_out(
                 &BOB,

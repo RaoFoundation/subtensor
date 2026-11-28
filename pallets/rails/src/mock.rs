@@ -57,6 +57,9 @@ pub const fn account(seed: u8) -> AccountId {
 /// One TAO, one tUSD, one alpha, one share or one gamma.
 pub const UNIT: u64 = 1_000_000_000;
 pub const EXISTENTIAL_DEPOSIT: u64 = 500;
+/// What the account of a bridge holds when a test starts: the smallest reserve for this
+/// many messages.
+pub const FREE_MESSAGES: u64 = 1_000_000;
 pub const TWAP_PERIOD: u32 = 10;
 pub const MAX_OUTBOX: u32 = 8;
 /// Anyone can defer a message that has been at the head of a queue for this many blocks.
@@ -353,6 +356,11 @@ pub fn fund_tao(who: AccountId, tao: u64) {
     Balances::set_balance(&who, held + TaoBalance::from(tao));
 }
 
+/// Gives `who` exactly `tao`.
+pub fn set_tao(who: AccountId, tao: u64) {
+    Balances::set_balance(&who, TaoBalance::from(tao));
+}
+
 pub fn fund_tusd(who: AccountId, tusd: u64) {
     assert_ok!(Tusd::mint(FAUCET, &who, tusd.into()));
 }
@@ -393,14 +401,19 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
         fund_tao(GATEWAY, EXISTENTIAL_DEPOSIT);
         assert_ok!(Rails::set_gateway(RuntimeOrigin::root(), Some(GATEWAY)));
         assert_ok!(Rails::set_guardian(RuntimeOrigin::root(), Some(GUARDIAN)));
-        // A transport that carries the hub's messages for nothing. The tests of who pays
-        // for a message set a reserve.
+        // A transport that carries the hub's messages for next to nothing: the smallest
+        // reserve, and an account that holds it a million times. The tests of who pays for
+        // a message set a reserve and pay in themselves.
         for bridge in [BASE, ETHEREUM] {
+            fund_tao(
+                Rails::message_account(bridge),
+                EXISTENTIAL_DEPOSIT + FREE_MESSAGES,
+            );
             assert_ok!(Rails::set_message_reserve(
                 RuntimeOrigin::root(),
                 bridge,
-                0.into(),
-                0.into()
+                1.into(),
+                1.into()
             ));
         }
 
