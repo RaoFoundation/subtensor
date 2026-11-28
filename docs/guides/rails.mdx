@@ -148,12 +148,22 @@ of the deferred ones.
 
 The contract on the other chain takes an order only if it holds an order slot. A slot
 is Bittensor's promise to answer one order: Bittensor has set aside what it needs to
-send that answer. Each order uses a slot, and the answer brings it back.
+send that answer.
 
-If the answers do not arrive, or nobody pays for them on Bittensor, the slots run out.
+Bittensor tells the contract how far its orders may go: the order limit. The contract
+takes the orders whose number is below the limit. Each order uses a slot, and its
+answer brings a limit that is one higher. The limit is a total, so one answer that is
+late or lost costs no slot: the next one says the same or more.
+
+If no answer arrives, or nobody pays for the answers on Bittensor, the slots run out.
 Then a deposit or a sale fails at once, and nothing is taken from the payer.
 `btcli bridge deposit` and `btcli bridge sell` say so before they send anything. Try
 again a little later.
+
+`btcli bridge list` shows the slots of each bridge that are out, and the most that
+can be. Anyone can have Bittensor send the limit by itself, with the call
+`Rails.grant_slots(bridge)`. The caller pays for that message: the bridge's ceiling,
+which is the most that Bittensor pays to send one message.
 
 ## tUSD
 

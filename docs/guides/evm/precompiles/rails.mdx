@@ -38,8 +38,10 @@ precompile emits no logs. The gateway contract emits the logs of an order.
 The hub keeps one queue of messages for each bridge, and one account of TAO for
 each bridge. The account pays to send that bridge's messages. It always holds
 the bridge's reserve (`Rails.MessageReserve`) for each message that has not
-left the hub, and for each order slot that is out (`Rails.OrderSlots`): the
-hub's promise to answer an order that the bridge's portal may still send.
+left the hub, and for each order slot that is out: the hub's promise to answer
+an order that the bridge's portal may still send. Those are the orders below
+the bridge's order limit (`Rails.OrderLimit`) that the hub has not taken yet
+(`Rails.NextOrder`).
 
 `ackOutbound(bridge, nonce, paid)` takes a message out of the hub and moves
 `paid` from that bridge's account to the caller. The message is the head of

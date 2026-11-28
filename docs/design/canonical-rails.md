@@ -75,6 +75,8 @@ are no tUSD/alpha pools.
 - **Order slot**: the hub's promise to answer one order. The hub has set aside a place in
   its queue and the transport's charge for that answer. A portal takes an order only if
   it holds a slot.
+- **Order limit**: how the hub tells a portal its slots. The portal sends the orders
+  whose number is below the limit. The limit is a total that only rises.
 - **tUSD**: the dollar on Bittensor. One tUSD exists for each dollar of stablecoin that a
   vault holds.
 - **Canonical TAO**: a token on a spoke. One token is one TAO in the hub's reserve.
@@ -165,10 +167,10 @@ empty before and after each order.
 An order fails as a whole, and stays with the transport for a new attempt, only if the
 hub is paused, the portal is unknown, its bridge is disabled, or the order is out of
 sequence. In each case what the payer locked stays on the spoke. The hub never lacks
-room for an order's answer: the portal used an order slot for the order, and the hub
-set aside the place and the reserve for the answer when it gave the slot (see "Order
-slots"). An order from a portal that used no slot is taken only if its answer has room
-all the same.
+room for an order's answer: the order is below the bridge's order limit, so it used an
+order slot, and the hub set aside the place and the reserve for the answer when it gave
+the slot (see "Order slots"). An order that is not below the limit used no slot: it is
+taken only if its answer has room all the same.
 
 Nothing that happens to an answer on its way out can fail an order. The gateway
 settles an order in one transaction, and hands answers to the transport in others (see
@@ -259,42 +261,67 @@ holds an order slot. A slot is the hub's promise to answer one order: the hub ha
 aside a place in the bridge's queue and a reserve in the bridge's account for that
 answer.
 
+The hub does not send the portal a number of new slots. It sends an **order limit**:
+the portal may send the orders whose number is below it.
+
+- The hub keeps the limit of each bridge (`Rails.OrderLimit`). The slots that are out
+  are the orders below the limit that the hub has not taken yet: the limit less
+  `Rails.NextOrder`. The portal holds them, or the limit that gives them is on its way
+  to the portal, or an order that used one is on its way to the hub. When the hub
+  takes an order, the place and the reserve of its slot become those of its answer.
 - Root sets how many slots can be out for a bridge at one time
   (`Rails.set_max_order_slots`). It is the most orders that the portal can have on
   their way before an answer arrives.
-- The hub gives slots with its messages. Each payment that it queues for the portal
-  takes along the slots that the portal is missing, as far as the queue has places and
-  the account holds reserves for them. In the usual case an order uses a slot, and its
-  answer brings the slot back.
-- An order that pays out on Bittensor has no answer, so its slot does not come back by
-  itself. The next payment to the portal brings it. When at most half of the slots are
-  out and no payment is on its way, anyone calls `Rails.grant_slots(bridge)`: the hub
-  sends the missing slots in a message of their own.
-- The portal counts its slots (`Portal.orderSlots`) and uses one for each order.
-  Without one, a deposit or a sale reverts with `NoOrderSlot`. The vault takes nothing
-  and the token burns nothing.
-- The hub counts the slots that are out (`Rails.OrderSlots`): at the portal, on their
-  way to it, or used by an order that the hub has not taken yet. When the hub takes an
-  order, the place and the reserve of its slot become those of its answer.
+- The hub raises the limit when it queues a payment for the portal: by the slots that
+  are missing, as far as the queue has places and the account holds reserves for them.
+  The payment takes the limit along. In the usual case an order uses a slot, and its
+  answer brings a limit that is one higher.
+- The hub never lowers the limit. Lowering the most slots takes none back.
+- The portal keeps the highest limit that a message of the hub has brought
+  (`Portal.orderLimit`). Its slots are the orders below that limit that it has not
+  sent (`Portal.orderSlots`). Without a slot, a deposit or a sale reverts with
+  `NoOrderSlot`. The vault takes nothing and the token burns nothing.
+- An order that pays out on Bittensor has no answer, so no message brings a higher
+  limit for it. The next payment to the portal does. When no payment is on its way,
+  anyone calls `Rails.grant_slots(bridge)`: the hub raises the limit as far as it can
+  and sends it in a message of its own. The caller pays the bridge's ceiling for that
+  message: the most that the hub pays the transport for one.
+
+The limit is a total, and that is why a message cannot lose a slot. An earlier build
+sent a number of new slots with each message. If that message stayed deferred, or the
+portal could not carry it out, the slots were in no message that could arrive: the
+portal had none, the hub counted them all as out, and the hub gave no more. Now every
+later message says the limit as it is then. The portal needs one of them to arrive,
+not each of them, and not in order. A message that arrives late, or that says a limit
+again, changes nothing: no slot counts twice.
 
 What follows from this:
 
 - Every order that a portal sends has its answer paid for, whether the hub settles the
   order or refunds it.
-- If the hub's messages do not leave, the slots that they carry do not come back. That
-  is the case when the transport charges more than is paid, when it refuses messages,
-  and when no keeper runs. The portal then runs out of slots and takes no more orders.
-- If nobody pays into the bridge's account, the hub can give fewer slots back with
-  each answer. The portal ends with none.
+- The portal never holds a slot that the hub does not count. Its limit is at most the
+  hub's.
+- If none of the hub's messages leaves, no limit reaches the portal. That is the case
+  when the transport charges more than is paid, when it refuses messages, and when no
+  keeper runs. The portal then runs out of slots and takes no more orders.
+- If nobody pays into the bridge's account, the hub can add fewer slots with each
+  answer. The portal ends with none.
 - In each of these cases the payers keep their funds on the spoke. The portal takes
-  orders again when answers arrive, or when someone pays in and the hub sends slots.
+  orders again when one message of the hub with the limit arrives.
 
-An example with a reserve of 0.001 TAO and four slots. The account holds 0.004 TAO and
-the portal holds four slots. Four orders arrive, and the transport's charge rises
-above what the hub pays. The four answers are deferred, and each still carries the
-slot that it would bring back. The portal holds no slot: a fifth deposit reverts, and
-the payer keeps the USDC. Root raises the ceiling, or someone pays the difference. The
-answers leave, the slots arrive with them, and the portal takes orders again.
+An example with a reserve of 0.001 TAO and four slots. The portal has sent orders 0 to
+9, and the limit is 14. Four orders arrive, numbers 10 to 13, and the transport's
+charge rises above what the hub pays. The hub raises the limit with each answer, to 18
+at the last one. The four answers are deferred, so the portal still has the limit 14:
+it holds no slot. A fifth deposit reverts, and the payer keeps the USDC. Root raises
+the ceiling, or someone pays the difference for the last answer alone. That answer
+says 18, and the portal holds four slots, whenever the other three arrive.
+
+A second example. The hub's answer to an order pays USDC to an address that the issuer
+of the stablecoin blocks. The transfer fails each time, so the portal never carries
+that message out, and never reads its limit. The next payment says a higher limit, and
+the portal has every slot. If no payment follows, a keeper sees that the hub's limit
+has not arrived, and calls `Rails.grant_slots`: the message says the limit again.
 
 A deferred message takes no place in the queue. It holds its reserve in the account of
 the bridge, as every message does that has not left, and that is the bound on their
@@ -362,6 +389,10 @@ sets the TAO for a message aside before it takes the order:
 - **A payment through `Rails.bridge_out`** pays the reserve in TAO into the account of
   its bridge, on top of what it sends. What the transport does not charge of it stays
   in that account.
+- **A message of the order limit alone** is paid for by whoever asks for it:
+  `Rails.grant_slots` moves the ceiling from the caller into the account of the
+  bridge. No payment stands behind such a message, so it brings the most that it can
+  cost: nobody can spend the account's TAO on messages that say nothing new.
 
 So a message that the hub queued can always leave at a charge up to the reserve,
 whatever the messages before it cost. A shortage of one bridge stops only the new
@@ -405,6 +436,13 @@ The rule runs again for one index per block at most, and for each index at most 
 per childkey cooldown: the time an ordinary parent waits to change its children. The
 children take effect at once, because the rule reads consensus results and no owner
 chooses.
+
+The rule runs in the idle part of a block. That step has two weights, each with
+execution time and storage proof, and each from a benchmark: the step at its worst
+(`refresh_index`), and the step when the index on turn is not due
+(`index_refresh_scan`). The step reads nothing unless the block has room for the worst
+case in both, and it reports the one that applies. At its worst the rule orders 2,500
+validators, reads the parents of 32 candidates, and replaces 8 children.
 
 An index hotkey differs from an ordinary hotkey in four ways only:
 
@@ -492,8 +530,9 @@ block.
 - `Portal` (UUPS, upgradeable). It holds no stablecoin and no tokens, and it takes no
   approvals. It numbers the orders, sends them, and carries out the hub's answers.
   Each answer is carried out one time. It takes an order only while it holds an order
-  slot (`orderSlots`). It holds only the answer fees, in the chain's coin, until
-  `sweepFees` sends them to their recipient.
+  slot: while its next order is below the highest order limit that the hub has sent
+  (`orderLimit`, `orderSlots`). It holds only the answer fees, in the chain's coin,
+  until `sweepFees` sends them to their recipient.
 - `CanonicalTao` and `AlphaToken` (not upgradeable). Only the portal mints, when the
   hub says so. Only a holder burns, by calling `sell` on the token. The portal cannot
   take tokens from anyone.
@@ -550,8 +589,8 @@ Both directions use the Solidity ABI encoding. The contracts never read SCALE.
 `precompiles/src/rails_wire.rs` is the only code that converts. An order is 12 words
 and has exactly one valid encoding: a field that its kind does not use must be zero.
 The first word is a version. The hub sends three kinds of message: a payment (11 words,
-the last one the order slots that it brings), the registration of a token, and order
-slots alone (3 words). The Rust and the Solidity tests share golden vectors.
+the last one the order limit of its bridge), the registration of a token, and the
+order limit alone (3 words). The Rust and the Solidity tests share golden vectors.
 
 ## 4. Flows
 
@@ -560,15 +599,17 @@ slots alone (3 words). The Rust and the Solidity tests share golden vectors.
 1. The payer approves the vault for USDC, one time.
 2. The payer calls `Vault.deposit(amount, destination, minOut, deadline)`. The vault
    takes the USDC and tells the portal.
-3. The portal uses an order slot and sends order `n` through the transport. Without a
-   slot the whole call reverts, and the payer keeps the USDC.
+3. The portal uses an order slot and sends order `n` through the transport: `n` is
+   below its order limit. Without a slot the whole call reverts, and the payer keeps
+   the USDC.
 4. The transport's security module verifies the message on Bittensor. The gateway
    calls the precompile.
 5. The hub mints tUSD, swaps it for TAO in the canonical pool, stakes the TAO at the
    subnet's index hotkey, counts the new shares, and queues the answer.
 6. A keeper calls `Gateway.flush` for the bridge. The gateway pays the transport from
    the account of the bridge and hands it the answer.
-7. The portal mints the alpha token to the payer, and has its order slot back.
+7. The portal mints the alpha token to the payer. The answer says an order limit that
+   is one higher, so the portal has a slot again.
 
 On the local rig this takes about 10 seconds.
 
@@ -606,8 +647,23 @@ refund. The vault releases the same USDC to the payer. The receipt names the rea
 3. Someone pays into the account of the bridge, or root raises the ceiling. Or the
    charge falls. Then a keeper calls `Gateway.send` for the message, and it leaves.
 4. Or anyone calls `Gateway.send` for the message and pays the difference.
-5. While the answers wait, the order slots that they carry are not at the portal. When
-   the portal has used its last slot, it takes no order: the payer keeps the funds.
+5. While the answers wait, the order limit that they carry does not reach the portal.
+   When the portal has used its last slot, it takes no order: the payer keeps the
+   funds. The newest answer says the highest limit: when that one arrives, the portal
+   has all its slots.
+
+### An order limit that does not arrive
+
+1. The hub raises the limit of a bridge and writes it in a message. That message is
+   deferred, or the portal cannot carry it out.
+2. The hub counts the new slots as out. The portal does not have them.
+3. Any later payment to the portal says the limit as it is then. When one arrives, the
+   portal has every slot that the hub counts.
+4. If no payment follows, anyone calls `Rails.grant_slots(bridge)` and pays the ceiling
+   of the bridge for one message. The hub sends the limit alone. A keeper does this
+   when the portal is short of slots and the hub's limit has not arrived for some time.
+5. If the first message arrives later, it changes nothing: the portal keeps the
+   highest limit.
 
 ### A payment larger than the vault's allowance
 
@@ -633,7 +689,8 @@ refund. The vault releases the same USDC to the payer. The receipt names the rea
 | Route of a bridge (hub) | set when the bridge is added | nobody, after that |
 | TAO in the message account of a bridge (hub) | none until someone pays in | anyone pays in |
 | Queue of a bridge | 1,024 places: for its messages in line and for the answers that its order slots allow. Deferred messages do not count | runtime constant |
-| Order slots of a bridge (hub) | none until set: the portal takes no order | root |
+| Order slots of a bridge that are out at one time (hub) | none until set: the portal takes no order | root |
+| Order limit of a bridge (hub) | 0. The hub raises it as far as the slots, the queue and the account allow, and never lowers it | the hub |
 | Blocks at the head of a queue before anyone can defer a message | 300, one hour | runtime constant |
 
 | Switch | Who turns it off | Who turns it on |
@@ -783,7 +840,8 @@ Jacob holds the multisig and the guardian keys at the start.
     aside the place and the reserve for an answer first, and tells the portal: that is
     a slot. The portal takes no order without one. So a shortage stops orders where
     the payer still holds the funds. The cost is a counter on each side, one field in
-    the hub's payments and one new kind of message.
+    the hub's payments and one new kind of message. Decision 39 says what the field
+    carries.
 38. **Anyone defers a message that stays at the head of a queue.** A message that the
     transport refuses must not hold the messages behind it for ever, and root must
     not be the only way out. A caller of the gateway cannot be given the right to
@@ -791,6 +849,35 @@ Jacob holds the multisig and the guardian keys at the start.
     fails. So the hub goes by time. A message that the gateway can hand over leaves
     within blocks. One that has been the head for 300 blocks may be deferred by
     anyone. It keeps its reserve, and it leaves when the gateway can send it.
+39. **The hub sends an order limit, not a number of slots.** The first build of the
+    slots sent a count with each message: "take this many more orders". A count is
+    lost with its message. If the message stayed deferred, or the portal could not
+    carry it out, the portal had no slot while the hub counted all of them as out,
+    and the hub sent no more. Now the hub sends a total that only rises: "send the
+    orders below this number". Every payment says it, the portal keeps the highest,
+    and the messages can arrive in any order, late, twice or not at all. This is how
+    QUIC limits streams, for the same reason. The cost is that the hub's count of
+    slots is a difference of two numbers and not a number in storage.
+40. **Who asks for the order limit alone pays for that message.** The first build let
+    anyone have the hub send slots at the cost of the bridge's account, but only while
+    at most half of the slots were out. That rule kept spam off the account. It also
+    refused the one case that needs the call most: the hub counts all slots as out,
+    and their message has not arrived. The hub cannot see what arrived. So the call is
+    open at any time, and the caller pays for its message into the bridge's account.
+    The price is the bridge's ceiling, the most that the hub pays the transport for
+    one message, and not the reserve as for an exit: an exit moves funds, and this
+    message moves none, so it must not be able to cost the account anything. The
+    operator, who collects the answer fees on the spoke, loses nothing: the account
+    is the one that those fees fill.
+41. **The idle step for index hotkeys is admitted and charged by a benchmark.** The
+    first build checked the block's room against a count of reads and writes. That
+    weight has no storage proof, so the step could start with no proof budget left,
+    and report none. Now two benchmarks give the weight of the step, with time and
+    proof: at its worst, and when the index on turn is not due. Until reference
+    hardware measures them, both are conservative envelopes of measured calls, as the
+    other unmeasured weights of the subtensor pallet are. An order never refreshes an
+    index, so the weight that an order adds for staking no longer counts a refresh:
+    opening a market adds its own.
 
 ## 9. Room for what is not built
 
@@ -830,14 +917,17 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
   charge. Pay into the account of the bridge before the bridge is enabled: the
   reserves for the order slots, and TAO to spare for the charges themselves.
 - For each bridge, set the order slots (`Rails.set_max_order_slots`) and have the hub
-  send them (`Rails.grant_slots`). The portal takes no order before they arrive.
+  send the order limit (`Rails.grant_slots`, which costs the caller the bridge's
+  ceiling). The portal takes no order before the limit arrives.
 - Check the route of each bridge before it is added. It cannot change.
 - Send the gateway's account the existential deposit before root names it as the
   gateway.
 - Run a keeper and the oracle feed. Without a keeper no message leaves the hub: the
   keeper calls `Gateway.flush` when messages wait, and `Gateway.send` for a deferred
-  message when the hub pays for it. It has the hub send order slots when a portal is
-  short of them, and it defers a message that stays at the head of a queue. Watch what
+  message when the hub pays for it. It has the hub send the order limit when a portal
+  is short of slots and no message brings them, and it defers a message that stays at
+  the head of a queue. The keeper's account needs TAO for that: the bridge's ceiling
+  for each message of the limit that it asks for. Watch what
   the keeper reports: deferred messages, and a message that the gateway cannot hand
   over. Section 11 of `AUDIT.md` says who acts on each. Pay the answer fees into the
   account of their bridge (`Rails.fund_messages`). Do not send TAO to the gateway
