@@ -101,9 +101,10 @@ export default function Page() {
             pool takes no swap, and no subnet has an index hotkey.
           </p>
           <p>
-            The upgrade runs one migration. It reads every list of childkey parents once and records
-            the length of the longest. An index hotkey reads the lists of the validators that it may
-            lend to, and this number bounds that work.
+            The upgrade starts one measurement. In the idle time of the next blocks, the chain reads
+            every list of childkey parents once and records the length of the longest. An index
+            hotkey reads the lists of the validators that it may lend to, and this number bounds
+            that work. No index hotkey opens before the measurement ends.
           </p>
         </section>
 
