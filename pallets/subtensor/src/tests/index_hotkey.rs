@@ -4,6 +4,7 @@
     clippy::unwrap_used
 )]
 
+use codec::Encode;
 use frame_support::{assert_noop, assert_ok, weights::Weight};
 use sp_core::U256;
 use sp_runtime::PerU16;
@@ -11,8 +12,12 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, NetUidStorageIndex, TaoBala
 
 use super::mock::*;
 use crate::staking::index_hotkey::{
-    MAX_INDEX_CANDIDATES, MAX_INDEX_CHILD_PROPORTION, MAX_INDEX_CHILDREN,
+    INDEX_REFRESH_PROOF_BOUND, INDEX_REFRESH_READS, INDEX_REFRESH_WRITES, INDEX_SCAN_PROOF_BOUND,
+    INDEX_SCAN_READS, MAX_INDEX_CANDIDATES, MAX_INDEX_CHILD_PROPORTION, MAX_INDEX_CHILDREN,
+    MAX_INDEX_SUBNETS, PROOF_PATH_BYTES,
 };
+use crate::staking::set_children::MAX_PARENTS_PER_CHILD;
+use crate::subnets::mechanism::NULL_UID_BUDGET;
 use crate::weights::WeightInfo;
 use crate::*;
 
@@ -349,6 +354,62 @@ fn rule_reads_only_the_length_of_a_list_of_parents_from_before_the_limit() {
 }
 
 #[test]
+fn a_refresh_rewrites_no_list_of_parents_that_is_longer_than_the_limit() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = subnet();
+        let index = SubtensorModule::index_hotkey(netuid);
+        epoch_result(netuid, &[900, 800]);
+        assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
+        let children = children_of_index(netuid);
+        assert_eq!(children.len(), 2);
+
+        // No call of the pallet makes a list longer than the limit, and the index takes
+        // a child only if its list has room. This state is written directly: a child of
+        // the index whose list of parents is longer than the limit.
+        let mut long: Vec<(u64, U256)> =
+            (1..=150u64).map(|parent| (1, U256::from(parent))).collect();
+        long.push((MAX_INDEX_CHILD_PROPORTION, index));
+        ParentKeys::<Test>::insert(validator(0), netuid, long.clone());
+
+        // The rule would now replace that child. The refresh changes nothing: not the
+        // index's children, not the long list, and not the list of the child that would
+        // have joined.
+        epoch_result(netuid, &[0, 800, 700]);
+        System::set_block_number(9);
+        SubtensorModule::refresh_index(netuid);
+        assert_eq!(children_of_index(netuid), children);
+        assert_eq!(ParentKeys::<Test>::get(validator(0), netuid), long);
+        assert!(ParentKeys::<Test>::get(validator(2), netuid).is_empty());
+        assert_eq!(IndexRefreshedAt::<Test>::get(netuid), 9);
+    });
+}
+
+/// The bounds on the storage proof of the idle step are sums of what the step reads. This
+/// encodes each of those values at its largest and adds them up.
+#[test]
+fn the_proof_bounds_of_the_idle_step_cover_every_value_at_its_largest() {
+    let account = U256::MAX;
+    let relations = |entries: usize| vec![(u64::MAX, account); entries];
+    let uids = usize::from(NULL_UID_BUDGET);
+    let subnets = vec![NetUid::from(u16::MAX); MAX_INDEX_SUBNETS as usize].encoded_size();
+    // The block of the last refresh, the cooldown, and whether the subnet exists.
+    let look = subnets + 2 * u64::MAX.encoded_size() + true.encoded_size();
+    assert!(INDEX_SCAN_PROOF_BOUND >= look as u64 + INDEX_SCAN_READS * PROOF_PATH_BYTES);
+
+    let values = look
+        + vec![PerU16::one(); uids].encoded_size()
+        + vec![true; uids].encoded_size()
+        + MAX_INDEX_CANDIDATES * (account.encoded_size() + PerU16::one().encoded_size())
+        + (MAX_INDEX_CANDIDATES + MAX_INDEX_CHILDREN) * relations(MAX_PARENTS_PER_CHILD).encoded_size()
+        + relations(MAX_INDEX_CHILDREN).encoded_size()
+        // The highest delegate take and the two lowest childkey takes.
+        + 3 * PerU16::one().encoded_size();
+    assert!(INDEX_REFRESH_PROOF_BOUND >= values as u64 + INDEX_REFRESH_READS * PROOF_PATH_BYTES);
+    // The accounts of the runtime are 32 bytes, as this one is.
+    assert_eq!(account.encoded_size(), 32);
+}
+
+#[test]
 fn rule_examines_a_bounded_number_of_validators() {
     new_test_ext(1).execute_with(|| {
         let netuid = subnet();
@@ -515,14 +576,14 @@ fn idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof() {
         // Both weights count time and storage proof, and the worst case covers the look.
         assert!(scan.ref_time() > 0 && scan.proof_size() > 0);
         assert!(refresh.all_gte(scan));
-        // The worst case is no less than its storage accesses by count: the look, the
-        // two vectors of the epoch, five reads for each candidate, and the child and
-        // parent lists rewritten on both sides.
-        let candidates = MAX_INDEX_CANDIDATES as u64;
-        let children = MAX_INDEX_CHILDREN as u64;
-        let counted = <Test as frame_system::Config>::DbWeight::get()
-            .reads_writes(8 + 5 * candidates + 4 * children, 3 + 2 * children);
+        // Each weight is no less than the step's own bound: its storage accesses by
+        // count, and a storage proof of every value that it reads at its largest.
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        let counted = db.reads_writes(INDEX_REFRESH_READS, INDEX_REFRESH_WRITES);
         assert!(refresh.ref_time() >= counted.ref_time());
+        assert!(refresh.proof_size() >= INDEX_REFRESH_PROOF_BOUND);
+        assert!(scan.ref_time() >= db.reads(INDEX_SCAN_READS).ref_time());
+        assert!(scan.proof_size() >= INDEX_SCAN_PROOF_BOUND);
 
         // No index is open: the step looks, and no more.
         assert_eq!(SubtensorModule::process_index_refresh(Weight::MAX), scan);

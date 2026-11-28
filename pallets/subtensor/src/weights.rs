@@ -45,13 +45,31 @@ pub trait WeightInfo {
     fn transfer_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(10, 3)) }
     /// The idle step for index hotkeys at its worst: the index on turn is due, the rule
     /// walks all of its candidates, and every child is replaced. Conservative envelope
-    /// until reference measurement: a registration reads and writes several times what
-    /// the step does, by the count that `tests/index_hotkey.rs` checks.
-    fn refresh_index() -> Weight { Self::register() }
+    /// until reference measurement. It is at least the step's own bound: its storage
+    /// accesses by count, and a storage proof of every value that it reads at its
+    /// largest (`staking/index_hotkey.rs`). And it is at least a registration, a
+    /// measured call that does several times the work, for the execution time.
+    fn refresh_index() -> Weight {
+        Self::register().max(
+            Weight::from_parts(0, crate::staking::index_hotkey::INDEX_REFRESH_PROOF_BOUND)
+                .saturating_add(RocksDbWeight::get().reads_writes(
+                    crate::staking::index_hotkey::INDEX_REFRESH_READS,
+                    crate::staking::index_hotkey::INDEX_REFRESH_WRITES,
+                )),
+        )
+    }
     /// The idle step for index hotkeys when the index on turn is not due. Conservative
-    /// envelope until reference measurement: the call that schedules children reads the
-    /// step's four entries and more.
-    fn index_refresh_scan() -> Weight { Self::set_children(1) }
+    /// envelope until reference measurement: at least the step's four reads and the
+    /// storage proof of what they read at its largest, and at least the measured call
+    /// that schedules children, for the execution time.
+    fn index_refresh_scan() -> Weight {
+        Self::set_children(1).max(
+            Weight::from_parts(0, crate::staking::index_hotkey::INDEX_SCAN_PROOF_BOUND)
+                .saturating_add(
+                    RocksDbWeight::get().reads(crate::staking::index_hotkey::INDEX_SCAN_READS),
+                ),
+        )
+    }
 
 	fn feed_tao_usd_price() -> Weight;
 	fn mint_gamma() -> Weight;

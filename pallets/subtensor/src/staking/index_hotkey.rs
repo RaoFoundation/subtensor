@@ -16,6 +16,8 @@
 //! - nobody can register it, own it by registration, swap to it or make it a child.
 
 use super::*;
+use crate::staking::set_children::MAX_PARENTS_PER_CHILD;
+use crate::subnets::mechanism::NULL_UID_BUDGET;
 use crate::weights::WeightInfo;
 use frame_support::{PalletId, weights::Weight};
 use sp_runtime::{PerU16, traits::AccountIdConversion};
@@ -35,6 +37,61 @@ pub const MAX_INDEX_CANDIDATES: usize = 32;
 
 /// The most subnets that can have an index hotkey.
 pub const MAX_INDEX_SUBNETS: u32 = 1_024;
+
+/// The storage reads of the idle step when the index on turn is not due: the list of
+/// index subnets, the subnet, the time of the last refresh and the cooldown.
+pub const INDEX_SCAN_READS: u64 = 4;
+
+/// The storage reads of the idle step at its worst, by count: the four of the look, the
+/// two vectors of the epoch, the index's children and the highest delegate take, five
+/// for each candidate (its key, its list of parents, its take and the two lowest takes),
+/// and four for each child that leaves or joins.
+pub const INDEX_REFRESH_READS: u64 =
+    INDEX_SCAN_READS + 4 + 5 * MAX_INDEX_CANDIDATES as u64 + 4 * MAX_INDEX_CHILDREN as u64;
+
+/// The storage writes of the idle step at its worst: the index's lists of children and of
+/// parents, the time of the refresh, and the list of parents of each child that leaves
+/// and of each that joins.
+pub const INDEX_REFRESH_WRITES: u64 = 3 + 2 * MAX_INDEX_CHILDREN as u64;
+
+/// What the benchmark tool allows for the trie path of one storage read, in bytes: five
+/// branch nodes of 495 bytes, as in a map of a million entries.
+pub const PROOF_PATH_BYTES: u64 = 5 * 495;
+
+/// The bytes of one entry of a list of children or of parents: a proportion and an
+/// account of 32 bytes.
+const RELATION_BYTES: u64 = 8 + 32;
+
+/// The bytes of a list of parents at its limit.
+const PARENTS_BYTES: u64 = 4 + MAX_PARENTS_PER_CHILD as u64 * RELATION_BYTES;
+
+/// The bytes of the list of index subnets at its longest: two for each netuid.
+const INDEX_SUBNETS_BYTES: u64 = 4 + 2 * MAX_INDEX_SUBNETS as u64;
+
+/// The most bytes of storage proof that the idle step needs when the index on turn is
+/// not due: the values that it reads, at their largest, and the trie path of each read.
+pub const INDEX_SCAN_PROOF_BOUND: u64 =
+    INDEX_SUBNETS_BYTES + 3 * 8 + INDEX_SCAN_READS * PROOF_PATH_BYTES;
+
+/// The most bytes of storage proof that the idle step needs at its worst: every value
+/// that it reads, at its largest, and the trie path of each read.
+///
+/// - the list of index subnets, at its longest;
+/// - the dividends (two bytes for each UID) and the permits (one) of a subnet with the
+///   most UIDs;
+/// - the key (32 bytes) and the take of each candidate;
+/// - a list of parents at its limit for each candidate and for each child that the index
+///   has. The step rewrites no longer list, and of a longer list of a candidate it
+///   decodes the length only;
+/// - the index's list of children, and the small values: the takes and the times.
+pub const INDEX_REFRESH_PROOF_BOUND: u64 = INDEX_SUBNETS_BYTES
+    + (4 + 2 * NULL_UID_BUDGET as u64)
+    + (4 + NULL_UID_BUDGET as u64)
+    + MAX_INDEX_CANDIDATES as u64 * (32 + 2)
+    + (MAX_INDEX_CANDIDATES + MAX_INDEX_CHILDREN) as u64 * PARENTS_BYTES
+    + (4 + MAX_INDEX_CHILDREN as u64 * RELATION_BYTES)
+    + 8 * 8
+    + INDEX_REFRESH_READS * PROOF_PATH_BYTES;
 
 impl<T: Config> Pallet<T> {
     /// The index hotkey of `netuid`: an account of this pallet that has no key.
@@ -148,7 +205,7 @@ impl<T: Config> Pallet<T> {
                 continue;
             };
             let parents = ParentKeys::<T>::decode_len(&hotkey, netuid).unwrap_or_default();
-            let has_room = parents < crate::staking::set_children::MAX_PARENTS_PER_CHILD
+            let has_room = parents < MAX_PARENTS_PER_CHILD
                 || current.iter().any(|(_, child)| *child == hotkey);
             if has_room
                 && !Self::is_index_hotkey(&hotkey)
@@ -175,6 +232,11 @@ impl<T: Config> Pallet<T> {
     /// Sets the children of the index hotkey of `netuid` to what the rule gives now. They
     /// take effect at once: the rule reads consensus outputs, so there is no owner's choice
     /// for nominators to wait out.
+    ///
+    /// A change rewrites the list of parents of every child that leaves, stays or joins.
+    /// The index takes a child only if the child's list has room, and no list grows
+    /// beyond [`MAX_PARENTS_PER_CHILD`], so each of those lists is within the limit. The
+    /// refresh does not rely on that: if one of them is longer, it changes nothing.
     pub fn refresh_index(netuid: NetUid) {
         let index = Self::index_hotkey(netuid);
         let children = Self::index_children(netuid);
@@ -182,7 +244,10 @@ impl<T: Config> Pallet<T> {
         let mut wanted = children.clone();
         current.sort();
         wanted.sort();
-        if current != wanted {
+        let within_the_limit = current.iter().chain(wanted.iter()).all(|(_, child)| {
+            ParentKeys::<T>::decode_len(child, netuid).unwrap_or_default() <= MAX_PARENTS_PER_CHILD
+        });
+        if current != wanted && within_the_limit {
             Self::persist_pending_chidren_ok(netuid, &index, &children);
         }
         IndexRefreshedAt::<T>::insert(netuid, Self::get_current_block_as_u64());
