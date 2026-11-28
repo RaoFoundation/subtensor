@@ -438,11 +438,19 @@ children take effect at once, because the rule reads consensus results and no ow
 chooses.
 
 The rule runs in the idle part of a block. That step has two weights, each with
-execution time and storage proof, and each from a benchmark: the step at its worst
+execution time and storage proof, and each with a benchmark: the step at its worst
 (`refresh_index`), and the step when the index on turn is not due
 (`index_refresh_scan`). The step reads nothing unless the block has room for the worst
 case in both, and it reports the one that applies. At its worst the rule orders 2,500
-validators, reads the parents of 32 candidates, and replaces 8 children.
+validators, looks at 32 candidates, and replaces 8 children. The reference machine has
+not measured the two benchmarks yet. Until it has, the step is charged as a
+registration and its look as the call that schedules children: measured calls that do
+more (decision 41).
+
+The work of the rule has a bound that old state cannot break. A validator can have at
+most 100 parents now, but a list of parents from before that limit can be longer. The
+rule reads only the length of a candidate's list. It rewrites only the lists of the
+index's own children, and each of those has at most 100 entries.
 
 An index hotkey differs from an ordinary hotkey in four ways only:
 
@@ -869,15 +877,29 @@ Jacob holds the multisig and the guardian keys at the start.
     message moves none, so it must not be able to cost the account anything. The
     operator, who collects the answer fees on the spoke, loses nothing: the account
     is the one that those fees fill.
-41. **The idle step for index hotkeys is admitted and charged by a benchmark.** The
-    first build checked the block's room against a count of reads and writes. That
-    weight has no storage proof, so the step could start with no proof budget left,
-    and report none. Now two benchmarks give the weight of the step, with time and
-    proof: at its worst, and when the index on turn is not due. Until reference
-    hardware measures them, both are conservative envelopes of measured calls, as the
-    other unmeasured weights of the subtensor pallet are. An order never refreshes an
-    index, so the weight that an order adds for staking no longer counts a refresh:
-    opening a market adds its own.
+41. **The idle step for index hotkeys has benchmarks, and is charged with time and
+    proof.** The first build checked the block's room against a count of reads and
+    writes. That weight has no storage proof, so the step could start with no proof
+    budget left, and report none. Now the step has two benchmarks: at its worst, and
+    when the index on turn is not due. Their weights are not measured yet: only the
+    reference machine measures weights, in a run that a maintainer starts. Until then
+    the step is charged as a registration, and its look as the call that schedules
+    children. Both are measured calls that read and write several times what the step
+    does, and a test checks that against the step's count of accesses. That is how
+    the subtensor pallet treats every weight that is not measured yet.
+42. **The weight of an order is that of its heaviest route.** An order takes one of
+    many routes, and the routes differ in cost: one swaps and moves TAO, another
+    unstakes on one subnet and stakes on another. The first build measured one route,
+    the stablecoin for TAO, and added the staking pallet's own weights for the rest.
+    That left unmeasured what the hub itself does on the other routes, and the spend
+    for credits. Now `Rails.execute` has seven benchmarks and `Rails.bridge_out` two.
+    Each runs one route to its end on the production runtime, through the staking
+    pallet, with the hub's vault as the staker. One of them is a route that fails at
+    its last step and is refunded. The weight of the call is the highest of its
+    benchmarks, and every other route does a part of what one of them does. A test on
+    the production runtime runs the same routes on the fixtures that the benchmarks
+    use. The cost: a cheap order is charged as the dearest one. Only the gateway makes
+    this call.
 
 ## 9. Room for what is not built
 
@@ -902,8 +924,11 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
 
 ## 11. Before mainnet
 
-- Measure the weights of the three pallets on reference hardware. The weights in this
-  repository are placeholders.
+- Measure the weights of the three pallets on reference hardware, and the two
+  benchmarks of the idle step for index hotkeys in the subtensor pallet. The weights
+  in this repository are placeholders and envelopes. The repository has a workflow
+  for this, which a maintainer starts with the labels `run-benchmarks` and
+  `apply-benchmark-patch`.
 - Raise `spec_version`.
 - Decide the fee baselines for the new calls.
 - Finish an external audit.

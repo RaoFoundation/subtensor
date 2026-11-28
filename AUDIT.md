@@ -316,12 +316,20 @@ reported, and tells the vault to release only what it burned. Checked end to end
   (`do_spend_tao_at_service`).
 - **I43.** The idle step that refreshes index hotkeys reads nothing unless what is left
   of the block covers the step at its worst, in execution time and in storage proof,
-  and it reports a benchmarked weight with both parts (`process_index_refresh`,
+  and it reports a weight with both parts (`process_index_refresh`,
   `WeightInfo::refresh_index`, `WeightInfo::index_refresh_scan`). The step refreshes
-  one index a block at most. The benchmark of the worst case has the most UIDs, 32
-  candidates with 99 parents each, and 8 children that are all replaced. Tests
+  one index a block at most. Each weight has a benchmark. The benchmark of the worst
+  case has the most UIDs, 32 candidates with 99 parents each, and 8 children that are
+  all replaced. The two weights are not measured yet (risk 1). Tests
   `idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof`, and the two
   benchmarks as tests.
+- **I44.** The work of the rule does not grow with old state. The rule decodes only the
+  length of a candidate's list of parents (`index_children`), and it rewrites only the
+  lists of the index's children, which have at most 100 entries: the index takes a
+  child only if the child's list has room. A list from before that limit can be
+  longer, and the rule passes its validator over. Tests
+  `rule_reads_only_the_length_of_a_list_of_parents_from_before_the_limit` and
+  `a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full`.
 
 ### 6.5 Contracts (`contracts/evm`)
 
@@ -401,14 +409,19 @@ reported, and tells the vault to release only what it burned. Checked end to end
 ## 7. Known risks and accepted trade-offs
 
 1. **The weights are not measured.** `weights.rs` of the three pallets holds
-   placeholders. They must be measured on reference hardware before a release.
-   `Rails.execute` adds the staking weight that `RailsStaking::weight` reports, and
-   `Rails.open_market` adds `RailsStaking::open_index_weight`. The idle step for
-   index hotkeys has two benchmarks in the subtensor pallet (I43). Until reference
-   hardware measures them, the step is charged as a registration, and its look as
-   the call that schedules children: measured calls that read and write more than
-   the step does. That is the pallet's way for a weight that is not measured yet. A
-   wrong envelope cannot stall the chain: the step is skipped when it does not fit.
+   placeholders. They must be measured on reference hardware before a release: a
+   maintainer starts that run with the labels `run-benchmarks` and
+   `apply-benchmark-patch`. The benchmarks are complete for it. `Rails.execute` has
+   seven, one for each route that can be the heaviest, one of them a refund after a
+   failed route, and `Rails.bridge_out` has two. They run on the production runtime
+   through the staking pallet, and the weight of each call is the highest of its
+   benchmarks. `Rails.open_market` adds `RailsStaking::open_index_weight`. The idle
+   step for index hotkeys has two benchmarks in the subtensor pallet (I43). Until
+   reference hardware measures them, the step is charged as a registration, and its
+   look as the call that schedules children: measured calls that read and write more
+   than the step does. That is the pallet's way for a weight that is not measured
+   yet. A wrong envelope cannot stall the chain: the step is skipped when it does not
+   fit.
 2. **Liveness depends on keepers.** A relayer must deliver messages. A keeper must call
    `Gateway.flush`: no message leaves the hub without that call, and that includes the
    answer to an order. Nobody is paid to be a keeper. The call costs gas only, anyone
@@ -602,16 +615,24 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | --- | --- | --- |
 | tUSD: 18 unit tests, benchmarks as tests | `pallets/tusd/src/tests.rs` | `cargo test -p pallet-tusd --all-features` |
 | Pool: 34 unit tests, benchmarks as tests | `pallets/canonical-pool/src/tests.rs` | `cargo test -p pallet-canonical-pool --all-features` |
-| Hub: 72 unit tests, 17 benchmarks as tests | `pallets/rails/src/tests.rs` | `cargo test -p pallet-rails --all-features` |
-| Index hotkey: 22 tests on the real pallet, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey refresh_index index_refresh_scan` |
+| Hub: 72 unit tests, 24 benchmarks as tests | `pallets/rails/src/tests.rs`, `pallets/rails/src/benchmarking.rs` | `cargo test -p pallet-rails --all-features` |
+| Index hotkey: 24 tests on the real pallet, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey refresh_index index_refresh_scan` |
 | Credits for a bridged payer: 7 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
-| Staking for the hub, with a real dissolution: 9 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
-| The production runtime through the precompile: 5 tests | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
+| Staking for the hub, with a real dissolution: 8 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
+| The production runtime through the precompile: 6 tests. One runs every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
 | Precompile and wire format, with golden vectors | `precompiles/src/{rails,rails_wire}.rs` | `cargo test -p subtensor-precompiles --all-features rails` |
 | Contracts: 108 tests. Unit, fuzz (512 runs) and 8 invariants (64 runs of 128 calls) | `contracts/evm/test` | `just rails-contracts` |
 | Both chains and the transport, end to end | `scripts/rails/e2e.py`, `scripts/rails/e2e_cli.py` | `just rails-up && just rails-e2e` |
 
 The unit tests of the hub call `try_state` of the three pallets after each operation.
+
+The benchmarks as tests run on the pallets' mock runtimes. The reference weights come
+from the production runtime, so the benchmarks must run there too. They do: build the
+node with `--features runtime-benchmarks`, then run `node-subtensor benchmark pallet
+--genesis-builder=runtime --genesis-builder-preset=benchmark --pallet=pallet_rails
+--extrinsic='*'`, and the same for `pallet_tusd`, `pallet_canonical_pool`, and
+`pallet_subtensor` with `refresh_index` and `index_refresh_scan`.
+`scripts/benchmark_action.sh` does this for every pallet on the reference machine.
 
 ## 9. Static analysis of the contracts
 
