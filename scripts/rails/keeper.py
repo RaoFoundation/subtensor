@@ -10,8 +10,9 @@
    (`Gateway.send`). It raises an alert when the gateway cannot hand over the message at
    the head of the queue. When that message has been the head for long enough, the keeper
    defers it on the hub, as anyone can, so that the messages behind it leave
-   (`Rails.defer_outbound`). And it has the hub send the portal its order slots when the
-   portal is short of them (`Rails.grant_slots`).
+   (`Rails.defer_outbound`). And it has the hub send the portal its order limit when the
+   portal is short of slots and no message brings them, and pays for that message: the
+   most that the hub pays the transport for one (`Rails.grant_slots`).
 3. The validators. The rig's validators score their miner again every half minute, as
    real validators do, so that they stay active and the index hotkeys keep earning.
 
@@ -23,6 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from dataclasses import dataclass
 
 from eth_abi import decode as abi_decode
 from rig import (
@@ -30,13 +33,16 @@ from rig import (
     HUB_RPC,
     KEEPER,
     KEEPER_KEY,
+    LIMIT_PATIENCE,
     SPOKE_BRIDGE,
     TAO_PRICE,
     UNIT,
     VALIDATED,
+    Spoke,
     calldata,
     client,
     keeper_wallet,
+    load_json,
     oracle_wallet,
     score_miner,
     send,
@@ -98,21 +104,67 @@ async def spoke_bridge(chain: bt.Client) -> dict | None:
     return None
 
 
-async def grant_slots(chain: bt.Client, bridge: dict) -> None:
-    """Has the hub send the portal its order slots, when at most half of them are out and
-    the spoke's account covers the message and one slot at least. Slots go with the hub's
-    payments otherwise."""
+@dataclass
+class LimitWatch:
+    """A limit of the hub that left the hub and has not reached the portal: which one,
+    since when, and how long the keeper waits for it."""
+
+    limit: int | None = None
+    since: float = 0.0
+    patience: float = LIMIT_PATIENCE
+
+    def clear(self) -> None:
+        self.limit, self.patience = None, LIMIT_PATIENCE
+
+
+async def grant_slots(chain: bt.Client, bridge: dict, spoke: Spoke, watch: LimitWatch) -> None:
+    """Has the hub send the portal its order limit alone, and pays for that message, when
+    the portal holds at most half of its slots and no message brings them:
+
+    - The portal has the hub's limit, the hub has taken every order that the portal
+      sent, and the hub can add slots. It adds them only when it queues a message, and
+      orders that need no payment on the spoke bring none.
+    - A limit of the hub left the hub and has not reached the portal: its message is
+      late, or the portal cannot carry it out. The keeper gives the transport some time,
+      and twice as much each time that it has the same limit sent again.
+
+    The limit is a total. A message that says it again gives the portal no slot twice."""
     reserve = bridge["message_reserve"]
-    if reserve is None or bridge["order_slots"] * 2 > bridge["max_order_slots"]:
+    if reserve is None or spoke.order_slots() * 2 > bridge["max_order_slots"]:
+        watch.clear()
         return
-    in_use = bridge["messages_waiting"] + bridge["order_slots"]
-    if bridge["message_budget"].rao < reserve.rao * (in_use + 2):
-        return
+    limit = bridge["order_limit"]
+    if limit > spoke.order_limit():
+        if watch.limit != limit:
+            watch.clear()
+            watch.limit, watch.since = limit, time.monotonic()
+        # While a message with the limit waits in the hub, that is the message to send.
+        # The transport's time starts when it leaves.
+        if bridge["order_limit_waiting"] == limit:
+            watch.since = time.monotonic()
+            return
+        if time.monotonic() - watch.since < watch.patience:
+            return
+        what = f"its order limit of {limit} again: the portal has not received it"
+    else:
+        watch.clear()
+        # An order that is on its way has an answer, which brings a higher limit.
+        if spoke.next_order() != bridge["next_order"]:
+            return
+        in_use = bridge["messages_waiting"] + bridge["order_slots"]
+        # The keeper pays for the message. The account must cover one slot more.
+        covered = bridge["message_budget"].rao >= reserve.rao * (in_use + 1)
+        if bridge["order_slots"] >= bridge["max_order_slots"] or not covered:
+            return
+        what = "a higher order limit: the portal is short of slots"
     result = await chain.submit_call(
         bt.calls.Rails.grant_slots(bridge=SPOKE_BRIDGE), keeper_wallet()
     )
     if result.success:
-        print("[keeper] the hub sends the spoke its order slots", flush=True)
+        watch.since, watch.patience = time.monotonic(), 2 * watch.patience
+        print(f"[keeper] the hub sends the spoke {what}", flush=True)
+    else:
+        print(f"[keeper] the hub sent the spoke no order limit: {result.message}", flush=True)
 
 
 async def defer_if_stale(chain: bt.Client, nonce: int) -> None:
@@ -148,16 +200,18 @@ def paid_for(hub: EvmRpc, gateway: str, nonce: int) -> bool:
 async def flush() -> None:
     hub = EvmRpc(HUB_RPC)
     deployment = DEPLOYMENTS / "hub.local.json"
+    spoke_deployment = DEPLOYMENTS / "spoke.local.json"
     # The deferred messages this keeper has already said are not paid for.
     reported: set[int] = set()
     # The message at the head of the queue that the gateway could not hand over.
     stuck: int | None = None
+    watch = LimitWatch()
     async with client() as chain:
         while True:
             await asyncio.sleep(FLUSH_EVERY)
             try:
-                # The gateway is deployed after this keeper starts.
-                if not deployment.exists():
+                # The contracts are deployed after this keeper starts.
+                if not deployment.exists() or not spoke_deployment.exists():
                     continue
                 gateway = json.loads(deployment.read_text())["gateway"]
                 nonce = head(hub)
@@ -182,7 +236,7 @@ async def flush() -> None:
                 bridge = await spoke_bridge(chain)
                 if bridge is None:
                     continue
-                await grant_slots(chain, bridge)
+                await grant_slots(chain, bridge, Spoke(load_json(spoke_deployment)), watch)
                 waiting = bridge["messages_deferred"]
                 reported &= set(waiting)
                 for nonce in waiting:

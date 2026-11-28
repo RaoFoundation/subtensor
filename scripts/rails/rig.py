@@ -75,6 +75,7 @@ MESSAGE_RESERVE = int(setting("MESSAGE_RESERVE"))
 MESSAGE_CEILING = int(setting("MESSAGE_CEILING"))
 MESSAGE_BUDGET = int(setting("MESSAGE_BUDGET"))
 ORDER_SLOTS = int(setting("ORDER_SLOTS"))
+LIMIT_PATIENCE = int(setting("LIMIT_PATIENCE"))
 
 UNIT = 10**9
 USDC = 10**6
@@ -243,6 +244,13 @@ class Spoke:
         """How many more orders the portal can take now."""
         return rails.decode_uint(
             self.rpc.eth_call({"to": self.portal, "data": rails.encode_order_slots()})
+        )
+
+    def order_limit(self) -> int:
+        """The portal takes the orders whose number is below this: the highest limit that
+        a message of the hub has brought it."""
+        return rails.decode_uint(
+            self.rpc.eth_call({"to": self.portal, "data": rails.encode_order_limit()})
         )
 
     def order_fee(self) -> int:

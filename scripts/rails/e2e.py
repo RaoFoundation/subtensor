@@ -16,10 +16,14 @@ person does and checks what the two chains say after each step:
    their answers are deferred. A newer one leaves first, when its receiver pays the
    difference. The older one leaves by itself when the hub may pay the difference from
    what the spoke's account can spare;
-9. the hub's answers do not leave, so the order slots that they carry do not come back:
-   when the portal has used its last slot it takes no order, and the payer keeps the
-   funds. The slots come back with the answers;
-10. the gateway cannot hand a message to the transport: the keeper raises an alert, and
+9. the hub's answers do not leave, so the order limit that they carry does not reach the
+   portal: when the portal has used its last slot it takes no order, and the payer keeps
+   the funds. The slots come back with the answers;
+10. the portal cannot carry out two of the hub's payments, so the order limit that they
+    carry does not arrive, and the hub counts all the portal's slots as out. The keeper
+    has the hub send the limit again, as anyone can: the portal holds all its slots. The
+    payments arrive later, and give the portal no slot twice;
+11. the gateway cannot hand a message to the transport: the keeper raises an alert, and
     when the message has been at the head of its queue for long enough the keeper defers
     it on the hub, as anyone can. The message leaves when the gateway can send it.
 
@@ -80,6 +84,8 @@ RAILS_PRECOMPILE = "0x0000000000000000000000000000000000000815"
 STABLE_SCALE = UNIT // USDC
 # The EVM counts TAO with 18 decimals, the hub with 9.
 WEI_PER_RAO = 10**9
+# An address that the rig's stablecoin blocks for a while, as an issuer's blocklist does.
+BLOCKED = "0x00000000000000000000000000000000000B10C7"
 
 
 def show(step: str, detail: str = "") -> None:
@@ -491,10 +497,10 @@ async def a_charge_that_is_not_paid_for(rig: Rig) -> None:
 
 
 async def no_order_without_a_slot(rig: Rig) -> None:
-    """The hub's answers do not leave, so the order slots that they carry do not come
-    back. When the portal has used its last slot it takes no order, and the payer keeps
-    the funds. When the answers leave, the slots come back, and the portal takes orders
-    again."""
+    """The hub's answers do not leave, so the order limit that they carry does not reach
+    the portal. When the portal has used its last slot it takes no order, and the payer
+    keeps the funds. When the answers leave, the slots come back, and the portal takes
+    orders again."""
     spoke = rig.spoke
     reserve = TRANSPORT_FEE // 2
     paid = 10 * USDC
@@ -507,7 +513,7 @@ async def no_order_without_a_slot(rig: Rig) -> None:
     try:
         tokens = spoke.balance(spoke.tao, USER)
         assert spoke.order_slots() == ORDER_SLOTS, spoke.order_slots()
-        # Each order uses a slot. Its answer would bring the slot back, and is deferred.
+        # Each order uses a slot. Its answer would bring a higher limit, and is deferred.
         orders = [(await deferred_order(rig))[0] for _ in range(ORDER_SLOTS)]
         assert spoke.order_slots() == 0
 
@@ -525,7 +531,7 @@ async def no_order_without_a_slot(rig: Rig) -> None:
         assert spoke.next_order() == sent
 
         # Root lets the hub pay up to twice the charge for a message. The keeper sends the
-        # deferred answers, and they bring the slots back.
+        # deferred answers, and they bring the limit that gives the slots back.
         await set_message_terms(rig, reserve, 2 * TRANSPORT_FEE)
         answers = [await rig.answer(order) for order in orders]
         await wait_for("the portal's order slots", slots_are_back)
@@ -540,10 +546,92 @@ async def no_order_without_a_slot(rig: Rig) -> None:
     await wait_for("the portal's order slots", slots_are_back)
     show(
         "no order without a slot",
-        f"the answers to {ORDER_SLOTS} orders were deferred, and with them the portal's "
-        f"{ORDER_SLOTS} order slots. The portal refused the next order, and the payer kept "
-        f"the {units(paid, 6)} USDC. When the hub paid for the answers they left, the slots "
-        f"came back, and the next order settled",
+        f"the answers to {ORDER_SLOTS} orders were deferred, and with them the order limit "
+        f"that gives the portal its {ORDER_SLOTS} slots back. The portal refused the next "
+        f"order, and the payer kept the {units(paid, 6)} USDC. When the hub paid for the "
+        f"answers they left, the slots came back, and the next order settled",
+    )
+
+
+async def a_payment_that_the_spoke_cannot_make(rig: Rig) -> None:
+    """The hub's answers to two orders pay the stablecoin to an address that its issuer
+    blocks. The portal cannot carry them out, so the order limit that they bring does not
+    arrive: the portal is two slots short, and the hub counts all its slots as out. The
+    keeper has the hub send the limit again, in a message of its own, and pays for that
+    message. The portal holds all its slots. When the issuer lifts the block the
+    payments arrive, and they give the portal no slot twice."""
+    chain, spoke = rig.chain, rig.spoke
+    sold = UNIT // 100
+    block = "setBlocked(address,bool)"
+
+    async def hub_bridge():
+        (bridge,) = [b for b in await chain.rails.bridges() if b["bridge"] == SPOKE_BRIDGE]
+        return bridge
+
+    async def slots_are_back():
+        return spoke.order_slots() == ORDER_SLOTS
+
+    await wait_for("the portal's order slots", slots_are_back)
+    before = await rig.transport()
+    limit = spoke.order_limit()
+    spoke.send(USER_KEY, spoke.stable, calldata(block, ["address", "bool"], [BLOCKED, True]))
+    try:
+        orders = [spoke.sell(USER_KEY, spoke.tao, sold, rails.to_stable(BLOCKED)) for _ in range(2)]
+        for order in orders:
+            receipt = await rig.receipt(order)
+            assert receipt["status"] == "settled", receipt
+
+        async def answers_left():
+            now = await rig.transport()
+            return now.sent == before.sent + len(orders) and not now.deferred
+
+        # The answers left the hub, each with a limit that is one higher. The stablecoin
+        # refuses the transfers, so the portal carries neither out: it has the old limit,
+        # and two slots. The hub counts every slot as out, and gives no more.
+        await wait_for("the hub's answers to leave", answers_left)
+        bridge = await hub_bridge()
+        assert bridge["order_limit"] == limit + len(orders), (bridge, limit)
+        assert bridge["order_slots"] == bridge["max_order_slots"] == ORDER_SLOTS, bridge
+        assert spoke.order_limit() == limit
+        assert spoke.order_slots() == ORDER_SLOTS - len(orders)
+        assert not any(spoke.answers(order) for order in orders)
+
+        # The keeper sees that the hub's limit has not arrived, and has the hub send it
+        # again. Anyone can, for the ceiling of the bridge. The limit is a total: the
+        # portal holds all its slots, and the payments are still not made.
+        await wait_for("the hub's order limit to reach the portal", slots_are_back)
+        assert spoke.order_limit() == limit + len(orders)
+        assert not any(spoke.answers(order) for order in orders)
+        assert spoke.balance(spoke.stable, BLOCKED) == 0
+        after = await rig.transport()
+        resent = after.sent - before.sent - len(orders)
+        assert resent >= 1 and not after.deferred, (before, after)
+        # The keeper paid the ceiling for each such message into the spoke's account,
+        # and the account paid the transport for all that left.
+        paid_in = resent * MESSAGE_CEILING
+        charged = (after.sent - before.sent) * TRANSPORT_FEE
+        assert after.budget == before.budget + paid_in - charged, (before, after)
+    finally:
+        spoke.send(USER_KEY, spoke.stable, calldata(block, ["address", "bool"], [BLOCKED, False]))
+
+    # The issuer lifted the block. The transport tries again, and the payments arrive.
+    answers = [await rig.answer(order) for order in orders]
+    assert all(a["asset"] == "stable" and not a["refund"] for a in answers), answers
+    arrived = spoke.balance(spoke.stable, BLOCKED)
+    assert arrived == sum(a["amount"] // STABLE_SCALE for a in answers) > 0, answers
+    # Their limits are below what the portal holds: no slot counts twice.
+    assert spoke.order_limit() == limit + len(orders)
+    assert spoke.order_slots() == ORDER_SLOTS
+    assert (await hub_bridge())["order_slots"] == ORDER_SLOTS
+    show(
+        "a payment that the spoke cannot make",
+        f"the hub's answers to {len(orders)} orders paid USDC to an address that the "
+        f"stablecoin blocked. The portal could not carry them out, so their order limit "
+        f"did not arrive: the portal held {ORDER_SLOTS - len(orders)} of its {ORDER_SLOTS} "
+        f"slots, and the hub counted all {ORDER_SLOTS} as out. The keeper had the hub send "
+        f"the limit again, and paid {units(paid_in)} TAO for that: the portal held "
+        f"{ORDER_SLOTS} slots. When the block was lifted, {units(arrived, 6)} USDC arrived, "
+        f"and the portal still held {ORDER_SLOTS} slots",
     )
 
 
@@ -649,6 +737,7 @@ async def main() -> None:
         await who_paid(rig, first_order, fees_before, start)
         await a_charge_that_is_not_paid_for(rig)
         await no_order_without_a_slot(rig)
+        await a_payment_that_the_spoke_cannot_make(rig)
         await a_message_that_the_gateway_cannot_hand_over(rig)
         await invariants(rig)
     show("passed")

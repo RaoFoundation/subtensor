@@ -441,7 +441,8 @@ async def configure() -> None:
         )
         # The portal takes an order only if it holds an order slot: the hub's promise to
         # answer it. Root says how many the portal may hold. The keeper has the hub send
-        # them, as anyone can (`Rails.grant_slots`), and hands the message to the transport.
+        # the portal its order limit, as anyone can (`Rails.grant_slots`), and hands the
+        # message to the transport.
         await submit(
             chain,
             bt.calls.Rails.set_max_order_slots(bridge=SPOKE_BRIDGE, max=ORDER_SLOTS),
