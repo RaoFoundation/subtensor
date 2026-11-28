@@ -533,7 +533,10 @@ mod tests {
                 (100 * RESERVE + 1).into()
             ));
 
-            // A subnet with a deep pool, gamma and a listed service.
+            // A subnet with a deep pool, gamma and a listed service. This runtime does not
+            // build the staking pallet's genesis, which says that a new chain has no list
+            // of parents: an index hotkey needs that measurement.
+            pallet_subtensor::LongestParentKeys::<Runtime>::put(0);
             let netuid = NetUid::from(NETUID);
             SubtensorModule::init_new_network(netuid, 100);
             pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
