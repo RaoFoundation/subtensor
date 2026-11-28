@@ -112,8 +112,13 @@
   background: var(--good);
 }
 
+/*
+ * One column that is never wider than its panel. Without the zero minimum, the column
+ * takes the intrinsic width of the amount field, which is wider than a phone.
+ */
 .body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   padding: 20px 16px;
 }
@@ -323,6 +328,7 @@
 
 .field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -406,6 +412,7 @@
 
 .quote {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 14px;
   background: var(--wash);
