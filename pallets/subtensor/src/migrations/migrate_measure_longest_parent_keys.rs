@@ -1,4 +1,4 @@
-use crate::staking::index_hotkey::{MAX_LEGACY_PARENTS, PROOF_PATH_BYTES, parents_bytes};
+use crate::staking::index_hotkey::{PROOF_PATH_BYTES, parents_bytes};
 use crate::{Config, HasMigrationRun, LongestParentKeys, Pallet, ParentKeys};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{pallet_prelude::OptionQuery, storage_alias, traits::Get, weights::Weight};
@@ -24,6 +24,11 @@ pub type ParentKeysScan<T: Config> = StorageValue<Pallet<T>, ParentKeysScanProgr
 /// The bytes of the progress in a storage proof: the key of a list, and two numbers.
 const PROGRESS_BYTES: u64 = 256;
 
+/// The most bytes that a list of parents can have in storage, however old it is. The
+/// runtime writes a list from one allocation of its memory, and no allocation is larger
+/// than this.
+const MAX_LIST_BYTES: u64 = sp_core::MAX_POSSIBLE_ALLOCATION as u64;
+
 /// Starts the measurement of the longest list of parents, for the index hotkeys. It reads no
 /// list in the block of the runtime upgrade: [`continue_measure_longest_parent_keys`] does
 /// the work in the idle time of the blocks that follow.
@@ -31,7 +36,7 @@ const PROGRESS_BYTES: u64 = 256;
 /// A list of parents holds at most `MAX_PARENTS_PER_CHILD` entries, and no write makes a
 /// list longer than that. A list that was stored before that limit existed can hold more.
 /// An index hotkey reads the lists of its candidates, and its weight covers a list of at
-/// most [`MAX_LEGACY_PARENTS`] entries. So the chain measures its longest list once
+/// most `MAX_LEGACY_PARENTS` entries. So the chain measures its longest list once
 /// ([`LongestParentKeys`]), and no index opens before that, or if the list is longer.
 ///
 /// A chain that starts with this runtime has the measurement from its genesis.
@@ -56,15 +61,15 @@ pub fn kickoff_measure_longest_parent_keys<T: Config>() -> Weight {
     weight.saturating_add(T::DbWeight::get().writes(1))
 }
 
-/// The weight of measuring one list of `entries` entries: the read of the next key and the
+/// The weight of measuring one list of `bytes` bytes: the read of the next key and the
 /// read of the list. The length is all that is decoded, but a storage proof holds the
 /// whole list, and the trie path of each read.
-fn list_weight<T: Config>(entries: usize) -> Weight {
+fn list_weight<T: Config>(bytes: u64) -> Weight {
     T::DbWeight::get()
         .reads(2)
         .saturating_add(Weight::from_parts(
             0,
-            parents_bytes(entries as u64).saturating_add(2 * PROOF_PATH_BYTES),
+            bytes.saturating_add(2 * PROOF_PATH_BYTES),
         ))
 }
 
@@ -86,10 +91,10 @@ fn look_weight<T: Config>() -> Weight {
 /// Measures as many lists of parents as fit in `limit`, and records the longest when all
 /// are measured. Returns the weight used.
 ///
-/// A pass measures a list only if `limit` has room for a list of [`MAX_LEGACY_PARENTS`]
-/// entries. Nothing says how long a list is before it is read. A list from before the
-/// limit that is longer than that is charged for what it is, so a pass can use more than
-/// `limit`, by one such list. An index hotkey cannot open on a chain that has one.
+/// Nothing says how long a list is before it is read, and a list from before the limit
+/// can be long. So a pass reads a list only while `limit` has room for the largest list
+/// that storage can hold ([`MAX_LIST_BYTES`]), and then charges the list that it read
+/// for the bytes that it has. A pass never uses more than `limit`.
 pub fn continue_measure_longest_parent_keys<T: Config>(limit: Weight) -> Weight {
     let overhead = pass_weight::<T>();
     if !overhead.all_lte(limit) {
@@ -100,7 +105,7 @@ pub fn continue_measure_longest_parent_keys<T: Config>(limit: Weight) -> Weight 
     };
 
     let room = limit.saturating_sub(overhead);
-    let one_list = list_weight::<T>(MAX_LEGACY_PARENTS);
+    let one_list = list_weight::<T>(MAX_LIST_BYTES);
     let before = progress.lists;
     let mut used = Weight::zero();
     let mut finished = false;
@@ -120,7 +125,9 @@ pub fn continue_measure_longest_parent_keys<T: Config>(limit: Weight) -> Weight 
             break;
         };
         let entries = ParentKeys::<T>::decode_len(&hotkey, netuid).unwrap_or_default();
-        used.saturating_accrue(list_weight::<T>(entries.max(MAX_LEGACY_PARENTS)));
+        used.saturating_accrue(list_weight::<T>(
+            parents_bytes(entries as u64).min(MAX_LIST_BYTES),
+        ));
         progress.longest = progress
             .longest
             .max(u32::try_from(entries).unwrap_or(u32::MAX));
@@ -172,13 +179,12 @@ mod tests {
         }
     }
 
-    /// Room for `count` lists of the longest that the index reads, and for no more.
-    fn room_for(count: u64) -> Weight {
-        let mut limit = pass_weight::<Test>();
-        for _ in 0..count {
-            limit.saturating_accrue(list_weight::<Test>(MAX_LEGACY_PARENTS));
-        }
-        limit
+    /// Time for `count` lists and for no more, and all the room in the storage proof.
+    fn time_for(count: u64) -> Weight {
+        let time = pass_weight::<Test>()
+            .ref_time()
+            .saturating_add(count.saturating_mul(list_weight::<Test>(0).ref_time()));
+        Weight::from_parts(time, u64::MAX)
     }
 
     fn done() -> bool {
@@ -238,7 +244,7 @@ mod tests {
             kickoff_measure_longest_parent_keys::<Test>();
 
             // Two lists a pass: seven lists need four passes, and the last one finds the end.
-            let limit = room_for(2);
+            let limit = time_for(2);
             let mut passes = 0;
             while !done() {
                 let measured = ParentKeysScan::<Test>::get().unwrap().lists;
@@ -285,16 +291,26 @@ mod tests {
                     Weight::zero()
                 );
             }
-            // Room for the pass, and one unit short of room for a list, in time or in proof.
-            let one = room_for(1);
+            // Room for the pass, and one unit short of room for a list. In time, that is the
+            // two reads of a list. In proof, it is the largest list that storage can hold:
+            // the pass cannot know how long the next list is.
+            let admitted =
+                pass_weight::<Test>().saturating_add(list_weight::<Test>(MAX_LIST_BYTES));
+            assert!(admitted.proof_size() > MAX_LIST_BYTES);
             for limit in [
-                Weight::from_parts(one.ref_time() - 1, u64::MAX),
-                Weight::from_parts(u64::MAX, one.proof_size() - 1),
+                Weight::from_parts(admitted.ref_time() - 1, u64::MAX),
+                Weight::from_parts(u64::MAX, admitted.proof_size() - 1),
             ] {
                 let used = continue_measure_longest_parent_keys::<Test>(limit);
                 assert!(used.all_lte(limit));
                 assert_eq!(ParentKeysScan::<Test>::get(), started);
             }
+            // With that room to the unit, the pass reads a list.
+            continue_measure_longest_parent_keys::<Test>(admitted);
+            assert_eq!(
+                ParentKeysScan::<Test>::get().map(|progress| progress.lists),
+                Some(1)
+            );
             assert!(!done());
         });
     }
@@ -304,7 +320,7 @@ mod tests {
         new_test_ext(1).execute_with(|| {
             lists(&[3, 61, 129, 100, 7]);
             kickoff_measure_longest_parent_keys::<Test>();
-            continue_measure_longest_parent_keys::<Test>(room_for(2));
+            continue_measure_longest_parent_keys::<Test>(time_for(2));
             let progress = ParentKeysScan::<Test>::get().unwrap();
             assert_eq!(progress.lists, 2);
 
@@ -322,7 +338,7 @@ mod tests {
             }
 
             while !done() {
-                continue_measure_longest_parent_keys::<Test>(room_for(2));
+                continue_measure_longest_parent_keys::<Test>(time_for(2));
             }
             // What it recorded is no less than any list that is longer than the limit now.
             let longest_now = ParentKeys::<Test>::iter_values()
@@ -335,27 +351,27 @@ mod tests {
     }
 
     #[test]
-    fn a_list_longer_than_the_index_reads_is_charged_for_what_it_is() {
+    fn a_list_from_before_the_limit_keeps_a_pass_within_its_limit() {
         new_test_ext(1).execute_with(|| {
-            let entries = MAX_LEGACY_PARENTS as u64 + 44;
-            lists(&[entries]);
+            // Far longer than any list that an index hotkey reads.
+            let entries = 5_000u64;
+            lists(&[3, entries]);
             kickoff_measure_longest_parent_keys::<Test>();
 
-            // Room for one list of the longest that the index reads. The list is longer, and
-            // nothing said so before it was read: the pass is charged for the whole list,
-            // which is more than its limit by what the list has above that length.
-            let limit = room_for(1);
-            let used = continue_measure_longest_parent_keys::<Test>(limit);
-            let excess = parents_bytes(entries) - parents_bytes(MAX_LEGACY_PARENTS as u64);
-            assert_eq!(used.ref_time(), limit.ref_time());
-            assert_eq!(used.proof_size(), limit.proof_size() + excess);
-            assert!(!done());
+            // The least room that lets a pass read a list.
+            let limit = pass_weight::<Test>().saturating_add(list_weight::<Test>(MAX_LIST_BYTES));
+            let mut charged = 0;
+            while !done() {
+                let used = continue_measure_longest_parent_keys::<Test>(limit);
+                assert!(used.all_lte(limit), "{used:?} is more than {limit:?}");
+                charged += used.proof_size();
+            }
 
-            // The next pass finds the end. No index opens on this chain.
-            continue_measure_longest_parent_keys::<Test>(limit);
-            assert!(done());
             assert_eq!(LongestParentKeys::<Test>::get(), Some(entries as u32));
             assert!(!Pallet::<Test>::index_can_read_parents());
+            // Each list was charged for the bytes that it has.
+            assert!(charged >= parents_bytes(entries) + parents_bytes(3));
+            assert!(charged < MAX_LIST_BYTES);
         });
     }
 }
