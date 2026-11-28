@@ -1469,7 +1469,7 @@ fn order_limit(bridge: u32) -> u64 {
 }
 
 /// Bob has the hub send the portal of `bridge` its order limit, and pays the bridge's
-/// reserve for that message.
+/// ceiling for that message.
 fn grant_slots(bridge: u32) -> sp_runtime::DispatchResult {
     Rails::grant_slots(RuntimeOrigin::signed(BOB), bridge)
 }
@@ -1517,7 +1517,7 @@ fn the_hub_gives_slots_only_as_far_as_it_has_room_for_their_answers() {
         assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 5));
         fund_tao(BOB, UNIT);
 
-        // Bob pays the reserve for the message that would carry the limit. The account
+        // Bob pays for the message that would carry the limit: here, its reserve. The account
         // holds nothing for a slot: the hub can promise no answer, and the message would
         // say nothing. Bob keeps what he would have paid.
         assert_noop!(grant_slots(BASE), Error::<Test>::NoSlotsToGrant);
@@ -1535,7 +1535,7 @@ fn the_hub_gives_slots_only_as_far_as_it_has_room_for_their_answers() {
             }
             .into(),
         );
-        // The message has the reserve that Bob paid in for it.
+        // Bob paid for the message: the ceiling, which is the reserve here.
         System::assert_has_event(
             Event::MessagesFunded {
                 who: BOB,
@@ -1775,6 +1775,40 @@ fn a_limit_that_does_not_arrive_is_sent_again_and_gives_no_slot_twice() {
         );
         assert_ok!(send_message(BASE, late, RESERVE));
         assert_eq!((order_limit(BASE), slots(BASE)), (6, 3));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_message_of_the_limit_alone_costs_the_bridges_account_nothing() {
+    new_test_ext().execute_with(|| {
+        open_message_accounts();
+        // The hub sets one reserve aside for a message, and pays up to three for one.
+        set_terms(BASE, RESERVE, 3 * RESERVE);
+        fund(BASE, 10 * RESERVE);
+        fund_tao(BOB, UNIT);
+        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 2));
+
+        // No payment stands behind a message of the limit alone. Bob pays the ceiling
+        // for it: the most that the hub pays the transport for one message.
+        let held = budget(BASE);
+        assert_ok!(grant_slots(BASE));
+        assert_eq!(Balances::free_balance(BOB), (UNIT - 3 * RESERVE).into());
+        assert_eq!(budget(BASE), held + 3 * RESERVE);
+
+        // The transport charges all that the hub pays. The account holds what it held
+        // before Bob asked.
+        assert_eq!(limit(BASE), 3 * RESERVE);
+        assert_ok!(send_head(BASE, 3 * RESERVE));
+        assert_eq!(budget(BASE), held);
+
+        // However often someone asks, each message brings what it can cost.
+        for _ in 0..3 {
+            assert_ok!(grant_slots(BASE));
+            assert_ok!(send_head(BASE, 3 * RESERVE));
+        }
+        assert_eq!(budget(BASE), held);
+        assert_eq!(Balances::free_balance(BOB), (UNIT - 12 * RESERVE).into());
         assert_invariants();
     });
 }
@@ -2304,12 +2338,14 @@ fn message_accounts_hold_under_random_operations() {
                         slots_max[index] as u32
                     ));
                 }
-                // Anyone has the hub send the limit alone, and pays the reserve for that
+                // Anyone has the hub send the limit alone, and pays the ceiling for that
                 // message: if the message has room, and it tells the portal of one slot at
                 // least.
                 11 => {
                     let send = || grant_slots(bridge);
-                    let paid_in = budget(bridge) + reserve;
+                    let ceiling: u64 = MessageCeiling::<Test>::get(bridge).into();
+                    let price = ceiling.max(reserve);
+                    let paid_in = budget(bridge) + price;
                     let granted = match room(paid_in) {
                         Err(error) => Err(error),
                         Ok(()) => match grant(paid_in, out) {
@@ -2320,7 +2356,7 @@ fn message_accounts_hold_under_random_operations() {
                     match granted {
                         Ok(granted) => {
                             assert_ok!(send());
-                            expected[index] += reserve;
+                            expected[index] += price;
                             slots_out[index] += granted;
                             seen[7] += u32::from(granted > 0);
                             seen[8] += u32::from(granted == 0);

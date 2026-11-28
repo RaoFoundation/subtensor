@@ -77,8 +77,8 @@
 //! has seen. So a message that is late, deferred or never carried out costs the portal
 //! nothing: the next message says the same or more, and no slot counts twice. When a
 //! portal is short of slots and no payment is on its way, anyone can have the hub send
-//! the limit in a message of its own ([`Pallet::grant_slots`]), and pays the reserve for
-//! that message.
+//! the limit in a message of its own ([`Pallet::grant_slots`]), and pays for that
+//! message.
 //!
 //! So every order that a portal sends has its answer paid for, whether the hub settles
 //! the order or refunds it. If the hub's messages do not leave, or nobody pays into the
@@ -98,8 +98,10 @@
 //!   the new message. With less, the hub does not take the bridge's next order: it stays
 //!   with the transport.
 //! - An account that pays through [`Pallet::bridge_out`] first pays the reserve into the
-//!   bridge's account itself. So does an account that has the hub send the order limit
-//!   alone ([`Pallet::grant_slots`]).
+//!   bridge's account itself.
+//! - An account that has the hub send the order limit alone ([`Pallet::grant_slots`])
+//!   first pays the ceiling into the bridge's account: no payment stands behind that
+//!   message, so it brings the most that it can cost.
 //! - When the gateway takes a message out, it says what the transport charges for it. The
 //!   hub moves that much from the bridge's account to the gateway
 //!   ([`Pallet::ack_outbound`]), which pays the transport in the same transaction. Up to
@@ -1019,8 +1021,9 @@ pub mod pallet {
 
         /// Sends the portal of `bridge` the bridge's order limit in a message of its own,
         /// after the hub raised the limit as far as it has room. Anyone may call this. The
-        /// signer pays the bridge's [`MessageReserve`] in TAO into the bridge's account,
-        /// for the message.
+        /// signer pays the bridge's [`MessageCeiling`] in TAO into the bridge's account:
+        /// the most that the hub pays the transport for one message. So the message never
+        /// costs the account more than it brought, however often someone asks for one.
         ///
         /// The limit goes to a portal with the hub's payments. This is for a portal that
         /// is short of slots while no payment brings it the limit: at the start, after
@@ -1037,8 +1040,9 @@ pub mod pallet {
             ensure!(!Paused::<T>::get(), Error::<T>::Paused);
             Self::ensure_bridge_enabled(bridge)?;
             let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
-            if !reserve.is_zero() {
-                Self::pay_for_messages(&who, bridge, reserve)?;
+            let price = MessageCeiling::<T>::get(bridge).max(reserve);
+            if !price.is_zero() {
+                Self::pay_for_messages(&who, bridge, price)?;
             }
             Self::enqueue(bridge, Message::OrderLimit { limit: 0 })?;
             ensure!(Self::order_slots(bridge) != 0, Error::<T>::NoSlotsToGrant);

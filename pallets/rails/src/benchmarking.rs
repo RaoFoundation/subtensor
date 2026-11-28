@@ -414,10 +414,10 @@ mod benchmarks {
                 limit: taken.saturating_add(u64::from(ORDER_SLOTS))
             })
         );
-        // The caller paid the reserve for the message.
+        // The caller paid the most that the hub pays for the message.
         assert_eq!(
             CurrencyOf::<T>::balance(&caller),
-            TaoBalance::from(UNIT - MESSAGE_RESERVE)
+            TaoBalance::from(UNIT - 2 * MESSAGE_RESERVE)
         );
         Ok(())
     }
