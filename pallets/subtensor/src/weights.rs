@@ -59,7 +59,7 @@ pub trait WeightInfo {
         )
     }
     /// The idle step for index hotkeys when the index on turn is not due. Conservative
-    /// envelope until reference measurement: at least the step's four reads and the
+    /// envelope until reference measurement: at least the step's five reads and the
     /// storage proof of what they read at its largest, and at least the measured call
     /// that schedules children, for the execution time.
     fn index_refresh_scan() -> Weight {

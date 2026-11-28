@@ -17,7 +17,6 @@
 
 use super::*;
 use crate::staking::set_children::MAX_PARENTS_PER_CHILD;
-use crate::subnets::mechanism::NULL_UID_BUDGET;
 use crate::weights::WeightInfo;
 use frame_support::{PalletId, weights::Weight};
 use sp_runtime::{PerU16, traits::AccountIdConversion};
@@ -38,16 +37,38 @@ pub const MAX_INDEX_CANDIDATES: usize = 32;
 /// The most subnets that can have an index hotkey.
 pub const MAX_INDEX_SUBNETS: u32 = 1_024;
 
-/// The storage reads of the idle step when the index on turn is not due: the list of
-/// index subnets, the subnet, the time of the last refresh and the cooldown.
-pub const INDEX_SCAN_READS: u64 = 4;
+/// The longest list of parents that an index hotkey reads.
+///
+/// A list of parents holds at most [`MAX_PARENTS_PER_CHILD`] entries, and no write makes
+/// a list longer than that. But a list that was stored before that limit existed can hold
+/// more, and it stays as it is until its parents leave it. The index reads the list of
+/// each of its candidates, so the weight of that work must cover the longest list on the
+/// chain. The upgrade that brings index hotkeys measures that list once
+/// ([`LongestParentKeys`]), and no index opens or refreshes on a chain where it is longer
+/// than this constant, or where it was not measured. When this was written, the longest
+/// list on a public network had 129 entries (testnet); mainnet had none above the limit.
+pub const MAX_LEGACY_PARENTS: usize = 256;
 
-/// The storage reads of the idle step at its worst, by count: the four of the look, the
-/// two vectors of the epoch, the index's children and the highest delegate take, five
-/// for each candidate (its key, its list of parents, its take and the two lowest takes),
-/// and four for each child that leaves or joins.
+// A list at the limit is one that the index reads.
+const _: () = assert!(MAX_PARENTS_PER_CHILD <= MAX_LEGACY_PARENTS);
+
+/// The storage reads of the idle step when the index on turn is not due: the list of
+/// index subnets, the subnet, the time of the last refresh, the cooldown, and the length
+/// of the chain's longest list of parents.
+pub const INDEX_SCAN_READS: u64 = 5;
+
+/// The storage reads of the idle step at its worst. Every access counts, also one that
+/// reads a key again:
+///
+/// - the five of the look;
+/// - the rule: the index's children, the two vectors of the epoch and the highest
+///   delegate take, and five for each candidate (its key, its take, the two lowest
+///   takes, and the length of its list of parents);
+/// - the change: the index's own list of parents three times and its children once more,
+///   and three for each place of a child (the list of the child that leaves it, and
+///   twice the list of the child that takes it).
 pub const INDEX_REFRESH_READS: u64 =
-    INDEX_SCAN_READS + 4 + 5 * MAX_INDEX_CANDIDATES as u64 + 4 * MAX_INDEX_CHILDREN as u64;
+    INDEX_SCAN_READS + 4 + 5 * MAX_INDEX_CANDIDATES as u64 + 4 + 3 * MAX_INDEX_CHILDREN as u64;
 
 /// The storage writes of the idle step at its worst: the index's lists of children and of
 /// parents, the time of the refresh, and the list of parents of each child that leaves
@@ -62,33 +83,37 @@ pub const PROOF_PATH_BYTES: u64 = 5 * 495;
 /// account of 32 bytes.
 const RELATION_BYTES: u64 = 8 + 32;
 
-/// The bytes of a list of parents at its limit.
-const PARENTS_BYTES: u64 = 4 + MAX_PARENTS_PER_CHILD as u64 * RELATION_BYTES;
+/// The bytes of the longest list of parents that the index reads.
+const PARENTS_BYTES: u64 = 4 + MAX_LEGACY_PARENTS as u64 * RELATION_BYTES;
 
 /// The bytes of the list of index subnets at its longest: two for each netuid.
 const INDEX_SUBNETS_BYTES: u64 = 4 + 2 * MAX_INDEX_SUBNETS as u64;
 
+/// The most UIDs that a vector of the epoch can have an entry for: a UID is a `u16`.
+const UIDS: u64 = 1 << 16;
+
 /// The most bytes of storage proof that the idle step needs when the index on turn is
 /// not due: the values that it reads, at their largest, and the trie path of each read.
 pub const INDEX_SCAN_PROOF_BOUND: u64 =
-    INDEX_SUBNETS_BYTES + 3 * 8 + INDEX_SCAN_READS * PROOF_PATH_BYTES;
+    INDEX_SUBNETS_BYTES + 4 * 8 + INDEX_SCAN_READS * PROOF_PATH_BYTES;
 
 /// The most bytes of storage proof that the idle step needs at its worst: every value
-/// that it reads, at its largest, and the trie path of each read.
+/// that it reads, at its largest, and the trie path of each read. No term rests on what
+/// the chain's state happens to be:
 ///
 /// - the list of index subnets, at its longest;
-/// - the dividends (two bytes for each UID) and the permits (one) of a subnet with the
-///   most UIDs;
+/// - the dividends (two bytes for each UID) and the permits (one) of a subnet that has
+///   every UID;
 /// - the key (32 bytes) and the take of each candidate;
-/// - a list of parents at its limit for each candidate and for each child that the index
-///   has. The step rewrites no longer list, and of a longer list of a candidate it
-///   decodes the length only;
+/// - a list of parents of [`MAX_LEGACY_PARENTS`] entries for each candidate, for each
+///   child that the index has, and for the index itself. The step runs only on a chain
+///   that has no longer list;
 /// - the index's list of children, and the small values: the takes and the times.
 pub const INDEX_REFRESH_PROOF_BOUND: u64 = INDEX_SUBNETS_BYTES
-    + (4 + 2 * NULL_UID_BUDGET as u64)
-    + (4 + NULL_UID_BUDGET as u64)
+    + (4 + 2 * UIDS)
+    + (4 + UIDS)
     + MAX_INDEX_CANDIDATES as u64 * (32 + 2)
-    + (MAX_INDEX_CANDIDATES + MAX_INDEX_CHILDREN) as u64 * PARENTS_BYTES
+    + (MAX_INDEX_CANDIDATES + MAX_INDEX_CHILDREN + 1) as u64 * PARENTS_BYTES
     + (4 + MAX_INDEX_CHILDREN as u64 * RELATION_BYTES)
     + 8 * 8
     + INDEX_REFRESH_READS * PROOF_PATH_BYTES;
@@ -130,6 +155,13 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Whether an index hotkey can read the lists of parents of this chain: they were
+    /// measured, and none was longer than [`MAX_LEGACY_PARENTS`]. None grows beyond
+    /// [`MAX_PARENTS_PER_CHILD`] after that.
+    pub fn index_can_read_parents() -> bool {
+        LongestParentKeys::<T>::get().is_some_and(|longest| longest <= MAX_LEGACY_PARENTS as u32)
+    }
+
     /// Opens the index hotkey of `netuid` for staking, owned by `owner`, and sets its first
     /// children. Opening it again for the same owner changes nothing.
     ///
@@ -140,6 +172,10 @@ impl<T: Config> Pallet<T> {
         ensure!(
             !netuid.is_root() && Self::if_subnet_exist(netuid),
             Error::<T>::SubnetNotExists
+        );
+        ensure!(
+            Self::index_can_read_parents(),
+            Error::<T>::ParentKeysTooLong
         );
         let hotkey = Self::index_hotkey(netuid);
         match Owner::<T>::try_get(&hotkey) {
@@ -180,14 +216,20 @@ impl<T: Config> Pallet<T> {
     ///
     /// With four children or more all of the stake weight is lent. With fewer, a quarter
     /// goes to each and the rest earns nothing until more validators qualify.
-    ///
-    /// The rule reads only the length of a candidate's list of parents. A list that was
-    /// stored before [`MAX_PARENTS_PER_CHILD`] existed can be long, and the rule must not
-    /// do more work for it. A child that the index has already counts the index among
-    /// its parents, so it needs no room.
     pub fn index_children(netuid: NetUid) -> Vec<(u64, T::AccountId)> {
-        let index = Self::index_hotkey(netuid);
-        let current = ChildKeys::<T>::get(&index, netuid);
+        let current = ChildKeys::<T>::get(Self::index_hotkey(netuid), netuid);
+        Self::index_children_after(netuid, &current)
+    }
+
+    /// The rule of [`Self::index_children`], for an index whose children are `current`.
+    ///
+    /// The rule reads only the length of a candidate's list of parents, and it reads the
+    /// same storage for a candidate whether the list has room or not. A child that the
+    /// index has already counts the index among its parents, so it needs no room.
+    fn index_children_after(
+        netuid: NetUid,
+        current: &[(u64, T::AccountId)],
+    ) -> Vec<(u64, T::AccountId)> {
         let dividends = Dividends::<T>::get(netuid);
         let mut candidates: Vec<(PerU16, u16)> = ValidatorPermit::<T>::get(netuid)
             .into_iter()
@@ -204,13 +246,14 @@ impl<T: Config> Pallet<T> {
             let Ok(hotkey) = Keys::<T>::try_get(netuid, uid) else {
                 continue;
             };
+            if Self::is_index_hotkey(&hotkey)
+                || children.contains(&hotkey)
+                || Self::get_childkey_take(&hotkey, netuid) > max_take
+            {
+                continue;
+            }
             let parents = ParentKeys::<T>::decode_len(&hotkey, netuid).unwrap_or_default();
-            let has_room = parents < MAX_PARENTS_PER_CHILD
-                || current.iter().any(|(_, child)| *child == hotkey);
-            if has_room
-                && !Self::is_index_hotkey(&hotkey)
-                && !children.contains(&hotkey)
-                && Self::get_childkey_take(&hotkey, netuid) <= max_take
+            if parents < MAX_PARENTS_PER_CHILD || current.iter().any(|(_, child)| *child == hotkey)
             {
                 children.push(hotkey);
             }
@@ -235,19 +278,15 @@ impl<T: Config> Pallet<T> {
     ///
     /// A change rewrites the list of parents of every child that leaves, stays or joins.
     /// The index takes a child only if the child's list has room, and no list grows
-    /// beyond [`MAX_PARENTS_PER_CHILD`], so each of those lists is within the limit. The
-    /// refresh does not rely on that: if one of them is longer, it changes nothing.
+    /// beyond [`MAX_PARENTS_PER_CHILD`], so each of those lists is within that limit.
     pub fn refresh_index(netuid: NetUid) {
         let index = Self::index_hotkey(netuid);
-        let children = Self::index_children(netuid);
         let mut current = ChildKeys::<T>::get(&index, netuid);
+        let children = Self::index_children_after(netuid, &current);
         let mut wanted = children.clone();
         current.sort();
         wanted.sort();
-        let within_the_limit = current.iter().chain(wanted.iter()).all(|(_, child)| {
-            ParentKeys::<T>::decode_len(child, netuid).unwrap_or_default() <= MAX_PARENTS_PER_CHILD
-        });
-        if current != wanted && within_the_limit {
+        if current != wanted {
             Self::persist_pending_chidren_ok(netuid, &index, &children);
         }
         IndexRefreshedAt::<T>::insert(netuid, Self::get_current_block_as_u64());
@@ -264,8 +303,12 @@ impl<T: Config> Pallet<T> {
     /// every candidate and replaces every child (`refresh_index`), and the step when the
     /// index on turn is not due (`index_refresh_scan`). The step reads nothing unless
     /// `limit` covers the worst case in both, and it reports one of the two. Until the
-    /// reference machine has measured the benchmarks, the two weights are envelopes of
-    /// measured calls (see `weights.rs`).
+    /// reference machine has measured the benchmarks, each weight is an envelope: at
+    /// least the step's own bound above, and at least a measured call (see `weights.rs`).
+    ///
+    /// The step reads a list of parents only on a chain that has none longer than
+    /// [`MAX_LEGACY_PARENTS`], which is what its weights cover. No index opens on another
+    /// chain, so the check here guards a state that no call makes.
     pub fn process_index_refresh(limit: Weight) -> Weight {
         let scan = <T as Config>::WeightInfo::index_refresh_scan();
         let refresh = <T as Config>::WeightInfo::refresh_index().max(scan);
@@ -289,7 +332,7 @@ impl<T: Config> Pallet<T> {
         }
         let due =
             IndexRefreshedAt::<T>::get(netuid).saturating_add(PendingChildKeyCooldown::<T>::get());
-        if now < due {
+        if !Self::index_can_read_parents() || now < due {
             return scan;
         }
         Self::refresh_index(netuid);

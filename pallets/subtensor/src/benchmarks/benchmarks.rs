@@ -4278,9 +4278,11 @@ mod pallet_benchmarks {
     }
 
     /// The idle step for index hotkeys at its worst. The index on turn is due. Its
-    /// subnet has the most UIDs, and each holds a permit and earned a dividend. The rule
-    /// walks all of its candidates, each with a list of parents one short of full, and
-    /// keeps the last eight. None of them is a child now, so every child is replaced.
+    /// subnet has every UID that the type of a UID allows, and each holds a permit and
+    /// earned a dividend. The rule walks all of its candidates and reads the list of
+    /// parents of each: the longest list that the index reads, but for the last eight,
+    /// which have room and are kept. None of them is a child now, so every child is
+    /// replaced.
     #[benchmark]
     fn refresh_index() {
         let (netuid, kept) = setup_index_refresh_benchmark::<T>(true);

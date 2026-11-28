@@ -11,19 +11,26 @@ use sp_runtime::PerU16;
 use subtensor_runtime_common::{AlphaBalance, NetUid, NetUidStorageIndex, TaoBalance};
 
 use super::mock::*;
+use crate::migrations::migrate_measure_longest_parent_keys::migrate_measure_longest_parent_keys;
 use crate::staking::index_hotkey::{
     INDEX_REFRESH_PROOF_BOUND, INDEX_REFRESH_READS, INDEX_REFRESH_WRITES, INDEX_SCAN_PROOF_BOUND,
     INDEX_SCAN_READS, MAX_INDEX_CANDIDATES, MAX_INDEX_CHILD_PROPORTION, MAX_INDEX_CHILDREN,
-    MAX_INDEX_SUBNETS, PROOF_PATH_BYTES,
+    MAX_INDEX_SUBNETS, MAX_LEGACY_PARENTS, PROOF_PATH_BYTES,
 };
-use crate::staking::set_children::MAX_PARENTS_PER_CHILD;
-use crate::subnets::mechanism::NULL_UID_BUDGET;
 use crate::weights::WeightInfo;
 use crate::*;
 
 const TAO: u64 = 1_000_000_000;
 /// The keyless account that holds stake at an index for others.
 const VAULT: u64 = 9_000;
+
+/// A chain that starts with this runtime, as its genesis leaves it: it has no list of
+/// parents, and that counts as measured.
+fn new_chain() -> sp_io::TestExternalities {
+    let mut ext = new_test_ext(1);
+    ext.execute_with(|| LongestParentKeys::<Test>::put(0));
+    ext
+}
 
 fn subnet() -> NetUid {
     let netuid = NetUid::from(1);
@@ -56,6 +63,14 @@ fn children_of_index(netuid: NetUid) -> Vec<(u64, U256)> {
     ChildKeys::<Test>::get(SubtensorModule::index_hotkey(netuid), netuid)
 }
 
+/// A list of parents that was stored before the limit existed: no call writes one that is
+/// longer than the limit now.
+fn parents_from_before_the_limit(entries: usize) -> Vec<(u64, U256)> {
+    (1..=entries as u64)
+        .map(|parent| (1, U256::from(parent)))
+        .collect()
+}
+
 fn idle() {
     SubtensorModule::on_idle(
         System::block_number(),
@@ -67,7 +82,7 @@ fn idle() {
 
 #[test]
 fn index_hotkey_is_a_keyless_account_of_its_subnet() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let one = SubtensorModule::index_hotkey(NetUid::from(1));
         let two = SubtensorModule::index_hotkey(NetUid::from(2));
         assert_ne!(one, two);
@@ -109,7 +124,7 @@ fn index_hotkey_is_a_keyless_account_of_its_subnet() {
 
 #[test]
 fn nobody_registers_or_swaps_to_an_index_hotkey() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         let index = SubtensorModule::index_hotkey(netuid);
         let coldkey = U256::from(1);
@@ -141,7 +156,7 @@ fn nobody_registers_or_swaps_to_an_index_hotkey() {
 
 #[test]
 fn opening_an_index_gives_it_an_owner_and_no_take() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         let index = SubtensorModule::index_hotkey(netuid);
         let vault = U256::from(VAULT);
@@ -168,7 +183,7 @@ fn opening_an_index_gives_it_an_owner_and_no_take() {
 
 #[test]
 fn an_index_opens_only_on_an_existing_subnet() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let vault = U256::from(VAULT);
         assert_noop!(
             SubtensorModule::do_open_index(NetUid::from(7), &vault),
@@ -183,7 +198,7 @@ fn an_index_opens_only_on_an_existing_subnet() {
 
 #[test]
 fn index_take_is_zero_whatever_storage_says() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         let index = SubtensorModule::index_hotkey(netuid);
         assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
@@ -202,7 +217,7 @@ fn index_take_is_zero_whatever_storage_says() {
 
 #[test]
 fn rule_lends_equally_to_the_eight_validators_with_the_highest_dividends() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         // Twelve validators; UIDs 3 and 9 tie.
         epoch_result(
@@ -225,7 +240,7 @@ fn rule_lends_equally_to_the_eight_validators_with_the_highest_dividends() {
 
 #[test]
 fn rule_skips_validators_without_permit_or_dividend() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[900, 0, 800, 700, 600]);
         // UID 2 earned a dividend but lost its permit.
@@ -242,7 +257,7 @@ fn rule_skips_validators_without_permit_or_dividend() {
 
 #[test]
 fn rule_caps_each_child_at_a_quarter() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         for count in 1..=MAX_INDEX_CHILDREN + 2 {
             epoch_result(netuid, &vec![100; count]);
@@ -261,7 +276,7 @@ fn rule_caps_each_child_at_a_quarter() {
 
 #[test]
 fn rule_skips_validators_whose_childkey_take_exceeds_the_delegate_ceiling() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[900, 800, 700]);
         SubtensorModule::set_max_delegate_take(PerU16::from_percent(9));
@@ -280,7 +295,7 @@ fn rule_skips_validators_whose_childkey_take_exceeds_the_delegate_ceiling() {
 
 #[test]
 fn rule_skips_validators_that_cannot_take_another_parent() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[900, 800]);
         for parent in 1..=100u64 {
@@ -302,7 +317,7 @@ fn rule_skips_validators_that_cannot_take_another_parent() {
 
 #[test]
 fn a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         let index = SubtensorModule::index_hotkey(netuid);
         epoch_result(netuid, &[900, 800]);
@@ -329,15 +344,18 @@ fn a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full() {
 }
 
 #[test]
-fn rule_reads_only_the_length_of_a_list_of_parents_from_before_the_limit() {
-    new_test_ext(1).execute_with(|| {
+fn a_validator_with_a_list_of_parents_from_before_the_limit_has_no_room() {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[900, 800]);
-        // A list that was stored before the limit existed: longer than any that the
-        // pallet writes now.
-        let before_the_limit: Vec<(u64, U256)> =
-            (1..=250u64).map(|parent| (1, U256::from(parent))).collect();
+        // The longest list that the index reads. The upgrade measures it.
+        let before_the_limit = parents_from_before_the_limit(MAX_LEGACY_PARENTS);
         ParentKeys::<Test>::insert(validator(0), netuid, before_the_limit.clone());
+        migrate_measure_longest_parent_keys::<Test>();
+        assert_eq!(
+            LongestParentKeys::<Test>::get(),
+            Some(MAX_LEGACY_PARENTS as u32)
+        );
 
         assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
 
@@ -354,33 +372,105 @@ fn rule_reads_only_the_length_of_a_list_of_parents_from_before_the_limit() {
 }
 
 #[test]
-fn a_refresh_rewrites_no_list_of_parents_that_is_longer_than_the_limit() {
+fn no_index_opens_on_a_chain_with_a_list_of_parents_that_it_cannot_read() {
+    new_chain().execute_with(|| {
+        let netuid = subnet();
+        epoch_result(netuid, &[900, 800]);
+        // One entry more than the weight of the index covers, on another subnet.
+        ParentKeys::<Test>::insert(
+            validator(7),
+            NetUid::from(2),
+            parents_from_before_the_limit(MAX_LEGACY_PARENTS + 1),
+        );
+        migrate_measure_longest_parent_keys::<Test>();
+        assert!(!SubtensorModule::index_can_read_parents());
+
+        assert_noop!(
+            SubtensorModule::do_open_index(netuid, &U256::from(VAULT)),
+            Error::<Test>::ParentKeysTooLong
+        );
+        assert!(IndexSubnets::<Test>::get().is_empty());
+    });
+}
+
+#[test]
+fn no_index_opens_before_the_lists_of_parents_are_measured() {
+    // A chain with older state that has not run the upgrade: nothing was measured.
     new_test_ext(1).execute_with(|| {
         let netuid = subnet();
-        let index = SubtensorModule::index_hotkey(netuid);
+        epoch_result(netuid, &[900, 800]);
+        assert_eq!(LongestParentKeys::<Test>::get(), None);
+        assert!(!SubtensorModule::index_can_read_parents());
+        assert_noop!(
+            SubtensorModule::do_open_index(netuid, &U256::from(VAULT)),
+            Error::<Test>::ParentKeysTooLong
+        );
+
+        // The upgrade measures the lists, and the index opens.
+        migrate_measure_longest_parent_keys::<Test>();
+        assert_eq!(LongestParentKeys::<Test>::get(), Some(0));
+        assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
+        assert_eq!(children_of_index(netuid).len(), 2);
+    });
+}
+
+#[test]
+fn the_idle_step_reads_no_list_of_parents_on_a_chain_with_one_that_it_cannot_read() {
+    new_chain().execute_with(|| {
+        let netuid = subnet();
+        PendingChildKeyCooldown::<Test>::put(0);
         epoch_result(netuid, &[900, 800]);
         assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
         let children = children_of_index(netuid);
         assert_eq!(children.len(), 2);
 
-        // No call of the pallet makes a list longer than the limit, and the index takes
-        // a child only if its list has room. This state is written directly: a child of
-        // the index whose list of parents is longer than the limit.
-        let mut long: Vec<(u64, U256)> =
-            (1..=150u64).map(|parent| (1, U256::from(parent))).collect();
-        long.push((MAX_INDEX_CHILD_PROPORTION, index));
-        ParentKeys::<Test>::insert(validator(0), netuid, long.clone());
+        // No call makes this state: the length is measured once, before any index opens.
+        LongestParentKeys::<Test>::put(MAX_LEGACY_PARENTS as u32 + 1);
 
-        // The rule would now replace that child. The refresh changes nothing: not the
-        // index's children, not the long list, and not the list of the child that would
-        // have joined.
+        // The index is due, and the rule would replace a child. The step only looks.
         epoch_result(netuid, &[0, 800, 700]);
         System::set_block_number(9);
-        SubtensorModule::refresh_index(netuid);
+        assert_eq!(
+            SubtensorModule::process_index_refresh(Weight::MAX),
+            <Test as Config>::WeightInfo::index_refresh_scan()
+        );
         assert_eq!(children_of_index(netuid), children);
-        assert_eq!(ParentKeys::<Test>::get(validator(0), netuid), long);
-        assert!(ParentKeys::<Test>::get(validator(2), netuid).is_empty());
-        assert_eq!(IndexRefreshedAt::<Test>::get(netuid), 9);
+        assert_eq!(IndexRefreshedAt::<Test>::get(netuid), 1);
+    });
+}
+
+#[cfg(feature = "try-runtime")]
+#[test]
+fn try_state_checks_what_the_weight_of_a_refresh_rests_on() {
+    new_chain().execute_with(|| {
+        let netuid = subnet();
+        epoch_result(netuid, &[900, 800]);
+        ParentKeys::<Test>::insert(validator(0), netuid, parents_from_before_the_limit(129));
+        migrate_measure_longest_parent_keys::<Test>();
+        assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
+        assert_ok!(SubtensorModule::check_parent_keys_bound());
+
+        // A list that is longer than the limit and than the longest that was measured.
+        ParentKeys::<Test>::insert(validator(5), netuid, parents_from_before_the_limit(130));
+        assert_eq!(
+            SubtensorModule::check_parent_keys_bound(),
+            Err(
+                "A list of parents is longer than the limit and than the longest that was measured"
+                    .into()
+            )
+        );
+        ParentKeys::<Test>::remove(validator(5), netuid);
+        assert_ok!(SubtensorModule::check_parent_keys_bound());
+
+        // An index that is open on a chain whose lists it cannot read.
+        LongestParentKeys::<Test>::put(MAX_LEGACY_PARENTS as u32 + 1);
+        assert_eq!(
+            SubtensorModule::check_parent_keys_bound(),
+            Err(
+                "An index hotkey is open on a chain that has a list of parents it cannot read"
+                    .into()
+            )
+        );
     });
 }
 
@@ -390,17 +480,22 @@ fn a_refresh_rewrites_no_list_of_parents_that_is_longer_than_the_limit() {
 fn the_proof_bounds_of_the_idle_step_cover_every_value_at_its_largest() {
     let account = U256::MAX;
     let relations = |entries: usize| vec![(u64::MAX, account); entries];
-    let uids = usize::from(NULL_UID_BUDGET);
+    // A UID is a `u16`: no vector of the epoch has more entries.
+    let uids = usize::from(u16::MAX) + 1;
     let subnets = vec![NetUid::from(u16::MAX); MAX_INDEX_SUBNETS as usize].encoded_size();
-    // The block of the last refresh, the cooldown, and whether the subnet exists.
-    let look = subnets + 2 * u64::MAX.encoded_size() + true.encoded_size();
+    // The block of the last refresh, the cooldown, whether the subnet exists, and the
+    // length of the chain's longest list of parents.
+    let look =
+        subnets + 2 * u64::MAX.encoded_size() + true.encoded_size() + u32::MAX.encoded_size();
     assert!(INDEX_SCAN_PROOF_BOUND >= look as u64 + INDEX_SCAN_READS * PROOF_PATH_BYTES);
 
     let values = look
         + vec![PerU16::one(); uids].encoded_size()
         + vec![true; uids].encoded_size()
         + MAX_INDEX_CANDIDATES * (account.encoded_size() + PerU16::one().encoded_size())
-        + (MAX_INDEX_CANDIDATES + MAX_INDEX_CHILDREN) * relations(MAX_PARENTS_PER_CHILD).encoded_size()
+        // The list of each candidate, of each child that the index has, and of the index.
+        + (MAX_INDEX_CANDIDATES + MAX_INDEX_CHILDREN + 1)
+            * relations(MAX_LEGACY_PARENTS).encoded_size()
         + relations(MAX_INDEX_CHILDREN).encoded_size()
         // The highest delegate take and the two lowest childkey takes.
         + 3 * PerU16::one().encoded_size();
@@ -411,7 +506,7 @@ fn the_proof_bounds_of_the_idle_step_cover_every_value_at_its_largest() {
 
 #[test]
 fn rule_examines_a_bounded_number_of_validators() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         // Far more validators than the rule looks at, all barred but the last few by take.
         let count = MAX_INDEX_CANDIDATES + 20;
@@ -430,7 +525,7 @@ fn rule_examines_a_bounded_number_of_validators() {
 
 #[test]
 fn an_index_has_eight_children_and_an_ordinary_hotkey_five() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[100; 10]);
         let index = SubtensorModule::index_hotkey(netuid);
@@ -468,7 +563,7 @@ fn an_index_has_eight_children_and_an_ordinary_hotkey_five() {
 
 #[test]
 fn an_index_is_nobodys_child() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         let index = SubtensorModule::index_hotkey(netuid);
         let coldkey = U256::from(1);
@@ -499,7 +594,7 @@ fn an_index_is_nobodys_child() {
 
 #[test]
 fn refresh_replaces_children_that_fell_out_of_the_rule() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         let index = SubtensorModule::index_hotkey(netuid);
         epoch_result(netuid, &[900, 800, 700, 600]);
@@ -527,7 +622,7 @@ fn refresh_replaces_children_that_fell_out_of_the_rule() {
 
 #[test]
 fn refresh_runs_on_idle_once_the_cooldown_has_passed() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         PendingChildKeyCooldown::<Test>::put(20);
         epoch_result(netuid, &[900, 800, 700, 600]);
@@ -550,7 +645,7 @@ fn refresh_runs_on_idle_once_the_cooldown_has_passed() {
 
 #[test]
 fn each_index_takes_its_turn_on_idle() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         PendingChildKeyCooldown::<Test>::put(0);
         let netuids: Vec<NetUid> = (1..=3u16).map(NetUid::from).collect();
         for netuid in &netuids {
@@ -570,7 +665,7 @@ fn each_index_takes_its_turn_on_idle() {
 
 #[test]
 fn idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let scan = <Test as Config>::WeightInfo::index_refresh_scan();
         let refresh = <Test as Config>::WeightInfo::refresh_index();
         // Both weights count time and storage proof, and the worst case covers the look.
@@ -625,7 +720,7 @@ fn idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof() {
 
 #[test]
 fn the_index_of_a_dissolved_subnet_is_closed() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         epoch_result(netuid, &[900, 800, 700, 600]);
         assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
@@ -641,7 +736,7 @@ fn the_index_of_a_dissolved_subnet_is_closed() {
 
 #[test]
 fn an_index_is_exempt_from_the_stake_threshold() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let netuid = subnet();
         let index = SubtensorModule::index_hotkey(netuid);
         epoch_result(netuid, &[900, 800, 700, 600]);
@@ -712,7 +807,7 @@ fn stake_at_index(coldkey: U256, netuid: NetUid) -> AlphaBalance {
 
 #[test]
 fn stake_at_an_index_earns_what_its_children_earn_on_it_and_pays_no_take() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let (netuid, validator_hotkey, _) = subnet_with_validator();
         let index = SubtensorModule::index_hotkey(netuid);
         let vault = U256::from(VAULT);
@@ -766,7 +861,7 @@ fn stake_at_an_index_earns_what_its_children_earn_on_it_and_pays_no_take() {
 fn a_child_keeps_its_childkey_take_of_what_the_index_earns() {
     let gain_with_take = |take: PerU16| {
         let mut gain = 0u64;
-        new_test_ext(1).execute_with(|| {
+        new_chain().execute_with(|| {
             let (netuid, validator_hotkey, validator_coldkey) = subnet_with_validator();
             let index = SubtensorModule::index_hotkey(netuid);
             let vault = U256::from(VAULT);
@@ -806,7 +901,7 @@ fn a_child_keeps_its_childkey_take_of_what_the_index_earns() {
 
 #[test]
 fn the_owner_position_is_not_swept_as_a_small_nomination() {
-    new_test_ext(1).execute_with(|| {
+    new_chain().execute_with(|| {
         let (netuid, _, _) = subnet_with_validator();
         let index = SubtensorModule::index_hotkey(netuid);
         let vault = U256::from(VAULT);

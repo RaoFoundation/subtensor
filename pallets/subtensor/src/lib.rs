@@ -4321,6 +4321,14 @@ pub mod pallet {
     #[pallet::storage]
     pub type IndexRefreshedAt<T: Config> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
+    /// ITEM --> length | The length of the longest list of parents ([`ParentKeys`]) on the
+    /// chain when index hotkeys came to it: a migration measured it once, and a new chain
+    /// starts with none. No list grows beyond the limit of parents, so no list is longer
+    /// than the larger of that limit and this length. Without a value the lists are not
+    /// measured, and no index hotkey opens.
+    #[pallet::storage]
+    pub type LongestParentKeys<T: Config> = StorageValue<_, u32, OptionQuery>;
+
     /// MAP ( netuid ) --> gamma_price | The highest price a subnet's alpha mints gamma at: set to the
     /// median subnet alpha price at registration, each block it falls to the spot price at once
     /// and rises toward it by [`SubnetFastMovingPrice`]'s weight of the gap, at most of itself.

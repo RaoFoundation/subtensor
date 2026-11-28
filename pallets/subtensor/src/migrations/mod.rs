@@ -41,6 +41,7 @@ pub mod migrate_fix_total_issuance_evm_fees;
 pub mod migrate_init_tao_flow;
 pub mod migrate_init_total_issuance;
 pub mod migrate_kappa_map_to_default;
+pub mod migrate_measure_longest_parent_keys;
 pub mod migrate_network_immunity_period;
 pub mod migrate_network_lock_cost_2500;
 pub mod migrate_network_lock_reduction_interval;

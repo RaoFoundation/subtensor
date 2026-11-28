@@ -40,6 +40,8 @@ fn existential_deposit() -> u64 {
 fn subnet_with_index() -> NetUid {
     let netuid = add_dynamic_network(&U256::from(OWNER_HOTKEY), &U256::from(OWNER_COLDKEY));
     setup_reserves(netuid, (1_000_000 * TAO).into(), (1_000_000 * TAO).into());
+    // As the genesis of a new chain leaves it: no list of parents, and that is measured.
+    LongestParentKeys::<Test>::put(0);
     assert_ok!(<Staking as RailsStaking<U256>>::open_index(
         netuid,
         &vault()

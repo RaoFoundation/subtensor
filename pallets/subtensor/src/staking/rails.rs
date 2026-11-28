@@ -102,11 +102,12 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
     }
 
     fn open_index_weight() -> Weight {
-        // Opening checks the owner, writes the owner, the take and the list of index
-        // subnets, and then sets the children: that last part is a refresh.
+        // Opening reads the subnet, the length of the chain's longest list of parents, the
+        // owner, the owner's hotkeys and the list of index subnets. It writes the owner,
+        // those hotkeys, the take and that list. Then it sets the children: a refresh.
         <T as Config>::WeightInfo::refresh_index()
             .saturating_add(Self::hotkey_owner_policy_weight())
-            .saturating_add(T::DbWeight::get().reads_writes(4, 4))
+            .saturating_add(T::DbWeight::get().reads_writes(5, 4))
     }
 
     #[cfg(feature = "runtime-benchmarks")]
