@@ -63,17 +63,22 @@
 //! ## Order slots: what a spoke may send
 //!
 //! A spoke must not take a payer's funds for an order that the hub cannot answer. So the
-//! hub gives the portal of each bridge order slots. A slot is the hub's promise to answer
-//! one order: the hub has set aside a place in the bridge's queue and a reserve in the
-//! bridge's account for that answer. The portal takes an order only if it holds a slot,
-//! and each order uses one.
+//! hub tells the portal of each bridge how far its orders may go: the bridge's order
+//! limit ([`OrderLimit`]). The portal sends the orders whose nonce is below the limit,
+//! and no other. Each order below the limit that the hub has not taken yet is an order
+//! slot that is out ([`Pallet::order_slots`]). A slot is the hub's promise to answer one
+//! order: the hub has set aside a place in the bridge's queue and a reserve in the
+//! bridge's account for that answer.
 //!
-//! Slots go to the portal with the hub's messages. Each payment that the hub queues for
-//! a portal takes along the slots that the portal is missing ([`MaxOrderSlots`]), as far
-//! as the queue and the account have room for them. When a portal is short of slots and
-//! no payment is on its way, anyone can have the hub send slots alone
-//! ([`Pallet::grant_slots`]). The hub counts the slots that are out ([`OrderSlots`]): at
-//! the portal, on their way to it, or used by an order that the hub has not taken yet.
+//! The limit goes to the portal with the hub's messages. Each payment that the hub queues
+//! for a portal first raises the limit, as far as [`MaxOrderSlots`], the queue and the
+//! account have room, and takes the limit along. The limit is a total, not a number of
+//! new slots, and the hub never lowers it. The portal keeps the highest limit that it
+//! has seen. So a message that is late, deferred or never carried out costs the portal
+//! nothing: the next message says the same or more, and no slot counts twice. When a
+//! portal is short of slots and no payment is on its way, anyone can have the hub send
+//! the limit in a message of its own ([`Pallet::grant_slots`]), and pays the reserve for
+//! that message.
 //!
 //! So every order that a portal sends has its answer paid for, whether the hub settles
 //! the order or refunds it. If the hub's messages do not leave, or nobody pays into the
@@ -93,7 +98,8 @@
 //!   the new message. With less, the hub does not take the bridge's next order: it stays
 //!   with the transport.
 //! - An account that pays through [`Pallet::bridge_out`] first pays the reserve into the
-//!   bridge's account itself.
+//!   bridge's account itself. So does an account that has the hub send the order limit
+//!   alone ([`Pallet::grant_slots`]).
 //! - When the gateway takes a message out, it says what the transport charges for it. The
 //!   hub moves that much from the bridge's account to the gateway
 //!   ([`Pallet::ack_outbound`]), which pays the transport in the same transaction. Up to
@@ -123,6 +129,10 @@
 //!    transport. A deferred message stays in [`Outbox`], and [`Deferred`] counts it.
 //! 7. For each order slot that is out, the bridge's queue keeps a place and the bridge's
 //!    account holds a reserve, on top of those of the messages that have not left.
+//! 8. The order limit of a bridge never falls, and no message of the bridge carries a
+//!    limit above it. So a portal that keeps the highest limit it has seen holds no slot
+//!    that the hub does not count, in whatever order the messages arrive, and however
+//!    often a limit is sent.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -290,17 +300,18 @@ pub mod pallet {
     #[pallet::storage]
     pub type HeadSince<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
 
-    /// MAP ( bridge ) --> count | The order slots of the bridge that are out: the hub gave
-    /// them with a message, and no order that the hub took has used them yet. They are at
-    /// the portal, on their way to it, or used by an order that is on its way to the hub.
+    /// MAP ( bridge ) --> nonce | The order limit of the bridge: its portal may send the
+    /// orders whose nonce is below it. The hub raises it and never lowers it, and each
+    /// payment to the portal takes it along. The orders below the limit that the hub has
+    /// not taken yet are the bridge's order slots that are out ([`Pallet::order_slots`]).
     /// For each, the hub keeps a place in the bridge's queue and a reserve in the bridge's
     /// account, so an order that used a slot always has its answer paid for.
     #[pallet::storage]
-    pub type OrderSlots<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
+    pub type OrderLimit<T> = StorageMap<_, Twox64Concat, BridgeId, u64, ValueQuery>;
 
     /// MAP ( bridge ) --> count | The most order slots of the bridge that are out at one
-    /// time, as the admin set it. While it is zero the hub gives the bridge's portal no
-    /// slot, and the portal takes no order.
+    /// time, as the admin set it. While it is zero the hub does not raise the bridge's
+    /// order limit, and the portal takes no order.
     #[pallet::storage]
     pub type MaxOrderSlots<T> = StorageMap<_, Twox64Concat, BridgeId, u32, ValueQuery>;
 
@@ -408,12 +419,9 @@ pub mod pallet {
         },
         /// Message `nonce` was queued for the gateway in the queue of `bridge`.
         MessageQueued { bridge: BridgeId, nonce: u64 },
-        /// Message `nonce` of `bridge` takes `count` order slots to the bridge's portal.
-        OrderSlotsGranted {
-            bridge: BridgeId,
-            nonce: u64,
-            count: u32,
-        },
+        /// The order limit of `bridge` was raised: the bridge's portal may send the orders
+        /// whose nonce is below `limit`. The message that is queued next takes it there.
+        OrderLimitRaised { bridge: BridgeId, limit: u64 },
         /// The most order slots of `bridge` that are out at one time was set.
         MaxOrderSlotsSet { bridge: BridgeId, max: u32 },
         /// Message `nonce` of `bridge` was deferred: it left the line, so that the messages
@@ -526,8 +534,9 @@ pub mod pallet {
         /// The account does not hold the existential deposit, so it could not hold what
         /// the hub hands the gateway for the transport.
         GatewayNotFunded,
-        /// The hub can give the bridge's portal no order slot now. The portal is not short
-        /// of them, or the bridge's queue or account has no room for more.
+        /// The bridge has no order slot that a message could tell its portal of: none is
+        /// out, and the hub can give none. The admin allows none, or the bridge's queue or
+        /// account has no room for one.
         NoSlotsToGrant,
         /// The message has not been at the head of its queue for long enough: only the
         /// gateway and the admin may defer it now.
@@ -576,10 +585,10 @@ pub mod pallet {
         /// Fails, and so leaves the order with the transport to deliver again, only if the
         /// hub is paused, the portal or its bridge is not live, or the order is out of
         /// sequence. An order that cannot be settled for any other reason is taken and
-        /// refunded. The answer always has room: the portal used an order slot for the
-        /// order, and the hub set aside a place in the queue and a reserve when it gave the
-        /// slot ([`OrderSlots`]). An order from a portal that used no slot is taken only
-        /// if its answer has room all the same.
+        /// refunded. The answer always has room: the order is below the bridge's order
+        /// limit, so it used an order slot, and the hub set aside a place in the queue and
+        /// a reserve when it gave the slot ([`OrderLimit`]). An order that is not below
+        /// the limit used no slot: it is taken only if its answer has room all the same.
         #[pallet::call_index(0)]
         #[pallet::weight(<T as Config>::WeightInfo::execute().saturating_add(T::Staking::weight()))]
         pub fn execute(
@@ -599,8 +608,7 @@ pub mod pallet {
             );
             // Every order has an answer, if only its refund. The order's slot kept room
             // for it.
-            Self::use_slot(bridge)?;
-            NextOrder::<T>::insert(bridge, order.nonce.saturating_add(1));
+            Self::take_order(bridge, order.nonce)?;
             let outcome = Self::settle(bridge, &order)?;
             Self::record(bridge, order.nonce, outcome);
             Ok(())
@@ -985,7 +993,6 @@ pub mod pallet {
                 Error::<T>::OrderOutOfSequence
             );
             // The portal used an order slot for the order. No answer needs its room.
-            OrderSlots::<T>::mutate(bridge, |slots| *slots = slots.saturating_sub(1));
             NextOrder::<T>::insert(bridge, nonce.saturating_add(1));
             Self::record(bridge, nonce, Outcome::Skipped);
             Ok(())
@@ -994,8 +1001,8 @@ pub mod pallet {
         /// Sets the most order slots of `bridge` that are out at one time: the most orders
         /// that the bridge's portal can have on their way before an answer arrives. The
         /// hub keeps a place in the bridge's queue and a reserve for each, so set it well
-        /// below the queue's size. Lowering it takes no slot back: the hub gives none
-        /// until fewer are out.
+        /// below the queue's size. Lowering it takes no slot back: the hub does not raise
+        /// the bridge's order limit until fewer are out.
         #[pallet::call_index(15)]
         #[pallet::weight(<T as Config>::WeightInfo::set_max_order_slots())]
         pub fn set_max_order_slots(
@@ -1010,26 +1017,32 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Sends the portal of `bridge` the order slots that it is missing, in a message of
-        /// their own. Anyone may call this.
+        /// Sends the portal of `bridge` the bridge's order limit in a message of its own,
+        /// after the hub raised the limit as far as it has room. Anyone may call this. The
+        /// signer pays the bridge's [`MessageReserve`] in TAO into the bridge's account,
+        /// for the message.
         ///
-        /// Slots go to a portal with the hub's payments. This is for a portal that is
-        /// short of slots while no payment is on its way: at the start, after orders that
-        /// needed no payment on the spoke, or after the bridge's account was paid into.
-        /// Fails unless at most half of [`MaxOrderSlots`] are out, and unless the queue
-        /// and the bridge's account have room for the message and for one slot at least.
+        /// The limit goes to a portal with the hub's payments. This is for a portal that
+        /// is short of slots while no payment brings it the limit: at the start, after
+        /// orders that needed no payment on the spoke, after the bridge's account was paid
+        /// into, or while the payments that carry the limit do not arrive. The limit is a
+        /// total, so a message that says it again gives the portal no slot twice.
+        ///
+        /// Fails if no order slot of the bridge is out after that: the message would tell
+        /// the portal nothing.
         #[pallet::call_index(16)]
         #[pallet::weight(<T as Config>::WeightInfo::grant_slots())]
         pub fn grant_slots(origin: OriginFor<T>, bridge: BridgeId) -> DispatchResult {
-            ensure_signed(origin)?;
+            let who = ensure_signed(origin)?;
             ensure!(!Paused::<T>::get(), Error::<T>::Paused);
             Self::ensure_bridge_enabled(bridge)?;
-            let out = u64::from(OrderSlots::<T>::get(bridge));
-            ensure!(
-                out.saturating_mul(2) <= u64::from(MaxOrderSlots::<T>::get(bridge)),
-                Error::<T>::NoSlotsToGrant
-            );
-            Self::enqueue(bridge, Message::Slots { count: 0 })
+            let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
+            if !reserve.is_zero() {
+                Self::pay_for_messages(&who, bridge, reserve)?;
+            }
+            Self::enqueue(bridge, Message::OrderLimit { limit: 0 })?;
+            ensure!(Self::order_slots(bridge) != 0, Error::<T>::NoSlotsToGrant);
+            Ok(())
         }
     }
 }
@@ -1134,7 +1147,7 @@ impl<T: Config> Pallet<T> {
         Self::ensure_bridge_enabled(bridge)?;
         Self::ensure_backed(bridge, source, amount)?;
         Self::undone(|| {
-            Self::use_slot(bridge)?;
+            Self::take_order(bridge, order.nonce)?;
             Self::route_order(bridge, &order)
         })
     }
@@ -1191,7 +1204,7 @@ impl<T: Config> Pallet<T> {
             let head = NextOutbound::<T>::get(bridge);
             let places = tail
                 .saturating_sub(head)
-                .saturating_add(u64::from(OrderSlots::<T>::get(bridge)));
+                .saturating_add(Self::order_slots(bridge));
             ensure!(
                 head <= tail && places <= u64::from(T::MaxOutbox::get()),
                 "a bridge's queue is out of bounds"
@@ -1284,7 +1297,7 @@ impl<T: Config> Pallet<T> {
                         order: Some(order.nonce),
                         refund: true,
                         rate: 0,
-                        slots: 0,
+                        order_limit: 0,
                     },
                 )?;
                 Self::deposit_event(Event::OrderRefunded {
@@ -1314,9 +1327,9 @@ impl<T: Config> Pallet<T> {
 
     /// Queues `message` for the portal of `bridge` under the bridge's next nonce, if the
     /// queue and the bridge's account have room for it ([`Pallet::ensure_room`]). A
-    /// payment takes along the order slots that the portal is missing, as far as there
-    /// is room for those too ([`Pallet::grantable`]). A message of slots alone is queued
-    /// only if it has one slot to take.
+    /// payment, and a message of the order limit alone, take the bridge's order limit
+    /// along, after the hub raised it as far as there is room for that too
+    /// ([`Pallet::raise_order_limit`]).
     pub(crate) fn enqueue(bridge: BridgeId, mut message: Message) -> DispatchResult {
         Self::ensure_room(bridge)?;
         let nonce = NextMessage::<T>::get(bridge);
@@ -1325,26 +1338,12 @@ impl<T: Config> Pallet<T> {
             HeadSince::<T>::insert(bridge, Self::now());
         }
         NextMessage::<T>::insert(bridge, nonce.saturating_add(1));
-        // The message has its place and its reserve. What is left decides the slots.
-        let granted = match &mut message {
-            Message::Credit { slots, .. } => {
-                *slots = Self::grantable(bridge);
-                *slots
+        // The message has its place and its reserve. What is left decides the limit.
+        match &mut message {
+            Message::Credit { order_limit, .. } | Message::OrderLimit { limit: order_limit } => {
+                *order_limit = Self::raise_order_limit(bridge)
             }
-            Message::Slots { count } => {
-                *count = Self::grantable(bridge);
-                ensure!(*count != 0, Error::<T>::NoSlotsToGrant);
-                *count
-            }
-            Message::RegisterToken { .. } => 0,
-        };
-        if granted != 0 {
-            OrderSlots::<T>::mutate(bridge, |out| *out = out.saturating_add(granted));
-            Self::deposit_event(Event::OrderSlotsGranted {
-                bridge,
-                nonce,
-                count: granted,
-            });
+            Message::RegisterToken { .. } => {}
         }
         Outbox::<T>::insert(bridge, nonce, message);
         Self::deposit_event(Event::MessageQueued { bridge, nonce });
@@ -1360,7 +1359,7 @@ impl<T: Config> Pallet<T> {
     /// Deferred messages take no place in the queue. So a bridge whose messages are
     /// deferred, because nobody pays what the transport charges, still has room.
     pub(crate) fn ensure_room(bridge: BridgeId) -> DispatchResult {
-        let places = Self::in_line(bridge).saturating_add(u64::from(OrderSlots::<T>::get(bridge)));
+        let places = Self::in_line(bridge).saturating_add(Self::order_slots(bridge));
         ensure!(
             places < u64::from(T::MaxOutbox::get()),
             Error::<T>::OutboxFull
@@ -1373,39 +1372,62 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Uses an order slot of `bridge` for an order that arrived. The place and the reserve
-    /// that the hub kept for the slot are now free for the order's answer. If no slot is
-    /// out, the portal sent the order without one: the hub takes it only if its answer
-    /// has room all the same.
-    fn use_slot(bridge: BridgeId) -> DispatchResult {
-        match OrderSlots::<T>::get(bridge) {
-            0 => Self::ensure_room(bridge),
-            out => {
-                OrderSlots::<T>::insert(bridge, out.saturating_sub(1));
-                Ok(())
-            }
+    /// Takes order `nonce` of `bridge`, the next one. An order below the bridge's order
+    /// limit used an order slot: the place and the reserve that the hub kept for the slot
+    /// are free for the order's answer from now. An order that is not below the limit
+    /// was sent without a slot: the hub takes it only if its answer has room all the
+    /// same.
+    fn take_order(bridge: BridgeId, nonce: u64) -> DispatchResult {
+        if nonce >= OrderLimit::<T>::get(bridge) {
+            Self::ensure_room(bridge)?;
         }
+        NextOrder::<T>::insert(bridge, nonce.saturating_add(1));
+        Ok(())
     }
 
-    /// How many order slots the hub can give the portal of `bridge` now: what the portal
-    /// is missing of [`MaxOrderSlots`], as far as the bridge's queue has places and the
+    /// How many order slots of `bridge` are out: the orders below the bridge's order
+    /// limit that the hub has not taken yet. The portal holds them, or the limit that
+    /// gives them is on its way to the portal, or an order that used one is on its way to
+    /// the hub.
+    pub fn order_slots(bridge: BridgeId) -> u64 {
+        OrderLimit::<T>::get(bridge).saturating_sub(NextOrder::<T>::get(bridge))
+    }
+
+    /// Raises the order limit of `bridge` by the slots that the hub can give now
+    /// ([`Pallet::grantable`]), and returns the limit. The limit never falls.
+    fn raise_order_limit(bridge: BridgeId) -> u64 {
+        let limit = OrderLimit::<T>::get(bridge);
+        let more = Self::grantable(bridge);
+        if more == 0 {
+            return limit;
+        }
+        // New slots count from the next order that the hub takes, if a portal sent
+        // orders beyond its limit.
+        let limit = limit.max(NextOrder::<T>::get(bridge)).saturating_add(more);
+        OrderLimit::<T>::insert(bridge, limit);
+        Self::deposit_event(Event::OrderLimitRaised { bridge, limit });
+        limit
+    }
+
+    /// How many more order slots the hub can give the portal of `bridge` now: what is
+    /// missing of [`MaxOrderSlots`], as far as the bridge's queue has places and the
     /// bridge's account holds reserves beyond those in use.
-    pub fn grantable(bridge: BridgeId) -> u32 {
+    pub fn grantable(bridge: BridgeId) -> u64 {
         let Some(reserve) = MessageReserve::<T>::get(bridge) else {
             return 0;
         };
-        let out = OrderSlots::<T>::get(bridge);
-        let missing = MaxOrderSlots::<T>::get(bridge).saturating_sub(out);
+        let out = Self::order_slots(bridge);
+        let missing = u64::from(MaxOrderSlots::<T>::get(bridge)).saturating_sub(out);
         let places = u64::from(T::MaxOutbox::get())
             .saturating_sub(Self::in_line(bridge))
-            .saturating_sub(u64::from(out));
+            .saturating_sub(out);
         let in_use = u128::from(reserve.to_u64()).saturating_mul(u128::from(Self::backed(bridge)));
         let free = u128::from(Self::message_budget(bridge).to_u64()).saturating_sub(in_use);
         let affordable = free
             .checked_div(u128::from(reserve.to_u64()))
             .unwrap_or(u128::MAX);
         let room = u128::from(places).min(affordable);
-        missing.min(u32::try_from(room).unwrap_or(u32::MAX))
+        missing.min(u64::try_from(room).unwrap_or(u64::MAX))
     }
 
     /// Moves the head of the queue of `bridge` on from message `head`, which leaves the
@@ -1435,7 +1457,7 @@ impl<T: Config> Pallet<T> {
     /// How many reserves of `bridge` are in use: one for each message that has not left,
     /// and one for each order slot that is out.
     pub fn backed(bridge: BridgeId) -> u64 {
-        Self::waiting(bridge).saturating_add(u64::from(OrderSlots::<T>::get(bridge)))
+        Self::waiting(bridge).saturating_add(Self::order_slots(bridge))
     }
 
     /// Whether the account of `bridge` can pay `reserve` for each of `messages` messages.

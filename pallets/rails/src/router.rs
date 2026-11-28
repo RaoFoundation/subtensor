@@ -278,7 +278,7 @@ impl<T: Config> Pallet<T> {
             order,
             refund: false,
             rate,
-            slots: 0,
+            order_limit: 0,
         };
         let amount_out = match destination {
             Destination::Stable { to } => {

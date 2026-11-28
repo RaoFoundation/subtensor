@@ -207,8 +207,9 @@ pub enum Message {
         refund: bool,
         /// For an alpha token: the alpha one share is worth now, times 1e18. Zero otherwise.
         rate: u128,
-        /// The order slots that the hub gives the portal with this payment.
-        slots: u32,
+        /// The order limit of the bridge when the hub queued this payment: the portal may
+        /// send the orders whose nonce is below it. A total, not a number of new orders.
+        order_limit: u64,
     },
     /// Create the alpha token of `netuid` at address `token`, with the name and symbol the
     /// hub derived from the subnet's identity on chain.
@@ -219,9 +220,10 @@ pub enum Message {
         name: TokenName,
         symbol: TokenSymbol,
     },
-    /// Take `count` more orders: the hub has set aside what it needs to answer them.
+    /// Send the orders whose nonce is below `limit`: the hub has set aside what it needs
+    /// to answer them. The order limit of the bridge, in a message of its own.
     #[codec(index = 2)]
-    Slots { count: u32 },
+    OrderLimit { limit: u64 },
 }
 
 /// A message waiting for the gateway to hand it to the transport.

@@ -12,7 +12,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance, TusdBalance, rails::OriginCha
 
 use crate::{
     AlphaSupply, Deferred, Destination, Error, Event, Gateway, Markets, Message, MessageCeiling,
-    MessageReserve, NativeAsset, NextMessage, NextOrder, NextOutbound, Order, OrderSlots, Outbound,
+    MessageReserve, NativeAsset, NextMessage, NextOrder, NextOutbound, Order, OrderLimit, Outbound,
     Outbox, Outcome, Paused, RailsStaking, Receipts, SpokeAsset, SubnetStatus, TaoCap, TaoSupply,
     TokenInfo, Tokens,
     mock::*,
@@ -92,7 +92,7 @@ fn refunded(source: SpokeAsset, amount: u64, destination: Destination<AccountId>
             order: Some(nonce),
             refund: true,
             rate: 0,
-            slots: 0,
+            order_limit: 0,
         }
     );
     error
@@ -496,7 +496,7 @@ fn stablecoin_buys_canonical_tao_backed_by_the_reserve() {
                     order: Some(0),
                     refund: false,
                     rate: 0,
-                    slots: 0,
+                    order_limit: 0,
                 },
             }]
         );
@@ -592,7 +592,7 @@ fn canonical_tao_sells_for_the_stablecoin() {
                 order: Some(1),
                 refund: false,
                 rate: 0,
-                slots: 0,
+                order_limit: 0,
             }
         );
         assert_invariants();
@@ -901,7 +901,7 @@ fn the_stablecoin_minimum_counts_what_the_spoke_can_pay() {
                 order: None,
                 refund: false,
                 rate: 0,
-                slots: 0,
+                order_limit: 0,
             }
         );
         assert_eq!(outstanding(BASE), 500 * UNIT - (2 * UNIT + 999));
@@ -1459,19 +1459,31 @@ fn anyone_defers_a_message_that_stays_at_the_head_of_its_queue() {
 
 // ---------------------------------------------------------------- order slots
 
-fn slots(bridge: u32) -> u32 {
-    OrderSlots::<Test>::get(bridge)
+/// The order slots of `bridge` that are out.
+fn slots(bridge: u32) -> u64 {
+    Rails::order_slots(bridge)
 }
 
-/// Root lets the portal of `bridge` hold `max` order slots, and the hub sends them in a
-/// message of their own, which leaves at once.
+fn order_limit(bridge: u32) -> u64 {
+    OrderLimit::<Test>::get(bridge)
+}
+
+/// Bob has the hub send the portal of `bridge` its order limit, and pays the bridge's
+/// reserve for that message.
+fn grant_slots(bridge: u32) -> sp_runtime::DispatchResult {
+    Rails::grant_slots(RuntimeOrigin::signed(BOB), bridge)
+}
+
+/// Root lets the portal of `bridge` hold `max` order slots, and Bob has the hub send the
+/// limit in a message of its own, which leaves at once.
 fn open_slots(bridge: u32, max: u32) {
     assert_ok!(Rails::set_max_order_slots(
         RuntimeOrigin::root(),
         bridge,
         max
     ));
-    assert_ok!(Rails::grant_slots(RuntimeOrigin::signed(ALICE), bridge));
+    fund_tao(BOB, UNIT);
+    assert_ok!(grant_slots(bridge));
     assert_ok!(send_head(bridge, 0));
 }
 
@@ -1480,10 +1492,19 @@ fn last_message(bridge: u32) -> Message {
     Outbox::<Test>::get(bridge, nonce).expect("the message waits")
 }
 
-/// The slots that the last payment queued for `bridge` takes along.
-fn slots_with_last_payment(bridge: u32) -> u32 {
+/// The order limit that `message` takes to its portal, if it takes one.
+fn carried_limit(message: &Message) -> Option<u64> {
+    match message {
+        Message::Credit { order_limit, .. } => Some(*order_limit),
+        Message::OrderLimit { limit } => Some(*limit),
+        Message::RegisterToken { .. } => None,
+    }
+}
+
+/// The order limit that the last payment queued for `bridge` takes along.
+fn limit_with_last_payment(bridge: u32) -> u64 {
     match last_message(bridge) {
-        Message::Credit { slots, .. } => slots,
+        Message::Credit { order_limit, .. } => order_limit,
         other => panic!("not a payment: {other:?}"),
     }
 }
@@ -1494,39 +1515,43 @@ fn the_hub_gives_slots_only_as_far_as_it_has_room_for_their_answers() {
         open_message_accounts();
         set_reserve(BASE, RESERVE);
         assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 5));
-        let grant = || Rails::grant_slots(RuntimeOrigin::signed(ALICE), BASE);
+        fund_tao(BOB, UNIT);
 
-        // The account is empty: the hub can promise no answer.
-        assert_noop!(grant(), Error::<Test>::MessagesNotFunded);
-        // It holds the reserve for the message that would carry the slots, and nothing
-        // for a slot.
-        fund(BASE, RESERVE);
-        assert_noop!(grant(), Error::<Test>::NoSlotsToGrant);
+        // Bob pays the reserve for the message that would carry the limit. The account
+        // holds nothing for a slot: the hub can promise no answer, and the message would
+        // say nothing. Bob keeps what he would have paid.
+        assert_noop!(grant_slots(BASE), Error::<Test>::NoSlotsToGrant);
+        assert_eq!(Balances::free_balance(BOB), UNIT.into());
 
-        // It holds three more reserves: the hub gives three slots of the five.
+        // The account holds three reserves: the hub gives three slots of the five.
         fund(BASE, 3 * RESERVE);
-        assert_ok!(grant());
-        assert_eq!(last_message(BASE), Message::Slots { count: 3 });
-        assert_eq!(slots(BASE), 3);
+        assert_ok!(grant_slots(BASE));
+        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 3 });
+        assert_eq!((order_limit(BASE), slots(BASE)), (3, 3));
         System::assert_has_event(
-            Event::OrderSlotsGranted {
+            Event::OrderLimitRaised {
                 bridge: BASE,
-                nonce: 0,
-                count: 3,
+                limit: 3,
             }
             .into(),
         );
+        // The message has the reserve that Bob paid in for it.
+        System::assert_has_event(
+            Event::MessagesFunded {
+                who: BOB,
+                bridge: BASE,
+                amount: RESERVE.into(),
+            }
+            .into(),
+        );
+        assert_eq!(Balances::free_balance(BOB), (UNIT - RESERVE).into());
+        assert_eq!(budget(BASE), 4 * RESERVE);
         assert_invariants();
-
-        // More than half of the slots are out. The rest go with the hub's payments, not
-        // in a message of their own.
-        fund(BASE, 10 * RESERVE);
-        assert_noop!(grant(), Error::<Test>::NoSlotsToGrant);
 
         // The reserves of the slots are not the hub's to spend: it pays a message from
         // what the account holds beyond them. And the reserve rises only if the account
         // covers the slots too.
-        assert_eq!(budget(BASE), 14 * RESERVE);
+        fund(BASE, 10 * RESERVE);
         set_terms(BASE, RESERVE, 100 * RESERVE);
         assert_eq!(limit(BASE), RESERVE + 10 * RESERVE);
         assert_noop!(
@@ -1542,12 +1567,16 @@ fn the_hub_gives_slots_only_as_far_as_it_has_room_for_their_answers() {
 
         // Only the admin says how many slots a portal may have, and only for a bridge.
         assert_noop!(
+            Rails::set_max_order_slots(RuntimeOrigin::signed(BOB), BASE, 9),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
             Rails::set_max_order_slots(RuntimeOrigin::root(), 77, 1),
             Error::<Test>::BridgeDisabled
         );
-        // A paused hub gives none.
+        // A paused hub sends no limit.
         assert_ok!(Rails::set_paused(RuntimeOrigin::root(), true));
-        assert_noop!(grant(), Error::<Test>::Paused);
+        assert_noop!(grant_slots(BASE), Error::<Test>::Paused);
     });
 }
 
@@ -1556,11 +1585,13 @@ fn an_order_that_used_a_slot_always_has_its_answer_paid_for() {
     new_test_ext().execute_with(|| {
         open_message_accounts();
         set_reserve(BASE, RESERVE);
-        // The hub gives two slots. Their message leaves at the whole reserve: the account
-        // then holds the reserves of the two slots, and nothing more.
-        fund(BASE, 3 * RESERVE);
+        // The hub gives two slots. The message with the limit leaves at the whole
+        // reserve, which Bob paid in for it: the account then holds the reserves of the
+        // two slots, and nothing more.
+        fund(BASE, 2 * RESERVE);
+        fund_tao(BOB, UNIT);
         assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 2));
-        assert_ok!(Rails::grant_slots(RuntimeOrigin::signed(ALICE), BASE));
+        assert_ok!(grant_slots(BASE));
         assert_ok!(send_head(BASE, RESERVE));
         assert_eq!(slots(BASE), 2);
         assert_eq!(budget(BASE), 2 * RESERVE);
@@ -1583,10 +1614,11 @@ fn an_order_that_used_a_slot_always_has_its_answer_paid_for() {
         assert_eq!(slots(BASE), 0);
 
         // Each answer has the reserve that its slot kept. The account covers no further
-        // slot, so the answers take none back to the portal.
+        // slot, so the answers take the same limit back to the portal.
         assert_eq!(Rails::waiting(BASE), 2);
         assert_eq!(budget(BASE), 2 * RESERVE);
-        assert_eq!(slots_with_last_payment(BASE), 0);
+        assert_eq!(limit_with_last_payment(BASE), 2);
+        assert_eq!(order_limit(BASE), 2);
         assert_invariants();
 
         // The portal has no slot left, so it takes no order. One that arrives all the
@@ -1600,52 +1632,53 @@ fn an_order_that_used_a_slot_always_has_its_answer_paid_for() {
             Err(Error::<Test>::MessagesNotFunded.into())
         );
 
-        // The answers leave, each at the whole reserve. Someone pays in, and anyone has
-        // the hub send the portal its slots again.
+        // The answers leave, each at the whole reserve. The account is empty: a message
+        // could tell the portal of no slot. Someone pays in, and anyone has the hub
+        // raise the limit and send it.
         assert_ok!(send_head(BASE, RESERVE));
         assert_ok!(send_head(BASE, RESERVE));
-        assert_noop!(
-            Rails::grant_slots(RuntimeOrigin::signed(BOB), BASE),
-            Error::<Test>::MessagesNotFunded
-        );
-        fund(BASE, 3 * RESERVE);
-        assert_ok!(Rails::grant_slots(RuntimeOrigin::signed(BOB), BASE));
-        assert_eq!(last_message(BASE), Message::Slots { count: 2 });
+        assert_noop!(grant_slots(BASE), Error::<Test>::NoSlotsToGrant);
+        fund(BASE, 2 * RESERVE);
+        assert_ok!(grant_slots(BASE));
+        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 4 });
+        assert_eq!(slots(BASE), 2);
         assert_invariants();
     });
 }
 
 #[test]
-fn slots_go_back_to_the_portal_with_the_hubs_payments() {
+fn the_order_limit_goes_to_the_portal_with_the_hubs_payments() {
     new_test_ext().execute_with(|| {
         open_message_accounts();
         set_reserve(BASE, RESERVE);
         fund(BASE, 100 * RESERVE);
         open_slots(BASE, 3);
+        assert_eq!(order_limit(BASE), 3);
         let to_spoke = Destination::Tao { to: wallet() };
 
-        // Each order uses a slot, and its answer takes one back: the portal keeps three.
-        for _ in 0..5 {
+        // Each order uses a slot, and its answer takes a limit that is one higher: the
+        // portal keeps three slots.
+        for order in 0..5 {
             settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-            assert_eq!(slots_with_last_payment(BASE), 1);
+            assert_eq!(limit_with_last_payment(BASE), order + 4);
             assert_eq!(slots(BASE), 3);
             assert_ok!(send_head(BASE, RESERVE));
         }
 
         // An order that is paid out on Bittensor has no answer. The portal is a slot
-        // short, until the next payment takes two back.
+        // short, until the next payment takes a limit that is two higher.
         settled(
             SpokeAsset::Stable,
             250 * UNIT,
             Destination::NativeTusd { to: ALICE },
         );
-        assert_eq!(slots(BASE), 2);
+        assert_eq!((order_limit(BASE), slots(BASE)), (8, 2));
         settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
-        assert_eq!(slots_with_last_payment(BASE), 2);
+        assert_eq!(limit_with_last_payment(BASE), 10);
         assert_eq!(slots(BASE), 3);
         assert_ok!(send_head(BASE, RESERVE));
 
-        // A payment that starts on Bittensor takes slots along too.
+        // A payment that starts on Bittensor takes the limit along too.
         settled(
             SpokeAsset::Stable,
             250 * UNIT,
@@ -1659,11 +1692,12 @@ fn slots_go_back_to_the_portal_with_the_hubs_payments() {
             Destination::Stable { to: wallet() },
             0,
         ));
-        assert_eq!(slots_with_last_payment(BASE), 1);
+        assert_eq!(limit_with_last_payment(BASE), 11);
+        assert_eq!(slots(BASE), 3);
         assert_ok!(send_head(BASE, RESERVE));
 
         // Orders with no payment on the spoke leave the portal with one slot of three.
-        // No payment is on its way, so anyone has the hub send the other two alone.
+        // No payment is on its way, so anyone has the hub send the limit alone.
         for _ in 0..2 {
             settled(
                 SpokeAsset::Stable,
@@ -1672,8 +1706,8 @@ fn slots_go_back_to_the_portal_with_the_hubs_payments() {
             );
         }
         assert_eq!(slots(BASE), 1);
-        assert_ok!(Rails::grant_slots(RuntimeOrigin::signed(BOB), BASE));
-        assert_eq!(last_message(BASE), Message::Slots { count: 2 });
+        assert_ok!(grant_slots(BASE));
+        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 13 });
         assert_eq!(slots(BASE), 3);
 
         // An order that the admin passes over used its slot too.
@@ -1682,7 +1716,110 @@ fn slots_go_back_to_the_portal_with_the_hubs_payments() {
             BASE,
             NextOrder::<Test>::get(BASE)
         ));
+        assert_eq!((order_limit(BASE), slots(BASE)), (13, 2));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_limit_that_does_not_arrive_is_sent_again_and_gives_no_slot_twice() {
+    new_test_ext().execute_with(|| {
+        open_message_accounts();
+        set_reserve(BASE, RESERVE);
+        fund(BASE, 100 * RESERVE);
+        fund_tao(BOB, UNIT);
+        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 3));
+
+        // The hub gives the portal all of its slots in one message, and the transport
+        // charges more for that message than is paid: it is deferred. The hub counts the
+        // three slots as out. The portal has none.
+        assert_ok!(grant_slots(BASE));
+        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 3 });
+        let late = defer_head(BASE);
+        assert_eq!(slots(BASE), 3);
+        System::reset_events();
+
+        // Anyone has the hub send the limit again, and pays for that message. The hub
+        // has no slot to add. The message says the same total, so a portal that keeps
+        // the highest limit that it has seen gets three slots from the two messages
+        // together, whichever arrives, and in whatever order.
+        let before = Balances::free_balance(BOB);
+        assert_ok!(grant_slots(BASE));
+        assert_eq!(last_message(BASE), Message::OrderLimit { limit: 3 });
+        assert_eq!((order_limit(BASE), slots(BASE)), (3, 3));
+        assert_eq!(Balances::free_balance(BOB), before - RESERVE.into());
+        assert!(!System::events().iter().any(|record| matches!(
+            record.event,
+            RuntimeEvent::Rails(Event::OrderLimitRaised { .. })
+        )));
+        assert_ok!(send_head(BASE, RESERVE));
+        assert_invariants();
+
+        // A payment says it too, with what the hub can add by then. The orders that the
+        // portal sends on the limit it got are below the hub's limit: each has its slot.
+        for order in 0..3 {
+            settled(
+                SpokeAsset::Stable,
+                40 * UNIT,
+                Destination::Tao { to: wallet() },
+            );
+            assert_eq!(limit_with_last_payment(BASE), order + 4);
+            assert_eq!(slots(BASE), 3);
+            assert_ok!(send_head(BASE, RESERVE));
+        }
+
+        // The first message leaves at last. Its limit is below what the portal has.
+        assert_eq!(
+            Rails::outbound(BASE, late).unwrap().2.message,
+            Message::OrderLimit { limit: 3 }
+        );
+        assert_ok!(send_message(BASE, late, RESERVE));
+        assert_eq!((order_limit(BASE), slots(BASE)), (6, 3));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_order_limit_never_falls() {
+    new_test_ext().execute_with(|| {
+        open_message_accounts();
+        set_reserve(BASE, RESERVE);
+        fund(BASE, 100 * RESERVE);
+        open_slots(BASE, 4);
+        assert_eq!((order_limit(BASE), slots(BASE)), (4, 4));
+        let to_spoke = Destination::Tao { to: wallet() };
+
+        // The admin lowers the most slots that may be out. The four that are out stay:
+        // the portal may hold them, and the hub cannot take them back.
+        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 2));
+        assert_eq!((order_limit(BASE), slots(BASE)), (4, 4));
+
+        // The hub raises the limit no further until fewer than two are out.
+        for left in [3, 2] {
+            settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
+            assert_eq!(limit_with_last_payment(BASE), 4);
+            assert_eq!(slots(BASE), left);
+            assert_ok!(send_head(BASE, RESERVE));
+        }
+        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
+        assert_eq!(limit_with_last_payment(BASE), 5);
         assert_eq!(slots(BASE), 2);
+
+        // With no slot allowed, the limit stands where it is.
+        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 0));
+        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
+        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
+        assert_eq!((order_limit(BASE), slots(BASE)), (5, 0));
+
+        // An order that is not below the limit used no slot. The hub takes it if its
+        // answer has room all the same, and counts new slots from the order after it.
+        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke.clone());
+        assert_eq!(NextOrder::<Test>::get(BASE), 6);
+        assert_eq!((order_limit(BASE), slots(BASE)), (5, 0));
+        assert_ok!(Rails::set_max_order_slots(RuntimeOrigin::root(), BASE, 2));
+        settled(SpokeAsset::Stable, 40 * UNIT, to_spoke);
+        assert_eq!(limit_with_last_payment(BASE), 9);
+        assert_eq!((order_limit(BASE), slots(BASE)), (9, 2));
         assert_invariants();
     });
 }
@@ -1711,36 +1848,40 @@ fn slots_keep_places_in_the_queue_for_their_answers() {
         };
         // The queue has eight places. Five are kept for the answers to the orders that
         // the portal's slots allow.
+        let kept = u64::from(MAX_OUTBOX - 3);
         open_slots(BASE, MAX_OUTBOX - 3);
-        assert_eq!(slots(BASE), MAX_OUTBOX - 3);
+        assert_eq!(slots(BASE), kept);
+        let limit = order_limit(BASE);
 
-        // Three other messages fit, and no fourth.
+        // Three other messages fit, and no fourth: not a payment, and not the limit
+        // alone.
         for _ in 0..3 {
             assert_ok!(exit());
         }
         assert_noop!(exit(), Error::<Test>::OutboxFull);
+        assert_noop!(grant_slots(BASE), Error::<Test>::OutboxFull);
 
         // An order that used a slot has its place all the same. Its answer finds no
-        // place for a slot to take back.
+        // place for a slot more: it takes the same limit.
         settled(
             SpokeAsset::Stable,
             40 * UNIT,
             Destination::Tao { to: wallet() },
         );
-        assert_eq!(slots_with_last_payment(BASE), 0);
-        assert_eq!(slots(BASE), MAX_OUTBOX - 4);
+        assert_eq!(limit_with_last_payment(BASE), limit);
+        assert_eq!(slots(BASE), kept - 1);
         assert_noop!(exit(), Error::<Test>::OutboxFull);
         assert_invariants();
 
-        // When a message leaves, the next payment takes the slot back.
+        // When messages leave, the next payment takes a higher limit.
         assert_ok!(send_head(BASE, RESERVE));
         assert_ok!(exit());
-        assert_eq!(slots_with_last_payment(BASE), 0);
+        assert_eq!(limit_with_last_payment(BASE), limit);
         assert_ok!(send_head(BASE, RESERVE));
         assert_ok!(send_head(BASE, RESERVE));
         assert_ok!(exit());
-        assert_eq!(slots_with_last_payment(BASE), 1);
-        assert_eq!(slots(BASE), MAX_OUTBOX - 3);
+        assert_eq!(limit_with_last_payment(BASE), limit + 1);
+        assert_eq!(slots(BASE), kept);
         assert_invariants();
     });
 }
@@ -1941,12 +2082,14 @@ fn a_new_gateway_is_paid_from_the_same_accounts() {
 /// bridge's messages. Messages are deferred and leave later. Each account holds the
 /// reserve for every message that has not left and for every order slot that is out, a
 /// message leaves exactly when its charge is within what the hub pays for it, the gateway
-/// holds nothing, and an order that used a slot is always taken.
+/// holds nothing, and an order that used a slot is always taken. The order limit of a
+/// bridge never falls, and each message takes along the limit of the time it was queued.
 #[test]
 fn message_accounts_hold_under_random_operations() {
     new_test_ext().execute_with(|| {
         open_message_accounts();
         fund_tao(ALICE, 1_000 * UNIT);
+        fund_tao(BOB, 1_000 * UNIT);
         // Each bridge brings in the stablecoin that the exits below take out.
         for bridge in SPOKES {
             let mut deposit = order(
@@ -1977,21 +2120,30 @@ fn message_accounts_hold_under_random_operations() {
         // The order slots of each bridge that are out, and the most that may be.
         let mut slots_out = [0u64; 2];
         let mut slots_max = [0u64; 2];
+        // The order limit of each bridge at the last step.
+        let mut limits = [0u64; 2];
         // Messages queued without a slot, messages refused for lack of room, messages
         // sent, messages held because the transport charged more than the hub pays,
         // messages sent at a charge above the reserve, messages sent after they were
-        // deferred, orders taken on a slot, and messages that took slots along.
-        let mut seen = [0u32; 8];
+        // deferred, orders taken on a slot, messages that took a higher limit along, and
+        // messages that said a limit again.
+        let mut seen = [0u32; 9];
 
-        for _ in 0..8_000 {
+        for _ in 0..12_000 {
             let index = next(2) as usize;
             let bridge = SPOKES[index];
             let reserve: u64 = MessageReserve::<Test>::get(bridge).unwrap().into();
-            let in_line = NextMessage::<Test>::get(bridge) - NextOutbound::<Test>::get(bridge);
+            let queued_before = NextMessage::<Test>::get(bridge);
+            let in_line = queued_before - NextOutbound::<Test>::get(bridge);
             let queued = in_line + deferred[index].len() as u64;
             assert_eq!(Rails::waiting(bridge), queued);
             let (out, max) = (slots_out[index], slots_max[index]);
-            assert_eq!(u64::from(OrderSlots::<Test>::get(bridge)), out);
+            assert_eq!(Rails::order_slots(bridge), out);
+            // An order is below the limit exactly when a slot is out.
+            assert_eq!(
+                NextOrder::<Test>::get(bridge) < OrderLimit::<Test>::get(bridge),
+                out > 0
+            );
             // The reserves in use: one for each message that has not left, in line or
             // deferred, and one for each order slot that is out.
             let in_use = queued + out;
@@ -2006,8 +2158,8 @@ fn message_accounts_hold_under_random_operations() {
                     Err(Error::<Test>::MessagesNotFunded)
                 }
             };
-            // The slots that a message takes along when it is queued, given what the
-            // account holds then and the slots that are out then.
+            // The slots that the hub adds when it queues a message, given what the account
+            // holds then and the slots that are out then.
             let grant = move |budget: u64, out: u64| {
                 let affordable = (budget - reserve * (queued + 1 + out))
                     .checked_div(reserve)
@@ -2152,23 +2304,26 @@ fn message_accounts_hold_under_random_operations() {
                         slots_max[index] as u32
                     ));
                 }
-                // Anyone has the hub send slots alone: if the portal is short of them, and
-                // the message and one slot at least have room.
+                // Anyone has the hub send the limit alone, and pays the reserve for that
+                // message: if the message has room, and it tells the portal of one slot at
+                // least.
                 11 => {
-                    let send = || Rails::grant_slots(RuntimeOrigin::signed(BOB), bridge);
-                    let granted = match room(budget(bridge)) {
-                        _ if out * 2 > max => Err(Error::<Test>::NoSlotsToGrant),
+                    let send = || grant_slots(bridge);
+                    let paid_in = budget(bridge) + reserve;
+                    let granted = match room(paid_in) {
                         Err(error) => Err(error),
-                        Ok(()) => match grant(budget(bridge), out) {
-                            0 => Err(Error::<Test>::NoSlotsToGrant),
+                        Ok(()) => match grant(paid_in, out) {
+                            0 if out == 0 => Err(Error::<Test>::NoSlotsToGrant),
                             granted => Ok(granted),
                         },
                     };
                     match granted {
                         Ok(granted) => {
                             assert_ok!(send());
+                            expected[index] += reserve;
                             slots_out[index] += granted;
-                            seen[7] += 1;
+                            seen[7] += u32::from(granted > 0);
+                            seen[8] += u32::from(granted == 0);
                         }
                         Err(error) => {
                             assert_noop!(send(), error);
@@ -2179,6 +2334,19 @@ fn message_accounts_hold_under_random_operations() {
             }
             assert_eq!([budget(BASE), budget(ETHEREUM)], expected);
             assert_eq!(gateway_tao(), EXISTENTIAL_DEPOSIT);
+            // The hub never lowers a limit, and no message carries a limit above it. The
+            // message that was queued in this step, if one was, carries the limit as it
+            // is now.
+            let limit_now = OrderLimit::<Test>::get(bridge);
+            assert!(limit_now >= limits[index]);
+            limits[index] = limit_now;
+            for (nonce, message) in Outbox::<Test>::iter_prefix(bridge) {
+                let carried = carried_limit(&message).unwrap_or_default();
+                assert!(carried <= limit_now);
+                if nonce + 1 == NextMessage::<Test>::get(bridge) && nonce >= queued_before {
+                    assert_eq!(carried, limit_now);
+                }
+            }
             assert_invariants();
         }
         assert!(seen.iter().all(|count| *count > 100), "{seen:?}");
@@ -2285,7 +2453,7 @@ fn stablecoin_buys_alpha_tokens_staked_by_the_vault() {
                 order: Some(0),
                 refund: false,
                 rate: RATE_SCALE,
-                slots: 0,
+                order_limit: 0,
             }
         );
         assert_invariants();
@@ -2415,7 +2583,7 @@ fn alpha_tokens_sell_for_the_stablecoin_with_their_earnings() {
                 order: Some(1),
                 refund: false,
                 rate: 0,
-                slots: 0,
+                order_limit: 0,
             }
         );
         // Selling does not move the rate against those who stay.
@@ -2672,7 +2840,7 @@ fn a_failed_order_is_rolled_back_and_refunded() {
                     order: Some(0),
                     refund: true,
                     rate: 0,
-                    slots: 0,
+                    order_limit: 0,
                 },
             }]
         );
@@ -2730,7 +2898,7 @@ fn a_refused_sale_gives_the_tokens_back() {
                 order: Some(1),
                 refund: true,
                 rate: 0,
-                slots: 0,
+                order_limit: 0,
             }
         );
         assert_invariants();
@@ -3018,7 +3186,7 @@ fn an_account_exits_tusd_to_the_stablecoin() {
                 order: None,
                 refund: false,
                 rate: 0,
-                slots: 0,
+                order_limit: 0,
             }
         );
         System::assert_has_event(

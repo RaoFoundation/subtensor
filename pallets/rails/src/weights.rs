@@ -50,11 +50,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(43_u64))
 			.saturating_add(T::DbWeight::get().writes(28_u64))
 	}
-	/// Storage: `Rails::{Gateway, Paused, NextOutbound, NextMessage, Deferred, OrderSlots,
-	/// MessageReserve, MessageCeiling, Outbox, HeadSince}`, `System::Account` x2 (r:11 w:5)
+	/// Storage: `Rails::{Gateway, Paused, NextOutbound, NextMessage, Deferred, OrderLimit,
+	/// NextOrder, MessageReserve, MessageCeiling, Outbox, HeadSince}`, `System::Account` x2
+	/// (r:12 w:5)
 	fn ack_outbound() -> Weight {
 		Weight::from_parts(60_000_000, 8_000)
-			.saturating_add(T::DbWeight::get().reads(11_u64))
+			.saturating_add(T::DbWeight::get().reads(12_u64))
 			.saturating_add(T::DbWeight::get().writes(5_u64))
 	}
 	/// A payment into the bridge's account, a pool swap, a tUSD burn and a queued message.
@@ -97,11 +98,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
-	/// Storage: `Rails::{Markets, Tokens, NextMessage, NextOutbound, Deferred, OrderSlots,
-	/// MessageReserve, Outbox, HeadSince}`, `Tusd::Bridges`, `System::Account` (r:11 w:5)
+	/// Storage: `Rails::{Markets, Tokens, NextMessage, NextOutbound, Deferred, OrderLimit,
+	/// NextOrder, MessageReserve, Outbox, HeadSince}`, `Tusd::Bridges`, `System::Account`
+	/// (r:12 w:5)
 	fn list_market() -> Weight {
 		Weight::from_parts(80_000_000, 8_000)
-			.saturating_add(T::DbWeight::get().reads(11_u64))
+			.saturating_add(T::DbWeight::get().reads(12_u64))
 			.saturating_add(T::DbWeight::get().writes(5_u64))
 	}
 	/// Storage: `Rails::Markets` (r:1 w:1)
@@ -110,17 +112,17 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
-	/// Storage: `Rails::{NextOrder, OrderSlots, Receipts}` (r:2 w:4)
+	/// Storage: `Rails::{NextOrder, Receipts}` (r:1 w:3)
 	fn skip_order() -> Weight {
 		Weight::from_parts(40_000_000, 4_000)
-			.saturating_add(T::DbWeight::get().reads(2_u64))
-			.saturating_add(T::DbWeight::get().writes(4_u64))
+			.saturating_add(T::DbWeight::get().reads(1_u64))
+			.saturating_add(T::DbWeight::get().writes(3_u64))
 	}
-	/// Storage: `Tusd::Bridges`, `Rails::{NextMessage, NextOutbound, Deferred, OrderSlots,
-	/// MessageReserve, MessageCeiling}`, `System::Account` (r:6 w:2)
+	/// Storage: `Tusd::Bridges`, `Rails::{NextMessage, NextOutbound, Deferred, OrderLimit,
+	/// NextOrder, MessageReserve, MessageCeiling}`, `System::Account` (r:7 w:2)
 	fn set_message_reserve() -> Weight {
 		Weight::from_parts(40_000_000, 6_000)
-			.saturating_add(T::DbWeight::get().reads(6_u64))
+			.saturating_add(T::DbWeight::get().reads(7_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 	/// Storage: `Tusd::Bridges`, `System::Account` x2 (r:3 w:2)
@@ -142,13 +144,14 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
-	/// Storage: `Rails::{Paused, OrderSlots, MaxOrderSlots, NextMessage, NextOutbound,
-	/// Deferred, MessageReserve, Outbox, HeadSince}`, `Tusd::Bridges`, `System::Account`
-	/// (r:10 w:4)
+	/// A payment into the bridge's account and a queued message. Storage:
+	/// `Rails::{Paused, MessageReserve, NextMessage, NextOutbound, Deferred, OrderLimit,
+	/// NextOrder, MaxOrderSlots, Outbox, HeadSince}`, `Tusd::Bridges`, `System::Account` x2
+	/// (r:11 w:6)
 	fn grant_slots() -> Weight {
-		Weight::from_parts(60_000_000, 8_000)
-			.saturating_add(T::DbWeight::get().reads(10_u64))
-			.saturating_add(T::DbWeight::get().writes(4_u64))
+		Weight::from_parts(100_000_000, 10_000)
+			.saturating_add(T::DbWeight::get().reads(11_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
 }
 
@@ -161,7 +164,7 @@ impl WeightInfo for () {
 	}
 	fn ack_outbound() -> Weight {
 		Weight::from_parts(60_000_000, 8_000)
-			.saturating_add(RocksDbWeight::get().reads(11_u64))
+			.saturating_add(RocksDbWeight::get().reads(12_u64))
 			.saturating_add(RocksDbWeight::get().writes(5_u64))
 	}
 	fn bridge_out() -> Weight {
@@ -199,7 +202,7 @@ impl WeightInfo for () {
 	}
 	fn list_market() -> Weight {
 		Weight::from_parts(80_000_000, 8_000)
-			.saturating_add(RocksDbWeight::get().reads(11_u64))
+			.saturating_add(RocksDbWeight::get().reads(12_u64))
 			.saturating_add(RocksDbWeight::get().writes(5_u64))
 	}
 	fn set_market_cap() -> Weight {
@@ -209,12 +212,12 @@ impl WeightInfo for () {
 	}
 	fn skip_order() -> Weight {
 		Weight::from_parts(40_000_000, 4_000)
-			.saturating_add(RocksDbWeight::get().reads(2_u64))
-			.saturating_add(RocksDbWeight::get().writes(4_u64))
+			.saturating_add(RocksDbWeight::get().reads(1_u64))
+			.saturating_add(RocksDbWeight::get().writes(3_u64))
 	}
 	fn set_message_reserve() -> Weight {
 		Weight::from_parts(40_000_000, 6_000)
-			.saturating_add(RocksDbWeight::get().reads(6_u64))
+			.saturating_add(RocksDbWeight::get().reads(7_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 	fn fund_messages() -> Weight {
@@ -233,8 +236,8 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	fn grant_slots() -> Weight {
-		Weight::from_parts(60_000_000, 8_000)
-			.saturating_add(RocksDbWeight::get().reads(10_u64))
-			.saturating_add(RocksDbWeight::get().writes(4_u64))
+		Weight::from_parts(100_000_000, 10_000)
+			.saturating_add(RocksDbWeight::get().reads(11_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
 }

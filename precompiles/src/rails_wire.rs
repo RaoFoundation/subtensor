@@ -33,16 +33,18 @@
 //! ```text
 //! abi.encode(uint8 kind = 1, uint64 nonce, uint8 asset, uint16 netuid, address to,
 //!            uint64 amount, bool answersOrder, uint64 order, bool refund, uint128 rate,
-//!            uint32 slots)
+//!            uint64 orderLimit)
 //! abi.encode(uint8 kind = 2, uint64 nonce, uint16 netuid, address token,
 //!            string name, string symbol)
-//! abi.encode(uint8 kind = 3, uint64 nonce, uint32 slots)
+//! abi.encode(uint8 kind = 3, uint64 nonce, uint64 orderLimit)
 //! ```
 //!
 //! `kind` 1 pays `amount` of an asset to `to`; `kind` 2 creates a subnet's alpha token.
 //! `asset` and `netuid` name an asset as `source` and `sourceNetuid` do in an order.
-//! `slots` is how many more orders the portal may take: `kind` 1 brings them with a
-//! payment, and `kind` 3 brings them alone.
+//! `orderLimit` is the order limit of the portal's bridge: the portal may send the orders
+//! whose nonce is below it. It is a total, not a number of new orders, so the portal
+//! keeps the highest that it has seen. `kind` 1 brings it with a payment, and `kind` 3
+//! brings it alone.
 
 use alloc::vec::Vec;
 
@@ -58,8 +60,8 @@ pub const ORDER_LEN: usize = 384;
 pub const KIND_CREDIT: u8 = 1;
 /// The `kind` of a message that creates an alpha token.
 pub const KIND_REGISTER_TOKEN: u8 = 2;
-/// The `kind` of a message that only brings order slots.
-pub const KIND_SLOTS: u8 = 3;
+/// The `kind` of a message that only brings the order limit.
+pub const KIND_ORDER_LIMIT: u8 = 3;
 
 const WORD: usize = 32;
 
@@ -254,7 +256,7 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
             order,
             refund,
             rate,
-            slots,
+            order_limit,
         } => {
             let (asset, netuid) = asset_code(*asset);
             Encoder::default()
@@ -268,7 +270,7 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .uint(order.unwrap_or_default().into())
                 .uint((*refund).into())
                 .uint(*rate)
-                .uint((*slots).into())
+                .uint((*order_limit).into())
                 .0
         }
         Message::RegisterToken {
@@ -291,11 +293,11 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .string(symbol)
                 .0
         }
-        Message::Slots { count } => {
+        Message::OrderLimit { limit } => {
             Encoder::default()
-                .uint(KIND_SLOTS.into())
+                .uint(KIND_ORDER_LIMIT.into())
                 .uint(outbound.nonce.into())
-                .uint((*count).into())
+                .uint((*limit).into())
                 .0
         }
     }
@@ -480,7 +482,7 @@ mod tests {
                 order,
                 refund,
                 rate,
-                slots: 5,
+                order_limit: 5,
             },
         };
         let expected = |asset: u8, netuid: u16, answers: bool, order: u64, refund: bool, rate| {
@@ -495,7 +497,7 @@ mod tests {
                 order,
                 refund,
                 rate,
-                5u32,
+                5u64,
             ))
         };
         assert_eq!(
@@ -589,7 +591,7 @@ mod tests {
                 order: Some(7),
                 refund: false,
                 rate: 1_100_000_000_000_000_000,
-                slots: 2,
+                order_limit: 2,
             },
         };
         assert_eq!(
@@ -633,13 +635,13 @@ mod tests {
                 "4348555445530000000000000000000000000000000000000000000000000000",
             )
         );
-        let slots = Outbound {
+        let order_limit = Outbound {
             bridge: 8453,
             nonce: 11,
-            message: Message::Slots { count: 64 },
+            message: Message::OrderLimit { limit: 64 },
         };
         assert_eq!(
-            hex::encode(encode_message(&slots)),
+            hex::encode(encode_message(&order_limit)),
             concat!(
                 "0000000000000000000000000000000000000000000000000000000000000003",
                 "000000000000000000000000000000000000000000000000000000000000000b",
@@ -649,15 +651,15 @@ mod tests {
     }
 
     #[test]
-    fn slots_are_the_abi_encoding_of_their_count() {
-        let slots = Outbound {
+    fn an_order_limit_is_the_abi_encoding_of_its_fields() {
+        let order_limit = Outbound {
             bridge: 8453,
             nonce: 12,
-            message: Message::Slots { count: u32::MAX },
+            message: Message::OrderLimit { limit: u64::MAX },
         };
         assert_eq!(
-            encode_message(&slots),
-            encode_arguments((KIND_SLOTS, 12u64, u32::MAX))
+            encode_message(&order_limit),
+            encode_arguments((KIND_ORDER_LIMIT, 12u64, u64::MAX))
         );
     }
 }

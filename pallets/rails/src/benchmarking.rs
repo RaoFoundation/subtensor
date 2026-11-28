@@ -11,7 +11,10 @@
 )]
 
 use frame_benchmarking::v2::*;
-use frame_support::traits::{EnsureOrigin, Get, fungible::Mutate};
+use frame_support::traits::{
+    EnsureOrigin, Get,
+    fungible::{Inspect, Mutate},
+};
 use frame_system::RawOrigin;
 use sp_core::{H160, H256};
 use subtensor_runtime_common::{
@@ -22,8 +25,8 @@ use subtensor_runtime_common::{
 use crate::{
     Call, Config, CurrencyOf, Deferred, Destination, Gateway, Guardian, Market, Markets,
     MaxOrderSlots, Message, MessageCeiling, MessageReserve, NativeAsset, NextMessage, NextOrder,
-    NextOutbound, Order, OrderSlots, Outcome, Pallet, Paused, RailsStaking, Receipt, Receipts,
-    SpokeAsset, TaoCap, TaoSupply, Tokens,
+    NextOutbound, Order, OrderLimit, Outbox, Outcome, Pallet, Paused, RailsStaking, Receipt,
+    Receipts, SpokeAsset, TaoCap, TaoSupply, Tokens,
 };
 
 const UNIT: u64 = 1_000_000_000;
@@ -81,16 +84,16 @@ fn rails<T: Config>() -> Result<T::AccountId, BenchmarkError> {
         &Pallet::<T>::message_account(BRIDGE),
         TaoBalance::from(UNIT),
     );
-    // The portal holds order slots, so that an order uses one and its answer takes one
-    // back, as in production.
-    MaxOrderSlots::<T>::insert(BRIDGE, ORDER_SLOTS);
-    OrderSlots::<T>::insert(BRIDGE, ORDER_SLOTS);
     Pallet::<T>::register_token(admin::<T>()?, BRIDGE, SpokeAsset::Tao, wallet())?;
     TaoCap::<T>::insert(BRIDGE, TaoBalance::from(u64::MAX / 2));
 
     // The next order drops the oldest receipt kept.
     let kept = T::ReceiptsKept::get();
     NextOrder::<T>::insert(BRIDGE, kept);
+    // The portal holds order slots, so that an order uses one and its answer raises the
+    // limit by one, as in production.
+    MaxOrderSlots::<T>::insert(BRIDGE, ORDER_SLOTS);
+    OrderLimit::<T>::insert(BRIDGE, kept.saturating_add(u64::from(ORDER_SLOTS)));
     Receipts::<T>::insert(
         BRIDGE,
         0,
@@ -141,7 +144,7 @@ mod benchmarks {
                 order: Some(0),
                 refund: false,
                 rate: 0,
-                slots: 0,
+                order_limit: 0,
             },
         )?;
         let head = NextOutbound::<T>::get(BRIDGE);
@@ -170,7 +173,7 @@ mod benchmarks {
                 order: Some(0),
                 refund: false,
                 rate: 0,
-                slots: 0,
+                order_limit: 0,
             },
         )?;
         let head = NextOutbound::<T>::get(BRIDGE);
@@ -396,13 +399,26 @@ mod benchmarks {
     fn grant_slots() -> Result<(), BenchmarkError> {
         rails::<T>()?;
         // The portal has used all its slots for orders that needed no payment.
-        OrderSlots::<T>::insert(BRIDGE, 0);
+        let taken = OrderLimit::<T>::get(BRIDGE);
+        NextOrder::<T>::insert(BRIDGE, taken);
         let caller: T::AccountId = account("caller", 0, 0);
+        CurrencyOf::<T>::set_balance(&caller, TaoBalance::from(UNIT));
 
         #[extrinsic_call]
-        _(RawOrigin::Signed(caller), BRIDGE);
+        _(RawOrigin::Signed(caller.clone()), BRIDGE);
 
-        assert_eq!(OrderSlots::<T>::get(BRIDGE), ORDER_SLOTS);
+        assert_eq!(Pallet::<T>::order_slots(BRIDGE), u64::from(ORDER_SLOTS));
+        assert_eq!(
+            Outbox::<T>::get(BRIDGE, 0),
+            Some(Message::OrderLimit {
+                limit: taken.saturating_add(u64::from(ORDER_SLOTS))
+            })
+        );
+        // The caller paid the reserve for the message.
+        assert_eq!(
+            CurrencyOf::<T>::balance(&caller),
+            TaoBalance::from(UNIT - MESSAGE_RESERVE)
+        );
         Ok(())
     }
 
