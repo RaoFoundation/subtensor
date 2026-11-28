@@ -19,9 +19,10 @@ import {MockMailbox} from "../mocks/MockMailbox.sol";
 /// has outstanding and the supply of each canonical token that it let the spoke mint. Its
 /// answers reach the portal in any order, as the transport may deliver them.
 ///
-/// The model also keeps the hub's count of order slots. An order uses one. A payment
-/// takes back to the portal the slots that it is missing, and a message of slots alone
-/// does so when the portal is short of them.
+/// The model also keeps the hub's order limit. The portal may send the orders below it,
+/// and the hub raises it so that the portal can hold `MAX_SLOTS` slots. Each payment
+/// takes the limit of its time to the portal, and so does a message of the limit alone,
+/// which anyone has the hub send. Some messages never arrive.
 contract Handler is Test {
     uint32 internal constant HUB_DOMAIN = 964;
     bytes32 internal constant GATEWAY = bytes32(uint256(0x6A7E));
@@ -45,12 +46,15 @@ contract Handler is Test {
     uint256 public chutesSupply;
     /// The next order of the portal that the hub settles.
     uint256 public nextOrder;
-    /// The hub's messages, and whether each was delivered.
+    /// The hub's messages, whether each was delivered, and whether the transport lost it:
+    /// a lost message is never delivered.
     bytes[] public messages;
     mapping(uint256 => bool) public delivered;
-    /// The order slots that are out, as the hub counts them: at the portal, on their way
-    /// to it, or used by an order that the hub has not taken.
-    uint32 public slotsOut;
+    mapping(uint256 => bool) public lost;
+    /// The hub's order limit: the portal may send the orders whose nonce is below it.
+    uint64 public orderLimit;
+    /// The hub's last message that carries the order limit, or zero if there is none.
+    uint256 public lastLimitMessage;
     /// The orders that the portal refused for lack of a slot.
     uint256 public refusedOrders;
 
@@ -77,8 +81,14 @@ contract Handler is Test {
         messages.push("");
         delivered[0] = true;
         // The portal starts with all the slots it may have.
-        slotsOut = MAX_SLOTS;
-        assertEq(portal_.orderSlots(), MAX_SLOTS);
+        orderLimit = MAX_SLOTS;
+        assertEq(portal_.orderLimit(), MAX_SLOTS);
+    }
+
+    /// The order slots that are out, as the hub counts them: the orders below its limit
+    /// that it has not taken.
+    function slotsOut() public view returns (uint256) {
+        return orderLimit - nextOrder;
     }
 
     function messageCount() external view returns (uint256) {
@@ -152,9 +162,8 @@ contract Handler is Test {
         (,, bytes memory body,) = mailbox.sent(nextOrder);
         Wire.Order memory order = abi.decode(body, (Wire.Order));
         assertEq(order.nonce, nextOrder, "the portal's orders are in sequence");
+        assertLt(order.nonce, orderLimit, "the portal sent an order without a slot");
         nextOrder++;
-        assertGt(slotsOut, 0, "the portal sent an order without a slot");
-        slotsOut--;
 
         // What the order pays with reaches the hub as TAO or tUSD.
         uint256 tusd;
@@ -195,20 +204,36 @@ contract Handler is Test {
             _credit(order, Wire.ASSET_ALPHA, CHUTES, shares, rate, false);
         }
         // Credits and assets on Bittensor leave nothing to pay out here, and no message
-        // takes the order's slot back.
+        // takes a higher limit to the portal.
     }
 
-    /// Anyone has the hub send the portal the slots it is missing, when at most half of
-    /// them are out.
+    /// The hub raises its limit so that the portal can hold all its slots again, and
+    /// returns it for the message that is next.
+    function _raisedLimit() private returns (uint64) {
+        // forge-lint: disable-next-line(unsafe-typecast)
+        orderLimit = uint64(nextOrder) + MAX_SLOTS;
+        lastLimitMessage = messages.length;
+        return orderLimit;
+    }
+
+    /// Anyone has the hub send the portal its order limit alone, at any time: also when
+    /// the hub has no slot to add.
     function grantSlots() external {
-        if (slotsOut * 2 > MAX_SLOTS) return;
-        messages.push(abi.encode(Wire.KIND_SLOTS, uint64(messages.length), MAX_SLOTS - slotsOut));
-        slotsOut = MAX_SLOTS;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint64 nonce = uint64(messages.length);
+        messages.push(abi.encode(Wire.KIND_ORDER_LIMIT, nonce, _raisedLimit()));
+    }
+
+    /// The transport loses one of the hub's messages: it never arrives.
+    function lose(uint256 index) external {
+        index = bound(index, 0, messages.length - 1);
+        if (!delivered[index]) lost[index] = true;
     }
 
     /// The transport delivers one of the hub's messages, whichever comes first.
     function deliver(uint256 index) external {
         index = bound(index, 0, messages.length - 1);
+        if (lost[index]) return;
         bytes memory body = messages[index];
         if (delivered[index]) {
             // A message is carried out once.
@@ -253,9 +278,8 @@ contract Handler is Test {
     ) private {
         if (amount == 0) return;
         address to = refund ? order.payer : address(uint160(uint256(order.recipient)));
-        // The payment takes back the slots that the portal is missing.
-        uint32 slots = MAX_SLOTS - slotsOut;
-        slotsOut = MAX_SLOTS;
+        // The payment takes the hub's limit along, raised for the slots that are missing.
+        uint64 limit = _raisedLimit();
         messages.push(
             abi.encode(
                 Wire.KIND_CREDIT,
@@ -268,7 +292,7 @@ contract Handler is Test {
                 order.nonce,
                 refund,
                 rate,
-                slots
+                limit
             )
         );
     }
@@ -301,7 +325,7 @@ contract RailsInvariantTest is Fixture {
     address[3] internal actors;
 
     /// Few slots, so that the portal runs out of them now and then.
-    function initialSlots() internal pure override returns (uint32) {
+    function initialOrderLimit() internal pure override returns (uint64) {
         return 6;
     }
 
@@ -334,28 +358,50 @@ contract RailsInvariantTest is Fixture {
         }
     }
 
-    /// The slots that the hub's messages are bringing and have not delivered yet.
-    function _slotsOnTheirWay() internal view returns (uint256 slots) {
-        for (uint256 i = 1; i < handler.messageCount(); ++i) {
-            if (handler.delivered(i)) continue;
-            bytes memory message = handler.messages(i);
-            if (abi.decode(message, (uint8)) == Wire.KIND_SLOTS) {
-                (,, uint32 count) = abi.decode(message, (uint8, uint64, uint32));
-                slots += count;
-            } else {
-                Wire.Credit memory credit;
-                (, credit) = abi.decode(message, (uint8, Wire.Credit));
-                slots += credit.slots;
-            }
+    /// The order limit that message `index` of the hub carries.
+    function _limitIn(uint256 index) internal view returns (uint64 limit) {
+        bytes memory message = handler.messages(index);
+        if (abi.decode(message, (uint8)) == Wire.KIND_ORDER_LIMIT) {
+            (,, limit) = abi.decode(message, (uint8, uint64, uint64));
+        } else {
+            Wire.Credit memory credit;
+            (, credit) = abi.decode(message, (uint8, Wire.Credit));
+            limit = credit.orderLimit;
         }
     }
 
-    /// Every slot that the hub counts as out is at the portal, on its way to it, or used
-    /// by an order that the hub has not taken. So the portal never takes an order that
-    /// the hub has not promised to answer.
+    /// The portal's order limit is never above the hub's, and the portal sends no order
+    /// that is not below its limit. So every slot that the portal holds, and every order
+    /// that is on its way to the hub, is a slot that the hub counts as out: the portal
+    /// never takes an order that the hub has not promised to answer.
     function invariant_ThePortalHoldsOnlySlotsThatTheHubCounts() public view {
+        assertLe(portal.orderLimit(), handler.orderLimit());
+        assertLe(portal.nextOrder(), portal.orderLimit());
         uint256 ordersOnTheirWay = mailbox.sentCount() - handler.nextOrder();
-        assertEq(portal.orderSlots() + _slotsOnTheirWay() + ordersOnTheirWay, handler.slotsOut());
+        assertLe(portal.orderSlots() + ordersOnTheirWay, handler.slotsOut());
+    }
+
+    /// The portal's order limit is the highest limit of the messages that arrived, in
+    /// whatever order they arrived: no slot is lost with a message that came late, and
+    /// none counts twice.
+    function invariant_ThePortalsLimitIsTheHighestThatArrived() public view {
+        uint64 highest = initialOrderLimit();
+        for (uint256 i = 1; i < handler.messageCount(); ++i) {
+            if (!handler.delivered(i)) continue;
+            uint64 limit = _limitIn(i);
+            if (limit > highest) highest = limit;
+        }
+        assertEq(portal.orderLimit(), highest);
+    }
+
+    /// The hub's newest message that carries the limit gives the portal every slot that
+    /// the hub counts as out, whatever became of the messages before it.
+    function invariant_TheNewestLimitRestoresEverySlot() public view {
+        uint256 newest = handler.lastLimitMessage();
+        if (newest == 0 || !handler.delivered(newest)) return;
+        assertEq(portal.orderLimit(), handler.orderLimit());
+        uint256 ordersOnTheirWay = mailbox.sentCount() - handler.nextOrder();
+        assertEq(portal.orderSlots() + ordersOnTheirWay, handler.slotsOut());
     }
 
     /// Every dollar the hub counts as outstanding, every dollar it told the portal to pay

@@ -31,8 +31,8 @@ contract WireHarness {
         return Wire.decodeRegisterToken(body);
     }
 
-    function decodeSlots(bytes calldata body) external pure returns (uint64, uint32) {
-        return Wire.decodeSlots(body);
+    function decodeOrderLimit(bytes calldata body) external pure returns (uint64, uint64) {
+        return Wire.decodeOrderLimit(body);
     }
 }
 
@@ -66,7 +66,7 @@ contract WireTest is Test {
         hex"0000000000000000000000000000000000000000000000000f43fc2c04ee0000"
         hex"0000000000000000000000000000000000000000000000000000000000000002";
 
-    bytes internal constant SLOTS = hex"0000000000000000000000000000000000000000000000000000000000000003"
+    bytes internal constant ORDER_LIMIT = hex"0000000000000000000000000000000000000000000000000000000000000003"
         hex"000000000000000000000000000000000000000000000000000000000000000b"
         hex"0000000000000000000000000000000000000000000000000000000000000040";
 
@@ -122,14 +122,14 @@ contract WireTest is Test {
         assertEq(credit.order, 7);
         assertFalse(credit.refund);
         assertEq(credit.rate, 1.1e18);
-        assertEq(credit.slots, 2);
+        assertEq(credit.orderLimit, 2);
     }
 
-    function test_SlotsDecodeFromTheBytesTheHubWrites() public view {
-        assertEq(wire.kind(SLOTS), Wire.KIND_SLOTS);
-        (uint64 nonce, uint32 slots) = wire.decodeSlots(SLOTS);
+    function test_AnOrderLimitDecodesFromTheBytesTheHubWrites() public view {
+        assertEq(wire.kind(ORDER_LIMIT), Wire.KIND_ORDER_LIMIT);
+        (uint64 nonce, uint64 orderLimit) = wire.decodeOrderLimit(ORDER_LIMIT);
         assertEq(nonce, 11);
-        assertEq(slots, 64);
+        assertEq(orderLimit, 64);
     }
 
     function test_ATokenRegistrationDecodesFromTheBytesTheHubWrites() public view {

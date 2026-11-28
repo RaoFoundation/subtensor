@@ -41,10 +41,14 @@ import {CanonicalTao} from "./tokens/CanonicalTao.sol";
 /// the allowance refills (`claim`).
 ///
 /// The portal takes an order only if it holds an order slot. A slot is the hub's promise
-/// to answer one order: the hub has set aside what it needs to send that answer. Slots
-/// arrive with the hub's messages. So this chain never takes a payer's funds for an order
-/// that the hub could not answer: if the hub's answers do not arrive, or the hub is not
-/// paid for them, the slots run out and the next payer keeps the funds.
+/// to answer one order: the hub has set aside what it needs to send that answer. The hub
+/// says how far the portal's orders may go (`orderLimit`), and the orders below that
+/// limit that the portal has not sent are its slots. The limit arrives with the hub's
+/// messages. It is a total that the hub never lowers, so the portal keeps the highest it
+/// has seen: a message that is late or lost costs no slot, and none counts twice. So this
+/// chain never takes a payer's funds for an order that the hub could not answer: if the
+/// hub's answers do not arrive, or the hub is not paid for them, the slots run out and
+/// the next payer keeps the funds.
 ///
 /// Upgradeable (UUPS). The owner upgrades, configures and resumes. The guardian only
 /// pauses.
@@ -108,10 +112,11 @@ contract Portal is
     /// @notice Who receives the answer fees: the operator that keeps the gateway funded.
     address public feeRecipient;
 
-    /// @notice How many more orders this portal can take now. Each order uses one slot.
-    /// The hub gives slots with its messages: as many as it has set aside a place in its
-    /// queue and the transport's charge for.
-    uint64 public orderSlots;
+    /// @notice The order limit: this portal takes the orders whose nonce is below it. The
+    /// highest limit that a message of the hub has brought. The hub raises its limit as
+    /// far as it has set aside a place in its queue and the transport's charge for the
+    /// answers, and never lowers it.
+    uint64 public orderLimit;
 
     event OrderSent(
         uint64 indexed nonce,
@@ -148,8 +153,8 @@ contract Portal is
     event StablePaid(address indexed to, uint256 amount, uint256 stillOwed);
     event AnswerFeeSet(uint256 fee, address recipient);
     event FeesSwept(address indexed recipient, uint256 amount);
-    /// @notice The hub's message `nonce` brought `slots` order slots.
-    event OrderSlotsGranted(uint64 indexed nonce, uint32 slots);
+    /// @notice The hub's message `nonce` raised the order limit to `orderLimit`.
+    event OrderLimitRaised(uint64 indexed nonce, uint64 orderLimit);
 
     error OnlyMailbox();
     error OnlyVault();
@@ -166,9 +171,9 @@ contract Portal is
     error FeeNotPaid(uint256 fee, uint256 paid);
     error UnsupportedDecimals(uint8 decimals);
     error NoFeeRecipient();
-    /// @notice The portal holds no order slot: the hub has not promised an answer to one
-    /// more order. Its answers are on their way, or its account for them is not paid
-    /// into. Nothing was taken from the payer.
+    /// @notice The portal holds no order slot: its next order is not below the order
+    /// limit, so the hub has not promised an answer to it. The hub's messages are on their
+    /// way, or its account for them is not paid into. Nothing was taken from the payer.
     error NoOrderSlot();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
@@ -241,6 +246,12 @@ contract Portal is
         return _send(payer, Wire.ASSET_ALPHA, netuid, amount, destination, minOut, deadline);
     }
 
+    /// @notice How many more orders this portal can take now: the orders below the order
+    /// limit that it has not sent. Each order uses one slot.
+    function orderSlots() public view returns (uint64) {
+        return orderLimit - nextOrder;
+    }
+
     /// @notice What an order costs now, on top of what it pays with: the transport's fee
     /// to carry it, and the answer fee. A payer sends at least this as `msg.value` with a
     /// deposit or a sale.
@@ -266,11 +277,12 @@ contract Portal is
             destination.kind == source
                 && (source != Wire.ASSET_ALPHA || destination.netuid == sourceNetuid)
         ) revert SameAsset();
-        // The order uses a slot: the hub has set aside what its answer needs. Without one
-        // the whole call reverts, and the vault or the token takes nothing.
-        if (orderSlots == 0) revert NoOrderSlot();
-        --orderSlots;
-        nonce = nextOrder++;
+        // The order uses a slot: it is below the order limit, so the hub has set aside
+        // what its answer needs. Without one the whole call reverts, and the vault or the
+        // token takes nothing.
+        nonce = nextOrder;
+        if (nonce >= orderLimit) revert NoOrderSlot();
+        nextOrder = nonce + 1;
         bytes memory body = Wire.encode(
             Wire.Order({
                 version: Wire.ORDER_VERSION,
@@ -323,24 +335,28 @@ contract Portal is
         uint8 kind = Wire.kind(body);
         if (kind == Wire.KIND_CREDIT) {
             Wire.Credit memory credit = Wire.decodeCredit(body);
+            // Before the payment, which calls other contracts. If the payment fails, the
+            // whole message does, and the limit with it.
+            _raiseOrderLimit(credit.nonce, credit.orderLimit);
             _credit(credit);
-            _grantSlots(credit.nonce, credit.slots);
         } else if (kind == Wire.KIND_REGISTER_TOKEN) {
             _registerToken(Wire.decodeRegisterToken(body));
-        } else if (kind == Wire.KIND_SLOTS) {
-            (uint64 nonce, uint32 slots) = Wire.decodeSlots(body);
+        } else if (kind == Wire.KIND_ORDER_LIMIT) {
+            (uint64 nonce, uint64 limit) = Wire.decodeOrderLimit(body);
             _markProcessed(nonce);
-            _grantSlots(nonce, slots);
+            _raiseOrderLimit(nonce, limit);
         } else {
             revert UnknownMessage(kind);
         }
     }
 
-    /// @dev The slots of a message count once: the message is carried out once.
-    function _grantSlots(uint64 nonce, uint32 slots) private {
-        if (slots == 0) return;
-        orderSlots += slots;
-        emit OrderSlotsGranted(nonce, slots);
+    /// @dev The hub's limit is a total that never falls, and the hub's messages arrive in
+    /// any order. So the portal keeps the highest limit: a message that arrives late, or
+    /// that says a limit again, changes nothing, and no slot counts twice.
+    function _raiseOrderLimit(uint64 nonce, uint64 limit) private {
+        if (limit <= orderLimit) return;
+        orderLimit = limit;
+        emit OrderLimitRaised(nonce, limit);
     }
 
     /// @notice Whether the hub's message `nonce` was carried out.

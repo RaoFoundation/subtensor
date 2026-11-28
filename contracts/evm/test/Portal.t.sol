@@ -546,21 +546,23 @@ contract PortalTest is Fixture {
     }
 }
 
-/// @notice A portal that the hub gave two order slots.
+/// @notice A portal whose order limit is two: it holds two order slots.
 contract PortalSlotsTest is Fixture {
-    event OrderSlotsGranted(uint64 indexed nonce, uint32 slots);
+    event OrderLimitRaised(uint64 indexed nonce, uint64 orderLimit);
 
-    function initialSlots() internal pure override returns (uint32) {
+    function initialOrderLimit() internal pure override returns (uint64) {
         return 2;
     }
 
     function test_EachOrderUsesASlot() public {
+        assertEq(portal.orderLimit(), 2);
         assertEq(portal.orderSlots(), 2);
         deposit(alice, 100 * USDC, toTao(alice));
         assertEq(portal.orderSlots(), 1);
         deposit(alice, 100 * USDC, toCredits(51, keccak256("service"), alice));
         assertEq(portal.orderSlots(), 0);
         assertEq(portal.nextOrder(), 2);
+        assertEq(portal.orderLimit(), 2);
     }
 
     function test_WithoutASlotThePortalTakesNoOrderAndThePayerKeepsTheFunds() public {
@@ -592,50 +594,121 @@ contract PortalSlotsTest is Fixture {
         assertEq(mailbox.sentCount(), 2);
     }
 
-    function test_TheHubsPaymentsBringSlots() public {
+    function test_TheHubsPaymentsBringTheOrderLimit() public {
         deposit(bob, 100 * USDC, toTao(bob));
         deposit(bob, 100 * USDC, toTao(bob));
 
-        // The answer to the first order brings one slot, and the portal takes an order.
+        // The answer to the first order brings a limit of three: the portal takes one
+        // more order.
         vm.expectEmit(address(portal));
-        emit OrderSlotsGranted(0, 1);
+        emit OrderLimitRaised(0, 3);
         mailbox.deliver(
-            portal, HUB_DOMAIN, GATEWAY, creditBody(0, Wire.ASSET_TAO, bob, uint64(UNIT), 1)
+            portal, HUB_DOMAIN, GATEWAY, creditBody(0, Wire.ASSET_TAO, bob, uint64(UNIT), 3)
         );
         assertEq(portal.orderSlots(), 1);
         deposit(bob, 100 * USDC, toTao(bob));
         assertEq(portal.orderSlots(), 0);
 
-        // A payment can bring more than one, and one that brings none changes nothing.
+        // A payment can raise the limit by more than one, and one that brings the same
+        // limit changes nothing.
         mailbox.deliver(
-            portal, HUB_DOMAIN, GATEWAY, creditBody(1, Wire.ASSET_TAO, bob, uint64(UNIT), 3)
+            portal, HUB_DOMAIN, GATEWAY, creditBody(1, Wire.ASSET_TAO, bob, uint64(UNIT), 6)
         );
         mailbox.deliver(
-            portal, HUB_DOMAIN, GATEWAY, creditBody(2, Wire.ASSET_TAO, bob, uint64(UNIT), 0)
+            portal, HUB_DOMAIN, GATEWAY, creditBody(2, Wire.ASSET_TAO, bob, uint64(UNIT), 6)
         );
+        assertEq(portal.orderLimit(), 6);
         assertEq(portal.orderSlots(), 3);
+        assertEq(tao.balanceOf(bob), 3 * UNIT);
     }
 
-    function test_AMessageOfSlotsAloneBringsThemOnce() public {
-        bytes memory body = slotsBody(7, 5);
+    function test_AMessageOfTheOrderLimitAloneIsCarriedOutOnce() public {
+        bytes memory body = orderLimitBody(7, 7);
         vm.expectEmit(address(portal));
-        emit OrderSlotsGranted(7, 5);
+        emit OrderLimitRaised(7, 7);
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, body);
         assertEq(portal.orderSlots(), 7);
 
-        // The transport cannot bring the same slots again.
+        // The transport cannot bring the same message again.
         vm.expectRevert(abi.encodeWithSelector(Portal.AlreadyProcessed.selector, 7));
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, body);
-        // A payment under the same number is refused too, with its slots.
+        // A payment under the same number is refused too, with its limit.
         vm.expectRevert(abi.encodeWithSelector(Portal.AlreadyProcessed.selector, 7));
         mailbox.deliver(
-            portal, HUB_DOMAIN, GATEWAY, creditBody(7, Wire.ASSET_TAO, bob, uint64(UNIT), 9)
+            portal, HUB_DOMAIN, GATEWAY, creditBody(7, Wire.ASSET_TAO, bob, uint64(UNIT), 99)
         );
-        assertEq(portal.orderSlots(), 7);
+        assertEq(portal.orderLimit(), 7);
     }
 
-    function test_OnlyTheHubGivesSlots() public {
-        bytes memory body = slotsBody(0, 5);
+    function test_ALimitThatIsSentAgainGivesNoSlotTwice() public {
+        deposit(bob, 100 * USDC, toTao(bob));
+        deposit(bob, 100 * USDC, toTao(bob));
+        assertEq(portal.orderSlots(), 0);
+
+        // The hub raised its limit to five and wrote it in message 0, which does not
+        // arrive. It says the same limit in message 1: the portal holds three slots.
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, orderLimitBody(1, 5));
+        assertEq(portal.orderSlots(), 3);
+
+        // Message 0 arrives late. The portal has what it says already.
+        vm.recordLogs();
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, orderLimitBody(0, 5));
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertTrue(portal.processed(0));
+        assertEq(portal.orderLimit(), 5);
+        assertEq(portal.orderSlots(), 3);
+
+        // The portal takes three orders on it, and no fourth.
+        for (uint256 i = 0; i < 3; i++) {
+            deposit(bob, 100 * USDC, toTao(bob));
+        }
+        stable.mint(bob, 100 * USDC);
+        vm.startPrank(bob);
+        stable.approve(address(vault), 100 * USDC);
+        vm.expectRevert(Portal.NoOrderSlot.selector);
+        vault.deposit(100 * USDC, toTao(bob), 0, type(uint64).max);
+        vm.stopPrank();
+        assertEq(portal.nextOrder(), 5);
+    }
+
+    function test_AnOlderLimitThatArrivesLateTakesNoSlotBack() public {
+        // The hub's messages arrive newest first: limits of nine, five and three.
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, orderLimitBody(2, 9));
+        assertEq(portal.orderLimit(), 9);
+        mailbox.deliver(
+            portal, HUB_DOMAIN, GATEWAY, creditBody(1, Wire.ASSET_TAO, bob, uint64(UNIT), 5)
+        );
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, orderLimitBody(0, 3));
+        // The payment was made, and the limit is the highest of the three.
+        assertEq(tao.balanceOf(bob), UNIT);
+        assertEq(portal.orderLimit(), 9);
+        assertEq(portal.orderSlots(), 9);
+    }
+
+    function test_APaymentThatIsNeverMadeKeepsNoSlotFromThePortal() public {
+        deposit(alice, 100 * USDC, toTao(alice));
+        deposit(alice, 100 * USDC, toTao(alice));
+        assertEq(portal.orderSlots(), 0);
+
+        // The hub's next message pays the stablecoin to an address that the issuer
+        // blocks, and brings a limit of four. The stablecoin refuses the transfer each
+        // time the transport tries: the message is never carried out.
+        stable.setBlocked(bob, true);
+        bytes memory toBob = creditBody(0, Wire.ASSET_STABLE, bob, uint64(50 * UNIT), 4);
+        vm.expectRevert(MockStable.Blocked.selector);
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, toBob);
+        assertEq(portal.orderSlots(), 0);
+
+        // The limit is not lost with it. Every later message of the hub says the limit
+        // as it is then, and anyone can have the hub send it alone.
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, orderLimitBody(1, 4));
+        assertEq(portal.orderSlots(), 2);
+        deposit(alice, 100 * USDC, toTao(alice));
+        assertEq(portal.orderSlots(), 1);
+    }
+
+    function test_OnlyTheHubSetsTheOrderLimit() public {
+        bytes memory body = orderLimitBody(0, 5);
         vm.prank(alice);
         vm.expectRevert(Portal.OnlyMailbox.selector);
         portal.handle(HUB_DOMAIN, GATEWAY, body);
@@ -643,12 +716,12 @@ contract PortalSlotsTest is Fixture {
         bytes32 other = bytes32(uint256(0xBAD));
         vm.expectRevert(abi.encodeWithSelector(Portal.NotTheHub.selector, HUB_DOMAIN, other));
         mailbox.deliver(portal, HUB_DOMAIN, other, body);
-        assertEq(portal.orderSlots(), 2);
+        assertEq(portal.orderLimit(), 2);
     }
 
-    function test_APaymentThatCannotBeMadeYetBringsItsSlotsWhenItIsMade() public {
+    function test_APaymentThatCannotBeMadeYetBringsItsLimitWhenItIsMade() public {
         // A payment of an alpha token arrives before the token exists. The portal refuses
-        // it whole, slots and all, and the transport delivers it again.
+        // it whole, limit and all, and the transport delivers it again.
         bytes memory body = abi.encode(
             Wire.KIND_CREDIT,
             uint64(1),
@@ -660,7 +733,7 @@ contract PortalSlotsTest is Fixture {
             uint64(0),
             false,
             uint128(1e18),
-            uint32(4)
+            uint64(6)
         );
         vm.expectRevert(abi.encodeWithSelector(Portal.NoSuchToken.selector, CHUTES));
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, body);
@@ -669,5 +742,24 @@ contract PortalSlotsTest is Fixture {
         registerToken(CHUTES, "Chutes", "CHUTES");
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, body);
         assertEq(portal.orderSlots(), 6);
+    }
+
+    /// The hub's limits arrive in any order and any number of times. The portal holds
+    /// the highest of them, and its slots are the orders below it that it has not sent.
+    function testFuzz_ThePortalKeepsTheHighestLimitItHasSeen(uint64[6] memory limits, uint8 orders)
+        public
+    {
+        orders = uint8(bound(orders, 0, 2));
+        for (uint256 i = 0; i < orders; i++) {
+            deposit(alice, 100 * USDC, toTao(alice));
+        }
+        uint64 highest = 2;
+        for (uint256 i = 0; i < limits.length; i++) {
+            // forge-lint: disable-next-line(unsafe-typecast)
+            mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, orderLimitBody(uint64(i), limits[i]));
+            if (limits[i] > highest) highest = limits[i];
+            assertEq(portal.orderLimit(), highest);
+            assertEq(portal.orderSlots(), highest - orders);
+        }
     }
 }
