@@ -443,21 +443,34 @@ The rule runs in the idle part of a block. That step has two weights, each with
 execution time and storage proof, and each with a benchmark: the step at its worst
 (`refresh_index`), and the step when the index on turn is not due
 (`index_refresh_scan`). The step reads nothing unless the block has room for the worst
-case in both, and it reports the one that applies. At its worst the rule orders 2,500
-validators, looks at 32 candidates, and replaces 8 children. The reference machine has
-not measured the two benchmarks yet. Until it has, each weight is an envelope with two
-floors (decision 41). The first floor is the step's own bound, which the code states:
-its storage reads and writes by count, and a storage proof of every value that it
-reads at its largest, with the trie path of each read. The second floor is a measured
-call that does more work, for the execution time: a registration for the refresh, and
-the call that schedules children for the look.
+case in both, and it reports the one that applies. At its worst the rule orders
+65,535 validators, reads the list of parents of 32 candidates, and replaces 8
+children. The reference machine has not measured the two benchmarks yet. Until it
+has, each weight is an envelope with two floors (decision 41). The first floor is the
+step's own bound, which the code states: its storage reads and writes by count, and a
+storage proof of every value that it reads at its largest, with the trie path of each
+read. The second floor is a measured call that does more work, for the execution
+time: a registration for the refresh, and the call that schedules children for the
+look.
 
-The work of the rule has a bound that the state of other accounts cannot break. A
-validator can have at most 100 parents. The rule decodes only the length of a
-candidate's list of parents. A refresh rewrites the lists of the children that leave,
-stay or join, and it first checks that each of them is within the limit: if one is
-not, it changes nothing. No call of the chain makes a list longer than the limit. On
-mainnet at block 9,607,012 the longest of 1,529 lists has 61 entries.
+The bound holds in every state of the chain. Two of the values that the rule reads
+have no limit in storage, so the bound does not take one from the chain's rules:
+
+- **The results of the epoch.** They have one entry for each UID of the subnet. The
+  rules let a subnet have 2,500 UIDs, but a number that was set before those rules
+  can be higher: devnet has a subnet that allows 4,096. The count of a subnet's UIDs
+  is a 16-bit number, so the bound and the benchmark use 65,535 entries.
+- **The lists of parents.** A validator can have at most 100 parents, and no call
+  makes a list longer. But a list that was stored before that limit can hold more,
+  and it stays until its parents leave it. Testnet has 145 such lists, the longest
+  with 129 entries (block 8,545,647). Mainnet has none: the longest of its 1,529
+  lists has 61 entries (block 9,607,166). The rule reads the list of each candidate,
+  so its weight must cover the longest list on the chain. The upgrade that brings
+  index hotkeys measures that list once (`LongestParentKeys`). A new chain starts
+  with no list, and its genesis says so. The weights cover a list of 256 entries
+  (`MAX_LEGACY_PARENTS`). No index opens on a chain where the measured length is
+  above that, or where nothing was measured (decision 44). No list above the limit
+  grows, so the measured length stays true.
 
 An index hotkey differs from an ordinary hotkey in four ways only:
 
@@ -896,7 +909,8 @@ Jacob holds the multisig and the guardian keys at the start.
     encoded size of each value. The other is a measured call that does several times
     the work, for the execution time: a registration, and the call that schedules
     children. The subtensor pallet treats every weight that is not measured yet with
-    such an envelope.
+    such an envelope. The benchmark of the worst case is that worst case in every
+    state (decision 44), so the measured weight will hold as the envelope does.
 42. **The weight of an order is that of its heaviest route.** An order takes one of
     many routes, and the routes differ in cost: one swaps and moves TAO, another
     unstakes on one subnet and stakes on another. The first build measured one route,
@@ -918,6 +932,22 @@ Jacob holds the multisig and the guardian keys at the start.
     with no order to free a place. Now `Rails.set_max_order_slots` refuses a number
     that is not below the places of the queue, so one place at least is always free
     of slots.
+44. **The upgrade measures the longest list of parents, and the index reads no longer
+    one.** The weight of a refresh must hold in every state, and the rule reads the
+    list of parents of each candidate. The limit of 100 parents is younger than some
+    lists: testnet has lists of up to 129 entries, and nothing in storage says how
+    long the longest is. To read only the length of a list does not help: the chain
+    still loads the whole value. So the weight needs a fact about every list, and
+    only a runtime upgrade can read them all. A migration does that once and records
+    the longest length. The genesis of a new chain records zero. The weights and the
+    benchmark cover lists of 256 entries, and no index opens on a chain where the
+    record is above that, or where there is no record (`ParentKeysTooLong`). No list
+    above the limit grows, so the record stays true; `try_state` checks it against
+    every list. The cost: a chain with a longer list has no index hotkeys until a
+    later runtime deals with that list. No public network is such a chain. The other
+    ways were worse. To mark each long list and skip its validator needs a mark that
+    nothing clears. To add the measured length to the weight makes the weight of a
+    call depend on storage.
 
 ## 9. Room for what is not built
 
@@ -947,7 +977,9 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
   in this repository are placeholders and envelopes. The repository has a workflow
   for this, which a maintainer starts with the labels `run-benchmarks` and
   `apply-benchmark-patch`.
-- Raise `spec_version`.
+- Raise `spec_version`. The upgrade then measures the longest list of parents. Read
+  `SubtensorModule.LongestParentKeys` after it: 61 is expected on mainnet, and no
+  index opens above 256 (decision 44).
 - Decide the fee baselines for the new calls.
 - Finish an external audit.
 - Choose the validators of the security modules and deploy the modules.

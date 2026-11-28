@@ -14,22 +14,23 @@ answer.
 | --- | --- | --- |
 | tUSD | `pallets/tusd/src/lib.rs` | 470 |
 | Canonical pool | `pallets/canonical-pool/src/{lib,math}.rs` | 1,010 |
-| Hub | `pallets/rails/src/{lib,router,types}.rs` | 1,980 |
-| Index hotkey | `pallets/subtensor/src/staking/index_hotkey.rs` | 230 |
-| Staking for the hub | `pallets/subtensor/src/staking/rails.rs` | 120 |
+| Hub | `pallets/rails/src/{lib,router,types}.rs` | 2,370 |
+| Index hotkey | `pallets/subtensor/src/staking/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs` | 420 |
+| Staking for the hub | `pallets/subtensor/src/staking/rails.rs` | 150 |
 | Credits for a bridged payer | `do_spend_tao_at_service` in `pallets/subtensor/src/subnets/gamma.rs` | 50 |
-| Shared types | `common/src/rails.rs` | 385 |
-| Precompile and wire format | `precompiles/src/{rails,rails_wire}.rs` | 1,660 |
+| Shared types | `common/src/rails.rs` | 390 |
+| Precompile and wire format | `precompiles/src/{rails,rails_wire}.rs` | 1,870 |
 | Runtime wiring | `runtime/src/lib.rs`, `runtime/src/proxy_filters/` | small |
-| Contracts | `contracts/evm/src/**` | 1,300 |
+| Contracts | `contracts/evm/src/**` | 1,420 |
 
-The counts include comments and, for the wire format, its unit tests.
+The counts include comments and the unit tests that are in those files.
 
 Changes to existing code are small. Review them as a diff against `main`:
 
 - `pallets/subtensor`: the index hotkey's exceptions in the childkey, take, registration
   and hotkey-swap paths; the credits path; the cleanup at dissolution; a refresh of one
-  index in `on_idle`.
+  index in `on_idle`; a migration that measures the longest list of parents, with its
+  check in `try_state` and one line in the genesis.
 - `pallets/swap`: one line. The `balancer` module is public, so that the pool can call it.
 - `pallets/admin-utils`: one new variant of the precompile enum.
 - `runtime` and `precompiles`: the wiring, the proxy call groups and the registry entry.
@@ -324,27 +325,45 @@ reported, and tells the vault to release only what it burned. Checked end to end
   of the block covers the step at its worst, in execution time and in storage proof,
   and it reports a weight with both parts (`process_index_refresh`,
   `WeightInfo::refresh_index`, `WeightInfo::index_refresh_scan`). The step refreshes
-  one index a block at most. Each weight has a benchmark. The benchmark of the worst
-  case has the most UIDs, 32 candidates with 99 parents each, and 8 children that are
-  all replaced. The two weights are not measured yet (risk 1). Until they are, each
-  is at least the step's own bound, which the code states: the reads and writes by
-  count (`INDEX_REFRESH_READS`, `INDEX_REFRESH_WRITES`, `INDEX_SCAN_READS`), and a
-  storage proof of every value that the step reads at its largest, with the trie path
-  of each read (`INDEX_REFRESH_PROOF_BOUND`, `INDEX_SCAN_PROOF_BOUND`). Tests
+  one index a block at most. Each weight has a benchmark. The two weights are not
+  measured yet (risk 1). Until they are, each is at least the step's own bound, which
+  the code states: the reads and writes by count (`INDEX_REFRESH_READS`,
+  `INDEX_REFRESH_WRITES`, `INDEX_SCAN_READS`), and a storage proof of every value
+  that the step reads at its largest, with the trie path of each read
+  (`INDEX_REFRESH_PROOF_BOUND`, `INDEX_SCAN_PROOF_BOUND`). Tests
   `idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof`,
   `the_proof_bounds_of_the_idle_step_cover_every_value_at_its_largest`, and the two
   benchmarks as tests.
-- **I44.** The work of the rule does not grow with the state of other accounts. The
-  rule decodes only the length of a candidate's list of parents (`index_children`).
-  A refresh rewrites the lists of parents of the children that leave, stay or join,
-  and first checks that each is within the limit of 100 entries: if one is not, it
-  changes nothing (`refresh_index`). The index takes a child only if the child's list
-  has room, and no call makes a list longer than the limit, so that check never
-  fails in a state that the chain can reach. On mainnet at block 9,607,012 the
-  longest of 1,529 lists of parents has 61 entries. Tests
-  `rule_reads_only_the_length_of_a_list_of_parents_from_before_the_limit`,
-  `a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full` and
-  `a_refresh_rewrites_no_list_of_parents_that_is_longer_than_the_limit`.
+- **I44.** The worst case of the step is the worst in every state of the chain, and
+  the bound and the benchmark are that case. Two values that the rule reads have no
+  limit in storage. The results of the epoch have one entry for each UID: the bound
+  and the benchmark take 65,535, the most that the count of a subnet's UIDs can say,
+  and not the 2,500 that the chain's rules allow now. The lists of parents are
+  invariant I46. The rule reads the same storage for a candidate whether its list of
+  parents has room or not, so one state costs the most in reads and in bytes: 32
+  candidates, 24 of them with the longest list that the index reads, and 8 children
+  that are all replaced.
+- **I46.** An index hotkey reads no list of parents of more than 256 entries
+  (`MAX_LEGACY_PARENTS`). A list holds 100 entries at most, and no call makes a list
+  longer (`persist_child_parent_relations`). A list that was stored before that
+  limit can hold more: testnet has 145 of them, the longest with 129 entries (block
+  8,545,647); mainnet has none, and the longest of its 1,529 lists has 61 entries
+  (block 9,607,166). To read only the length of a list does not bound the work: the
+  chain loads the whole value. So the runtime upgrade reads every list once and
+  records the longest length (`migrate_measure_longest_parent_keys`,
+  `LongestParentKeys`). The genesis of a new chain, which has no list, records
+  zero. No index opens while that length is above 256 or while there is no record
+  (`do_open_index`, error `ParentKeysTooLong`), and the idle step reads no list
+  either (`process_index_refresh`). No list above the limit grows, so the record
+  stays an upper bound; `try_state` compares it with every list
+  (`check_parent_keys_bound`). Tests
+  `migration_measures_the_longest_list_of_parents_once`,
+  `no_index_opens_before_the_lists_of_parents_are_measured`,
+  `a_validator_with_a_list_of_parents_from_before_the_limit_has_no_room`,
+  `no_index_opens_on_a_chain_with_a_list_of_parents_that_it_cannot_read`,
+  `the_idle_step_reads_no_list_of_parents_on_a_chain_with_one_that_it_cannot_read`,
+  `try_state_checks_what_the_weight_of_a_refresh_rests_on`, and
+  `a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full`.
 
 ### 6.5 Contracts (`contracts/evm`)
 
@@ -436,7 +455,9 @@ reported, and tells the vault to release only what it burned. Checked end to end
    step's own bound of accesses and proof, and at least a measured call that does
    more work, for the execution time (a registration, and the call that schedules
    children). That is the pallet's way for a weight that is not measured yet. A wrong
-   envelope cannot stall the chain: the step is skipped when it does not fit.
+   envelope cannot stall the chain: the step is skipped when it does not fit. The
+   benchmark of the worst case is the worst case in every state of the chain (I44,
+   I46), so a measured weight will hold as the envelope does.
 2. **Liveness depends on keepers.** A relayer must deliver messages. A keeper must call
    `Gateway.flush`: no message leaves the hub without that call, and that includes the
    answer to an order. Nobody is paid to be a keeper. The call costs gas only, anyone
@@ -623,6 +644,14 @@ reported, and tells the vault to release only what it burned. Checked end to end
     the message at the head of a queue, and then the next one after 300 more. A
     deferred message loses its place in line and nothing else: a keeper sends it when
     it runs again.
+41. **A chain with a very long list of parents has no index hotkeys.** The runtime
+    upgrade measures the longest list of parents on the chain (I46). If it has more
+    than 256 entries, no index opens: `Rails.open_market` fails with
+    `ParentKeysTooLong`, and that chain has no subnet tokens until a later runtime
+    deals with the list. The same holds for a chain that carries older state and has
+    not run the upgrade: nothing is measured there. The longest lists today: 61
+    entries on mainnet, 129 on testnet, 1 on devnet. The upgrade reads every list
+    once to measure them: 1,529 lists on mainnet, 985 on testnet.
 
 ## 8. Tests
 
@@ -631,7 +660,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | tUSD: 18 unit tests, benchmarks as tests | `pallets/tusd/src/tests.rs` | `cargo test -p pallet-tusd --all-features` |
 | Pool: 34 unit tests, benchmarks as tests | `pallets/canonical-pool/src/tests.rs` | `cargo test -p pallet-canonical-pool --all-features` |
 | Hub: 73 unit tests, 24 benchmarks as tests | `pallets/rails/src/tests.rs`, `pallets/rails/src/benchmarking.rs` | `cargo test -p pallet-rails --all-features` |
-| Index hotkey: 26 tests on the real pallet, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey refresh_index index_refresh_scan` |
+| Index hotkey: 29 tests on the real pallet, 2 tests of the migration that measures the lists of parents, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey longest_parent refresh_index index_refresh_scan` |
 | Credits for a bridged payer: 7 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
 | Staking for the hub, with a real dissolution: 8 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
 | The production runtime through the precompile: 6 tests. One runs every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
@@ -685,6 +714,10 @@ reviewed:
    is not below the hub's order limit (I39, I40, I42)? Look at `raise_order_limit`,
    `take_order` and `Portal._raiseOrderLimit`, with messages that arrive late, twice,
    out of order or not at all.
+10. Can any write make a list of parents longer than 100 entries and longer than it
+    was before that write (I46)? The weight of an index hotkey's refresh rests on the
+    answer "no". That code is not new in this change. Look at
+    `persist_child_parent_relations` and `parent_child_swap_hotkey`.
 
 ## 11. Operations: what to watch, and who acts
 
