@@ -29,8 +29,9 @@ Changes to existing code are small. Review them as a diff against `main`:
 
 - `pallets/subtensor`: the index hotkey's exceptions in the childkey, take, registration
   and hotkey-swap paths; the credits path; the cleanup at dissolution; a refresh of one
-  index in `on_idle`; a migration that measures the longest list of parents, with its
-  check in `try_state` and one line in the genesis.
+  index in `on_idle`; a measurement of the longest list of parents, which a migration
+  starts and `on_idle` carries out, with its check in `try_state` and one line in the
+  genesis.
 - `pallets/swap`: one line. The `balancer` module is public, so that the pool can call it.
 - `pallets/admin-utils`: one new variant of the precompile enum.
 - `runtime` and `precompiles`: the wiring, the proxy call groups and the registry entry.
@@ -288,6 +289,11 @@ reported, and tells the vault to release only what it burned. Checked end to end
   raises the limit by at most what is missing of that number, and `do_try_state`
   checks both. Test
   `the_slots_never_take_the_place_that_a_message_of_the_limit_needs`.
+- **I47.** The reserve of a bridge is never zero (`Rails.set_message_reserve`, error
+  `ZeroReserve`; `do_try_state` checks it). So every message that has not left, in
+  line or deferred, has TAO behind it in the bridge's account, and that bounds
+  their number. And a message of the order limit always costs who asks for it at
+  least the reserve. Test `a_bridge_takes_no_order_before_its_reserve_is_set`.
 - **I42.** The order limit of a bridge never falls, and every message of the bridge
   that carries a limit carries the bridge's limit at the time it was queued: none is
   above the bridge's limit now. A message of the limit alone is queued only if a slot
@@ -350,15 +356,23 @@ reported, and tells the vault to release only what it burned. Checked end to end
   limit can hold more: testnet has 145 of them, the longest with 129 entries (block
   8,545,647); mainnet has none, and the longest of its 1,529 lists has 61 entries
   (block 9,607,166). To read only the length of a list does not bound the work: the
-  chain loads the whole value. So the runtime upgrade reads every list once and
-  records the longest length (`migrate_measure_longest_parent_keys`,
-  `LongestParentKeys`). The genesis of a new chain, which has no list, records
-  zero. No index opens while that length is above 256 or while there is no record
-  (`do_open_index`, error `ParentKeysTooLong`), and the idle step reads no list
-  either (`process_index_refresh`). No list above the limit grows, so the record
-  stays an upper bound; `try_state` compares it with every list
-  (`check_parent_keys_bound`). Tests
-  `migration_measures_the_longest_list_of_parents_once`,
+  chain loads the whole value. So the chain reads every list once and records the
+  longest length (`LongestParentKeys`). The runtime upgrade only starts that
+  measurement (`kickoff_measure_longest_parent_keys`). The idle time of the blocks
+  that follow carries it out (`continue_measure_longest_parent_keys`): a pass reads
+  a list only while the block has room for a list of 256 entries, and keeps its
+  place for the next block. A list that is longer is charged for what it is, so
+  such a list takes one pass over its limit, once. The genesis of a new chain,
+  which has no list, records zero. No index opens while the length is above 256 or
+  while there is no record (`do_open_index`, error `ParentKeysTooLong`), and the
+  idle step reads no list either (`process_index_refresh`). No list above the limit
+  grows, so the record stays an upper bound; `try_state` compares it with every
+  list (`check_parent_keys_bound`). Tests
+  `the_upgrade_starts_the_measurement_and_reads_no_list`,
+  `the_measurement_runs_in_parts_and_ends_with_the_longest_list`,
+  `a_pass_without_room_for_one_list_changes_nothing`,
+  `lists_that_change_between_passes_do_not_stop_the_measurement`,
+  `a_list_longer_than_the_index_reads_is_charged_for_what_it_is`,
   `no_index_opens_before_the_lists_of_parents_are_measured`,
   `a_validator_with_a_list_of_parents_from_before_the_limit_has_no_room`,
   `no_index_opens_on_a_chain_with_a_list_of_parents_that_it_cannot_read`,
@@ -497,7 +511,10 @@ reported, and tells the vault to release only what it burned. Checked end to end
    record. Other payments go on: the portal carries answers out in any order. The hub
    has settled the order, so the stablecoin stays in the vault until the block ends or
    the owner acts.
-7. **The reserve and the ceiling are root's to set.** With a reserve below the
+7. **The reserve and the ceiling are root's to set.** The reserve cannot be zero (I47),
+   but it can be small. A deferred message costs the account that made it one reserve,
+   so a reserve far below the transport's charge makes messages cheap to leave
+   behind. With a reserve below the
    transport's charge, every message needs TAO to spare from the account of its bridge.
    With a ceiling below the charge, the messages of the bridge are deferred until
    someone pays the difference with `Gateway.send`, the charge falls, or root raises
@@ -645,14 +662,16 @@ reported, and tells the vault to release only what it burned. Checked end to end
     the message at the head of a queue, and then the next one after 300 more. A
     deferred message loses its place in line and nothing else: a keeper sends it when
     it runs again.
-41. **A chain with a very long list of parents has no index hotkeys.** The runtime
-    upgrade measures the longest list of parents on the chain (I46). If it has more
-    than 256 entries, no index opens: `Rails.open_market` fails with
+41. **A chain with a very long list of parents has no index hotkeys.** After the
+    runtime upgrade the chain measures the longest list of parents (I46). If it has
+    more than 256 entries, no index opens: `Rails.open_market` fails with
     `ParentKeysTooLong`, and that chain has no subnet tokens until a later runtime
-    deals with the list. The same holds for a chain that carries older state and has
-    not run the upgrade: nothing is measured there. The longest lists today: 61
-    entries on mainnet, 129 on testnet, 1 on devnet. The upgrade reads every list
-    once to measure them: 1,529 lists on mainnet, 985 on testnet.
+    deals with the list. The same holds until the measurement is finished, and for a
+    chain that carries older state and has not run the upgrade: nothing is measured
+    there. The longest lists today: 61 entries on mainnet, 129 on testnet, 1 on
+    devnet. The measurement reads every list once, in the idle time of blocks: 1,529
+    lists on mainnet, 985 on testnet. A block with a second of idle time has room
+    for thousands of lists.
 
 ## 8. Tests
 
@@ -661,7 +680,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | tUSD: 18 unit tests, benchmarks as tests | `pallets/tusd/src/tests.rs` | `cargo test -p pallet-tusd --all-features` |
 | Pool: 34 unit tests, benchmarks as tests | `pallets/canonical-pool/src/tests.rs` | `cargo test -p pallet-canonical-pool --all-features` |
 | Hub: 73 unit tests, 24 benchmarks as tests | `pallets/rails/src/tests.rs`, `pallets/rails/src/benchmarking.rs` | `cargo test -p pallet-rails --all-features` |
-| Index hotkey: 29 tests on the real pallet, 2 tests of the migration that measures the lists of parents, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey longest_parent refresh_index index_refresh_scan` |
+| Index hotkey: 29 tests on the real pallet, 6 tests of the measurement of the lists of parents, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey longest_parent refresh_index index_refresh_scan` |
 | Credits for a bridged payer: 7 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
 | Staking for the hub, with a real dissolution: 8 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
 | The production runtime through the precompile: 6 tests. One runs every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |

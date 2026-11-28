@@ -466,11 +466,13 @@ have no limit in storage, so the bound does not take one from the chain's rules:
   with 129 entries (block 8,545,647). Mainnet has none: the longest of its 1,529
   lists has 61 entries (block 9,607,166). The rule reads the list of each candidate,
   so its weight must cover the longest list on the chain. The upgrade that brings
-  index hotkeys measures that list once (`LongestParentKeys`). A new chain starts
-  with no list, and its genesis says so. The weights cover a list of 256 entries
-  (`MAX_LEGACY_PARENTS`). No index opens on a chain where the measured length is
-  above that, or where nothing was measured (decision 44). No list above the limit
-  grows, so the measured length stays true.
+  index hotkeys starts a measurement of that list (`LongestParentKeys`). It reads
+  the lists in the idle time of the blocks that follow, as many in a block as the
+  block has room for. A new chain starts with no list, and its genesis says so. The
+  weights cover a list of 256 entries (`MAX_LEGACY_PARENTS`). No index opens on a
+  chain where the measured length is above that, or where the measurement is not
+  finished (decision 44). No list above the limit grows, so the measured length
+  stays true.
 
 An index hotkey differs from an ordinary hotkey in four ways only:
 
@@ -938,16 +940,30 @@ Jacob holds the multisig and the guardian keys at the start.
     lists: testnet has lists of up to 129 entries, and nothing in storage says how
     long the longest is. To read only the length of a list does not help: the chain
     still loads the whole value. So the weight needs a fact about every list, and
-    only a runtime upgrade can read them all. A migration does that once and records
-    the longest length. The genesis of a new chain records zero. The weights and the
-    benchmark cover lists of 256 entries, and no index opens on a chain where the
-    record is above that, or where there is no record (`ParentKeysTooLong`). No list
-    above the limit grows, so the record stays true; `try_state` checks it against
-    every list. The cost: a chain with a longer list has no index hotkeys until a
-    later runtime deals with that list. No public network is such a chain. The other
-    ways were worse. To mark each long list and skip its validator needs a mark that
-    nothing clears. To add the measured length to the weight makes the weight of a
-    call depend on storage.
+    the chain has to read them all once to have it. The first build read them in the
+    block of the runtime upgrade. That block then does work that grows with the
+    state. Now the upgrade only starts the measurement. The idle time of the blocks
+    that follow carries it out: a pass reads a list only while the block has room
+    for a list of 256 entries, and keeps its place for the next block. When every
+    list is read, the chain records the longest length. The genesis of a new chain
+    records zero. The weights and the benchmark cover lists of 256 entries, and no
+    index opens on a chain where the record is above that, or where there is no
+    record yet (`ParentKeysTooLong`). No list above the limit grows, so the record
+    stays true; `try_state` checks it against every list. The costs: no index opens
+    in the first blocks after the upgrade, and a chain with a longer list has no
+    index hotkeys until a later runtime deals with that list. No public network is
+    such a chain. A pass cannot know how long a list is before it reads it, so a
+    list above 256 entries takes a pass over its limit once, by what that list has
+    above 256. The other ways were worse. To mark each long list and skip its
+    validator needs a mark that nothing clears. To add the measured length to the
+    weight makes the weight of a call depend on storage.
+45. **The reserve of a bridge is never zero.** The first build let root set a reserve
+    of zero, for a transport that charges nothing. But the reserve is what bounds the
+    messages that have not left: each has one reserve behind it in the bridge's
+    account. With a reserve of zero, a message of the order limit cost its caller
+    nothing, and deferred messages could collect without end. Now
+    `Rails.set_message_reserve` refuses zero (`ZeroReserve`), so every message that
+    waits has TAO behind it, and who asks for a message of the limit always pays.
 
 ## 9. Room for what is not built
 
@@ -977,9 +993,10 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
   in this repository are placeholders and envelopes. The repository has a workflow
   for this, which a maintainer starts with the labels `run-benchmarks` and
   `apply-benchmark-patch`.
-- Raise `spec_version`. The upgrade then measures the longest list of parents. Read
-  `SubtensorModule.LongestParentKeys` after it: 61 is expected on mainnet, and no
-  index opens above 256 (decision 44).
+- Raise `spec_version`. The upgrade then starts the measurement of the longest list
+  of parents, and the next blocks carry it out. Read
+  `SubtensorModule.LongestParentKeys` after that: 61 is expected on mainnet, and no
+  index opens above 256 or before there is a value (decision 44).
 - Decide the fee baselines for the new calls.
 - Finish an external audit.
 - Choose the validators of the security modules and deploy the modules.
