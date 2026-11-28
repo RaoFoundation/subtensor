@@ -294,6 +294,10 @@ impl RailsStaking<AccountId> for MockStaking {
         Weight::from_parts(1_000, 0)
     }
 
+    fn open_index_weight() -> Weight {
+        Weight::from_parts(1_000, 0)
+    }
+
     #[cfg(feature = "runtime-benchmarks")]
     fn benchmark_subnet() -> NetUid {
         add_subnet(1, "Benchmark");

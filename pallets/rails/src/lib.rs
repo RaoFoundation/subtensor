@@ -828,7 +828,7 @@ pub mod pallet {
         /// Opens a market for the subnet at `netuid`: opens its index hotkey, owned by the
         /// market's vault, and lets the vault hold up to `cap` alpha.
         #[pallet::call_index(8)]
-        #[pallet::weight(<T as Config>::WeightInfo::open_market().saturating_add(T::Staking::weight()))]
+        #[pallet::weight(<T as Config>::WeightInfo::open_market().saturating_add(T::Staking::open_index_weight()))]
         pub fn open_market(
             origin: OriginFor<T>,
             netuid: NetUid,

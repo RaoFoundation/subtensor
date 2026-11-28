@@ -16,6 +16,7 @@
 //! - nobody can register it, own it by registration, swap to it or make it a child.
 
 use super::*;
+use crate::weights::WeightInfo;
 use frame_support::{PalletId, weights::Weight};
 use sp_runtime::{PerU16, traits::AccountIdConversion};
 use subtensor_runtime_common::NetUid;
@@ -181,31 +182,21 @@ impl<T: Config> Pallet<T> {
         IndexRefreshedAt::<T>::insert(netuid, Self::get_current_block_as_u64());
     }
 
-    /// The weight of one refresh: the two epoch vectors, five reads for each candidate, the
-    /// child and parent lists rewritten on both sides, and the bookkeeping.
-    pub(crate) fn index_refresh_weight() -> Weight {
-        let candidates = MAX_INDEX_CANDIDATES as u64;
-        let children = MAX_INDEX_CHILDREN as u64;
-        T::DbWeight::get()
-            .reads(
-                8u64.saturating_add(candidates.saturating_mul(5))
-                    .saturating_add(children.saturating_mul(4)),
-            )
-            .saturating_add(
-                T::DbWeight::get().writes(3u64.saturating_add(children.saturating_mul(2))),
-            )
-    }
-
-    /// Refreshes at most one index hotkey, within `limit`. Each subnet with an index has
-    /// its turn every so many blocks as there are such subnets, and is refreshed on its
-    /// turn if [`PendingChildKeyCooldown`] has passed since its last refresh: the same time
-    /// an ordinary parent waits for a change of children. Returns the weight used.
+    /// Refreshes at most one index hotkey, if the step fits in `limit`. Each subnet with
+    /// an index has its turn every so many blocks as there are such subnets, and is
+    /// refreshed on its turn if [`PendingChildKeyCooldown`] has passed since its last
+    /// refresh: the same time an ordinary parent waits for a change of children. Returns
+    /// the weight used.
+    ///
+    /// Both weights of the step are benchmarked, in time and in storage proof: the step
+    /// at its worst, which reads the epoch's vectors and the parents of every candidate
+    /// and replaces every child (`refresh_index`), and the step when the index on turn
+    /// is not due (`index_refresh_scan`). The step reads nothing unless `limit` covers
+    /// the worst case in both, and it reports one of the two.
     pub fn process_index_refresh(limit: Weight) -> Weight {
-        let scan = T::DbWeight::get().reads(3);
-        if !scan
-            .saturating_add(Self::index_refresh_weight())
-            .all_lte(limit)
-        {
+        let scan = <T as Config>::WeightInfo::index_refresh_scan();
+        let refresh = <T as Config>::WeightInfo::refresh_index().max(scan);
+        if !refresh.all_lte(limit) {
             return Weight::zero();
         }
         let subnets = IndexSubnets::<T>::get();
@@ -215,13 +206,13 @@ impl<T: Config> Pallet<T> {
             .and_then(|turn| subnets.get(usize::try_from(turn).ok()?))
             .copied()
         else {
-            return T::DbWeight::get().reads(1);
+            return scan;
         };
         if !Self::if_subnet_exist(netuid) {
             // Dissolution closes the index. This only guards a list that was left behind.
             IndexSubnets::<T>::mutate(|subnets| subnets.retain(|listed| *listed != netuid));
             IndexRefreshedAt::<T>::remove(netuid);
-            return scan.saturating_add(T::DbWeight::get().writes(2));
+            return refresh;
         }
         let due =
             IndexRefreshedAt::<T>::get(netuid).saturating_add(PendingChildKeyCooldown::<T>::get());
@@ -229,6 +220,6 @@ impl<T: Config> Pallet<T> {
             return scan;
         }
         Self::refresh_index(netuid);
-        scan.saturating_add(Self::index_refresh_weight())
+        refresh
     }
 }

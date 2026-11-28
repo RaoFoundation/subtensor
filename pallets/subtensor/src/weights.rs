@@ -43,6 +43,15 @@ pub trait WeightInfo {
     fn deposit_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads(1)) }
     fn withdraw_gamma() -> Weight { Self::move_gamma() }
     fn transfer_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(10, 3)) }
+    /// The idle step for index hotkeys at its worst: the index on turn is due, the rule
+    /// walks all of its candidates, and every child is replaced. Conservative envelope
+    /// until reference measurement: a registration reads and writes several times what
+    /// the step does, by the count in `staking/index_hotkey.rs`.
+    fn refresh_index() -> Weight { Self::register() }
+    /// The idle step for index hotkeys when the index on turn is not due. Conservative
+    /// envelope until reference measurement: the call that schedules children reads the
+    /// step's four entries and more.
+    fn index_refresh_scan() -> Weight { Self::set_children(1) }
 
 	fn feed_tao_usd_price() -> Weight;
 	fn mint_gamma() -> Weight;

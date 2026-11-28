@@ -257,3 +257,14 @@ fn the_weight_covers_the_staking_of_any_route() {
         }
     });
 }
+
+#[test]
+fn the_weight_of_opening_an_index_covers_a_refresh() {
+    new_test_ext(1).execute_with(|| {
+        let weight = <Staking as RailsStaking<U256>>::open_index_weight();
+        let refresh = <Test as Config>::WeightInfo::refresh_index();
+        assert!(refresh.proof_size() > 0);
+        assert!(weight.all_gte(refresh));
+        assert!(weight.ref_time() > refresh.ref_time());
+    });
+}

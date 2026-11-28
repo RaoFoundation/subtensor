@@ -98,11 +98,17 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
     }
 
     fn weight() -> Weight {
-        <T as Config>::WeightInfo::remove_stake()
-            .saturating_add(
-                <T as Config>::WeightInfo::add_stake().max(<T as Config>::WeightInfo::mint_gamma()),
-            )
-            .max(Self::index_refresh_weight())
+        <T as Config>::WeightInfo::remove_stake().saturating_add(
+            <T as Config>::WeightInfo::add_stake().max(<T as Config>::WeightInfo::mint_gamma()),
+        )
+    }
+
+    fn open_index_weight() -> Weight {
+        // Opening checks the owner, writes the owner, the take and the list of index
+        // subnets, and then sets the children: that last part is a refresh.
+        <T as Config>::WeightInfo::refresh_index()
+            .saturating_add(Self::hotkey_owner_policy_weight())
+            .saturating_add(T::DbWeight::get().reads_writes(4, 4))
     }
 
     #[cfg(feature = "runtime-benchmarks")]

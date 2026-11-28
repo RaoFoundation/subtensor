@@ -1,8 +1,9 @@
 //! Benchmarks for `pallet_rails`.
 //!
 //! They measure the hub's own work. The staking that `execute`, `bridge_out` and
-//! `open_market` reach through [`RailsStaking`] is not measured here: those calls add
-//! `RailsStaking::weight()`, built from the measured weights of the pallet behind it.
+//! `open_market` reach through [`RailsStaking`] is not measured here. The first two add
+//! `RailsStaking::weight()` and the third adds `RailsStaking::open_index_weight()`, both
+//! built from the weights of the pallet behind it.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

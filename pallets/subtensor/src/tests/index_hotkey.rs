@@ -13,6 +13,7 @@ use super::mock::*;
 use crate::staking::index_hotkey::{
     MAX_INDEX_CANDIDATES, MAX_INDEX_CHILD_PROPORTION, MAX_INDEX_CHILDREN,
 };
+use crate::weights::WeightInfo;
 use crate::*;
 
 const TAO: u64 = 1_000_000_000;
@@ -454,23 +455,49 @@ fn each_index_takes_its_turn_on_idle() {
 }
 
 #[test]
-fn idle_does_nothing_without_weight_or_without_an_index() {
+fn idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof() {
     new_test_ext(1).execute_with(|| {
-        // No index is open: one read.
-        assert_eq!(
-            SubtensorModule::process_index_refresh(Weight::from_parts(u64::MAX, u64::MAX)),
-            <Test as frame_system::Config>::DbWeight::get().reads(1)
-        );
+        let scan = <Test as Config>::WeightInfo::index_refresh_scan();
+        let refresh = <Test as Config>::WeightInfo::refresh_index();
+        // Both weights count time and storage proof, and the worst case covers the look.
+        assert!(scan.ref_time() > 0 && scan.proof_size() > 0);
+        assert!(refresh.all_gte(scan));
+
+        // No index is open: the step looks, and no more.
+        assert_eq!(SubtensorModule::process_index_refresh(Weight::MAX), scan);
+
         let netuid = subnet();
         PendingChildKeyCooldown::<Test>::put(0);
         epoch_result(netuid, &[900, 800, 700, 600]);
         assert_ok!(SubtensorModule::do_open_index(netuid, &U256::from(VAULT)));
+        let before = children_of_index(netuid);
+        epoch_result(netuid, &[0, 800, 700, 600, 500]);
         System::set_block_number(50);
-        assert_eq!(
-            SubtensorModule::process_index_refresh(Weight::zero()),
-            Weight::zero()
-        );
-        assert_eq!(IndexRefreshedAt::<Test>::get(netuid), 1);
+
+        // One unit short of the worst case, in time or in proof: the step reads nothing.
+        for limit in [
+            Weight::zero(),
+            Weight::from_parts(refresh.ref_time() - 1, u64::MAX),
+            Weight::from_parts(u64::MAX, refresh.proof_size() - 1),
+            Weight::from_parts(u64::MAX, 0),
+        ] {
+            assert_eq!(
+                SubtensorModule::process_index_refresh(limit),
+                Weight::zero()
+            );
+            assert_eq!(children_of_index(netuid), before);
+            assert_eq!(IndexRefreshedAt::<Test>::get(netuid), 1);
+        }
+
+        // With the worst case to the unit, the index is refreshed and the step reports it.
+        assert_eq!(SubtensorModule::process_index_refresh(refresh), refresh);
+        assert_ne!(children_of_index(netuid), before);
+        assert_eq!(IndexRefreshedAt::<Test>::get(netuid), 50);
+
+        // An index that is not due costs the look.
+        PendingChildKeyCooldown::<Test>::put(20);
+        assert_eq!(SubtensorModule::process_index_refresh(Weight::MAX), scan);
+        assert_eq!(IndexRefreshedAt::<Test>::get(netuid), 50);
     });
 }
 

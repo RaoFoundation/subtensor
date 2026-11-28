@@ -169,6 +169,9 @@ pub trait RailsStaking<AccountId> {
     /// stake or a spend.
     fn weight() -> Weight;
 
+    /// At least the weight of [`RailsStaking::open_index`].
+    fn open_index_weight() -> Weight;
+
     /// Benchmark setup: makes sure a subnet lives and returns its netuid.
     #[cfg(feature = "runtime-benchmarks")]
     fn benchmark_subnet() -> NetUid;

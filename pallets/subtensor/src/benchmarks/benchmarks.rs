@@ -4277,6 +4277,50 @@ mod pallet_benchmarks {
         );
     }
 
+    /// The idle step for index hotkeys at its worst. The index on turn is due. Its
+    /// subnet has the most UIDs, and each holds a permit and earned a dividend. The rule
+    /// walks all of its candidates, each with a list of parents one short of full, and
+    /// keeps the last eight. None of them is a child now, so every child is replaced.
+    #[benchmark]
+    fn refresh_index() {
+        let (netuid, kept) = setup_index_refresh_benchmark::<T>(true);
+        let index = Subtensor::<T>::index_hotkey(netuid);
+
+        #[block]
+        {
+            Subtensor::<T>::process_index_refresh(Weight::MAX);
+        }
+
+        let mut children = ChildKeys::<T>::get(&index, netuid)
+            .into_iter()
+            .map(|(_, child)| child)
+            .collect::<Vec<_>>();
+        children.sort();
+        assert_eq!(children, kept);
+        assert_eq!(
+            IndexRefreshedAt::<T>::get(netuid),
+            Subtensor::<T>::get_current_block_as_u64()
+        );
+    }
+
+    /// The idle step for index hotkeys when the index on turn is not due: the step reads
+    /// the list of index subnets, at its longest, and when the index was last refreshed.
+    #[benchmark]
+    fn index_refresh_scan() {
+        let (netuid, _) = setup_index_refresh_benchmark::<T>(false);
+        let index = Subtensor::<T>::index_hotkey(netuid);
+        let children = ChildKeys::<T>::get(&index, netuid);
+        let refreshed_at = IndexRefreshedAt::<T>::get(netuid);
+
+        #[block]
+        {
+            Subtensor::<T>::process_index_refresh(Weight::MAX);
+        }
+
+        assert_eq!(ChildKeys::<T>::get(&index, netuid), children);
+        assert_eq!(IndexRefreshedAt::<T>::get(netuid), refreshed_at);
+    }
+
     impl_benchmark_test_suite!(
         Subtensor,
         crate::tests::mock::new_test_ext(1),

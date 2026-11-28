@@ -6,8 +6,9 @@
 //! happen before a production network enables the pallet.
 //!
 //! `execute`, `bridge_out` and `open_market` also call into staking. The benchmarks do not
-//! go there; the calls add `RailsStaking::weight()`, which the runtime builds from the
-//! measured weights of the subtensor pallet.
+//! go there. The first two add `RailsStaking::weight()` and the third adds
+//! `RailsStaking::open_index_weight()`, which the runtime builds from the weights of the
+//! subtensor pallet.
 
 #![cfg_attr(rustfmt, rustfmt_skip)]
 #![allow(unused_parens)]
