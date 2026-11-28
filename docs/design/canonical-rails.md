@@ -943,8 +943,12 @@ Jacob holds the multisig and the guardian keys at the start.
     the chain has to read them all once to have it. The first build read them in the
     block of the runtime upgrade. That block then does work that grows with the
     state. Now the upgrade only starts the measurement. The idle time of the blocks
-    that follow carries it out: a pass reads a list only while the block has room
-    for a list of 256 entries, and keeps its place for the next block. When every
+    that follow carries it out, and a pass keeps its place for the next block. A pass
+    cannot know how long a list is before it reads it. So it reads a list only while
+    the block has room for the largest list that storage can hold: 32 MiB, the most
+    that the runtime can allocate at one time, and so the most that it can ever have
+    written as one value. Then it charges the list for the bytes that it has. So a
+    pass never uses more than it was given, whatever the lists are. When every
     list is read, the chain records the longest length. The genesis of a new chain
     records zero. The weights and the benchmark cover lists of 256 entries, and no
     index opens on a chain where the record is above that, or where there is no
@@ -952,9 +956,7 @@ Jacob holds the multisig and the guardian keys at the start.
     stays true; `try_state` checks it against every list. The costs: no index opens
     in the first blocks after the upgrade, and a chain with a longer list has no
     index hotkeys until a later runtime deals with that list. No public network is
-    such a chain. A pass cannot know how long a list is before it reads it, so a
-    list above 256 entries takes a pass over its limit once, by what that list has
-    above 256. The other ways were worse. To mark each long list and skip its
+    such a chain. The other ways were worse. To mark each long list and skip its
     validator needs a mark that nothing clears. To add the measured length to the
     weight makes the weight of a call depend on storage.
 45. **The reserve of a bridge is never zero.** The first build let root set a reserve

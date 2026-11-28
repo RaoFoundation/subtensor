@@ -359,10 +359,12 @@ reported, and tells the vault to release only what it burned. Checked end to end
   chain loads the whole value. So the chain reads every list once and records the
   longest length (`LongestParentKeys`). The runtime upgrade only starts that
   measurement (`kickoff_measure_longest_parent_keys`). The idle time of the blocks
-  that follow carries it out (`continue_measure_longest_parent_keys`): a pass reads
-  a list only while the block has room for a list of 256 entries, and keeps its
-  place for the next block. A list that is longer is charged for what it is, so
-  such a list takes one pass over its limit, once. The genesis of a new chain,
+  that follow carries it out (`continue_measure_longest_parent_keys`), and a pass
+  keeps its place for the next block. A pass cannot know how long a list is before
+  it reads it. So it reads a list only while the block has room for the largest
+  list that storage can hold (`sp_core::MAX_POSSIBLE_ALLOCATION`, 32 MiB: the
+  runtime writes a value from one allocation), and then charges the list for the
+  bytes that it has. A pass never uses more than its limit. The genesis of a new chain,
   which has no list, records zero. No index opens while the length is above 256 or
   while there is no record (`do_open_index`, error `ParentKeysTooLong`), and the
   idle step reads no list either (`process_index_refresh`). No list above the limit
@@ -372,7 +374,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
   `the_measurement_runs_in_parts_and_ends_with_the_longest_list`,
   `a_pass_without_room_for_one_list_changes_nothing`,
   `lists_that_change_between_passes_do_not_stop_the_measurement`,
-  `a_list_longer_than_the_index_reads_is_charged_for_what_it_is`,
+  `a_list_from_before_the_limit_keeps_a_pass_within_its_limit`,
   `no_index_opens_before_the_lists_of_parents_are_measured`,
   `a_validator_with_a_list_of_parents_from_before_the_limit_has_no_room`,
   `no_index_opens_on_a_chain_with_a_list_of_parents_that_it_cannot_read`,
