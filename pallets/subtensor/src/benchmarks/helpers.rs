@@ -1124,6 +1124,10 @@ pub(super) fn setup_index_refresh_benchmark<T: Config>(due: bool) -> (NetUid, Ve
             .collect::<Vec<_>>(),
     );
 
+    // The rule accepts a child whose take is at most the highest delegate take.
+    MaxDelegateTake::<T>::put(PerU16::from_percent(18));
+    MinChildkeyTake::<T>::put(PerU16::zero());
+
     // One short of full: the child has room for the index.
     let parents = |child: u32| {
         (1..MAX_PARENTS_PER_CHILD as u32)

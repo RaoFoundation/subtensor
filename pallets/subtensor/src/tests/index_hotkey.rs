@@ -462,6 +462,14 @@ fn idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof() {
         // Both weights count time and storage proof, and the worst case covers the look.
         assert!(scan.ref_time() > 0 && scan.proof_size() > 0);
         assert!(refresh.all_gte(scan));
+        // The worst case is no less than its storage accesses by count: the look, the
+        // two vectors of the epoch, five reads for each candidate, and the child and
+        // parent lists rewritten on both sides.
+        let candidates = MAX_INDEX_CANDIDATES as u64;
+        let children = MAX_INDEX_CHILDREN as u64;
+        let counted = <Test as frame_system::Config>::DbWeight::get()
+            .reads_writes(8 + 5 * candidates + 4 * children, 3 + 2 * children);
+        assert!(refresh.ref_time() >= counted.ref_time());
 
         // No index is open: the step looks, and no more.
         assert_eq!(SubtensorModule::process_index_refresh(Weight::MAX), scan);
