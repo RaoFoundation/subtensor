@@ -97,7 +97,7 @@ canonical token that it let each spoke mint, and takes a burn only up to that co
 
 | Party | Can | Cannot |
 | --- | --- | --- |
-| Root | Add a bridge with its route, and change its mint cap and mint window (`Tusd.set_bridge`). Enable a bridge. Set the gateway account and the guardian. Enable the pool. Set the pool's fee from 0.05% to 1%, and its swap limits. Open and list markets, set the caps. Set the message reserve and ceiling of a bridge. Register and correct registry entries. Skip an order. Set how many order slots a portal can have. Defer the message at the head of a queue. Pause and resume. | Mint tUSD without a bridge. Move user balances by a call of these pallets. Change the route of a bridge: its chain, transport domain, portal and stablecoin are fixed when it is added. Remove a message of the hub: a deferred message stays in the hub until the gateway sends it. |
+| Root | Add a bridge with its route, and change its mint cap and mint window (`Tusd.set_bridge`). Enable a bridge. Set the gateway account and the guardian. Enable the pool. Set the pool's fee from 0.05% to 1%, and its swap limits. Open and list markets, set the caps. Set the message reserve and ceiling of a bridge. Register and correct registry entries. Skip an order. Set how many order slots a portal can have, below the places of the bridge's queue. Defer the message at the head of a queue. Pause and resume. | Mint tUSD without a bridge. Move user balances by a call of these pallets. Change the route of a bridge: its chain, transport domain, portal and stablecoin are fixed when it is added. Remove a message of the hub: a deferred message stays in the hub until the gateway sends it. |
 | Guardian (one account, named by root) | Pause the hub. Disable a bridge. Disable the pool. | Resume anything. Change any setting. Move funds. |
 | Gateway account (the mapped account of the gateway contract) | Call `Rails.execute`, `Rails.ack_outbound` and `Rails.defer_outbound`. Take a message out of the hub: the head of a queue, or a deferred message. Say what the transport charges for it, and receive that much from the account of the message's bridge. Defer the head of a queue. | Choose the bridge of an order: the hub derives it from the transport's origin and sender. Settle an order out of sequence, or a second time. Receive more for a message than the hub's limit: the reserve of the bridge and what its account can spare, up to the ceiling. Receive anything without taking a message out of the hub. Take a message that is behind the head of its queue and not deferred. |
 | TAO/USD oracle (one account, named by root) | Feed the TAO price. | Raise the accepted price faster than about 2% per hour. |
@@ -280,6 +280,12 @@ reported, and tells the vault to release only what it burned. Checked end to end
   `slots_keep_places_in_the_queue_for_their_answers`. The random test keeps its own
   count of the slots and checks on each of 12,000 steps that the hub agrees, and that
   an order on a slot is always taken.
+- **I45.** The order slots of a bridge that are out are fewer than the places of its
+  queue, so an empty queue always has a place for a message of the order limit.
+  `Rails.set_max_order_slots` refuses a number that is not below `MaxOutbox`, the hub
+  raises the limit by at most what is missing of that number, and `do_try_state`
+  checks both. Test
+  `the_slots_never_take_the_place_that_a_message_of_the_limit_needs`.
 - **I42.** The order limit of a bridge never falls, and every message of the bridge
   that carries a limit carries the bridge's limit at the time it was queued: none is
   above the bridge's limit now. A message of the limit alone is queued only if a slot
@@ -320,16 +326,25 @@ reported, and tells the vault to release only what it burned. Checked end to end
   `WeightInfo::refresh_index`, `WeightInfo::index_refresh_scan`). The step refreshes
   one index a block at most. Each weight has a benchmark. The benchmark of the worst
   case has the most UIDs, 32 candidates with 99 parents each, and 8 children that are
-  all replaced. The two weights are not measured yet (risk 1). Tests
-  `idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof`, and the two
+  all replaced. The two weights are not measured yet (risk 1). Until they are, each
+  is at least the step's own bound, which the code states: the reads and writes by
+  count (`INDEX_REFRESH_READS`, `INDEX_REFRESH_WRITES`, `INDEX_SCAN_READS`), and a
+  storage proof of every value that the step reads at its largest, with the trie path
+  of each read (`INDEX_REFRESH_PROOF_BOUND`, `INDEX_SCAN_PROOF_BOUND`). Tests
+  `idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof`,
+  `the_proof_bounds_of_the_idle_step_cover_every_value_at_its_largest`, and the two
   benchmarks as tests.
-- **I44.** The work of the rule does not grow with old state. The rule decodes only the
-  length of a candidate's list of parents (`index_children`), and it rewrites only the
-  lists of the index's children, which have at most 100 entries: the index takes a
-  child only if the child's list has room. A list from before that limit can be
-  longer, and the rule passes its validator over. Tests
-  `rule_reads_only_the_length_of_a_list_of_parents_from_before_the_limit` and
-  `a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full`.
+- **I44.** The work of the rule does not grow with the state of other accounts. The
+  rule decodes only the length of a candidate's list of parents (`index_children`).
+  A refresh rewrites the lists of parents of the children that leave, stay or join,
+  and first checks that each is within the limit of 100 entries: if one is not, it
+  changes nothing (`refresh_index`). The index takes a child only if the child's list
+  has room, and no call makes a list longer than the limit, so that check never
+  fails in a state that the chain can reach. On mainnet at block 9,607,012 the
+  longest of 1,529 lists of parents has 61 entries. Tests
+  `rule_reads_only_the_length_of_a_list_of_parents_from_before_the_limit`,
+  `a_child_of_the_index_keeps_its_place_when_its_list_of_parents_is_full` and
+  `a_refresh_rewrites_no_list_of_parents_that_is_longer_than_the_limit`.
 
 ### 6.5 Contracts (`contracts/evm`)
 
@@ -417,11 +432,11 @@ reported, and tells the vault to release only what it burned. Checked end to end
    through the staking pallet, and the weight of each call is the highest of its
    benchmarks. `Rails.open_market` adds `RailsStaking::open_index_weight`. The idle
    step for index hotkeys has two benchmarks in the subtensor pallet (I43). Until
-   reference hardware measures them, the step is charged as a registration, and its
-   look as the call that schedules children: measured calls that read and write more
-   than the step does. That is the pallet's way for a weight that is not measured
-   yet. A wrong envelope cannot stall the chain: the step is skipped when it does not
-   fit.
+   reference hardware measures them, each of its weights is an envelope: at least the
+   step's own bound of accesses and proof, and at least a measured call that does
+   more work, for the execution time (a registration, and the call that schedules
+   children). That is the pallet's way for a weight that is not measured yet. A wrong
+   envelope cannot stall the chain: the step is skipped when it does not fit.
 2. **Liveness depends on keepers.** A relayer must deliver messages. A keeper must call
    `Gateway.flush`: no message leaves the hub without that call, and that includes the
    answer to an order. Nobody is paid to be a keeper. The call costs gas only, anyone
@@ -615,8 +630,8 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | --- | --- | --- |
 | tUSD: 18 unit tests, benchmarks as tests | `pallets/tusd/src/tests.rs` | `cargo test -p pallet-tusd --all-features` |
 | Pool: 34 unit tests, benchmarks as tests | `pallets/canonical-pool/src/tests.rs` | `cargo test -p pallet-canonical-pool --all-features` |
-| Hub: 72 unit tests, 24 benchmarks as tests | `pallets/rails/src/tests.rs`, `pallets/rails/src/benchmarking.rs` | `cargo test -p pallet-rails --all-features` |
-| Index hotkey: 24 tests on the real pallet, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey refresh_index index_refresh_scan` |
+| Hub: 73 unit tests, 24 benchmarks as tests | `pallets/rails/src/tests.rs`, `pallets/rails/src/benchmarking.rs` | `cargo test -p pallet-rails --all-features` |
+| Index hotkey: 26 tests on the real pallet, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey refresh_index index_refresh_scan` |
 | Credits for a bridged payer: 7 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
 | Staking for the hub, with a real dissolution: 8 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
 | The production runtime through the precompile: 6 tests. One runs every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |

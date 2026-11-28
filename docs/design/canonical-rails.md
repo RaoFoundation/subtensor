@@ -271,7 +271,9 @@ the portal may send the orders whose number is below it.
   takes an order, the place and the reserve of its slot become those of its answer.
 - Root sets how many slots can be out for a bridge at one time
   (`Rails.set_max_order_slots`). It is the most orders that the portal can have on
-  their way before an answer arrives.
+  their way before an answer arrives. It must be below the places of the queue: the
+  slots that are out keep their places, and one place at least stays free, so that the
+  hub can always queue a message of the limit when the queue is empty.
 - The hub raises the limit when it queues a payment for the portal: by the slots that
   are missing, as far as the queue has places and the account holds reserves for them.
   The payment takes the limit along. In the usual case an order uses a slot, and its
@@ -443,14 +445,19 @@ execution time and storage proof, and each with a benchmark: the step at its wor
 (`index_refresh_scan`). The step reads nothing unless the block has room for the worst
 case in both, and it reports the one that applies. At its worst the rule orders 2,500
 validators, looks at 32 candidates, and replaces 8 children. The reference machine has
-not measured the two benchmarks yet. Until it has, the step is charged as a
-registration and its look as the call that schedules children: measured calls that do
-more (decision 41).
+not measured the two benchmarks yet. Until it has, each weight is an envelope with two
+floors (decision 41). The first floor is the step's own bound, which the code states:
+its storage reads and writes by count, and a storage proof of every value that it
+reads at its largest, with the trie path of each read. The second floor is a measured
+call that does more work, for the execution time: a registration for the refresh, and
+the call that schedules children for the look.
 
-The work of the rule has a bound that old state cannot break. A validator can have at
-most 100 parents now, but a list of parents from before that limit can be longer. The
-rule reads only the length of a candidate's list. It rewrites only the lists of the
-index's own children, and each of those has at most 100 entries.
+The work of the rule has a bound that the state of other accounts cannot break. A
+validator can have at most 100 parents. The rule decodes only the length of a
+candidate's list of parents. A refresh rewrites the lists of the children that leave,
+stay or join, and it first checks that each of them is within the limit: if one is
+not, it changes nothing. No call of the chain makes a list longer than the limit. On
+mainnet at block 9,607,012 the longest of 1,529 lists has 61 entries.
 
 An index hotkey differs from an ordinary hotkey in four ways only:
 
@@ -697,7 +704,7 @@ refund. The vault releases the same USDC to the payer. The receipt names the rea
 | Route of a bridge (hub) | set when the bridge is added | nobody, after that |
 | TAO in the message account of a bridge (hub) | none until someone pays in | anyone pays in |
 | Queue of a bridge | 1,024 places: for its messages in line and for the answers that its order slots allow. Deferred messages do not count | runtime constant |
-| Order slots of a bridge that are out at one time (hub) | none until set: the portal takes no order | root |
+| Order slots of a bridge that are out at one time (hub) | none until set: the portal takes no order. Below the places of the queue | root |
 | Order limit of a bridge (hub) | 0. The hub raises it as far as the slots, the queue and the account allow, and never lowers it | the hub |
 | Blocks at the head of a queue before anyone can defer a message | 300, one hour | runtime constant |
 
@@ -883,10 +890,13 @@ Jacob holds the multisig and the guardian keys at the start.
     budget left, and report none. Now the step has two benchmarks: at its worst, and
     when the index on turn is not due. Their weights are not measured yet: only the
     reference machine measures weights, in a run that a maintainer starts. Until then
-    the step is charged as a registration, and its look as the call that schedules
-    children. Both are measured calls that read and write several times what the step
-    does, and a test checks that against the step's count of accesses. That is how
-    the subtensor pallet treats every weight that is not measured yet.
+    each weight is an envelope that is at least two things. One is the step's own
+    bound: its storage accesses by count, and a storage proof of every value that it
+    reads at its largest. The code states that bound, and tests check it against the
+    encoded size of each value. The other is a measured call that does several times
+    the work, for the execution time: a registration, and the call that schedules
+    children. The subtensor pallet treats every weight that is not measured yet with
+    such an envelope.
 42. **The weight of an order is that of its heaviest route.** An order takes one of
     many routes, and the routes differ in cost: one swaps and moves TAO, another
     unstakes on one subnet and stakes on another. The first build measured one route,
@@ -900,6 +910,14 @@ Jacob holds the multisig and the guardian keys at the start.
     the production runtime runs the same routes on the fixtures that the benchmarks
     use. The cost: a cheap order is charged as the dearest one. Only the gateway makes
     this call.
+43. **The order slots stay below the places of the queue.** The slots that are out
+    keep their places in the bridge's queue, also while the queue is empty. The first
+    build let root set as many slots as the queue has places. With every place taken
+    the hub could queue nothing: no exit, and no message that tells the portal its
+    limit again. A portal that had missed the limit would then stay without slots,
+    with no order to free a place. Now `Rails.set_max_order_slots` refuses a number
+    that is not below the places of the queue, so one place at least is always free
+    of slots.
 
 ## 9. Room for what is not built
 
