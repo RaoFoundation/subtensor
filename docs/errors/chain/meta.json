@@ -501,6 +501,7 @@
     "WrongTimepoint",
     "XCMDecodeFailed",
     "ZeroBalanceAfterWithdrawn",
+    "ZeroReserve",
     "ZeroShareInBatch"
   ]
 }

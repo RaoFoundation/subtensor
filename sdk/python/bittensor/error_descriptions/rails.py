@@ -206,4 +206,9 @@ DESCRIPTIONS: dict[str, str] = {
         "so that the hub can always send the bridge's portal its order limit. Set a "
         "smaller number."
     ),
+    "ZeroReserve": (
+        "The reserve of a bridge for one message cannot be zero. The reserve is the TAO that "
+        "stands behind each message that has not left, and it is what bounds those messages. "
+        "Set a reserve above what the transport charges for one message."
+    ),
 }

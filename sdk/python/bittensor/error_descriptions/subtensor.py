@@ -961,8 +961,9 @@ DESCRIPTIONS: dict[str, str] = {
     "ParentKeysTooLong": (
         "No index hotkey can open on this chain: a hotkey has a list of parents from before the "
         "limit of parents that is longer than an index hotkey can read (256 entries), or the "
-        "runtime upgrade that measures those lists has not run. Check "
-        "`SubtensorModule.LongestParentKeys`: it has no value before the measurement."
+        "measurement of those lists is not finished. A runtime upgrade starts it, and it runs "
+        "in the idle time of the blocks that follow. Check "
+        "`SubtensorModule.LongestParentKeys`: it has no value before the measurement ends."
     ),
     "TooManyChildren": (
         "`set_children` was called with more than 5 child hotkeys for a parent on the subnet. "
