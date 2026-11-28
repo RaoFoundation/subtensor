@@ -23,6 +23,21 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'next',
+    date: 'Proposed',
+    title: 'Canonical Rails',
+    summary:
+      'Pay USDC from an Ethereum wallet on Base and get canonical TAO, a subnet token or ' +
+      'service credits. Bittensor settles each order, and every token redeems there. The ' +
+      'release adds tUSD, a native dollar asset that a bridge mints one for one against USDC ' +
+      'in a vault on Base; a TAO/tUSD pool that root enables, with a 0.3% fee for its ' +
+      'liquidity providers; an index hotkey for each subnet, which has no key and lends its ' +
+      'stake weight to the best eight validators; the bridge contracts on Base; btcli bridge ' +
+      'and pool commands; and the /swap page. Everything ships switched off, and root turns ' +
+      'it on.',
+    href: '/releases/canonical-rails',
+  },
+  {
     tag: 'v498',
     date: 'Proposed',
     title: 'Transferable Gamma, Gamma EVM Precompile, and Subnet Services',

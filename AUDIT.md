@@ -35,8 +35,9 @@ Changes to existing code are small. Review them as a diff against `main`:
 - `pallets/admin-utils`: one new variant of the precompile enum.
 - `runtime` and `precompiles`: the wiring, the proxy call groups and the registry entry.
 
-Not in scope: the swap page, btcli, the local rig, Hyperlane itself, OpenZeppelin, the
-swap pallet's balancer math, and the gamma pallet code that exists on `main`.
+Not in scope: the swap page, the release notes on the website, btcli, the local rig,
+Hyperlane itself, OpenZeppelin, the swap pallet's balancer math, and the gamma pallet
+code that exists on `main`.
 
 ## 2. The system in short
 

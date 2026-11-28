@@ -1,0 +1,166 @@
+import FadeInWrapper from '@/app/components/FadeInWrapper';
+import {Link} from '@raofoundation/ui';
+import type {Metadata} from 'next';
+import {Suspense} from 'react';
+import styles from '../v436-upgrade/page.module.css';
+import layout from '../v495-upgrade/page.module.css';
+
+export const metadata: Metadata = {
+  title: 'Canonical Rails — tUSD, the TAO/tUSD Pool, Index Hotkeys and the Bridge to Base',
+  description:
+    'Pay USDC from an Ethereum wallet on Base and get canonical TAO, a subnet token or ' +
+    'service credits. Every token is backed on Bittensor. Everything ships switched off.',
+  alternates: {canonical: '/releases/canonical-rails'},
+};
+
+export default function Page() {
+  return (
+    <Suspense fallback={<div style={{minHeight: '100vh', backgroundColor: 'white'}} />}>
+      <FadeInWrapper className={`${styles.page_container} ${layout.page}`}>
+        <section className={styles.title_section}>
+          <h1 className={styles.paper_title}>Canonical Rails</h1>
+          <p className={styles.subtitle} style={{fontSize: '10px'}}>
+            tUSD · the TAO/tUSD pool · index hotkeys · the bridge to Base
+          </p>
+        </section>
+
+        <section className={styles.section}>
+          <h2 className={styles.subtitle}>What it is</h2>
+          <p>
+            The canonical rails connect a stablecoin on another chain to Bittensor. A person pays
+            USDC from an Ethereum wallet on Base and gets one of three things: canonical TAO, the
+            token of a subnet, or credits at a service of a subnet. Bittensor settles each order,
+            and every token redeems there. If Bittensor cannot give at least the minimum that the
+            order names, the person gets the USDC back in full.
+          </p>
+          <pre className={styles.code_block}>
+            <code>{`USDC  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits`}</code>
+          </pre>
+          <p>
+            This release has no number yet. It gets one when the release train raises the runtime
+            spec version.
+          </p>
+        </section>
+
+        <section className={styles.section}>
+          <h2 className={styles.subtitle}>What ships</h2>
+          <ol className={`${styles.list} ${layout.ordered}`}>
+            <li>
+              <strong>tUSD</strong>, the dollar on Bittensor (pallet <code>Tusd</code>). It is a
+              native asset that any account can hold and transfer. An approved bridge mints one tUSD
+              for each USDC that its vault on the other chain holds, and burns it when the USDC
+              leaves. Root approves a bridge and sets its mint cap.
+            </li>
+            <li>
+              <strong>The TAO/tUSD pool</strong> (pallet <code>CanonicalPool</code>). It is the one
+              place where tUSD and TAO trade: a 50/50 pool on the balancer math of the swap pallet.
+              Root enables it. Anyone adds or removes liquidity. The fee is 0.3%, and all of it goes
+              to the liquidity providers; root can set it between 0.05% and 1%. One swap pays in at
+              most 2% of a reserve, so a large trade takes many blocks.
+            </li>
+            <li>
+              <strong>The index hotkey</strong>. Each subnet has one hotkey that has no key, no
+              registration and no UID. The alpha behind a subnet token is staked there. The index
+              hotkey lends its stake weight to the eight validators with the highest dividends, at
+              most 25% each, by a fixed rule that nobody chooses. Its take is zero, so its stakers
+              keep all that it earns, less the childkey take of each validator.
+            </li>
+            <li>
+              <strong>The bridge contracts on Base</strong>. A portal takes the orders. A vault that
+              cannot be upgraded holds the USDC and releases a limited amount in a period of time.
+              Canonical TAO and the token of each subnet are ERC-20 tokens. A subnet token does not
+              rebase: one token is worth more alpha as its stake earns. A 48-hour timelock behind a
+              multisig owns the contracts, and a guardian can only pause. On Bittensor, a gateway
+              contract and the precompile at <code>0x815</code> pass the orders to the hub (pallet{' '}
+              <code>Rails</code>).
+            </li>
+            <li>
+              <strong>btcli</strong>. <code>btcli bridge</code> has <code>deposit</code>,{' '}
+              <code>sell</code>, <code>status</code>, <code>exit</code>, <code>claim</code>,{' '}
+              <code>flush</code>, <code>tokens</code> and <code>list</code>. <code>btcli pool</code>{' '}
+              has <code>show</code>, <code>quote</code>, <code>swap</code>, <code>add</code> and{' '}
+              <code>remove</code>.
+            </li>
+            <li>
+              <strong>The swap page</strong>, at{' '}
+              <Link className={styles.inline_link} href='/swap'>
+                /swap
+              </Link>
+              . It buys and sells from the browser. It has no backend: the wallet talks to the two
+              chains.
+            </li>
+          </ol>
+        </section>
+
+        <section className={styles.section}>
+          <h2 className={styles.subtitle}>What is live after the upgrade</h2>
+          <p>
+            Nothing, until root acts. The upgrade adds the three pallets and the precompile, and
+            everything starts switched off. Root adds the bridge to Base with a mint cap and enables
+            it, enables the pool, and opens the market of a subnet. Until then no tUSD exists, the
+            pool takes no swap, and no subnet has an index hotkey.
+          </p>
+          <p>
+            The upgrade runs one migration. It reads every list of childkey parents once and records
+            the length of the longest. An index hotkey reads the lists of the validators that it may
+            lend to, and this number bounds that work.
+          </p>
+        </section>
+
+        <section className={styles.section}>
+          <h2 className={styles.subtitle}>What to do</h2>
+          <ol className={`${styles.list} ${layout.ordered}`}>
+            <li>
+              <strong>Wallets and indexers.</strong> Refresh the runtime metadata. The pallets{' '}
+              <code>Tusd</code>, <code>CanonicalPool</code> and <code>Rails</code> are new, with
+              their calls, events and storage.
+            </li>
+            <li>
+              <strong>Validators.</strong> Nothing changes until the market of your subnet opens.
+              Then the index hotkey lends to the eight validators with the highest dividends that
+              qualify. A validator qualifies if its childkey take is not above the highest delegate
+              take, and if it has room for one more parent. No signature is needed.
+            </li>
+            <li>
+              <strong>Whoever operates the rails.</strong> Run a relayer and a keeper. No message
+              leaves Bittensor until someone asks the gateway to send it, and anyone can. Keep TAO
+              in the message account of each bridge: it pays the transport.
+            </li>
+          </ol>
+        </section>
+
+        <section className={styles.section}>
+          <h2 className={styles.subtitle}>Try it on your machine</h2>
+          <p>
+            The repository has a rig with two chains and the transport between them. It runs every
+            flow end to end, and it serves the swap page against them.
+          </p>
+          <pre className={styles.code_block}>
+            <code>{`just rails-up      # a localnet, anvil as Base, Hyperlane, the contracts, two subnets
+just rails-e2e     # every flow, checked on both chains
+just rails-page    # the swap page at http://localhost:3000/swap
+just rails-down`}</code>
+          </pre>
+          <p>
+            See the{' '}
+            <Link className={styles.inline_link} href='/docs/guides/rails'>
+              guide to the canonical rails
+            </Link>{' '}
+            for each command, the{' '}
+            <Link className={styles.inline_link} href='/docs/design/canonical-rails'>
+              design document
+            </Link>{' '}
+            for how each part works, and{' '}
+            <Link
+              className={styles.inline_link}
+              href='https://github.com/RaoFoundation/subtensor/pull/3373'
+            >
+              PR #3373
+            </Link>{' '}
+            for the audit notes.
+          </p>
+        </section>
+      </FadeInWrapper>
+    </Suspense>
+  );
+}
