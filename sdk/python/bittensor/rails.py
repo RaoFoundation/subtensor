@@ -279,6 +279,12 @@ def encode_order_slots() -> str:
     return _call("orderSlots()", [], [])
 
 
+def encode_order_limit() -> str:
+    """``Portal.orderLimit``: the portal takes the orders whose number is below it. The
+    highest limit that a message of the hub has brought the portal."""
+    return _call("orderLimit()", [], [])
+
+
 def encode_tao_token() -> str:
     return _call("tao()", [], [])
 

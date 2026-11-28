@@ -29,6 +29,18 @@ def _price(value) -> Optional[float]:
     return None if value is None else int(value) / _PRICE_SCALE
 
 
+def _carried_limit(message) -> Optional[int]:
+    """The order limit that a message of the hub takes to its portal, if it takes one."""
+    if not isinstance(message, dict):
+        return None
+    (kind, fields), *_ = message.items()
+    if kind == "Credit":
+        return int(fields["order_limit"])
+    if kind == "OrderLimit":
+        return int(fields["limit"])
+    return None
+
+
 def _asset(asset) -> tuple[str, Optional[int]]:
     """A registry asset as its kind and, for an alpha token, its netuid."""
     if isinstance(asset, dict):
@@ -163,15 +175,26 @@ async def bridges(view) -> list[dict]:
     over, and the gateway sends each one when somebody asks it to (`btcli
     bridge flush --message`).
 
-    `order_slots` and `max_order_slots` say how many orders the bridge's chain
-    may send. A slot is the hub's promise to answer one order: the hub keeps a
-    place in the bridge's queue and a reserve in the account for that answer.
-    The portal on the other chain takes an order only if it holds a slot.
-    `order_slots` counts the slots that are out: at the portal, on their way
-    to it, or used by an order that the hub has not taken yet. The hub gives
-    slots back with its payments, up to `max_order_slots`, as far as the
-    account covers them. Anyone can pay into the account
-    (`Rails.fund_messages`).
+    `order_limit`, `order_slots` and `max_order_slots` say how many orders the
+    bridge's chain may send. The portal on the other chain sends the orders
+    whose number is below `order_limit`, and no other. `next_order` is the
+    number of the next order that the hub takes, so `order_slots`, the
+    difference, counts the order slots that are out. A slot is the hub's
+    promise to answer one order: the hub keeps a place in the bridge's queue
+    and a reserve in the account for that answer. The portal holds the slots,
+    or the limit that gives them is on its way to it, or an order that used
+    one is on its way to the hub.
+
+    The hub raises the limit so that up to `max_order_slots` are out, as far
+    as the queue and the account have room, and never lowers it. Each payment
+    to the portal takes the limit along. The limit is a total, so a message
+    that is late or lost costs the portal no slot: the next one says the same
+    or more. `order_limit_waiting` is the highest limit that a message still
+    in the hub carries, or None if none carries one: while it is
+    `order_limit`, the portal gets the limit when that message leaves. Anyone
+    can have the hub send the limit alone (`Rails.grant_slots`, which costs
+    the caller `message_ceiling`, paid into the account) and anyone can pay
+    into the account (`Rails.fund_messages`).
     """
     view = await view.at()
     rows = await view.query_map(st.Tusd.Bridges)
@@ -187,15 +210,16 @@ async def bridges(view) -> list[dict]:
         ceiling = await view.query(st.Rails.MessageCeiling, [bridge_id])
         account = await view.runtime(api.RailsApi.message_account, [bridge_id])
         budget = await view.runtime(api.RailsApi.message_budget, [bridge_id])
-        order_slots = await view.query(st.Rails.OrderSlots, [bridge_id])
+        order_limit = int(await view.query(st.Rails.OrderLimit, [bridge_id]) or 0)
         max_order_slots = await view.query(st.Rails.MaxOrderSlots, [bridge_id])
         tail = int(await view.query(st.Rails.NextMessage, [bridge_id]) or 0)
         head = int(await view.query(st.Rails.NextOutbound, [bridge_id]) or 0)
         # The hub keeps every message that has not left. Those below the head of the
         # line are deferred.
-        waiting = await view.query_map(st.Rails.Outbox, [bridge_id])
+        waiting = list(await view.query_map(st.Rails.Outbox, [bridge_id]))
         nonces = (int(k[-1] if isinstance(k, (list, tuple)) else k) for k, _ in waiting)
         deferred = sorted(nonce for nonce in nonces if nonce < head)
+        carried = [_carried_limit(message) for _, message in waiting]
         records.append(
             {
                 "bridge": bridge_id,
@@ -209,11 +233,15 @@ async def bridges(view) -> list[dict]:
                 "tao_supply": view.balance(int(tao_supply or 0), 0),
                 "tao_cap": view.balance(int(tao_cap or 0), 0),
                 "next_order": int(next_order or 0),
+                "order_limit": order_limit,
                 "message_reserve": None if reserve is None else view.balance(int(reserve), 0),
                 "message_ceiling": view.balance(int(ceiling or 0), 0),
                 "message_account": str(account),
                 "message_budget": view.balance(int(budget or 0), 0),
-                "order_slots": int(order_slots or 0),
+                "order_slots": max(order_limit - int(next_order or 0), 0),
+                "order_limit_waiting": max(
+                    (limit for limit in carried if limit is not None), default=None
+                ),
                 "max_order_slots": int(max_order_slots or 0),
                 "messages_waiting": tail - head + len(deferred),
                 "messages_deferred": deferred,

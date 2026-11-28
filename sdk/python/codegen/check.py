@@ -95,7 +95,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "set_message_reserve",
         "defer_outbound",
         "set_max_order_slots",
-        # A keeper has the hub send a portal its order slots.
+        # A keeper has the hub send a portal its order limit.
         "grant_slots",
         # The operator of a spoke pays in what its portal collected as answer fees.
         "fund_messages",

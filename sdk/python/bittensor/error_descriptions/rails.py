@@ -189,11 +189,11 @@ DESCRIPTIONS: dict[str, str] = {
         "that much first: the hub hands the gateway only what it pays on to the transport."
     ),
     "NoSlotsToGrant": (
-        "The hub can give this bridge's portal no order slot in a message of its own now. "
-        "More than half of the bridge's slots are out (`Rails.OrderSlots`, "
-        "`Rails.MaxOrderSlots`): the rest go with the hub's payments. Or the bridge's queue "
-        "or account has no room for one more slot: pay into the account "
-        "(`Rails.fund_messages`), or have the gateway send what waits."
+        "The bridge has no order slot that a message could tell its portal of. None is "
+        "out (`Rails.OrderLimit` is not above `Rails.NextOrder`), and the hub can give "
+        "none: the admin allows none (`Rails.MaxOrderSlots`), or the bridge's queue or "
+        "account has no room for one. Pay into the account (`Rails.fund_messages`), or "
+        "have the gateway send what waits. Nothing was paid."
     ),
     "NotStale": (
         "The message has not been at the head of its bridge's queue for `Rails.StaleAfter` "

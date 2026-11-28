@@ -529,15 +529,26 @@ class Rails(_ReadNamespace):
         over, and the gateway sends each one when somebody asks it to (`btcli
         bridge flush --message`).
 
-        `order_slots` and `max_order_slots` say how many orders the bridge's chain
-        may send. A slot is the hub's promise to answer one order: the hub keeps a
-        place in the bridge's queue and a reserve in the account for that answer.
-        The portal on the other chain takes an order only if it holds a slot.
-        `order_slots` counts the slots that are out: at the portal, on their way
-        to it, or used by an order that the hub has not taken yet. The hub gives
-        slots back with its payments, up to `max_order_slots`, as far as the
-        account covers them. Anyone can pay into the account
-        (`Rails.fund_messages`).
+        `order_limit`, `order_slots` and `max_order_slots` say how many orders the
+        bridge's chain may send. The portal on the other chain sends the orders
+        whose number is below `order_limit`, and no other. `next_order` is the
+        number of the next order that the hub takes, so `order_slots`, the
+        difference, counts the order slots that are out. A slot is the hub's
+        promise to answer one order: the hub keeps a place in the bridge's queue
+        and a reserve in the account for that answer. The portal holds the slots,
+        or the limit that gives them is on its way to it, or an order that used
+        one is on its way to the hub.
+
+        The hub raises the limit so that up to `max_order_slots` are out, as far
+        as the queue and the account have room, and never lowers it. Each payment
+        to the portal takes the limit along. The limit is a total, so a message
+        that is late or lost costs the portal no slot: the next one says the same
+        or more. `order_limit_waiting` is the highest limit that a message still
+        in the hub carries, or None if none carries one: while it is
+        `order_limit`, the portal gets the limit when that message leaves. Anyone
+        can have the hub send the limit alone (`Rails.grant_slots`, which costs
+        the caller `message_ceiling`, paid into the account) and anyone can pay
+        into the account (`Rails.fund_messages`).
         """
 
     async def canonical_pool(self, *, block: Optional[int] = None) -> dict:

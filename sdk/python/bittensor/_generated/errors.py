@@ -534,6 +534,6 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (36, 24): ErrorInfo('Rails', 'FeeAboveLimit', "The gateway asked for more than the hub pays for the message: more than the bridge's ceiling, or more than its reserve while the bridge's account has nothing to spare."),
     (36, 25): ErrorInfo('Rails', 'CeilingBelowReserve', 'The most the hub pays for a message cannot be less than what it sets aside for one.'),
     (36, 26): ErrorInfo('Rails', 'GatewayNotFunded', 'The account does not hold the existential deposit, so it could not hold what the hub hands the gateway for the transport.'),
-    (36, 27): ErrorInfo('Rails', 'NoSlotsToGrant', "The hub can give the bridge's portal no order slot now. The portal is not short of them, or the bridge's queue or account has no room for more."),
+    (36, 27): ErrorInfo('Rails', 'NoSlotsToGrant', "The bridge has no order slot that a message could tell its portal of: none is out, and the hub can give none. The admin allows none, or the bridge's queue or account has no room for one."),
     (36, 28): ErrorInfo('Rails', 'NotStale', 'The message has not been at the head of its queue for long enough: only the gateway and the admin may defer it now.'),
 }

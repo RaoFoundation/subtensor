@@ -21,15 +21,26 @@ charged more for them than was paid, or the gateway could not hand them
 over, and the gateway sends each one when somebody asks it to (`btcli
 bridge flush --message`).
 
-`order_slots` and `max_order_slots` say how many orders the bridge's chain
-may send. A slot is the hub's promise to answer one order: the hub keeps a
-place in the bridge's queue and a reserve in the account for that answer.
-The portal on the other chain takes an order only if it holds a slot.
-`order_slots` counts the slots that are out: at the portal, on their way
-to it, or used by an order that the hub has not taken yet. The hub gives
-slots back with its payments, up to `max_order_slots`, as far as the
-account covers them. Anyone can pay into the account
-(`Rails.fund_messages`).
+`order_limit`, `order_slots` and `max_order_slots` say how many orders the
+bridge's chain may send. The portal on the other chain sends the orders
+whose number is below `order_limit`, and no other. `next_order` is the
+number of the next order that the hub takes, so `order_slots`, the
+difference, counts the order slots that are out. A slot is the hub's
+promise to answer one order: the hub keeps a place in the bridge's queue
+and a reserve in the account for that answer. The portal holds the slots,
+or the limit that gives them is on its way to it, or an order that used
+one is on its way to the hub.
+
+The hub raises the limit so that up to `max_order_slots` are out, as far
+as the queue and the account have room, and never lowers it. Each payment
+to the portal takes the limit along. The limit is a total, so a message
+that is late or lost costs the portal no slot: the next one says the same
+or more. `order_limit_waiting` is the highest limit that a message still
+in the hub carries, or None if none carries one: while it is
+`order_limit`, the portal gets the limit when that message leaves. Anyone
+can have the hub send the limit alone (`Rails.grant_slots`, which costs
+the caller `message_ceiling`, paid into the account) and anyone can pay
+into the account (`Rails.fund_messages`).
 
 **Category:** Canonical rails
 
@@ -66,16 +77,16 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 - Storage [`Tusd.Bridges`](/code/pallets/tusd/src/lib.rs#L139)
 - Storage [`Tusd.BridgeOutstanding`](/code/pallets/tusd/src/lib.rs#L144)
-- Storage [`Rails.TaoSupply`](/code/pallets/rails/src/lib.rs#L338)
-- Storage [`Rails.TaoCap`](/code/pallets/rails/src/lib.rs#L342)
-- Storage [`Rails.NextOrder`](/code/pallets/rails/src/lib.rs#L258)
-- Storage [`Rails.MessageReserve`](/code/pallets/rails/src/lib.rs#L314)
-- Storage [`Rails.MessageCeiling`](/code/pallets/rails/src/lib.rs#L321)
-- Storage [`Rails.OrderSlots`](/code/pallets/rails/src/lib.rs#L299)
-- Storage [`Rails.MaxOrderSlots`](/code/pallets/rails/src/lib.rs#L305)
-- Storage [`Rails.NextMessage`](/code/pallets/rails/src/lib.rs#L268)
-- Storage [`Rails.NextOutbound`](/code/pallets/rails/src/lib.rs#L274)
-- Storage [`Rails.Outbox`](/code/pallets/rails/src/lib.rs#L279)
+- Storage [`Rails.TaoSupply`](/code/pallets/rails/src/lib.rs#L351)
+- Storage [`Rails.TaoCap`](/code/pallets/rails/src/lib.rs#L355)
+- Storage [`Rails.NextOrder`](/code/pallets/rails/src/lib.rs#L270)
+- Storage [`Rails.MessageReserve`](/code/pallets/rails/src/lib.rs#L327)
+- Storage [`Rails.MessageCeiling`](/code/pallets/rails/src/lib.rs#L334)
+- Storage [`Rails.OrderLimit`](/code/pallets/rails/src/lib.rs#L312)
+- Storage [`Rails.MaxOrderSlots`](/code/pallets/rails/src/lib.rs#L318)
+- Storage [`Rails.NextMessage`](/code/pallets/rails/src/lib.rs#L280)
+- Storage [`Rails.NextOutbound`](/code/pallets/rails/src/lib.rs#L286)
+- Storage [`Rails.Outbox`](/code/pallets/rails/src/lib.rs#L291)
 - Runtime API [`RailsApi.message_account`](/code/runtime/src/lib.rs#L3001-L3003)
 - Runtime API [`RailsApi.message_budget`](/code/runtime/src/lib.rs#L3005-L3007)
 

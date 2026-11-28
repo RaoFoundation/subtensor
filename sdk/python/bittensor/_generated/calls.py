@@ -2080,7 +2080,7 @@ class Rails:
 
     @staticmethod
     def execute(domain: 'u32', sender: 'H256', order: 'Order') -> Call:
-        'Settles the order that the portal `sender` on transport domain `domain` sent. Only the gateway may call this.  Fails, and so leaves the order with the transport to deliver again, only if the hub is paused, the portal or its bridge is not live, or the order is out of sequence. An order that cannot be settled for any other reason is taken and refunded. The answer always has room: the portal used an order slot for the order, and the hub set aside a place in the queue and a reserve when it gave the slot ([`OrderSlots`]). An order from a portal that used no slot is taken only if its answer has room all the same.'
+        "Settles the order that the portal `sender` on transport domain `domain` sent. Only the gateway may call this.  Fails, and so leaves the order with the transport to deliver again, only if the hub is paused, the portal or its bridge is not live, or the order is out of sequence. An order that cannot be settled for any other reason is taken and refunded. The answer always has room: the order is below the bridge's order limit, so it used an order slot, and the hub set aside a place in the queue and a reserve when it gave the slot ([`OrderLimit`]). An order that is not below the limit used no slot: it is taken only if its answer has room all the same."
         return Call('Rails', 'execute', {'domain': domain, 'sender': sender, 'order': order})
 
     @staticmethod
@@ -2090,7 +2090,7 @@ class Rails:
 
     @staticmethod
     def grant_slots(bridge: 'u32') -> Call:
-        "Sends the portal of `bridge` the order slots that it is missing, in a message of their own. Anyone may call this.  Slots go to a portal with the hub's payments. This is for a portal that is short of slots while no payment is on its way: at the start, after orders that needed no payment on the spoke, or after the bridge's account was paid into. Fails unless at most half of [`MaxOrderSlots`] are out, and unless the queue and the bridge's account have room for the message and for one slot at least."
+        "Sends the portal of `bridge` the bridge's order limit in a message of its own, after the hub raised the limit as far as it has room. Anyone may call this. The signer pays the bridge's [`MessageCeiling`] in TAO into the bridge's account: the most that the hub pays the transport for one message. So the message never costs the account more than it brought, however often someone asks for one.  The limit goes to a portal with the hub's payments. This is for a portal that is short of slots while no payment brings it the limit: at the start, after orders that needed no payment on the spoke, after the bridge's account was paid into, or while the payments that carry the limit do not arrive. The limit is a total, so a message that says it again gives the portal no slot twice.  Fails if no order slot of the bridge is out after that: the message would tell the portal nothing."
         return Call('Rails', 'grant_slots', {'bridge': bridge})
 
     @staticmethod
@@ -2125,7 +2125,7 @@ class Rails:
 
     @staticmethod
     def set_max_order_slots(bridge: 'u32', max: 'u32') -> Call:
-        "Sets the most order slots of `bridge` that are out at one time: the most orders that the bridge's portal can have on their way before an answer arrives. The hub keeps a place in the bridge's queue and a reserve for each, so set it well below the queue's size. Lowering it takes no slot back: the hub gives none until fewer are out."
+        "Sets the most order slots of `bridge` that are out at one time: the most orders that the bridge's portal can have on their way before an answer arrives. The hub keeps a place in the bridge's queue and a reserve for each, so set it well below the queue's size. Lowering it takes no slot back: the hub does not raise the bridge's order limit until fewer are out."
         return Call('Rails', 'set_max_order_slots', {'bridge': bridge, 'max': max})
 
     @staticmethod
