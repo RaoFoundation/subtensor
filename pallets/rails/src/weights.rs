@@ -2,8 +2,11 @@
 //!
 //! NOT MEASURED. Every value below is a placeholder: the storage accesses of the call at the
 //! runtime's database weight, plus a flat execution allowance. The `run-benchmarks` workflow
-//! measures `benchmarking.rs` on the reference machine and rewrites this file; that must
-//! happen before a production network enables the pallet.
+//! measures `benchmarking.rs` on the reference machine. It replaces each value that counts
+//! other storage accesses than the measurement, or that is further from the measurement
+//! than the workflow's tolerance, and it keeps the others. That must happen before a
+//! production network enables the pallet. Remove this note with the commit that brings the
+//! result of that run.
 //!
 //! `execute` and `bridge_out` have one benchmark for each route that can be the heaviest
 //! (see `benchmarking.rs`), and the weight of each call is the highest of its routes. The
