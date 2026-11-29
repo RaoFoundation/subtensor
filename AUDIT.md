@@ -714,6 +714,13 @@ node with `--features runtime-benchmarks`, then run `node-subtensor benchmark pa
 `pallet_subtensor` with `refresh_index` and `index_refresh_scan`.
 `scripts/benchmark_action.sh` does this for every pallet on the reference machine.
 
+The way to the measured weights was rehearsed on a development machine, with the
+tools that the reference run uses. `weight-compare` compared the four weight files
+with what that machine measured, `scripts/benchmark_action.py` patched the values
+that the comparison named, and every test of the workspace passed with the patched
+files. On that machine the declared weight of each call was above the measurement.
+Those numbers are not reference measurements, and none of them is in the repository.
+
 ## 9. Static analysis of the contracts
 
 `forge lint` passes with four lints excluded in `contracts/evm/foundry.toml`. Each was
