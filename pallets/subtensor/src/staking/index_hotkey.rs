@@ -298,6 +298,35 @@ impl<T: Config> Pallet<T> {
         IndexRefreshedAt::<T>::insert(netuid, Self::get_current_block_as_u64());
     }
 
+    /// The weight of the idle step when the index on turn is not due: what its benchmark
+    /// gives (`index_refresh_scan`), and never less than the step's own bound, which is
+    /// its reads by count and the storage proof of what they read at its largest.
+    pub fn index_scan_weight() -> Weight {
+        <T as Config>::WeightInfo::index_refresh_scan().max(
+            Weight::from_parts(0, INDEX_SCAN_PROOF_BOUND)
+                .saturating_add(T::DbWeight::get().reads(INDEX_SCAN_READS)),
+        )
+    }
+
+    /// The weight of the idle step at its worst: it reads the epoch's vectors and the
+    /// parents of every candidate, and replaces every child. It is what the benchmark
+    /// gives (`refresh_index`), and never less than the step's own bound, which is its
+    /// storage accesses by count and the storage proof of every value that it reads at its
+    /// largest. It covers [`Pallet::index_scan_weight`].
+    ///
+    /// The bound is a floor under the measured weight, because a benchmark measures one
+    /// state: its storage proof has the trie of a small chain, and it counts a key that is
+    /// read twice one time. The bound holds in every state.
+    pub fn index_refresh_weight() -> Weight {
+        <T as Config>::WeightInfo::refresh_index()
+            .max(
+                Weight::from_parts(0, INDEX_REFRESH_PROOF_BOUND).saturating_add(
+                    T::DbWeight::get().reads_writes(INDEX_REFRESH_READS, INDEX_REFRESH_WRITES),
+                ),
+            )
+            .max(Self::index_scan_weight())
+    }
+
     /// Refreshes at most one index hotkey, if the step fits in `limit`. Each subnet with
     /// an index has its turn every so many blocks as there are such subnets, and is
     /// refreshed on its turn if [`PendingChildKeyCooldown`] has passed since its last
@@ -305,19 +334,19 @@ impl<T: Config> Pallet<T> {
     /// the weight used.
     ///
     /// The step has two weights, each with a benchmark, and each counts time and storage
-    /// proof: the step at its worst, which reads the epoch's vectors and the parents of
-    /// every candidate and replaces every child (`refresh_index`), and the step when the
-    /// index on turn is not due (`index_refresh_scan`). The step reads nothing unless
-    /// `limit` covers the worst case in both, and it reports one of the two. Until the
-    /// reference machine has measured the benchmarks, each weight is an envelope: at
-    /// least the step's own bound above, and at least a measured call (see `weights.rs`).
+    /// proof: the step at its worst ([`Pallet::index_refresh_weight`]), and the step when
+    /// the index on turn is not due ([`Pallet::index_scan_weight`]). The step reads nothing
+    /// unless `limit` covers the worst case in both, and it reports one of the two. Until
+    /// the reference machine has measured the benchmarks, a measured call stands in for
+    /// each (see `weights.rs`). Measured or not, neither weight is below the step's own
+    /// bound above.
     ///
     /// The step reads a list of parents only on a chain that has none longer than
     /// [`MAX_LEGACY_PARENTS`], which is what its weights cover. No index opens on another
     /// chain, so the check here guards a state that no call makes.
     pub fn process_index_refresh(limit: Weight) -> Weight {
-        let scan = <T as Config>::WeightInfo::index_refresh_scan();
-        let refresh = <T as Config>::WeightInfo::refresh_index().max(scan);
+        let scan = Self::index_scan_weight();
+        let refresh = Self::index_refresh_weight();
         if !refresh.all_lte(limit) {
             return Weight::zero();
         }

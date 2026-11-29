@@ -21,7 +21,6 @@ use subtensor_runtime_common::{
 use subtensor_swap_interface::SwapHandler;
 
 use super::*;
-use crate::weights::WeightInfo;
 
 impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
     fn subnet_status(netuid: NetUid) -> SubnetStatus {
@@ -105,7 +104,7 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
         // Opening reads the subnet, the length of the chain's longest list of parents, the
         // owner, the owner's hotkeys and the list of index subnets. It writes the owner,
         // those hotkeys, the take and that list. Then it sets the children: a refresh.
-        <T as Config>::WeightInfo::refresh_index()
+        Self::index_refresh_weight()
             .saturating_add(Self::hotkey_owner_policy_weight())
             .saturating_add(T::DbWeight::get().reads_writes(5, 4))
     }

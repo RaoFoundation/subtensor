@@ -44,32 +44,15 @@ pub trait WeightInfo {
     fn withdraw_gamma() -> Weight { Self::move_gamma() }
     fn transfer_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(10, 3)) }
     /// The idle step for index hotkeys at its worst: the index on turn is due, the rule
-    /// walks all of its candidates, and every child is replaced. Conservative envelope
-    /// until reference measurement. It is at least the step's own bound: its storage
-    /// accesses by count, and a storage proof of every value that it reads at its
-    /// largest (`staking/index_hotkey.rs`). And it is at least a registration, a
-    /// measured call that does several times the work, for the execution time.
-    fn refresh_index() -> Weight {
-        Self::register().max(
-            Weight::from_parts(0, crate::staking::index_hotkey::INDEX_REFRESH_PROOF_BOUND)
-                .saturating_add(RocksDbWeight::get().reads_writes(
-                    crate::staking::index_hotkey::INDEX_REFRESH_READS,
-                    crate::staking::index_hotkey::INDEX_REFRESH_WRITES,
-                )),
-        )
-    }
-    /// The idle step for index hotkeys when the index on turn is not due. Conservative
-    /// envelope until reference measurement: at least the step's five reads and the
-    /// storage proof of what they read at its largest, and at least the measured call
-    /// that schedules children, for the execution time.
-    fn index_refresh_scan() -> Weight {
-        Self::set_children(1).max(
-            Weight::from_parts(0, crate::staking::index_hotkey::INDEX_SCAN_PROOF_BOUND)
-                .saturating_add(
-                    RocksDbWeight::get().reads(crate::staking::index_hotkey::INDEX_SCAN_READS),
-                ),
-        )
-    }
+    /// walks all of its candidates, and every child is replaced. Reference CI benchmarks
+    /// replace this stand-in when measured: a registration, a measured call that does
+    /// several times the work. Measured or not, the step takes no less than its own
+    /// bound of storage accesses and proof (`staking/index_hotkey.rs`).
+    fn refresh_index() -> Weight { Self::register() }
+    /// The idle step for index hotkeys when the index on turn is not due. Reference CI
+    /// benchmarks replace this stand-in when measured: the call that schedules children.
+    /// Measured or not, the step takes no less than its own bound.
+    fn index_refresh_scan() -> Weight { Self::set_children(1) }
 
 	fn feed_tao_usd_price() -> Weight;
 	fn mint_gamma() -> Weight;

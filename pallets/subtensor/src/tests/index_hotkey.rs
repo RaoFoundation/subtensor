@@ -450,7 +450,7 @@ fn the_idle_step_reads_no_list_of_parents_on_a_chain_with_one_that_it_cannot_rea
         System::set_block_number(9);
         assert_eq!(
             SubtensorModule::process_index_refresh(Weight::MAX),
-            <Test as Config>::WeightInfo::index_refresh_scan()
+            SubtensorModule::index_scan_weight()
         );
         assert_eq!(children_of_index(netuid), children);
         assert_eq!(IndexRefreshedAt::<Test>::get(netuid), 1);
@@ -685,13 +685,17 @@ fn each_index_takes_its_turn_on_idle() {
 #[test]
 fn idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof() {
     new_chain().execute_with(|| {
-        let scan = <Test as Config>::WeightInfo::index_refresh_scan();
-        let refresh = <Test as Config>::WeightInfo::refresh_index();
+        let scan = SubtensorModule::index_scan_weight();
+        let refresh = SubtensorModule::index_refresh_weight();
         // Both weights count time and storage proof, and the worst case covers the look.
         assert!(scan.ref_time() > 0 && scan.proof_size() > 0);
         assert!(refresh.all_gte(scan));
-        // Each weight is no less than the step's own bound: its storage accesses by
-        // count, and a storage proof of every value that it reads at its largest.
+        // Each weight is no less than what its benchmark gives.
+        assert!(scan.all_gte(<Test as Config>::WeightInfo::index_refresh_scan()));
+        assert!(refresh.all_gte(<Test as Config>::WeightInfo::refresh_index()));
+        // And it is no less than the step's own bound, whatever the benchmark gives: its
+        // storage accesses by count, and a storage proof of every value that it reads at
+        // its largest.
         let db = <Test as frame_system::Config>::DbWeight::get();
         let counted = db.reads_writes(INDEX_REFRESH_READS, INDEX_REFRESH_WRITES);
         assert!(refresh.ref_time() >= counted.ref_time());

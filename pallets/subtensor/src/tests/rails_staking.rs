@@ -9,7 +9,6 @@ use subtensor_runtime_common::{
 
 use super::gamma::{OWNER_COLDKEY, OWNER_HOTKEY, TAO, gamma_subnet};
 use super::mock::*;
-use crate::weights::WeightInfo;
 use crate::*;
 
 /// The hub's keyless account that stakes for a subnet.
@@ -250,7 +249,7 @@ fn a_spend_for_a_bridged_payer_goes_through_the_credits_path() {
 fn the_weight_of_opening_an_index_covers_a_refresh() {
     new_test_ext(1).execute_with(|| {
         let weight = <Staking as RailsStaking<U256>>::open_index_weight();
-        let refresh = <Test as Config>::WeightInfo::refresh_index();
+        let refresh = SubtensorModule::index_refresh_weight();
         assert!(refresh.proof_size() > 0);
         assert!(weight.all_gte(refresh));
         assert!(weight.ref_time() > refresh.ref_time());
