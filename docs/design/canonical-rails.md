@@ -541,7 +541,8 @@ decide. Only the gateway passes them.
 | `creditsOf(netuid, service, payer)` | the credits bought for an address |
 
 `quote` runs the real route and discards the result. It is exact for the current
-block.
+block. Anyone can call it for a bridge that is enabled. It does a part of what
+`execute` does, and it charges its caller the weight of `execute`, as gas.
 
 ### 3.7 Contracts (`contracts/evm`)
 

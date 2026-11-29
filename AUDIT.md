@@ -474,7 +474,18 @@ reported, and tells the vault to release only what it burned. Checked end to end
    children). That is the pallet's way for a weight that is not measured yet. A wrong
    envelope cannot stall the chain: the step is skipped when it does not fit. The
    benchmark of the worst case is the worst case in every state of the chain (I44,
-   I46), so a measured weight will hold as the envelope does.
+   I46), so a measured weight will hold as the envelope does. A weight that is too
+   low matters most where an account without rights can make the hub run a route.
+   There are two such places. `Rails.bridge_out` is a signed call. The `quote`
+   function of the precompile runs the route of an order and undoes it. It charges
+   its caller the weight of `Rails.execute`, as gas, and it does a part of what that
+   call does: the same route, with the answer that the route queues, and no receipt.
+   If a placeholder is below the real cost of a route, a caller can fill a block
+   with such calls and use more of it than the caller pays for. Both stop before the
+   route for a bridge that root has not added and enabled (`ensure_bridge_enabled`),
+   and `Rails.execute` takes only the gateway, which root sets. So no placeholder of
+   the hub carries a route before root's first step, and the measured weights must
+   be in the runtime before root takes that step on a production network.
 2. **Liveness depends on keepers.** A relayer must deliver messages. A keeper must call
    `Gateway.flush`: no message leaves the hub without that call, and that includes the
    answer to an order. Nobody is paid to be a keeper. The call costs gas only, anyone
