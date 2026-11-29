@@ -12,7 +12,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-for tool in anvil forge cast jq docker npx uv curl; do
+for tool in anvil forge cast jq docker npm uv curl; do
     command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 [[ -d "$RAILS_REPO/sdk/python/.venv" ]] ||

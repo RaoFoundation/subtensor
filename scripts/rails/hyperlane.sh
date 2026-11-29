@@ -4,7 +4,23 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-hyperlane() { npx --yes "$HYPERLANE_CLI" "$@"; }
+# The CLI is installed from the lockfile next to its configuration, which names the one
+# package by its hash, and it runs from where it was installed. Nothing is resolved from
+# the registry at the time of a run, and no install script runs.
+HYPERLANE_CLI_DIR="$RAILS_STATE/hyperlane-cli"
+if ! cmp -s "$RAILS_SCRIPT_DIR/hyperlane/package-lock.json" "$HYPERLANE_CLI_DIR/package-lock.json" ||
+    [[ ! -x "$HYPERLANE_CLI_DIR/node_modules/.bin/hyperlane" ]]; then
+    say "installing the Hyperlane CLI from its lockfile"
+    rm -rf "$HYPERLANE_CLI_DIR"
+    mkdir -p "$HYPERLANE_CLI_DIR"
+    cp "$RAILS_SCRIPT_DIR/hyperlane/package.json" "$RAILS_SCRIPT_DIR/hyperlane/package-lock.json" \
+        "$HYPERLANE_CLI_DIR/"
+    npm ci --ignore-scripts --no-audit --no-fund --prefix "$HYPERLANE_CLI_DIR" \
+        >"$RAILS_LOGS/hyperlane-cli.log" 2>&1 ||
+        { tail -n 30 "$RAILS_LOGS/hyperlane-cli.log"; die "the Hyperlane CLI did not install"; }
+fi
+
+hyperlane() { "$HYPERLANE_CLI_DIR/node_modules/.bin/hyperlane" "$@"; }
 
 rpc_of() { [[ "$1" == "$HUB_NAME" ]] && echo "$HUB_RPC" || echo "$SPOKE_RPC"; }
 
