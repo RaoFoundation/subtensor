@@ -69,6 +69,36 @@ the remaining stake after the batch. A Staking proxy cannot wrap the required
 `Utility.batch_all` call on the current runtime; use a direct signer or a broader
 proxy type such as NonTransfer, or invoke the single-hotkey form separately.
 
+To exit every position of every wallet on disk with slippage protection kept
+on, run `btcli stake remove --all` without `--hotkey` or `--netuid`. A red
+warning names the scope first: all wallets unless `-w` names one, and always
+all subnets. Each wallet's positions then exit in one atomic transaction signed
+by that wallet's own coldkey and confirmed separately, built from the same
+[`remove-stake`](/docs/tx/remove-stake) call (5% slippage protection and the MEV
+shield by default). Positions worth under τ0.05 stay put unless you pass
+`--include-small`, which only leaves those under about one fee (τ0.0001);
+`--exclude` keeps the named wallets' stake untouched, and `-w` sweeps a single
+wallet. Proxies, multisig signatories and external signers are refused, as is a
+wallet whose name is also a saved multisig's.
+
+Stake that cannot leave in full (conviction locks, miner collateral, a
+dissolving subnet) stays put so that it does not hold back the rest of its
+wallet. If any other position of a wallet cannot exit (for example
+`SlippageTooHigh` on a thin pool), none of that wallet's do: check
+`btcli stake list --all`, then re-run (it only touches what is still staked) or
+exit that position on its own. Several hotkeys leaving the same subnet share one
+tolerance, because every price limit is set from the price before the
+transaction: if together they move the price past it, the whole transaction
+fails. Raise `--rate-tolerance`, or exit them one by one. The limit protects
+each transaction rather than the whole sweep: the next wallet starts from the
+price the last one left.
+
+```bash
+btcli stake remove --all --dry-run                   # preview every wallet's exits
+btcli stake remove --all --exclude cold_a,cold_b     # keep two wallets staked
+btcli stake remove --all --include-small -w my_coldkey
+```
+
 ```python
 quote = await client.prices.quote_unstake(netuid=1, amount_alpha=50)  # TAO out, fee, slippage
 await client.execute(bt.RemoveStake(hotkey_ss58="5F...", netuid=1, amount_alpha="all"), wallet)

@@ -126,9 +126,13 @@ def _bidi_isolate(symbol: str) -> str:
     """Wrap a token symbol in bidi isolates when it contains a right-to-left
     character (Hebrew/Arabic subnet symbols like ת or ش), so terminals with
     bidi support cannot reorder the digits and columns that follow it on the
-    line. The isolate marks are zero-width and invisible everywhere else."""
+    line. Some bidi terminals ignore isolates; the left-to-right mark after
+    them restores a left-to-right context for what follows in those. The
+    marks are zero-width and invisible everywhere else. Views that align
+    amounts after a symbol should still print the symbol last on the line
+    (``stake_table``, ``subnet_list``): a terminal may drop zero-width marks."""
     if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in symbol):
-        return f"\u2068{symbol}\u2069"
+        return f"\u2068{symbol}\u2069\u200e"
     return symbol
 
 
@@ -624,6 +628,15 @@ class Output:
         """
         if not self.quiet and not self.json_mode:
             self._err.print(text)
+
+    def alert(self, text: str) -> None:
+        """A warning to read before confirming: bold red, on stderr.
+
+        Unlike ``message`` it survives --quiet, which still prompts on a
+        terminal. --json sessions never prompt, and their stderr is JSON.
+        """
+        if not self.json_mode:
+            self._err.print(Text(text, style=STYLE_ERROR))
 
     @contextlib.contextmanager
     def activity(self, initial: str):
@@ -1581,8 +1594,12 @@ class Output:
     ) -> None:
         """Flat stake view (root-list style): one row per validator position —
         netuid (with subnet name), stake, locked, spot value, validator name,
-        hotkey — sorted by value, largest first, so small delegate crumbs sink
-        to the bottom.
+        hotkey, then the subnet's token symbol — sorted by value, largest
+        first, so small delegate crumbs sink to the bottom.
+
+        The symbol prints last on the row: a right-to-left symbol (ז, ى) in
+        front of the amounts lets a bidi terminal that ignores isolates show
+        them reordered, so stake and value appear swapped.
 
         Locked mass is a subnet-level figure (see
         ``annotate_stake_groups_with_locks``): it prints once per subnet, on
@@ -1625,8 +1642,8 @@ class Output:
             return Text(label, style=f"dim link {url}" if url else "dim")
 
         def _bare_amount(text: str, unit: str) -> Text:
-            """Amount without its currency symbol: the netuid column already
-            shows the unit, and trailing RTL symbols (ת, ش) would trigger
+            """Amount without its currency symbol: the row's last cell shows
+            the unit, and RTL symbols (ת, ش) next to the amounts would trigger
             terminal bidi reordering that wrecks the column alignment."""
             return Text(text.removeprefix(unit).removesuffix(unit))
 
@@ -1654,7 +1671,9 @@ class Output:
                     False,
                 )
             )
-        columns.append(("netuid", [self.subnet_text(g["netuid"]) for g, _, _ in rows], False))
+        columns.append(
+            ("netuid", [self.subnet_text(g["netuid"], symbol=False) for g, _, _ in rows], False)
+        )
         columns.append(
             (
                 "stake (α)",
@@ -1702,6 +1721,8 @@ class Output:
                     line.append_text(cell)
                     line.append(pad)
                 line.append("  ")
+            # Last on the line, so nothing after it can be reordered.
+            line.append(_bidi_isolate(self.unit(rows[index][0]["netuid"])), style="dim")
             line.rstrip()
             self._out.print(line, soft_wrap=True)
 

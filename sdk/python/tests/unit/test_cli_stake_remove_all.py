@@ -1,0 +1,910 @@
+"""`btcli stake remove --all`: exit every stake position of the local wallets.
+
+Without `--hotkey`/`--netuid`, `--all` sweeps every wallet on disk (or the one
+`-w` names): each wallet's positions exit in one atomic transaction that its
+own coldkey signs. Positions worth under τ0.05 stay put unless
+`--include-small` (then only those under τ0.0001); `--exclude` keeps named
+wallets out, matched by coldkey. Stake the chain would not release stays put.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from types import SimpleNamespace
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+import bittensor.cli.context as cli_context
+import bittensor.cli.stake_sweep as sweep_module
+from bittensor import config, wallets
+from bittensor.balance import Balance
+from bittensor.cli.main import app
+from bittensor.cli.output import Output
+from bittensor.cli.stake_exit import _StakeExitBatch
+from bittensor.client import Client
+from bittensor.intents import Batch, RemoveStake
+from bittensor.intents._money import ALL
+from tests.harness.fake_substrate import FakeSubstrate
+from tests.harness.samples import ALICE_HOT, BOB_HOT
+
+runner = CliRunner()
+WALLETS = ("cold_a", "cold_b", "cold_c")
+# TAO per alpha on each subnet (netuid 0 is TAO itself).
+PRICES = {0: 1.0, 5: 0.012, 31: 0.0047, 80: 0.0136}
+
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_BOX = re.compile("[─-╿]")
+
+
+def plain(text: str) -> str:
+    """Terminal output as running prose: no styling, box borders or wrapping."""
+    return " ".join(_BOX.sub(" ", _ANSI.sub("", text)).split())
+
+
+@pytest.fixture(scope="module")
+def wallet_dir(tmp_path_factory) -> str:
+    path = tmp_path_factory.mktemp("wallets")
+    for name in WALLETS:
+        wallets.create(name=name, hotkey="default", path=str(path), use_password=False)
+    # A second directory holding cold_b's coldkey: an alias, not another wallet.
+    shutil.copytree(path / "cold_b", path / "cold_b_copy")
+    return str(path)
+
+
+def coldkey(wallet_dir: str, name: str) -> str:
+    return wallets.open_wallet(name, path=wallet_dir).coldkeypub.ss58_address
+
+
+def hotkey(wallet_dir: str, name: str) -> str:
+    return wallets.open_wallet(name, hotkey="default", path=wallet_dir).hotkey.ss58_address
+
+
+@pytest.fixture()
+def fake(tmp_path, monkeypatch, wallet_dir) -> FakeSubstrate:
+    for var, filename in [
+        ("BTCLI_CONFIG", "btcli.json"),
+        ("BTCLI_PROXIES_PATH", "proxies.json"),
+        ("BTCLI_ADDRESSES_PATH", "addresses.json"),
+        ("BTCLI_MULTISIGS_PATH", "multisigs.json"),
+        ("BTCLI_MULTISIG_CACHE", "multisig_cache.json"),
+        ("BTCLI_SUBNET_NAMES_CACHE", "subnet_names.json"),
+        ("BTCLI_TOKEN_SYMBOLS_CACHE", "token_symbols.json"),
+    ]:
+        monkeypatch.setenv(var, str(tmp_path / filename))
+    monkeypatch.setenv("BT_WALLET_PATH", wallet_dir)
+    monkeypatch.delenv("BT_WALLET", raising=False)
+    substrate = FakeSubstrate()
+
+    def make_client(network, **kwargs):
+        return Client(network, substrate=substrate)
+
+    monkeypatch.setattr(cli_context, "Client", make_client)
+    return substrate
+
+
+@pytest.fixture()
+def reads() -> list:
+    """One entry per stake read, so a test can tell that nothing was read."""
+    return []
+
+
+@pytest.fixture()
+def positions(monkeypatch, wallet_dir, reads):
+    """Stake per coldkey: {coldkey: [(hotkey, netuid, alpha)]}; editable per test."""
+    book = {
+        coldkey(wallet_dir, "cold_a"): [(ALICE_HOT, 31, 1234.56789)],  # τ5.80
+        coldkey(wallet_dir, "cold_b"): [
+            (hotkey(wallet_dir, "cold_b"), 5, 30.0),  # τ0.36
+            (BOB_HOT, 80, 9.5),  # τ0.129
+            (ALICE_HOT, 0, 0.25),  # τ0.25 (root)
+        ],
+        coldkey(wallet_dir, "cold_c"): [(hotkey(wallet_dir, "cold_c"), 80, 12.5)],  # τ0.17
+    }
+
+    async def fake_valuations(client, wanted):
+        reads.append(wanted)
+
+        def value(stake):
+            return Balance(int(stake.rao * PRICES[stake.netuid]), 0)
+
+        valuations = {}
+        for _, ss58 in wanted:
+            held = [
+                SimpleNamespace(hotkey=hk, netuid=n, stake=Balance(int(alpha * 1e9), n))
+                for hk, n, alpha in book.get(ss58, [])
+            ]
+            valuations[ss58] = SimpleNamespace(positions=held, spot_value=value, block=100)
+        return {}, valuations
+
+    monkeypatch.setattr(sweep_module, "fetch_coldkey_balances_and_valuations", fake_valuations)
+    return book
+
+
+@pytest.fixture()
+def submits(monkeypatch):
+    """Record every submission instead of executing it. Wallets named in
+    ``decline`` / ``stop`` raise Exit(1) / Exit(130) before anything is sent,
+    those in ``fail`` raise Exit(1) after it was, and those in ``fail_after``
+    raise Exit(1) once their unstake already succeeded."""
+    record = SimpleNamespace(calls=[], decline=set(), stop=set(), fail=set(), fail_after=set())
+
+    def submit(self, intent, **kwargs):
+        name = self.wallet_name
+        record.calls.append(
+            SimpleNamespace(
+                wallet=name,
+                wallet_given=self.wallet_given,
+                proxy_for=self.proxy_for,
+                intent=intent,
+                kwargs=kwargs,
+                dry_run=self.dry_run,
+            )
+        )
+        if name in record.stop:
+            raise typer.Exit(130)
+        if name in record.decline:
+            raise typer.Exit(1)
+        if self.dry_run:
+            return None
+        if before_submit := kwargs.get("before_submit"):
+            before_submit()
+        if name in record.fail:
+            raise typer.Exit(1)
+        result = SimpleNamespace(success=True)
+        if on_result := kwargs.get("on_result"):
+            on_result(result)
+        if name in record.fail_after:
+            raise typer.Exit(1)
+        return result
+
+    monkeypatch.setattr(cli_context.AppContext, "submit", submit)
+    return record
+
+
+def invoke(*args: str, **kwargs):
+    return runner.invoke(app, list(args), **kwargs)
+
+
+def children_of(intent) -> list[RemoveStake]:
+    return intent._children if isinstance(intent, Batch) else [intent]
+
+
+def exits_of(intent) -> list[tuple[str, int]]:
+    return [(child.hotkey_ss58, child.netuid) for child in children_of(intent)]
+
+
+def exits_by_wallet(submits) -> dict[str, list[tuple[str, int]]]:
+    return {call.wallet: exits_of(call.intent) for call in submits.calls}
+
+
+def lock_stake(fake, positions, locks: dict[tuple[str, int], float]) -> None:
+    """Answer the runtime's free/locked split: ``available = total - locked``."""
+
+    def availability(params):
+        coldkeys, netuids = params
+        split: dict = {}
+        for owner in coldkeys:
+            split[owner] = {}
+            for netuid in netuids:
+                total = sum(
+                    int(alpha * 1e9) for _, n, alpha in positions.get(owner, []) if n == netuid
+                )
+                locked = int(locks.get((owner, netuid), 0) * 1e9)
+                if total or locked:
+                    split[owner][netuid] = {
+                        "total": total,
+                        "locked": locked,
+                        "available": max(total - locked, 0),
+                    }
+        return split
+
+    fake.seed_runtime("StakeInfoRuntimeApi", "get_stake_availability_for_coldkeys", availability)
+
+
+def seed_live_stake(fake, positions) -> dict[tuple[str, str, int], int]:
+    """Seed what a real submission reads; returns {(hotkey, coldkey, netuid): rao}."""
+    staked = {
+        (hk, owner, n): int(alpha * 1e9)
+        for owner, held in positions.items()
+        for hk, n, alpha in held
+    }
+
+    def stake_info(params):
+        hk, owner, n = params[0], params[1], int(params[2])
+        return {"stake": staked.get((hk, owner, n), 0)}
+
+    fake.seed_runtime("StakeInfoRuntimeApi", "get_stake_info_for_hotkey_coldkey_netuid", stake_info)
+    fake.seed_runtime("SwapRuntimeApi", "current_alpha_price", 12_000_000)
+    fake.seed_default("System", "Account", {"data": {"free": 10**12, "reserved": 0, "frozen": 0}})
+    fake.seed("AdminUtils", "HashedAccountsEnabled", [], False)
+    return staked
+
+
+def call_names(call) -> list[str]:
+    """The call and everything nested in it, depth first."""
+    module, function, params = call
+    nested = [name for inner in params.get("calls", []) for name in call_names(inner)]
+    return [f"{module}.{function}", *nested]
+
+
+# -- what is swept ------------------------------------------------------------
+
+
+def test_every_wallet_exits_in_its_own_transaction(fake, positions, submits, wallet_dir):
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == list(WALLETS)
+    for call in submits.calls:
+        assert call.wallet_given is True
+        assert call.kwargs["proxy_for"] == "self"  # never a configured default proxy
+        assert call.proxy_for == "self"  # nor for a follow-up such as the root claim offer
+    cold_a, cold_b, cold_c = submits.calls
+    assert isinstance(cold_a.intent, RemoveStake)
+    assert exits_of(cold_a.intent) == [(ALICE_HOT, 31)]
+    assert isinstance(cold_b.intent, Batch)
+    # Largest value first within a wallet: τ0.36 on 5, τ0.25 on root, τ0.129 on 80.
+    assert exits_of(cold_b.intent) == [
+        (hotkey(wallet_dir, "cold_b"), 5),
+        (ALICE_HOT, 0),
+        (BOB_HOT, 80),
+    ]
+    assert exits_of(cold_c.intent) == [(hotkey(wallet_dir, "cold_c"), 80)]
+    for call in submits.calls:
+        for child in children_of(call.intent):
+            assert child.amount_alpha == ALL
+            assert child.slippage_protection is True
+            assert child.rate_tolerance == pytest.approx(0.05)
+    assert "unstaked: cold_a, cold_b, cold_c" in result.output
+
+
+def test_plan_lists_each_position_with_its_symbol_last(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    plan = [line for line in result.output.splitlines() if line.lstrip().startswith(WALLETS)]
+    assert len(plan) == 5
+    cold_a = next(line for line in plan if line.lstrip().startswith("cold_a"))
+    assert "1,234.567890000" in cold_a and "5.802469" in cold_a
+    assert "5 positions in 3 wallets" in result.output
+
+
+def test_plan_isolates_a_right_to_left_symbol(fake, positions, submits):
+    config.save_token_symbols("finney", {31: "ש"})
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    cold_a = next(line for line in result.output.splitlines() if line.startswith("  cold_a"))
+    assert cold_a.rstrip().endswith("⁨ש⁩‎")
+
+
+def test_small_positions_need_include_small(fake, positions, submits, wallet_dir):
+    cold_b = coldkey(wallet_dir, "cold_b")
+    positions[cold_b].append((BOB_HOT, 5, 1.0))  # worth τ0.012: under τ0.05
+    positions[cold_b].append((ALICE_HOT, 5, 0.004))  # worth τ0.000048: under one fee
+
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert (BOB_HOT, 5) not in exits_by_wallet(submits)["cold_b"]
+    assert "leaving 2 position(s) worth under τ0.05 alone" in result.output
+    assert "add --include-small" in result.output
+
+    submits.calls.clear()
+    result = invoke("--yes", "stake", "remove", "--all", "--include-small")
+    assert result.exit_code == 0, result.output
+    assert (BOB_HOT, 5) in exits_by_wallet(submits)["cold_b"]
+    assert (ALICE_HOT, 5) not in exits_by_wallet(submits)["cold_b"]
+    assert "leaving 1 position(s) worth under τ0.0001 alone (the fee would eat them)" in (
+        result.output
+    )
+
+
+def test_exclude_keeps_wallets_out_by_coldkey(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all", "--exclude", "cold_a,cold_c")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == ["cold_b"]
+    assert "leaving 2 position(s) in excluded wallet(s) cold_a, cold_c alone" in result.output
+
+    # Excluding the alias directory excludes the coldkey, so cold_b is out too.
+    submits.calls.clear()
+    result = invoke("--yes", "stake", "remove", "--all", "--exclude", "cold_b_copy")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == ["cold_a", "cold_c"]
+
+
+def test_a_shared_coldkey_is_swept_once(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls].count("cold_b") == 1
+    assert "cold_b_copy" not in [call.wallet for call in submits.calls]
+
+
+def test_a_shared_coldkey_is_swept_through_the_directory_that_can_sign(
+    fake, positions, submits, wallet_dir, tmp_path, monkeypatch
+):
+    # "alias" sorts before "cold_b" but holds only the public key.
+    path = tmp_path / "wallets"
+    shutil.copytree(wallet_dir, path)
+    shutil.copytree(path / "cold_b", path / "alias")
+    (path / "alias" / "coldkey").unlink()
+    monkeypatch.setenv("BT_WALLET_PATH", str(path))
+
+    result = invoke("--yes", "stake", "remove", "--all")
+
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == list(WALLETS)
+
+
+def test_a_watch_only_wallet_is_previewed_but_never_submitted(
+    fake, positions, submits, wallet_dir, tmp_path, monkeypatch
+):
+    path = tmp_path / "wallets"
+    shutil.copytree(wallet_dir, path)
+    (path / "cold_a" / "coldkey").unlink()
+    monkeypatch.setenv("BT_WALLET_PATH", str(path))
+
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == ["cold_b", "cold_c"]
+    assert "leaving 1 position(s) in watch-only wallet(s) cold_a alone" in plain(result.output)
+
+    submits.calls.clear()
+    result = invoke("--dry-run", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == list(WALLETS)
+
+    submits.calls.clear()
+    result = invoke("--yes", "stake", "remove", "--all", "-w", "cold_a")
+    assert result.exit_code == 2
+    assert "wallet 'cold_a' has no coldkey to sign with" in plain(result.output)
+    assert not submits.calls
+
+
+def test_unknown_exclude_name_is_an_error(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all", "--exclude", "nope")
+    assert result.exit_code == 2
+    assert "no wallet named 'nope'" in result.output
+    assert not submits.calls
+
+
+def test_wallet_flag_sweeps_only_that_wallet(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all", "-w", "cold_c")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == ["cold_c"]
+
+
+def test_nothing_to_unstake(fake, positions, submits):
+    positions.clear()
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert "nothing to unstake worth τ0.05 or more" in result.output
+    assert not submits.calls
+
+
+# -- the scope warning --------------------------------------------------------
+
+
+def test_a_bare_sweep_warns_all_wallets_and_all_subnets(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    output = plain(result.output)
+    assert "WARNING: ALL WALLETS" in output and "every wallet on disk" in output
+    assert "WARNING: ALL SUBNETS" in output and "every subnet" in output
+
+
+@pytest.mark.parametrize("by_env", [False, True])
+def test_a_named_wallet_warns_all_subnets_only(fake, positions, submits, monkeypatch, by_env):
+    if by_env:
+        monkeypatch.setenv("BT_WALLET", "cold_c")
+        result = invoke("--yes", "stake", "remove", "--all")
+    else:
+        result = invoke("--yes", "stake", "remove", "--all", "-w", "cold_c")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == ["cold_c"]
+    assert "ALL WALLETS" not in result.output
+    assert "WARNING: ALL SUBNETS" in plain(result.output)
+
+
+def test_the_scope_warning_names_what_is_excluded(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all", "--exclude", "cold_a")
+    assert result.exit_code == 0, result.output
+    assert re.search(r"WARNING: ALL WALLETS.*2 wallets, not cold_a", plain(result.output))
+
+
+def test_the_scope_warning_is_bold_red(fake, positions, submits, monkeypatch):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    bold_red = "\x1b[1;38;2;204;102;102m"
+    assert f"{bold_red}WARNING: ALL WALLETS" in result.output
+    assert f"{bold_red}WARNING: ALL SUBNETS" in result.output
+
+
+def test_the_scope_warning_comes_before_the_first_confirmation(
+    fake, positions, submits, monkeypatch
+):
+    order: list[str] = []
+    warn = Output.alert
+    submit = cli_context.AppContext.submit
+
+    def spy_warn(self, text):
+        order.append("warning")
+        warn(self, text)
+
+    def spy_submit(self, intent, **kwargs):
+        order.append("submit")
+        return submit(self, intent, **kwargs)
+
+    monkeypatch.setattr(Output, "alert", spy_warn)
+    monkeypatch.setattr(cli_context.AppContext, "submit", spy_submit)
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert order == ["warning", "warning", "submit", "submit", "submit"]
+
+
+def test_quiet_keeps_the_scope_warning(fake, positions, submits):
+    """--quiet still prompts on a terminal, so it must not hide what is at stake."""
+    result = invoke("--quiet", "--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert "WARNING: ALL WALLETS" in result.output
+    assert "WARNING: ALL SUBNETS" in result.output
+
+
+def test_a_single_position_exit_has_no_scope_warning(fake, positions, submits):
+    result = invoke(
+        "--yes", "-w", "cold_b", "stake", "remove", "--hotkey", BOB_HOT, "--netuid", "80", "--all"
+    )
+    assert result.exit_code == 0, result.output
+    assert "WARNING" not in result.output
+
+
+# -- who signs ----------------------------------------------------------------
+
+
+def save_multisig(name: str, *signatories: str) -> None:
+    config.add_multisig({"name": name, "threshold": 2, "signatories": list(signatories)})
+
+
+def test_a_wallet_named_like_a_saved_multisig_is_refused(
+    fake, positions, submits, reads, wallet_dir
+):
+    save_multisig("cold_a", coldkey(wallet_dir, "cold_b"), coldkey(wallet_dir, "cold_c"))
+
+    for scope in ([], ["-w", "cold_a"]):
+        result = invoke("--yes", "stake", "remove", "--all", *scope)
+        assert result.exit_code == 2
+        output = plain(result.output)
+        assert "wallet name is also a saved multisig's: 'cold_a'" in output
+        assert ("--exclude cold_a" in output) is (not scope)
+    assert not submits.calls and not reads
+
+    # Leaving that wallet out is enough to sweep the others.
+    result = invoke("--yes", "stake", "remove", "--all", "--exclude", "cold_a")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == ["cold_b", "cold_c"]
+
+
+def test_a_sweep_never_signs_for_a_multisig(fake, positions, wallet_dir, monkeypatch):
+    """Even if a multisig takes a wallet's name after the up-front check, the
+    last step before signing refuses: nothing is ever approved for it."""
+    seed_live_stake(fake, positions)
+    save_multisig("cold_a", coldkey(wallet_dir, "cold_b"), coldkey(wallet_dir, "cold_c"))
+    monkeypatch.setattr(sweep_module, "_refuse_multisig_names", lambda *args: None)
+
+    result = invoke("--yes", "--no-mev-shield", "stake", "remove", "--all", "-w", "cold_a")
+
+    assert result.exit_code == 1
+    assert "refusing to sign" in plain(result.output)
+    assert fake.submissions == []
+    assert "nothing was submitted for: cold_a" in plain(result.output)
+
+
+def test_the_signer_must_be_the_planned_coldkey(fake, positions, wallet_dir, monkeypatch):
+    """A wallet directory that changed hands between planning and signing."""
+    positions[coldkey(wallet_dir, "cold_c")].append((ALICE_HOT, 31, 1.0))
+    seed_live_stake(fake, positions)
+    other = wallets.open_wallet("cold_c", path=wallet_dir)
+    open_wallet = wallets.open_wallet
+
+    def swapped(name, *args, **kwargs):
+        return other if name == "cold_a" else open_wallet(name, *args, **kwargs)
+
+    monkeypatch.setattr(wallets, "open_wallet", swapped)
+
+    result = invoke("--yes", "--no-mev-shield", "stake", "remove", "--all", "-w", "cold_a")
+
+    assert result.exit_code == 1
+    assert "refusing to sign" in plain(result.output)
+    assert fake.submissions == []
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--proxy-for", ALICE_HOT],
+        ["--force-proxy-type", "Staking"],
+        ["--signatory", "cold_b"],
+        ["--signatory", "cold_b", "--signatory", "cold_c"],
+        ["--signer", "ledger"],
+    ],
+    ids=["proxy", "proxy-type", "signatory", "signatories", "external-signer"],
+)
+def test_other_signers_are_refused_up_front(fake, positions, submits, reads, flags):
+    result = invoke("--yes", "stake", "remove", "--all", *flags)
+    assert result.exit_code == 2
+    assert "signs with each local wallet's own coldkey" in plain(result.output)
+    assert not submits.calls and not reads
+
+
+def test_each_wallet_signs_its_own_exits_on_chain(fake, positions, wallet_dir):
+    """Real submission path: every extrinsic is signed by its wallet's coldkey,
+    and `all` resolves to that coldkey's stake, never another wallet's."""
+    staked = seed_live_stake(fake, positions)
+    queried = []
+    stake_info = fake._runtime[("StakeInfoRuntimeApi", "get_stake_info_for_hotkey_coldkey_netuid")]
+
+    def recorded(params):
+        queried.append((params[0], params[1], int(params[2])))
+        return stake_info(params)
+
+    fake.seed_runtime("StakeInfoRuntimeApi", "get_stake_info_for_hotkey_coldkey_netuid", recorded)
+
+    result = invoke("--yes", "--no-mev-shield", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+
+    signers = [signer for _, signer, _ in fake.submissions]
+    assert signers == [coldkey(wallet_dir, name) for name in WALLETS]
+    for call, signer, _ in fake.submissions:
+        inner = call.params["calls"] if call.function in ("batch_all", "batch") else [call]
+        for unstake in inner:
+            hk, n = unstake.params["hotkey"], int(unstake.params["netuid"])
+            assert unstake.params["amount_unstaked"] == staked[(hk, signer, n)]
+    # `all` was only ever resolved against the signing wallet's own coldkey.
+    owners = {owner for hk, owner, n in queried}
+    assert owners == {coldkey(wallet_dir, name) for name in WALLETS}
+    assert all(staked.get(key) for key in queried)
+
+
+# -- --claim ------------------------------------------------------------------
+
+
+def test_root_claim_flag_only_applies_on_root(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all", "-w", "cold_b", "--claim")
+    assert result.exit_code == 0, result.output
+    (call,) = submits.calls
+    claims = {(child.netuid, child.claim) for child in children_of(call.intent)}
+    assert claims == {(0, True), (80, False), (5, False)}
+
+
+async def test_a_claim_is_never_a_batch_inside_the_wallets_batch(fake, positions, wallet_dir):
+    """The runtime rejects nested batches (``NoNestingCallFilter``), and a root
+    exit with ``claim=True`` is itself a batch: the wallet's batch flattens it,
+    claim first, so the exit includes what was just claimed."""
+    positions[coldkey(wallet_dir, "cold_b")].append((BOB_HOT, 0, 1.0))
+    staked = seed_live_stake(fake, positions)
+    wallet = wallets.open_wallet("cold_b", path=wallet_dir)
+    held = [(hk, n) for hk, owner, n in staked if owner == wallet.coldkeypub.ss58_address]
+    intent = _StakeExitBatch(
+        intents=[sweep_module._exit_intent(hk, n, {"claim": True}) for hk, n in held]
+    )
+
+    call = await intent.build(fake, wallet)
+
+    assert call_names(call) == [
+        "Utility.batch_all",
+        "SubtensorModule.remove_stake_limit",  # subnet 5
+        "SubtensorModule.remove_stake_limit",  # subnet 80
+        "SubtensorModule.claim_root_with_hotkey",
+        "SubtensorModule.remove_stake",
+        "SubtensorModule.claim_root_with_hotkey",
+        "SubtensorModule.remove_stake",
+    ]
+    u64_max = 2**64 - 1  # capped by the runtime to the position after the claim
+    root = [inner for inner in call.params["calls"] if inner.function == "remove_stake"]
+    assert [inner.params["amount_unstaked"] for inner in root] == [u64_max, u64_max]
+
+
+def test_a_claiming_sweep_submits_no_nested_batch(fake, positions):
+    seed_live_stake(fake, positions)
+
+    result = invoke(
+        "--yes", "--no-mev-shield", "stake", "remove", "--all", "-w", "cold_b", "--claim"
+    )
+
+    assert result.exit_code == 0, result.output
+    ((call, _, _),) = fake.submissions
+    names = call_names(call)
+    assert names[0] == "Utility.batch_all"
+    assert not [name for name in names[1:] if name.startswith("Utility.")]
+    assert names.count("SubtensorModule.claim_root_with_hotkey") == 1
+
+
+# -- stake the chain would not release ----------------------------------------
+
+
+def test_locked_stake_stays_put_and_the_rest_of_the_wallet_exits(
+    fake, positions, submits, wallet_dir
+):
+    cold_b = coldkey(wallet_dir, "cold_b")
+    lock_stake(fake, positions, {(cold_b, 80): 0.5})
+
+    result = invoke("--yes", "stake", "remove", "--all")
+
+    assert result.exit_code == 0, result.output
+    assert exits_by_wallet(submits)["cold_b"] == [
+        (hotkey(wallet_dir, "cold_b"), 5),
+        (ALICE_HOT, 0),
+    ]
+    # The lock is cold_b's: another wallet on the same subnet still exits.
+    assert exits_by_wallet(submits)["cold_c"] == [(hotkey(wallet_dir, "cold_c"), 80)]
+    assert "leaving 1 position(s) alone that cannot leave in full: cold_b on subnet 80" in plain(
+        result.output
+    )
+
+
+def test_locks_are_read_at_the_block_the_positions_were(fake, positions, submits, monkeypatch):
+    blocks = []
+    at = Client.at
+
+    async def spy(self, block=None):
+        blocks.append(block)
+        return await at(self, block)
+
+    monkeypatch.setattr(Client, "at", spy)
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert blocks == [100]  # the block of the (seeded) valuations
+
+
+def test_a_lock_only_keeps_as_many_positions_as_it_needs(fake, positions, submits, wallet_dir):
+    """A lock counts against the coldkey's total on the subnet, so the largest
+    positions leave while what remains still covers it."""
+    cold_b = coldkey(wallet_dir, "cold_b")
+    positions[cold_b] = [(ALICE_HOT, 5, 50.0), (BOB_HOT, 5, 30.0), (ALICE_HOT, 31, 100.0)]
+    lock_stake(fake, positions, {(cold_b, 5): 10.0})
+
+    result = invoke("--yes", "stake", "remove", "--all", "-w", "cold_b")
+
+    assert result.exit_code == 0, result.output
+    assert exits_by_wallet(submits)["cold_b"] == [(ALICE_HOT, 5), (ALICE_HOT, 31)]
+
+
+def test_miner_collateral_pins_its_own_hotkey(fake, positions, submits, wallet_dir):
+    """Collateral counts per hotkey on chain: free stake on a sibling hotkey
+    cannot cover it, so the bonded position stays and its sibling leaves."""
+    cold_b = coldkey(wallet_dir, "cold_b")
+    positions[cold_b] = [(ALICE_HOT, 5, 50.0), (BOB_HOT, 5, 30.0)]
+    lock_stake(fake, positions, {(cold_b, 5): 2.0})
+    fake.seed("SubtensorModule", "MinerCollateral", [5, ALICE_HOT, cold_b], {"locked": 2 * 10**9})
+
+    result = invoke("--yes", "stake", "remove", "--all", "-w", "cold_b")
+
+    assert result.exit_code == 0, result.output
+    assert exits_by_wallet(submits)["cold_b"] == [(BOB_HOT, 5)]
+
+
+def test_a_dissolving_subnet_releases_nothing(fake, positions, submits, wallet_dir):
+    cold_c = coldkey(wallet_dir, "cold_c")
+    fake.seed_runtime(
+        "StakeInfoRuntimeApi",
+        "get_stake_availability_for_coldkeys",
+        lambda params: {
+            cold_c: {80: {"total": int(12.5e9), "locked": 0, "available": 0}},
+        },
+    )
+    result = invoke("--yes", "stake", "remove", "--all", "-w", "cold_c")
+    assert result.exit_code == 0, result.output
+    assert not submits.calls
+    assert "nothing to unstake" in result.output
+
+
+def test_json_reports_stake_it_left_locked(fake, positions, submits, wallet_dir):
+    cold_c = coldkey(wallet_dir, "cold_c")
+    lock_stake(fake, positions, {(cold_c, 80): 12.5})
+    result = invoke("--json", "--yes", "stake", "remove", "--all", "-w", "cold_c")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {
+        "unstaked_positions": 0,
+        "minimum_value_tao": 0.05,
+        "locked_positions": 1,
+    }
+
+
+def test_exits_sharing_a_subnet_are_flagged(fake, positions, submits, wallet_dir):
+    """Every price limit in a batch starts from the price before it, so exits on
+    one subnet add up against the same tolerance."""
+    cold_b = coldkey(wallet_dir, "cold_b")
+    positions[cold_b] = [(ALICE_HOT, 5, 50.0), (BOB_HOT, 5, 30.0), (ALICE_HOT, 0, 1.0)]
+
+    result = invoke("--yes", "stake", "remove", "--all", "--rate-tolerance", "0.02")
+    assert result.exit_code == 0, result.output
+    output = plain(result.output)
+    assert "2 exits of cold_b on subnet 5" in output
+    assert "together they move the price more than 2.00%" in output
+
+    result = invoke("--yes", "stake", "remove", "--all", "--no-slippage-protection")
+    assert result.exit_code == 0, result.output
+    output = plain(result.output)
+    assert "2 exits of cold_b on subnet 5" in output
+    assert "no price limit" in output
+
+    # One exit per subnet (and root, which has no price) needs no note.
+    positions[cold_b] = [(ALICE_HOT, 5, 50.0), (ALICE_HOT, 0, 1.0), (BOB_HOT, 0, 1.0)]
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert "exits of cold_b" not in result.output
+
+
+# -- refusals before anything is read or sent ---------------------------------
+
+
+def test_a_session_that_cannot_confirm_is_refused_up_front(fake, positions, submits, reads):
+    result = invoke("stake", "remove", "--all")
+    assert result.exit_code == 1
+    output = plain(result.output)
+    assert "refusing to submit without confirmation" in output
+    assert "can still land" not in output
+    assert not submits.calls and not reads
+
+
+def test_an_invalid_option_is_a_usage_error(fake, positions, submits, reads):
+    result = invoke("--yes", "stake", "remove", "--all", "--rate-tolerance", "2")
+    assert result.exit_code == 2
+    assert isinstance(result.exception, SystemExit)  # not a traceback
+    assert "rate_tolerance must be a fraction" in plain(result.output)
+    assert not submits.calls and not reads
+
+
+def test_amount_and_sweep_are_exclusive(fake, positions, submits):
+    result = invoke("--yes", "stake", "remove", "--all", "--amount", "5")
+    assert result.exit_code == 2
+    assert not submits.calls
+
+
+def test_json_takes_one_wallet_at_a_time(fake, positions, submits):
+    result = invoke("--json", "--yes", "stake", "remove", "--all")
+    assert result.exit_code == 2
+    assert not submits.calls
+    result = invoke("--json", "--yes", "stake", "remove", "--all", "-w", "cold_a")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == ["cold_a"]
+    assert "WARNING" not in result.output
+
+
+SINGLE = ["stake", "remove", "--hotkey", BOB_HOT, "--netuid", "80", "--all"]
+
+
+def test_sweep_flags_need_the_sweep(fake, positions, submits):
+    for flags in (["--exclude", "cold_a"], ["--include-small"]):
+        result = invoke("--yes", *SINGLE, *flags)
+        assert result.exit_code == 2
+        assert "only apply to stake remove --all" in plain(result.output)
+    assert not submits.calls
+
+
+def test_misplaced_sweep_flags_honour_a_trailing_json(fake, positions, submits):
+    result = invoke(*SINGLE, "--exclude", "cold_a", "--json")
+    assert result.exit_code == 2
+    assert "only apply to" in json.loads(result.stderr)["error"]
+    assert not submits.calls
+
+
+# -- what is reported ---------------------------------------------------------
+
+
+def test_a_failed_wallet_does_not_stop_the_others(fake, positions, submits):
+    submits.fail = {"cold_b"}
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 1
+    assert [call.wallet for call in submits.calls] == list(WALLETS)
+    output = plain(result.output)
+    assert "unstaked: cold_a, cold_c" in output
+    assert "failed: cold_b. Check `btcli stake list --all` before retrying" in output
+    assert "a failed submission can still land" in output
+
+
+def test_a_declined_wallet_is_not_reported_as_possibly_landed(fake, positions, submits):
+    submits.decline = {"cold_b"}
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 1
+    assert [call.wallet for call in submits.calls] == list(WALLETS)
+    output = plain(result.output)
+    assert "unstaked: cold_a, cold_c" in output
+    assert "nothing was submitted for: cold_b" in output
+    assert "can still land" not in output
+
+
+def test_a_failed_follow_up_does_not_hide_a_landed_exit(fake, positions, submits):
+    """The root claim offered after a root exit can fail on its own."""
+    submits.fail_after = {"cold_c"}
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert "unstaked: cold_a, cold_b, cold_c" in result.output
+
+
+def test_ctrl_c_stops_the_sweep(fake, positions, submits):
+    submits.stop = {"cold_b"}
+    result = invoke("--yes", "stake", "remove", "--all")
+    assert result.exit_code == 130
+    assert [call.wallet for call in submits.calls] == ["cold_a", "cold_b"]
+    output = plain(result.output)
+    assert "unstaked: cold_a" in output
+    assert "nothing was submitted for: cold_b, cold_c" in output
+
+
+def test_dry_run_previews_every_wallet(fake, positions, submits):
+    result = invoke("--dry-run", "stake", "remove", "--all")
+    assert result.exit_code == 0, result.output
+    assert [call.wallet for call in submits.calls] == list(WALLETS)
+    assert all(call.dry_run for call in submits.calls)
+    assert "previewed: cold_a, cold_b, cold_c" in result.output
+    assert "would be unstaked" in plain(result.output)
+
+
+def test_a_dry_run_reports_what_would_not_go_through(fake, positions, submits):
+    submits.decline = {"cold_a"}  # the plan of cold_a is not OK
+    result = invoke("--dry-run", "stake", "remove", "--all")
+    assert result.exit_code == 1
+    output = plain(result.output)
+    assert "previewed: cold_b, cold_c" in output
+    assert "would not go through: cold_a" in output
+    assert "submitted" not in output and "can still land" not in output
+
+
+def test_json_reports_nothing_to_unstake(fake, positions, submits):
+    positions.clear()
+    result = invoke("--json", "--yes", "stake", "remove", "--all", "-w", "cold_a")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "unstaked_positions": 0,
+        "minimum_value_tao": 0.05,
+        "locked_positions": 0,
+    }
+
+
+# -- the single-position command is untouched ---------------------------------
+
+
+def test_single_position_form_is_unchanged(fake, positions, submits):
+    result = invoke("--yes", "-w", "cold_b", *SINGLE)
+    assert result.exit_code == 0, result.output
+    (call,) = submits.calls
+    assert isinstance(call.intent, RemoveStake)
+    assert (call.intent.hotkey_ss58, call.intent.netuid, call.intent.amount_alpha) == (
+        BOB_HOT,
+        80,
+        ALL,
+    )
+    assert "proxy_for" not in call.kwargs  # the generated command's own path
+    assert "stake remove --all" not in result.output  # no sweep plan
+
+
+def test_all_with_a_netuid_still_means_one_position(fake, positions, submits, wallet_dir):
+    """Without `--hotkey`, `--netuid N --all` is the wallet's own hotkey there,
+    as it always was: never every hotkey, and never another wallet's."""
+    result = invoke("--yes", "-w", "cold_b", "stake", "remove", "--netuid", "80", "--all")
+    assert result.exit_code == 0, result.output
+    (call,) = submits.calls
+    assert exits_of(call.intent) == [(hotkey(wallet_dir, "cold_b"), 80)]
+    assert "WARNING" not in result.output
+
+
+@pytest.mark.parametrize("force_terminal", [None, True], ids=["plain", "ci-colors"])
+def test_help_documents_the_sweep(monkeypatch, force_terminal):
+    # Typer forces a styled, boxed terminal under GITHUB_ACTIONS.
+    monkeypatch.setattr("typer.rich_utils.FORCE_TERMINAL", force_terminal)
+    result = invoke("stake", "remove", "--help")
+    assert result.exit_code == 0, result.output
+    text = plain(result.output)
+    for flag in ("--exclude", "--include-small"):
+        assert flag in text
+    assert "every position of every local wallet" in text
+
+
+def test_tx_remove_stake_has_no_sweep_flags():
+    result = invoke("tx", "remove-stake", "--help")
+    assert result.exit_code == 0
+    assert "--include-small" not in plain(result.output)
