@@ -445,13 +445,14 @@ execution time and storage proof, and each with a benchmark: the step at its wor
 (`index_refresh_scan`). The step reads nothing unless the block has room for the worst
 case in both, and it reports the one that applies. At its worst the rule orders
 65,535 validators, reads the list of parents of 32 candidates, and replaces 8
-children. The reference machine has not measured the two benchmarks yet. Until it
-has, each weight is an envelope with two floors (decision 41). The first floor is the
+children. Each weight is the higher of two things (decision 41). The first is the
 step's own bound, which the code states: its storage reads and writes by count, and a
 storage proof of every value that it reads at its largest, with the trie path of each
-read. The second floor is a measured call that does more work, for the execution
-time: a registration for the refresh, and the call that schedules children for the
-look.
+read. The second is the weight of the benchmark. The reference machine has not
+measured the two benchmarks yet. Until it has, a measured call that does more work
+stands in for each, for the execution time: a registration for the refresh, and the
+call that schedules children for the look. After the measurement the bound still
+holds: a measured weight cannot take the step below it.
 
 The bound holds in every state of the chain. Two of the values that the rule reads
 have no limit in storage, so the bound does not take one from the chain's rules:
@@ -905,15 +906,18 @@ Jacob holds the multisig and the guardian keys at the start.
     writes. That weight has no storage proof, so the step could start with no proof
     budget left, and report none. Now the step has two benchmarks: at its worst, and
     when the index on turn is not due. Their weights are not measured yet: only the
-    reference machine measures weights, in a run that a maintainer starts. Until then
-    each weight is an envelope that is at least two things. One is the step's own
-    bound: its storage accesses by count, and a storage proof of every value that it
-    reads at its largest. The code states that bound, and tests check it against the
-    encoded size of each value. The other is a measured call that does several times
-    the work, for the execution time: a registration, and the call that schedules
-    children. The subtensor pallet treats every weight that is not measured yet with
-    such an envelope. The benchmark of the worst case is that worst case in every
-    state (decision 44), so the measured weight will hold as the envelope does.
+    reference machine measures weights, in a run that a maintainer starts. The step
+    takes the higher of two things as each weight. One is the step's own bound: its
+    storage accesses by count, and a storage proof of every value that it reads at
+    its largest. The code states that bound, and tests check it against the encoded
+    size of each value. The other is the weight of the benchmark. Until that is
+    measured, a measured call that does several times the work stands in for it, for
+    the execution time: a registration, and the call that schedules children. The
+    subtensor pallet treats every weight that is not measured yet with such a
+    stand-in. The bound stays under the measured weight too. A benchmark measures one
+    state: its storage proof has the trie of a small chain, and it counts a key that
+    is read twice one time. So its proof can be below what a large chain needs, and
+    the bound is what holds in every state (decision 44).
 42. **The weight of an order is that of its heaviest route.** An order takes one of
     many routes, and the routes differ in cost: one swaps and moves TAO, another
     unstakes on one subnet and stakes on another. The first build measured one route,
@@ -993,7 +997,7 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
 
 - Measure the weights of the three pallets on reference hardware, and the two
   benchmarks of the idle step for index hotkeys in the subtensor pallet. The weights
-  in this repository are placeholders and envelopes. The repository has a workflow
+  in this repository are placeholders and stand-ins. The repository has a workflow
   for this, which a maintainer starts with the labels `run-benchmarks` and
   `apply-benchmark-patch`.
 - Raise `spec_version`. The upgrade then starts the measurement of the longest list

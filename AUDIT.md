@@ -331,13 +331,14 @@ reported, and tells the vault to release only what it burned. Checked end to end
 - **I43.** The idle step that refreshes index hotkeys reads nothing unless what is left
   of the block covers the step at its worst, in execution time and in storage proof,
   and it reports a weight with both parts (`process_index_refresh`,
-  `WeightInfo::refresh_index`, `WeightInfo::index_refresh_scan`). The step refreshes
-  one index a block at most. Each weight has a benchmark. The two weights are not
-  measured yet (risk 1). Until they are, each is at least the step's own bound, which
-  the code states: the reads and writes by count (`INDEX_REFRESH_READS`,
-  `INDEX_REFRESH_WRITES`, `INDEX_SCAN_READS`), and a storage proof of every value
-  that the step reads at its largest, with the trie path of each read
-  (`INDEX_REFRESH_PROOF_BOUND`, `INDEX_SCAN_PROOF_BOUND`). Tests
+  `index_refresh_weight`, `index_scan_weight`). The step refreshes one index a block
+  at most. Each weight has a benchmark (`refresh_index`, `index_refresh_scan`). The
+  benchmarks are not measured yet (risk 1). Measured or not, each weight is at least
+  the step's own bound, which the code states: the reads and writes by count
+  (`INDEX_REFRESH_READS`, `INDEX_REFRESH_WRITES`, `INDEX_SCAN_READS`), and a storage
+  proof of every value that the step reads at its largest, with the trie path of each
+  read (`INDEX_REFRESH_PROOF_BOUND`, `INDEX_SCAN_PROOF_BOUND`). The step takes the
+  higher of the two, so a measured weight cannot take it below the bound. Tests
   `idle_starts_only_if_the_worst_case_fits_in_time_and_in_proof`,
   `the_proof_bounds_of_the_idle_step_cover_every_value_at_its_largest`, and the two
   benchmarks as tests.
@@ -468,13 +469,15 @@ reported, and tells the vault to release only what it burned. Checked end to end
    through the staking pallet, and the weight of each call is the highest of its
    benchmarks. `Rails.open_market` adds `RailsStaking::open_index_weight`. The idle
    step for index hotkeys has two benchmarks in the subtensor pallet (I43). Until
-   reference hardware measures them, each of its weights is an envelope: at least the
-   step's own bound of accesses and proof, and at least a measured call that does
-   more work, for the execution time (a registration, and the call that schedules
-   children). That is the pallet's way for a weight that is not measured yet. A wrong
-   envelope cannot stall the chain: the step is skipped when it does not fit. The
-   benchmark of the worst case is the worst case in every state of the chain (I44,
-   I46), so a measured weight will hold as the envelope does. A weight that is too
+   reference hardware measures them, a measured call that does more work stands in
+   for each, for the execution time (a registration, and the call that schedules
+   children). That is the pallet's way for a weight that is not measured yet. The
+   step never takes less than its own bound of accesses and proof: the code takes
+   the higher of the bound and the benchmark's weight, before the measurement and
+   after it. A benchmark measures one state, with the trie of a small chain, and the
+   bound holds in every state. A weight that is too high cannot stall the chain: the
+   step is skipped when it does not fit. The benchmark of the worst case is the worst
+   case in every state of the chain (I44, I46). A weight that is too
    low matters most where an account without rights can make the hub run a route.
    There are two such places. `Rails.bridge_out` is a signed call. The `quote`
    function of the precompile runs the route of an order and undoes it. It charges
