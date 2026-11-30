@@ -246,7 +246,6 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
                 "specs": list(service.spec_urls),
                 "balance": service.balance_url,
                 **links,
-                "pay": pay,
                 "tags": dict(service.tags),
                 "skipped": [
                     {"method": s.method, "path": s.path, "id": s.id, "reason": s.reason}
@@ -500,7 +499,7 @@ def call(
     if out is not None and str(out) != "-":
         if os.path.lexists(out) and (out.is_symlink() or not out.is_file()):
             _input_error(app_ctx, service, op, f"cannot write to {out}: name a regular file")
-        if not os.access(out.parent, os.W_OK | os.X_OK):
+        if not out.parent.is_dir() or not os.access(out.parent, os.W_OK | os.X_OK):
             _input_error(
                 app_ctx,
                 service,
@@ -796,7 +795,7 @@ def _check_signer(app_ctx: AppContext, hint: str = "") -> None:
 def _hotkey(app_ctx: AppContext, *, or_else: str = ""):
     """The wallet's hotkey, unlocked before the request is sent, so a missing or bad key
     file is reported as one."""
-    _check_signer(app_ctx)
+    _check_signer(app_ctx, f", or use {or_else}" if or_else else "")
     try:
         signer = http_auth.resolve_signer(app_ctx.signer("hotkey"), role="hotkey")
         if isinstance(signer, WalletSigner):  # as the wallet backend's always is
@@ -920,7 +919,10 @@ def _read(app_ctx, service, op, text: str) -> str:
 def _read_bytes(app_ctx, service, op, text: str) -> bytes:
     """Text as written, or the bytes of the file an @ names (@- is stdin)."""
     if not text.startswith("@"):
-        return text.encode()
+        try:
+            return text.encode()
+        except UnicodeEncodeError as error:
+            _input_error(app_ctx, service, op, f"cannot read {_short(text, 60)}: {error}")
     return _file_bytes(app_ctx, service, op, text[1:], text)
 
 
@@ -1263,7 +1265,13 @@ def _show_response(
         try:
             staged.close()
         except OSError as error:
-            _recover_response(output, response, str(out), error)
+            cleanup.pop_all()  # Keep what was written for recovery.
+            output.error(
+                f"cannot write to {out}: {error}",
+                data={"code": "output", "out": str(path)},
+                help=f"the response was saved to {path}; it may be incomplete",
+            )
+            raise typer.Exit(1) from None
         try:
             path.replace(out)
         except OSError as error:
@@ -1276,7 +1284,15 @@ def _show_response(
             raise typer.Exit(1) from None
     elif sink is not None and sink.temporary is not None:
         if sink.written:
-            sink.close()
+            try:
+                sink.close()
+            except OSError as error:
+                output.error(
+                    f"cannot write to {sink.temporary}: {error}",
+                    data={"code": "output", "out": str(sink.temporary)},
+                    help=f"the response was saved to {sink.temporary}; it may be incomplete",
+                )
+                raise typer.Exit(1) from None
             out = sink.temporary
         else:  # nothing came, as from a 204
             sink.discard()
@@ -1386,7 +1402,7 @@ class _Echo:
         try:
             sys.stdout.write(_plain(self._text.decode(data)))
         except UnicodeEncodeError as error:  # the service answered; only stdout failed
-            raise services.ServiceError(f"cannot write to stdout: {error}", code="output") from None
+            raise OSError(f"stdout cannot take it: {error}") from None
         return len(data)
 
     def flush(self) -> None:

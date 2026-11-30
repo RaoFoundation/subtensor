@@ -149,14 +149,13 @@ Clients read any OpenAPI 3 spec, and each of these makes it easier to use:
   header, under any name in `securitySchemes`. An operation a hotkey pays for
   lists it in a `security` requirement, with `{}` beside it when the operation
   also works unsigned. One anyone can call has `security: []`, and needs no
-  wallet. Without the scheme, clients sign every operation not marked
-  `security: []`, and one marked `security: [{}]` only when the caller names a
-  hotkey. One that only a bearer token, OAuth, another API key or such
+  wallet. One that only a bearer token, OAuth, another API key or such
   credential meets is not offered, or, with `{}` beside it, is called unsigned.
   Without the scheme, an operation not marked `security: []` that takes a
   btauth/1 header as a parameter is signed when the header is required, and
   otherwise only when the caller names a hotkey, whatever else its `security`
-  says.
+  says, and clients sign every other operation not marked `security: []`, one
+  marked `security: [{}]` only when the caller names a hotkey.
 - Give each operation a short, unique `operationId` and a `summary`. Clients
   call it by that name, so `rentBySpec` beats a generated
   `rent_by_spec_executors_rent_by_spec_post`; without one it is named by its
@@ -172,8 +171,10 @@ Clients read any OpenAPI 3 spec, and each of these makes it easier to use:
   operation's inputs as one set of names, its parameters and the top-level
   fields of its body, so give them distinct names, not even differing in case
   (`gpuType` and `gpu_type`): an operation two of whose inputs share one is not
-  offered. A body whose schema sets `additionalProperties` to `true` or a
-  schema takes any other name as one more field.
+  offered. A body taken as fields whose own schema, not a part of an `allOf` or
+  `anyOf`, sets `additionalProperties` to `true` or a schema takes any other
+  name as one more field; a body taken whole is sent as given, with `body=` or
+  `--body`.
 - A path or an operation may name its own `servers`, and a server variable
   takes its `default`, or its first `enum` value.
 - A signed request is answered where it was sent, without a redirect, since its

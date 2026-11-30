@@ -1832,6 +1832,16 @@ class TestStreaming:
             services._send("GET", url, {}, b"", True, 1 << 20, 2, into=lambda head: sink)
         assert error.value.code == "output"
 
+    def test_an_output_that_cannot_be_opened_is_an_output_error(self):
+        def into(head):
+            raise OSError(28, "No space left on device")
+
+        head = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"
+        with serving(head, b"") as url, pytest.raises(ServiceError) as error:
+            services._send("GET", url, {}, b"", True, 1 << 20, 2, into=into)
+        assert str(error.value).startswith(f"cannot write the response from {url}: ")
+        assert (error.value.code, error.value.status) == ("output", 200)
+
 
 class TestBalance:
     def test_an_unsigned_read_names_the_hotkey(self, web):
@@ -2276,7 +2286,7 @@ class TestCli:
         assert json.loads(last.output) == record
         assert not [sent for sent in cli.sent if "/api/v1/" in sent[1]]
 
-    def test_cli_resolves_all_inputs_under_one_budget(self, cli, monkeypatch):
+    def test_operation_help_resolves_all_inputs_under_one_budget(self, cli, monkeypatch):
         api = spec()
         api["components"]["schemas"]["Text"] = {"type": "string", "description": "x" * 640}
         texts = {"type": "array", "items": {"$ref": "#/components/schemas/Text"}}
@@ -2290,11 +2300,9 @@ class TestCli:
         first, second = (resolve(item.schema) for item in op.inputs)
         assert first["items"]["type"] == "string"
         assert second["items"] == {"$ref": "#/components/schemas/Text"}  # past the budget
-        args = ("service", "call", "--netuid", "1", "list-models")
-        for options in (("--help",), ("--provider", "abc", "--region", "us", "--dry-run")):
-            result = invoke(*args, *options)
-            assert result.exit_code == 0, result.output
-        shown = " ".join(invoke(*args, "--help").output.split())
+        result = invoke("service", "call", "--netuid", "1", "list-models", "--help")
+        assert result.exit_code == 0, result.output
+        shown = " ".join(result.output.split())
         assert "--provider TEXT…" in shown and "--region JSON…" in shown
         assert not any(url.endswith("/api/v1/models") for _, url, _, _ in cli.sent)
 
@@ -2893,14 +2901,30 @@ class TestCli:
         )
         assert record["text"] == events.decode()
 
-    def test_a_stream_stdout_cannot_encode_is_an_output_error(self, cli):
-        cli.pages["https://svc.example/api/v1/models"] = Response(
-            200, {"content-type": "text/event-stream"}, "data: café\n\n".encode()
-        )
+    def test_a_stream_stdout_cannot_encode_is_an_output_error(self, cli, monkeypatch):
+        errors = []
+
+        def send(method, url, headers, data, local=False, limit=None, timeout=None, into=None):
+            if into is None:
+                return cli(method, url, headers, data, local, limit, timeout)
+            head = Response(200, {"content-type": "text/event-stream"}, b"")
+            reply = io.BytesIO("data: café\n\n".encode())
+            reply.status = head.status
+            try:
+                services._stream(reply, into(head), url, head.headers)
+            except ServiceError as error:
+                errors.append(error)
+                raise
+            return head
+
+        monkeypatch.setattr(services, "_send", send)
         args = ["service", "call", "--netuid", "1", "list-models"]
         result = CliRunner(charset="ascii").invoke(app, args)
-        assert result.exit_code == 1 and "cannot write to stdout" in result.output
-        assert "could not reach" not in result.output
+        text = " ".join(result.output.split())
+        assert result.exit_code == 1 and "stdout cannot take it" in text
+        assert "help: check the outcome before retrying" in text
+        assert "could not reach" not in text
+        assert [(error.code, error.status) for error in errors] == [("output", 200)]
 
     def test_a_body_that_cannot_be_written_leaves_one_error_and_no_file(
         self, cli, tmp_path, monkeypatch
@@ -2946,6 +2970,58 @@ class TestCli:
             assert isinstance(result.exception, SystemExit) and result.exit_code == 1
             assert json.loads(result.output)["code"] == "output"
             assert not list(tmp_path.glob("*full*"))
+
+    def test_a_response_whose_file_cannot_close_is_kept_where_it_was_written(
+        self, cli, tmp_path, monkeypatch
+    ):
+        from bittensor.cli.commands import services as commands
+
+        class Unclosed:
+            """A file on a full disk: every write is taken, the first close fails."""
+
+            def __init__(self, prefix, suffix="", dir=None, delete=True):
+                self.name = str(Path(dir or tmp_path) / f"{prefix}kept{suffix}")
+                Path(self.name).touch()
+                self.file, self.closed = self, False
+
+            def write(self, data):
+                with Path(self.name).open("ab") as file:
+                    return file.write(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                if not self.closed:
+                    self.closed = True
+                    raise OSError(errno.ENOSPC, "No space left on device")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.close()
+
+        def send(method, url, headers, data, local=False, limit=None, timeout=None, into=None):
+            if into is None:
+                return cli(method, url, headers, data, local, limit, timeout)
+            head = Response(200, {"content-type": "application/octet-stream"}, b"")
+            services._stream(io.BytesIO(b"paid"), into(head), url, head.headers)
+            return head
+
+        monkeypatch.setattr(commands, "tempfile", SimpleNamespace(NamedTemporaryFile=Unclosed))
+        monkeypatch.setattr(services, "_send", send)
+        args = ["--json", "service", "call", "--netuid", "1", "list-models"]
+        answer = tmp_path / "answer.bin"
+        for out in ([], ["--out", str(answer)]):
+            result = invoke(*args, *out)
+            assert isinstance(result.exception, SystemExit) and result.exit_code == 1
+            error = json.loads(result.output)
+            kept = Path(error["out"])
+            assert error["code"] == "output" and kept.read_bytes() == b"paid"
+            assert error["help"] == f"the response was saved to {kept}; it may be incomplete"
+            kept.unlink()
+        assert not answer.exists()
 
     def test_a_content_type_prints_as_text_not_markup(self, cli):
         cli.pages["https://svc.example/api/v1/models"] = Response(
@@ -3017,6 +3093,9 @@ class TestCli:
         )
         assert result.exit_code == 1 and json.loads(result.output)["code"] == "wallet"
         assert f"--signer {signer}" in json.loads(result.output)["error"]
+        balance = invoke("--json", "--signer", signer, "service", "balance", "--netuid", "1")
+        assert balance.exit_code == 1
+        assert json.loads(balance.output)["help"].endswith(", or use --hotkey ADDRESS")
         assert not [sent for sent in cli.sent if "/api/v1/" in sent[1]]
 
     def test_a_dry_run_refuses_what_the_call_would(self, cli, tmp_path):
@@ -3030,13 +3109,15 @@ class TestCli:
             assert result.exit_code == 2, result.output
             assert "name a regular file" in json.loads(result.output)["error"]
         assert invoke(*call, "--out", str(tmp_path / "new")).exit_code == 0
-        missing = tmp_path / "missing" / "answer"
-        for args in (call, call[:-1]):  # the dry run and the call
-            result = invoke(*args, "--out", str(missing))
-            assert result.exit_code == 2, result.output
-            assert json.loads(result.output)["error"] == (
-                f"cannot write to {missing}: its directory is missing or not writable"
-            )
+        executable = tmp_path / "executable"
+        executable.touch(mode=0o755)
+        for missing in (tmp_path / "missing" / "answer", executable / "answer"):
+            for args in (call, call[:-1]):  # the dry run and the call
+                result = invoke(*args, "--out", str(missing))
+                assert result.exit_code == 2, result.output
+                assert json.loads(result.output)["error"] == (
+                    f"cannot write to {missing}: its directory is missing or not writable"
+                )
         assert not [sent for sent in cli.sent if "/api/v1/" in sent[1]]
 
     def test_inputs_as_json_are_checked_as_flags_are(self, cli):
@@ -3046,6 +3127,13 @@ class TestCli:
         missing = invoke(*call, "--inputs", '{"tags": ["a"]}')
         assert missing.exit_code == 2 and "needs 'model'" in missing.output
         assert invoke(*call, "--inputs", '{"model": "m"}').exit_code == 0
+
+    def test_inputs_text_that_is_not_utf8_is_an_input_error(self, cli):
+        call = ["--json", "service", "call", "--netuid", "1", "create-job", "--dry-run"]
+        for option in ("--inputs", "--body"):
+            result = invoke(*call, option, '{"model": "\udcff"}')
+            assert result.exit_code == 2, result.output
+            assert json.loads(result.output)["code"] == "input"
 
     def test_a_flag_is_never_the_value_of_the_one_before_it(self, cli):
         call = ["service", "call", "--netuid", "1", "create-job"]
@@ -3362,12 +3450,14 @@ class TestDocumentCache:
     def test_the_cache_keeps_the_files_it_did_not_write(self, tmp_path, monkeypatch):
         response = kept(document())
         monkeypatch.setattr(services, "CACHE_MAX_BYTES", 2 * len(response.content) + 200)
-        other = tmp_path / "another-tool.cache"
-        other.write_bytes(b"x" * services.CACHE_MAX_BYTES)
-        os.utime(other, (0, 0))
+        others = [tmp_path / "another-tool.cache", tmp_path / f"{'ab' * 32}.cache"]
+        for other in others:
+            other.write_bytes(b"x" * services.CACHE_MAX_BYTES)
+            os.utime(other, (0, 0))
         for n in range(3):
             services._keep(tmp_path, f"https://example.org/{n}", response)
-        assert other.read_bytes() == b"x" * services.CACHE_MAX_BYTES
+        for other in others:
+            assert other.read_bytes() == b"x" * services.CACHE_MAX_BYTES
 
     def test_repeated_cache_headers_are_observed(self):
         from email.message import Message

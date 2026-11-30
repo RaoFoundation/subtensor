@@ -7,9 +7,11 @@ services whose ``endpoint`` is the spec or ``http`` services with the spec at
 secures with the ``btauth/1`` scheme (``apiKey`` headers, ``X-Bittensor-Signature``
 among them) is signed by the caller's hotkey, optionally when it also allows
 ``{}``, and one with no security requirement is open to anyone; when a spec
-declares no such scheme, every operation not marked open (``security: []``) is
-signed, optionally when the btauth/1 headers it takes as parameters are not
-required. Each operation is called by its ``operationId`` (``"GET /path"`` when it
+declares no such scheme, one marked open (``security: []``) is open, one that
+takes btauth/1 headers as parameters is signed, optionally when they are not
+required, one only other credentials meet is left out, or open with ``{}``
+beside them, and any other is signed, optionally when it allows ``{}``. Each
+operation is called by its ``operationId`` (``"GET /path"`` when it
 has none, or shares it) or that name as a command line writes it
 (``rent-by-spec``), with one flat set of named inputs:
 its path, query, header and cookie parameters and the fields of its body, JSON,
@@ -1127,8 +1129,9 @@ def _operations(
                 if any(btauth(r) for r in requirements):
                     auth = "optional" if anonymous else "hotkey"
                 elif not declared:
-                    # Without the scheme, every operation not marked open is signed, or
-                    # signed when it can be, as the btauth/1 headers it takes say.
+                    # Without the scheme, an operation not marked open is signed, or signed
+                    # when it can be, as the btauth/1 headers it takes say, unless only other
+                    # credentials meet it.
                     if security == []:
                         auth = "open"
                     elif signs is not None:
@@ -2313,7 +2316,14 @@ def _send(
                 body = b""
                 if method != "HEAD" and status not in (204, 304):
                     head = Response(status, fields, b"", reply.geturl())
-                    sink = into(head) if into is not None and head.ok else None
+                    try:
+                        sink = into(head) if into is not None and head.ok else None
+                    except OSError as error:
+                        raise ServiceError(
+                            f"cannot write the response from {url}: {error}",
+                            status=status,
+                            code="output",
+                        ) from None
                     if sink is None:
                         body = _read(reply, limit, url, fields)
                     else:
@@ -2438,12 +2448,17 @@ def _cache_file(cache: Union[str, Path], key: bytes) -> Path:
 
 def _sweep(cache: Union[str, Path]) -> None:
     """Remove the least recently written entries past CACHE_MAX_BYTES. Only the files
-    ``_cache_file`` names are entries: a cache directory may hold others."""
+    ``_keep`` wrote, named by ``_cache_file`` and starting with that key, are entries:
+    a cache directory may hold others."""
     entries = []
     for path in Path(cache).glob("*.cache"):
         if not re.fullmatch(r"[0-9a-f]{64}\.cache", path.name):
             continue
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
+            with path.open("rb") as stream:
+                identity, _ = stream.readline(96).rstrip(b"\n").split(b" ")
+            if identity != path.stem.encode("ascii"):
+                continue
             stat = path.stat()
             entries.append((stat.st_mtime, stat.st_size, path))
     total = sum(size for _, size, _ in entries)
