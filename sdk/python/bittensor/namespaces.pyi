@@ -243,7 +243,8 @@ class Gamma(_ReadNamespace):
         """The gamma a coldkey holds on no hotkey, on every subnet where it holds some.
 
         Each has its `netuid` and `balance_gamma` as an exact decimal string. A balance is sent
-        with `transfer_gamma` and spent once moved to a deposit with `deposit_gamma`.
+        with `transfer_gamma` and spent once moved to a deposit with `deposit_gamma`. A runtime
+        before 498 holds none.
         """
 
     async def gamma_deposit(self, netuid: int, hotkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:

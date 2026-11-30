@@ -3289,8 +3289,9 @@ mod dispatches {
         }
 
         /// Moves up to `amount` gamma from the signer's balance on `netuid` to its deposit at
-        /// `hotkey`: the whole balance, or at least 0.1 gamma leaving at least as much. A hotkey
-        /// with no deposit opens one with no daily spend cap.
+        /// `hotkey`, which must have `daily_spend_cap` when it is given, or opens with it, `None`
+        /// being no cap. The amount is the whole balance, or at least 0.1 gamma leaving at least
+        /// as much.
         #[pallet::call_index(175)]
         #[pallet::weight((<T as Config>::WeightInfo::deposit_gamma(), DispatchClass::Normal, Pays::Yes))]
         pub fn deposit_gamma(
@@ -3298,8 +3299,9 @@ mod dispatches {
             hotkey: T::AccountId,
             netuid: NetUid,
             amount: GammaBalance,
+            daily_spend_cap: Option<GammaBalance>,
         ) -> DispatchResult {
-            Self::do_deposit_gamma(origin, hotkey, netuid, amount)
+            Self::do_deposit_gamma(origin, hotkey, netuid, amount, daily_spend_cap)
         }
 
         /// Moves up to `amount` gamma from the signer's deposit at `hotkey` to its balance on
@@ -3323,7 +3325,7 @@ mod dispatches {
         /// while the destination holds fewer than 32 across subnets, its own included, and has
         /// no coldkey swap underway. A transfer that empties a source deposit closes it.
         #[pallet::call_index(177)]
-        #[pallet::weight((Pallet::<T>::transfer_gamma_weight(), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((Pallet::<T>::transfer_gamma_weight(destination_hotkey.is_some()), DispatchClass::Normal, Pays::Yes))]
         pub fn transfer_gamma(
             origin: OriginFor<T>,
             destination_coldkey: T::AccountId,

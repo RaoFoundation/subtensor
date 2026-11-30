@@ -190,8 +190,10 @@ recycles 0.001 TAO and is limited to once per subnet per 7,200 blocks
 **Coldkey swap** is the response to a leaked coldkey — but only worth it if
 the coldkey has registrations or owns a subnet, which only a swap moves. A
 plain holder or staker should simply transfer their TAO, stake and
-[gamma](/docs/guides/gamma) to a fresh coldkey instead. The
-swap is a two-step, delayed process:
+[gamma](/docs/guides/gamma) to a fresh coldkey instead. A gamma transfer sends
+at least 0.1 gamma, so withdraw smaller deposits on a subnet to its balance and
+send them together; a balance still under 0.1 gamma moves to another coldkey
+only with a coldkey swap. The swap is a two-step, delayed process:
 
 1. [`announce-coldkey-swap`](/docs/tx/announce-coldkey-swap) declares the
    destination and starts a 36,000-block (~5-day) waiting period. The first

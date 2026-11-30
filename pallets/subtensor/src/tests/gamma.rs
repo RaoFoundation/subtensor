@@ -135,6 +135,7 @@ fn deposit_to(netuid: NetUid, coldkey: u64, hotkey: u64, amount: u64) -> Dispatc
         U256::from(hotkey),
         netuid,
         amount.into(),
+        None,
     )
 }
 
@@ -1756,6 +1757,7 @@ fn announced_coldkey_swap_blocks_its_gamma_calls_but_not_its_hotkeys_spends() {
                 hotkey: U256::from(HOTKEY),
                 netuid,
                 amount: GAMMA.into(),
+                daily_spend_cap: None,
             },
             SubtensorCall::withdraw_gamma {
                 hotkey: U256::from(HOTKEY),
@@ -2006,10 +2008,24 @@ fn withdraw_gamma_moves_up_to_the_deposit_to_the_balance() {
 fn withdraw_gamma_refusals() {
     new_test_ext(1).execute_with(|| {
         let netuid = gamma_subnet();
-        mint(netuid, COLDKEY, HOTKEY, TAO);
+        let minted = mint(netuid, COLDKEY, HOTKEY, TAO).to_u64();
         assert_noop!(
             withdraw(netuid, COLDKEY + 100, HOTKEY, GAMMA),
             Error::<Test>::NonAssociatedColdKey
+        );
+        for amount in [0, MIN_GAMMA_AMOUNT - 1, minted - MIN_GAMMA_AMOUNT + 1] {
+            assert_noop!(
+                withdraw(netuid, COLDKEY, HOTKEY, amount),
+                Error::<Test>::AmountTooLow
+            );
+        }
+        assert_noop!(
+            withdraw(netuid, COLDKEY, HOTKEY + 1, GAMMA),
+            Error::<Test>::GammaDepositDoesNotExist
+        );
+        assert_noop!(
+            withdraw(NetUid::from(99), COLDKEY, HOTKEY, GAMMA),
+            Error::<Test>::SubnetNotExists
         );
     });
 }
@@ -2033,6 +2049,7 @@ fn deposit_gamma_moves_up_to_the_balance_to_a_deposit() {
                 netuid,
                 coldkey: U256::from(COLDKEY),
                 hotkey: U256::from(HOTKEY + 1),
+                daily_spend_cap: None,
                 amount: GAMMA.into()
             }]
         );
@@ -2072,6 +2089,67 @@ fn deposit_gamma_refusals() {
             deposit_to(NetUid::from(99), COLDKEY, HOTKEY, GAMMA),
             Error::<Test>::SubnetNotExists
         );
+        mint(netuid, COLDKEY, HOTKEY, TAO);
+        assert_ok!(withdraw(netuid, COLDKEY, HOTKEY, GAMMA));
+        for amount in [0, MIN_GAMMA_AMOUNT - 1, GAMMA - MIN_GAMMA_AMOUNT + 1] {
+            assert_noop!(
+                deposit_to(netuid, COLDKEY, HOTKEY + 1, amount),
+                Error::<Test>::AmountTooLow
+            );
+        }
+    });
+}
+
+#[test]
+fn a_deposit_names_a_new_deposits_terms_and_must_match_an_existing_ones() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        mint(netuid, COLDKEY, HOTKEY, TAO);
+        assert_ok!(withdraw(netuid, COLDKEY, HOTKEY, 3 * GAMMA));
+        let deposit_naming = |hotkey: u64, daily_spend_cap: Option<u64>| {
+            SubtensorModule::deposit_gamma(
+                RuntimeOrigin::signed(U256::from(COLDKEY)),
+                U256::from(hotkey),
+                netuid,
+                (GAMMA / 2).into(),
+                daily_spend_cap.map(GammaBalance::from),
+            )
+        };
+        let cap = |hotkey: u64| deposit(netuid, hotkey).daily_spend_cap;
+
+        // The deposit that opens it gives it the named cap, with a full bucket; top-ups naming
+        // that cap or none keep it, and one naming another is refused.
+        System::reset_events();
+        assert_ok!(deposit_naming(HOTKEY + 1, Some(GAMMA)));
+        let opened = Some(GammaDailySpendCap {
+            cap: GAMMA.into(),
+            bucket: (GAMMA.into(), System::block_number()),
+        });
+        assert_eq!(cap(HOTKEY + 1), opened);
+        assert_eq!(
+            gamma_events(),
+            vec![Event::GammaDeposited {
+                netuid,
+                coldkey: U256::from(COLDKEY),
+                hotkey: U256::from(HOTKEY + 1),
+                daily_spend_cap: Some(GAMMA.into()),
+                amount: (GAMMA / 2).into()
+            }]
+        );
+        assert_ok!(deposit_naming(HOTKEY + 1, Some(GAMMA)));
+        assert_ok!(deposit_naming(HOTKEY + 1, None));
+        assert_noop!(
+            deposit_naming(HOTKEY + 1, Some(2 * GAMMA)),
+            Error::<Test>::GammaDepositDailySpendCapMismatch
+        );
+        assert_eq!(cap(HOTKEY + 1), opened);
+
+        // A deposit opened without a cap refuses a deposit naming one.
+        assert_noop!(
+            deposit_naming(HOTKEY, Some(GAMMA)),
+            Error::<Test>::GammaDepositDailySpendCapMismatch
+        );
+        assert_gamma_invariants(netuid);
     });
 }
 
@@ -2366,10 +2444,11 @@ fn transfer_gamma_opens_no_deposit_for_a_coldkey_in_a_swap() {
     });
 }
 
-// Deposits other coldkeys open count across subnets, so they never take a coldkey past what
-// one swap moves, even when its swap is announced by a hash that reserves no destination.
+// Other coldkeys open at most `MAX_THIRD_PARTY_GAMMA_DEPOSITS` deposits for a coldkey, counted
+// across subnets, and a coldkey holding that many swaps, even when its swap is announced by a
+// hash that reserves no destination.
 #[test]
-fn deposits_opened_by_others_never_block_a_swap() {
+fn a_coldkey_holding_the_most_deposits_others_can_open_still_swaps() {
     new_test_ext(1).execute_with(|| {
         let (alice, bob, carol) = (COLDKEY, COLDKEY + 100, COLDKEY + 200);
         let [first, second, third] = [0u64, 1, 2].map(|index| {

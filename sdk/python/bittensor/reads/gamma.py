@@ -8,13 +8,14 @@ from .._generated import runtime_apis as api
 from .._generated import storage as st
 from ..balance import Balance
 from ..intents._money import gamma_from_units
-from ..intents.gamma import GAMMA_BALANCES_SPEC
 from ..result import chain_error_from_dispatch
 from .base import read
 
 # Most the accepted TAO/USD price rises per block, in parts per billion of itself
 # (`TAO_USD_PRICE_MAX_STEP`).
 TAO_USD_PRICE_MAX_STEP = 66_000
+# First runtime ``spec_version`` that holds gamma balances.
+_GAMMA_BALANCES_SPEC = 498
 
 
 def _deposit_record(info: dict) -> dict:
@@ -87,7 +88,7 @@ async def gamma_balances(view, coldkey_ss58: str) -> list[dict]:
     with `transfer_gamma` and spent once moved to a deposit with `deposit_gamma`. A runtime
     before 498 holds none.
     """
-    if await view.spec_version() < GAMMA_BALANCES_SPEC:
+    if await view.spec_version() < _GAMMA_BALANCES_SPEC:
         return []
     balances = await view.runtime(api.GammaRuntimeApi.get_gamma_balances, [coldkey_ss58])
     return [

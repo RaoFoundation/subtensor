@@ -1095,6 +1095,8 @@ mod events {
             coldkey: T::AccountId,
             /// Hotkey of the deposit credited.
             hotkey: T::AccountId,
+            /// The deposit's daily spend cap.
+            daily_spend_cap: Option<GammaBalance>,
             /// Gamma moved.
             amount: GammaBalance,
         },

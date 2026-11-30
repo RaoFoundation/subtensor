@@ -71,7 +71,8 @@ def show_deposit(
 
 @app.command(
     "list",
-    help="List every gamma deposit and balance of a coldkey, on every subnet.\n\n"
+    help="List every gamma deposit and balance of a coldkey, on every subnet. With --json it "
+    "lists only the deposits; `btcli query gamma-balances` lists the balances.\n\n"
     f"Docs: {query_docs_url('gamma_deposits')}",
 )
 @with_globals
@@ -80,23 +81,23 @@ def list_deposits(
     coldkey_ss58: Optional[str] = typer.Option(
         None,
         address_cli_name("coldkey_ss58"),
-        help=f"Coldkey owning the deposits. {ss58_param_help('coldkey_ss58')}",
+        help=f"Coldkey owning the deposits and balances. {ss58_param_help('coldkey_ss58')}",
     ),
 ):
     app_ctx: AppContext = ctx_of(ctx)
     coldkey = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)
+    out = app_ctx.output
 
     async def _op(client):
+        if out.json_mode:
+            return await client.read("gamma_deposits", coldkey_ss58=coldkey), []
+        view = await client.at()
         return await asyncio.gather(
-            client.read("gamma_deposits", coldkey_ss58=coldkey),
-            client.read("gamma_balances", coldkey_ss58=coldkey),
+            view.read("gamma_deposits", coldkey_ss58=coldkey),
+            view.read("gamma_balances", coldkey_ss58=coldkey),
         )
 
     deposits, balances = app_ctx.run(_op)
-    out = app_ctx.output
-    if out.json_mode:
-        out.value({"deposits": deposits, "balances": balances})
-        return
     rows = [
         [
             d["netuid"],

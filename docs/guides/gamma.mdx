@@ -14,10 +14,11 @@ a hotkey, which [signs](/docs/guides/signed-requests) the customer's requests to
 hotkey spends the deposit at the service, which credits it with what it spent.
 
 The deposit's hotkey can be unassociated. If it is already associated with a
-coldkey, only that coldkey can open a deposit at it, including by moving gamma
-into a new deposit. This prevents someone else from reserving an owned hotkey's
-deposit slot, including a subnet owner's hotkey used to receive gamma emission.
-The funding coldkey controls the deposit's daily cap and balance. The hotkey's
+coldkey, a deposit at it can only belong to that coldkey: that coldkey opens it,
+including by moving gamma into a new deposit, or another coldkey opens it for
+that coldkey with a transfer. This prevents someone else from reserving an owned
+hotkey's deposit slot, including a subnet owner's hotkey used to receive gamma
+emission. The funding coldkey controls the deposit's daily cap and balance. The hotkey's
 holder signs service requests and spends the gamma on chain. Moving the balance
 to another hotkey revokes the old hotkey's access to those credits.
 
@@ -26,10 +27,10 @@ opened that slot, use another hotkey; staking ownership does not grant control
 over the existing deposit.
 
 Gamma sent to a coldkey lands in its **balance** on the subnet, held on no
-hotkey, as TAO lands in its free balance. A hotkey spends it once the coldkey
-moves it to a deposit (see [Balances and transfers](#balances-and-transfers)).
-Gamma cannot be converted back into alpha or TAO. Amounts are in gamma, with
-10^9 units per gamma.
+hotkey, as TAO lands in its free balance, unless the sender names a destination
+hotkey. A hotkey spends it once the coldkey moves it to a deposit (see
+[Balances and transfers](#balances-and-transfers)). Gamma cannot be converted
+back into alpha or TAO. Amounts are in gamma, with 10^9 units per gamma.
 
 | Role | Can |
 |---|---|
@@ -147,8 +148,8 @@ spend it until it is moved to a deposit, but it can be sent to other coldkeys.
 [`withdraw-gamma`](/docs/tx/withdraw-gamma) moves up to an amount from a
 deposit to the balance, and a withdrawal that empties the deposit closes it.
 [`deposit-gamma`](/docs/tx/deposit-gamma) moves up to an amount from the
-balance to a deposit. A hotkey with no deposit opens one with no daily spend
-cap.
+balance to a deposit. A hotkey with no deposit opens one, with a
+[daily spend cap](#daily-spend-caps) only if the deposit names one.
 
 ```bash
 btcli gamma withdraw --netuid 1 --hotkey HOTKEY --amount-gamma 5
@@ -159,8 +160,8 @@ btcli gamma list
 [`transfer-gamma`](/docs/tx/transfer-gamma) sends an exact amount to another
 coldkey. It comes from the signer's balance, or from its deposit at
 `--origin-hotkey`, and goes to the receiver's deposit at
-`--destination-hotkey`, which that hotkey can spend at once and which keeps its
-daily spend cap. A hotkey with no deposit opens one for the receiver with no
+`--destination-hotkey`, which that hotkey spends within the deposit's daily
+spend cap. A hotkey with no deposit opens one for the receiver with no
 cap, unless a coldkey other than the receiver owns that hotkey. Without
 `--destination-hotkey`, the gamma goes to the receiver's balance, which no key can spend until the receiver's coldkey
 deposits it. Sending to a hotkey's address puts the gamma in a balance only
@@ -168,9 +169,13 @@ that address's key can move.
 
 Another coldkey can open a deposit for a coldkey only while it holds fewer than
 32 across all subnets, its own included, so others never take more than half of
-its 64 on a subnet or keep it from swapping its coldkey, and not while its
-coldkey swap is announced or disputed, or while it is the destination of one. Sending to a
-deposit that is already open, or to a balance, is not limited.
+its 64 on a subnet, and not while its coldkey swap is announced or disputed, or
+while it is the reserved destination of one. Sending to a deposit that is
+already open, or to a balance, is not limited. A swap announced only by hash
+reserves no destination, so others can hold off the swap of a coldkey with more
+than 32 deposits on a subnet by opening deposits at its destination; such a
+coldkey announces with [`announce-coldkey-swap`](/docs/tx/announce-coldkey-swap),
+which reserves it.
 
 ```bash
 btcli gamma transfer --netuid 1 --dest-coldkey THEIR_COLDKEY --origin-hotkey HOTKEY \
@@ -187,10 +192,11 @@ balances = await client.gamma.gamma_balances(coldkey_ss58=wallet.coldkeypub.ss58
 ```
 
 An amount is the whole source, or at least 0.1 gamma leaving at least as much.
-A transfer takes exactly the amount given, at least 0.1 gamma, so it has no
-`--all`. These calls
-work while gamma is off. A transfer is not a payment to a service: only a
-hotkey's spend is.
+A transfer takes exactly the amount given, at least 0.1 gamma even when that is
+the whole source, so it has no `--all`, and a source holding less can only be
+moved, withdrawn or deposited, or, in a deposit, spent by its hotkey: a spend is
+at least 0.1 gamma unless it empties the deposit. These calls work while gamma
+is off. A transfer is not a payment to a service: only a hotkey's spend is.
 
 ## Daily spend caps
 
@@ -209,9 +215,9 @@ refill over any period. A deposit opened with a cap starts full.
 btcli gamma set-cap --netuid 1 --hotkey HOTKEY --daily-spend-cap-gamma 20
 ```
 
-A mint can name a new deposit's cap with `--daily-spend-cap-gamma 20`, so the
-deposit never opens without it. A deposit that already has another cap fails
-the mint with
+A mint or deposit can name a new deposit's cap with `--daily-spend-cap-gamma 20`,
+so the deposit never opens without it. A deposit that already has another cap
+fails the mint or deposit with
 [`GammaDepositDailySpendCapMismatch`](/docs/errors/chain/GammaDepositDailySpendCapMismatch).
 
 ### Deposits that gamma emission opens

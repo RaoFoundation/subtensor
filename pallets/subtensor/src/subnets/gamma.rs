@@ -47,13 +47,13 @@ impl<T: Config> Pallet<T> {
 
     /// Opens a deposit and indexes it under the coldkey that funds and controls it.
     ///
-    /// An unassociated hotkey can be used as an API credential without registering
-    /// a staking owner. If it already has an owner, only that coldkey can open the
-    /// deposit, preventing another funder from reserving an owned hotkey's slot.
+    /// The deposit's hotkey can be unassociated, without a registered staking owner. If it
+    /// already has an owner, only that coldkey can open the deposit, preventing another
+    /// funder from reserving an owned hotkey's slot.
     /// This also protects subnet-owner hotkeys used to receive gamma emission.
     ///
-    /// Only `deposit.coldkey` sets the deposit's daily cap, moves its balance between API
-    /// keys, and closes it when empty; only the hotkey spends it. The funding coldkey can
+    /// Only `deposit.coldkey` sets the deposit's daily cap, moves its balance between
+    /// hotkeys, and closes it when empty; only the hotkey spends it. The funding coldkey can
     /// revoke a hotkey's access by moving the balance away. Being the hotkey's staking
     /// owner grants no deposit administration.
     ///
@@ -79,14 +79,17 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Weight of `transfer_gamma`: the benchmarked call plus counting, on every subnet, the
-    /// deposits of a coldkey that another coldkey opens one for.
-    pub fn transfer_gamma_weight() -> Weight {
-        <T as Config>::WeightInfo::transfer_gamma().saturating_add(
-            T::DbWeight::get()
-                .reads(2)
-                .saturating_mul(u64::from(TotalNetworks::<T>::get())),
-        )
+    /// Weight of `transfer_gamma`: the benchmarked call plus, when it names a destination
+    /// hotkey, counting on every subnet the deposits of a coldkey that another coldkey opens one
+    /// for.
+    pub fn transfer_gamma_weight(destination_hotkey: bool) -> Weight {
+        let subnets = if destination_hotkey {
+            u64::from(TotalNetworks::<T>::get())
+        } else {
+            0
+        };
+        <T as Config>::WeightInfo::transfer_gamma()
+            .saturating_add(T::DbWeight::get().reads(2).saturating_mul(subnets))
     }
 
     /// Refuses another coldkey opening a deposit for `coldkey` once it holds
@@ -691,24 +694,27 @@ impl<T: Config> Pallet<T> {
         Ok(closes)
     }
 
-    /// Moves up to `amount` from the signer's balance to its deposit at `hotkey`, under the
-    /// amount rule of [`Self::do_move_gamma`], opening one with no daily spend cap if there is
-    /// none.
+    /// Moves up to `amount` from the signer's balance to its deposit at `hotkey`, which must have
+    /// `daily_spend_cap` when it is given, or opens with it, under the amount rule of
+    /// [`Self::do_move_gamma`].
     pub fn do_deposit_gamma(
         origin: OriginFor<T>,
         hotkey: T::AccountId,
         netuid: NetUid,
         amount: GammaBalance,
+        daily_spend_cap: Option<GammaBalance>,
     ) -> DispatchResult {
         let coldkey = ensure_signed(origin)?;
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
         let amount = amount.min(GammaBalances::<T>::get(netuid, &coldkey));
         Self::debit_gamma_balance(netuid, &coldkey, amount)?;
-        Self::credit_gamma(netuid, &coldkey, &hotkey, amount, None)?;
+        let daily_spend_cap =
+            Self::credit_gamma(netuid, &coldkey, &hotkey, amount, daily_spend_cap)?;
         Self::deposit_event(Event::GammaDeposited {
             netuid,
             coldkey,
             hotkey,
+            daily_spend_cap,
             amount,
         });
         Ok(())
@@ -764,17 +770,11 @@ impl<T: Config> Pallet<T> {
             amount.to_u64() >= crate::MIN_GAMMA_AMOUNT,
             Error::<T>::AmountTooLow
         );
-        if let Some(hotkey) = &destination_hotkey {
-            match GammaDeposits::<T>::get(netuid, hotkey) {
-                Some(deposit) => ensure!(
-                    deposit.coldkey == destination_coldkey,
-                    Error::<T>::NonAssociatedColdKey
-                ),
-                None if coldkey != destination_coldkey => {
-                    Self::ensure_third_party_gamma_deposit_can_open(&destination_coldkey)?
-                }
-                None => {}
-            }
+        if let Some(hotkey) = &destination_hotkey
+            && coldkey != destination_coldkey
+            && !GammaDeposits::<T>::contains_key(netuid, hotkey)
+        {
+            Self::ensure_third_party_gamma_deposit_can_open(&destination_coldkey)?;
         }
         let closes = match &origin_hotkey {
             Some(hotkey) => {
@@ -903,7 +903,8 @@ impl<T: Config> Pallet<T> {
                 (
                     old.saturating_add(on_old),
                     new.saturating_add(on_new),
-                    fits && on_old.saturating_add(on_new) <= crate::MAX_GAMMA_DEPOSITS,
+                    fits && (old_coldkey == new_coldkey
+                        || on_old.saturating_add(on_new) <= crate::MAX_GAMMA_DEPOSITS),
                 )
             })
     }

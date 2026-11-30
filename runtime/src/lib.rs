@@ -2808,6 +2808,7 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(3)]
     impl subtensor_custom_rpc_runtime_api::GammaRuntimeApi<Block> for Runtime {
         fn get_gamma_deposit(netuid: NetUid, hotkey: AccountId32) -> Option<pallet_subtensor::rpc_info::gamma_info::GammaDepositInfo<AccountId32>> {
             SubtensorModule::get_gamma_deposit(netuid, hotkey)
