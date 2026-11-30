@@ -1060,9 +1060,9 @@ export const IGammaABI = [
                 type: "bool",
             },
             {
-                internalType: "string",
+                internalType: "bytes",
                 name: "url",
-                type: "string",
+                type: "bytes",
             },
         ],
         stateMutability: "view",

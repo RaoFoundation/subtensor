@@ -33,13 +33,17 @@ false.
 | `setService(uint16,bytes32,string)` | `SubtensorModule.set_service` | the hotkey's coldkey |
 
 The two mints return the gamma they credit, and `moveGamma`, `depositGamma` and
-`withdrawGamma` the gamma they move, which can be less than the amount asked.
+`withdrawGamma` the gamma they move, which can be less than the amount asked:
+the whole source, or at least 0.1 gamma leaving at least as much.
+`transferGamma` sends exactly the amount: at least 0.1 gamma, leaving none or
+at least as much.
 
 A transfer to a hotkey with no deposit opens one for the receiver, with no
-daily spend cap. A spend from the EVM costs
-gas, while the native `spend_gamma` pays no fee; it emits the same
-`GammaSpent` event, so services credit it like any other spend, to the caller's
-mapped account.
+daily spend cap. A spend is at least 0.1 gamma unless it empties the deposit.
+A spend from the EVM costs gas, while the native `spend_gamma` pays no fee; it
+emits the same `GammaSpent` event, so services credit it like any other spend,
+to the caller's mapped account. A refused runtime dispatch consumes the gas
+forwarded to the precompile.
 
 ## Minting for a user
 
@@ -63,6 +67,13 @@ while the user holds fewer than 32 deposits across subnets, and not during the
 user's coldkey swap; sending to an open deposit, or with no hotkey to the
 user's balance, is not limited.
 
+## Hashed account aliases
+
+Registering a hashed account's EVM alias moves the gamma balances of the
+address's previous mapped account to the registered account. It is refused
+while that mapped account owns a deposit, as while it holds stake, so register
+a hashed key before sharing its address.
+
 ## Views
 
 | Function | Returns |
@@ -72,15 +83,21 @@ user's balance, is not limited.
 | `getGammaBalance(uint16,bytes32)` | a coldkey's gamma held at no hotkey |
 | `getGammaSpent(uint16,bytes32,bytes32)` | the gamma a hotkey has spent at a service |
 | `getService(uint16,bytes32)` | `(exists, url)` of a hotkey's service |
-| `getGammaEnabled()` | whether gamma can be minted at all |
+| `getGammaEnabled()` | whether gamma is on network-wide |
 | `simMintGamma(uint16,uint64)` | `(alpha, value, gamma)` a mint of an amount of TAO would give now |
 | `simMintGammaWithStake(uint16,uint64)` | `(alpha, value, gamma)` a mint of an amount of alpha would give now |
 
 `spendable` is what the hotkey can spend now: the balance within what the
 daily spend cap allows, or 0 when that is below the 0.1 gamma spend minimum and
-short of the balance. A simulation fails when the mint would, and is charged
-the gas of the mint it simulates. Whether a subnet
-mints gamma is `ISubnet.getSubnetGammaEnabled`.
+short of the balance. Whether gamma is on for a subnet is
+`ISubnet.getSubnetGammaEnabled`.
+
+A simulation quotes the amount at the subnet's current pool and fails where the
+mint would, except that only the mint checks the caller's TAO or stake, the
+deposit and `minAmountOut`, and `mintGammaWithStake` prices the stake it
+actually burns, at most the caller's. A simulation is charged the mint's
+dispatch weight; the mint from the EVM also pays for the caller mapping and
+its balance reads.
 
 The oracle's `feed_tao_usd_price` and the Root-only gamma settings are not
 exposed.

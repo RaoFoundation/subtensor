@@ -281,18 +281,16 @@ _RAO_PARAM_NAMES = frozenset(
 
 
 # Gamma-denominated parameters (10^9 units per gamma, one gamma per US dollar), by
-# precompile and function; they take precedence over the rao names above.
-_GAMMA_PARAMS: dict[str, dict[str, frozenset[str]]] = {
-    "gamma": {
-        "mintGamma": frozenset({"minAmountOut", "dailySpendCap"}),
-        "mintGammaWithStake": frozenset({"minAmountOut", "dailySpendCap"}),
-        "moveGamma": frozenset({"amount"}),
-        "setGammaDepositDailySpendCap": frozenset({"dailySpendCap"}),
-        "spendGamma": frozenset({"amount"}),
-        "depositGamma": frozenset({"amount"}),
-        "withdrawGamma": frozenset({"amount"}),
-        "transferGamma": frozenset({"amount"}),
-    },
+# function; they take precedence over the rao names above.
+_GAMMA_PARAMS: dict[str, frozenset[str]] = {
+    "mintGamma": frozenset({"minAmountOut", "dailySpendCap"}),
+    "mintGammaWithStake": frozenset({"minAmountOut", "dailySpendCap"}),
+    "moveGamma": frozenset({"amount"}),
+    "setGammaDepositDailySpendCap": frozenset({"dailySpendCap"}),
+    "spendGamma": frozenset({"amount"}),
+    "depositGamma": frozenset({"amount"}),
+    "withdrawGamma": frozenset({"amount"}),
+    "transferGamma": frozenset({"amount"}),
 }
 
 
@@ -306,9 +304,7 @@ def caller_role(precompile_name: str, function_name: str) -> "str | None":
     return CALLER_ROLES.get(precompile_name, {}).get(function_name)
 
 
-def describe_arguments(
-    fn_abi: dict, args: "list[Any]", precompile_name: "str | None" = None
-) -> dict[str, str]:
+def describe_arguments(fn_abi: dict, args: "list[Any]") -> dict[str, str]:
     """Human-readable echo of coerced call arguments for a preview.
 
     ``bytes32`` key parameters are shown with their ss58 form; uint parameters
@@ -316,7 +312,7 @@ def describe_arguments(
     gamma — the places where a wrong-but-plausible value would otherwise sail
     through to a revert.
     """
-    gamma_params = _GAMMA_PARAMS.get(precompile_name or "", {}).get(fn_abi["name"], frozenset())
+    gamma_params = _GAMMA_PARAMS.get(fn_abi["name"], frozenset())
     described: dict[str, str] = {}
     for param, raw in zip(fn_abi["inputs"], args):
         name, abi_type = param["name"], _canonical_type(param)
@@ -328,13 +324,19 @@ def describe_arguments(
             except Exception:
                 pass
         if abi_type.startswith("uint") and name in gamma_params:
-            described[name] = f"{int(value):,} (= {int(value) / 10**9:,.9f} gamma)"
+            described[name] = f"{int(value):,} (= {_nine_decimals(value)} gamma)"
             continue
         if abi_type.startswith("uint") and name in _RAO_PARAM_NAMES:
-            described[name] = f"{int(value):,} rao (= {int(value) / 10**9:,.9f} TAO/alpha)"
+            described[name] = f"{int(value):,} rao (= {_nine_decimals(value)} TAO/alpha)"
             continue
         described[name] = str(raw)
     return described
+
+
+def _nine_decimals(units: int) -> str:
+    """Exact display of an amount in 10^9 units per whole token."""
+    whole, frac = divmod(int(units), 10**9)
+    return f"{whole:,}.{frac:09d}"
 
 
 # Standard Ethereum precompiles also live on the Bittensor EVM (no ABI needed
@@ -384,7 +386,12 @@ def coerce_argument(abi_type: str, raw: Any) -> Any:
     if abi_type.startswith(("uint", "int")):
         return int(text, 16 if text.startswith("0x") else 10)
     if abi_type == "bool":
-        return text.lower() in ("1", "true", "yes", "y")
+        low = text.lower()
+        if low in ("1", "true", "yes", "y"):
+            return True
+        if low in ("0", "false", "no", "n"):
+            return False
+        raise ValueError(f"bool expects a boolean (true/false), got {raw!r}")
     if abi_type == "address":
         return text
     if abi_type.startswith("bytes"):

@@ -441,7 +441,7 @@ describeSuite({
                 await send(gammaPrecompile.setService(ownedNetuid, hotkey.publicKey, url));
                 const service = await gammaPrecompile.getService(ownedNetuid, hotkey.publicKey);
                 expect(service.exists).toBe(true);
-                expect(service.url).toEqual(url);
+                expect(ethers.toUtf8String(service.url)).toEqual(url);
             },
         });
     },

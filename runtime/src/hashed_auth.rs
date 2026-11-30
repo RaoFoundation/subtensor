@@ -883,13 +883,7 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
             account,
             crate::TaoBalance::new(1_000_000_000_000),
         );
-        use pallet_evm::AddressMapping;
-        let alias = sp_core::H160::from(crate::HashedAccounts::evm_alias(account));
-        let backing =
-            pallet_evm::HashedAddressMapping::<sp_runtime::traits::BlakeTwo256>::into_account_id(
-                alias,
-            );
-        setup_alias_gamma_benchmark(&backing, account);
+        setup_alias_gamma_benchmark(account);
         for index in 0..crate::MaxProxies::get() {
             let delegate = AccountId::new(sp_io::hashing::blake2_256(
                 &(b"hashed-benchmark-proxy", index).encode(),
@@ -1096,9 +1090,17 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
         );
         crate::HashedAccounts::register_derived_with_sponsor(spawner, descriptor)
     }
+    /// The benchmark creates the pure proxy with the default type at index 0.
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_protected_benchmark(account: &AccountId) -> Result<AccountId, DispatchError> {
-        setup_pq_benchmark_graph(account)
+        let spawner = setup_pq_benchmark_graph(account)?;
+        // The pure account depends on the block, which FRAME moves from 0 to 1 before the call.
+        if crate::System::block_number() == 0 {
+            crate::System::set_block_number(1);
+        }
+        let pure = crate::Proxy::pure_account(&spawner, &crate::ProxyType::default(), 0, None)?;
+        setup_alias_gamma_benchmark(&pure);
+        Ok(spawner)
     }
     fn weight() -> Weight {
         pallet_subtensor::staking::fee_preserving_additional_work(
@@ -1154,9 +1156,16 @@ impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPol
         );
         crate::HashedAccounts::register_derived_with_sponsor(parent, descriptor)
     }
+    /// The benchmark uses the derivative at index 0.
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_protected_benchmark(parent: &AccountId) -> Result<AccountId, DispatchError> {
-        setup_pq_benchmark_graph(parent)
+        let parent = setup_pq_benchmark_graph(parent)?;
+        let child = pallet_hashed_accounts::DerivedDescriptor::Derivative {
+            parent: parent.clone(),
+            index: 0,
+        };
+        setup_alias_gamma_benchmark(&child.account_id());
+        Ok(parent)
     }
 }
 
@@ -1248,7 +1257,6 @@ fn setup_pq_benchmark_graph(marker: &AccountId) -> Result<AccountId, DispatchErr
 #[cfg(feature = "runtime-benchmarks")]
 fn setup_pq_registration_benchmark(account: &AccountId) -> DispatchResult {
     use frame_support::traits::Currency;
-    use pallet_evm::AddressMapping;
     use pallet_hashed_accounts::{DerivedAuthorities, DerivedDescriptor};
     let owner = setup_pq_benchmark_graph(account)?;
     pallet_subtensor::Owner::<Runtime>::insert(account, &owner);
@@ -1288,58 +1296,27 @@ fn setup_pq_registration_benchmark(account: &AccountId) -> DispatchResult {
             )?;
         }
     }
-    let alias = sp_core::H160::from(crate::HashedAccounts::evm_alias(account));
-    let backing =
-        pallet_evm::HashedAddressMapping::<sp_runtime::traits::BlakeTwo256>::into_account_id(alias);
+    let backing = setup_alias_gamma_benchmark(account);
     let _ = crate::Balances::make_free_balance_be(&backing, crate::TaoBalance::new(1_000_000_000));
-    setup_alias_gamma_benchmark(&backing, account);
     Ok(())
 }
 
-/// Registration can move gamma balances on every subnet and up to the global
-/// third-party limit of deposits, each touching a separate pair of indexes.
+/// Registration probes every subnet for a gamma deposit at the account's old
+/// alias backing account and moves its gamma balance on each.
 #[cfg(feature = "runtime-benchmarks")]
-fn setup_alias_gamma_benchmark(backing: &AccountId, account: &AccountId) {
-    use frame_support::BoundedVec;
-    use pallet_subtensor::{
-        ColdkeyGammaHotkeys, GammaBalances, GammaDeposit, GammaDeposits, MAX_GAMMA_DEPOSITS,
-        MAX_THIRD_PARTY_GAMMA_DEPOSITS, NetworksAdded, SubnetLimit,
-    };
-    use subtensor_runtime_common::{GammaBalance, NetUid};
-
-    let balance = GammaBalance::from(pallet_subtensor::MIN_GAMMA_AMOUNT);
-    for id in 0..SubnetLimit::<Runtime>::get() {
-        let netuid = NetUid::from(id);
-        NetworksAdded::<Runtime>::insert(netuid, true);
-        GammaBalances::<Runtime>::insert(netuid, backing, balance);
-        GammaBalances::<Runtime>::insert(netuid, account, balance);
-        if u32::from(id) >= MAX_THIRD_PARTY_GAMMA_DEPOSITS {
-            continue;
-        }
-        let hotkey = |index| {
-            AccountId::new(sp_io::hashing::blake2_256(
-                &(b"alias-gamma-benchmark", id, index).encode(),
-            ))
-        };
-        let source = hotkey(0u32);
-        ColdkeyGammaHotkeys::<Runtime>::insert(
+fn setup_alias_gamma_benchmark(account: &AccountId) -> AccountId {
+    use pallet_evm::AddressMapping;
+    let alias = sp_core::H160::from(crate::HashedAccounts::evm_alias(account));
+    let backing =
+        pallet_evm::HashedAddressMapping::<sp_runtime::traits::BlakeTwo256>::into_account_id(alias);
+    for netuid in 0..pallet_subtensor::SubnetLimit::<Runtime>::get() {
+        let netuid = subtensor_runtime_common::NetUid::from(netuid);
+        pallet_subtensor::NetworksAdded::<Runtime>::insert(netuid, true);
+        pallet_subtensor::GammaBalances::<Runtime>::insert(
             netuid,
-            backing,
-            BoundedVec::truncate_from(alloc::vec![source.clone()]),
-        );
-        GammaDeposits::<Runtime>::insert(
-            netuid,
-            source,
-            GammaDeposit {
-                coldkey: backing.clone(),
-                balance,
-                daily_spend_cap: None,
-            },
-        );
-        ColdkeyGammaHotkeys::<Runtime>::insert(
-            netuid,
-            account,
-            BoundedVec::truncate_from((1..MAX_GAMMA_DEPOSITS).map(hotkey).collect()),
+            &backing,
+            subtensor_runtime_common::GammaBalance::from(1),
         );
     }
+    backing
 }

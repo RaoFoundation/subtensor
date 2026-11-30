@@ -9,9 +9,9 @@ address constant IGAMMA_ADDRESS = 0x0000000000000000000000000000000000000814;
 /// ignored when the flag is false.
 interface IGamma {
     /// Buys alpha on `netuid` with `amount` rao of the caller's TAO, burns it, and credits its
-    /// gamma to the caller's deposit at `hotkey`, which must have the given daily spend cap, or
-    /// opens with it; no cap means none. Fails below `minAmountOut` gamma. Returns the gamma
-    /// credited.
+    /// gamma to the caller's deposit at `hotkey`, which must have `dailySpendCap` when it is
+    /// given, or opens with it, or with no cap when it is not. Fails below `minAmountOut` gamma.
+    /// Returns the gamma credited.
     function mintGamma(
         bytes32 hotkey,
         uint16 netuid,
@@ -54,20 +54,22 @@ interface IGamma {
         uint64 dailySpendCap
     ) external;
 
-    /// Spends `amount` of the deposit whose hotkey is the caller at `service`, and adds it to
-    /// what the caller has spent there. Costs gas, unlike the native spend.
+    /// Spends `amount` of the deposit whose hotkey is the caller at `service`, at least 0.1
+    /// gamma unless it empties the deposit, and adds it to what the caller has spent there.
+    /// Costs gas, unlike the native spend.
     function spendGamma(bytes32 service, uint16 netuid, uint64 amount) external;
 
-    /// Moves up to `amount` gamma from the caller's balance to its deposit at `hotkey`, opening
-    /// one with no cap. Returns the gamma moved.
+    /// Moves up to `amount` gamma from the caller's balance to its deposit at `hotkey`: the
+    /// whole balance, or at least 0.1 gamma leaving at least as much. A hotkey with no deposit
+    /// opens one with no cap. Returns the gamma moved.
     function depositGamma(
         bytes32 hotkey,
         uint16 netuid,
         uint64 amount
     ) external returns (uint64 moved);
 
-    /// Moves up to `amount` gamma from the caller's deposit at `hotkey` to its balance. Returns
-    /// the gamma moved.
+    /// Moves up to `amount` gamma from the caller's deposit at `hotkey` to its balance: the
+    /// whole deposit, or at least 0.1 gamma leaving at least as much. Returns the gamma moved.
     function withdrawGamma(
         bytes32 hotkey,
         uint16 netuid,
@@ -76,8 +78,9 @@ interface IGamma {
 
     /// Sends exactly `amount` gamma from the caller's balance, or its deposit at
     /// `originHotkey`, to `destinationColdkey`'s balance, or its deposit at
-    /// `destinationHotkey`, opening one with no daily spend cap. Another coldkey opens one only
-    /// while the receiver holds fewer than 32 across subnets, and not during its coldkey swap.
+    /// `destinationHotkey`: at least 0.1 gamma, leaving none or at least as much. A deposit
+    /// that does not exist opens with no daily spend cap; another coldkey opens one only while
+    /// the receiver holds fewer than 32 across subnets, and not during its coldkey swap.
     function transferGamma(
         bytes32 destinationColdkey,
         bool hasOriginHotkey,
@@ -89,8 +92,9 @@ interface IGamma {
     ) external;
 
     /// Sets the service of the caller's hotkey on `netuid`: the url, at most 256 bytes, where
-    /// it describes its services. The hotkey needs a validator permit there, or must be the
-    /// subnet owner's hotkey with the caller the subnet owner. An empty url removes it.
+    /// it describes its services. For a nonempty url, the hotkey needs a validator permit
+    /// there, or must be the subnet owner's hotkey with the caller the subnet owner. An empty
+    /// url removes it.
     function setService(uint16 netuid, bytes32 hotkey, string calldata url) external;
 
     /// The deposit at `hotkey` and what its hotkey can spend from it now; `exists` is false
@@ -126,7 +130,7 @@ interface IGamma {
     function getService(
         uint16 netuid,
         bytes32 hotkey
-    ) external view returns (bool exists, string memory url);
+    ) external view returns (bool exists, bytes memory url);
 
     /// The gamma `hotkey` has spent at `service`.
     function getGammaSpent(
@@ -135,19 +139,22 @@ interface IGamma {
         bytes32 hotkey
     ) external view returns (uint64);
 
-    /// Whether gamma can be minted at all; a subnet also needs its own flag
-    /// (`ISubnet.getSubnetGammaEnabled`).
+    /// Whether gamma is on network-wide; whether it is on for a subnet is
+    /// `ISubnet.getSubnetGammaEnabled`.
     function getGammaEnabled() external view returns (bool);
 
-    /// The alpha burned, TAO value in rao and gamma `mintGamma` would mint for `amount` now.
-    /// Fails, with no return data, when the mint would fail.
+    /// The alpha burned, TAO value in rao and gamma `mintGamma` would mint for `amount` at the
+    /// subnet's current pool. Fails, with no return data, where the mint would, except that
+    /// only the mint checks the caller's TAO, the deposit and `minAmountOut`.
     function simMintGamma(
         uint16 netuid,
         uint64 amount
     ) external view returns (uint64 alpha, uint64 value, uint64 gamma);
 
     /// `alphaAmount` and the TAO value in rao and gamma of burning it now. Fails, with no
-    /// return data, when the mint would fail; it reads no stake.
+    /// return data, where the mint would, except that it reads no stake: the mint burns at most
+    /// the caller's stake and prices what it burns, and only the mint checks the deposit and
+    /// `minAmountOut`.
     function simMintGammaWithStake(
         uint16 netuid,
         uint64 alphaAmount

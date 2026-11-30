@@ -716,8 +716,8 @@ where
         ))
     }
 
-    /// Enable or disable gamma minting on the subnet. Callable by the subnet owner or root;
-    /// the root subnet is refused.
+    /// Enable or disable gamma minting on the subnet. Callable by the subnet owner; the root
+    /// subnet is refused.
     #[precompile::public("setSubnetGammaEnabled(uint16,bool)")]
     fn set_subnet_gamma_enabled(
         handle: &mut impl PrecompileHandle,

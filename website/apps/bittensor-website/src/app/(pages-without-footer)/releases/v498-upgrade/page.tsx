@@ -38,6 +38,21 @@ export default function Page() {
             <code>get_gamma_balances</code>. It has no storage migrations or parameter changes.
           </p>
           <p>
+            The{' '}
+            <Link className={styles.inline_link} href='/docs/guides/evm/precompiles/gamma'>
+              gamma precompile
+            </Link>{' '}
+            at <code>0x0000000000000000000000000000000000000814</code> lets EVM accounts and
+            contracts mint, hold, move, send and spend gamma, set services, and read deposits,
+            balances, spends and services, each call running as the caller&apos;s mapped account.{' '}
+            <code>ISubnet</code> adds <code>getSubnetGammaEnabled</code>,{' '}
+            <code>setSubnetGammaEnabled</code>, <code>getSubnetEmissionWeightsV2</code> and{' '}
+            <code>setSubnetEmissionWeightsV2</code>, and <code>PrecompileEnum</code> adds{' '}
+            <code>Gamma</code>. Registering a hashed account&apos;s EVM alias moves the gamma
+            balances of the address&apos;s previous mapped account to the registered account, and
+            is refused while that mapped account owns a gamma deposit.
+          </p>
+          <p>
             V498 raises the runtime spec version from <strong>497</strong> to <strong>498</strong>.
             The transaction version stays at <strong>2</strong>. Once the upgrade activates, refresh
             the runtime metadata and rebuild signing payloads prepared under earlier versions.

@@ -317,11 +317,12 @@ interface ISubnet {
     /// Set entries of the subnet's `[burn, recycle, owner, validator, miner]`
     /// emission weight vector. `uids` names the slots, `values` their new
     /// shares as `uint64 / type(uint64).max`; omitted slots keep their value.
-    /// Rules: burn = 0, recycle = 0, owner <= 33% (lease-created >= 18%),
-    /// validator <= 50%, miner >= 33%, sum = max. Root is paid its baseline
-    /// share of emission (default validator share, global TaoWeight) off the
-    /// top of the validator slot every block; reverts if the new validator
-    /// share is at or below that baseline.
+    /// Rules: burn + recycle <= 33%, owner <= 33% (lease-created >= 18%),
+    /// validator <= 50%, miner >= 33%, and the five slots plus the subnet's
+    /// gamma shares sum to max. Root is paid its baseline share of emission
+    /// (default validator share, global TaoWeight) off the top of the
+    /// validator slot every block; reverts if the new validator share is at
+    /// or below that baseline.
     function setSubnetEmissionWeights(
         uint16 netuid,
         uint16[] calldata uids,
@@ -347,8 +348,8 @@ interface ISubnet {
         uint16[] calldata gammaNetuids,
         uint64[] calldata gammaShares
     ) external;
-    /// Enable or disable gamma minting on the subnet. Callable by root or the
-    /// subnet owner; the root subnet is refused.
+    /// Enable or disable gamma minting on the subnet. Callable by the subnet
+    /// owner; the root subnet is refused.
     function setSubnetGammaEnabled(uint16 netuid, bool enabled) external;
     function setOwnerImmuneNeuronLimit(
         uint16 netuid,

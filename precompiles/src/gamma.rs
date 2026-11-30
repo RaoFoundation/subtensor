@@ -10,7 +10,7 @@ use pallet_evm::{
 };
 use pallet_subtensor::weights::WeightInfo;
 use precompile_utils::EvmResult;
-use precompile_utils::prelude::BoundedString;
+use precompile_utils::prelude::{BoundedString, UnboundedBytes};
 use sp_core::H256;
 use sp_runtime::DispatchError;
 use sp_runtime::traits::{AsSystemOriginSigner, Dispatchable};
@@ -273,7 +273,8 @@ where
         netuid: u16,
         hotkey: H256,
     ) -> EvmResult<(bool, H256, u64, bool, u64, u64)> {
-        handle.record_db_reads::<R>(1)?;
+        // GammaDeposits + System::Number reads
+        handle.record_db_reads::<R>(2)?;
         Ok(
             match pallet_subtensor::Pallet::<R>::get_gamma_deposit(
                 NetUid::from(netuid),
@@ -352,10 +353,7 @@ where
         handle: &mut impl PrecompileHandle,
         netuid: u16,
         hotkey: H256,
-    ) -> EvmResult<(
-        bool,
-        BoundedString<ConstU32<{ pallet_subtensor::MAX_SERVICE_URL_LEN }>>,
-    )> {
+    ) -> EvmResult<(bool, UnboundedBytes)> {
         handle.record_db_reads::<R>(1)?;
         let service = pallet_subtensor::Services::<R>::get(
             NetUid::from(netuid),
@@ -363,9 +361,7 @@ where
         );
         Ok((
             service.is_some(),
-            service
-                .map_or_else(Vec::new, |service| service.url.into_inner())
-                .into(),
+            UnboundedBytes::from(service.map_or_else(Vec::new, |service| service.url.into_inner())),
         ))
     }
 
@@ -966,7 +962,7 @@ mod tests {
             returns(caller, mint(&api_key, TAO, Some(TAO)), sim_mint(TAO));
             let held = deposit(&api_key).unwrap().balance.to_u64();
             read(deposit_view())
-                .expect_cost(RuntimeHelper::<Runtime>::db_read_gas_cost())
+                .expect_cost(RuntimeHelper::<Runtime>::db_read_gas_cost().saturating_mul(2))
                 .execute_returns((true, h256(&coldkey), held, true, TAO, TAO));
             read(hotkeys_view()).execute_returns(vec![h256(&api_key)]);
         });
@@ -984,7 +980,7 @@ mod tests {
             pallet_subtensor::SubnetOwnerHotkey::<Runtime>::insert(netuid, &hotkey);
             pallet_subtensor::Owner::<Runtime>::insert(&hotkey, &owner);
             pallet_subtensor::Pallet::<Runtime>::append_neuron(netuid, &hotkey, 0);
-            let set = |url: &str| {
+            let set = |url: &[u8]| {
                 encode_with_selector(
                     selector_u32("setService(uint16,bytes32,string)"),
                     (
@@ -996,7 +992,7 @@ mod tests {
                     ),
                 )
             };
-            let get = |exists: bool, url: &str| {
+            let get = |exists: bool, url: &[u8]| {
                 precompiles::<GammaPrecompile<Runtime>>()
                     .prepare_test(
                         caller,
@@ -1008,23 +1004,20 @@ mod tests {
                     )
                     .with_static_call(true)
                     .expect_cost(RuntimeHelper::<Runtime>::db_read_gas_cost())
-                    .execute_returns((
-                        exists,
-                        BoundedString::<ConstU32<{ pallet_subtensor::MAX_SERVICE_URL_LEN }>>::from(
-                            url,
-                        ),
-                    ));
+                    .execute_returns((exists, UnboundedBytes::from(url)));
             };
 
-            call(caller, set("https://service.example"));
-            get(true, "https://service.example");
+            call(caller, set(b"https://service.example"));
+            get(true, b"https://service.example");
+            call(caller, set(&[0xff]));
+            get(true, &[0xff]);
             refused(
                 addr_from_index(0x6008),
-                set("https://other.example"),
+                set(b"https://other.example"),
                 "NonAssociatedColdKey",
             );
-            call(caller, set(""));
-            get(false, "");
+            call(caller, set(b""));
+            get(false, b"");
         });
     }
 
