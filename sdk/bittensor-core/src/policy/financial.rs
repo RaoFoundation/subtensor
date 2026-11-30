@@ -953,7 +953,7 @@ pub(crate) fn evaluate(operation: &str, input: Value) -> Result<Value> {
             object(&json!({
                 "GAMMA_UNITS": "1000000000", "MAX_GAMMA_SPENDS": 512,
                 "MAX_GAMMA_DEPOSITS": 64, "MAX_SERVICE_URL_BYTES": 256,
-                "ROOT_CLAIM_MAX_WORK": 256, "ROOT_CLAIM_HOTKEY_WORK": 130,
+                "ROOT_CLAIM_MAX_WORK": 256, "ROOT_CLAIM_HOTKEY_WORK": 258,
                 "ROOT_CLAIM_FEE_ALLOWANCE": 4, "MAX_AUTHORIZED_ORDERS": 8,
                 "MIN_INDEX_NAV_TAO": 0.1, "BLOCKS_PER_DAY": 7200
             }))?
