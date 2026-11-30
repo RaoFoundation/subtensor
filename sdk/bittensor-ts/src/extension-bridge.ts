@@ -1,8 +1,10 @@
 /** Node loopback bridge for signing with the same browser extension protocol as Python. */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createServer, type Server } from 'node:http'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
-import { EXTENSION_BRIDGE_HTML } from './extension-page'
+import { EXTENSION_BRIDGE_HTML, EXTENSION_BRIDGE_SCRIPT_HASH } from './extension-page'
 import { ExtensionSigner, type ExtensionAccount } from './external-signers'
 
 export const DEFAULT_BRIDGE_HOST = '127.0.0.1'
@@ -51,12 +53,18 @@ export class BridgeServer {
   get browserConnected(): boolean { return this.browser?.readyState === WebSocket.OPEN }
   async start(options: { openBrowser?: (url: string) => void | Promise<void> } = {}): Promise<void> {
     if (!this.http) {
+      const walletModule = readFileSync(join(__dirname, 'extension-dapp.js'))
       const http = createServer((request, response) => {
         if (request.headers.host !== new URL(this.httpUrl).host) { response.writeHead(403).end('Invalid host'); return }
         const path = requestPath(request.url, this.httpUrl)
         if (path == null) { response.writeHead(400).end('Invalid request target'); return }
+        if (request.method === 'GET' && path === '/extension-dapp.js') {
+          response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' }).end(walletModule)
+          return
+        }
         if (request.method !== 'GET' || !['/', '/index.html'].includes(path)) { response.writeHead(404).end('Not Found'); return }
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' }).end(EXTENSION_BRIDGE_HTML)
+        const policy = `default-src 'none'; script-src 'self' '${EXTENSION_BRIDGE_SCRIPT_HASH}'; connect-src ${this.wsUrl}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`
+        response.writeHead(200, { 'Content-Security-Policy': policy, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' }).end(EXTENSION_BRIDGE_HTML)
       })
       const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false })
       http.on('upgrade', (request, socket, head) => {

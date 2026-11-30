@@ -705,6 +705,40 @@ async function runBrowserPage(chromePath, url, mode) {
   }
 }
 
+async function runWalletBridge(chromePath) {
+  const { BridgeServer } = require('../dist/extension-bridge')
+  const { Keypair } = require('../dist')
+  const address = Keypair.fromUri('//Alice').ss58Address
+  const bridge = new BridgeServer({ port: 0, requestTimeoutMs: 10000 })
+  let chrome, client
+  try {
+    await bridge.start()
+    chrome = launchChrome(chromePath, 'about:blank')
+    client = cdp(await pageWebSocketUrl(await chrome.devtools))
+    await client.ready
+    await client.send('Network.enable')
+    await client.send('Page.enable')
+    await client.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      window.injectedWeb3 = { fixture: { version: '1', enable: async () => ({
+        accounts: { get: async () => [{ address: ${JSON.stringify(address)}, type: 'sr25519' }] },
+        signer: { signRaw: async ({ data }) => ({ signature: data }) },
+      }) } }
+    ` })
+    await client.send('Page.navigate', { url: bridge.browserUrl })
+    await bridge.waitUntilReady(10000)
+    const { accounts } = await bridge.request('accounts.list', {})
+    assert.equal(accounts[0]?.address, address)
+    assert.deepEqual(await bridge.request('bytes.sign', { address, data: '0x1234' }), { signature: '0x1234' })
+    const requests = client.events.filter(e => e.method === 'Network.requestWillBeSent').map(e => new URL(e.params.request.url))
+    assert.ok(requests.some(url => url.pathname === '/extension-dapp.js'))
+    for (const url of requests) assert.equal(url.origin, new URL(bridge.httpUrl).origin)
+  } finally {
+    client?.close()
+    await stopChrome(chrome?.child)
+    await bridge.stop()
+  }
+}
+
 async function removeTmp() {
   let lastError
   for (let attempt = 0; attempt < 50; attempt += 1) {
@@ -737,7 +771,8 @@ async function main() {
     await runBrowserPage(chromePath, new URL('/custom.html', served.url).href, 'custom')
     await runBrowserPage(chromePath, new URL('/default.html', served.url).href, 'default')
     await runBrowserPage(chromePath, new URL('/package.html', served.url).href, 'package')
-    console.log('Chromium smoke passed: custom, default and package loaders; all wallet profiles')
+    await runWalletBridge(chromePath)
+    console.log('Chromium smoke passed: offline wallet bridge; custom, default and package loaders; all wallet profiles')
   } finally {
     server?.close()
     await removeTmp()

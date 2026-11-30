@@ -60,8 +60,9 @@
   },
   "scripts": {
     "build:native": "napi build --manifest-path native/Cargo.toml --output-dir . --platform --release --all-features --js native.cjs --dts native.generated.d.ts",
+    "build:bridge": "esbuild scripts/extension-dapp.mjs --bundle --platform=browser --format=esm --minify --outfile=dist/extension-dapp.js",
     "build:wasm": "wasm-pack build ../bittensor-core-wasm --target bundler --out-dir ../bittensor-ts/dist/wasm --out-name bittensor_core_wasm",
-    "build:ts": "tsc -p tsconfig.json && node scripts/generate-esm.cjs",
+    "build:ts": "tsc -p tsconfig.json && node scripts/generate-esm.cjs && npm run build:bridge",
     "build": "npm run build:native && npm run check:policy-catalog && npm run build:ts && npm run build:wasm && npm run check:binding-parity",
     "check": "npm run build && npm test",
     "test": "node --test test/*.test.cjs && node scripts/browser-smoke.cjs",
@@ -80,6 +81,7 @@
   },
   "devDependencies": {
     "@napi-rs/cli": "3.7.2",
+    "@polkadot/extension-dapp": "0.46.9",
     "@types/node": "22.15.0",
     "@types/ws": "8.18.2",
     "esbuild": "0.28.1",
