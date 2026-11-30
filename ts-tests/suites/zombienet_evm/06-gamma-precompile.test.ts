@@ -193,7 +193,7 @@ describeSuite({
                 const hotkey = generateKeyringPair("sr25519");
                 const balanceBefore = await getGammaBalance(api, netuid, walletSs58);
 
-                await send(gammaPrecompile.depositGamma(hotkey.publicKey, netuid, gamma(3)));
+                await send(gammaPrecompile.depositGamma(hotkey.publicKey, netuid, gamma(3), false, 0));
 
                 const deposit = await gammaPrecompile.getGammaDeposit(netuid, hotkey.publicKey);
                 expect(deposit.exists).toBe(true);
@@ -220,7 +220,7 @@ describeSuite({
             test: async () => {
                 const origin = generateKeyringPair("sr25519");
                 const destination = generateKeyringPair("sr25519");
-                await send(gammaPrecompile.depositGamma(origin.publicKey, netuid, gamma(2)));
+                await send(gammaPrecompile.depositGamma(origin.publicKey, netuid, gamma(2), false, 0));
 
                 await send(gammaPrecompile.moveGamma(origin.publicKey, destination.publicKey, netuid, gamma(2)));
 
@@ -288,7 +288,7 @@ describeSuite({
             test: async () => {
                 // The second wallet's account is the hotkey of a deposit the first wallet owns.
                 const hotkeyPublicKey = convertH160ToPublicKey(ethWallet2.address);
-                await send(gammaPrecompile.depositGamma(hotkeyPublicKey, netuid, gamma(1)));
+                await send(gammaPrecompile.depositGamma(hotkeyPublicKey, netuid, gamma(1), false, 0));
 
                 const asHotkey = gammaPrecompile.connect(ethWallet2) as ethers.Contract;
                 await send(asHotkey.spendGamma(ownerHotkey.publicKey, netuid, gamma(1)));

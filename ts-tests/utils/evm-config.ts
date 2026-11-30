@@ -888,6 +888,16 @@ export const IGammaABI = [
                 name: "amount",
                 type: "uint64",
             },
+            {
+                internalType: "bool",
+                name: "hasDailySpendCap",
+                type: "bool",
+            },
+            {
+                internalType: "uint64",
+                name: "dailySpendCap",
+                type: "uint64",
+            },
         ],
         name: "depositGamma",
         outputs: [

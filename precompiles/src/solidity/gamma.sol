@@ -59,13 +59,16 @@ interface IGamma {
     /// Costs gas, unlike the native spend.
     function spendGamma(bytes32 service, uint16 netuid, uint64 amount) external;
 
-    /// Moves up to `amount` gamma from the caller's balance to its deposit at `hotkey`: the
-    /// whole balance, or at least 0.1 gamma leaving at least as much. A hotkey with no deposit
-    /// opens one with no cap. Returns the gamma moved.
+    /// Moves up to `amount` gamma from the caller's balance to its deposit at `hotkey`, which
+    /// must have `dailySpendCap` when it is given, or opens with it, or with no cap when it is
+    /// not. The amount is the whole balance, or at least 0.1 gamma leaving at least as much.
+    /// Returns the gamma moved.
     function depositGamma(
         bytes32 hotkey,
         uint16 netuid,
-        uint64 amount
+        uint64 amount,
+        bool hasDailySpendCap,
+        uint64 dailySpendCap
     ) external returns (uint64 moved);
 
     /// Moves up to `amount` gamma from the caller's deposit at `hotkey` to its balance: the

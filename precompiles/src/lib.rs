@@ -742,7 +742,7 @@ mod address_and_selector_tests {
             "closeGammaDeposit(bytes32,uint16)",
             "setGammaDepositDailySpendCap(bytes32,uint16,bool,uint64)",
             "spendGamma(bytes32,uint16,uint64)",
-            "depositGamma(bytes32,uint16,uint64)",
+            "depositGamma(bytes32,uint16,uint64,bool,uint64)",
             "withdrawGamma(bytes32,uint16,uint64)",
             "transferGamma(bytes32,bool,bytes32,bool,bytes32,uint16,uint64)",
             "setService(uint16,bytes32,string)",

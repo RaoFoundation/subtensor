@@ -288,7 +288,7 @@ _GAMMA_PARAMS: dict[str, frozenset[str]] = {
     "moveGamma": frozenset({"amount"}),
     "setGammaDepositDailySpendCap": frozenset({"dailySpendCap"}),
     "spendGamma": frozenset({"amount"}),
-    "depositGamma": frozenset({"amount"}),
+    "depositGamma": frozenset({"amount", "dailySpendCap"}),
     "withdrawGamma": frozenset({"amount"}),
     "transferGamma": frozenset({"amount"}),
 }

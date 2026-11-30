@@ -187,8 +187,11 @@ class TestPrecompileEncoding:
             ),
             (
                 "depositGamma",
-                [BOB_HOT, 1, 2_500_000_000],
-                {"amount": "2,500,000,000 (= 2.500000000 gamma)"},
+                [BOB_HOT, 1, 2_500_000_000, True, 1_000_000_000],
+                {
+                    "amount": "2,500,000,000 (= 2.500000000 gamma)",
+                    "dailySpendCap": "1,000,000,000 (= 1.000000000 gamma)",
+                },
             ),
             (
                 "withdrawGamma",

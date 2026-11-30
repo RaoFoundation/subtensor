@@ -183,12 +183,14 @@ where
         )
     }
 
-    #[precompile::public("depositGamma(bytes32,uint16,uint64)")]
+    #[precompile::public("depositGamma(bytes32,uint16,uint64,bool,uint64)")]
     fn deposit_gamma(
         handle: &mut impl PrecompileHandle,
         hotkey: H256,
         netuid: u16,
         amount: u64,
+        has_daily_spend_cap: bool,
+        daily_spend_cap: u64,
     ) -> EvmResult<u64> {
         dispatch_credit::<R>(
             handle,
@@ -198,6 +200,7 @@ where
                 hotkey: hotkey.0.into(),
                 netuid: netuid.into(),
                 amount: GammaBalance::from(amount),
+                daily_spend_cap: has_daily_spend_cap.then_some(GammaBalance::from(daily_spend_cap)),
             },
         )
     }
@@ -632,8 +635,8 @@ mod tests {
             returns(
                 caller,
                 encode_with_selector(
-                    selector_u32("depositGamma(bytes32,uint16,uint64)"),
-                    (h256(&api_key), NETUID_U16, u64::MAX),
+                    selector_u32("depositGamma(bytes32,uint16,uint64,bool,uint64)"),
+                    (h256(&api_key), NETUID_U16, u64::MAX, false, 0_u64),
                 ),
                 minted,
             );
@@ -715,6 +718,22 @@ mod tests {
                 topped.balance.to_u64(),
             );
             assert_eq!(deposit(&api_key), None);
+
+            // A deposit opens with the cap given, and one naming another cap is refused.
+            let deposit_naming = |cap: u64| {
+                encode_with_selector(
+                    selector_u32("depositGamma(bytes32,uint16,uint64,bool,uint64)"),
+                    (h256(&api_key), NETUID_U16, TAO, true, cap),
+                )
+            };
+            returns(caller, deposit_naming(TAO), TAO);
+            assert_eq!(cap(&api_key), Some(TAO));
+            refused(
+                caller,
+                deposit_naming(2 * TAO),
+                "GammaDepositDailySpendCapMismatch",
+            );
+            assert_eq!(cap(&api_key), Some(TAO));
         });
     }
 
