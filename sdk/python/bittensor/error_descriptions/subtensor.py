@@ -653,9 +653,9 @@ DESCRIPTIONS: dict[str, str] = {
         "serve, children or take changes), or the gamma deposit at the hotkey belongs to "
         "another coldkey. Check the hotkey's `Owner` (`btcli wallet registrations`) or the "
         "gamma deposit's coldkey (`btcli gamma show`), and sign with the coldkey that owns it. A "
-        "gamma transfer whose destination hotkey holds another coldkey's deposit, or is another "
-        "coldkey's hotkey, fails the same way; send to the receiver's balance or one of its "
-        "deposits."
+        "gamma transfer whose destination hotkey holds another coldkey's deposit, or holds none "
+        "and is another coldkey's hotkey, fails the same way; send to the receiver's balance or "
+        "one of its deposits."
     ),
     "NotEnoughAlphaOutToRecycle": (
         "A recycle or burn of alpha requested more than the subnet's outstanding alpha supply. "

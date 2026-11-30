@@ -107,7 +107,7 @@ def _own_deposit_blocks(deposit: Optional[dict], signer: str, hotkey_ss58: str) 
     """What stops the signer acting on the deposit at ``hotkey_ss58`` as its owner."""
     if deposit is None:
         return [f"there is no gamma deposit at {hotkey_ss58} on this subnet"]
-    if str(deposit["coldkey"]) != signer:
+    if _account(str(deposit["coldkey"])) != _account(signer):
         return [f"the gamma deposit at {hotkey_ss58} belongs to another coldkey"]
     return []
 
@@ -157,7 +157,7 @@ async def _mint_preflight(
     alpha, value, gamma = await quote
     deposit = await _deposit(substrate, intent.netuid, intent.hotkey_ss58)
     cap = _cap_units(intent.daily_spend_cap_gamma)
-    if deposit is not None and str(deposit["coldkey"]) != signer:
+    if deposit is not None and _account(str(deposit["coldkey"])) != _account(signer):
         preview.blocks.append(
             f"the gamma deposit at {intent.hotkey_ss58} belongs to another coldkey; "
             "mint to a fresh hotkey"
@@ -827,13 +827,12 @@ class TransferGamma(Intent):
         if self.destination_hotkey_ss58 is not None:
             return warnings
         dest = self.dest_coldkey_ss58
-        is_hotkey, deposit = await asyncio.gather(
-            _new_deposit_blocks(substrate, dest, dest),
-            _deposit(substrate, self.netuid, dest),
-        )
-        if is_hotkey:
+        if await _new_deposit_blocks(substrate, dest, dest):
             warning = f"{dest} is a hotkey: the gamma goes to a balance only its key can move"
-            if deposit is not None:
+            deposit = await _deposit(substrate, self.netuid, dest)
+            if deposit is not None and not await _new_deposit_blocks(
+                substrate, dest, str(deposit["coldkey"])
+            ):
                 warning += (
                     f". To credit its deposit, send to {deposit['coldkey']} with {dest} as the "
                     "destination hotkey"

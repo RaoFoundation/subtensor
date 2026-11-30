@@ -676,11 +676,13 @@ class TestDepositPreviews:
             (None, None, False),
             (SIGNER, None, True),
             (SIGNER, _deposit(), True),
+            (SIGNER, _deposit(coldkey=ALICE), True),
             (None, _deposit(), False),
             (BOB, _deposit(coldkey=BOB), False),
         ],
-        ids=["coldkey", "hotkey", "hotkey-deposit", "anothers-deposit", "own-address"],
-    )
+        ids=["coldkey", "hotkey", "hotkey-deposit", "older-deposit", "anothers-deposit",
+             "own-address"],
+    )  # fmt: skip
     @pytest.mark.asyncio
     async def test_transfer_warns_when_the_receiver_is_a_hotkey(self, owner, deposit, warned):
         sub = FakeSubstrate()
@@ -688,8 +690,9 @@ class TestDepositPreviews:
         sub.seed("SubtensorModule", "GammaDeposits", [1, BOB], deposit)
         warnings = await build("transfer_gamma", TRANSFER).warnings(sub, SIGNER)
         assert bool(warnings) is warned
-        # Only a deposit there can be credited instead, through its coldkey.
-        assert ("send to" in " ".join(warnings)) is (warned and deposit is not None)
+        # Only a deposit there its owner holds can be credited instead, through its coldkey.
+        credited = warned and deposit is not None and deposit["coldkey"] == owner
+        assert ("send to" in " ".join(warnings)) is credited
 
     @pytest.mark.parametrize("op", ["withdraw_gamma", "transfer_gamma"])
     @pytest.mark.parametrize("amount", [1, 0.5])
@@ -910,6 +913,17 @@ async def test_transfer_compares_account_ids_across_ss58_prefixes():
     assert not await build("transfer_gamma", to_deposit).blocks(sub, SIGNER)
     to_self = {**TRANSFER, "dest_coldkey_ss58": ss58_encode(ss58_decode(SIGNER), 0)}
     assert await build("transfer_gamma", to_self).blocks(sub, SIGNER)
+
+
+@pytest.mark.asyncio
+async def test_own_deposit_compares_account_ids_across_ss58_prefixes():
+    from bittensor.sp_core import ss58_decode
+
+    sub = FakeSubstrate()
+    owner = ss58_encode(ss58_decode(SIGNER), 0)
+    sub.seed("SubtensorModule", "GammaDeposits", [1, BOB_HOT], _deposit(coldkey=owner, balance=RAO))
+    assert not await build("withdraw_gamma", {**DEPOSIT, "amount_gamma": 1}).blocks(sub, SIGNER)
+    assert not (await build("mint_gamma", MINT).preflight(sub, SIGNER, SIGNER)).blocks
 
 
 @pytest.mark.parametrize(

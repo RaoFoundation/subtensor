@@ -770,11 +770,17 @@ impl<T: Config> Pallet<T> {
             amount.to_u64() >= crate::MIN_GAMMA_AMOUNT,
             Error::<T>::AmountTooLow
         );
-        if let Some(hotkey) = &destination_hotkey
-            && coldkey != destination_coldkey
-            && !GammaDeposits::<T>::contains_key(netuid, hotkey)
-        {
-            Self::ensure_third_party_gamma_deposit_can_open(&destination_coldkey)?;
+        if let Some(hotkey) = &destination_hotkey {
+            match GammaDeposits::<T>::get(netuid, hotkey) {
+                Some(deposit) => ensure!(
+                    deposit.coldkey == destination_coldkey,
+                    Error::<T>::NonAssociatedColdKey
+                ),
+                None if coldkey != destination_coldkey => {
+                    Self::ensure_third_party_gamma_deposit_can_open(&destination_coldkey)?
+                }
+                None => {}
+            }
         }
         let closes = match &origin_hotkey {
             Some(hotkey) => {

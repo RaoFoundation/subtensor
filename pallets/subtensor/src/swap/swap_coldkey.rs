@@ -773,6 +773,12 @@ impl<T: Config> Pallet<T> {
         work.dest_locks = dest_locks;
         let (gamma_deposits, destination_gamma_deposits, gamma_deposits_fit) =
             Self::coldkey_swap_gamma_deposits(old_coldkey, new_coldkey);
+        // Per subnet: the subnet list and both coldkeys' index lengths, then the subnet list
+        // and the destination's gamma balance.
+        let gamma_reads = |per_subnet: u64| {
+            T::DbWeight::get()
+                .reads(u64::from(TotalNetworks::<T>::get()).saturating_mul(per_subnet))
+        };
         work.gamma_deposits = gamma_deposits;
         work.destination_gamma_deposits = destination_gamma_deposits;
         // Counting the destination's deposits too keeps every coldkey within one swap. A
@@ -790,13 +796,13 @@ impl<T: Config> Pallet<T> {
         {
             // Retain this scan — do not re-walk storage for the failure weight.
             return Err((
-                Self::coldkey_swap_failed_weight(Some(work), false),
+                Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(3)),
                 Error::<T>::ColdkeySwapTooHeavy,
             ));
         }
         if !gamma_deposits_fit {
             return Err((
-                Self::coldkey_swap_failed_weight(Some(work), false),
+                Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(3)),
                 Error::<T>::TooManyGammaDeposits,
             ));
         }
@@ -819,7 +825,7 @@ impl<T: Config> Pallet<T> {
             || work.registration_queue_scan > crate::MAX_COLDKEY_SWAP_REGISTRATION_QUEUE_SCAN
         {
             return Err((
-                Self::coldkey_swap_failed_weight(Some(work), false),
+                Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(5)),
                 Error::<T>::ColdkeySwapTooHeavy,
             ));
         }
@@ -861,9 +867,8 @@ impl<T: Config> Pallet<T> {
 
     /// Weight of the stake work a failed coldkey swap did, on top of the benchmarked base
     /// the dispatch adds: nothing but the pre-check reads when refused before the scan,
-    /// the admission scan (hotkeys, positions, dest locks, gamma deposits and balances on
-    /// every subnet, registration queue) when refused before commit, and the admitted work
-    /// when a later step rolled it back.
+    /// the admission scan (hotkeys, positions, dest locks, registration queue) when
+    /// refused before commit, and the admitted work when a later step rolled it back.
     fn coldkey_swap_failed_weight(work: Option<ColdkeySwapWork>, admitted: bool) -> Weight {
         let precheck = T::DbWeight::get()
             .reads(4)
@@ -880,7 +885,6 @@ impl<T: Config> Pallet<T> {
                         .saturating_add(u64::from(work.positions))
                         .saturating_add(u64::from(work.dest_locks).saturating_mul(3))
                         .saturating_add(u64::from(work.registration_queue_scan))
-                        .saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(5))
                         .saturating_add(2),
                 ),
             ),

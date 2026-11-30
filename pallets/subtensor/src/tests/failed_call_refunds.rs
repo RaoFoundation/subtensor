@@ -521,6 +521,11 @@ fn swap_coldkey_refused_for_gamma_deposits_pays_the_scan_it_did() {
                 .saturating_add(done)
                 .all_lt(SubtensorModule::swap_coldkey_declared_weight())
         );
+        // One more subnet is those three reads more.
+        add_dynamic_network(&U256::from(2002), &U256::from(2001));
+        let (more, _) =
+            SubtensorModule::do_swap_coldkey_tracked(&old, &new).expect_err("too many deposits");
+        assert_eq!(more, done.saturating_add(db.reads(3)));
     });
 }
 
