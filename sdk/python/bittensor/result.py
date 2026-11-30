@@ -375,8 +375,8 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
     "NonAssociatedColdKey": (
         "sign with the coldkey that owns the hotkey (`btcli wallet registrations`) or its "
         "gamma deposit (`btcli gamma show`); a gamma transfer whose destination hotkey holds "
-        "another coldkey's deposit, or is another coldkey's hotkey, fails the same way: send to "
-        "the receiver's balance or one of its deposits"
+        "another coldkey's deposit, or holds none and is another coldkey's hotkey, fails the "
+        "same way: send to the receiver's balance or one of its deposits"
     ),
     "TaoUsdPriceUnavailable": (
         "the TAO/USD price is missing or over 300 blocks old; check `btcli query tao-usd-price` "

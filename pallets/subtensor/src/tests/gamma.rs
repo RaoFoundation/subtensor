@@ -2278,6 +2278,12 @@ fn transfer_gamma_refusals() {
             transfer(netuid, alice, bob, GAMMA, None, Some(HOTKEY + 1)),
             Error::<Test>::NonAssociatedColdKey
         );
+        // Also when it is the source and the transfer empties it.
+        assert_ok!(deposit_to(netuid, alice, 5_000, GAMMA));
+        assert_noop!(
+            transfer(netuid, alice, bob, GAMMA, Some(5_000), Some(5_000)),
+            Error::<Test>::NonAssociatedColdKey
+        );
         // The same source and destination.
         assert_noop!(
             transfer(netuid, alice, alice, GAMMA, None, None),
