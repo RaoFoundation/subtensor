@@ -5,8 +5,9 @@ import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'The V498 Upgrade: Gamma Balances and Transfers',
-  description: 'Runtime spec 498 lets coldkeys hold gamma outside a deposit and send it to each other.',
+  title: 'The V498 Upgrade: Gamma Balances, Transfers and Hotkey Swaps',
+  description:
+    'Runtime spec 498 lets coldkeys hold gamma outside a deposit and send it to each other; validators recommit pending weights after a hotkey swap.',
   alternates: {canonical: '/releases/v498-upgrade'},
 };
 
@@ -17,7 +18,7 @@ export default function Page() {
         <section className={styles.title_section}>
           <h1 className={styles.paper_title}>The V498 Upgrade</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
-            Gamma balances and transfers · Proposed upgrade
+            Gamma balances and transfers · hotkey swaps · Proposed upgrade
           </p>
         </section>
 
@@ -59,6 +60,20 @@ export default function Page() {
               V497 release notes
             </Link>{' '}
             for the Python SDK release and the sudo signing safeguards carried forward.
+          </p>
+        </section>
+        <section className={styles.section} id='validator-hotkey-swaps'>
+          <h2 className={styles.subtitle}>Recommit pending weights after a hotkey swap</h2>
+          <p>
+            Once V498 activates, a successful hotkey swap discards pending hash-based weight
+            commitments signed by the old hotkey on each subnet affected by the swap. A
+            subnet-scoped swap leaves commitments on other subnets intact. The swap also preserves
+            commitments already signed by the replacement hotkey.
+          </p>
+          <p>
+            For each affected subnet and mechanism where you still want to publish a pending update,
+            submit a fresh commitment signed by the replacement hotkey. Reveal the weights during
+            the new commitment’s reveal window. The old commitment cannot be revealed.
           </p>
         </section>
       </FadeInWrapper>
