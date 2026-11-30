@@ -319,63 +319,6 @@ jobs:
         with:
           node-version-file: ts-tests/.nvmrc
 
-      - name: Install browser for bittensor-ts browser tests
-        run: |
-          set -euo pipefail
-
-          resolve_chrome() {
-            for candidate in "${CHROME_BIN:-}" "${CHROMIUM_BIN:-}" chromium chromium-browser google-chrome google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /snap/bin/chromium /opt/google/chrome/chrome; do
-              [ -n "$candidate" ] || continue
-              resolved=""
-              if [ -x "$candidate" ]; then
-                resolved="$candidate"
-              elif resolved="$(command -v "$candidate" 2>/dev/null)"; then
-                :
-              fi
-              if [ -n "$resolved" ] && "$resolved" --version >/dev/null 2>&1; then
-                printf '%s\n' "$resolved"
-                return 0
-              fi
-            done
-            return 1
-          }
-
-          install_google_chrome() {
-            arch="$(dpkg --print-architecture)"
-            if [ "$arch" != "amd64" ]; then
-              echo "::error::No supported non-snap browser installer is configured for architecture $arch"
-              return 1
-            fi
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends \
-              -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-              ca-certificates curl gnupg
-            sudo install -m 0755 -d /etc/apt/keyrings
-            curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
-              | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/google-linux-signing-keyring.gpg
-            sudo chmod 0644 /etc/apt/keyrings/google-linux-signing-keyring.gpg
-            echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/google-linux-signing-keyring.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
-              | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends \
-              -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
-              google-chrome-stable
-          }
-
-          if ! chrome_bin="$(resolve_chrome)"; then
-            if ! install_google_chrome; then
-              echo "::error::Unable to install a runnable browser for bittensor-ts browser tests"
-              exit 1
-            fi
-            if ! chrome_bin="$(resolve_chrome)"; then
-              echo "::error::Browser install completed but no runnable executable was found"
-              exit 1
-            fi
-          fi
-
-          "$chrome_bin" --version
-          echo "CHROME_BIN=$chrome_bin" >> "$GITHUB_ENV"
-
       - name: Install wasm-pack
         run: |
           contract=/etc/fireactions-runner-image/image-contract.env
@@ -391,10 +334,11 @@ jobs:
           echo "$RUNNER_TEMP/wasm-pack/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/wasm-pack/bin/wasm-pack" --version
 
-      - name: Build and test bittensor-ts
+      - name: Build and test bittensor-ts (Node)
         run: |
           npm --prefix sdk/bittensor-ts ci
-          npm --prefix sdk/bittensor-ts run check
+          npm --prefix sdk/bittensor-ts run build
+          node --test sdk/bittensor-ts/test/*.test.cjs
 
       - name: Report SDK compiler cache
         if: always()
@@ -416,6 +360,9 @@ jobs:
             "${native_bins[@]}"
           tar -tzf "$RUNNER_TEMP/bittensor-ts-build.tar.gz" > "$RUNNER_TEMP/bittensor-ts-build.files"
           grep -qx 'dist/index.js' "$RUNNER_TEMP/bittensor-ts-build.files"
+          grep -qx 'dist/browser.mjs' "$RUNNER_TEMP/bittensor-ts-build.files"
+          grep -qx 'dist/extension-dapp.js' "$RUNNER_TEMP/bittensor-ts-build.files"
+          grep -qx 'dist/wasm/bittensor_core_wasm_bg.wasm' "$RUNNER_TEMP/bittensor-ts-build.files"
           grep -qx 'native.cjs' "$RUNNER_TEMP/bittensor-ts-build.files"
 
       - name: Upload bittensor-ts build
@@ -424,6 +371,66 @@ jobs:
           name: bittensor-ts
           path: ${{ runner.temp }}/bittensor-ts-build.tar.gz
           if-no-files-found: error
+
+  # Run Chromium smoke tests on GitHub's maintained ubuntu-latest runner image,
+  # which preinstalls Chrome/Chromium, instead of installing third-party browser
+  # packages on self-hosted Rust builders.
+  test-bittensor-ts-browser:
+    name: bittensor-ts browser tests
+    runs-on: ubuntu-latest
+    needs: [changes, build-bittensor-ts]
+    if: needs.changes.outputs.e2e == 'true'
+    timeout-minutes: 15
+    steps:
+      - name: Verify preinstalled browser
+        run: |
+          set -euo pipefail
+          chrome_bin=""
+          for candidate in "${CHROME_BIN:-}" "${CHROMIUM_BIN:-}" /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /opt/google/chrome/chrome; do
+            [[ "$candidate" == /* ]] || continue
+            if [ -f "$candidate" ] && [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
+              chrome_bin="$candidate"
+              break
+            fi
+          done
+          if [ -z "$chrome_bin" ]; then
+            echo "::error::No runnable preinstalled browser was found in the maintained runner image"
+            exit 1
+          fi
+          "$chrome_bin" --version
+          echo "CHROME_BIN=$chrome_bin" >> "$GITHUB_ENV"
+
+      - name: Check-out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: ts-tests/.nvmrc
+
+      - name: Install bittensor-ts dependencies
+        run: npm --prefix sdk/bittensor-ts ci
+
+      - name: Download bittensor-ts build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bittensor-ts
+          path: ${{ runner.temp }}/bittensor-ts
+
+      - name: Extract bittensor-ts build
+        run: |
+          set -euo pipefail
+          tar -xzf "$RUNNER_TEMP/bittensor-ts/bittensor-ts-build.tar.gz" -C sdk/bittensor-ts
+          test -s sdk/bittensor-ts/dist/index.js
+          test -s sdk/bittensor-ts/dist/browser.mjs
+          test -s sdk/bittensor-ts/dist/extension-dapp.js
+          test -s sdk/bittensor-ts/dist/wasm/bittensor_core_wasm_bg.wasm
+          test -s sdk/bittensor-ts/native.cjs
+
+      - name: Run browser smoke tests
+        run: node sdk/bittensor-ts/scripts/browser-smoke.cjs
 
   test-bittensor-ts-node-min:
     name: bittensor-ts package test (Node 22)

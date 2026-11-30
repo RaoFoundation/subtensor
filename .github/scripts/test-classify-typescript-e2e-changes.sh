@@ -327,6 +327,32 @@ for name, job in workers:
 assert "npm ci" not in action
 assert "pnpm install" not in action
 assert "ts-tests/node_modules/.bin" in action
+
+# Browser smoke tests must use the maintained ubuntu-latest runner image rather
+# than downloading signing keys or installing third-party browser packages.
+def job_code(name):
+    match = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", workflow, re.M | re.S)
+    assert match, f"missing workflow job {name}"
+    return "\n".join(line for line in match.group(1).splitlines() if not line.lstrip().startswith("#"))
+
+for forbidden in ("linux_signing_key.pub", "/etc/apt/keyrings", "dl.google.com/linux/chrome/deb", "/etc/apt/sources.list.d/google-chrome"):
+    assert forbidden not in workflow, f"unexpected third-party browser install token: {forbidden}"
+
+build_job = job_code("build-bittensor-ts")
+for forbidden in ("sudo ", "apt-get", "curl ", "gpg "):
+    assert forbidden not in build_job, f"build-bittensor-ts must not run {forbidden!r}"
+assert "npm --prefix sdk/bittensor-ts run build" in build_job
+assert "node --test sdk/bittensor-ts/test/*.test.cjs" in build_job
+for packaged in ("dist/browser.mjs", "dist/extension-dapp.js", "dist/wasm/bittensor_core_wasm_bg.wasm"):
+    assert packaged in build_job, f"build-bittensor-ts must verify packaged {packaged}"
+
+browser_job = job_code("test-bittensor-ts-browser")
+assert "runs-on: ubuntu-latest" in browser_job
+assert "needs: [changes, build-bittensor-ts]" in browser_job
+assert "node sdk/bittensor-ts/scripts/browser-smoke.cjs" in browser_job
+assert "persist-credentials: false" in browser_job
+for forbidden in ("sudo ", "apt-get", "curl ", "gpg "):
+    assert forbidden not in browser_job, f"test-bittensor-ts-browser must not run {forbidden!r}"
 PYTEST
 if grep -Eq '^  build:$' "$workflow"; then
   echo "TypeScript E2E consumers must not depend on a combined build matrix." >&2
