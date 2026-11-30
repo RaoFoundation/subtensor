@@ -96,3 +96,24 @@ test('multisig approval pins distinguish a new opening, a pending timepoint and 
   await assert.rejects(prepareMultisigApproval(reader, { ...request, threshold: 1, expectedTimepoint: null }), /timepoint/i)
   assert.throws(() => checkMultisigShield({ expectedTimepoint: null }, true), /unshielded/)
 })
+
+test('a four-mechanism Null subnet admits 625 destinations per weight row', async () => {
+  const { prepareWeights } = require('../dist/intent-weights')
+  const state = { Uids: 0, ValidatorPermit: [true], SubnetEpochConsensus: 'Null',
+    CommitRevealWeightsEnabled: false, WeightsSetRateLimit: 0, LastUpdate: [0],
+    MinAllowedWeights: 700, MaxWeightsLimit: 65535, MechanismCountCurrent: 4, SubnetworkN: 900 }
+  const reader = { query: async (_, item) => state[item], blockNumber: async () => 100, blockHash: async () => 'block100' }
+  const submit = count => prepareWeights('set_weights', { netuid: 1, mechid: 2, raw_u16: true,
+    uids: Array.from({ length: count }, (_, i) => i), weights: Array(count).fill(1) }, reader, context)
+  assert.equal((await submit(625)).call.params.dests.length, 625)
+  await assert.rejects(submit(626), /at most 625 weights/)
+})
+
+test('Node and browser snapshot runtime versions come from the reviewed block', async () => {
+  const { Snapshot: NodeSnapshot } = require('../dist/client')
+  const { Snapshot: BrowserSnapshot } = require('../dist/browser-client')
+  const client = { runtimeAt: async block => { assert.equal(block, 'reviewed'); return { specVersion: 498 } } }
+  for (const [Snapshot, field] of [[NodeSnapshot, 'blockHash'], [BrowserSnapshot, 'hash']]) {
+    assert.equal(await Snapshot.prototype.specVersion.call({ client, [field]: 'reviewed' }), 498)
+  }
+})

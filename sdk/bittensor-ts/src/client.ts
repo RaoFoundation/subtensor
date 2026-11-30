@@ -2337,6 +2337,8 @@ export class Client extends BrowserChainClient {
 }
 
 export class Snapshot {
+  async specVersion(): Promise<number> { return (await this.client.runtimeAt(this.blockHash)).specVersion }
+  spec_version(): Promise<number> { return this.specVersion() }
   async moduleError(pallet: number, error: number) { return (await this.client.runtimeAt(this.blockHash)).moduleError(pallet, error) }
   readonly balances: SnapshotBalancesNamespace & AccountsReadNamespace
   readonly subnets: SnapshotSubnetsNamespace & SubnetsReadNamespace

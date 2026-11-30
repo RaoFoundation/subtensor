@@ -651,3 +651,11 @@ explicit maximum TAO burn. Read the channel with `channel_commitment` and its
 current burn price with `commit_burn`. A validator can authorize a delegate
 with `set_mech_weight_delegate`. Weight submissions for that validator specify
 both `mechid` and `for_hotkey`.
+
+A multisig countersigner can bind an approval to the reviewed call hash, runtime
+version and timepoint. Set `expectedTimepoint` to `null` to require a new opening,
+or pass the pending operation's `{ height, index }` for a follow-up. Read
+`await snapshot.specVersion()` at the review block. Pass the reviewed values as
+`expectedCallHash`, `expectedSpecVersion` and `expectedTimepoint` to
+`multisig.approve(call, signer, options)` with `mevShield: false`. For a raw
+descriptor, also set `allowRawCall: true`.

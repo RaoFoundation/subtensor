@@ -829,6 +829,8 @@ export class BrowserMultisig {
 }
 
 export class Snapshot implements ReadView {
+  async specVersion(): Promise<number> { return (await this.client.runtimeAt(this.hash)).specVersion }
+  spec_version(): Promise<number> { return this.specVersion() }
   async moduleError(pallet: number, error: number) { return (await this.client.runtimeAt(this.hash)).moduleError(pallet, error) }
   readonly balances: AccountsReadNamespace = bindReadNamespace({}, 'Accounts & keys', block => block == null || block === this.block ? Promise.resolve(this) : this.client.at(block)) as AccountsReadNamespace
   readonly subnets: SubnetsReadNamespace = bindReadNamespace({}, 'Subnets', block => block == null || block === this.block ? Promise.resolve(this) : this.client.at(block)) as SubnetsReadNamespace
