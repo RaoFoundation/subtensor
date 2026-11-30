@@ -187,8 +187,8 @@ try {
     },
   }, { crypto: { accountId: sdk.publicKeyFromSs58, ss58Encode: sdk.ss58FromPublic, hash: sdk.blake2_256, fromDescriptor: sdk.Keypair.fromDescriptor }, reader: async () => ({}), submit: async () => { throw new Error('fee quotation must not submit') } })
   assert(await (await quoteBackend.snapshot()).fee({ pallet: 'Balances', call: 'transfer_keep_alive', params: { dest: keypair.ss58Address, value: 100n } }, keypair.ss58Address) === 1200n, 'browser funding quote remains exact')
-  assert(sdk.listReads().length === 113, 'complete read catalog available')
-  assert(sdk.listIntentTools().length === 102, 'complete intent catalog available')
+  assert(sdk.listReads().length === 117, 'complete read catalog available')
+  assert(sdk.listIntentTools().length === 105, 'complete intent catalog available')
   assert(typeof sdk.resolveTransactionFeePayer === 'function' && typeof sdk.serializeUnsignedTransaction === 'function', 'portable fee-payer and unsigned helpers are public browser exports')
   assert(sdk.blake2_256(new Uint8Array()).length === 32, 'WASM hash available')
   const client = new sdk.Client('local')
