@@ -22,6 +22,7 @@ function fixture() {
     decodeAddress: sdk.publicKeyFromSs58,
     multisigAccount: () => account,
     hashCall: async call => sdk.blake2_256(encode(call)),
+    hashCallData: sdk.blake2_256,
     composeCall: async call => encode(call),
     decodeCall: async data => JSON.parse(Buffer.from(data).toString()),
     specVersion: () => 500,

@@ -33,7 +33,7 @@ import { JsonRpcTransport, ChainError, EndpointValidationError, withRequestSigna
 import { bytesHex as hex, hexBytes, concatBytes } from './portable'
 import { dispatchRead, listReads, type ReadName, type ReadArgs, type ReadParams, type ReadResult, type ReadView } from './reads'
 import { fetchMetagraph, type CommitmentReadOptions } from './metagraph'
-import { Intent, wrapPreparedMultisig, intentFromJSON, intentSignerRole, listIntentTools, checkIntentPolicy, encodeIntentCall, PROXY_TYPES, type IntentContext, type IntentDescriptor, type IntentPolicy, type IntentReader, type PreparedIntent } from './intents'
+import { Intent, wrapPreparedMultisig, intentFromJSON, intentSignerRole, listIntentTools, checkIntentPolicy, copyIntentDescriptor, encodeIntentCall, PROXY_TYPES, type IntentContext, type IntentDescriptor, type IntentPolicy, type IntentReader, type PreparedIntent } from './intents'
 import { resolveTransactionFeePayer } from './fee-payer'
 import { createEvmAddressUtilities } from './evm'
 import { normalizeHeader, normalizeStatus, nestedDispatchError, eventName, eventExtrinsicIndex, feeFromEvent, dispatchFailureMessage, type BlockHeader } from './receipt'
@@ -669,7 +669,9 @@ export class Client {
     }
     } catch (error) { throw broadcastStarted ? error : markSubmissionNotSent(error) }
   }
-  async prepareMultisig(request: MultisigApprovalRequest, block?: BlockRef) { return prepareMultisigApproval(await this.intentReader(block), request) }
+  async prepareMultisig(request: MultisigApprovalRequest, block?: BlockRef) {
+    return prepareMultisigApproval(this.intentReader(block), request)
+  }
   upgrades(): UpgradeClient {
     const adapter = (hash?: string): UpgradeAdapter => ({
       query: (item, params = []) => this.query(item, params as ScaleValue[], hash),
@@ -792,6 +794,8 @@ export class BrowserMultisig {
     await this.preparedCalls.forget(call, expectedCallHash)
   }
   async approve(call: Intent | IntentDescriptor, signer: BrowserSigner, options: SubmitOptions = {}): Promise<ExtrinsicResult> {
+    if (!(call instanceof Intent)) call = copyIntentDescriptor(call)
+    options = { ...options, expectedTimepoint: options.expectedTimepoint && { ...options.expectedTimepoint } }
     if (!(signer instanceof Keypair && isProtectedCrypto(signer.cryptoType))) signer = pinSigner(signer)
     const address = signer.ss58Address ?? signer.address
     if (!address) throw new TypeError('signer must expose an address')
@@ -817,8 +821,8 @@ export class BrowserMultisig {
     const mevShield = options.mevShield ?? shielding.required
     checkMultisigShield(options, mevShield)
     if (shielding.required && !mevShield) throw new ChainError(`${shielding.operations.join(', ')} requires MEV shielding`)
-    const submission = { ...options, mevShield }
     const approval = await this.prepare(call, address, options.expectedCallHash, options)
+    const submission = { ...options, expectedSpecVersion: approval.specVersion, mevShield }
     const signing = mevShield ? shieldOptions(submission) : submission
     const { innerFee: fee, carrierFee } = mevShield
       ? await this.client.estimateShieldedFees(approval.call, signer, signing)

@@ -7,7 +7,7 @@ function reader(pending = null, free = 10000n) {
   return {
     decodeAddress: address => Uint8Array.from({ length: 32 }, () => address === 'signer' ? 1 : 2),
     multisigAccount: () => ({ address: 'multisig', publicKey: new Uint8Array(32) }),
-    hashCall: async () => new Uint8Array(32),
+    specVersion: () => 498, composeCall: async () => Uint8Array.of(1, 0), hashCallData: () => new Uint8Array(32),
     estimateWeight: async () => ({ ref_time: 5n, proof_size: 1n }),
     estimateFee: async call => { assert.equal(call.pallet, 'Multisig'); return 100n },
     constant: async (_, name) => name === 'DepositBase' ? 1000n : 20n,

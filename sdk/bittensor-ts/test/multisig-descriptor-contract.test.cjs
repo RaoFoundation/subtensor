@@ -158,3 +158,66 @@ test('opaque descriptors remain usable with explicit shielding and cannot silent
     assert.equal(f.state.shielded, true); assert.equal(f.state.submitted, 1)
   })
 })
+
+const composeDescriptor = call => encodeIntentCall(call, async (p, f, params) => runtime.composeCall(p, f, params))
+
+// PROTECTED_REGRESSION: a multisig payment may sign only the reviewed inner call bytes; changes require explicit human approval.
+test('descriptor approvals carry the reviewed SCALE bytes, timepoint and runtime to signing', async t => {
+  for (const backend of ['browser', 'node', 'node raw']) {
+    for (const [threshold, timepoint] of [[1, undefined], [2, null], [2, { height: 38, index: 1 }]]) {
+      await t.test(`${backend} threshold ${threshold} ${timepoint ? 'pending' : 'opening'}`, async t => {
+        const f = backend === 'browser' ? await browserFixture(t) : nodeFixture(t)
+        const client = f.group.client
+        const group = backend === 'browser' ? client.multisig([alice.ss58Address, bob.ss58Address], threshold)
+          : new NodeMultisig(client, [alice.ss58Address, bob.ss58Address], threshold)
+        const transfer = descriptor('Balances', 'transfer_keep_alive', { dest: bob.ss58Address, value: 42n })
+        const call = descriptor('Utility', 'batch_all', { calls: [transfer] })
+        const bytes = await composeDescriptor(call)
+        const hash = sdk.blake2_256(bytes)
+        const query = async (_, item, keys) => {
+          if (item === 'Multisigs') {
+            assert.deepEqual(Buffer.from(keys[1]), hash)
+            return timepoint ? { when: timepoint } : null
+          }
+          assert.equal(item, 'Account')
+          return { data: { free: 100000000000n } }
+        }
+        if (backend === 'browser') {
+          client.prepareMultisig = browserModule.Client.prototype.prepareMultisig
+          client.intentReader = async () => ({
+            specVersion: () => runtime.specVersion, query, constant: async () => 0n,
+            decodeAddress: sdk.publicKeyFromSs58, multisigAccount: () => ({ address: group.address }),
+            composeCall: composeDescriptor, hashCallData: sdk.blake2_256,
+            estimateFee: async () => 1n, estimateWeight: async () => ({ ref_time: 1n, proof_size: 0n }),
+          })
+        } else {
+          client.query = query
+          if (backend === 'node raw') IntentCall.fromDescriptor = () => { throw new Error('raw descriptor') }
+        }
+        let submissions = 0
+        client.submit = async (wrapper, _signer, options) => {
+          assert.equal(options.expectedSpecVersion, runtime.specVersion)
+          const when = wrapper.params.maybe_timepoint
+          assert.deepEqual(when == null ? when : { ...when }, timepoint)
+          const inner = wrapper.params.call
+          if (!(inner instanceof Uint8Array)) {
+            assert.equal(inner.callData, '0x' + bytes.toString('hex'))
+            const changedCodec = async (p, f, params) => Buffer.concat([runtime.composeCall(p, f, params), Buffer.of(0)])
+            await assert.rejects(encodeIntentCall(inner, changedCodec), /saved call bytes/)
+          }
+          const embedded = inner instanceof Uint8Array ? inner : await composeDescriptor(inner)
+          assert.deepEqual(Buffer.from(embedded), bytes)
+          assert.deepEqual(sdk.blake2_256(embedded), hash)
+          submissions++
+          return { success: true, status: 'included', data: {} }
+        }
+        const signing = group.approve(call, f.signer, { allowRawCall: true, mevShield: false,
+          expectedCallHash: '0x' + hash.toString('hex'), expectedTimepoint: timepoint })
+        // A client is free to reuse its draft once the approval has taken ownership.
+        transfer.params.value = 43n
+        await signing
+        assert.equal(submissions, 1)
+      })
+    }
+  }
+})

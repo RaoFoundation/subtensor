@@ -700,9 +700,13 @@ function netuid(value: unknown): number { return small(value, 65535, 'netuid') }
 function rec(value: unknown): Record<string, any> { return value != null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {} }
 function list(value: unknown): unknown[] { if (!Array.isArray(value)) throw new TypeError('expected a chain list'); return value }
 function required<T>(value: T | undefined, name: string): T { if (value == null) throw new TypeError(`intent reader must implement ${name}`); return value }
+/** Take ownership of all codec values, including byte views backed by shared memory. */
+export function copyIntentDescriptor(call: IntentDescriptor): IntentDescriptor { return copy(call) }
+
 function copy<T>(value: T): T {
   if (value instanceof Balance || value instanceof Intent) return value
-  if (value instanceof Uint8Array) return value.slice() as T
+  if (value instanceof Uint8Array) return Uint8Array.from(value) as T
+  if (value instanceof Map) return new Map(Array.from(value, ([key, child]) => [copy(key), copy(child)])) as T
   if (Array.isArray(value)) return value.map(copy) as T
   if (value != null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, copy(child)])) as T
   return value

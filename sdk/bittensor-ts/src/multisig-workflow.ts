@@ -1,7 +1,7 @@
 import { checkSigningSpec, type MultisigPins } from './multisig-pins'
 import { evaluatePolicy } from './policy'
 import { canonicalJson } from './portable'
-import { type Intent, type IntentContext, type PreparedIntent, type IntentDescriptor, type IntentReader } from './intents'
+import { copyIntentDescriptor, type Intent, type IntentContext, type PreparedIntent, type IntentDescriptor, type IntentReader } from './intents'
 
 /** Retain a commitment until the caller has reconciled and explicitly released it. */
 export class MultisigCallCache {
@@ -60,6 +60,8 @@ export interface MultisigApprovalRequest extends MultisigPins {
 export interface MultisigApproval {
   readonly address: string
   readonly callHash: string
+  readonly innerCallData: string
+  readonly specVersion: number
   readonly call: IntentDescriptor
   readonly opening: boolean
   readonly timepoint: { height: number; index: number } | null
@@ -70,9 +72,17 @@ export interface MultisigApproval {
 }
 
 /** Resolve pending state and the opening deposit against one pinned reader. */
-export async function prepareMultisigApproval(reader: IntentReader, request: MultisigApprovalRequest): Promise<MultisigApproval> {
-  if (!reader.decodeAddress || !reader.multisigAccount || !reader.hashCall || !reader.estimateWeight || !reader.estimateFee || !reader.constant) throw new Error('reader lacks multisig capabilities')
-  if (request.expectedSpecVersion !== undefined) checkSigningSpec(request.expectedSpecVersion, await reader.specVersion?.())
+export async function prepareMultisigApproval(source: IntentReader | Promise<IntentReader>, request: MultisigApprovalRequest): Promise<MultisigApproval> {
+  request = {
+    ...request,
+    call: copyIntentDescriptor(request.call),
+    signatories: [...request.signatories],
+    expectedTimepoint: request.expectedTimepoint && { ...request.expectedTimepoint },
+  }
+  const reader = await source
+  if (!reader.decodeAddress || !reader.multisigAccount || !reader.composeCall || !reader.hashCallData || !reader.specVersion || !reader.estimateWeight || !reader.estimateFee || !reader.constant) throw new Error('reader lacks multisig capabilities')
+  const specVersion = await reader.specVersion()
+  checkSigningSpec(request.expectedSpecVersion, specVersion)
   const threshold = request.threshold
   const members = evaluatePolicy<{ indices: number[]; other_indices: number[] }>('transaction.multisig_members', {
     threshold, members: request.signatories.map(address => reader.decodeAddress!(address)), signer: reader.decodeAddress(request.signerAddress),
@@ -81,12 +91,17 @@ export async function prepareMultisigApproval(reader: IntentReader, request: Mul
   const mode = evaluatePolicy<'legacy' | 'safe'>('transaction.account_mode', { mode: request.accountMode ?? 'legacy' })
   const suffix = mode === 'safe' ? '_safe' : ''
   const account = reader.multisigAccount(sorted, threshold, mode === 'safe')
-  const hash = await reader.hashCall(request.call), callHash = hex(hash)
+  // Bind the semantic descriptor and the pending lookup to one encoding. Both
+  // signing backends check callData against their codec before embedding it.
+  const encoded = Uint8Array.from(await reader.composeCall(request.call))
+  const innerCallData = hex(encoded)
+  const inner = Object.freeze({ ...request.call, callData: innerCallData })
+  const hash = await reader.hashCallData(encoded), callHash = hex(hash)
   if (hash.length !== 32) throw new RangeError('multisig call hash must be 32 bytes')
   if (request.expectedCallHash != null && request.expectedCallHash.toLowerCase() !== callHash) throw new Error('multisig call changed from expectedCallHash')
   const pending = threshold === 1 ? null : await reader.query('Multisig', 'Multisigs', [account.address, hash]) as { when?: { height: number; index: number }; approvals?: unknown } | null
   if (pending != null && pending.when == null) throw new Error('pending multisig entry is missing its timepoint')
-  const timepoint = pending?.when ?? null
+  const timepoint = pending?.when ? { ...pending.when } : null
   const expected = request.expectedTimepoint
   if (expected !== undefined && (threshold === 1 || (expected === null ? timepoint !== null :
       timepoint === null || Number(timepoint.height) !== expected.height || Number(timepoint.index) !== expected.index))) {
@@ -94,8 +109,8 @@ export async function prepareMultisigApproval(reader: IntentReader, request: Mul
   }
   const others = members.other_indices.map(index => request.signatories[index])
   const call: IntentDescriptor = threshold === 1
-    ? { pallet: 'Multisig', call: 'as_multi_threshold_1' + suffix, params: { other_signatories: others, call: request.call } }
-    : { pallet: 'Multisig', call: 'as_multi' + suffix, params: { threshold, other_signatories: others, maybe_timepoint: timepoint, call: request.call, max_weight: await reader.estimateWeight(request.call, request.signerAddress) } }
+    ? { pallet: 'Multisig', call: 'as_multi_threshold_1' + suffix, params: { other_signatories: others, call: inner } }
+    : { pallet: 'Multisig', call: 'as_multi' + suffix, params: { threshold, other_signatories: others, maybe_timepoint: timepoint, call: inner, max_weight: await reader.estimateWeight(inner, request.signerAddress) } }
   const opening = threshold > 1 && pending == null
   const [base, factor, feeRao, accountState] = await Promise.all([
     opening ? reader.constant('Multisig', 'DepositBase') : 0n,
@@ -107,6 +122,6 @@ export async function prepareMultisigApproval(reader: IntentReader, request: Mul
   const availableFreeRao = BigInt((accountState as { data?: { free?: bigint } } | null)?.data?.free ?? 0)
   const funding = evaluatePolicy<{ affordable: boolean }>('transaction.multisig_funding', { free: availableFreeRao, deposit: depositRao, fee: feeRao })
   const violations = !funding.affordable ? [`multisig approval needs ${depositRao + feeRao} rao for deposit and fee, has ${availableFreeRao}`] : []
-  return Object.freeze({ address: account.address, callHash, call, opening, timepoint, depositRao, feeRao, availableFreeRao, violations: Object.freeze(violations) })
+  return Object.freeze({ address: account.address, callHash, innerCallData, specVersion, call, opening, timepoint, depositRao, feeRao, availableFreeRao, violations: Object.freeze(violations) })
 }
 function hex(value: Uint8Array): string { return '0x' + Array.from(value, byte => byte.toString(16).padStart(2, '0')).join('') }

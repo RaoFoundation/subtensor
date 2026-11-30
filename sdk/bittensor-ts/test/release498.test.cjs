@@ -82,7 +82,7 @@ test('multisig approval pins distinguish a new opening, a pending timepoint and 
   const when = { height: 21, index: 3 }
   const reader = {
     decodeAddress: key => new Uint8Array(32).fill(key === 'alice' ? 1 : 2),
-    multisigAccount: () => ({ address: 'multisig' }), hashCall: async () => new Uint8Array(32),
+    multisigAccount: () => ({ address: 'multisig' }), composeCall: async () => Uint8Array.of(1, 0), hashCallData: () => new Uint8Array(32),
     specVersion: () => 498, estimateWeight: async () => ({}), estimateFee: async () => 0n,
     constant: async () => 0n, query: async pallet => pallet === 'Multisig' ? pending : { data: { free: 10n } },
   }

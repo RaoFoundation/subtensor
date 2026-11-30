@@ -4,7 +4,7 @@ import { evaluatePolicy } from './policy'
 import { isDefiniteSubmissionRejection, markSubmissionNotSent } from './transport'
 import { Balance, assetIdValue, taoTransactionAmountRao } from './balance'
 import { nativeRustClient, type Client, type SignerLike, type ChainSigner, type ExtrinsicResult, type SubmitOptions, type CallLike } from './client'
-import { Intent, intentFromJSON, intentSignerRole, wrapPreparedMultisig, checkIntentPolicy, encodeIntentCall, type IntentContext, type IntentDescriptor, type IntentPolicy, type IntentReader, type PreparedIntent } from './intents'
+import { Intent, intentFromJSON, intentSignerRole, wrapPreparedMultisig, checkIntentPolicy, copyIntentDescriptor, encodeIntentCall, type IntentContext, type IntentDescriptor, type IntentPolicy, type IntentReader, type PreparedIntent } from './intents'
 import { IntentCall, Policy, rawCall, type NativeChainClient } from './transaction'
 import { Wallet, type WalletPasswordOptions } from './wallet'
 import { Keypair, publicKeyFromSs58, ss58FromPublic, decodeReceivingAddress } from './keys'
@@ -254,6 +254,8 @@ export class NodeMultisig {
   }
 
   async approve(call: Intent | IntentDescriptor, signer: WorkflowSigner, options: MultisigSubmitOptions = {}): Promise<WorkflowResult> {
+    if (!(call instanceof Intent)) call = copyIntentDescriptor(call)
+    options = { ...options, expectedTimepoint: options.expectedTimepoint && { ...options.expectedTimepoint } }
     const native = await nativeRustClient(this.client)
     if (!native) throw new Error('native multisig requires a native Client')
     const identity = await publicIdentity(this.client, 'coldkey', signer, options)
@@ -289,8 +291,7 @@ export class NodeMultisig {
     let trusted: IntentCall
     try { trusted = IntentCall.fromDescriptor(native, approval.call as unknown as ScaleValue) } catch (error) {
       if (!options.allowRawCall) throw error
-      const encoded = await encodeIntentCall(call, (pallet, fn, params) => this.client.composeCall(pallet, fn, params as ScaleValue))
-      trusted = rawCall(approval.call.pallet, approval.call.call, { ...approval.call.params, call: encoded } as ScaleValue)
+      trusted = rawCall(approval.call.pallet, approval.call.call, { ...approval.call.params, call: hexToBytes(approval.innerCallData) } as ScaleValue)
     }
     // Explicit shielding also protects opaque calls that cannot be inspected.
     const shielding = options.mevShield === true ? { required: true, operations: [] } : evaluatePolicy<{ required: boolean; operations: string[] }>('transaction.descriptor_shielding', { call })
@@ -317,7 +318,7 @@ export class NodeMultisig {
     try {
     if (shielded && options.nonce == null) { nonce = await native.reserveNonces(identity.address, 2); reserved = true; await checkFunding() }
     const resolved = bindSignerIdentity(signer instanceof Wallet ? await signer.signer('coldkey', options) : signer, identity)
-    const submission = signerQueueOptions({ ...submitOptions(options), policy, allowRawCall: options.allowRawCall }, permit)
+    const submission = signerQueueOptions({ ...submitOptions(options), expectedSpecVersion: approval.specVersion, policy, allowRawCall: options.allowRawCall }, permit)
     const data = { multisig_account: this.address, multisig_call_hash: approval.callHash, opening: approval.opening }
     if (!shielded) {
       const result = await this.client.submit(trusted, resolved, { waitForInclusion: true, ...submission })
