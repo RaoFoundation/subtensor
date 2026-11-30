@@ -9,6 +9,7 @@ the ``BTCLI_*`` env vars — a test can never touch the real ``~/.bittensor``.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import re
 
@@ -166,10 +167,9 @@ class TestOffline:
     def test_usage_errors_are_json_under_json(self, monkeypatch, capsys, args, error, command):
         from bittensor.cli.prompt import run_app
 
-        monkeypatch.setenv("BTCLI_CONFIG", "/nonexistent/btcli.json")
         monkeypatch.setattr("sys.argv", ["btcli", "--json", *args.split()])
         with pytest.raises(SystemExit) as exit:
-            run_app(app)
+            run_app(functools.partial(app, prog_name="btcli"))
         assert exit.value.code == 2
         record = json.loads(capsys.readouterr().err)
         assert record["code"] == "input"

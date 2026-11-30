@@ -9,10 +9,15 @@ recorded under — no node needed.
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 
 from bittensor._transport.codec import RuntimeCodec, strip_option_opaque_metadata
+
+# btcli takes option defaults from its config when it is imported, so the tests
+# name one before any of them imports it, never the user's own.
+os.environ["BTCLI_CONFIG"] = "/nonexistent/btcli.json"
 
 GOLDEN_FIXTURE = Path(__file__).parent / "fixtures" / "golden.json"
 

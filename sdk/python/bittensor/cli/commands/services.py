@@ -23,6 +23,7 @@ import shlex
 import sys
 import tempfile
 import threading
+import unicodedata
 import urllib.parse
 from pathlib import Path
 from typing import IO, Any, Awaitable, Callable, NoReturn, Optional, TypeVar
@@ -36,6 +37,7 @@ from ...keyfiles import KeyfileError
 from ...result import BittensorError
 from ...services import _not_json, _plain
 from ...settings import DEFAULT_NETWORK, guide_docs_url
+from ...signing import WalletSigner
 from ..context import AppContext, address_cli_name, ctx_of, ss58_param_help
 from ..globals import with_globals
 from ..output import Output
@@ -80,11 +82,12 @@ def list_services(
 ):
     app_ctx: AppContext = ctx_of(ctx)
     with app_ctx.output.activity("reading the services…") as progress:
-        read: list[services.Published] = []
+        read = 0
 
         def record(item: services.Published) -> dict:
-            read.append(item)
-            progress(f"read {len(read)} services…")
+            nonlocal read
+            read += 1
+            progress(f"read {read} services…")
             return _list_record(item)
 
         records = app_ctx.run(
@@ -191,7 +194,8 @@ def _auth_counts(service: services.Service) -> dict[str, int]:
 def _url_option():
     return typer.Option(
         None,
-        "--url",
+        "--document",
+        metavar="URL",
         help="Read the services document at this url, not the chain's, to try a service "
         "before publishing it. It must list --netuid and --service-hotkey in its "
         "publishers when they are given. Signing requires a local document and endpoint.",
@@ -226,6 +230,9 @@ def show(
 def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False) -> None:
     output = app_ctx.output
     links = {key: _link(service.document.get(key)) for key in ("docs", "pricing")}
+    apis = list(dict.fromkeys(op.api_url for op in service.operations.values()))
+    # The command holds the user's own names, which cleaning the service's text would change.
+    pay = _pay_command(app_ctx, service)
     if output.json_mode:
         record = _plain(
             {
@@ -235,11 +242,11 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
                 "name": service.name,
                 "description": service.description,
                 "document": service.url,
-                "api": service.api_url,
+                "apis": apis,
                 "specs": list(service.spec_urls),
                 "balance": service.balance_url,
                 **links,
-                "pay": _pay_command(app_ctx, service),
+                "pay": pay,
                 "tags": dict(service.tags),
                 "skipped": [
                     {"method": s.method, "path": s.path, "id": s.id, "reason": s.reason}
@@ -247,6 +254,7 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
                 ],
             }
         )
+        record["pay"] = pay
         operations = service.operations.values()
         if schemas:
             record["operations"] = [
@@ -268,15 +276,15 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
                     False: "a validator, not the subnet owner: check it is the service you mean",
                 }.get(service.owner),
                 "document": service.url,
-                "api": service.api_url,
+                "api": ", ".join(apis),
                 "spec": ", ".join(service.spec_urls),
                 "balance": service.balance_url,
                 **links,
                 "operations": f"{len(service.operations)}: "
                 + ", ".join(f"{count} {auth}" for auth, count in counts.items() if count),
-                "pay": _pay_command(app_ctx, service),
             }
-        ),
+        )
+        | ({"pay": pay} if pay else {}),
     )
     for title, ops in _groups(service):
         typer.echo()
@@ -321,8 +329,8 @@ def _brief(op: services.Operation) -> dict:
         "auth": op.auth,
         "method": op.method,
         "summary": op.summary,
-        "required": [item.name for item in op.tool_inputs if item.must_supply],
-        "optional": [item.name for item in op.tool_inputs if not item.must_supply],
+        "required": [item.name for item in op.inputs if item.must_supply],
+        "optional": [item.name for item in op.inputs if not item.must_supply],
     }
 
 
@@ -351,8 +359,8 @@ def _definition(op: services.Operation, tool: dict) -> dict:
     "OPERATION the service's operations are listed. --inputs and --body read a file "
     "named with @ (@- reads stdin).\n\n"
     "A service may charge your balance for a signed call. An optional operation is "
-    "signed only when you name a wallet or hotkey (-w, -H, or BT_WALLET, BT_WALLET_HOTKEY), "
-    "and --unsigned leaves it unsigned even then.\n\n"
+    "signed only when you name a wallet or hotkey (-w, -H, BT_WALLET, BT_WALLET_HOTKEY, or "
+    "btcli's config), and --unsigned leaves it unsigned even then.\n\n"
     "With --json the answer is `{status, content_type, signed, body}` (`text` when the "
     "body is not JSON, `out` when it went to a file), and an error is JSON on stderr with "
     "a `code`. It exits 2 when the call does not fit the operation, and 1 for any other "
@@ -380,8 +388,8 @@ def call(
     out: Optional[Path] = typer.Option(
         None,
         "--out",
-        help="Write the response body to this file (- for stdout). A binary response "
-        "without it goes to a temporary file.",
+        help="Write the response body to this file (- for stdout). A binary response, "
+        "or one without a content type, goes to a temporary file without it.",
     ),
     service_hotkey: Optional[str] = _service_option(),
     body: Optional[str] = typer.Option(
@@ -468,7 +476,7 @@ def call(
         else:
             with _rendering(app_ctx):
                 multiple = _types(resolve(item.schema)) == {"array"}
-            if multiple:
+            if multiple and isinstance(values.get(name, []), list):
                 values.setdefault(name, []).append(file)
             elif name in values:
                 _input_error(app_ctx, service, op, f"{name!r} is given twice")
@@ -481,10 +489,31 @@ def call(
     if op.auth == "hotkey" and unsigned:
         _input_error(app_ctx, service, op, f"{op.command} is always signed; leave out --unsigned")
     # Signing reveals the hotkey and lets the service charge it, so only a hotkey named
-    # on purpose signs an optional operation.
-    signing = op.auth == "hotkey" or (
-        op.auth == "optional" and not unsigned and (app_ctx.wallet_given or app_ctx.hotkey_given)
+    # on purpose, by a flag, the environment or the config, signs an optional operation.
+    named = (
+        app_ctx.wallet_given
+        or app_ctx.hotkey_given
+        or cfg.get("wallet")
+        or cfg.get("wallet_hotkey")
     )
+    signing = op.auth == "hotkey" or (op.auth == "optional" and not unsigned and bool(named))
+    if out is not None and str(out) != "-":
+        if os.path.lexists(out) and (out.is_symlink() or not out.is_file()):
+            _input_error(app_ctx, service, op, f"cannot write to {out}: name a regular file")
+        if not os.access(out.parent, os.W_OK | os.X_OK):
+            _input_error(
+                app_ctx,
+                service,
+                op,
+                f"cannot write to {out}: its directory is missing or not writable",
+            )
+    if signing:
+        hint = "; --unsigned sends it unsigned" if op.auth == "optional" else ""
+        try:
+            service._check_signable(prepared[1])
+        except services.ServiceError as error:
+            _input_error(app_ctx, service, op, f"{error}{hint}")
+        _check_signer(app_ctx, hint)
     if app_ctx.dry_run or dry_run:
         method, url, _, headers, data = prepared
         preview = {
@@ -500,19 +529,11 @@ def call(
             "netuid": service.netuid,
             "service_hotkey": service.hotkey,
         }
-        app_ctx.output.detail("dry run", _plain(preview))
+        app_ctx.output.detail("dry run", _plain(preview), preview)
         return
-    if signing:
-        try:
-            service._check_signable(prepared[1])
-        except services.ServiceError as error:
-            hint = "; --unsigned sends it unsigned" if op.auth == "optional" else ""
-            _input_error(app_ctx, service, op, f"{error}{hint}")
     staged = None
     cleanup = None
     if out is not None and str(out) != "-":
-        if os.path.lexists(out) and (out.is_symlink() or not out.is_file()):
-            _input_error(app_ctx, service, op, f"cannot write to {out}: name a regular file")
         try:
             staged, cleanup = ctx.with_resource(_stage(out))
         except OSError as error:
@@ -532,15 +553,15 @@ def call(
 
     def into(head: services.Response) -> Optional[IO[bytes]]:
         """Where a successful body goes as it arrives: the file it was asked for, the
-        terminal for a stream of events, a file for one that is not text, or None to
-        read it whole."""
+        terminal for a stream of events, a file for one that is not text or says not
+        what it is, or None to read it whole."""
         nonlocal sink
         temporary = None
         if out is not None:
             target: IO[bytes] = sys.stdout.buffer if str(out) == "-" else staged
         elif _is_stream(head):
             target = _Kept() if app_ctx.output.json_mode else _Echo()
-        elif not _is_text(head) or _too_large(head):
+        elif not head.content_type or not _is_text(head) or _too_large(head):
             target = ctx.with_resource(_temporary(_suffix(head)))
             temporary = Path(target.name)
         else:
@@ -602,8 +623,12 @@ def balance(
     service_hotkey: Optional[str] = _service_option(),
 ):
     app_ctx: AppContext = ctx_of(ctx)
-    hotkey_ss58 = _address(app_ctx, "hotkey_ss58", hotkey) if hotkey else None
-    publisher = _address(app_ctx, "service_hotkey_ss58", service_hotkey) if service_hotkey else None
+    hotkey_ss58 = _address(app_ctx, "hotkey_ss58", hotkey) if hotkey is not None else None
+    publisher = (
+        _address(app_ctx, "service_hotkey_ss58", service_hotkey)
+        if service_hotkey is not None
+        else None
+    )
     service = _attempt(
         app_ctx,
         lambda client: services.load_document(
@@ -673,7 +698,11 @@ def _service(
     service_hotkey: Optional[str],
     url: Optional[str] = None,
 ) -> services.Service:
-    hotkey = _address(app_ctx, "service_hotkey_ss58", service_hotkey) if service_hotkey else None
+    hotkey = (
+        _address(app_ctx, "service_hotkey_ss58", service_hotkey)
+        if service_hotkey is not None
+        else None
+    )
     if url is not None:
         return _offline(
             app_ctx, services.load_url(url, netuid, hotkey), f"reading {_short(url, 60)}…"
@@ -703,7 +732,11 @@ def _signing(
     if key is not None and key.crypto_type in http_auth.CLASSICAL_HASHED_CRYPTO_TYPES:
 
         async def _prepared(client) -> T:
-            return await work(await http_auth.prepare_signer(key, client=client))
+            try:
+                signer = await http_auth.prepare_signer(key, client=client)
+            except ValueError as error:  # a hotkey that cannot sign, as one not registered
+                raise services.ServiceError(str(error), code="wallet") from None
+            return await work(signer)
 
         return _attempt(app_ctx, _prepared, explain)
 
@@ -747,21 +780,27 @@ def _attempt(
     return result
 
 
-def _hotkey(app_ctx: AppContext, *, or_else: str = ""):
-    """The wallet's hotkey, loaded before the request is sent, so a missing or bad key
-    file is reported as one. Ledger, Vault and the extension sign transactions, not
-    requests, so naming one stops the call rather than signing with the wallet."""
-    if app_ctx.uses_external_signer():
+def _check_signer(app_ctx: AppContext, hint: str = "") -> None:
+    """Ledger, Vault and the extension sign transactions, not requests, so naming one,
+    or any other backend, stops the call rather than signing with the wallet."""
+    if (app_ctx.signer_backend or "wallet").strip().lower() != "wallet":
         app_ctx.output.error(
             f"--signer {app_ctx.signer_backend} cannot sign a service request",
-            help="a hotkey in your wallet signs it: name it with -w and -H, without --signer",
+            help="a hotkey in your wallet signs it: name it with -w and -H, without --signer"
+            + hint,
             data={"code": "wallet"},
         )
         raise typer.Exit(1)
+
+
+def _hotkey(app_ctx: AppContext, *, or_else: str = ""):
+    """The wallet's hotkey, unlocked before the request is sent, so a missing or bad key
+    file is reported as one."""
+    _check_signer(app_ctx)
     try:
         signer = http_auth.resolve_signer(app_ctx.signer("hotkey"), role="hotkey")
-        if not signer.ss58_address:  # reading it reads the key file
-            raise ValueError("the hotkey has no address")
+        if isinstance(signer, WalletSigner):  # as the wallet backend's always is
+            signer._unlock()
     except (OSError, ValueError, KeyfileError, BittensorError) as error:
         app_ctx.output.error(
             f"cannot use hotkey {app_ctx.hotkey_name!r} of wallet {app_ctx.wallet_name!r}: {error}",
@@ -817,7 +856,7 @@ def _inputs(app_ctx, service, op, args, inputs, resolve) -> dict[str, Any]:
         schema = resolve(item.schema)
         types = _types(schema)
         if types == {"boolean"} and not has_value:
-            value: Any = not negated
+            value: Any = _typed(app_ctx, service, op, item, schema, not negated)
         else:
             if negated:
                 _input_error(app_ctx, service, op, f"{flag} takes no value")
@@ -900,7 +939,7 @@ def _files(app_ctx, service, op, given: list[str]) -> list[tuple[services.Input,
     takers = [i for i in op.inputs if i.binary]
     if op.body_input is not None and op.body_kind == "raw":
         takers.append(op.body_input)
-    by_name = {key: item for item in takers for key in (item.sent_as, item.command, item.name)}
+    by_name = {key: item for item in takers for key in (item.name, item.command)}
     found = []
     for text in given:
         name, _, path = text.partition("=")
@@ -1006,7 +1045,10 @@ def _typed(app_ctx, service, op, item: services.Input, schema: Any, value: Any):
             f"{_option(item)} takes {_placeholder(schema)}",
         )
     enum = _enum(schema)
-    if enum and not any(type(value) is type(choice) and value == choice for choice in enum):
+    # JSON numbers are equal by value, 1 and 1.0, but true is not 1.
+    if enum and not any(
+        value == choice and isinstance(value, bool) == isinstance(choice, bool) for choice in enum
+    ):
         _input_error(app_ctx, service, op, f"{_option(item)} takes {_placeholder(schema)}")
     return value
 
@@ -1128,7 +1170,7 @@ def _help(app_ctx: AppContext, service: services.Service, op: services.Operation
         takes_file = item.binary or (item.location == "body" and op.body_kind == "raw")
         if takes_file:
             flag = f"--file {item.name}=PATH"
-        elif flag in reserved:
+        elif flag in reserved or not item.command:
             flag = f"--inputs ({item.name})"
         elif _types(schema) == {"boolean"}:
             flag = f"{_option(item)} / --no-{_option(item)[2:]}"
@@ -1149,15 +1191,16 @@ def _help(app_ctx: AppContext, service: services.Service, op: services.Operation
     command = _service_command(app_ctx, service, "call", op.command)
     output.detail(
         _line(op.command),
-        _fields(
-            {
-                "summary": op.summary,
-                "description": op.description,
-                "auth": _AUTH[op.auth],
-                "usage": " ".join([command, *needed, "[INPUTS]"]),
-                "or": f"{command} --inputs '{_example(op)}'",
-            }
-        ),
+        {
+            **_fields(
+                {"summary": op.summary, "description": op.description, "auth": _AUTH[op.auth]}
+            ),
+            # The user's own names stay as typed; only the service's input names are cleaned.
+            "usage": " ".join([command, *map(_line, needed), "[INPUTS]"]),
+            "or": _service_command(
+                app_ctx, service, "call", op.command, "--inputs", _line(_example(op))
+            ),
+        },
     )
     if rows:
         typer.echo()
@@ -1165,16 +1208,9 @@ def _help(app_ctx: AppContext, service: services.Service, op: services.Operation
 
 
 def _example(op: services.Operation) -> str:
-    """The required inputs as ``--inputs`` and a tool take them, a body's required
-    fields inside it."""
-    fields = [i.sent_as for i in op.inputs if i.location == "field" and i.required_in_body]
-    parts = []
-    for item in op.tool_inputs:
-        if item.must_supply and item is op.body_input and fields:
-            parts.append(f'"{item.name}": {{' + ", ".join(f'"{f}": …' for f in fields) + "}")
-        elif item.must_supply:
-            parts.append(f'"{item.name}": …')
-    return "{" + ", ".join(parts) + "}" if parts else '{"NAME": VALUE, ...}'
+    """The required inputs as ``--inputs`` and a tool take them."""
+    example = {item.name: "…" for item in op.inputs if item.must_supply}
+    return json.dumps(example or {"NAME": "VALUE"}, ensure_ascii=False)
 
 
 @contextlib.contextmanager
@@ -1185,7 +1221,11 @@ def _stage(out: Path):
         tempfile.NamedTemporaryFile(dir=out.parent, prefix=".btcli-", delete=False) as staged,
     ):
         cleanup.callback(Path(staged.name).unlink, missing_ok=True)
-        yield staged.file, cleanup
+        try:
+            yield staged.file, cleanup
+        finally:
+            with contextlib.suppress(OSError):  # as a write that failed, already reported
+                staged.close()
 
 
 def _show_response(
@@ -1215,21 +1255,13 @@ def _show_response(
         typer.echo()
         return
     if out is not None and str(out) == "-":
-        if sink is None:
-            try:
-                sys.stdout.buffer.write(response.content)
-                sys.stdout.flush()
-            except OSError as error:
-                _recover_response(output, response, "stdout", error)
         return
     size = sink.written if sink is not None else len(response.content)
     parsed = _parsed(response) if out is None and sink is None else _NOT_JSON
     if staged is not None and out is not None and cleanup is not None:
         path = Path(staged.name)
         try:
-            with staged:
-                if sink is None:
-                    staged.write(response.content)
+            staged.close()
         except OSError as error:
             _recover_response(output, response, str(out), error)
         try:
@@ -1243,10 +1275,11 @@ def _show_response(
             )
             raise typer.Exit(1) from None
     elif sink is not None and sink.temporary is not None:
-        sink.close()
-        out = sink.temporary
-    elif out is None and parsed is _NOT_JSON and response.content and not _is_text(response):
-        out = _save_response(response)
+        if sink.written:
+            sink.close()
+            out = sink.temporary
+        else:  # nothing came, as from a 204
+            sink.discard()
     if out is not None:
         output.detail(
             "response",
@@ -1255,16 +1288,25 @@ def _show_response(
         )
     elif parsed is not _NOT_JSON:
         if output.json_mode:
-            output.value({**about, "body": parsed})
+            try:
+                output.value({**about, "body": parsed})
+            except (ValueError, RecursionError) as error:  # what stdout cannot take is kept
+                _recover_response(output, response, "stdout", error)
         else:
-            _render(output, _line(op.summary) or op.command, parsed)
+            try:
+                _render(output, _line(op.summary) or op.command, parsed)
+            except (ValueError, RecursionError):  # an answer btcli cannot show is still kept
+                typer.echo(_plain(response.text))
     elif not response.content:
         if output.json_mode:
             output.value(about)
         else:
             output.message(f"done (HTTP {response.status})")
     elif output.json_mode:
-        output.value({**about, "text": response.text})
+        try:
+            output.value({**about, "text": response.text})
+        except ValueError as error:
+            _recover_response(output, response, "stdout", error)
     else:  # `--out -` writes it as it is
         typer.echo(_plain(response.text))
 
@@ -1305,13 +1347,12 @@ class _Sink:
         self.written = 0
 
     def write(self, data: bytes) -> int:
-        self.target.write(data)
-        self.written += len(data)
-        return len(data)
+        count = self.target.write(data)
+        self.written += count
+        return count
 
     def flush(self) -> None:
-        with contextlib.suppress(OSError):
-            self.target.flush()
+        self.target.flush()
 
     def close(self) -> None:
         if self.temporary is not None:
@@ -1319,7 +1360,8 @@ class _Sink:
 
     def discard(self) -> None:
         if self.temporary is not None:
-            self.target.close()
+            with contextlib.suppress(OSError):  # as a write that failed, already reported
+                self.target.close()
             self.temporary.unlink(missing_ok=True)
 
 
@@ -1341,7 +1383,10 @@ class _Echo:
         self._text = codecs.getincrementaldecoder("utf-8")("replace")
 
     def write(self, data: bytes) -> int:
-        sys.stdout.write(_plain(self._text.decode(data)))
+        try:
+            sys.stdout.write(_plain(self._text.decode(data)))
+        except UnicodeEncodeError as error:  # the service answered; only stdout failed
+            raise services.ServiceError(f"cannot write to stdout: {error}", code="output") from None
         return len(data)
 
     def flush(self) -> None:
@@ -1365,7 +1410,9 @@ def _save_response(response: services.Response) -> Path:
     return path
 
 
-def _recover_response(output, response: services.Response, target: str, error: OSError) -> NoReturn:
+def _recover_response(
+    output, response: services.Response, target: str, error: Exception
+) -> NoReturn:
     backup = _save_response(response)
     output.error(
         f"cannot write to {target}: {error}",
@@ -1415,13 +1462,21 @@ def _yaml(value: Any) -> str:
     wrote, as lines and not escaped."""
     import yaml
 
+    def represent(dumper, scalar: str):
+        # Values are plain already; a key keeps its characters, escaped, so that two
+        # keys stay two.
+        if not scalar.replace("\n", "").replace("\t", "").isprintable():
+            scalar = "".join(
+                ch.encode("unicode_escape").decode()
+                if ch not in "\n\t" and unicodedata.category(ch)[0] == "C"
+                else ch
+                for ch in scalar
+            )
+        style = "|" if "\n" in scalar else None
+        return dumper.represent_scalar("tag:yaml.org,2002:str", scalar, style=style)
+
     dumper = type("Dumper", (yaml.SafeDumper,), {})
-    dumper.add_representer(
-        str,
-        lambda dumper, text: dumper.represent_scalar(
-            "tag:yaml.org,2002:str", text, style="|" if "\n" in text else None
-        ),
-    )
+    dumper.add_representer(str, represent)
     text = yaml.dump(
         _plain(value), Dumper=dumper, allow_unicode=True, sort_keys=False, width=1 << 30
     )
@@ -1498,7 +1553,7 @@ def _service_command(app_ctx, service, verb, *args):
     if service.owner is not True:
         selectors.extend(["--service-hotkey", service.hotkey])
     if service.owner is None:
-        selectors.extend(["--url", service.url])
+        selectors.extend(["--document", service.url])
     return _command(app_ctx, "service", verb, *selectors, *args)
 
 
@@ -1513,6 +1568,8 @@ def _pay_command(app_ctx, service) -> Optional[str]:
         str(service.netuid),
         "--service-hotkey",
         service.hotkey,
+        "--proxy-for",
+        "self",
         "--amount-gamma",
         "AMOUNT",
     )

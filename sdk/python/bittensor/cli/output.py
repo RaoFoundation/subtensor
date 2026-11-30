@@ -574,7 +574,7 @@ class Output:
         self._err.print(line, soft_wrap=True)
 
     def _json(self, payload: Any) -> None:
-        self._out.print_json(data=payload, default=str, ensure_ascii=self._out.is_terminal)
+        self._out.print_json(_json.dumps(payload, default=str))
 
     def mnemonic(self, role: str, mnemonic: str) -> None:
         """A freshly generated mnemonic — the only moment it is ever shown.
@@ -721,7 +721,7 @@ class Output:
             if see:
                 payload["see"] = see
             payload.update(data or {})
-            self._err.print_json(data=payload, ensure_ascii=self._err.is_terminal)
+            self._err.print_json(_json.dumps(payload))
             return
         line = Text()
         line.append("error:", style=STYLE_ERROR)
