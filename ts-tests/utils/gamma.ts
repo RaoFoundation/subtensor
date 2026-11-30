@@ -86,7 +86,12 @@ export async function depositGamma(
     netuid: number,
     amount: bigint
 ): Promise<void> {
-    const tx = api.tx.SubtensorModule.deposit_gamma({ hotkey: hotkey, netuid: netuid, amount: amount });
+    const tx = api.tx.SubtensorModule.deposit_gamma({
+        hotkey: hotkey,
+        netuid: netuid,
+        amount: amount,
+        daily_spend_cap: undefined,
+    });
     await waitForTransactionWithRetry(api, tx, coldkey, "deposit_gamma");
 }
 

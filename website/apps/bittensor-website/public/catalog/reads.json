@@ -68,9 +68,9 @@
         "container": "SwapRuntimeApi",
         "name": "current_alpha_price_all",
         "path": "runtime/src/lib.rs",
-        "line": 2901,
-        "end_line": 2911,
-        "url": "/code/runtime/src/lib.rs#L2901-L2911",
+        "line": 2902,
+        "end_line": 2912,
+        "url": "/code/runtime/src/lib.rs#L2902-L2912",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1932,9 +1932,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_tao_for_alpha",
         "path": "runtime/src/lib.rs",
-        "line": 2913,
-        "end_line": 2941,
-        "url": "/code/runtime/src/lib.rs#L2913-L2941",
+        "line": 2914,
+        "end_line": 2942,
+        "url": "/code/runtime/src/lib.rs#L2914-L2942",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1961,9 +1961,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_alpha_for_tao",
         "path": "runtime/src/lib.rs",
-        "line": 2943,
-        "end_line": 2971,
-        "url": "/code/runtime/src/lib.rs#L2943-L2971",
+        "line": 2944,
+        "end_line": 2972,
+        "url": "/code/runtime/src/lib.rs#L2944-L2972",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]

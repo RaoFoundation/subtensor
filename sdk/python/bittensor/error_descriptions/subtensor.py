@@ -651,9 +651,11 @@ DESCRIPTIONS: dict[str, str] = {
     "NonAssociatedColdKey": (
         "The signing coldkey does not own the hotkey it is trying to operate on (stake, swap, "
         "serve, children or take changes), or the gamma deposit at the hotkey belongs to "
-        "another coldkey, or the deposit a `transfer_gamma` credits does not belong to its "
-        "destination coldkey. Check the hotkey's `Owner` (`btcli wallet registrations`) or the "
-        "gamma deposit's coldkey (`btcli gamma show`), and sign with the coldkey that owns it."
+        "another coldkey. Check the hotkey's `Owner` (`btcli wallet registrations`) or the "
+        "gamma deposit's coldkey (`btcli gamma show`), and sign with the coldkey that owns it. A "
+        "gamma transfer whose destination hotkey holds another coldkey's deposit, or is another "
+        "coldkey's hotkey, fails the same way; send to the receiver's balance or one of its "
+        "deposits."
     ),
     "NotEnoughAlphaOutToRecycle": (
         "A recycle or burn of alpha requested more than the subnet's outstanding alpha supply. "
@@ -1109,9 +1111,10 @@ DESCRIPTIONS: dict[str, str] = {
         "Deprecated. Gamma deposits have no spender; the deposit's hotkey spends it."
     ),
     "GammaDepositDailySpendCapMismatch": (
-        "A mint named a daily spend cap, but the gamma deposit it credits has another. A named "
-        "cap opens a new deposit and must match an existing one's. Mint without naming one, or "
-        "change the deposit's cap with `set_gamma_deposit_daily_spend_cap` first."
+        "A mint or deposit named a daily spend cap, but the gamma deposit it credits has another. "
+        "A named cap opens a new deposit and must match an existing one's. Mint or deposit "
+        "without naming one, or change the deposit's cap with "
+        "`set_gamma_deposit_daily_spend_cap` first."
     ),
     "NotGammaDepositSpender": (
         "Deprecated. Gamma deposits have no spender; the deposit's hotkey spends it."
@@ -1136,7 +1139,9 @@ DESCRIPTIONS: dict[str, str] = {
         "announce to it until that announcement is executed, cleared, released by the "
         "destination, reset by root, or the reservation TTL expires. Wait for the "
         "reservation to clear, have the destination call "
-        "`release_own_coldkey_swap_destination_reservation`, or choose a different account."
+        "`release_own_coldkey_swap_destination_reservation`, or choose a different account. A "
+        "gamma transfer that would open a deposit for such a coldkey fails the same way; send to "
+        "its balance or an open deposit."
     ),
     "ColdkeySwapDestinationReservationNotFound": (
         "No live coldkey-swap destination reservation exists for this account, so "

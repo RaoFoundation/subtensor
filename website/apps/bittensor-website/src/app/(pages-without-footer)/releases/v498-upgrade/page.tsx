@@ -25,12 +25,22 @@ export default function Page() {
           <h2 className={styles.subtitle}>What changes</h2>
           <p>
             V498 lets a coldkey hold gamma outside a deposit and send it to other coldkeys. Gamma
-            sent to a coldkey lands in its gamma balance on the subnet, which no key can spend
-            until it is moved into a deposit. <code>deposit_gamma</code> and{' '}
+            sent to a coldkey lands in its gamma balance on the subnet unless the sender names a
+            destination hotkey; no key can spend a balance until it is moved into a deposit, and
+            gamma sent into a deposit is spent by its hotkey within the deposit&apos;s daily spend
+            cap. <code>deposit_gamma</code> and{' '}
             <code>withdraw_gamma</code> move gamma between a balance and a deposit, and{' '}
             <code>transfer_gamma</code> sends an exact amount from a balance or deposit to another
-            coldkey&apos;s balance or deposit. Another coldkey can open a deposit for a coldkey only
-            while it holds fewer than 32 across subnets and has no coldkey swap underway.
+            coldkey&apos;s balance or deposit. <code>deposit_gamma</code> can name the daily spend
+            cap of a deposit it opens, as <code>mint_gamma</code> does. Another coldkey can open a
+            deposit for a coldkey only while it holds fewer than 32 across subnets and has no
+            coldkey swap underway. A coldkey swap now moves gamma balances too and is refused, at
+            announcement with <code>announce_coldkey_swap_v2</code>, when the two coldkeys would
+            hold more than 64 deposits on one subnet.
+          </p>
+          <p>
+            SDK users run them with <code>btcli gamma deposit</code>,{' '}
+            <code>btcli gamma withdraw</code> and <code>btcli gamma transfer</code>.
           </p>
           <p>
             Minting is unchanged. The release adds the <code>GammaBalances</code>{' '}

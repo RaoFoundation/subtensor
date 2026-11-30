@@ -4165,6 +4165,7 @@ mod pallet_benchmarks {
             hotkey.clone(),
             netuid,
             amount,
+            None,
         );
 
         assert!(!GammaBalances::<T>::contains_key(netuid, &coldkey));

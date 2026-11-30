@@ -12,7 +12,7 @@ from bittensor import Client
 from bittensor.cli.context import AppContext
 from bittensor.intents import build
 from bittensor.intents._money import UNBOUNDED, gamma_amount, gamma_units
-from bittensor.intents.gamma import GAMMA_BALANCES_SPEC
+from bittensor.reads.gamma import _GAMMA_BALANCES_SPEC
 from bittensor.result import BittensorError, ChainError, ExtrinsicResult
 from bittensor.sp_core import ss58_encode
 from tests.harness.fake_substrate import FakeSubstrate
@@ -87,9 +87,9 @@ class TestAmounts:
             {"hotkey": BOB_HOT, "netuid": 1, "daily_spend_cap": None}),
         ("spend_gamma", SPEND, {"service": ALICE_HOT, "netuid": 1, "amount": RAO // 2}),
         ("deposit_gamma", {**DEPOSIT, "amount_gamma": "1.5"},
-            {"hotkey": BOB_HOT, "netuid": 1, "amount": 1_500_000_000}),
+            {"hotkey": BOB_HOT, "netuid": 1, "amount": 1_500_000_000, "daily_spend_cap": None}),
         ("deposit_gamma", {**DEPOSIT, "amount_gamma": "all"},
-            {"hotkey": BOB_HOT, "netuid": 1, "amount": 2**64 - 1}),
+            {"hotkey": BOB_HOT, "netuid": 1, "amount": 2**64 - 1, "daily_spend_cap": None}),
         ("withdraw_gamma", {**DEPOSIT, "amount_gamma": "all"},
             {"hotkey": BOB_HOT, "netuid": 1, "amount": 2**64 - 1}),
         ("transfer_gamma", {"netuid": 1, "dest_coldkey_ss58": BOB, "amount_gamma": 2},
@@ -322,13 +322,13 @@ class TestGammaReads:
 
     def test_balances_read(self):
         sub = FakeSubstrate()
-        sub.runtime_spec_version = GAMMA_BALANCES_SPEC
+        sub.runtime_spec_version = _GAMMA_BALANCES_SPEC
         sub.seed_runtime("GammaRuntimeApi", "get_gamma_balances", [(1, 1_500_000_000)])
         gamma = Client("local", substrate=sub).gamma
         assert asyncio.run(gamma.gamma_balances(coldkey_ss58=ALICE)) == [
             {"netuid": 1, "balance_gamma": "1.5"}
         ]
-        sub.runtime_spec_version = GAMMA_BALANCES_SPEC - 1
+        sub.runtime_spec_version = _GAMMA_BALANCES_SPEC - 1
         assert asyncio.run(gamma.gamma_balances(coldkey_ss58=ALICE)) == []
 
 
@@ -379,9 +379,7 @@ class TestMintPreview:
         preview = await build(op, args).preflight(sub, SIGNER, SIGNER)
         assert bool(preview.blocks) is blocked
         if blocked:
-            assert (
-                "hotkey" in preview.blocks[0] and "belongs to another coldkey" in preview.blocks[0]
-            )
+            assert f"does not belong to {SIGNER}" in preview.blocks[0]
 
     @pytest.mark.parametrize(
         ("amount", "staked", "warned"),
@@ -400,8 +398,10 @@ class TestMintPreview:
 
 class TestMintTerms:
     @pytest.mark.parametrize(
-        ("op", "args"), [("mint_gamma", MINT), ("mint_gamma_with_stake", MINT_STAKE)]
-    )
+        ("op", "args"),
+        [("mint_gamma", MINT), ("mint_gamma_with_stake", MINT_STAKE),
+         ("deposit_gamma", {**DEPOSIT, "amount_gamma": 1})],
+    )  # fmt: skip
     @pytest.mark.asyncio
     async def test_the_mint_names_the_terms(self, op, args, wallet):
         call = await build(op, {**args, "daily_spend_cap_gamma": "2.5"}).build(
@@ -424,6 +424,24 @@ class TestMintTerms:
         assert any("daily spend cap" in block for block in preview.blocks) is blocked
         assert ("daily spend cap", "none" if held is None else "1 gamma") in preview.facts
 
+    @pytest.mark.parametrize(
+        ("held", "named", "blocked"),
+        [(None, None, False), (RAO, None, False), (RAO, 1, False), (RAO, 2, True),
+         (None, 0, True)],
+    )  # fmt: skip
+    @pytest.mark.asyncio
+    async def test_a_deposit_with_another_cap_blocks_a_deposit_naming_one(
+        self, held, named, blocked
+    ):
+        sub = FakeSubstrate()
+        sub.seed("SubtensorModule", "GammaBalances", [1, SIGNER], RAO)
+        sub.seed("SubtensorModule", "GammaDeposits", [1, BOB_HOT], _deposit(daily_spend_cap=held))
+        intent = build(
+            "deposit_gamma", {**DEPOSIT, "amount_gamma": 1, "daily_spend_cap_gamma": named}
+        )
+        blocks = await intent.blocks(sub, SIGNER)
+        assert any("daily spend cap" in block for block in blocks) is blocked
+
     @pytest.mark.asyncio
     async def test_a_new_deposit_shows_the_named_cap(self):
         intent = build("mint_gamma", {**MINT, "daily_spend_cap_gamma": "2.5"})
@@ -441,8 +459,9 @@ class TestMintTerms:
 
     @pytest.mark.parametrize(
         ("op", "fields"),
-        [("mint_gamma", MINT), ("set_gamma_deposit_daily_spend_cap", DEPOSIT)],
-    )
+        [("mint_gamma", MINT), ("set_gamma_deposit_daily_spend_cap", DEPOSIT),
+         ("deposit_gamma", {**DEPOSIT, "amount_gamma": 1})],
+    )  # fmt: skip
     def test_a_cap_is_zero_or_at_least_the_minimum(self, op, fields):
         with pytest.raises(BittensorError, match="0 or at least"):
             build(op, {**fields, "daily_spend_cap_gamma": "0.099999999"})
@@ -511,7 +530,7 @@ class TestDepositPreviews:
         blocks = await build("move_gamma", {**MOVE, "amount_gamma": "all"}).blocks(sub, SIGNER)
         assert bool(blocks) is (owner is not None and owner != SIGNER)
         if blocks:
-            assert "hotkey" in blocks[0] and "belongs to another coldkey" in blocks[0]
+            assert f"does not belong to {SIGNER}" in blocks[0]
 
     @pytest.mark.parametrize(
         "args",
@@ -656,10 +675,11 @@ class TestDepositPreviews:
         [
             (None, None, False),
             (SIGNER, None, True),
-            (None, _deposit(), True),
+            (SIGNER, _deposit(), True),
+            (None, _deposit(), False),
             (BOB, _deposit(coldkey=BOB), False),
         ],
-        ids=["coldkey", "hotkey", "gamma-key", "own-address"],
+        ids=["coldkey", "hotkey", "hotkey-deposit", "anothers-deposit", "own-address"],
     )
     @pytest.mark.asyncio
     async def test_transfer_warns_when_the_receiver_is_a_hotkey(self, owner, deposit, warned):
@@ -815,17 +835,26 @@ def test_amount_flags(fake, argv, field, value):  # noqa: F811
 
 
 def test_list_shows_deposits_and_balances(fake):  # noqa: F811
-    fake.runtime_spec_version = GAMMA_BALANCES_SPEC
+    fake.runtime_spec_version = _GAMMA_BALANCES_SPEC
     fake.seed_runtime("GammaRuntimeApi", "get_gamma_deposits_for_coldkey", [])
     fake.seed_runtime("GammaRuntimeApi", "get_gamma_balances", [(1, 1_500_000_000)])
     result = invoke("gamma", "list", "--coldkey", ALICE)
     assert result.exit_code == 0, result.output
     assert "gamma balances" in result.output and "1.5" in result.output
     result = invoke("--json", "gamma", "list", "--coldkey", ALICE)
-    assert json.loads(result.output) == {
-        "deposits": [],
-        "balances": [{"netuid": 1, "balance_gamma": "1.5"}],
-    }
+    assert json.loads(result.output) == []
+
+
+def test_json_list_reads_only_the_deposits(fake):  # noqa: F811
+    def balances(params):
+        raise ChainError("balances read unavailable")
+
+    fake.runtime_spec_version = _GAMMA_BALANCES_SPEC
+    fake.seed_runtime("GammaRuntimeApi", "get_gamma_deposits_for_coldkey", [])
+    fake.seed_runtime("GammaRuntimeApi", "get_gamma_balances", balances)
+    result = invoke("--json", "gamma", "list", "--coldkey", ALICE)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == []
 
 
 def test_unmintable_mint_submits_nothing(fake, monkeypatch):  # noqa: F811
@@ -867,3 +896,27 @@ async def test_new_gamma_deposit_compares_owner_account_ids_across_ss58_prefixes
     sub = FakeSubstrate()
     sub.seed("SubtensorModule", "Owner", [BOB_HOT], ss58_encode(ss58_decode(SIGNER), 0))
     assert not (await build("mint_gamma", MINT).preflight(sub, SIGNER, SIGNER)).blocks
+
+
+@pytest.mark.asyncio
+async def test_transfer_compares_account_ids_across_ss58_prefixes():
+    from bittensor.sp_core import ss58_decode
+
+    sub = FakeSubstrate()
+    sub.seed("SubtensorModule", "GammaBalances", [1, SIGNER], RAO)
+    receiver = ss58_encode(ss58_decode(BOB), 0)
+    sub.seed("SubtensorModule", "GammaDeposits", [1, BOB_HOT], _deposit(coldkey=receiver))
+    to_deposit = {**TRANSFER, "destination_hotkey_ss58": BOB_HOT}
+    assert not await build("transfer_gamma", to_deposit).blocks(sub, SIGNER)
+    to_self = {**TRANSFER, "dest_coldkey_ss58": ss58_encode(ss58_decode(SIGNER), 0)}
+    assert await build("transfer_gamma", to_self).blocks(sub, SIGNER)
+
+
+@pytest.mark.parametrize(
+    ("name", "hint"),
+    [("ColdkeySwapDestinationReserved", "send to its balance or an open deposit"),
+     ("InsufficientGammaBalance", "btcli gamma list"),
+     ("NonAssociatedColdKey", "send to the receiver's balance or one of its deposits")],
+)  # fmt: skip
+def test_refused_transfers_point_at_gamma(name, hint):
+    assert hint in ChainError("refused", name).remediation

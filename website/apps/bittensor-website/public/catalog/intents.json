@@ -895,9 +895,9 @@
         "pallet": "SubtensorModule",
         "call": "commit_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3402,
-        "end_line": 3410,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3400-L3410",
+        "line": 3404,
+        "end_line": 3412,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3402-L3412",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -984,9 +984,9 @@
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3440,
-        "end_line": 3458,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3438-L3458",
+        "line": 3442,
+        "end_line": 3460,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3440-L3460",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1276,7 +1276,7 @@
   {
     "name": "deposit_gamma",
     "summary": "Move gamma from your balance on a subnet to your deposit at a hotkey.",
-    "description": "Move gamma from your balance on a subnet to your deposit at a hotkey.\n\nMoves up to `amount_gamma` (`all` for the whole balance) from your\ncoldkey's gamma balance, the gamma it holds on no hotkey, to the deposit at\n`hotkey_ss58`: the whole balance, or at least 0.1 gamma leaving at least\nas much. A hotkey with no deposit opens one with no daily spend cap.",
+    "description": "Move gamma from your balance on a subnet to your deposit at a hotkey.\n\nMoves up to `amount_gamma` (`all` for the whole balance) from your\ncoldkey's gamma balance, the gamma it holds on no hotkey, to the deposit at\n`hotkey_ss58`: the whole balance, or at least 0.1 gamma leaving at least\nas much. A new deposit has no daily spend cap unless\n`daily_spend_cap_gamma` sets one, and a deposit naming a cap fails on a\ndeposit with another.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -1316,6 +1316,19 @@
             }
           ],
           "description": "Gamma moved."
+        },
+        "daily_spend_cap_gamma": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "The deposit's daily spend cap, in gamma: 0 pauses it, and any other cap is at least 0.1. A new deposit opens with it, and an existing one must already have it. Omit to keep the deposit's cap, which for a new deposit is none."
         }
       },
       "required": [
@@ -1333,9 +1346,9 @@
         "pallet": "SubtensorModule",
         "call": "deposit_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3296,
-        "end_line": 3303,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3294-L3303",
+        "line": 3297,
+        "end_line": 3305,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3295-L3305",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -3477,9 +3490,9 @@
         "pallet": "SubtensorModule",
         "call": "reveal_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3415,
-        "end_line": 3435,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3413-L3435",
+        "line": 3417,
+        "end_line": 3437,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3415-L3437",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -4753,9 +4766,9 @@
         "pallet": "SubtensorModule",
         "call": "set_mech_weight_delegate",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3363,
-        "end_line": 3370,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3361-L3370",
+        "line": 3365,
+        "end_line": 3372,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3363-L3372",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5097,9 +5110,9 @@
         "pallet": "SubtensorModule",
         "call": "set_service",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3351,
-        "end_line": 3358,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3349-L3358",
+        "line": 3353,
+        "end_line": 3360,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3351-L3360",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -5515,18 +5528,18 @@
         "pallet": "SubtensorModule",
         "call": "set_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3375,
-        "end_line": 3397,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3373-L3397",
+        "line": 3377,
+        "end_line": 3399,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3375-L3399",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       },
       {
         "pallet": "SubtensorModule",
         "call": "commit_timelocked_mechanism_weights_for",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3440,
-        "end_line": 3458,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3438-L3458",
+        "line": 3442,
+        "end_line": 3460,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3440-L3460",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6298,9 +6311,9 @@
         "pallet": "SubtensorModule",
         "call": "transfer_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3327,
-        "end_line": 3343,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3325-L3343",
+        "line": 3329,
+        "end_line": 3345,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3327-L3345",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -6915,9 +6928,9 @@
         "pallet": "SubtensorModule",
         "call": "withdraw_gamma",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 3310,
-        "end_line": 3317,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3308-L3317",
+        "line": 3312,
+        "end_line": 3319,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3310-L3319",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]

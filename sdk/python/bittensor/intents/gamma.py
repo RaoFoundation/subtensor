@@ -39,9 +39,6 @@ from .staking import (
 # (`MIN_GAMMA_AMOUNT`).
 MIN_GAMMA_AMOUNT = 100_000_000
 
-# First runtime ``spec_version`` that holds gamma balances.
-GAMMA_BALANCES_SPEC = 498
-
 MINT_HOTKEY_HELP = (
     "Hotkey of the deposit credited: one kept for spending gamma, not a staking hotkey."
 )
@@ -95,10 +92,15 @@ async def _new_deposit_blocks(substrate, hotkey_ss58: str, coldkey: str) -> list
     owner = await substrate.query(*st.SubtensorModule.Owner, [hotkey_ss58], block_hash=block_hash)
     if bytes(ss58_decode(str(owner))) != bytes(ss58_decode(coldkey)):
         return [
-            f"the hotkey {hotkey_ss58} belongs to another coldkey; "
-            "use your own or an unassociated hotkey"
+            f"the hotkey {hotkey_ss58} does not belong to {coldkey}; "
+            "use one of its hotkeys or an unassociated hotkey"
         ]
     return []
+
+
+def _account(ss58: Optional[str]) -> Optional[bytes]:
+    """The account an SS58 address names, whatever its prefix."""
+    return None if ss58 is None else bytes(ss58_decode(ss58))
 
 
 def _own_deposit_blocks(deposit: Optional[dict], signer: str, hotkey_ss58: str) -> list[str]:
@@ -613,7 +615,9 @@ class DepositGamma(Intent):
     Moves up to ``amount_gamma`` (``all`` for the whole balance) from your
     coldkey's gamma balance, the gamma it holds on no hotkey, to the deposit at
     ``hotkey_ss58``: the whole balance, or at least 0.1 gamma leaving at least
-    as much. A hotkey with no deposit opens one with no daily spend cap.
+    as much. A new deposit has no daily spend cap unless
+    ``daily_spend_cap_gamma`` sets one, and a deposit naming a cap fails on a
+    deposit with another.
     """
 
     op = "deposit_gamma"
@@ -624,11 +628,15 @@ class DepositGamma(Intent):
     netuid: int = field(metadata={"help": "Subnet of the balance and the deposit."})
     hotkey_ss58: str = field(metadata={"help": "Hotkey of the deposit credited."})
     amount_gamma: Money = field(metadata={"help": "Gamma moved."})
+    daily_spend_cap_gamma: Optional[Money] = field(
+        default=None, metadata={"help": DAILY_SPEND_CAP_HELP}
+    )
 
     def __post_init__(self):
         self.amount_gamma = gamma_amount(self.amount_gamma, allow_all=True)
         if self.amount_gamma != ALL and not gamma_units(self.amount_gamma):
             raise BittensorError("deposit_gamma: the amount must be above 0")
+        self.daily_spend_cap_gamma = _daily_spend_cap(self.daily_spend_cap_gamma)
 
     async def build(self, substrate, wallet: Any):
         return await substrate.compose(
@@ -636,6 +644,7 @@ class DepositGamma(Intent):
                 hotkey=self.hotkey_ss58,
                 netuid=self.netuid,
                 amount=U64_MAX if self.amount_gamma == ALL else gamma_units(self.amount_gamma),
+                daily_spend_cap=_cap_units(self.daily_spend_cap_gamma),
             )
         )
 
@@ -648,7 +657,14 @@ class DepositGamma(Intent):
         source = f"your gamma balance on netuid {self.netuid}"
         blocks = _amount_blocks(min(amount, balance), balance, source)
         if deposit is not None:
-            blocks += _own_deposit_blocks(deposit, signer_address, self.hotkey_ss58)
+            owner_blocks = _own_deposit_blocks(deposit, signer_address, self.hotkey_ss58)
+            blocks += owner_blocks
+            cap = _cap_units(self.daily_spend_cap_gamma)
+            if not owner_blocks and cap not in (None, _cap(deposit)):
+                blocks.append(
+                    f"the gamma deposit at {self.hotkey_ss58} has "
+                    f"{_cap_text(_cap(deposit))}; deposit without a cap, or set its cap first"
+                )
         else:
             blocks += await _new_deposit_blocks(substrate, self.hotkey_ss58, signer_address)
         return blocks
@@ -775,10 +791,8 @@ class TransferGamma(Intent):
         )
 
     async def blocks(self, substrate, signer_address: str) -> list[str]:
-        if (
-            self.dest_coldkey_ss58 == signer_address
-            and self.origin_hotkey_ss58 == self.destination_hotkey_ss58
-        ):
+        origin = (_account(signer_address), _account(self.origin_hotkey_ss58))
+        if origin == (_account(self.dest_coldkey_ss58), _account(self.destination_hotkey_ss58)):
             return ["the source and the destination are the same"]
         amount = gamma_units(self.amount_gamma)
         if self.origin_hotkey_ss58 is None:
@@ -797,7 +811,7 @@ class TransferGamma(Intent):
                 blocks += await _new_deposit_blocks(
                     substrate, self.destination_hotkey_ss58, self.dest_coldkey_ss58
                 )
-            elif str(destination["coldkey"]) != self.dest_coldkey_ss58:
+            elif _account(str(destination["coldkey"])) != _account(self.dest_coldkey_ss58):
                 blocks.append(
                     f"the gamma deposit at {self.destination_hotkey_ss58} does not belong to "
                     f"{self.dest_coldkey_ss58}"
@@ -817,7 +831,7 @@ class TransferGamma(Intent):
             _new_deposit_blocks(substrate, dest, dest),
             _deposit(substrate, self.netuid, dest),
         )
-        if is_hotkey or (deposit is not None and str(deposit["coldkey"]) != dest):
+        if is_hotkey:
             warning = f"{dest} is a hotkey: the gamma goes to a balance only its key can move"
             if deposit is not None:
                 warning += (

@@ -775,14 +775,18 @@ impl<T: Config> Pallet<T> {
             Self::coldkey_swap_gamma_deposits(old_coldkey, new_coldkey);
         work.gamma_deposits = gamma_deposits;
         work.destination_gamma_deposits = destination_gamma_deposits;
+        // Counting the destination's deposits too keeps every coldkey within one swap. A
+        // swap to the same coldkey merges nothing, so its deposits count once.
+        let merged_gamma_deposits = if old_coldkey != new_coldkey {
+            work.gamma_deposits
+                .saturating_add(work.destination_gamma_deposits)
+        } else {
+            work.gamma_deposits
+        };
         if work.dest_locks > crate::MAX_COLDKEY_SWAP_DEST_LOCKS
             || work.hotkeys > crate::MAX_COLDKEY_SWAP_HOTKEYS
             || work.positions > crate::MAX_COLDKEY_SWAP_POSITIONS
-            // Counting the destination's deposits too keeps every coldkey within one swap.
-            || work
-                .gamma_deposits
-                .saturating_add(work.destination_gamma_deposits)
-                > crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS
+            || merged_gamma_deposits > crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS
         {
             // Retain this scan — do not re-walk storage for the failure weight.
             return Err((
@@ -857,8 +861,9 @@ impl<T: Config> Pallet<T> {
 
     /// Weight of the stake work a failed coldkey swap did, on top of the benchmarked base
     /// the dispatch adds: nothing but the pre-check reads when refused before the scan,
-    /// the admission scan (hotkeys, positions, dest locks, registration queue) when
-    /// refused before commit, and the admitted work when a later step rolled it back.
+    /// the admission scan (hotkeys, positions, dest locks, gamma deposits and balances on
+    /// every subnet, registration queue) when refused before commit, and the admitted work
+    /// when a later step rolled it back.
     fn coldkey_swap_failed_weight(work: Option<ColdkeySwapWork>, admitted: bool) -> Weight {
         let precheck = T::DbWeight::get()
             .reads(4)
@@ -875,6 +880,7 @@ impl<T: Config> Pallet<T> {
                         .saturating_add(u64::from(work.positions))
                         .saturating_add(u64::from(work.dest_locks).saturating_mul(3))
                         .saturating_add(u64::from(work.registration_queue_scan))
+                        .saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(5))
                         .saturating_add(2),
                 ),
             ),

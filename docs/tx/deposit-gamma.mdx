@@ -8,11 +8,13 @@ description: "Move gamma from your balance on a subnet to your deposit at a hotk
 Moves up to `amount_gamma` (`all` for the whole balance) from your
 coldkey's gamma balance, the gamma it holds on no hotkey, to the deposit at
 `hotkey_ss58`: the whole balance, or at least 0.1 gamma leaving at least
-as much. A hotkey with no deposit opens one with no daily spend cap.
+as much. A new deposit has no daily spend cap unless
+`daily_spend_cap_gamma` sets one, and a deposit naming a cap fails on a
+deposit with another.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.deposit_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3294-L3303) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.deposit_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3295-L3305) |
 
 ## Parameters
 
@@ -21,6 +23,7 @@ as much. A hotkey with no deposit opens one with no daily spend cap.
 | `netuid` | integer | yes | Subnet of the balance and the deposit. |
 | `hotkey_ss58` | string | yes | Hotkey of the deposit credited. |
 | `amount_gamma` | number \| `"all"` | yes | Gamma moved. |
+| `daily_spend_cap_gamma` | number | no | The deposit's daily spend cap, in gamma: 0 pauses it, and any other cap is at least 0.1. A new deposit opens with it, and an existing one must already have it. Omit to keep the deposit's cap, which for a new deposit is none. |
 
 Address parameters (`--hotkey`, `--coldkey`, `--dest`, ...) accept a raw ss58
 address, an address-book or proxy-book name, or a local wallet/hotkey name.
@@ -67,7 +70,7 @@ result = sub.execute_tool("deposit_gamma", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.deposit_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3296`](/code/pallets/subtensor/src/macros/dispatches.rs#L3294-L3303):
+`SubtensorModule.deposit_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3297`](/code/pallets/subtensor/src/macros/dispatches.rs#L3295-L3305):
 
 ```rust
 #[pallet::call_index(175)]
@@ -77,11 +80,12 @@ pub fn deposit_gamma(
     hotkey: T::AccountId,
     netuid: NetUid,
     amount: GammaBalance,
+    daily_spend_cap: Option<GammaBalance>,
 ) -> DispatchResult {
-    Self::do_deposit_gamma(origin, hotkey, netuid, amount)
+    Self::do_deposit_gamma(origin, hotkey, netuid, amount, daily_spend_cap)
 }
 ```
 
-Delegates to [`do_deposit_gamma`](/code/pallets/subtensor/src/subnets/gamma.rs#L697).
+Delegates to [`do_deposit_gamma`](/code/pallets/subtensor/src/subnets/gamma.rs#L700).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
