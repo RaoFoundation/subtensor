@@ -25,13 +25,15 @@ miners, root stakers and integrators should expect.
 ## Summary
 
 - **New:** a per-subnet **emission weight vector** `[burn, recycle, owner,
-  validator, miner]` of `u64` parts of `u64::MAX` that sums to exactly one.
+  validator, miner]` of `u64` parts of `u64::MAX` that sums to exactly one
+  with the subnet's [gamma shares](/docs/concepts/emission-weights#gamma-shares).
 - **New extrinsic:** `AdminUtils.sudo_set_subnet_emission_weights(netuid,
   uids, values)` — a sparse update callable by the subnet owner (once per
   360 blocks per subnet by default, see [Rate limit](#rate-limit)) or root.
 - **Rules (v1):** `burn + recycle ≤ 33%`; `0 ≤ owner ≤ 33%` (lease-created
   subnets `≥ 18%`); `validator ≤ 50%` and strictly above root's live
-  baseline share; `miner ≥ 33%`; the five slots sum to exactly one.
+  baseline share; `miner ≥ 33%`; the five slots and the subnet's gamma
+  shares sum to exactly one.
 - **Root stays whole:** every block, root TAO stakers are paid their
   **baseline share** of the subnet's emission — what they would earn with
   the default validator share and the global `TaoWeight`, recomputed from
@@ -88,8 +90,9 @@ emission is divided:
 | 3 | `validator` | root's baseline share first, then alpha validator dividends | `≤ 50%`, and strictly above root's baseline share |
 | 4 | `miner` | miner incentive, split across the subnet's mechanisms | `≥ 33%` |
 
-Each slot is a `u64` share of `u64::MAX`, so the five slots sum to exactly
-one with no rounding dust. Per block, `alpha_out × burn` is burned,
+Each slot is a `u64` share of `u64::MAX`, so the five slots and the subnet's
+gamma shares sum to exactly one with no rounding dust. Per block,
+`alpha_out × burn` is burned,
 `alpha_out × recycle` is recycled, `alpha_out × owner` accrues to the
 owner, `alpha_out × validator` to the validator bucket and
 `alpha_out × miner` to the miner bucket. Burn + recycle together may be at
@@ -119,14 +122,14 @@ constraint:
 | `ValidatorEmissionAboveMaximum` | validator > 50% |
 | `ValidatorEmissionTooLowToPreserveRoot` | validator ≤ root's live baseline share, so alpha validators would get nothing (see below) |
 | `MinerEmissionBelowMinimum` | miner < 33% |
-| `EmissionWeightsDoNotSumToOne` | the five slots do not sum to exactly `u64::MAX` |
+| `EmissionWeightsDoNotSumToOne` | the five slots and the subnet's gamma shares do not sum to exactly `u64::MAX` |
 | `EmissionWeightsNotSettableOnRoot` | netuid 0 has no alpha emission to divide |
 | `EmissionWeightIndexOutOfRange` / `EmissionWeightIndexDuplicated` / `EmissionWeightsLengthMismatch` | malformed `uids` / `values` |
 
 Callers: the subnet owner coldkey, or root. Both obey every rule including
 the lease floor, and both respect the admin freeze window. Because the slots
-must still sum to one, lowering one slot means raising another in the same
-call; `btcli` does that arithmetic for you (below).
+and the gamma shares must still sum to one, lowering one slot means raising
+another in the same call; `btcli` does that arithmetic for you (below).
 
 ### Rate limit
 
