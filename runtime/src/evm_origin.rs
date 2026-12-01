@@ -400,42 +400,35 @@ mod tests {
         use subtensor_runtime_common::{GammaBalance, NetUid};
 
         sp_io::TestExternalities::default().execute_with(|| {
-            let owner = AccountId::new([31; 32]);
-            let backing = legacy_backing_account(H160::repeat_byte(31));
-            let sender = AccountId::new([32; 32]);
-            let hotkey = AccountId::new([33; 32]);
             let netuid = NetUid::from(1);
             let amount = GammaBalance::from(pallet_subtensor::MIN_GAMMA_AMOUNT);
             pallet_subtensor::NetworksAdded::<Runtime>::insert(netuid, true);
-            pallet_subtensor::GammaBalances::<Runtime>::insert(
-                netuid,
-                &backing,
-                GammaBalance::from(500),
-            );
+
+            // A third party opens a deposit for the backing account.
+            let refused = AccountId::new([31; 32]);
+            let sender = AccountId::new([32; 32]);
             pallet_subtensor::GammaBalances::<Runtime>::insert(netuid, &sender, amount);
             assert_ok!(pallet_subtensor::Pallet::<Runtime>::transfer_gamma(
                 RuntimeOrigin::signed(sender),
-                backing.clone(),
+                legacy_backing_account(H160::repeat_byte(31)),
                 None,
-                Some(hotkey.clone()),
+                Some(AccountId::new([33; 32])),
                 netuid,
                 amount,
             ));
             assert_eq!(
-                prepare_hashed_alias(&owner),
+                prepare_hashed_alias(&refused),
                 Err(DispatchError::Other("HashedEvmAliasAlreadyUsed"))
             );
-            assert_ok!(pallet_subtensor::Pallet::<Runtime>::withdraw_gamma(
-                RuntimeOrigin::signed(backing.clone()),
-                hotkey,
-                netuid,
-                amount,
-            ));
+
+            let owner = AccountId::new([34; 32]);
+            let backing = legacy_backing_account(H160::repeat_byte(34));
+            pallet_subtensor::GammaBalances::<Runtime>::insert(netuid, &backing, amount);
             assert_ok!(prepare_hashed_alias(&owner));
             assert!(pallet_subtensor::GammaBalances::<Runtime>::get(netuid, &backing).is_zero());
             assert_eq!(
                 pallet_subtensor::GammaBalances::<Runtime>::get(netuid, &owner),
-                GammaBalance::from(500_u64.saturating_add(pallet_subtensor::MIN_GAMMA_AMOUNT))
+                amount
             );
         });
     }

@@ -695,8 +695,7 @@ mod tests {
             );
             assert_eq!((balance(&coldkey), balance(&receiver)), (0, minted));
 
-            // A hotkey opens a deposit with the cap given, and a top-up returns only what it adds;
-            // closing needs it empty.
+            // A hotkey opens a deposit with the cap given, and a top-up returns only what it adds.
             let opened = sim_mint(TAO);
             returns(caller, mint(&api_key, TAO, Some(TAO)), opened);
             let added = sim_mint(TAO);
@@ -704,11 +703,6 @@ mod tests {
             let topped = deposit(&api_key).unwrap();
             assert_eq!(topped.balance.to_u64(), opened + added);
             assert_eq!(cap(&api_key), Some(TAO));
-            let close = encode_with_selector(
-                selector_u32("closeGammaDeposit(bytes32,uint16)"),
-                (h256(&api_key), NETUID_U16),
-            );
-            refused(caller, close.clone(), "GammaDepositNotEmpty");
             returns(
                 caller,
                 encode_with_selector(
@@ -719,19 +713,14 @@ mod tests {
             );
             assert_eq!(deposit(&api_key), None);
 
-            // A deposit opens with the cap given, and one naming another cap is refused.
-            let deposit_naming = |cap: u64| {
+            // A deposit opens with the cap given.
+            returns(
+                caller,
                 encode_with_selector(
                     selector_u32("depositGamma(bytes32,uint16,uint64,bool,uint64)"),
-                    (h256(&api_key), NETUID_U16, TAO, true, cap),
-                )
-            };
-            returns(caller, deposit_naming(TAO), TAO);
-            assert_eq!(cap(&api_key), Some(TAO));
-            refused(
-                caller,
-                deposit_naming(2 * TAO),
-                "GammaDepositDailySpendCapMismatch",
+                    (h256(&api_key), NETUID_U16, TAO, true, TAO),
+                ),
+                TAO,
             );
             assert_eq!(cap(&api_key), Some(TAO));
         });

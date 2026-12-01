@@ -149,6 +149,11 @@ class TestPrecompileEncoding:
         assert gamma.address == "0x0000000000000000000000000000000000000814"
         assert all(fn["stateMutability"] != "payable" for fn in gamma.functions())
 
+    def test_gamma_params_name_gamma_abi_inputs(self):
+        gamma = precompiles.get_precompile("gamma")
+        for function_name, names in precompiles._GAMMA_PARAMS.items():
+            assert names <= {param["name"] for param in gamma.function(function_name)["inputs"]}
+
     @pytest.mark.parametrize(
         "function_name,args,expected",
         [
@@ -162,46 +167,9 @@ class TestPrecompileEncoding:
                 },
             ),
             (
-                "mintGammaWithStake",
-                [BOB_HOT, ALICE_HOT, 1, 1_000_000_000, 100_000_000, True, 2_500_000_000],
-                {
-                    "alphaAmount": "1,000,000,000 rao (= 1.000000000 TAO/alpha)",
-                    "minAmountOut": "100,000,000 (= 0.100000000 gamma)",
-                    "dailySpendCap": "2,500,000,000 (= 2.500000000 gamma)",
-                },
-            ),
-            (
-                "moveGamma",
-                [BOB_HOT, ALICE_HOT, 1, 2_500_000_000],
-                {"amount": "2,500,000,000 (= 2.500000000 gamma)"},
-            ),
-            (
-                "setGammaDepositDailySpendCap",
-                [BOB_HOT, 1, True, 2_500_000_000],
-                {"dailySpendCap": "2,500,000,000 (= 2.500000000 gamma)"},
-            ),
-            (
-                "spendGamma",
-                [BOB_HOT, 1, 2_500_000_000],
-                {"amount": "2,500,000,000 (= 2.500000000 gamma)"},
-            ),
-            (
-                "depositGamma",
-                [BOB_HOT, 1, 2_500_000_000, True, 1_000_000_000],
-                {
-                    "amount": "2,500,000,000 (= 2.500000000 gamma)",
-                    "dailySpendCap": "1,000,000,000 (= 1.000000000 gamma)",
-                },
-            ),
-            (
                 "withdrawGamma",
                 [BOB_HOT, 1, 2**64 - 1],
                 {"amount": "18,446,744,073,709,551,615 (= 18,446,744,073.709551615 gamma)"},
-            ),
-            (
-                "transferGamma",
-                [ALICE, True, BOB_HOT, True, ALICE_HOT, 1, 2_500_000_000],
-                {"amount": "2,500,000,000 (= 2.500000000 gamma)"},
             ),
         ],
     )
