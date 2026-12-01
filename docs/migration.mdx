@@ -683,7 +683,7 @@ with exit code 1** instead of hanging; missing required options exit 2.
 | `wallet list` / `create` / `new-coldkey` / `new-hotkey` / `regen-*` | same names under `wallet` |
 | `wallet balance [--all]` | `wallet balance [--all]` or `btcli query balance --coldkey NAME --json` |
 | `wallet transfer --dest --amount` | `wallet transfer --dest --amount` or `btcli tx transfer --dest --amount-tao` |
-| `wallet overview` | `wallet overview` (stake portfolio) and `wallet registrations` (every hotkey UID, including zero stake) |
+| `wallet overview` | `wallet overview` (stake portfolio), `wallet registrations` (every hotkey UID, including zero stake), and `btcli overview` (those UIDs with stake, emission, incentive, dividends, across every wallet) |
 | `wallet inspect` / `sign` / `verify` / `encrypt` / `decrypt` | same names |
 | `wallet swap-hotkey DEST` | `wallet swap-hotkey --new-hotkey ...` / `tx swap-hotkey` |
 | `wallet swap-coldkey announce/execute/...` | `wallet announce-coldkey-swap`, `wallet swap-coldkey`, `wallet swap-check`, `tx dispute-coldkey-swap`, `tx clear-coldkey-swap-announcement` |
