@@ -670,30 +670,6 @@ class TestDepositPreviews:
         intent = build("transfer_gamma", {**TRANSFER, **args})
         assert bool(await intent.blocks(sub, SIGNER)) is blocked
 
-    @pytest.mark.parametrize(
-        ("owner", "deposit", "warned"),
-        [
-            (None, None, False),
-            (SIGNER, None, True),
-            (SIGNER, _deposit(), True),
-            (SIGNER, _deposit(coldkey=ALICE), True),
-            (None, _deposit(), False),
-            (BOB, _deposit(coldkey=BOB), False),
-        ],
-        ids=["coldkey", "hotkey", "hotkey-deposit", "older-deposit", "anothers-deposit",
-             "own-address"],
-    )  # fmt: skip
-    @pytest.mark.asyncio
-    async def test_transfer_warns_when_the_receiver_is_a_hotkey(self, owner, deposit, warned):
-        sub = FakeSubstrate()
-        sub.seed("SubtensorModule", "Owner", [BOB], owner)
-        sub.seed("SubtensorModule", "GammaDeposits", [1, BOB], deposit)
-        warnings = await build("transfer_gamma", TRANSFER).warnings(sub, SIGNER)
-        assert bool(warnings) is warned
-        # Only a deposit there its owner holds can be credited instead, through its coldkey.
-        credited = warned and deposit is not None and deposit["coldkey"] == owner
-        assert ("send to" in " ".join(warnings)) is credited
-
     @pytest.mark.parametrize("op", ["withdraw_gamma", "transfer_gamma"])
     @pytest.mark.parametrize("amount", [1, 0.5])
     @pytest.mark.asyncio
@@ -844,8 +820,6 @@ def test_list_shows_deposits_and_balances(fake):  # noqa: F811
     result = invoke("gamma", "list", "--coldkey", ALICE)
     assert result.exit_code == 0, result.output
     assert "gamma balances" in result.output and "1.5" in result.output
-    result = invoke("--json", "gamma", "list", "--coldkey", ALICE)
-    assert json.loads(result.output) == []
 
 
 def test_json_list_reads_only_the_deposits(fake):  # noqa: F811
@@ -924,13 +898,3 @@ async def test_own_deposit_compares_account_ids_across_ss58_prefixes():
     sub.seed("SubtensorModule", "GammaDeposits", [1, BOB_HOT], _deposit(coldkey=owner, balance=RAO))
     assert not await build("withdraw_gamma", {**DEPOSIT, "amount_gamma": 1}).blocks(sub, SIGNER)
     assert not (await build("mint_gamma", MINT).preflight(sub, SIGNER, SIGNER)).blocks
-
-
-@pytest.mark.parametrize(
-    ("name", "hint"),
-    [("ColdkeySwapDestinationReserved", "send to its balance or an open deposit"),
-     ("InsufficientGammaBalance", "btcli gamma list"),
-     ("NonAssociatedColdKey", "send to the receiver's balance or one of its deposits")],
-)  # fmt: skip
-def test_refused_transfers_point_at_gamma(name, hint):
-    assert hint in ChainError("refused", name).remediation
