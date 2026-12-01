@@ -16,8 +16,10 @@ import os
 import re
 import shlex
 import socket
+import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -1802,6 +1804,15 @@ class TestTransport:
         posted = urllib.request.Request("https://svc.example/a", data=b"{}", method="POST")
         handler = services._Redirects(False)
         assert handler.redirect_request(posted, None, 302, "", {}, "https://svc.example/b") is None
+
+    def test_the_opener_fetches_only_http_and_https(self):
+        # build_opener would also mount file://, ftp:// and data:, so a url that
+        # slipped past the scheme check could read a local file. These must not open.
+        secret = Path(tempfile.mkdtemp()) / "secret.txt"
+        secret.write_text("SECRET")
+        for url in (f"file://{secret}", "data:text/plain,inline", "ftp://ftp.example/x"):
+            with pytest.raises(urllib.error.URLError, match="unknown url type"):
+                services._opener(False).open(urllib.request.Request(url))
 
     def test_a_name_for_a_private_address_is_refused(self):
         with socket.create_server(("127.0.0.1", 0)) as server:

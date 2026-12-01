@@ -2077,13 +2077,21 @@ class _HTTPS(urllib.request.HTTPSHandler):
 
 @functools.lru_cache(maxsize=2)
 def _opener(local: bool) -> urllib.request.OpenerDirector:
-    # Connect to the address we checked. A proxy would resolve the name again.
-    return urllib.request.build_opener(
+    # Only http and https. build_opener would also add file://, ftp:// and data:
+    # handlers, so any url that slipped past the scheme check could read a local
+    # file. Connect to the address we checked; a proxy would resolve the name again.
+    director = urllib.request.OpenerDirector()
+    for handler in (
         urllib.request.ProxyHandler({}),
+        urllib.request.UnknownHandler(),
         _Redirects(local),
         _HTTP(_LocalConnection if local else _Connection),
         _HTTPS(_LocalTLSConnection if local else _TLSConnection),
-    )
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+    ):
+        director.add_handler(handler)
+    return director
 
 
 def _check_timeout(timeout: float) -> None:
