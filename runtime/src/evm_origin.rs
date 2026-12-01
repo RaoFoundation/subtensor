@@ -400,6 +400,7 @@ mod tests {
         use subtensor_runtime_common::{GammaBalance, NetUid};
 
         sp_io::TestExternalities::default().execute_with(|| {
+            frame_system::Pallet::<Runtime>::set_block_number(1);
             let netuid = NetUid::from(1);
             let amount = GammaBalance::from(pallet_subtensor::MIN_GAMMA_AMOUNT);
             pallet_subtensor::NetworksAdded::<Runtime>::insert(netuid, true);
@@ -429,6 +430,17 @@ mod tests {
             assert_eq!(
                 pallet_subtensor::GammaBalances::<Runtime>::get(netuid, &owner),
                 amount
+            );
+            frame_system::Pallet::<Runtime>::assert_has_event(
+                pallet_subtensor::Event::GammaTransferred {
+                    netuid,
+                    origin_coldkey: backing,
+                    destination_coldkey: owner,
+                    origin_hotkey: None,
+                    destination_hotkey: None,
+                    amount,
+                }
+                .into(),
             );
         });
     }

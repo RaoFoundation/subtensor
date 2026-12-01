@@ -922,11 +922,21 @@ impl<T: Config> Pallet<T> {
             .any(|netuid| ColdkeyGammaHotkeys::<T>::contains_key(netuid, coldkey))
     }
 
-    /// Moves every gamma balance `from` holds to `to` as a coldkey swap does, for a `from` that
-    /// holds no gamma deposit.
+    /// Moves every gamma balance `from` holds to `to`, for a `from` that holds no gamma deposit.
     pub fn move_gamma_balances(from: &T::AccountId, to: &T::AccountId) -> DispatchResult {
         for netuid in Self::get_all_subnet_netuids() {
-            Self::transfer_coldkey_gamma_deposits(netuid, from, to)?;
+            let amount = GammaBalances::<T>::take(netuid, from);
+            if !amount.is_zero() {
+                Self::credit_gamma_balance(netuid, to, amount)?;
+                Self::deposit_event(Event::GammaTransferred {
+                    netuid,
+                    origin_coldkey: from.clone(),
+                    destination_coldkey: to.clone(),
+                    origin_hotkey: None,
+                    destination_hotkey: None,
+                    amount,
+                });
+            }
         }
         Ok(())
     }
