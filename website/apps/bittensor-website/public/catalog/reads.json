@@ -2637,6 +2637,16 @@
         "line": 3949,
         "url": "/code/pallets/subtensor/src/lib.rs#L3949",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
+      },
+      {
+        "kind": "runtime",
+        "container": "SubnetInfoRuntimeApi",
+        "name": "get_subnet_emission_weights_v2",
+        "path": "runtime/src/lib.rs",
+        "line": 2702,
+        "end_line": 2704,
+        "url": "/code/runtime/src/lib.rs#L2702-L2704",
+        "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
   },

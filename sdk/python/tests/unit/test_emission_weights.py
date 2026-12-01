@@ -9,10 +9,10 @@ import json
 import pytest
 
 from bittensor import emission_weights as ew
-from bittensor._transport.errors import RuntimeApiNotFound
 from bittensor.cli import context as cli_context
 from bittensor.client import Client
 from bittensor.intents import SetSubnetEmissionWeights, SetSubnetGammaEmissionWhitelisted
+from bittensor.reads.subnets import EMISSION_WEIGHTS_V2_SPEC
 from tests.harness.fake_substrate import FakeSubstrate
 from tests.harness.samples import (
     EMISSION_ALPHA_ISSUANCE,
@@ -445,9 +445,7 @@ RATE_LIMIT_KEY = {"OwnerHyperparamUpdate": [1, "EmissionWeights"]}
 
 def _client() -> tuple[Client, FakeSubstrate]:
     fake = FakeSubstrate()
-    fake.seed_runtime(
-        "SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", EMISSION_WEIGHTS_INFO
-    )
+    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights", EMISSION_WEIGHTS_INFO)
     fake.seed("SubtensorModule", "TaoWeight", [], TAO_WEIGHT)
     fake.seed("SubtensorModule", "SubnetTAO", [0], ROOT_TAO)
     fake.seed("SubtensorModule", "SubnetAlphaIn", [1], 0)
@@ -618,7 +616,7 @@ def test_intent_plan_blocks_a_call_built_on_another_split(monkeypatch):
 
     async def build_then_root_changes(self, substrate, wallet):
         call = await build(self, substrate, wallet)
-        fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", changed)
+        fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights", changed)
         return call
 
     monkeypatch.setattr(SetSubnetEmissionWeights, "build", build_then_root_changes)
@@ -633,7 +631,7 @@ def test_intent_plan_blocks_a_call_built_on_another_split(monkeypatch):
 
 def test_intent_plan_names_a_missing_subnet():
     client, fake = _client()
-    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", None)
+    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights", None)
     intent = SetSubnetEmissionWeights(netuid=9, slots=["owner"], values=["10%"], renormalize=True)
     plan = asyncio.run(client.plan(intent, dev_wallet()))
     assert not plan.ok and "subnet 9 does not exist" in plan.violations[0]
@@ -678,13 +676,9 @@ GAMMA_WEIGHTS = ew.merge(
 
 
 def _seed_gamma_share(fake: FakeSubstrate) -> None:
-    info = dict(
-        EMISSION_WEIGHTS_INFO,
-        weights=GAMMA_WEIGHTS,
-        validator=GAMMA_WEIGHTS[ew.VALIDATOR],
-        gamma_shares=[(2, GAMMA_SHARE)],
-    )
-    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", info)
+    info = dict(EMISSION_WEIGHTS_INFO, weights=GAMMA_WEIGHTS, validator=GAMMA_WEIGHTS[ew.VALIDATOR])
+    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights", info)
+    fake.seed("SubtensorModule", "SubnetGammaEmission", [1], [(2, GAMMA_SHARE)])
     fake.seed("SubtensorModule", "SubnetGammaEmissionWhitelisted", [2], True)
     fake.seed("SubtensorModule", "SubnetGammaEnabled", [2], True)
 
@@ -715,41 +709,22 @@ def test_intent_counts_the_gamma_shares_in_the_sum():
     assert "and the gamma shares (10.00%)" in plan.violations[0]
 
 
-def _seed_first_runtime_api(fake: FakeSubstrate) -> None:
-    """A runtime with only the first emission weights method: the shares are in storage."""
-
-    def absent(params):
-        raise RuntimeApiNotFound("SubnetInfoRuntimeApi.get_subnet_emission_weights_v2")
-
+def test_a_runtime_from_498_gives_the_split_in_one_call():
+    client, fake = _client()
+    fake.runtime_spec_version = EMISSION_WEIGHTS_V2_SPEC
     info = dict(EMISSION_WEIGHTS_INFO, weights=GAMMA_WEIGHTS, validator=GAMMA_WEIGHTS[ew.VALIDATOR])
-    del info["gamma_shares"]
-    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", absent)
-    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights", info)
-    fake.seed("SubtensorModule", "SubnetGammaEmission", [1], [(2, GAMMA_SHARE)])
+    info["gamma_shares"] = [(2, GAMMA_SHARE)]
+    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", info)
     fake.seed("SubtensorModule", "SubnetGammaEmissionWhitelisted", [2], True)
     fake.seed("SubtensorModule", "SubnetGammaEnabled", [2], True)
-
-
-def test_a_runtime_without_the_second_method_is_read_and_planned():
-    client, fake = _client()
-    _seed_first_runtime_api(fake)
-    info = asyncio.run(client.read("subnet_emission_weights", netuid=1))
-    assert info.gamma_shares == {2: GAMMA_SHARE}
+    read = asyncio.run(client.read("subnet_emission_weights", netuid=1))
+    assert read.gamma_shares == {2: GAMMA_SHARE}
 
     owner = SetSubnetEmissionWeights(netuid=1, slots=["owner"], values=["10%"], renormalize=True)
     plan = asyncio.run(client.plan(owner, dev_wallet()))
     assert plan.ok, plan.violations
     split = asyncio.run(owner.build(fake, dev_wallet())).params["split"]
     assert sum(share for _, share in split[:5]) == ONE - GAMMA_SHARE
-
-
-def test_a_runtime_from_before_gamma_has_no_shares():
-    client, fake = _client()
-    _seed_first_runtime_api(fake)
-    fake._storage.pop(("SubtensorModule", "SubnetGammaEmission"))
-    fake.missing_storage.add(("SubtensorModule", "SubnetGammaEmission"))
-    info = asyncio.run(client.read("subnet_emission_weights", netuid=1))
-    assert info.gamma_shares == {} and info.weights == GAMMA_WEIGHTS
 
 
 def _seed_gamma_targets(fake: FakeSubstrate) -> None:
@@ -968,7 +943,7 @@ def test_cli_show_reports_a_capped_root_share_and_a_closed_window(emission_cli):
         root_baseline_share=ew.parse_share("6%"),
         root_share=low[ew.VALIDATOR],
     )
-    emission_cli.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", capped)
+    emission_cli.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights", capped)
     emission_cli.seed("SubtensorModule", "LastRateLimitedBlock", [RATE_LIMIT_KEY], 90)
     human = invoke("subnets", "emission", "show", "--netuid", "1")
     assert human.exit_code == 0, human.output
@@ -992,7 +967,7 @@ def test_cli_show_reports_a_capped_root_share_and_a_closed_window(emission_cli):
 
 
 def test_cli_show_missing_subnet_exits_1(emission_cli):
-    emission_cli.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", None)
+    emission_cli.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights", None)
     result = invoke("--json", "subnets", "emission", "show", "--netuid", "7")
     assert result.exit_code == 1
     assert _stderr_json(result)["error"] == "subnet 7 does not exist or has no emission vector"
