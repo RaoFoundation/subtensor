@@ -35,7 +35,7 @@ from ... import config as cfg
 from ... import http_auth, services, wallets
 from ...keyfiles import KeyfileError
 from ...result import BittensorError
-from ...services import _not_json, _plain
+from ...services import _more_fields, _not_json, _plain
 from ...settings import DEFAULT_NETWORK, guide_docs_url
 from ...signing import WalletSigner
 from ..context import AppContext, address_cli_name, ctx_of, ss58_param_help
@@ -90,11 +90,7 @@ def list_services(
             progress(f"read {read} services…")
             return _list_record(item)
 
-        records = app_ctx.run(
-            lambda client: services.discover(
-                client, netuid, cache=cfg.service_documents_path(), select=record
-            )
-        )
+        records = app_ctx.run(lambda client: services.discover(client, netuid, select=record))
     if app_ctx.output.json_mode:
         app_ctx.output.value(_plain(records))
         return
@@ -540,7 +536,7 @@ def call(
     key = _hotkey(app_ctx) if signing else None
 
     def explain(error: services.ServiceError) -> Optional[str]:
-        if error.code == "too_large":
+        if error.code == "limit_exceeded":
             return "`--out FILE` writes a response of any size as it arrives"
         if error.code == "timeout":
             return "check the outcome before retrying; --timeout SECONDS allows a longer wait"
@@ -630,9 +626,7 @@ def balance(
     )
     service = _attempt(
         app_ctx,
-        lambda client: services.load_document(
-            client, netuid, publisher, cache=cfg.service_documents_path()
-        ),
+        lambda client: services.load_document(client, netuid, publisher),
     )
     key = None if hotkey_ss58 else _hotkey(app_ctx, or_else="--hotkey ADDRESS")
     address = hotkey_ss58 or key.ss58_address
@@ -673,7 +667,7 @@ def balance(
 Explain = Callable[[services.ServiceError], Optional[str]]
 
 _HELP = {
-    "no_service": "`btcli service list` shows the subnets that have one",
+    "not_found": "`btcli service list` shows the subnets that have one",
     "ambiguous": "name one with --service-hotkey; `btcli service list` shows them",
     "unusable": "its publisher has to fix this; `btcli service list` shows the services that work",
 }
@@ -688,7 +682,7 @@ def _fail(
     if error.status is not None:
         data["status"] = error.status
     app_ctx.output.error(str(error), help=help or _HELP.get(error.code), data=data)
-    raise typer.Exit(2 if error.code == "input" else 1)
+    raise typer.Exit(2 if error.code == "invalid_argument" else 1)
 
 
 def _service(
@@ -715,7 +709,7 @@ def _service(
         )
     return _attempt(
         app_ctx,
-        lambda client: services.load(client, netuid, hotkey, cache=cfg.service_documents_path()),
+        lambda client: services.load(client, netuid, hotkey),
     )
 
 
@@ -815,7 +809,7 @@ def _hotkey(app_ctx: AppContext, *, or_else: str = ""):
 
 
 def _usage(app_ctx: AppContext, text: str, *, help: Optional[str] = None) -> NoReturn:
-    app_ctx.output.error(text, help=help, data={"code": "input"})
+    app_ctx.output.error(text, help=help, data={"code": "invalid_argument"})
     raise typer.Exit(2)
 
 
@@ -888,9 +882,12 @@ def _given(app_ctx, service, op, text: Optional[str], by_option: dict, resolve) 
     record = _loads(_read(app_ctx, service, op, text))
     if not isinstance(record, dict):
         _input_error(app_ctx, service, op, "--inputs takes a JSON object of the inputs by name")
+    known = {item.name: item for item in op.inputs}
+    # A body that takes other names as fields takes its inputs by their own names only.
+    closed = _more_fields(op) is False
     values = {}
     for key, value in record.items():
-        item = by_option.get("--" + key)
+        item = by_option.get("--" + key) if closed else known.get(key)
         name = item.name if item is not None else key
         if name in values:
             _input_error(app_ctx, service, op, f"{name!r} is given twice")
@@ -1387,7 +1384,8 @@ class _Kept(io.BytesIO):
     def write(self, data) -> int:
         if self.tell() + len(data) > services.MAX_RESPONSE_BYTES:
             raise services.ServiceError(
-                f"the response is over {services.MAX_RESPONSE_BYTES >> 20} MiB", code="too_large"
+                f"the response is over {services.MAX_RESPONSE_BYTES >> 20} MiB",
+                code="limit_exceeded",
             )
         return super().write(data)
 

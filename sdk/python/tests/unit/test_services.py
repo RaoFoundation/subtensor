@@ -9,7 +9,6 @@ import asyncio
 import contextlib
 import dataclasses
 import errno
-import gzip
 import hashlib
 import io
 import json
@@ -352,17 +351,7 @@ class TestLoad:
         monkeypatch.setattr(services, "MAX_SPECS", 1)
         with pytest.raises(ServiceError, match="more than 1 OpenAPI specs") as error:
             load()
-        assert error.value.code == "too_large"
-
-    def test_json_spec_budget_counts_entries_and_ignores_quoted_text(self, web, monkeypatch):
-        small = {"openapi": "3.1.0", "info": {"description": '"{[],}:' * 100}, "paths": {}}
-        web.pages[SPEC_URL] = small
-        monkeypatch.setattr(services, "MAX_SPEC_TOKENS", 20)
-        assert load().spec == small
-        small["paths"] = {f"/row/{i}": {"get": {}} for i in range(20)}
-        with pytest.raises(ServiceError, match="too many entries") as error:
-            load()
-        assert error.value.code == "too_large"
+        assert error.value.code == "limit_exceeded"
 
     def test_the_spec_must_be_openapi_3(self, web):
         web.pages[SPEC_URL] = {"swagger": "2.0", "paths": {}}
@@ -560,7 +549,7 @@ class TestLoad:
             load()
 
     def test_a_yaml_spec_is_counted_before_it_is_loaded(self, web, monkeypatch):
-        monkeypatch.setattr(services, "MAX_SPEC_TOKENS", 1000)
+        monkeypatch.setattr(services, "MAX_YAML_NODES", 1000)
         flat = "a:\n" + "".join(f"  - {{k{i}: v}}\n" for i in range(300))
         web.pages[SPEC_URL] = Response(200, {}, flat.encode())
         with pytest.raises(ServiceError, match="have too many entries"):
@@ -687,7 +676,7 @@ class TestLoad:
         web.pages[SPEC_URL] = Response(200, {}, b"openapi: 3.0.3\nx: " + b"y" * 64 + b"\n")
         with pytest.raises(ServiceError, match="is not JSON, and YAML is read up to") as error:
             load()
-        assert error.value.code == "too_large"
+        assert error.value.code == "limit_exceeded"
 
     def test_json_and_yaml_are_read_as_utf_8_whatever_charset_they_name(self, web):
         named = {"content-type": "application/json; charset=punycode"}
@@ -703,6 +692,23 @@ class TestLoad:
         text = ("é" * (64 << 10)).encode("utf-16")
         error = Response(500, {"content-type": "text/plain; charset=utf-16"}, text)
         assert len(error.message) < 8 << 10
+
+    def test_relative_urls_follow_each_metadata_redirect(self, web):
+        doc = document(services=[{"type": "openapi", "endpoint": "spec.json"}])
+        doc["payments"][0]["balance"] = "balance"
+        headers = {"content-type": "application/json"}
+        web.pages[DOC_URL] = Response(
+            200, headers, json.dumps(doc).encode(), "https://docs.example/v1/doc"
+        )
+        web.pages["https://docs.example/v1/spec.json"] = Response(
+            200,
+            headers,
+            json.dumps(spec(servers=[{"url": "./api"}])).encode(),
+            "https://api.example/v2/spec.json",
+        )
+        service = asyncio.run(services.load_url(DOC_URL))
+        assert service.operations["listModels"].api_url == "https://api.example/v2/api"
+        assert service.balance_url == "https://docs.example/v1/balance"
 
     def test_a_number_past_what_json_holds_is_an_error(self):
         response = Response(200, {"content-type": "application/json"}, b'{"x": 1e400}')
@@ -764,7 +770,7 @@ class TestOperations:
         api = spec()
         job = api["components"]["schemas"]["Job"]
         web.pages[SPEC_URL] = api
-        inputs = {"model": "m", "thinking": {"type": "adaptive"}}
+        inputs = {"model": "m", "thinking": {"type": "adaptive"}, "dry-run": True}
         for allowed in (True, {"type": "object"}):
             job["additionalProperties"] = allowed
             service = load()
@@ -783,6 +789,7 @@ class TestOperations:
     def test_a_repeated_operation_id_goes_by_its_method_and_path(self, web):
         repeated = spec()
         repeated["paths"]["/again"] = {"post": {"operationId": "listJobs"}}
+        repeated["paths"]["/again/"] = {"post": {"operationId": "listJobs"}}
         repeated["paths"]["/user"] = {"get": {"operationId": "getUser", "security": []}}
         repeated["paths"]["/user2"] = {"get": {"operationId": "get_user", "security": []}}
         web.pages[SPEC_URL] = repeated
@@ -791,29 +798,9 @@ class TestOperations:
         assert service.operations["POST /again"].path == "/again"
         assert service.operations["getUser"].path == "/user"
         assert service.operations["GET /user2"].command == "get-user2"
-        assert not service.skipped or all(
-            "admin" in str(s) or "both" in str(s) for s in service.skipped
-        )
-
-    def test_a_cookie_parameter_is_sent_as_a_cookie(self, web):
-        cookies = spec()
-        cookies["paths"]["/cookie"] = {
-            "get": {
-                "operationId": "cookie",
-                "security": [],
-                "parameters": [
-                    {"name": "session", "in": "cookie", "required": True},
-                    {"name": "ids", "in": "cookie", "explode": False, "schema": {"type": "array"}},
-                ],
-            }
-        }
-        web.pages[SPEC_URL] = cookies
-        cookie = load().operation("cookie")
-        assert (
-            cookie.prepare({"session": "s1", "ids": [1, 2]})[3]["Cookie"] == "session=s1; ids=1,2"
-        )
-        headers = cookie.prepare({"session": "s1; admin=1", "ids": ["a,b", 2]})[3]
-        assert headers["Cookie"] == "session=s1%3B%20admin=1; ids=a%2Cb,2"
+        assert [str(s) for s in service.skipped if s.path not in ("/admin", "/both")] == [
+            "POST /again/ (listJobs) has a name another operation goes by"
+        ]
 
     def test_independent_parameter_and_body_values(self, web):
         example = spec()
@@ -891,46 +878,6 @@ class TestOperations:
             op.tool_name for op in service.operations.values()
         ]
 
-    @pytest.mark.parametrize(
-        "ref,reason",
-        [
-            ("other.json", "the spec refers to 'other.json' in another file; serve it as one"),
-            (
-                "#/components/schemas/Missing",
-                "the spec has a broken reference '#/components/schemas/Missing'",
-            ),
-        ],
-    )
-    def test_an_operation_reaching_a_ref_it_cannot_follow_is_not_offered(self, web, ref, reason):
-        example = spec()
-        schemas = example["components"]["schemas"]
-        # A and C reach each other, C is walked first, and only A reaches the broken ref.
-        schemas["A"] = {"properties": {"x": {"$ref": ref}, "c": {"$ref": "#/components/schemas/C"}}}
-        schemas["C"] = {"properties": {"a": {"items": {"$ref": "#/components/schemas/A"}}}}
-        schemas["Job"]["properties"]["child"] = {"$ref": "#/components/schemas/Job"}
-        for name in ("A", "C"):
-            body = {
-                "content": {
-                    "application/json": {"schema": {"$ref": f"#/components/schemas/{name}"}}
-                }
-            }
-            example["paths"][f"/{name}"] = {"post": {"operationId": name, "requestBody": body}}
-        example["paths"]["/q"] = {
-            "get": {
-                "operationId": "q",
-                "parameters": [
-                    {"name": "q", "in": "query", "schema": {"$ref": "#/components/schemas/C"}}
-                ],
-            }
-        }
-        web.pages[SPEC_URL] = example
-        service = load()
-        ids = {"A", "C", "q"}
-        assert {s.id: s.reason for s in service.skipped if s.id in ids} == dict.fromkeys(
-            ids, reason
-        )
-        assert "createJob" in service.operations
-
     def test_an_operation_whose_refs_loop_or_go_too_deep_is_not_offered(self, web):
         example = spec()
         parameters = example["components"]["parameters"]
@@ -994,22 +941,7 @@ class TestOperations:
         assert "Options" in service.tool("get-search-0")["input_schema"]["$defs"]
         with pytest.raises(ServiceError, match="combined tool schemas") as error:
             service.tools()
-        assert error.value.code == "too_large"
-
-    def test_normalized_operation_collisions_keep_their_numbering(self, web):
-        api = spec()
-        api["paths"] = {
-            "/first": {"get": {"operationId": "get-asset-2"}},
-            **{f"/asset{suffix}": {"get": {}} for suffix in ("", "!", "$", "!$")},
-        }
-        web.pages[SPEC_URL] = api
-        assert [op.command for op in load().operations.values()] == [
-            "get-asset-2",
-            "get-asset",
-            "get-asset-3",
-            "get-asset-4",
-            "get-asset-5",
-        ]
+        assert error.value.code == "limit_exceeded"
 
     def test_a_long_operation_name_fits_a_tool_name(self, web):
         long = spec()
@@ -1087,16 +1019,6 @@ class TestOperations:
 
     def test_an_object_parameter_is_sent_as_its_style_says(self, web):
         objects = spec()
-        objects["paths"]["/filter"] = {
-            "get": {
-                "operationId": "filter",
-                "security": [],
-                "parameters": [
-                    {"name": "f", "in": "query", "content": {"application/json": {}}},
-                    {"name": "q", "in": "query", "schema": {"type": "string"}},
-                ],
-            }
-        }
         objects["paths"]["/deep"] = {
             "get": {
                 "operationId": "deep",
@@ -1106,11 +1028,7 @@ class TestOperations:
             }
         }
         web.pages[SPEC_URL] = objects
-        service = load()
-        assert [i.name for i in service.operations["filter"].inputs] == ["f", "q"]
-        url = service.operation("filter").prepare({"f": {"a": [1]}, "q": "x y"})[1]
-        assert url.endswith("/filter?f=%7B%22a%22%3A%5B1%5D%7D&q=x%20y")
-        url = service.operation("deep").prepare({"o": {"a": 1, "b": "c"}})[1]
+        url = load().operation("deep").prepare({"o": {"a": 1, "b": "c"}})[1]
         assert url.endswith("/deep?a=1&b=c")
 
     def test_a_spec_that_is_wrong_in_any_way_loses_only_that_operation(self, web):
@@ -1181,10 +1099,10 @@ class TestOperations:
         ):
             with pytest.raises(ServiceError) as error:
                 wrong()
-            assert error.value.code == "input"
+            assert error.value.code == "invalid_argument"
         with pytest.raises(ServiceError) as error:
             load({})
-        assert error.value.code == "no_service"
+        assert error.value.code == "not_found"
         web.pages[DOC_URL] = document(publishers=[{"netuid": 1, "hotkey": BOB_HOT}])
         with pytest.raises(ServiceError) as error:
             load({BOB_HOT: DOC_URL, CAROL_HOT: DOC_URL})
@@ -1396,15 +1314,13 @@ class TestCall:
                     for name, style in {
                         "each": {},
                         "csv": {"explode": False},
-                        "pipe": {"style": "pipeDelimited"},
                     }.items()
                 ],
             }
         }
         web.pages[SPEC_URL] = styled
-        asyncio.run(load().call("styled", {"each": [1, 2], "csv": ["a", "b"], "pipe": ["x", "y"]}))
-        query = urllib.parse.parse_qsl(urllib.parse.urlsplit(web.sent[-1][1]).query)
-        assert query == [("each", "1"), ("each", "2"), ("csv", "a,b"), ("pipe", "x|y")]
+        asyncio.run(load().call("styled", {"each": [1, 2], "csv": ["a,b", "c"]}))
+        assert urllib.parse.urlsplit(web.sent[-1][1]).query == "each=1&each=2&csv=a%2Cb,c"
 
     def test_inputs_by_command_name_and_fixed_values_need_not_be_given(self, web):
         fixed = spec()
@@ -1539,9 +1455,9 @@ class TestBodies:
         assert [content for _, content in parts[3:]] == [b"one", b"two"]
         with pytest.raises(ServiceError, match="as a file") as error:
             op.prepare({"file": "not base64!", "model": "m"})
-        assert error.value.code == "input"
+        assert error.value.code == "invalid_argument"
 
-    def test_a_form_body_is_urlencoded_as_its_encoding_says(self, web):
+    def test_a_form_body_is_urlencoded(self, web):
         form = {
             "type": "object",
             "properties": {
@@ -1550,19 +1466,13 @@ class TestBodies:
                 "meta": {"type": "object"},
             },
         }
+        media = {"schema": form}
         web.pages[SPEC_URL] = with_operation(
             "/form",
             "post",
             {
                 "operationId": "form",
-                "requestBody": {
-                    "content": {
-                        "application/x-www-form-urlencoded": {
-                            "schema": form,
-                            "encoding": {"meta": {"style": "deepObject", "explode": True}},
-                        }
-                    }
-                },
+                "requestBody": {"content": {"application/x-www-form-urlencoded": media}},
             },
         )
         headers, data = (
@@ -1571,7 +1481,10 @@ class TestBodies:
             .prepare({"name": "a b", "tags": ["x", "y"], "meta": {"k": "v"}})[3:]
         )
         assert headers["Content-Type"] == "application/x-www-form-urlencoded"
-        assert data == b"name=a%20b&tags=x&tags=y&meta%5Bk%5D=v"
+        assert data == b"name=a%20b&tags=x&tags=y&meta=%7B%22k%22%3A%22v%22%7D"
+        media["encoding"] = {"meta": {"style": "deepObject"}}
+        with pytest.raises(ServiceError, match="encodes its body's fields in a way clients"):
+            load().operation("form")
 
     @pytest.mark.parametrize(
         "media,value,sent",
@@ -1631,11 +1544,6 @@ class TestParameters:
             ("simple", False, ["a", "b"], "/p/a,b"),
             ("simple", True, {"x": 1, "y": 2}, "/p/x=1,y=2"),
             ("simple", False, {"x": 1, "y": 2}, "/p/x,1,y,2"),
-            ("label", False, ["a", "b"], "/p/.a,b"),
-            ("label", True, ["a", "b"], "/p/.a.b"),
-            ("matrix", False, "a", "/p/;id=a"),
-            ("matrix", True, ["a", "b"], "/p/;id=a;id=b"),
-            ("matrix", True, {"x": 1}, "/p/;x=1"),
         ],
     )
     def test_a_path_parameter_follows_its_style(self, web, style, explode, value, sent):
@@ -1646,13 +1554,7 @@ class TestParameters:
     @pytest.mark.parametrize(
         "param,value,query",
         [
-            (
-                {"style": "deepObject"},
-                {"a": {"b": 1}, "c": [1, 2]},
-                "q%5Ba%5D%5Bb%5D=1&q%5Bc%5D=1&q%5Bc%5D=2",
-            ),
-            ({"style": "form", "explode": False}, {"a": 1, "b": 2}, "q=a%2C1%2Cb%2C2"),
-            ({"style": "spaceDelimited", "explode": False}, ["a", "b"], "q=a%20b"),
+            ({"style": "form", "explode": False}, {"a": 1, "b": 2}, "q=a,1,b,2"),
             (
                 {"schema": {"type": "array", "items": {"type": "object"}}},
                 [{"a": 1}],
@@ -1663,6 +1565,21 @@ class TestParameters:
     def test_a_query_parameter_follows_its_style(self, web, param, value, query):
         op = self.operation(web, [{"name": "q", "in": "query", **param}], path="/p")
         assert urllib.parse.urlsplit(op.prepare({"q": value})[1]).query == query
+
+    @pytest.mark.parametrize(
+        "param",
+        [
+            {"name": "id", "in": "path", "style": "label"},
+            {"name": "q", "in": "query", "style": "deepObject"},
+            {"name": "q", "in": "query", "content": {"application/json": {}}},
+            {"name": "s", "in": "cookie"},
+        ],
+        ids=["label", "deep-object", "content", "cookie"],
+    )
+    def test_a_parameter_clients_do_not_send_leaves_its_operation_out(self, web, param):
+        reason = f"takes the {param['in']} parameter '{param['name']}' in a way clients do not"
+        with pytest.raises(ServiceError, match=reason):
+            self.operation(web, [param])
 
     def test_headers_openapi_ignores_never_hold_an_operation_back(self, web):
         op = self.operation(
@@ -1698,23 +1615,15 @@ class TestParameters:
         assert [(i.name, i.command) for i in op.inputs] == [("id", "id"), ("$", "")]
         assert op.prepare({"id": "p", "$": "d"})[1].endswith("/p/p?%24=d")
 
-    def test_a_path_with_a_fragment_or_its_own_query_is_sent_without_them(self, web):
+    def test_a_path_with_a_fragment_or_its_own_query_is_not_offered(self, web):
         value = spec()
-        value["paths"]["/#X-Amz-Target=Service.List"] = {
-            "post": {"operationId": "list", "security": []}
-        }
-        value["paths"]["/?Action=Describe&Version=1"] = {
-            "get": {
-                "operationId": "describe",
-                "security": [],
-                "parameters": [{"name": "Id", "in": "query"}],
-            }
-        }
+        value["paths"]["/#X-Amz-Target=Service.List"] = {"post": {"operationId": "list"}}
+        value["paths"]["/?Action=Describe"] = {"get": {"operationId": "describe"}}
         web.pages[SPEC_URL] = value
-        service = load()
-        assert service.operation("list").prepare()[1] == "https://svc.example/api/v1/"
-        url = service.operation("describe").prepare({"Id": "i"})[1]
-        assert url == "https://svc.example/api/v1/?Action=Describe&Version=1&Id=i"
+        reasons = {s.id: s.reason for s in load().skipped if s.id in ("list", "describe")}
+        assert reasons == dict.fromkeys(
+            ["list", "describe"], "has a path that does not start with / or holds ? or #"
+        )
 
     def test_a_reference_may_be_percent_encoded(self, web):
         value = spec()
@@ -1725,30 +1634,23 @@ class TestParameters:
         web.pages[SPEC_URL] = value
         assert [i.name for i in load().operation("getJob").inputs] == ["id", "X-Trace"]
 
-    def test_btauth_headers_as_parameters_mean_the_operation_is_signed(self, web):
-        undeclared = with_operation(
-            "/paid",
-            "get",
-            {
-                "operationId": "paid",
-                "parameters": [{"name": "X-Bittensor-Signature", "in": "header", "required": True}],
-            },
-        )
-        undeclared["components"]["securitySchemes"] = {}
-        del undeclared["security"]
-        web.pages[SPEC_URL] = undeclared
-        op = load().operation("paid")
-        assert (op.auth, op.inputs) == ("hotkey", ())
-
     def test_a_spec_split_over_files_skips_what_it_cannot_read(self, web):
         split = spec()
         split["paths"]["/elsewhere"] = {"$ref": "paths.yaml#/elsewhere"}
         split["paths"]["/jobs"]["post"]["requestBody"] = {"$ref": "bodies.yaml#/Job"}
+        # Whether the items are files decides how they are sent.
+        files = {"type": "array", "items": {"$ref": "types.yaml#/File"}}
+        upload = {"schema": {"type": "object", "properties": {"files": files}}}
+        split["paths"]["/upload"] = {
+            "post": {"requestBody": {"content": {"multipart/form-data": upload}}}
+        }
         web.pages[SPEC_URL] = split
         service = load()
         assert "createJob" not in service.operations
         reasons = {s.path: s.reason for s in service.skipped}
-        assert "in another file" in reasons["/elsewhere"] and "in another file" in reasons["/jobs"]
+        assert all(
+            "in another file" in reasons[path] for path in ("/elsewhere", "/jobs", "/upload")
+        )
 
     def test_a_tool_takes_what_a_request_sends(self, web):
         typed = spec(openapi="3.0.3")
@@ -1846,8 +1748,8 @@ class TestStreaming:
 class TestBalance:
     def test_an_unsigned_read_names_the_hotkey(self, web):
         service = load()
-        web.pages[f"{BALANCE_URL}?hotkey={BOB_HOT}"] = {"remaining_usd": "1.00"}
-        assert asyncio.run(service.balance(BOB_HOT)) == {"remaining_usd": "1.00"}
+        web.pages[f"{BALANCE_URL}?hotkey={BOB_HOT}"] = {"balance_usd": "1.00"}
+        assert asyncio.run(service.balance(BOB_HOT)) == {"balance_usd": "1.00"}
         assert http_auth.HEADER_SIGNATURE not in web.sent[-1][2]
 
     def test_a_signed_read_is_the_signers_and_keeps_the_query(self, web, key):
@@ -1882,13 +1784,6 @@ class TestBalance:
         web.pages[f"{BALANCE_URL}?hotkey={BOB_HOT}"] = {"hotkey": ALICE_HOT, "remaining_usd": "9"}
         with pytest.raises(ServiceError, match=r"is .*'s, not"):
             asyncio.run(service.balance(BOB_HOT))
-
-    def test_a_balance_without_what_remains_is_refused(self, web):
-        service = load()
-        for record in ({}, {"error": "not found"}, {"remaining_usd": 3.75}):
-            web.pages[f"{BALANCE_URL}?hotkey={BOB_HOT}"] = record
-            with pytest.raises(ServiceError, match="has no remaining_usd"):
-                asyncio.run(service.balance(BOB_HOT))
 
 
 class TestTransport:
@@ -2005,7 +1900,7 @@ class TestTransport:
     def test_invalid_deadlines_never_start_a_request(self, seconds):
         with pytest.raises(ServiceError) as error:
             services._send("GET", "https://svc.example", {}, b"", timeout=seconds)
-        assert error.value.code == "input"
+        assert error.value.code == "invalid_argument"
 
     def test_no_time_to_connect_is_a_timeout(self):
         with (
@@ -2086,7 +1981,7 @@ class TestTransport:
 
     @pytest.mark.parametrize(
         "length,code",
-        [("-1", "unusable"), ("10,100", "unusable"), ("9" * 6000, "too_large")],
+        [("-1", "unusable"), ("10,100", "unusable"), ("9" * 6000, "limit_exceeded")],
     )
     def test_malformed_or_oversized_lengths_fail_before_reading(self, length, code):
         with pytest.raises(ServiceError) as error:
@@ -2339,7 +2234,7 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         result = invoke("service", "call", "--netuid", "1", "missing-op", "--json")
-        assert json.loads(result.stderr)["code"] == "input"
+        assert json.loads(result.stderr)["code"] == "invalid_argument"
         for timeout in ["-1", "nan", "inf", "1e300"]:
             result = invoke("service", "call", "--netuid", "1", "create-job", "--timeout", timeout)
             assert result.exit_code == 2 and "--timeout" in result.output
@@ -2505,7 +2400,7 @@ class TestCli:
             cli_context, "Client", lambda network, **_: Client(network, substrate=removed)
         )
         result = invoke("--json", "service", "call", "--netuid", "1", "list-jobs")
-        assert result.exit_code == 1 and json.loads(result.output)["code"] == "no_service"
+        assert result.exit_code == 1 and json.loads(result.output)["code"] == "not_found"
         assert all(http_auth.HEADER_SIGNATURE not in request[2] for request in cli.sent)
 
     def test_balance_does_not_fetch_the_api_spec(self, cli):
@@ -2513,7 +2408,7 @@ class TestCli:
         cli.pages[BALANCE_URL] = {"hotkey": BOB_HOT, "remaining_usd": "0"}
         result = invoke("--json", "service", "balance", "--netuid", "1", "--hotkey", BOB_HOT)
         assert result.exit_code == 0, result.output
-        assert fetches(cli, SPEC_URL) == 0
+        assert all(url != SPEC_URL for _, url, _, _ in cli.sent)
 
     def test_a_402_says_how_to_pay(self, cli):
         cli.pages["https://svc.example/api/v1/jobs"] = Response(
@@ -2603,23 +2498,6 @@ class TestCli:
         assert invoke(*args).output == "name: 1\nna\\u202eme: 2\n"
         assert json.loads(invoke("--json", *args).output)["body"] == body
 
-    def test_headerless_binary_response_is_kept(self, cli):
-        data = b"model\x00data"
-        cli.pages["https://svc.example/api/v1/models"] = Response(200, {}, data)
-        result = invoke("--json", "service", "call", "--netuid", "1", "list-models")
-        assert result.exit_code == 0, result.output
-        path = Path(json.loads(result.output)["out"])
-        try:
-            assert path.read_bytes() == data
-        finally:
-            path.unlink()
-
-    def test_large_nested_responses_preserve_every_row(self, cli):
-        rows = [{"machine": {"model": "Xeon"}}] * 51
-        cli.pages["https://svc.example/api/v1/jobs"] = rows
-        result = invoke("service", "call", "--netuid", "1", "list-jobs")
-        assert result.exit_code == 0 and yaml.safe_load(result.output) == rows
-
     def test_balance_is_signed_by_the_wallet_hotkey(self, cli):
         hotkey = wallet_hotkey()
         cli.pages[f"{BALANCE_URL}?hotkey={hotkey}"] = signed_only(
@@ -2650,7 +2528,7 @@ class TestCli:
         result = invoke("service", "call", "--netuid", "1", "list-models", "--network", "local")
         assert result.exit_code == 0, result.output
         result = invoke("--json", "service", "call", "list-models")
-        assert result.exit_code == 2 and json.loads(result.output)["code"] == "input"
+        assert result.exit_code == 2 and json.loads(result.output)["code"] == "invalid_argument"
 
     def test_inputs_are_one_json_object_and_flags_add_to_it(self, cli):
         cli.pages["https://svc.example/api/v1/jobs"] = {"id": "j1"}
@@ -2668,6 +2546,12 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert json.loads(cli.sent[-1][3])["model"] == "m"
+        open_body = spec()
+        open_body["components"]["schemas"]["Job"]["additionalProperties"] = True
+        cli.pages[SPEC_URL] = open_body
+        result = invoke("service", "call", "--netuid", "1", "create-job", "--inputs", given)
+        assert result.exit_code == 0, result.output
+        assert json.loads(cli.sent[-1][3]) == {"model": "m", "tags": ["a"], "dry-run": True}
 
     def test_an_untyped_input_takes_json_and_text_as_written(self, cli):
         typed = spec()
@@ -2745,14 +2629,6 @@ class TestCli:
         saved = json.loads(binary.output)
         assert saved["bytes"] == 4 and Path(saved["out"]).read_bytes() == b"\x89PNG"
         Path(saved["out"]).unlink()
-
-    def test_a_missing_hotkey_is_reported_before_the_call_is_sent(self, cli):
-        result = invoke("service", "call", "--netuid", "1", "-H", "nosuch", "list-jobs")
-        assert result.exit_code == 1
-        assert (
-            "cannot use hotkey 'nosuch'" in result.output and "could not reach" not in result.output
-        )
-        assert not [sent for sent in cli.sent if "/api/v1/" in sent[1]]
 
     def test_balance_without_one_says_how_to_pay(self, cli):
         hotkey = wallet_hotkey()
@@ -3133,7 +3009,7 @@ class TestCli:
         for option in ("--inputs", "--body"):
             result = invoke(*call, option, '{"model": "\udcff"}')
             assert result.exit_code == 2, result.output
-            assert json.loads(result.output)["code"] == "input"
+            assert json.loads(result.output)["code"] == "invalid_argument"
 
     def test_a_flag_is_never_the_value_of_the_one_before_it(self, cli):
         call = ["service", "call", "--netuid", "1", "create-job"]
@@ -3160,14 +3036,14 @@ class TestCli:
 
     def test_a_publisher_that_cannot_be_resolved_is_an_input_error(self, cli):
         result = invoke("--json", "service", "show", "--netuid", "1", "--service-hotkey", "no/such")
-        assert result.exit_code == 2 and json.loads(result.output)["code"] == "input"
+        assert result.exit_code == 2 and json.loads(result.output)["code"] == "invalid_argument"
         for command, option in (
             ("show", "--service-hotkey"),
             ("balance", "--service-hotkey"),
             ("balance", "--hotkey"),
         ):
             result = invoke("--json", "service", command, "--netuid", "1", option, "")
-            assert result.exit_code == 2 and json.loads(result.output)["code"] == "input"
+            assert result.exit_code == 2 and json.loads(result.output)["code"] == "invalid_argument"
 
     def test_list_keeps_each_service_on_one_line(self, cli, monkeypatch):
         from bittensor.cli import context as cli_context
@@ -3291,7 +3167,7 @@ class TestCli:
         for command in ("show", "call"):
             result = invoke("--json", "service", command, "--document", "https://[bad")
             assert result.exit_code == 2, result.output
-            assert json.loads(result.output)["code"] == "input"
+            assert json.loads(result.output)["code"] == "invalid_argument"
 
     def test_an_input_named_url_is_its_own_flag(self, cli):
         api = spec()
@@ -3331,179 +3207,3 @@ class TestCli:
             assert error["code"] == "output" and path.read_bytes() == body
         finally:
             path.unlink()
-
-
-def kept(page: dict, cache_control: str = "max-age=300", **headers) -> Response:
-    """A JSON page its Cache-Control lets a client keep."""
-    fields = {"content-type": "application/json", "cache-control": cache_control, **headers}
-    return Response(200, fields, json.dumps(page).encode())
-
-
-def fetches(web: FakeWeb, url: str) -> int:
-    return sum(1 for _, sent, _, _ in web.sent if sent == url)
-
-
-class TestDocumentCache:
-    def test_a_spec_is_kept_as_long_as_its_cache_control_allows(self, web, tmp_path, monkeypatch):
-        web.pages[SPEC_URL] = kept(spec())
-        client = Client("finney", substrate=chain({ALICE_HOT: DOC_URL}))
-        for _ in range(3):
-            asyncio.run(services.load(client, 1, cache=tmp_path))
-        assert fetches(web, SPEC_URL) == 1
-        assert fetches(web, DOC_URL) == 3  # it says nothing, so it is read each time
-        later = time.time() + 301
-        monkeypatch.setattr(services.time, "time", lambda: later)
-        asyncio.run(services.load(client, 1, cache=tmp_path))
-        assert fetches(web, SPEC_URL) == 2
-
-    def test_a_long_max_age_is_kept_ten_minutes_at_most(self, web, tmp_path, monkeypatch):
-        web.pages[SPEC_URL] = kept(spec(), "public, max-age=86400")
-        client = Client("finney", substrate=chain({ALICE_HOT: DOC_URL}))
-        asyncio.run(services.load(client, 1, cache=tmp_path))
-        later = time.time() + services.CACHE_MAX_SECONDS + 1
-        monkeypatch.setattr(services.time, "time", lambda: later)
-        asyncio.run(services.load(client, 1, cache=tmp_path))
-        assert fetches(web, SPEC_URL) == 2
-
-    @pytest.mark.parametrize(
-        "cache_control, age",
-        [
-            ("no-store, max-age=300", "0"),
-            ("no-cache, max-age=300", "0"),
-            ("max-age=300", "300"),
-            ("max-age=abc", "0"),
-            ('extension="x,max-age=300,y"', "0"),
-            ('max-age="300', "0"),
-            ("max-age=300, max-age = 1", "0"),
-            ("", "0"),
-        ],
-    )
-    def test_what_may_not_be_kept_is_read_again(self, web, tmp_path, cache_control, age):
-        web.pages[SPEC_URL] = kept(spec(), cache_control, age=age)
-        client = Client("finney", substrate=chain({ALICE_HOT: DOC_URL}))
-        asyncio.run(services.load(client, 1, cache=tmp_path))
-        asyncio.run(services.load(client, 1, cache=tmp_path))
-        assert fetches(web, SPEC_URL) == 2
-
-    def test_nothing_is_kept_without_a_cache_or_on_a_localnet(self, web, tmp_path):
-        web.pages[SPEC_URL] = kept(spec())
-        client = Client("finney", substrate=chain({ALICE_HOT: DOC_URL}))
-        asyncio.run(services.load(client, 1))
-        asyncio.run(services.load(client, 1))
-        assert fetches(web, SPEC_URL) == 2
-        local = Client("local", substrate=chain({ALICE_HOT: DOC_URL}))
-        assert asyncio.run(services.load(local, 1, cache=tmp_path)).local
-        assert not list(tmp_path.iterdir())
-
-    def test_a_cache_file_for_another_url_or_too_far_ahead_is_not_used(self, web, tmp_path):
-        web.pages[SPEC_URL] = kept(spec())
-        client = Client("finney", substrate=chain({ALICE_HOT: DOC_URL}))
-        asyncio.run(services.load(client, 1, cache=tmp_path))
-        (path,) = tmp_path.iterdir()
-        header, body = path.read_bytes().split(b"\n", 1)
-        key, expires = header.split(b" ")
-        assert body == web.pages[SPEC_URL].content
-        for invalid in (
-            b"0" * 64 + b" " + expires + b"\n" + body,
-            key + f" {time.time() + 10**6}\n".encode() + body,
-            header + b"\n" + b"not JSON",
-            b"no header",
-        ):
-            path.write_bytes(invalid)
-            asyncio.run(services.load(client, 1, cache=tmp_path))
-        assert fetches(web, SPEC_URL) == 5
-
-    def test_relative_urls_follow_each_metadata_redirect(self, web, tmp_path):
-        doc = document(services=[{"type": "openapi", "endpoint": "spec.json"}])
-        doc["payments"][0]["balance"] = "balance"
-        headers = {"cache-control": "max-age=300", "content-type": "application/json"}
-        web.pages[DOC_URL] = Response(
-            200, headers, json.dumps(doc).encode(), "https://docs.example/v1/doc"
-        )
-        web.pages["https://docs.example/v1/spec.json"] = Response(
-            200,
-            headers,
-            json.dumps(spec(servers=[{"url": "./api"}])).encode(),
-            "https://api.example/v2/spec.json",
-        )
-        service = asyncio.run(services.load_url(DOC_URL, cache=tmp_path))
-        assert service.operations["listModels"].api_url == "https://api.example/v2/api"
-        assert service.balance_url == "https://docs.example/v1/balance"
-        assert not list(tmp_path.iterdir())
-
-    def test_a_truncated_gzip_trailer_is_refused(self, web):
-        fields = {"content-type": "application/json", "content-encoding": "gzip"}
-        web.pages[SPEC_URL] = Response(200, fields, gzip.compress(json.dumps(spec()).encode())[:-1])
-        with pytest.raises(ServiceError, match="not valid gzip"):
-            load()
-
-    def test_the_cache_drops_its_oldest_entries_past_its_size(self, tmp_path, monkeypatch):
-        response = kept(document())
-        monkeypatch.setattr(services, "CACHE_MAX_BYTES", 10 * (len(response.content) + 100))
-        for n in range(100):
-            services._keep(tmp_path, f"https://example.org/{n}", response)
-        sizes = [path.stat().st_size for path in tmp_path.iterdir()]
-        assert sum(sizes) <= services.CACHE_MAX_BYTES and len(sizes) < 100
-        assert services._cached(tmp_path, "https://example.org/99") == response.content
-        assert services._cached(tmp_path, "https://example.org/0") is None
-
-    def test_the_cache_keeps_the_files_it_did_not_write(self, tmp_path, monkeypatch):
-        response = kept(document())
-        monkeypatch.setattr(services, "CACHE_MAX_BYTES", 2 * len(response.content) + 200)
-        others = [tmp_path / "another-tool.cache", tmp_path / f"{'ab' * 32}.cache"]
-        for other in others:
-            other.write_bytes(b"x" * services.CACHE_MAX_BYTES)
-            os.utime(other, (0, 0))
-        for n in range(3):
-            services._keep(tmp_path, f"https://example.org/{n}", response)
-        for other in others:
-            assert other.read_bytes() == b"x" * services.CACHE_MAX_BYTES
-
-    def test_repeated_cache_headers_are_observed(self):
-        from email.message import Message
-
-        headers = Message()
-        headers["Cache-Control"] = "no-store"
-        headers["Cache-Control"] = "max-age=300"
-        assert services._max_age(services._headers(headers)) == 0
-
-    def test_a_stale_date_consumes_the_freshness_lifetime(self):
-        fields = {"cache-control": "max-age=300", "date": "Tue, 15 Nov 1994 08:12:31 GMT"}
-        assert services._max_age(fields) == 0
-
-    def test_oversized_cache_numbers_are_ignored(self):
-        assert services._max_age({"cache-control": "max-age=" + "9" * 6000}) == 0
-        assert services._max_age({"cache-control": "max-age=300", "age": "9" * 6000}) == 0
-
-    def test_a_gzipped_document_is_read(self, web):
-        body = gzip.compress(json.dumps(spec()).encode())
-        fields = {"content-type": "application/json", "content-encoding": "gzip"}
-        web.pages[SPEC_URL] = Response(200, fields, body)
-        assert "listModels" in load().operations
-        assert web.sent[-1][2]["Accept-Encoding"] == "gzip"
-
-    def test_gzip_that_inflates_past_the_limit_is_refused(self, web, monkeypatch):
-        monkeypatch.setattr(services, "MAX_SPEC_BYTES", 1 << 16)
-        fields = {"content-type": "application/json", "content-encoding": "gzip"}
-        web.pages[SPEC_URL] = Response(200, fields, gzip.compress(b" " * (1 << 20)))
-        with pytest.raises(ServiceError) as error:
-            load()
-        assert error.value.code == "too_large"
-        web.pages[SPEC_URL] = Response(200, fields, b"not gzip")
-        with pytest.raises(ServiceError, match="not valid gzip"):
-            load()
-
-    def test_a_run_of_btcli_calls_reads_the_spec_once(self, cli):
-        cli.pages[SPEC_URL] = kept(spec())
-        cli.pages["https://svc.example/api/v1/models"] = {"data": ["m"]}
-        for _ in range(3):
-            result = invoke("service", "call", "--netuid", "1", "list-models")
-            assert result.exit_code == 0, result.output
-        assert fetches(cli, SPEC_URL) == 1
-
-    def test_show_by_url_always_reads_the_document(self, cli):
-        cli.pages[DOC_URL] = kept(document())
-        cli.pages[SPEC_URL] = kept(spec())
-        for _ in range(2):
-            assert invoke("service", "show", "--document", DOC_URL).exit_code == 0
-        assert (fetches(cli, DOC_URL), fetches(cli, SPEC_URL)) == (2, 2)

@@ -9,7 +9,6 @@ the ``BTCLI_*`` env vars — a test can never touch the real ``~/.bittensor``.
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 import re
 
@@ -155,26 +154,6 @@ class TestOffline:
         assert result.exit_code == 0
         for group in ("wallet", "stake", "subnets", "query", "tx"):
             assert group in result.output
-
-    @pytest.mark.parametrize(
-        ("args", "error", "command"),
-        [
-            ("service balance --netuid x", "invalid value for '--netuid'", "btcli service balance"),
-            ("service list --bogus", "no such option: --bogus", "btcli service list"),
-            ("servic", "no such command 'servic'", "btcli"),
-        ],
-    )
-    def test_usage_errors_are_json_under_json(self, monkeypatch, capsys, args, error, command):
-        from bittensor.cli.prompt import run_app
-
-        monkeypatch.setattr("sys.argv", ["btcli", "--json", *args.split()])
-        with pytest.raises(SystemExit) as exit:
-            run_app(functools.partial(app, prog_name="btcli"))
-        assert exit.value.code == 2
-        record = json.loads(capsys.readouterr().err)
-        assert record["code"] == "input"
-        assert record["error"].startswith(error)
-        assert record["help"] == f"see `{command} -h`"
 
     def test_version(self):
         result = invoke("--version")

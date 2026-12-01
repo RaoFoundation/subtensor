@@ -7,16 +7,17 @@ services whose ``endpoint`` is the spec or ``http`` services with the spec at
 secures with the ``btauth/1`` scheme (``apiKey`` headers, ``X-Bittensor-Signature``
 among them) is signed by the caller's hotkey, optionally when it also allows
 ``{}``, and one with no security requirement is open to anyone; when a spec
-declares no such scheme, one marked open (``security: []``) is open, one that
-takes btauth/1 headers as parameters is signed, optionally when they are not
-required, one only other credentials meet is left out, or open with ``{}``
-beside them, and any other is signed, optionally when it allows ``{}``. Each
-operation is called by its ``operationId`` (``"GET /path"`` when it
-has none, or shares it) or that name as a command line writes it
-(``rent-by-spec``), with one flat set of named inputs:
-its path, query, header and cookie parameters and the fields of its body, JSON,
-a form or multipart, so the same names serve code, forms, command lines and
-agent tools.
+declares no such scheme, one marked open (``security: []``) is open, one only
+other credentials meet is left out, or open with ``{}`` beside them, and any
+other is signed, optionally when it allows ``{}``. Each operation is called by
+its ``operationId`` (``"GET /path"`` when it has none, or shares it, and left
+out when that is taken too) or that name as a command line writes it
+(``rent-by-spec``), with one flat set of named inputs: its path and header
+parameters in the simple style, its query parameters in the form style, and the
+fields of its body, JSON, a form or multipart, so the same names serve code,
+forms, command lines and agent tools. An operation that needs any other
+parameter style, a cookie, a ``content`` parameter, a field ``encoding``, or a
+``?`` or ``#`` in its path is left out.
 
 The document, the spec and the responses come from the service and are not
 trusted: the document must list its on-chain hotkey in ``publishers``, every
@@ -32,11 +33,12 @@ receiver, so a service with another hotkey cannot replay it.
     response = await service.call("rentBySpec", {"gpu_type": "RTX 5060"}, signer=signer)
     tools = service.tools()  # each operation as a tool definition, for an agent
 
-A :class:`ServiceError` says what kind it is in ``code``: ``input`` (the call does
-not fit the operation), ``no_service``, ``ambiguous`` (name one by its hotkey),
-``unusable`` (the document or spec cannot be used as published), ``unreachable``,
-``timeout``, ``too_large``, ``output`` (the file ``into`` gave cannot be written)
-and ``http`` (with ``status``).
+A :class:`ServiceError` says what kind it is in ``code``, a
+:class:`bittensor.ErrorCode` value where one fits: ``invalid_argument`` (the call
+does not fit the operation), ``not_found`` (no such service), ``ambiguous`` (name
+one by its hotkey), ``unusable`` (the document or spec cannot be used as
+published), ``unreachable``, ``timeout``, ``limit_exceeded``, ``output`` (the
+file ``into`` gave cannot be written) and ``http`` (with ``status``).
 """
 
 from __future__ import annotations
@@ -48,10 +50,8 @@ import contextlib
 import dataclasses
 import difflib
 import functools
-import gzip
 import hashlib
 import http.client
-import io
 import ipaddress
 import json
 import math
@@ -61,18 +61,14 @@ import re
 import secrets
 import socket
 import ssl
-import tempfile
 import threading
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from dataclasses import dataclass, field
-from email.utils import parsedate_to_datetime
-from pathlib import Path
-from typing import IO, Any, Callable, Iterable, Mapping, Optional, TypeVar, Union
+from typing import IO, Any, Callable, Iterable, Mapping, Optional, TypeVar
 
 from . import http_auth
 from ._generated import storage
@@ -95,24 +91,19 @@ __all__ = [
 ]
 
 MAX_DOCUMENT_BYTES = 8 << 20
-# A service can publish a large spec, such as Microsoft Graph's 74 MB spec.
-MAX_SPEC_BYTES = 128 << 20
+# The bytes of a service's specs in all, which bound the memory reading them takes.
+MAX_SPEC_BYTES = 16 << 20
 # YAML takes many times the time and memory of JSON to read.
 MAX_YAML_BYTES = 4 << 20
+# The YAML events and values, after aliases are expanded, of a service's specs in all.
+MAX_YAML_NODES = 4_000_000
 MAX_SPECS = 8
-MAX_SPEC_TOKENS = 4_500_000
 # A response held in memory; one written to a file as it arrives has no limit.
 MAX_RESPONSE_BYTES = 64 << 20
 # Seconds a request may take in all, however slowly the host answers: a call or
 # the fetch of a spec, which can be megabytes, and the fetch of a document or a balance.
 TIMEOUT = 60.0
 FETCH_TIMEOUT = 20.0
-# A document or spec is kept as long as its Cache-Control max-age says, up to this.
-CACHE_MAX_SECONDS = 600
-# The bytes a cache directory holds at most; the least recently written entries go first.
-CACHE_MAX_BYTES = 256 << 20
-# A directory for documents and specs their Cache-Control lets a client keep; None keeps none.
-CacheDir = Optional[Union[str, Path]]
 # How many schema nodes one resolve expands, at most, when it replaces $refs.
 RESOLVE_BUDGET = 200_000
 RESOLVE_DEPTH = 32
@@ -189,9 +180,6 @@ _RESERVED_HEADERS = {
 # Security schemes a signature cannot stand in for, but for btauth/1 headers as API keys.
 _FOREIGN_SCHEMES = frozenset(["apiKey", "http", "oauth2", "openIdConnect", "mutualTLS"])
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-# What a cookie holds as it is (RFC 6265), but %, which encodes the rest: ; , and space
-# would start another cookie.
-_COOKIE_SAFE = "!#$&'()*+-./:<=>?@[]^_`{|}~"
 _USER_AGENT = "bittensor-services/1"
 # An error's text is read from its start only, as some charsets are slow to decode.
 _MESSAGE_BYTES = 8 << 10
@@ -213,20 +201,17 @@ class Input:
     """A named input of an operation."""
 
     name: str
-    # path, query, header or cookie: a parameter; field: a field of the body object;
+    # path, query or header: a parameter; field: a field of the body object;
     # body: the whole body, when it is not an object of named fields
     location: str
     required: bool
     description: str
     schema: Mapping[str, Any] = field(repr=False)
-    # How a parameter or a form field is written, by its OpenAPI style and explode;
-    # "json" for one whose content is JSON
-    style: str = field(default="", repr=False)
+    # How a parameter writes a list or an object, by its OpenAPI explode
     explode: bool = field(default=False, repr=False)
     required_in_body: bool = field(default=False, repr=False)
     # A file: bytes, a (filename, bytes) pair, a binary file, or base64 text
     binary: bool = field(default=False, repr=False)
-    content_type: str = field(default="", repr=False)  # of its multipart part
 
     @property
     def must_supply(self) -> bool:
@@ -261,10 +246,6 @@ class Operation:
     body_input: Optional[Input] = field(default=None, repr=False)
     # json, form (urlencoded), multipart, or raw: bytes or text as they are
     body_kind: str = field(default="json", repr=False)
-    # The path as it is sent and the query it fixes: a path's # part is not sent,
-    # and its ? part is a query of its own (/?Action=List)
-    route: str = field(default="", repr=False)
-    fixed_query: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     spec: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def prepare(self, inputs: Optional[Mapping[str, Any]] = None, *, body: Any = _NOT_GIVEN):
@@ -275,7 +256,9 @@ class Operation:
         try:
             return _request(self, {} if inputs is None else inputs, body)
         except UnicodeEncodeError as error:  # text that is not Unicode, as a lone surrogate
-            raise ServiceError(f"{self.id} cannot send its inputs: {error}", code="input") from None
+            raise ServiceError(
+                f"{self.id} cannot send its inputs: {error}", code="invalid_argument"
+            ) from None
 
     @property
     def command(self) -> str:
@@ -410,7 +393,7 @@ class ServiceDocument:
             raise ServiceError(
                 f"{self.url} was read by its url, so nothing ties hotkey {self.hotkey} to it; "
                 "signed requests require a published service or a local document and endpoint",
-                code="input",
+                code="invalid_argument",
             )
 
     async def balance(self, hotkey_ss58: Optional[str] = None, *, signer: Any = None) -> dict:
@@ -423,9 +406,11 @@ class ServiceDocument:
             signer = http_auth.resolve_signer(signer, role="hotkey")
             hotkey_ss58 = hotkey_ss58 or signer.ss58_address
         if not hotkey_ss58:
-            raise ServiceError("name the hotkey whose balance to read", code="input")
+            raise ServiceError("name the hotkey whose balance to read", code="invalid_argument")
         if not is_bittensor_address(hotkey_ss58):
-            raise ServiceError("the balance needs a valid Bittensor hotkey address", code="input")
+            raise ServiceError(
+                "the balance needs a valid Bittensor hotkey address", code="invalid_argument"
+            )
         split = urllib.parse.urlsplit(self.balance_url)
         params = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
         query = urllib.parse.urlencode(
@@ -446,15 +431,13 @@ class ServiceDocument:
         if response.status in (401, 403) and signer is not None:
             if signer.ss58_address != hotkey_ss58:
                 raise ServiceError(
-                    "the balance must be signed by the requested hotkey", code="input"
+                    "the balance must be signed by the requested hotkey", code="invalid_argument"
                 )
             self._check_signable(url)
             response = await _threaded(read, signer)
         record = _json_object(response, url, "the balance")
         if "hotkey" in record and record["hotkey"] != hotkey_ss58:
             raise ServiceError(f"the balance at {url} is {record['hotkey']}'s, not {hotkey_ss58}'s")
-        if not isinstance(record.get("remaining_usd"), str):
-            raise ServiceError(f"the balance at {url} has no remaining_usd")
         return record
 
 
@@ -478,14 +461,16 @@ class Service(ServiceDocument):
             for skip in self.skipped:
                 if wanted and wanted in (_kebab(f"{skip.method} {skip.path}"), _kebab(skip.id)):
                     raise ServiceError(
-                        f"{name!r} is not offered by {self.name}: {skip}", code="input"
+                        f"{name!r} is not offered by {self.name}: {skip}", code="invalid_argument"
                     )
             commands = [op.command for op in self.operations.values()]
             close = [c for c in commands if wanted and wanted in c][
                 :3
             ] or difflib.get_close_matches(wanted, commands, n=3)
             hint = f"; did you mean {', '.join(close)}?" if close else ""
-            raise ServiceError(f"no operation {name!r} at {self.name}{hint}", code="input")
+            raise ServiceError(
+                f"no operation {name!r} at {self.name}{hint}", code="invalid_argument"
+            )
         return op
 
     def tool(self, operation: str) -> dict:
@@ -512,7 +497,7 @@ class Service(ServiceDocument):
                 if remaining < 0:
                     raise ServiceError(
                         "the combined tool schemas are too large; request one operation's schema",
-                        code="too_large",
+                        code="limit_exceeded",
                     )
                 if isinstance(node, dict):
                     pending.extend(node.keys())
@@ -541,7 +526,7 @@ class Service(ServiceDocument):
             if budget[0] < 0:
                 raise ServiceError(
                     "the tool schemas are too large; request one operation's schema",
-                    code="too_large",
+                    code="limit_exceeded",
                 )
             if depth > 128:
                 return {} if mode == "schema" else node
@@ -634,7 +619,7 @@ class Service(ServiceDocument):
         )
         budget[0] -= _node_cost(description)
         if budget[0] < 0:
-            raise ServiceError("the tool descriptions are too large", code="too_large")
+            raise ServiceError("the tool descriptions are too large", code="limit_exceeded")
         return {
             "name": op.tool_name,
             "description": _plain(description),
@@ -653,7 +638,8 @@ class Service(ServiceDocument):
     ) -> Response:
         """Call an operation with its inputs by name; returns the response whatever its status.
 
-        A list repeats a query parameter, and a file input takes bytes, a
+        A list repeats a query parameter, or joins it with commas when its spec sets
+        ``explode: false``, and a file input takes bytes, a
         ``(filename, bytes)`` pair, a binary file or base64 text. A ``hotkey``
         operation needs ``signer``, and an ``optional`` one is signed when it is
         given: anything :func:`bittensor.http_auth.sign` accepts, prepared with
@@ -682,7 +668,9 @@ class Service(ServiceDocument):
         _check_timeout(timeout)
         method, url, target, headers, data = prepared
         if op.auth == "hotkey" and signer is None:
-            raise ServiceError(f"{op.id} is signed by a hotkey; pass a signer", code="input")
+            raise ServiceError(
+                f"{op.id} is signed by a hotkey; pass a signer", code="invalid_argument"
+            )
         if signer is not None and op.auth != "open":
             self._check_signable(url)
 
@@ -699,24 +687,19 @@ class Service(ServiceDocument):
         return await _threaded(send)
 
 
-async def load(
-    client, netuid: int, hotkey_ss58: Optional[str] = None, *, cache: CacheDir = None
-) -> Service:
+async def load(client, netuid: int, hotkey_ss58: Optional[str] = None) -> Service:
     """Read the service a hotkey published on a subnet, with its document and spec.
 
     Without ``hotkey_ss58`` it is the subnet owner's service.
     A validator can publish a service too, under any name, so another is used only when
-    named by its hotkey. With ``cache``, a directory, a document or spec is kept there
-    as long as its Cache-Control max-age allows, up to CACHE_MAX_SECONDS.
+    named by its hotkey.
     """
-    return await _load_published(client, netuid, hotkey_ss58, cache, _fetch_service)
+    return await _load_published(client, netuid, hotkey_ss58, _fetch_service)
 
 
-async def load_document(
-    client, netuid: int, hotkey_ss58: Optional[str] = None, *, cache: CacheDir = None
-) -> ServiceDocument:
+async def load_document(client, netuid: int, hotkey_ss58: Optional[str] = None) -> ServiceDocument:
     """Read current publisher and payment metadata without fetching its OpenAPI spec."""
-    return await _load_published(client, netuid, hotkey_ss58, cache, _document)
+    return await _load_published(client, netuid, hotkey_ss58, _document)
 
 
 _Document = TypeVar("_Document", bound=ServiceDocument)
@@ -726,14 +709,13 @@ async def _load_published(
     client,
     netuid: int,
     hotkey_ss58: Optional[str],
-    cache: CacheDir,
-    fetch: Callable[[int, str, str, bool, CacheDir], _Document],
+    fetch: Callable[[int, str, str, bool], _Document],
 ) -> _Document:
     snapshot, local = await asyncio.gather(client.at(), _on_local_chain(client))
     published = await snapshot.read("services", netuid=netuid)
     if hotkey_ss58 is None:
         if not published:
-            raise ServiceError(f"netuid {netuid} has no services", code="no_service")
+            raise ServiceError(f"netuid {netuid} has no services", code="not_found")
         hotkey_ss58 = next((hotkey for hotkey, entry in published.items() if entry["owner"]), None)
         if hotkey_ss58 is None:
             raise ServiceError(
@@ -744,18 +726,14 @@ async def _load_published(
     entry = published.get(hotkey_ss58)
     if entry is None:
         raise ServiceError(
-            f"{hotkey_ss58} has published no service on netuid {netuid}", code="no_service"
+            f"{hotkey_ss58} has published no service on netuid {netuid}", code="not_found"
         )
-    service = await _threaded(fetch, netuid, hotkey_ss58, entry["url"], local, cache)
+    service = await _threaded(fetch, netuid, hotkey_ss58, entry["url"], local)
     return dataclasses.replace(service, owner=entry["owner"])
 
 
 async def load_url(
-    url: str,
-    netuid: Optional[int] = None,
-    hotkey_ss58: Optional[str] = None,
-    *,
-    cache: CacheDir = None,
+    url: str, netuid: Optional[int] = None, hotkey_ss58: Optional[str] = None
 ) -> Service:
     """Read the service a document describes, by its url, without the chain: to
     check a document before it is published, or to use one known by its url.
@@ -770,8 +748,8 @@ async def load_url(
     try:
         _checked_url(url, "the services document", local)
     except ServiceError as error:  # the caller's url, not the publisher's
-        raise ServiceError(str(error), code="input") from None
-    return await _threaded(_fetch_service, netuid, hotkey_ss58, url, local, cache)
+        raise ServiceError(str(error), code="invalid_argument") from None
+    return await _threaded(_fetch_service, netuid, hotkey_ss58, url, local)
 
 
 @dataclass(frozen=True)
@@ -790,7 +768,6 @@ async def discover(
     client,
     netuid: Optional[int] = None,
     *,
-    cache: CacheDir = None,
     select: Optional[Callable[[Published], Any]] = None,
 ) -> list:
     """Read the services published on ``netuid``, or on every subnet, as
@@ -815,7 +792,7 @@ async def discover(
     async def worker():
         for index, (n, hotkey, url, owner) in pending:
             try:
-                service = await _threaded(_fetch_service, n, hotkey, url, local, cache)
+                service = await _threaded(_fetch_service, n, hotkey, url, local)
             except Exception as error:  # one service's failure is never the listing's
                 item = Published(n, hotkey, url, problem=_line(str(error)), owner=owner)
             else:
@@ -870,19 +847,15 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _fetch_service(
-    netuid: Optional[int], hotkey: Optional[str], url: str, local: bool, cache: CacheDir = None
-) -> Service:
+def _fetch_service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool) -> Service:
     try:
-        return _service(netuid, hotkey, url, local, cache)
+        return _service(netuid, hotkey, url, local)
     except ValueError as error:  # a url the service wrote that is not one
         raise ServiceError(f"the service at {url} has a bad url: {error}") from None
 
 
-def _service(
-    netuid: Optional[int], hotkey: Optional[str], url: str, local: bool, cache: CacheDir
-) -> Service:
-    metadata = _document(netuid, hotkey, url, local, cache)
+def _service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool) -> Service:
+    metadata = _document(netuid, hotkey, url, local)
     named = _spec_urls(metadata.document, metadata.document_url)
     operations: dict[str, Operation] = {}
     skipped: list[Skipped] = []
@@ -890,14 +863,16 @@ def _service(
     first = None
     loaded: list[str] = []
     remaining_bytes = MAX_SPEC_BYTES
-    tokens = [MAX_SPEC_TOKENS]
+    nodes = [MAX_YAML_NODES]
     deadline = time.monotonic() + TIMEOUT
     failure: Optional[Exception] = None
     for spec_url in named:
         # A spec that cannot be read loses only its own operations.
         try:
-            if remaining_bytes <= 0 or tokens[0] <= 0:
-                raise ServiceError("the combined OpenAPI specs are too large", code="too_large")
+            if remaining_bytes <= 0:
+                raise ServiceError(
+                    "the combined OpenAPI specs are too large", code="limit_exceeded"
+                )
             timeout = deadline - time.monotonic()
             if timeout <= 0:
                 raise ServiceError("timed out reading the service's OpenAPI specs", code="timeout")
@@ -905,10 +880,9 @@ def _service(
                 spec_url,
                 "the OpenAPI spec",
                 local,
-                cache,
                 timeout,
                 remaining_bytes,
-                spec_tokens=tokens,
+                yaml_nodes=nodes,
             )
             remaining_bytes -= size
             # A spec is refused whole when its own server cannot be used.
@@ -943,10 +917,10 @@ def _service(
 
 
 def _document(
-    netuid: Optional[int], hotkey: Optional[str], url: str, local: bool, cache: CacheDir
+    netuid: Optional[int], hotkey: Optional[str], url: str, local: bool
 ) -> ServiceDocument:
     try:
-        document, document_url, _ = _get_json(url, "the services document", local, cache)
+        document, document_url, _ = _get_json(url, "the services document", local)
         netuid, hotkey = _publisher(document, url, netuid, hotkey)
         balance = _checked_url(_gamma_balance(document, document_url), "the balance", local)
     except ValueError as error:
@@ -1033,7 +1007,7 @@ def _spec_urls(document: Mapping[str, Any], url: str) -> list[str]:
             if len(specs) > MAX_SPECS:
                 raise ServiceError(
                     f"the document at {url} names more than {MAX_SPECS} OpenAPI specs",
-                    code="too_large",
+                    code="limit_exceeded",
                 )
     if not specs:
         raise ServiceError(f"the document at {url} names no OpenAPI spec")
@@ -1086,11 +1060,9 @@ def _operations(
     declared = any(btauth({name: []}) for name in schemes)
     root_security = spec.get("security")
     commands = {name for op in operations.values() for name in (op.command, op.tool_name)}
-    suffixes: dict[str, int] = {}
     skipped: list[Skipped] = []
     # Schema nodes the bodies of the whole spec may take to read, and inputs its operations take.
     budget = [RESOLVE_BUDGET]
-    checked: dict[str, str] = {}  # the refs its request schemas reach, and why any is broken
     paths = spec.get("paths")
     for path, item in paths.items() if isinstance(paths, dict) else []:
         path = str(path)
@@ -1111,31 +1083,28 @@ def _operations(
             given = "" if op_id == name else _line(op_id)
             skip = functools.partial(Skipped, method.upper(), _line(path), given)
             try:
-                route, fixed_query = _route(path)
+                if not path.startswith("/") or "?" in path or "#" in path:
+                    raise _Unusable("has a path that does not start with / or holds ? or #")
                 security = op.get("security", root_security)
                 if not isinstance(security, list):  # malformed, so as if it said nothing
                     security = root_security if isinstance(root_security, list) else None
                 requirements = security or []
                 anonymous = not requirements or {} in requirements
                 api_url = _checked_url(_server(spec_url, op, item, spec), "the API", local)
-                inputs, body_input, body_type, body_kind, signs = _inputs(
+                inputs, body_input, body_type, body_kind = _inputs(
                     spec,
                     [*_list(item.get("parameters")), *_list(op.get("parameters"))],
                     op,
                     budget,
-                    checked,
-                    route,
+                    path,
                 )
                 if any(btauth(r) for r in requirements):
                     auth = "optional" if anonymous else "hotkey"
                 elif not declared:
                     # Without the scheme, an operation not marked open is signed, or signed
-                    # when it can be, as the btauth/1 headers it takes say, unless only other
-                    # credentials meet it.
+                    # when it can be, unless only other credentials meet it.
                     if security == []:
                         auth = "open"
-                    elif signs is not None:
-                        auth = "hotkey" if signs else "optional"
                     elif any(map(foreign, requirements)) and all(
                         r == {} or foreign(r) for r in requirements
                     ):
@@ -1158,14 +1127,14 @@ def _operations(
                 skipped.append(skip("has a malformed definition"))
                 continue
             # A name another operation has, or writes the same way, goes by its method
-            # and path instead, so every operation is called by a name of its own.
+            # and path instead, and one whose method and path are taken too is left out,
+            # so every operation is called by a name of its own.
             command = _kebab(op_id)
             if command in commands:
-                base = _kebab(name)
-                op_id, command = name, base
+                op_id, command = name, _kebab(name)
                 if command in commands:
-                    n = _free_suffix(base, "-", commands, suffixes)
-                    op_id, command = f"{name} {n}", f"{base}-{n}"
+                    skipped.append(skip("has a name another operation goes by"))
+                    continue
             operation = Operation(
                 id=op_id,
                 method=method.upper(),
@@ -1180,8 +1149,6 @@ def _operations(
                 body_type=body_type,
                 body_kind=body_kind,
                 tags=tuple(tag for tag in _list(op.get("tags")) if isinstance(tag, str)),
-                route=route,
-                fixed_query=fixed_query,
                 spec=spec,
             )
             # A shortened tool name can be another operation's name.
@@ -1228,31 +1195,16 @@ def _server(spec_url: str, *nodes: Any) -> str:
     return urllib.parse.urljoin(spec_url, re.sub(r"\{([^{}]*)\}", default, url))
 
 
-def _route(path: str) -> tuple[str, tuple[tuple[str, str], ...]]:
-    """A spec's path as it is sent, and the query it fixes: what follows ``#`` is not
-    sent, as in a url, and ``?`` starts a query of its own (``/?Action=List``)."""
-    path, _, query = path.partition("#")[0].partition("?")
-    if not path.startswith("/"):
-        path = "/" + path
-    return path, tuple(urllib.parse.parse_qsl(query, keep_blank_values=True))
-
-
 def _list(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
 def _inputs(
-    spec,
-    parameters: list,
-    op: Mapping[str, Any],
-    budget: list,
-    checked: dict[str, str],
-    route: str,
-) -> tuple[tuple[Input, ...], Optional[Input], str, str, Optional[bool]]:
-    """An operation's inputs, each with a name of its own, its body as one input, the
-    Content-Type and kind of its body, and whether it takes the btauth/1 headers as
-    parameters (None when it does not, else whether it requires them). Its inputs are
-    charged to the spec's ``budget``, as operations can share them by reference."""
+    spec, parameters: list, op: Mapping[str, Any], budget: list, path: str
+) -> tuple[tuple[Input, ...], Optional[Input], str, str]:
+    """An operation's inputs, each with a name of its own, its body as one input, and
+    the Content-Type and kind of its body. Its inputs are charged to the spec's
+    ``budget``, as operations can share them by reference."""
     budget[0] -= len(parameters)
     if budget[0] < 0:
         raise _Unusable("is past the inputs one spec may define")
@@ -1262,30 +1214,21 @@ def _inputs(
         param = _deref(spec, raw, strict=True)
         if isinstance(param, dict) and isinstance(param.get("name"), str):
             definitions[(param["name"], str(param.get("in")))] = param
-    in_route = set(re.findall(r"\{([^{}]*)\}", route))
+    in_path = set(re.findall(r"\{([^{}]*)\}", path))
     params: list[Input] = []
-    signs: Optional[bool] = None
     for (name, location), param in definitions.items():
         if location == "header" and name.lower() in _BTAUTH_HEADERS:
-            signs = bool(signs) or bool(param.get("required"))
             continue
         if (
             location not in ("path", "query", "header", "cookie")
-            or (location == "path" and name not in in_route)
-            or (location in ("header", "cookie") and not _TOKEN.fullmatch(name))
-            or (location == "header" and not _sendable_header(name))
+            or (location == "path" and name not in in_path)
+            or (location == "header" and not (_TOKEN.fullmatch(name) and _sendable_header(name)))
         ):
             continue  # nowhere to send it, or a header the client writes itself
-        content = param.get("content")
-        media = next(iter(content), "") if isinstance(content, dict) and content else ""
-        raw_schema = _get(content, media, "schema") if media else param.get("schema")
-        _check_refs(spec, raw_schema, checked)
-        schema = _deref(spec, raw_schema or {}, schema=True, strict=True)
-        style = param.get("style")
-        if media:
-            style = "json" if _is_json(str(media)) else "simple"
-        elif not isinstance(style, str):
-            style = "form" if location in ("query", "cookie") else "simple"
+        style = "form" if location == "query" else "simple"
+        if location == "cookie" or "content" in param or param.get("style", style) != style:
+            raise _Unusable(f"takes the {location} parameter {name!r} in a way clients do not send")
+        schema = _deref(spec, param.get("schema") or {}, schema=True, strict=True)
         explode = param.get("explode")
         params.append(
             Input(
@@ -1294,13 +1237,12 @@ def _inputs(
                 required=location == "path" or bool(param.get("required")),
                 description=_text(param.get("description")),
                 schema=schema if isinstance(schema, dict) else {},
-                style=style,
                 explode=explode if isinstance(explode, bool) else style == "form",
             )
         )
     declared = {item.name for item in params if item.location == "path"}
-    for name in sorted(in_route - declared):  # a path parameter the spec forgot to declare
-        params.append(Input(name, "path", True, "", {"type": "string"}, style="simple"))
+    for name in sorted(in_path - declared):  # a path parameter the spec forgot to declare
+        params.append(Input(name, "path", True, "", {"type": "string"}))
     body = _deref(spec, op.get("requestBody"), strict=True)
     content = body.get("content") if isinstance(body, dict) else None
     body_required = isinstance(body, dict) and bool(body.get("required"))
@@ -1309,14 +1251,14 @@ def _inputs(
     if isinstance(content, dict) and content:
         key, body_type, kind = _media(content)
         media = content[key] if isinstance(content[key], dict) else {}
-        _check_refs(spec, media.get("schema"), checked)
+        if kind in ("form", "multipart") and media.get("encoding"):
+            raise _Unusable("encodes its body's fields in a way clients do not send")
         schema = _deref(spec, media.get("schema", {}), schema=True, strict=True)
         if schema is False:
             schema = {"not": {}}
         elif schema is True or not isinstance(schema, dict):
             schema = {}
         found = _object(spec, schema, budget) if kind != "raw" else None
-        encoding = media.get("encoding") if isinstance(media.get("encoding"), dict) else {}
         properties, required = found if found and found[0] else ({}, set())
         budget[0] -= len(properties)
         if properties and budget[0] < 0:
@@ -1326,10 +1268,6 @@ def _inputs(
             prop = prop if isinstance(prop, dict) else {}
             if not isinstance(name, str) or prop.get("readOnly") is True:
                 continue
-            how = encoding.get(name) if isinstance(encoding.get(name), dict) else {}
-            style = how.get("style") if isinstance(how.get("style"), str) else "form"
-            explode = how.get("explode")
-            content_type = how.get("contentType")
             fields.append(
                 Input(
                     name=name,
@@ -1338,12 +1276,7 @@ def _inputs(
                     required_in_body=name in required,
                     description=_text(prop.get("description")),
                     schema=prop,
-                    style="json"
-                    if isinstance(content_type, str) and _is_json(content_type)
-                    else style,
-                    explode=explode if isinstance(explode, bool) else style == "form",
                     binary=kind == "multipart" and _is_binary(spec, prop),
-                    content_type=content_type if isinstance(content_type, str) else "",
                 )
             )
         binary = kind == "raw" and not (_is_text(body_type) and not _is_binary(spec, schema))
@@ -1353,28 +1286,20 @@ def _inputs(
             "body", "body", body_required, _text(body.get("description")), schema, binary=binary
         )
     whole = [] if fields or body_input is None else [body_input]
-    return tuple(_named([*params, *fields, *whole])), body_input, body_type, kind, signs
+    return tuple(_named([*params, *fields, *whole])), body_input, body_type, kind
 
 
 def _named(inputs: list[Input]) -> list[Input]:
     """``inputs`` by where they go, each with a name of its own: an operation two of
     whose inputs share a name, or write it the same way (``gpuType`` and
     ``gpu_type``), is not offered."""
-    order = {"path": 0, "query": 1, "header": 2, "cookie": 3, "field": 4, "body": 4}
+    order = {"path": 0, "query": 1, "header": 2, "field": 3, "body": 3}
     commands: set[str] = set()
     for item in inputs:
         if item.command in commands:
             raise _Unusable(f"has two inputs that go by {item.command or item.name!r}")
         commands.add(item.command)
     return sorted(inputs, key=lambda i: order[i.location])
-
-
-def _free_suffix(base: str, separator: str, taken: set[str], suffixes: dict[str, int]) -> int:
-    n = suffixes.get(base, 2)
-    while f"{base}{separator}{n}" in taken:
-        n += 1
-    suffixes[base] = n + 1
-    return n
 
 
 def _media(content: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -1418,7 +1343,7 @@ def _is_text(media_type: str) -> bool:
 def _is_binary(spec, schema: Any, depth: int = 0) -> bool:
     """Whether a schema describes a file: ``format: binary``, a ``contentMediaType``
     without an encoding, or an array of them."""
-    schema = _deref(spec, schema, schema=True)
+    schema = _deref(spec, schema, schema=True, strict=True)
     if not isinstance(schema, dict) or depth > RESOLVE_DEPTH:
         return False
     if schema.get("format") == "binary":
@@ -1471,30 +1396,34 @@ def _more_fields(op: Operation) -> Any:
 def _request(op: Operation, inputs: Mapping[str, Any], body: Any = _NOT_GIVEN):
     if not isinstance(inputs, Mapping):
         raise ServiceError(
-            f"{op.id} takes its inputs as a mapping of names to values", code="input"
+            f"{op.id} takes its inputs as a mapping of names to values", code="invalid_argument"
         )
     known = {i.name: i for i in op.inputs}
-    by_command = {i.command: i.name for i in known.values()}
+    closed = _more_fields(op) is False
+    # A body that takes other names as fields takes its inputs by their own names only.
+    by_command = {i.command: i.name for i in known.values()} if closed else {}
     given: dict[str, Any] = {}
     for name, value in inputs.items():
         name = name if name in known else by_command.get(_kebab(str(name)), name)
-        if name not in known and _more_fields(op) is False:
+        if name not in known and closed:
             close = difflib.get_close_matches(str(name), list(known), n=2)
             hint = f"; did you mean {', '.join(close)}?" if close else ""
-            raise ServiceError(f"{op.id} has no input {name!r}{hint}", code="input")
+            raise ServiceError(f"{op.id} has no input {name!r}{hint}", code="invalid_argument")
         if name in given:
-            raise ServiceError(f"{op.id} received {name!r} twice", code="input")
+            raise ServiceError(f"{op.id} received {name!r} twice", code="invalid_argument")
         given[name] = value
     inputs = given
     if op.body_input is not None and op.body_input in op.inputs and op.body_input.name in given:
         if body is not _NOT_GIVEN:
-            raise ServiceError(f"{op.id} received its body twice", code="input")
+            raise ServiceError(f"{op.id} received its body twice", code="invalid_argument")
         body = given.pop(op.body_input.name)
     raw = body is not _NOT_GIVEN
     body_inputs = {i.name for i in op.inputs if i.location in ("body", "field")}
     body_inputs.update(name for name in inputs if name not in known)
     if raw and (not op.body_type or body_inputs.intersection(inputs)):
-        raise ServiceError(f"{op.id} cannot take a separate body with these inputs", code="input")
+        raise ServiceError(
+            f"{op.id} cannot take a separate body with these inputs", code="invalid_argument"
+        )
     with_body = op.body_required or bool(body_inputs.intersection(inputs))
     required = [
         i
@@ -1517,11 +1446,12 @@ def _request(op: Operation, inputs: Mapping[str, Any], body: Any = _NOT_GIVEN):
             if i.location == "field" and i.required_in_body and i.name not in body
         ]
     if missing:
-        raise ServiceError(f"{op.id} needs {', '.join(map(repr, missing))}", code="input")
-    path = op.route or op.path
-    query: list[tuple[str, str]] = list(op.fixed_query)
+        raise ServiceError(
+            f"{op.id} needs {', '.join(map(repr, missing))}", code="invalid_argument"
+        )
+    path = op.path
+    query: list[str] = []
     headers = {"User-Agent": _USER_AGENT}
-    cookies: list[str] = []
     fields: dict[str, Any] = {}
     whole: Any = body
     for item in op.inputs:
@@ -1537,17 +1467,15 @@ def _request(op: Operation, inputs: Mapping[str, Any], body: Any = _NOT_GIVEN):
         elif item.location == "path":
             text = _path_text(item, value)
             if text in ("", ".", ".."):  # each would reach another route
-                raise ServiceError(f"{op.id} cannot take {text!r} as {item.name}", code="input")
+                raise ServiceError(
+                    f"{op.id} cannot take {text!r} as {item.name}", code="invalid_argument"
+                )
             path = path.replace("{" + item.name + "}", text)
         elif item.location == "query":
-            query.extend(_pairs(item.name, item.style, item.explode, value))
-        elif item.location == "header":
-            headers[item.name] = _header_text(item, _joined_text(item, value, ","))
+            query.extend(_pairs(item.name, item.explode, value))
         else:
-            cookies.extend(f"{key}={text}" for key, text in _cookie_pairs(item, value))
+            headers[item.name] = _header_text(item, _joined_text(item, value, ","))
     fields.update((name, value) for name, value in inputs.items() if name not in known)
-    if cookies:
-        headers["Cookie"] = "; ".join(cookies)
     data = b""
     if whole is not _NOT_GIVEN or fields or op.body_required:
         data, content_type = _body(op, fields if whole is _NOT_GIVEN else whole)
@@ -1556,11 +1484,7 @@ def _request(op: Operation, inputs: Mapping[str, Any], body: Any = _NOT_GIVEN):
         raise ServiceError(f"{op.id} has a path parameter it does not declare")
     base = urllib.parse.urlsplit(op.api_url)
     full_path = urllib.parse.quote(base.path.rstrip("/") + path, safe="/%!$&'()*+,;=:@-._~")
-    query_text = "&".join(
-        part
-        for part in (base.query, urllib.parse.urlencode(query, quote_via=urllib.parse.quote))
-        if part
-    )
+    query_text = "&".join(part for part in (base.query, "&".join(query)) if part)
     target = full_path + ("?" + query_text if query_text else "")
     url = urllib.parse.urlunsplit((base.scheme, base.netloc, full_path, query_text, ""))
     return op.method, url, target, headers, data
@@ -1582,7 +1506,9 @@ def _json_text(value: Any) -> str:
     try:
         return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError) as error:
-        raise ServiceError(f"cannot send {value!r} as JSON: {error}", code="input") from None
+        raise ServiceError(
+            f"cannot send {value!r} as JSON: {error}", code="invalid_argument"
+        ) from None
 
 
 def _entries(value: Any) -> list[str]:
@@ -1597,99 +1523,47 @@ def _entries(value: Any) -> list[str]:
 def _joined_text(item: Input, value: Any, separator: str) -> str:
     """A header's or a simple path parameter's text: ``k=v,k2=v2`` for an exploded
     object, else its entries joined."""
-    if item.style == "json":
-        return _json_text(value)
     if isinstance(value, Mapping) and item.explode:
         return separator.join(f"{_text_of(k)}={_text_of(v)}" for k, v in value.items())
     return separator.join(_entries(value))
 
 
+def _encoded(value: Any) -> str:
+    return urllib.parse.quote(_text_of(value), safe="")
+
+
 def _path_text(item: Input, value: Any) -> str:
-    """A path parameter as its style writes it, each part percent-encoded."""
-
-    def quoted(text: Any) -> str:
-        return urllib.parse.quote(_text_of(text), safe="")
-
-    if item.style == "json":
-        return quoted(_json_text(value))
+    """A path parameter as the simple style writes it, each part percent-encoded."""
     if isinstance(value, Mapping):
-        pairs = [(quoted(k), quoted(v)) for k, v in value.items()]
+        pairs = [(_encoded(k), _encoded(v)) for k, v in value.items()]
         parts = [f"{k}={v}" for k, v in pairs] if item.explode else [x for p in pairs for x in p]
     elif isinstance(value, (list, tuple)):
-        parts = [quoted(v) for v in value]
+        parts = [_encoded(v) for v in value]
     else:
-        parts = [quoted(value)]
-    if item.style == "label":
-        return "." + ("." if item.explode else ",").join(parts)
-    if item.style == "matrix":
-        name = urllib.parse.quote(item.name, safe="")
-        if item.explode and isinstance(value, Mapping):
-            return "".join(f";{part}" for part in parts)
-        if item.explode and isinstance(value, (list, tuple)):
-            return "".join(f";{name}={part}" for part in parts)
-        joined = ",".join(parts)
-        return f";{name}={joined}" if joined else f";{name}"
+        parts = [_encoded(value)]
     return ",".join(parts)
 
 
-def _pairs(name: str, style: str, explode: bool, value: Any) -> list[tuple[str, str]]:
-    """A query parameter or a form field as name and value pairs, by its style."""
-    if style == "json":
-        return [(name, _json_text(value))]
-    if isinstance(value, Mapping):
-        if style == "deepObject":
-            return _deep(name, value)
-        if explode and style == "form":
-            return [(str(k), _text_of(v)) for k, v in value.items() if v is not None]
-    elif isinstance(value, (list, tuple)):
-        if explode or style == "deepObject":
-            return [(name, _text_of(v)) for v in value]
-    else:
-        return [(name, _text_of(value))]
-    separator = {"spaceDelimited": " ", "pipeDelimited": "|"}.get(style, ",")
-    return [(name, separator.join(_entries(value)))]
-
-
-def _deep(name: str, value: Mapping) -> list[tuple[str, str]]:
-    """An object as ``name[key]=value`` pairs, nested objects by more keys."""
-    pairs: list[tuple[str, str]] = []
-    for key, item in value.items():
-        if item is None:
-            continue
-        inner = f"{name}[{key}]"
-        if isinstance(item, Mapping):
-            pairs.extend(_deep(inner, item))
-        elif isinstance(item, (list, tuple)):
-            pairs.extend((inner, _text_of(v)) for v in item)
-        else:
-            pairs.append((inner, _text_of(item)))
-    return pairs
-
-
-def _cookie_pairs(item: Input, value: Any) -> list[tuple[str, str]]:
-    """A cookie parameter's names and values, each part percent-encoded."""
-
-    def quoted(text: Any) -> str:
-        return urllib.parse.quote(_text_of(text), safe=_COOKIE_SAFE)
-
-    if item.style == "json":
-        return [(quoted(item.name), quoted(_json_text(value)))]
-    if item.explode:
-        if isinstance(value, Mapping):
-            return [(quoted(k), quoted(v)) for k, v in value.items()]
-        if isinstance(value, (list, tuple)):
-            return [(quoted(item.name), quoted(v)) for v in value]
-    return [(quoted(item.name), ",".join(map(quoted, _entries(value))))]
+def _pairs(name: str, explode: bool, value: Any) -> list[str]:
+    """A query parameter or a form field as the ``name=value`` parts the form style
+    writes, each name and value percent-encoded and the commas between them not."""
+    if not isinstance(value, (Mapping, list, tuple)):
+        return [f"{_encoded(name)}={_encoded(value)}"]
+    if explode and isinstance(value, Mapping):
+        return [f"{_encoded(k)}={_encoded(v)}" for k, v in value.items() if v is not None]
+    if explode:
+        return [f"{_encoded(name)}={_encoded(v)}" for v in value]
+    return [f"{_encoded(name)}={','.join(map(_encoded, _entries(value)))}"]
 
 
 def _header_text(item: Input, text: str) -> str:
     if not text.isprintable():
-        raise ServiceError(f"{item.name} cannot hold control characters", code="input")
+        raise ServiceError(f"{item.name} cannot hold control characters", code="invalid_argument")
     try:
         text.encode("latin-1")
     except UnicodeEncodeError:
         raise ServiceError(
-            f"{item.name} is a header, which holds Latin-1 text only", code="input"
+            f"{item.name} is a header, which holds Latin-1 text only", code="invalid_argument"
         ) from None
     return text
 
@@ -1705,18 +1579,17 @@ def _body(op: Operation, value: Any) -> tuple[bytes, str]:
         return ("" if value is None else _text_of(value)).encode(), op.body_type
     if op.body_kind in ("form", "multipart"):
         if not isinstance(value, Mapping):
-            raise ServiceError(f"{op.id} takes its body as an object of fields", code="input")
+            raise ServiceError(
+                f"{op.id} takes its body as an object of fields", code="invalid_argument"
+            )
         if op.body_kind == "form":
-            items = {i.name: i for i in op.inputs if i.location == "field"}
             pairs = []
             for key, item in value.items():
-                spec = items.get(key)
+                if isinstance(item, Mapping):  # an object field is JSON, as OpenAPI 3.1 sends it
+                    item = _text_of(item)
                 if item is not None:
-                    style = spec.style if spec is not None else "form"
-                    explode = spec.explode if spec is not None else True
-                    pairs.extend(_pairs(str(key), style, explode, item))
-            data = urllib.parse.urlencode(pairs, quote_via=urllib.parse.quote)
-            return data.encode(), op.body_type
+                    pairs.extend(_pairs(str(key), True, item))
+            return "&".join(pairs).encode(), op.body_type
         return _multipart(op, value)
     return _json_text(value).encode(), op.body_type
 
@@ -1738,17 +1611,15 @@ def _multipart(op: Operation, value: Mapping) -> tuple[bytes, str]:
         )
         for part in parts:
             disposition = f'form-data; name="{_quoted(str(key))}"'
-            kind = _concrete(spec.content_type) if spec is not None else ""
+            kind = ""
             if binary:
                 filename, data = _file(op, str(key), part)
                 disposition += f'; filename="{_quoted(filename)}"'
-                kind = kind or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+                kind = mimetypes.guess_type(filename)[0] or "application/octet-stream"
             elif isinstance(part, (bytes, bytearray, memoryview)):
-                data, kind = bytes(part), kind or "application/octet-stream"
-            elif isinstance(part, (dict, list, tuple)) or (
-                spec is not None and spec.style == "json"
-            ):
-                data, kind = _json_text(part).encode(), kind or _JSON
+                data, kind = bytes(part), "application/octet-stream"
+            elif isinstance(part, (dict, list, tuple)):
+                data, kind = _json_text(part).encode(), _JSON
             else:
                 data = _text_of(part).encode()
             head = f"--{boundary}\r\nContent-Disposition: {disposition}\r\n"
@@ -1762,15 +1633,6 @@ def _multipart(op: Operation, value: Mapping) -> tuple[bytes, str]:
 def _quoted(name: str) -> str:
     """A multipart name or filename within its quotes, as browsers write one."""
     return name.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
-
-
-def _concrete(media_types: str) -> str:
-    """The first concrete media type of a list of them, or ""."""
-    for kind in media_types.split(","):
-        kind = kind.strip()
-        if kind and "*" not in kind and _header_safe(kind):
-            return kind
-    return ""
 
 
 def _file(op: Operation, name: str, value: Any) -> tuple[str, bytes]:
@@ -1788,10 +1650,12 @@ def _file(op: Operation, name: str, value: Any) -> tuple[str, bytes]:
             value = base64.b64decode(value, validate=True)
         except (binascii.Error, ValueError):
             raise ServiceError(
-                f"{op.id} takes {name} as a file: bytes, or base64 text", code="input"
+                f"{op.id} takes {name} as a file: bytes, or base64 text", code="invalid_argument"
             ) from None
     if not isinstance(value, (bytes, bytearray, memoryview)):
-        raise ServiceError(f"{op.id} takes {name} as a file: bytes, or base64 text", code="input")
+        raise ServiceError(
+            f"{op.id} takes {name} as a file: bytes, or base64 text", code="invalid_argument"
+        )
     return filename, bytes(value)
 
 
@@ -1850,70 +1714,6 @@ def _deref(
                 raise
             return {}
     return node
-
-
-@dataclass
-class _RefWalk:
-    ref: str
-    depth: int
-    low: int  # the least depth of a ref still being walked that this one reaches
-    start: int  # how many refs waited when it was entered
-    pending: list
-
-
-def _check_refs(spec: Mapping[str, Any], schema: Any, checked: dict[str, str]) -> None:
-    """Refuse a schema that reaches a ``$ref`` to another file or to nothing.
-    ``checked`` keeps each ref found good (``""``) or why it is not, for the whole
-    spec, so a schema its operations share is walked once."""
-    # A ref is good once all it reaches is, and the refs of a cycle once the walk
-    # leaves the first of them; until then they wait.
-    walks = [_RefWalk("", 0, 0, 0, [schema])]
-    walking: dict[str, int] = {}
-    waiting: dict[str, int] = {}
-    while len(walks) > 1 or walks[0].pending:
-        walk = walks[-1]
-        if not walk.pending:
-            walks.pop()
-            del walking[walk.ref]
-            if walk.low < walk.depth:
-                waiting[walk.ref] = walk.low
-                walks[-1].low = min(walks[-1].low, walk.low)
-            else:
-                checked[walk.ref] = ""
-                for ref in list(waiting)[walk.start :]:
-                    checked[ref] = ""
-                    del waiting[ref]
-            continue
-        node = walk.pending.pop()
-        if not isinstance(node, dict):
-            continue
-        for key, value in node.items():
-            if key in _SCHEMA_COLLECTIONS and isinstance(value, dict):
-                walk.pending.extend(value.values())
-            elif key in _SCHEMA_COLLECTIONS or key in _SCHEMA_KEYWORDS:
-                walk.pending.extend(value if isinstance(value, list) else [value])
-        ref = node.get("$ref")
-        if not isinstance(ref, str):
-            continue
-        if ref in walking or ref in waiting:
-            walk.low = min(walk.low, walking.get(ref, waiting.get(ref, walk.low)))
-            continue
-        reason = checked.get(ref)
-        if reason is None:
-            if not ref.startswith("#/"):
-                reason = f"the spec refers to {ref!r} in another file; serve it as one"
-            else:
-                try:
-                    target = _pointer(spec, ref)
-                except ServiceError as error:
-                    reason = str(error)
-                else:
-                    walking[ref] = len(walks)
-                    walks.append(_RefWalk(ref, len(walks), len(walks), len(waiting), [target]))
-                    continue
-        if reason:
-            checked.update(dict.fromkeys([*walking, ref], reason))  # each reaches it
-            raise _Unusable(reason)
 
 
 def _definition_name(ref: str) -> str:
@@ -2288,7 +2088,8 @@ def _opener(local: bool) -> urllib.request.OpenerDirector:
 def _check_timeout(timeout: float) -> None:
     if type(timeout) not in (int, float) or not 0 < timeout < threading.TIMEOUT_MAX:
         raise ServiceError(
-            f"timeout must be positive and below {threading.TIMEOUT_MAX:g} seconds", code="input"
+            f"timeout must be positive and below {threading.TIMEOUT_MAX:g} seconds",
+            code="invalid_argument",
         )
 
 
@@ -2354,191 +2155,34 @@ def _get_json(
     url: str,
     what: str,
     local: bool = False,
-    cache: CacheDir = None,
     timeout: float = FETCH_TIMEOUT,
     limit: int = MAX_DOCUMENT_BYTES,
     *,
-    spec_tokens: Optional[list[int]] = None,
+    yaml_nodes: Optional[list[int]] = None,
 ) -> tuple[dict, str, int]:
     """The JSON object at ``url``, or for a spec the YAML one too, where it was, and
     its size."""
     checked = _checked_url(url, what, local)
-    if local:
-        cache = None
-    cached = _cached(cache, checked, limit)
-    if cached is not None:
-        try:
-            response = Response(200, {"content-type": _JSON}, cached)
-            return _json_object(response, url, what, spec_tokens), checked, len(cached)
-        except ServiceError as error:
-            if error.code == "too_large":
-                raise
-            # A damaged cache entry is a miss.
     accept = (
-        f"{_JSON}, application/yaml;q=0.9, text/yaml;q=0.9" if spec_tokens is not None else _JSON
+        f"{_JSON}, application/yaml;q=0.9, text/yaml;q=0.9" if yaml_nodes is not None else _JSON
     )
-    headers = {"User-Agent": _USER_AGENT, "Accept": accept, "Accept-Encoding": "gzip"}
+    headers = {"User-Agent": _USER_AGENT, "Accept": accept}
     try:
-        sent = _send("GET", checked, headers, b"", local, limit, timeout)
-        response = _gunzipped(sent, url, limit)
+        response = _send("GET", checked, headers, b"", local, limit, timeout)
     except ServiceError as error:
-        if error.code != "too_large" or spec_tokens is None:
+        if error.code != "limit_exceeded" or yaml_nodes is None:
             raise
         # A spec's limit is what the specs before it left.
         raise ServiceError(
             f"{what} at {url} takes the specs past {MAX_SPEC_BYTES >> 20} MiB in all",
-            code="too_large",
+            code="limit_exceeded",
         ) from None
-    document = _json_object(response, url, what, spec_tokens)
-    effective = response.url or checked
-    if effective == checked:
-        _keep(cache, checked, response, limit)
-    return document, effective, len(response.content)
-
-
-def _gunzipped(response: Response, url: str, limit: int) -> Response:
-    if response.headers.get("content-encoding", "").strip().lower() != "gzip":
-        return response
-    try:
-        with gzip.GzipFile(fileobj=io.BytesIO(response.content)) as stream:
-            content = stream.read(limit + 1)
-    except (OSError, EOFError, zlib.error):
-        raise ServiceError(f"the response from {url} is not valid gzip") from None
-    if len(content) > limit:
-        raise ServiceError(f"the response from {url} is over {limit >> 20} MiB", code="too_large")
-    headers = {k: v for k, v in response.headers.items() if k != "content-encoding"}
-    return Response(response.status, headers, content, response.url)
-
-
-def _max_age(headers: Mapping[str, str]) -> int:
-    """Seconds a response may be kept, by its Cache-Control and Age, up to CACHE_MAX_SECONDS."""
-    directives = urllib.request.parse_http_list(headers.get("cache-control", "").lower())
-    ages = []
-    for directive in directives:
-        name, _, value = directive.partition("=")
-        if name.strip() in ("no-store", "no-cache"):
-            return 0
-        if name.strip() == "max-age":
-            match = re.fullmatch(r'([0-9]{1,18})|"([0-9]{1,18})"', value.strip())
-            if not match:
-                return 0
-            ages.append(match[1] or match[2])
-    age = headers.get("age", "0").strip()
-    if len(ages) != 1 or not re.fullmatch(r"[0-9]{1,18}", age):
-        return 0
-    elapsed = int(age)
-    if "date" in headers:
-        try:
-            stamp = parsedate_to_datetime(headers["date"])
-            if stamp.tzinfo is None:
-                return 0
-            elapsed = max(elapsed, int(time.time() - stamp.timestamp()))
-        except (OverflowError, OSError, TypeError, ValueError):
-            return 0
-    return min(CACHE_MAX_SECONDS, max(0, int(ages[0]) - elapsed))
-
-
-def _cache_key(url: str) -> bytes:
-    return hashlib.sha256(url.encode()).hexdigest().encode("ascii")
-
-
-def _cache_file(cache: Union[str, Path], key: bytes) -> Path:
-    return Path(cache) / f"{key.decode('ascii')}.cache"
-
-
-def _sweep(cache: Union[str, Path]) -> None:
-    """Remove the least recently written entries past CACHE_MAX_BYTES. Only the files
-    ``_keep`` wrote, named by ``_cache_file`` and starting with that key, are entries:
-    a cache directory may hold others."""
-    entries = []
-    for path in Path(cache).glob("*.cache"):
-        if not re.fullmatch(r"[0-9a-f]{64}\.cache", path.name):
-            continue
-        with contextlib.suppress(OSError, ValueError):
-            with path.open("rb") as stream:
-                identity, _ = stream.readline(96).rstrip(b"\n").split(b" ")
-            if identity != path.stem.encode("ascii"):
-                continue
-            stat = path.stat()
-            entries.append((stat.st_mtime, stat.st_size, path))
-    total = sum(size for _, size, _ in entries)
-    for _, size, path in sorted(entries):
-        if total <= CACHE_MAX_BYTES:
-            break
-        with contextlib.suppress(OSError):
-            path.unlink()
-            total -= size
-
-
-def _cached(cache: CacheDir, url: str, limit: int = MAX_SPEC_BYTES) -> Optional[bytes]:
-    if cache is None:
-        return None
-    key = _cache_key(url)
-    try:
-        with _cache_file(cache, key).open("rb") as stream:
-            identity, expires = stream.readline(96).rstrip(b"\n").split(b" ")
-            now = time.time()
-            if identity != key or not now < float(expires) <= now + CACHE_MAX_SECONDS:
-                return None
-            content = stream.read(limit + 1)
-    except (OSError, ValueError):
-        return None
-    return content if len(content) <= limit else None
-
-
-def _keep(cache: CacheDir, url: str, response: Response, limit: int = MAX_SPEC_BYTES) -> None:
-    if cache is None or any(v.strip() == "*" for v in response.headers.get("vary", "").split(",")):
-        return
-    seconds = _max_age(response.headers)
-    if not seconds or len(response.content) > limit:
-        return
-    key = _cache_key(url)
-    path = _cache_file(cache, key)
-    header = key + f" {time.time() + seconds}\n".encode("ascii")
-    with contextlib.suppress(OSError):  # a cache it cannot write is only slower
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as partial:
-            try:
-                partial.write(header)
-                partial.write(response.content)
-                partial.close()
-                os.replace(partial.name, path)
-            finally:
-                Path(partial.name).unlink(missing_ok=True)
-        _sweep(path.parent)
-
-
-_JSON_TOKEN = re.compile(rb'["\[{,:]')
-_JSON_STRING_TOKEN = re.compile(rb'\\[\s\S]|"')
-
-
-def _json_tokens(content: bytes, limit: int, url: str) -> int:
-    """Count container and entry delimiters before JSON can allocate their objects."""
-    if b"\0" in content[:4]:
-        content = content.decode(json.detect_encoding(content)).encode()
-    if not re.match(rb"(?:\xef\xbb\xbf)?\s*[\[{]", content):
-        return 0
-    count = cursor = 0
-    while token := _JSON_TOKEN.search(content, cursor):
-        cursor = token.end()
-        if token[0] == b'"':
-            for end in _JSON_STRING_TOKEN.finditer(content, cursor):
-                cursor = end.end()
-                if end[0] == b'"':
-                    break
-            else:
-                break  # the JSON decoder reports the unfinished string
-        else:
-            count += 1
-            if count > limit:
-                raise ServiceError(
-                    f"the OpenAPI specs at {url} have too many entries", code="too_large"
-                )
-    return count
+    document = _json_object(response, url, what, yaml_nodes)
+    return document, response.url or checked, len(response.content)
 
 
 def _json_object(
-    response: Response, url: str, what: str, spec_tokens: Optional[list[int]] = None
+    response: Response, url: str, what: str, yaml_nodes: Optional[list[int]] = None
 ) -> dict:
     """A response as the JSON object it is, or, for a spec, the YAML one."""
     if not response.ok:
@@ -2550,32 +2194,24 @@ def _json_object(
             code="http",
         )
     try:
-        count = (
-            _json_tokens(response.content, spec_tokens[0], url) if spec_tokens is not None else 0
-        )
         value = response.json()
     except (ValueError, RecursionError):
-        if spec_tokens is None:
+        if yaml_nodes is None:
             raise ServiceError(f"{what} at {url} is not JSON") from None
         if len(response.content) > MAX_YAML_BYTES:
             raise ServiceError(
                 f"{what} at {url} is not JSON, and YAML is read up to {MAX_YAML_BYTES >> 20} MiB",
-                code="too_large",
+                code="limit_exceeded",
             ) from None
         text = response.content.decode("utf-8", "replace")
-        value, count = _yaml(text, url, what, spec_tokens[0])
+        value, count = _yaml(text, url, what, yaml_nodes[0])
+        yaml_nodes[0] -= count
     if not isinstance(value, dict):
         raise ServiceError(f"{what} at {url} is not a JSON object")
-    if spec_tokens is not None:
-        spec_tokens[0] -= count
     return value
 
 
-# Bound the values and text after aliases are expanded.
-MAX_YAML_NODES = 4_000_000
-
-
-def _yaml(text: str, url: str, what: str, event_limit: int) -> tuple[Any, int]:
+def _yaml(text: str, url: str, what: str, limit: int) -> tuple[Any, int]:
     """The YAML at ``url`` as JSON would read it: scalar keys become text, as an
     unquoted status code ``200:`` is, and values JSON has no type for are refused."""
     import yaml
@@ -2591,13 +2227,12 @@ def _yaml(text: str, url: str, what: str, event_limit: int) -> tuple[Any, int]:
     try:
         # Charge an alias the cost of its anchor without walking that tree again.
         # Only completed anchors can be used, so recursive values fail here.
-        node_limit = min(MAX_YAML_NODES, event_limit)
         anchors: dict[str, int] = {}
         containers: list[tuple[Optional[str], int]] = [(None, 0)]
         for count, event in enumerate(yaml.parse(text, Loader=loader), 1):
-            if count > event_limit:
+            if count > limit:
                 raise ServiceError(
-                    f"the OpenAPI specs at {url} have too many entries", code="too_large"
+                    f"the OpenAPI specs at {url} have too many entries", code="limit_exceeded"
                 )
             if isinstance(event, yaml.CollectionStartEvent):
                 if event.anchor is not None:
@@ -2612,7 +2247,7 @@ def _yaml(text: str, url: str, what: str, event_limit: int) -> tuple[Any, int]:
                 if event.anchor not in anchors:
                     if any(anchor == event.anchor for anchor, _ in containers):
                         raise ServiceError(
-                            f"{what} at {url} has a recursive YAML alias", code="too_large"
+                            f"{what} at {url} has a recursive YAML alias", code="limit_exceeded"
                         )
                     raise ServiceError(f"{what} at {url} has an undefined YAML alias")
                 anchor, cost = None, anchors[event.anchor]
@@ -2621,9 +2256,9 @@ def _yaml(text: str, url: str, what: str, event_limit: int) -> tuple[Any, int]:
             if anchor is not None:
                 anchors[anchor] = cost
             parent, size = containers[-1]
-            if size + cost > node_limit:
+            if size + cost > limit:
                 raise ServiceError(
-                    f"{what} at {url} expands into too many entries", code="too_large"
+                    f"{what} at {url} expands into too many entries", code="limit_exceeded"
                 )
             containers[-1] = (parent, size + cost)
         value = yaml.load(text, Loader=loader)
@@ -2705,9 +2340,8 @@ def _yaml_loader() -> type:
 
 def _headers(headers) -> dict[str, str]:
     fields = {key.lower(): value for key, value in (headers.items() if headers else [])}
-    for name in ("cache-control", "age", "vary", "content-length"):
-        if name in fields:
-            fields[name] = ",".join(headers.get_all(name))
+    if "content-length" in fields:  # every one sent, so that a repeated length is refused
+        fields["content-length"] = ",".join(headers.get_all("content-length"))
     return fields
 
 
@@ -2750,12 +2384,14 @@ def _read(reply, limit: int, url: str, headers: Mapping[str, str]) -> bytes:
         digits = raw.lstrip("0") or "0"
         if len(digits) > len(str(limit)) or int(digits) > limit:
             raise ServiceError(
-                f"the response from {url} is over {limit >> 20} MiB", code="too_large"
+                f"the response from {url} is over {limit >> 20} MiB", code="limit_exceeded"
             )
         expected = int(digits)
     content = reply.read(limit + 1)
     if len(content) > limit:
-        raise ServiceError(f"the response from {url} is over {limit >> 20} MiB", code="too_large")
+        raise ServiceError(
+            f"the response from {url} is over {limit >> 20} MiB", code="limit_exceeded"
+        )
     if expected is not None and len(content) != expected:
         raise ServiceError(
             f"the response from {url} ended early",

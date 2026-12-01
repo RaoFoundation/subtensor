@@ -67,8 +67,8 @@ are, how to reach them, and how they are paid for:
   alone, and clients offer the operations of all of them. A spec's first
   `servers` url, relative to the spec, or the spec's host without one, is where
   its operations are; an `http` service's `endpoint` does not choose it. A
-  document can name up to eight specs, with up to 128 MiB of decompressed spec
-  data in total, and a YAML spec up to 4 MiB.
+  document can name up to eight specs, with up to 16 MiB of spec data in total,
+  and a YAML spec up to 4 MiB.
 - `pricing` is the url of the prices in JSON, unless the spec states them.
   `docs` is the url of docs for people.
 - A `gamma` payment accepts the subnet's [gamma](/docs/guides/gamma), spent at
@@ -81,8 +81,7 @@ are, how to reach them, and how they are paid for:
   `publishers` without a `gamma` payment. Readers skip fields they do not know.
 
 Serve the document with `Access-Control-Allow-Origin: *`, so that web apps can
-read it, and the document and spec with a `Cache-Control` max-age and gzip, so
-that a client reads a large spec once and quickly.
+read it.
 
 Check a document before publishing it with
 `btcli service show --document URL --netuid 1 --service-hotkey HOTKEY`. It reads the
@@ -151,11 +150,9 @@ Clients read any OpenAPI 3 spec, and each of these makes it easier to use:
   also works unsigned. One anyone can call has `security: []`, and needs no
   wallet. One that only a bearer token, OAuth, another API key or such
   credential meets is not offered, or, with `{}` beside it, is called unsigned.
-  Without the scheme, an operation not marked `security: []` that takes a
-  btauth/1 header as a parameter is signed when the header is required, and
-  otherwise only when the caller names a hotkey, whatever else its `security`
-  says, and clients sign every other operation not marked `security: []`, one
-  marked `security: [{}]` only when the caller names a hotkey.
+  Without the scheme, clients sign every other operation not marked
+  `security: []`, one marked `security: [{}]` only when the caller names a
+  hotkey.
 - Give each operation a short, unique `operationId` and a `summary`. Clients
   call it by that name, so `rentBySpec` beats a generated
   `rent_by_spec_executors_rent_by_spec_post`; without one it is named by its
@@ -165,22 +162,23 @@ Clients read any OpenAPI 3 spec, and each of these makes it easier to use:
   for you, and agents read them as tool arguments.
 - Tag operations. Clients list them by their first tag, in the order of the
   spec's top-level `tags`, with the first sentence of each tag's `description`.
-- Parameters go in the path, query, headers or cookies, in any style OpenAPI
-  defines. A body is JSON, a form, multipart with files, or bytes or text of any
-  type, and clients send JSON when an operation takes several. A client takes an
-  operation's inputs as one set of names, its parameters and the top-level
-  fields of its body, so give them distinct names, not even differing in case
-  (`gpuType` and `gpu_type`): an operation two of whose inputs share one is not
-  offered. A body taken as fields whose own schema, not a part of an `allOf` or
-  `anyOf`, sets `additionalProperties` to `true` or a schema takes any other
-  name as one more field; a body taken whole is sent as given, with `body=` or
-  `--body`.
+- Parameters go in the path or headers in the simple style, and in the query
+  in the form style, exploded or not. Clients leave out an operation that needs
+  another style, a cookie, a `content` parameter, an `encoding` for the fields
+  of its body, or a `?` or `#` in its path. A body is JSON, a form, multipart
+  with files, or bytes or text of any type, and clients send JSON when an
+  operation takes several. A client takes an operation's inputs as one set of
+  names, its parameters and the top-level fields of its body, so give them
+  distinct names, not even differing in case (`gpuType` and `gpu_type`): an
+  operation two of whose inputs share one is not offered. A body taken as fields
+  whose own schema, not a part of an `allOf` or `anyOf`, sets
+  `additionalProperties` to `true` or a schema takes any other name as one more
+  field; a body taken whole is sent as given, with `body=` or `--body`.
 - A path or an operation may name its own `servers`, and a server variable
   takes its `default`, or its first `enum` value.
 - A signed request is answered where it was sent, without a redirect, since its
   signature covers the path.
-- Serve each spec as one file. Clients do not follow a `$ref` to another file,
-  and leave out the operations that need one.
+- Serve each spec as one file. Clients do not follow a `$ref` to another file.
 
 ## Accepting gamma
 
@@ -204,10 +202,10 @@ the hotkey signs:
 ```
 
 The amounts are decimal strings. `remaining_usd` is what the hotkey can spend at
-the service, however it was funded, and an unknown hotkey reads zeros. Clients
-need `remaining_usd`; the other fields are optional. A request
-the balance cannot cover gets HTTP 402 with `{ "error": "insufficient_balance" }`,
-and the service does no work.
+the service, however it was funded, and an unknown hotkey reads zeros. Every
+field is optional, and clients show the record as the service returns it. A
+request the balance cannot cover gets HTTP 402 with
+`{ "error": "insufficient_balance" }`, and the service does no work.
 
 ## Calling a service
 
@@ -262,12 +260,12 @@ With `--json`, for scripts and agents:
   what it has left. A body that is not JSON is `text`, or `out` and `bytes`
   when it went to a file, and a response without a body has none of them.
 - An error is JSON on stderr. One about the service or the call has a `code`
-  (an error reaching the chain may not): `input` when the call does not fit
-  the operation (exit code 2), and with exit code 1 `http` (with the `status`
-  and the `body` the service sent), `no_service`, `ambiguous`, `unusable` (the
-  publisher has to fix the document or spec), `unreachable`, `timeout`,
-  `too_large`, `output` and `wallet`. When the response could not be written
-  where asked, `out` is the file it was saved to instead.
+  (an error reaching the chain may not): `invalid_argument` when the call does
+  not fit the operation (exit code 2), and with exit code 1 `http` (with the
+  `status` and the `body` the service sent), `not_found`, `ambiguous`,
+  `unusable` (the publisher has to fix the document or spec), `unreachable`,
+  `timeout`, `limit_exceeded`, `output` and `wallet`. When the response could
+  not be written where asked, `out` is the file it was saved to instead.
 
 ```python
 published = await bt.services.discover(client)  # every service, or why it is unusable
@@ -293,10 +291,7 @@ the operation, and the service checks the rest. A `ServiceError` has the same
 `code` as above, and `response.raise_for_status()` makes one of an HTTP error.
 
 btcli reads which url each hotkey published, and the subnet's owner, from the
-chain on every run. It keeps a document and its spec as long as their
-`Cache-Control: max-age` allows, ten minutes at most, and `show --document` always
-reads them. In Python, pass a directory as `cache=` to keep documents and
-specs there.
+chain on every run.
 
 A client trusts only the chain. It uses the document at the url a hotkey
 published only if `publishers` lists that hotkey and a `gamma` payment takes
