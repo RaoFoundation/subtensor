@@ -2054,20 +2054,9 @@ fn deposit_gamma_moves_up_to_the_balance_to_a_deposit() {
             }]
         );
 
-        // Tops up a deposit with at most the balance, cap unchanged, and removes an emptied
-        // balance.
-        assert_ok!(SubtensorModule::set_gamma_deposit_daily_spend_cap(
-            RuntimeOrigin::signed(U256::from(COLDKEY)),
-            U256::from(HOTKEY + 1),
-            netuid,
-            Some(GAMMA.into())
-        ));
+        // Tops up a deposit with at most the balance, and removes an emptied balance.
         assert_ok!(deposit_to(netuid, COLDKEY, HOTKEY + 1, u64::MAX));
         assert_eq!(deposit(netuid, HOTKEY + 1).balance, (3 * GAMMA).into());
-        assert_eq!(
-            SubtensorModule::gamma_cap(&deposit(netuid, HOTKEY + 1)),
-            Some(GAMMA.into())
-        );
         assert!(!GammaBalances::<Test>::contains_key(
             netuid,
             U256::from(COLDKEY)

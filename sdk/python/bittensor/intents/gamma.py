@@ -410,13 +410,8 @@ class MoveGamma(Intent):
         if not blocks and origin:
             balance = int(origin["balance"])
             amount = balance if self.amount_gamma == ALL else gamma_units(self.amount_gamma)
-            rest = max(balance - amount, 0)
-            if not balance:
-                blocks.append(f"the gamma deposit at {self.origin_hotkey_ss58} holds no gamma")
-            elif rest and min(amount, rest) < MIN_GAMMA_AMOUNT:
-                blocks.append(
-                    "a move takes the whole balance, or at least 0.1 gamma leaving at least as much"
-                )
+            source = f"the gamma deposit at {self.origin_hotkey_ss58}"
+            blocks = _amount_blocks(min(amount, balance), balance, source)
         if destination is not None:
             blocks += _own_deposit_blocks(destination, signer_address, self.destination_hotkey_ss58)
         else:
@@ -824,20 +819,6 @@ class TransferGamma(Intent):
             deposit = await _deposit(substrate, self.netuid, self.origin_hotkey_ss58)
             if deposit is not None and gamma_units(self.amount_gamma) == int(deposit["balance"]):
                 warnings.append(f"sends the entire deposit, which closes it{_drops_cap(deposit)}")
-        if self.destination_hotkey_ss58 is not None:
-            return warnings
-        dest = self.dest_coldkey_ss58
-        if await _new_deposit_blocks(substrate, dest, dest):
-            warning = f"{dest} is a hotkey: the gamma goes to a balance only its key can move"
-            deposit = await _deposit(substrate, self.netuid, dest)
-            if deposit is not None and not await _new_deposit_blocks(
-                substrate, dest, str(deposit["coldkey"])
-            ):
-                warning += (
-                    f". To credit its deposit, send to {deposit['coldkey']} with {dest} as the "
-                    "destination hotkey"
-                )
-            warnings.append(warning)
         return warnings
 
     def summary(self) -> str:

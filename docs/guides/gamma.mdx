@@ -163,9 +163,8 @@ coldkey. It comes from the signer's balance, or from its deposit at
 `--destination-hotkey`, which that hotkey spends within the deposit's daily
 spend cap. A hotkey with no deposit opens one for the receiver with no
 cap, unless a coldkey other than the receiver owns that hotkey. Without
-`--destination-hotkey`, the gamma goes to the receiver's balance, which no key can spend until the receiver's coldkey
-deposits it. Sending to a hotkey's address puts the gamma in a balance only
-that address's key can move.
+`--destination-hotkey`, the gamma goes to the receiver's balance, which no
+key can spend until the receiver's coldkey deposits it.
 
 Another coldkey can open a deposit for a coldkey only while it holds fewer than
 32 across all subnets, its own included, so others never take more than half of
