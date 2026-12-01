@@ -7,17 +7,17 @@ description: "Change the lending parameters shared by shorts and longs (root onl
 
 `changes` names the fields to change among `apr_bps`, `rate_k`,
 `rate_cap_bps`, `rate_delay_blocks`, `charge_interval_blocks`,
-`min_pool_tao`, `min_notional`, `deposit`, `twap_samples` and
-`twap_interval_blocks`; amounts are in rao. The rest keep their value.
+`min_pool_tao`, `min_notional` and `deposit`; amounts are in rao. The
+rest keep their value.
 `apr_bps`, `rate_k` and `rate_cap_bps` set the interest rate
 `min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year, where `u` is a
 position's debt over its holdings at the slow price. The chain checks the
 whole group against its bounds and refuses it whole on any breach; the cap
 may not be below the base APR, in the live group or in the new one.
 A change that tightens the rate (a higher `apr_bps` or `rate_cap_bps`, any
-change of `rate_k`, `twap_samples` or `twap_interval_blocks`, or a shorter
-`rate_delay_blocks`) waits the `rate_delay_blocks` in force at the call
-(3 days at launch); the read's `pending_lending_params` shows it until then.
+change of `rate_k`, or a shorter `rate_delay_blocks`) waits the
+`rate_delay_blocks` in force at the call (3 days at launch); the read's
+`pending_lending_params` shows it until then.
 Any other change, a longer delay included, applies from the next block. Each
 call replaces the waiting group: fields left out of `changes` keep their
 waiting value, and the delay starts again if that value still tightens.
@@ -25,7 +25,7 @@ Verify with the `lending_params` read.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_lending_params`](/code/pallets/lending/src/lib.rs#L800-L805), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_lending_params`](/code/pallets/lending/src/lib.rs#L761-L766), `Sudo.sudo` |
 
 ## Verify
 
@@ -83,7 +83,7 @@ result = sub.execute_tool("set_lending_params", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_lending_params` — [`pallets/lending/src/lib.rs#L802`](/code/pallets/lending/src/lib.rs#L800-L805):
+`Lending.set_lending_params` — [`pallets/lending/src/lib.rs#L763`](/code/pallets/lending/src/lib.rs#L761-L766):
 
 ```rust
 #[pallet::call_index(22)]
@@ -94,7 +94,7 @@ pub fn set_lending_params(origin: OriginFor<T>, params: LendingParams) -> Dispat
 }
 ```
 
-Delegates to [`queue_lending_params`](/code/pallets/lending/src/params.rs#L338).
+Delegates to [`queue_lending_params`](/code/pallets/lending/src/params.rs#L310).
 
 `Sudo.sudo` is implemented by Substrate's `pallet_sudo`, outside this repository's pallets.
 

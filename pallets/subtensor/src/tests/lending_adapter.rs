@@ -12,8 +12,7 @@
 
 use frame_support::{assert_noop, assert_ok, traits::Hooks};
 use pallet_lending::{
-    InterestTotals, LendingInterface, LendingPoolInterface, Positions, ResidualAlpha,
-    SyntheticOutstanding,
+    LendingInterface, LendingPoolInterface, Positions, ResidualAlpha, SyntheticOutstanding,
     math::curve::Curve,
     types::{Leg, Position, Side},
 };
@@ -60,8 +59,12 @@ pub(crate) fn lending_subnet(weight: u64) -> NetUid {
     SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1_000_000 * RAO));
     let spot = <Test as Config>::SwapInterface::current_alpha_price(netuid);
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::saturating_from_num(spot));
+    SubtensorModule::seed_slow_price(netuid);
     Lending::on_runtime_upgrade();
-    assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+    assert_ok!(Lending::set_is_shorting_enabled(
+        RuntimeOrigin::root(),
+        true
+    ));
     add_balance_to_coldkey_account(&alice(), (100_000 * RAO).into());
     add_balance_to_coldkey_account(&bob(), (100_000 * RAO).into());
     netuid
@@ -211,10 +214,10 @@ fn partial_close_lowers_issuance_by_the_alpha_burned() {
     });
 }
 
-/// SPEC I19: an interest charge raises `SubnetTAO` (and the subnet account that backs it) by
-/// exactly the charge, creates no alpha and records no flow or volume.
+/// An interest charge is recycled: it leaves custody and TAO issuance, and no pool reserve,
+/// stake total, alpha, flow or volume moves.
 #[test]
-fn interest_credit_raises_pool_tao_by_exactly_the_charge() {
+fn an_interest_charge_is_recycled_and_moves_no_pool_reserve() {
     new_test_ext(1).execute_with(|| {
         let netuid = lending_subnet(30);
         assert_ok!(Lending::open_short(
@@ -231,21 +234,25 @@ fn interest_credit_raises_pool_tao_by_exactly_the_charge() {
         let backing = balance(&subnet_account);
         let held = balance(&custody);
         let total_stake = TotalStake::<Test>::get();
+        let tao_issued = tao_issuance();
         let issued = issuance(netuid);
         let untouched = flow_and_volume(netuid);
 
         // Only lending runs, so nothing else can move the pool.
+        System::reset_events();
         System::set_block_number(pos.charge_at);
         Lending::on_initialize(pos.charge_at);
 
-        let totals = InterestTotals::<Test>::get(netuid);
-        assert!(totals.charged > 0);
-        assert_eq!(totals.to_pool, totals.charged);
-        let charged = u64::try_from(totals.charged).unwrap();
-        assert_eq!(SubnetTAO::<Test>::get(netuid).to_u64(), pool_tao + charged);
-        assert_eq!(balance(&subnet_account), backing + charged);
+        let charged = interest_burned();
+        assert!(charged > 0);
+        assert_eq!(SubnetTAO::<Test>::get(netuid).to_u64(), pool_tao);
+        assert_eq!(balance(&subnet_account), backing);
         assert_eq!(balance(&custody), held - charged);
-        assert_eq!(TotalStake::<Test>::get(), total_stake + charged.into());
+        assert_eq!(TotalStake::<Test>::get(), total_stake);
+        assert_eq!(
+            tao_issuance(),
+            (tao_issued.0 - charged.into(), tao_issued.1 - charged.into())
+        );
         assert_eq!(issuance(netuid), issued);
         assert_eq!(flow_and_volume(netuid), untouched);
         let charged_pos = short(alice(), netuid).expect("still open");
@@ -358,6 +365,27 @@ fn run_charge(pos: &Position<u64>) {
     }
 }
 
+/// The interest the `InterestCharged` events of the current block burned.
+pub(crate) fn interest_burned() -> u64 {
+    System::events()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            RuntimeEvent::Lending(pallet_lending::Event::InterestCharged { burned, .. }) => {
+                Some(burned)
+            }
+            _ => None,
+        })
+        .sum()
+}
+
+/// TAO issuance as this pallet and as the balances pallet count it.
+fn tao_issuance() -> (TaoBalance, TaoBalance) {
+    (
+        TotalIssuance::<Test>::get(),
+        pallet_balances::TotalIssuance::<Test>::get(),
+    )
+}
+
 fn defaults() -> Vec<(U256, NetUid, u64, u64)> {
     System::events()
         .into_iter()
@@ -406,10 +434,10 @@ fn exact_charge(weight: u64) -> u64 {
 }
 
 /// SPEC section 1 item 4 through the real adapter. A short whose collateral is one rao short
-/// of the charge pays what it has and defaults in that block: its proceeds are credited to
-/// `SubnetTAO` (backed by the subnet account, with no flow and no volume), its deposit goes
-/// to the burn account, its alpha moves from `SyntheticOutstanding` to `ResidualAlpha` and
-/// stays issued, no TAO is created or destroyed, and custody is left empty.
+/// of the charge pays what it has and defaults in that block: the interest is recycled, its
+/// proceeds are credited to `SubnetTAO` (backed by the subnet account, with no flow and no
+/// volume), its deposit goes to the burn account, its alpha moves from `SyntheticOutstanding`
+/// to `ResidualAlpha` and stays issued, and custody is left empty.
 #[test]
 fn a_default_credits_the_pool_burns_the_deposit_and_keeps_the_alpha_issued() {
     let due = exact_charge(30);
@@ -429,10 +457,7 @@ fn a_default_credits_the_pool_burns_the_deposit_and_keeps_the_alpha_issued() {
         let burned = balance(&burn_account());
         let holder = balance(&alice());
         let total_stake = TotalStake::<Test>::get();
-        let tao_issued = (
-            TotalIssuance::<Test>::get(),
-            pallet_balances::TotalIssuance::<Test>::get(),
-        );
+        let tao_issued = tao_issuance();
         let alpha_issued = issuance(netuid);
         let reserve = SubnetAlphaIn::<Test>::get(netuid);
         let untouched = flow_and_volume(netuid);
@@ -441,29 +466,23 @@ fn a_default_credits_the_pool_burns_the_deposit_and_keeps_the_alpha_issued() {
 
         run_charge(&pos);
 
-        // The charge took the last collateral, and the default sent the proceeds after it.
+        // The charge burned the last collateral, and the default sent the proceeds to the pool.
         assert_eq!(defaults(), vec![(alice(), netuid, q, proceeds)]);
-        let to_pool = due - 1 + proceeds;
-        assert_eq!(SubnetTAO::<Test>::get(netuid).to_u64(), pool_tao + to_pool);
-        assert_eq!(balance(&subnet_account), backing + to_pool);
-        assert_eq!(TotalStake::<Test>::get(), total_stake + to_pool.into());
+        assert_eq!(interest_burned(), due - 1);
+        assert_eq!(SubnetTAO::<Test>::get(netuid).to_u64(), pool_tao + proceeds);
+        assert_eq!(balance(&subnet_account), backing + proceeds);
+        assert_eq!(TotalStake::<Test>::get(), total_stake + proceeds.into());
         assert_eq!(flow_and_volume(netuid), untouched);
-        // Only the interest is interest.
-        assert_eq!(
-            InterestTotals::<Test>::get(netuid).charged,
-            u128::from(due - 1)
-        );
         // The deposit is burned as every burn of this pallet: moved to the burn account, with
         // TAO issuance as it was. The holder gets nothing back.
         assert_eq!(balance(&burn_account()), burned + pos.deposit);
         assert_eq!(balance(&custody), 0);
         assert_eq!(balance(&alice()), holder);
+        // Only the interest left TAO issuance.
+        let interest = TaoBalance::from(due - 1);
         assert_eq!(
-            (
-                TotalIssuance::<Test>::get(),
-                pallet_balances::TotalIssuance::<Test>::get()
-            ),
-            tao_issued
+            tao_issuance(),
+            (tao_issued.0 - interest, tao_issued.1 - interest)
         );
         // I2: the alpha is neither minted nor burned, only rebooked.
         assert!(short(alice(), netuid).is_none());

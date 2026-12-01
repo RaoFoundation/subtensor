@@ -12,8 +12,8 @@ use subtensor_runtime_common::NetUid;
 
 use super::mock::*;
 use crate::{
-    Due, Event, InterestRetry, InterestTotals, LendingPoolInterface, NextDue, PositionCount,
-    Positions, TotalPositions,
+    Due, Event, InterestRetry, LendingPoolInterface, NextDue, PositionCount, Positions,
+    TotalPositions,
     interest::RETRY_DELAY_BLOCKS,
     math::fixed::Price,
     params::{LendingParams, RAO},
@@ -49,17 +49,20 @@ fn alpha(n: u64) -> u64 {
 }
 
 /// Subnet 1 with a deep pool (5,000 TAO / 50,000 alpha, spot 0.1), lending and longs on, and
-/// Alice and Bob funded with 100 TAO each. The rate curve is the test curve and a rate increase
+/// Alice and Bob funded with 1,000 TAO each. The rate curve is the test curve and a rate increase
 /// is not delayed (see [`bare_curve`]).
 fn live() -> sp_io::TestExternalities {
     let mut ext = migrated_ext();
     ext.execute_with(|| {
         bare_curve();
         set_pool(SN1, tao(5_000), alpha(50_000));
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         assert_ok!(Lending::set_longs_enabled(RuntimeOrigin::root(), true));
-        set_balance(ALICE, tao(100));
-        set_balance(BOB, tao(100));
+        set_balance(ALICE, tao(1_000));
+        set_balance(BOB, tao(1_000));
     });
     ext
 }
@@ -78,7 +81,7 @@ fn custody(who: AccountId, side: Side) -> AccountId {
 
 /// A short of 200 alpha: about 20 TAO of notional at spot 0.1.
 fn open_short(who: AccountId) -> DispatchResult {
-    Lending::open_short(RuntimeOrigin::signed(who), sn1(), alpha(200), tao(45), 0)
+    Lending::open_short(RuntimeOrigin::signed(who), sn1(), alpha(200), tao(65), 0)
 }
 
 /// A long with `DEBT` lifted; its notional is the debt, whatever the price does.
@@ -98,10 +101,10 @@ fn charges() -> Vec<(AccountId, Side, u64, u32)> {
             Event::InterestCharged {
                 who,
                 side,
-                to_pool,
+                burned,
                 rate_bps,
                 ..
-            } => Some((who, side, to_pool, rate_bps)),
+            } => Some((who, side, burned, rate_bps)),
             _ => None,
         })
         .collect()
@@ -146,15 +149,14 @@ fn value_at(alpha: u64, price: Price) -> u64 {
     u64::try_from((u128::from(alpha) * price.to_bits()) >> 64).expect("fits")
 }
 
-/// `floor(alpha * TWAP_median)` at the TWAP the pallet reads now.
-fn at_twap(alpha: u64) -> u64 {
-    let twap = Lending::price_refs(sn1()).expect("rings are seeded").twap;
-    value_at(alpha, twap)
+/// `floor(alpha * S)` at the slow price the pallet reads now.
+fn at_slow(alpha: u64) -> u64 {
+    value_at(alpha, FakePool::slow_price(sn1()))
 }
 
-/// The model's short notional at the TWAP the pallet reads now: `floor(q * TWAP_median)`.
+/// The model's short notional at the slow price the pallet reads now: `floor(q * S)`.
 fn short_notional(q: u64) -> u64 {
-    at_twap(q)
+    at_slow(q)
 }
 
 /// The notional interest accrues on: `N` of a short, `D` of a long.
@@ -165,20 +167,17 @@ fn notional(pos: &Position<u64>) -> u64 {
     }
 }
 
-/// The model's `short_u` and `long_u` at the references the pallet reads now (SPEC 2.1, the
-/// slow price), and the rate of `curve` at them: a short's `floor(q * min(TWAP, SMA30)) / (C + P)`,
-/// a long's `D / (floor(A * max(TWAP, SMA30)) + C)`.
+/// The model's `short_u` and `long_u` at the slow price the pallet reads now, and the rate of
+/// `curve` at them: a short's `floor(q * S) / (C + P)`, a long's `D / (floor(A * S) + C)`.
 fn rate_on(curve: Curve, pos: &Position<u64>) -> u32 {
-    let refs = Lending::price_refs(sn1()).expect("rings are seeded");
     let (num, den) = match pos.leg {
         Leg::Short { minted, proceeds } => (
-            u128::from(value_at(minted, refs.twap.min(refs.sma))),
+            u128::from(at_slow(minted)),
             u128::from(pos.collateral) + u128::from(proceeds),
         ),
         Leg::Long { locked_alpha, debt } => (
             u128::from(debt),
-            u128::from(value_at(locked_alpha, refs.twap.max(refs.sma)))
-                + u128::from(pos.collateral),
+            u128::from(at_slow(locked_alpha)) + u128::from(pos.collateral),
         ),
     };
     model_rate(curve, num, den)
@@ -217,7 +216,7 @@ fn both_sides_are_charged_every_360_blocks_from_the_open() {
         // Slow prices at 0.15 against the spot of 0.1: Alice's short owes about 1.5 times what
         // it holds (u = 30 / (0.01 + 20)), so it is on the convex curve, and Bob's long holds
         // more than it owes (u about 0.5), so it is on the base APR.
-        seed_slow_prices(SN1, px(15, 100));
+        set_slow_price(SN1, px(15, 100));
         leave_collateral(ALICE, Side::Short, tao(1) / 100);
         let opened = System::block_number();
         let first = opened + INTERVAL;
@@ -229,7 +228,7 @@ fn both_sides_are_charged_every_360_blocks_from_the_open() {
 
         // Nothing is charged before the interval has passed.
         run_to(first - 1);
-        assert_eq!(InterestTotals::<Test>::get(sn1()).charged, 0);
+        assert_eq!(recycled_tao(), 0);
         healthy();
 
         let (short, long) = (position(ALICE, Side::Short), position(BOB, Side::Long));
@@ -258,13 +257,12 @@ fn both_sides_are_charged_every_360_blocks_from_the_open() {
             short_c - short_owed
         );
         assert_eq!(position(BOB, Side::Long).collateral, long_c - long_owed);
-        // I19: the pool's TAO rises by exactly the interest, and nothing else moves.
-        assert_eq!(FakePool::pool_tao(sn1()), pool + short_owed + long_owed);
+        // The interest is burned: exactly it is recycled, and nothing of the pool moves.
+        assert_eq!(FakePool::pool_tao(sn1()), pool);
         assert_eq!(FakePool::subnet_alpha_in(sn1()), alpha_in);
         assert_eq!(FakePool::alpha_issuance(sn1()), issuance);
-        let total = InterestTotals::<Test>::get(sn1());
-        assert_eq!(total.charged, u128::from(short_owed + long_owed));
-        assert_eq!(total.to_pool, total.charged);
+        let total = recycled_tao();
+        assert_eq!(total, short_owed + long_owed);
 
         // The next charge is one interval after this one, and none comes in between.
         for (who, side) in [(ALICE, Side::Short), (BOB, Side::Long)] {
@@ -274,7 +272,7 @@ fn both_sides_are_charged_every_360_blocks_from_the_open() {
         }
         healthy();
         run_to(first + INTERVAL - 1);
-        assert_eq!(InterestTotals::<Test>::get(sn1()).charged, total.charged);
+        assert_eq!(recycled_tao(), total);
         run_to(first + INTERVAL);
         assert_eq!(charges().len(), 2);
         healthy();
@@ -325,11 +323,8 @@ fn charges_sum_to_the_closed_form(interval: u32, count: u64) {
         assert_eq!(pos.collateral, collateral - total);
         assert_eq!(pos.accrual.remainder, remainder);
         assert_eq!(pos.accrual.due, 0);
-        assert_eq!(FakePool::pool_tao(sn1()), pool + total);
-        assert_eq!(
-            InterestTotals::<Test>::get(sn1()).charged,
-            u128::from(total)
-        );
+        assert_eq!(FakePool::pool_tao(sn1()), pool);
+        assert_eq!(recycled_tao(), total);
         healthy();
     });
 }
@@ -355,7 +350,7 @@ fn a_curve_change_mid_period_applies_from_the_next_accrual() {
         live().execute_with(|| {
             assert_ok!(open_long(ALICE));
             assert_ok!(open_long(BOB));
-            seed_slow_prices(SN1, px(5, 100));
+            set_slow_price(SN1, px(5, 100));
             leave_collateral(ALICE, Side::Long, tao(5));
             // Bob's long accrues at block 180 by a touch; Alice's is not accrued until its
             // charge.
@@ -410,7 +405,7 @@ fn a_cap_change_mid_period_applies_from_the_next_accrual() {
         assert_ok!(open_short(ALICE));
         // Slow prices at 0.15 and 0.01 TAO of collateral: the short owes 1.5 times what it holds,
         // so the uncapped rate is above the new cap, and the collateral covers the interest.
-        seed_slow_prices(SN1, px(15, 100));
+        set_slow_price(SN1, px(15, 100));
         leave_collateral(ALICE, Side::Short, tao(1) / 100);
         let before = position(ALICE, Side::Short);
         run_to(180);
@@ -440,7 +435,7 @@ fn a_charge_interval_change_applies_from_the_next_scheduled_charge() {
         set_lending(|p| p.charge_interval_blocks = 100);
         // The queued entry is not moved: the first charge stays at block 361.
         run_to(360);
-        assert_eq!(InterestTotals::<Test>::get(sn1()).charged, 0);
+        assert_eq!(recycled_tao(), 0);
         assert_eq!(position(ALICE, Side::Long).charge_at, 361);
         assert!(Due::<Test>::contains_key(361, id(ALICE, Side::Long)));
         run_to(361);
@@ -485,7 +480,9 @@ fn charge_is_capped_at_the_collateral(side: Side, open: fn(AccountId) -> Dispatc
         let pos = position(ALICE, side);
         assert_eq!(pos.collateral, 0);
         assert_eq!(pos.accrual.due, owed - 1_000);
-        assert_eq!(FakePool::pool_tao(sn1()), pool + 1_000);
+        // The charge is burned: the pool does not move.
+        assert_eq!(recycled_tao(), 1_000);
+        assert_eq!(FakePool::pool_tao(sn1()), pool);
         healthy();
 
         // With no collateral the next period charges nothing and stays due, at the rate of
@@ -511,7 +508,8 @@ fn charge_is_capped_at_the_collateral(side: Side, open: fn(AccountId) -> Dispatc
         let pos = position(ALICE, side);
         assert_eq!(pos.accrual.due, 0);
         assert_eq!(pos.collateral, tao(1) - paid);
-        assert_eq!(FakePool::pool_tao(sn1()), pool + 1_000 + paid);
+        assert_eq!(recycled_tao(), 1_000 + paid);
+        assert_eq!(FakePool::pool_tao(sn1()), pool);
         healthy();
     });
 }
@@ -539,10 +537,8 @@ fn a_short_charge_is_capped_at_the_collateral() {
             proceeds_to_pool: before.leg.proceeds(),
         }));
         assert!(!Positions::<Test>::contains_key(id(ALICE, Side::Short)));
-        assert_eq!(
-            FakePool::pool_tao(sn1()),
-            pool + 1_000 + before.leg.proceeds()
-        );
+        // The collateral is burned as interest; only the proceeds go to the pool.
+        assert_eq!(FakePool::pool_tao(sn1()), pool + before.leg.proceeds());
         healthy();
     });
 }
@@ -640,7 +636,7 @@ fn a_failed_charge_is_retried_and_charges_the_whole_span() {
             }
         );
         assert!(Due::<Test>::contains_key(retry_at, id(ALICE, Side::Long)));
-        assert_eq!(InterestTotals::<Test>::get(sn1()).charged, 0);
+        assert_eq!(recycled_tao(), 0);
 
         set_balance(custody, held);
         run_to(retry_at - 1);
@@ -726,14 +722,11 @@ fn ten_days_match_the_model(side: Side, open: fn(AccountId) -> DispatchResult) {
             assert_eq!(pos.collateral, collateral);
             assert_eq!(pos.accrual.due, due);
             assert_eq!(pos.accrual.remainder, remainder);
-            assert_eq!(FakePool::pool_tao(sn1()), pool + paid_total);
+            assert_eq!(FakePool::pool_tao(sn1()), pool);
         }
         assert_eq!(System::block_number(), opened + 10 * 7_200);
         assert!(paid_total > 0);
-        assert_eq!(
-            InterestTotals::<Test>::get(sn1()).charged,
-            u128::from(paid_total)
-        );
+        assert_eq!(recycled_tao(), paid_total);
         healthy();
     });
 }
@@ -788,13 +781,6 @@ fn i5_fails_for_a_scheduled_charge_behind_the_cursor() {
 fn i5_fails_for_a_retry_count_without_a_position() {
     assert_fault("I5: retry count without a position", || {
         InterestRetry::<Test>::insert(id(BOB, Side::Long), 1);
-    });
-}
-
-#[test]
-fn i19_fails_when_the_pool_did_not_rise_by_the_interest_charged() {
-    assert_fault("I19: pool TAO did not rise by the interest charged", || {
-        InterestTotals::<Test>::mutate(sn1(), |total| total.charged += 1);
     });
 }
 

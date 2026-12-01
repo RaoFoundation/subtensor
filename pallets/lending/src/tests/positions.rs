@@ -11,7 +11,6 @@ use crate::{
     DeregParamsStore, Error, Event, LendingPoolInterface, LongLiftedTao, LongLockedAlpha,
     LongPositionCount, Positions, SyntheticOutstanding,
     math::{
-        PriceRefs,
         curve::{ConstantProduct, PoolState},
         fixed::{Price, price},
         rate::RateCurve,
@@ -38,15 +37,18 @@ fn alpha(n: u64) -> u64 {
 }
 
 /// Subnet 1 with a deep pool (5,000 TAO / 50,000 alpha, spot 0.1), lending and longs on, and
-/// Alice and Bob funded with 100 TAO each.
+/// Alice and Bob funded with 1,000 TAO each.
 fn live() -> sp_io::TestExternalities {
     let mut ext = migrated_ext();
     ext.execute_with(|| {
         set_pool(SN1, tao(5_000), alpha(50_000));
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         assert_ok!(Lending::set_longs_enabled(RuntimeOrigin::root(), true));
-        set_balance(ALICE, tao(100));
-        set_balance(BOB, tao(100));
+        set_balance(ALICE, tao(1_000));
+        set_balance(BOB, tao(1_000));
     });
     ext
 }
@@ -80,7 +82,7 @@ fn event_amount(f: impl Fn(&Event<Test>) -> Option<u64>) -> Option<u64> {
 /// Runs `fault` on an open short and expects try-state to fail with `message`.
 fn assert_fault(message: &'static str, fault: impl FnOnce()) {
     live().execute_with(|| {
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         healthy();
         fault();
         assert_eq!(
@@ -95,9 +97,9 @@ fn assert_fault(message: &'static str, fault: impl FnOnce()) {
 #[test]
 fn open_short_locks_collateral_deposit_and_proceeds() {
     live().execute_with(|| {
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         let pos = position(ALICE, Side::Short).expect("opened");
-        assert_eq!(pos.collateral, tao(45));
+        assert_eq!(pos.collateral, tao(65));
         assert_eq!(pos.deposit, RAO / 10);
         let Leg::Short { minted, proceeds } = pos.leg else {
             panic!("short leg expected");
@@ -105,10 +107,13 @@ fn open_short_locks_collateral_deposit_and_proceeds() {
         assert_eq!(minted, alpha(200));
         assert!(proceeds > 0);
         assert_eq!(SyntheticOutstanding::<Test>::get(sn1()), alpha(200));
-        assert_eq!(FakePool::tao_balance(&ALICE), tao(100) - tao(45) - RAO / 10);
+        assert_eq!(
+            FakePool::tao_balance(&ALICE),
+            tao(1_000) - tao(65) - RAO / 10
+        );
         assert_eq!(
             FakePool::tao_balance(&custody(ALICE, Side::Short)),
-            tao(45) + RAO / 10 + proceeds
+            tao(65) + RAO / 10 + proceeds
         );
         assert!(lending_events().iter().any(|e| matches!(
             e,
@@ -121,10 +126,13 @@ fn open_short_locks_collateral_deposit_and_proceeds() {
 #[test]
 fn shorts_are_refused_while_lending_is_off() {
     live().execute_with(|| {
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), false));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
         assert_noop!(
-            open_short(ALICE, alpha(200), tao(45)),
-            Error::<Test>::Disabled
+            open_short(ALICE, alpha(200), tao(65)),
+            Error::<Test>::ShortingDisabled
         );
     });
 }
@@ -132,9 +140,9 @@ fn shorts_are_refused_while_lending_is_off() {
 #[test]
 fn one_side_per_holder_and_subnet() {
     live().execute_with(|| {
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         assert_noop!(
-            open_short(ALICE, alpha(200), tao(45)),
+            open_short(ALICE, alpha(200), tao(65)),
             Error::<Test>::PositionExists
         );
         assert_noop!(
@@ -148,10 +156,10 @@ fn one_side_per_holder_and_subnet() {
 fn increase_needs_an_open_position_and_grows_the_book() {
     live().execute_with(|| {
         assert_noop!(
-            Lending::increase_short(RuntimeOrigin::signed(ALICE), sn1(), alpha(200), tao(45), 0),
+            Lending::increase_short(RuntimeOrigin::signed(ALICE), sn1(), alpha(200), tao(65), 0),
             Error::<Test>::NoPosition
         );
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         assert_ok!(Lending::increase_short(
             RuntimeOrigin::signed(ALICE),
             sn1(),
@@ -171,7 +179,7 @@ fn increase_needs_an_open_position_and_grows_the_book() {
 #[test]
 fn partial_short_close_keeps_the_position_and_retires_its_alpha() {
     live().execute_with(|| {
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(ALICE),
             sn1(),
@@ -192,7 +200,7 @@ fn partial_short_close_keeps_the_position_and_retires_its_alpha() {
 #[test]
 fn full_short_close_empties_custody_and_removes_the_position() {
     live().execute_with(|| {
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         let custody = custody(ALICE, Side::Short);
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(ALICE),
@@ -221,7 +229,7 @@ fn every_position_has_its_own_custody_account() {
     }
     // Two holders open on one subnet in one block: each custody holds its own position (I3).
     live().execute_with(|| {
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         assert_ok!(open_long(BOB, tao(20), tao(12)));
         assert_ne!(custody(ALICE, Side::Short), custody(BOB, Side::Long));
         healthy();
@@ -231,7 +239,7 @@ fn every_position_has_its_own_custody_account() {
 #[test]
 fn short_close_refuses_a_buy_back_above_the_bound() {
     live().execute_with(|| {
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         assert_noop!(
             Lending::close_short(RuntimeOrigin::signed(ALICE), sn1(), alpha(200), 0),
             Error::<Test>::SlippageExceeded
@@ -241,7 +249,7 @@ fn short_close_refuses_a_buy_back_above_the_bound() {
 
 /// Collateral leaves a position only on close (approved change beyond SPEC-v2.1): the pallet
 /// has no withdraw call, and neither a top-up, an increase nor a scheduled charge pays the
-/// owner anything or lowers the collateral by more than the interest that goes to the pool.
+/// owner anything or lowers the collateral by more than the interest that is burned.
 #[test]
 fn only_a_close_returns_collateral_to_the_owner() {
     use frame_support::traits::GetCallName;
@@ -283,7 +291,7 @@ fn only_a_close_returns_collateral_to_the_owner() {
         live().execute_with(|| {
             match side {
                 Side::Short => {
-                    assert_ok!(open_short(ALICE, alpha(200), tao(60)));
+                    assert_ok!(open_short(ALICE, alpha(200), tao(65)));
                 }
                 Side::Long => {
                     assert_ok!(open_long(ALICE, tao(20), tao(30)));
@@ -304,7 +312,7 @@ fn only_a_close_returns_collateral_to_the_owner() {
                     "{side:?}"
                 );
             }
-            // The scheduled charges pay the pool, not the owner.
+            // The scheduled charges are burned: they pay the owner nothing.
             let free = FakePool::tao_balance(&ALICE);
             let held = position(ALICE, side).expect("open").collateral;
             run_to(System::block_number() + 7_200);
@@ -334,9 +342,9 @@ fn only_a_close_returns_collateral_to_the_owner() {
 }
 
 #[test]
-fn interest_is_charged_from_collateral_to_the_pool_on_touch() {
+fn interest_is_charged_from_collateral_and_burned_on_touch() {
     live().execute_with(|| {
-        assert_ok!(open_short(ALICE, alpha(200), tao(45)));
+        assert_ok!(open_short(ALICE, alpha(200), tao(65)));
         let pool_before = FakePool::pool_tao(sn1());
         // Inside the first charge interval, so the touch is the only charge.
         run_to(300);
@@ -346,15 +354,17 @@ fn interest_is_charged_from_collateral_to_the_pool_on_touch() {
             tao(1)
         ));
         let charged = event_amount(|e| match e {
-            Event::InterestCharged { to_pool, .. } => Some(*to_pool),
+            Event::InterestCharged { burned, .. } => Some(*burned),
             _ => None,
         })
         .expect("interest was charged");
         assert!(charged > 0);
-        assert_eq!(FakePool::pool_tao(sn1()), pool_before + charged);
+        // The interest is recycled: the pool does not receive it.
+        assert_eq!(recycled_tao(), charged);
+        assert_eq!(FakePool::pool_tao(sn1()), pool_before);
         assert_eq!(
             position(ALICE, Side::Short).expect("open").collateral,
-            tao(46) - charged
+            tao(66) - charged
         );
         healthy();
     });
@@ -396,7 +406,7 @@ fn short_open_refuses_past_the_supply_cap() {
     live().execute_with(|| {
         set_issuance(SN1, ALPHA_SUPPLY_CAP - alpha(100));
         assert_noop!(
-            open_short(ALICE, alpha(200), tao(45)),
+            open_short(ALICE, alpha(200), tao(65)),
             Error::<Test>::AlphaSupplyCap
         );
     });
@@ -407,7 +417,7 @@ fn open_refuses_a_shallow_pool() {
     live().execute_with(|| {
         set_pool(SN1, tao(500), alpha(5_000));
         assert_noop!(
-            open_short(ALICE, alpha(200), tao(45)),
+            open_short(ALICE, alpha(200), tao(65)),
             Error::<Test>::PoolTooShallow
         );
     });
@@ -421,7 +431,7 @@ fn open_refuses_a_price_worse_than_the_bound() {
                 RuntimeOrigin::signed(ALICE),
                 sn1(),
                 alpha(200),
-                tao(45),
+                tao(65),
                 u64::MAX
             ),
             Error::<Test>::SlippageExceeded
@@ -434,7 +444,7 @@ fn open_refuses_without_the_funds() {
     live().execute_with(|| {
         set_balance(BOB, 0);
         assert_noop!(
-            open_short(BOB, alpha(200), tao(45)),
+            open_short(BOB, alpha(200), tao(65)),
             Error::<Test>::InsufficientBalance
         );
     });
@@ -525,7 +535,6 @@ fn long_open_refuses_past_the_longs_cap() {
     live().execute_with(|| {
         DeregParamsStore::<Test>::put(DeregParams {
             max_long_positions_per_subnet: 0,
-            ..Default::default()
         });
         assert_noop!(
             open_long(ALICE, tao(20), tao(12)),
@@ -662,15 +671,6 @@ const LAUNCH_CURVE: RateCurve = RateCurve {
     cap_bps: 10_000,
 };
 
-/// The references of a price that is flat: TWAP, SMA30 and spot all at `price`.
-fn flat(price: Price) -> PriceRefs {
-    PriceRefs {
-        spot: price,
-        twap: price,
-        sma: price,
-    }
-}
-
 #[test]
 fn settle_charges_interest_up_to_the_collateral() {
     // A short of 10 alpha at TWAP 1.0 has a notional of 10 TAO. Holding 1 TAO against it is
@@ -679,16 +679,16 @@ fn settle_charges_interest_up_to_the_collateral() {
         minted: alpha(10),
         proceeds: 0,
     };
-    let twap = price(1, 1);
+    let slow = price(1, 1);
     let (drained, charge) =
-        position_at(tao(1), 0, leg, 1).settle(&flat(twap), &LAUNCH_CURVE, 1 + YEAR_BLOCKS);
+        position_at(tao(1), 0, leg, 1).settle(slow, &LAUNCH_CURVE, 1 + YEAR_BLOCKS);
     assert_eq!((charge.amount, charge.rate_bps), (tao(1), 10_000));
     assert_eq!(drained.collateral, 0);
     assert_eq!(drained.accrual.due, tao(9));
 
     // Holding 10 TAO is u = 1: the base 20% a year owes 2 TAO.
     let (covered, charge) =
-        position_at(tao(10), 0, leg, 1).settle(&flat(twap), &LAUNCH_CURVE, 1 + YEAR_BLOCKS);
+        position_at(tao(10), 0, leg, 1).settle(slow, &LAUNCH_CURVE, 1 + YEAR_BLOCKS);
     assert_eq!((charge.amount, charge.rate_bps), (tao(2), 2_000));
     assert_eq!(covered.collateral, tao(8));
     assert_eq!(covered.accrual.due, 0);
@@ -703,13 +703,13 @@ fn settle_reads_the_rate_before_it_takes_the_charge() {
         minted: alpha(10),
         proceeds: tao(5),
     };
-    let refs = flat(price(1, 1));
+    let slow = price(1, 1);
     let pos = position_at(tao(3), 0, leg, 1);
-    let (settled, charge) = pos.settle(&refs, &LAUNCH_CURVE, 1 + YEAR_BLOCKS);
+    let (settled, charge) = pos.settle(slow, &LAUNCH_CURVE, 1 + YEAR_BLOCKS);
     assert_eq!((charge.amount, charge.rate_bps), (tao(3), 3_125));
-    assert_eq!(pos.rate_bps(&refs, &LAUNCH_CURVE), 3_125);
+    assert_eq!(pos.rate_bps(slow, &LAUNCH_CURVE), 3_125);
     // Nothing held against the debt after the charge: u = 10 / 5 = 2, so 4,000, then 8,000.
-    assert_eq!(settled.rate_bps(&refs, &LAUNCH_CURVE), 8_000);
+    assert_eq!(settled.rate_bps(slow, &LAUNCH_CURVE), 8_000);
 }
 
 #[test]
@@ -719,7 +719,7 @@ fn settle_at_the_same_block_is_a_no_op() {
         debt: tao(10),
     };
     let pos = position_at(tao(5), tao(1), leg, 7);
-    let (settled, charge) = pos.settle(&flat(price(1, 1)), &LAUNCH_CURVE, 7);
+    let (settled, charge) = pos.settle(price(1, 1), &LAUNCH_CURVE, 7);
     // Debt 10 over 10 of alpha value plus 5 of collateral: u = 2/3 <= 1, so the base APR. The
     // charge is the 1 TAO already due, not a new accrual.
     assert_eq!((charge.amount, charge.rate_bps), (tao(1), 2_000));
@@ -754,39 +754,29 @@ fn golden_params() -> Params {
     }
 }
 
-fn golden_refs(row: &serde_json::Value) -> PriceRefs {
-    PriceRefs {
-        spot: golden_price(&row["spot"]),
-        twap: golden_price(&row["twap"]),
-        sma: golden_price(&row["sma"]),
-    }
-}
-
+/// A short's cover reads the position alone: `M * max(P, floor(q * S))`, whatever the book and
+/// the pool. The whole-book stress of v2.1 is gone.
 #[test]
-fn short_coverage_need_matches_the_model_on_golden_rows() {
-    let doc: serde_json::Value =
-        serde_json::from_str(include_str!("golden/v21.json")).expect("golden JSON parses");
-    let rows = doc["coverage"].as_array().expect("array");
-    assert_eq!(rows.len(), 540);
+fn short_coverage_need_is_the_cover_of_the_position_alone() {
     let params = golden_params();
-    for (i, row) in rows.iter().enumerate() {
-        let pool = PoolState::model(golden_amount(&row["tao"]), golden_amount(&row["alpha"]));
-        let leg = Leg::Short {
-            minted: golden_amount(&row["q"]),
-            proceeds: 0,
-        };
-        let need = (!row["need"].is_null()).then(|| golden_amount(&row["need"]));
-        assert_eq!(
-            coverage_need::<ConstantProduct>(
-                &leg,
-                golden_amount(&row["book"]),
-                &pool,
-                &golden_refs(row),
-                &params
-            ),
-            need,
-            "short need, row {i}"
-        );
+    assert_eq!(params.short.cover_bps, 40_000);
+    let slow = price(1, 8);
+    let need = |minted, proceeds, book, pool: &PoolState| {
+        let leg = Leg::Short { minted, proceeds };
+        coverage_need::<ConstantProduct>(&leg, book, pool, slow, &params)
+    };
+    let deep = PoolState::model(tao(5_000), tao(40_000));
+    let thin = PoolState::model(tao(50), tao(40_000));
+    // 200 alpha at 0.125 is 25 TAO of debt: the cover is 100 TAO while the proceeds are no
+    // more than it.
+    for proceeds in [0, tao(24), tao(25)] {
+        assert_eq!(need(tao(200), proceeds, tao(200), &deep), Some(tao(100)));
+    }
+    // Proceeds above the debt at `S` are what the cover is measured on.
+    assert_eq!(need(tao(200), tao(30), tao(200), &deep), Some(tao(120)));
+    // Neither the book nor the pool moves it.
+    for book in [tao(200), tao(20_000), u64::MAX] {
+        assert_eq!(need(tao(200), tao(24), book, &thin), Some(tao(100)));
     }
 }
 
@@ -809,7 +799,7 @@ fn long_coverage_need_matches_the_model_on_golden_rows() {
                 &leg,
                 golden_amount(&long["book"]),
                 &pool,
-                &golden_refs(row),
+                golden_price(&row["twap"]),
                 &params
             ),
             Some(golden_amount(&long["need"])),

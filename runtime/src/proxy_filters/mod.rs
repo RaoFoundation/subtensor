@@ -1828,7 +1828,7 @@ mod tests {
             RuntimeCall::Lending(LendingCall::add_long_collateral { netuid, amount: 1 }),
         ];
         let root_calls = [
-            RuntimeCall::Lending(LendingCall::set_enabled { enabled: true }),
+            RuntimeCall::Lending(LendingCall::set_is_shorting_enabled { enabled: true }),
             RuntimeCall::Lending(LendingCall::set_longs_enabled { enabled: true }),
             RuntimeCall::Lending(LendingCall::set_lending_params {
                 params: Default::default(),

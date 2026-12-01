@@ -14,15 +14,15 @@ use frame_support::{
     weights::WeightMeter,
 };
 use pallet_lending::{
-    Due, InterestRetry, InterestTotals, LendingInterface, LendingPoolInterface, PositionCount,
-    Positions, SyntheticOutstanding, types::Side,
+    Due, InterestRetry, LendingInterface, LendingPoolInterface, PositionCount, Positions,
+    SyntheticOutstanding, types::Side,
 };
 use sp_core::U256;
 use sp_runtime::{DispatchError, PerU16, StateVersion};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 
-use super::lending_adapter::{RAO, alice, bob, custody, lending_subnet, short};
+use super::lending_adapter::{RAO, alice, bob, custody, interest_burned, lending_subnet, short};
 use super::mock::*;
 use crate::staking::lock::LockState;
 use crate::subnets::dissolution::{DissolveCleanupPhase, DissolveCleanupStatus};
@@ -587,9 +587,10 @@ fn coldkey_swap_moves_positions_and_the_interest_schedule() {
         );
 
         // Interest is charged on the original schedule.
+        System::reset_events();
         System::set_block_number(pos.charge_at);
         Lending::on_initialize(pos.charge_at);
-        let charged = u64::try_from(InterestTotals::<Test>::get(netuid).charged).unwrap();
+        let charged = interest_burned();
         assert!(charged > 0);
         let after = short(carol, netuid).unwrap();
         assert_eq!(after.collateral, pos.collateral - charged);
@@ -828,4 +829,78 @@ fn dissolve_hook_meters_its_own_work_only() {
         short_hook.ref_time() > scan.ref_time(),
         "a short adds its settlement to the hook's weight"
     );
+}
+
+/// Conviction is unchanged (v2.2). Alpha a short mints is sold into the pool, so it enters the
+/// bar when someone buys it out and counts as conviction once locked; a close buys back and
+/// burns its alpha without moving the bar. The bar stays exactly 18% of the eligible alpha.
+#[test]
+fn minted_and_bought_back_alpha_still_counts_toward_the_conviction_bar() {
+    for (above_bar, takes_over) in [(0u64, false), (1, true)] {
+        new_test_ext(1).execute_with(|| {
+            let (netuid, _, _) = with_short();
+            let outstanding = SubnetAlphaOut::<Test>::get(netuid);
+            let owner = SubnetOwner::<Test>::get(netuid);
+            let (challenger, king) = (bob(), U256::from(6));
+            assert_ok!(SubtensorModule::create_account_if_non_existent(
+                &challenger,
+                &king
+            ));
+
+            // Bob buys the pool down, the short's minted alpha with it, and locks all of it.
+            assert_ok!(SubtensorModule::add_stake(
+                RuntimeOrigin::signed(challenger),
+                king,
+                netuid,
+                (60_000 * RAO).into()
+            ));
+            let bought = SubtensorModule::total_coldkey_alpha_on_subnet(&challenger, netuid);
+            let eligible = SubnetAlphaOut::<Test>::get(netuid);
+            assert_eq!(eligible, outstanding + bought);
+            assert_ok!(SubtensorModule::do_lock_stake(
+                &challenger,
+                netuid,
+                &king,
+                bought
+            ));
+            assert_eq!(
+                SubtensorModule::get_current_locked(&challenger, netuid),
+                bought
+            );
+
+            // Alice buys her 2,000 alpha back and burns it: the bar does not move.
+            assert_ok!(Lending::close_short(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                2_000 * RAO,
+                u64::MAX
+            ));
+            assert_eq!(SubnetAlphaOut::<Test>::get(netuid), eligible);
+            assert_eq!(
+                <Test as Config>::Lending::conviction_bar_extra(netuid),
+                AlphaBalance::from(0u64)
+            );
+
+            // The lock, stood in as a perpetual one matured to the bar, takes the subnet one
+            // unit above 18% and not at it.
+            DecayingHotkeyLock::<Test>::remove(netuid, king);
+            let bar = (u128::from(u64::from(eligible)) * 18 / 100) as u64;
+            assert!(bar < u64::from(bought));
+            let now = crate::staking::lock::ONE_YEAR + 1;
+            System::set_block_number(now);
+            NetworkRegisteredAt::<Test>::insert(netuid, 1);
+            let lock = LockState {
+                locked_mass: bought,
+                conviction: U64F64::from_num(bar + above_bar),
+                last_update: now,
+            };
+            Lock::<Test>::insert((challenger, netuid, king), lock.clone());
+            HotkeyLock::<Test>::insert(netuid, king, lock);
+
+            SubtensorModule::change_subnet_owner_if_needed(netuid);
+
+            let expected = if takes_over { challenger } else { owner };
+            assert_eq!(SubnetOwner::<Test>::get(netuid), expected);
+        });
+    }
 }

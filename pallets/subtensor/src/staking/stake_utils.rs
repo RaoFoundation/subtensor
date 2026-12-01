@@ -113,6 +113,37 @@ impl<T: Config> Pallet<T> {
         SubnetFastMovingPrice::<T>::insert(netuid, next);
     }
 
+    /// The slow price S of `netuid`; a subnet without one reads as its seed, the spot price.
+    pub fn get_slow_alpha_price(netuid: NetUid) -> U64F64 {
+        SubnetSlowPrice::<T>::get(netuid)
+            .unwrap_or_else(|| T::SwapInterface::current_alpha_price(netuid.into()))
+    }
+
+    /// Sets S to the spot price: the seed of a newly registered subnet.
+    pub fn seed_slow_price(netuid: NetUid) {
+        SubnetSlowPrice::<T>::insert(netuid, T::SwapInterface::current_alpha_price(netuid.into()));
+    }
+
+    /// One block of the slow price: `S += (spot - S) / tau`.
+    pub fn update_slow_price(netuid: NetUid, tau: u64) {
+        let spot: U64F64 = T::SwapInterface::current_alpha_price(netuid.into());
+        let slow = SubnetSlowPrice::<T>::get(netuid).unwrap_or(spot);
+        SubnetSlowPrice::<T>::insert(netuid, Self::slow_price_step(slow, spot, tau));
+    }
+
+    /// `S + (spot - S) / tau` on the 64.64 bits: the gap is divided as an integer, rounding
+    /// toward zero, so S never passes spot and stops within `tau / 2^64` of it.
+    pub fn slow_price_step(slow: U64F64, spot: U64F64, tau: u64) -> U64F64 {
+        let part = |gap: U64F64| {
+            U64F64::from_bits(gap.to_bits().checked_div(u128::from(tau)).unwrap_or(0))
+        };
+        if spot >= slow {
+            slow.saturating_add(part(spot.saturating_sub(slow)))
+        } else {
+            slow.saturating_sub(part(slow.saturating_sub(spot)))
+        }
+    }
+
     /// ln 2 / H: the per-block weight that halves the distance to spot every H blocks.
     fn fast_moving_price_weight() -> U64F64 {
         U64F64::saturating_from_num(core::f64::consts::LN_2).safe_div(U64F64::saturating_from_num(

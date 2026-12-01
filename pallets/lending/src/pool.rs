@@ -18,18 +18,17 @@ use crate::math::{curve::FeeRate, fixed::Price};
 /// Read access to subnet pools and the write legs of the positions. `AccountId` is the holder
 /// of TAO balances and of the alpha that custody keeps.
 pub trait LendingPoolInterface<AccountId> {
-    /// Every live non-root subnet: the set that must hold price rings (SPEC I25).
+    /// Every live non-root subnet.
     fn live_subnets() -> Vec<NetUid>;
-    /// Upper bound on `live_subnets().len()` (the registration `SubnetLimit`), used to charge
-    /// `set_enabled` for its re-seed (SPEC section 9 item 3).
+    /// Upper bound on `live_subnets().len()` (the registration `SubnetLimit`): the emission-set
+    /// gate of `open_short` and `increase_short` is charged per live subnet.
     fn subnet_limit() -> u32;
-    /// Live pool spot, rao TAO per rao alpha, with no add-back of minted alpha (SPEC P14).
-    fn spot_price(netuid: NetUid) -> Price;
+    /// The subnet's slow price `S`, rao TAO per rao alpha: the per-block EMA of the pool's spot
+    /// price that the runtime keeps for every live subnet and ranks deregistration by. It is
+    /// the one price lending reads: a short's debt, cover, rate and minimum size.
+    fn slow_price(netuid: NetUid) -> Price;
     /// Live pool TAO reserve (`SubnetTAO`) in rao; lending custody is not in it.
     fn pool_tao(netuid: NetUid) -> u64;
-    /// The emission EMA (`SubnetMovingPrice`). The only permitted reads are the rank-ring
-    /// seeds at the runtime upgrade and on enable (SPEC 8.7, section 9 items 1 and 3).
-    fn moving_alpha_price(netuid: NetUid) -> Price;
     /// Live pool alpha reserve (`SubnetAlphaIn`) in rao.
     fn subnet_alpha_in(netuid: NetUid) -> u64;
     /// The pool's Balancer quote (TAO) weight; 1/2 is constant product.
@@ -57,8 +56,8 @@ pub trait LendingPoolInterface<AccountId> {
     /// Moves `amount` TAO from `from` to `to`. Returns the TAO moved. Like every leg below, it
     /// records no TAO flow, protocol flow or subnet volume (SPEC I18, I19).
     fn transfer_tao(from: &AccountId, to: &AccountId, amount: u64) -> Result<u64, DispatchError>;
-    /// Moves `amount` TAO from `from` into the subnet pool's TAO reserve: interest, repayment
-    /// of a long's debt, and the fee-net part of a buy-back. Pool-internal; not flow (SPEC I19).
+    /// Moves `amount` TAO from `from` into the subnet pool's TAO reserve: the proceeds of a
+    /// defaulted short and the repayment of a long's debt. Pool-internal; not flow (SPEC I19).
     /// Returns the TAO credited.
     fn credit_pool_tao(netuid: NetUid, from: &AccountId, amount: u64)
     -> Result<u64, DispatchError>;
@@ -73,6 +72,10 @@ pub trait LendingPoolInterface<AccountId> {
     /// Burns `amount` TAO of `from`, the way the runtime burns TAO elsewhere: the deposit of a
     /// defaulted short (SPEC section 1 item 4). Returns the TAO burned.
     fn burn_tao(from: &AccountId, amount: u64) -> Result<u64, DispatchError>;
+    /// Recycles `amount` TAO of `from`, the way the runtime recycles TAO elsewhere: the TAO
+    /// leaves `from` and total issuance falls by it. Every interest payment (v2.2). Returns
+    /// the TAO recycled.
+    fn recycle_tao(from: &AccountId, amount: u64) -> Result<u64, DispatchError>;
     /// Mints `q` alpha, sells it into the pool and pays the TAO out to `to`. Returns the TAO
     /// paid (`P`).
     fn mint_and_sell(netuid: NetUid, q: u64, to: &AccountId) -> Result<u64, DispatchError>;
@@ -94,8 +97,10 @@ pub trait BenchmarkHelper<AccountId> {
     /// Removes every live non-root subnet, so that a benchmark sets the number of them.
     fn clear_subnets();
     /// Makes `netuid` a live subnet whose pool holds `tao` and `alpha` in reserve, backed as
-    /// the chain backs a pool, with the swap fee on. Does not seed the lending price rings.
+    /// the chain backs a pool, with the swap fee on and the slow price at the pool's spot.
     fn setup_pool(netuid: NetUid, tao: u64, alpha: u64);
+    /// Sets the slow price of `netuid`.
+    fn set_slow_price(netuid: NetUid, slow: Price);
     /// Adds `tao` to the free balance of `who`.
     fn fund(who: &AccountId, tao: u64);
     /// Gives the current block a known author, so that a swap leg settles its fee to an
@@ -107,6 +112,7 @@ pub trait BenchmarkHelper<AccountId> {
 impl<AccountId> BenchmarkHelper<AccountId> for () {
     fn clear_subnets() {}
     fn setup_pool(_netuid: NetUid, _tao: u64, _alpha: u64) {}
+    fn set_slow_price(_netuid: NetUid, _slow: Price) {}
     fn fund(_who: &AccountId, _tao: u64) {}
     fn set_block_author() {}
 }

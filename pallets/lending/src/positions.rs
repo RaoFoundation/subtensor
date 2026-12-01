@@ -1,7 +1,9 @@
 //! Position operations (DESIGN-v2 sections 4 and 5; SPEC 1.1-1.4, P2-P23, L2-L12): open,
 //! increase, close and add collateral, on either side. Collateral leaves a position only on close.
-//! A short opens and grows only on a subnet in the emission set (`ensure_in_emission_set`); a
-//! partial close of a short passes on coverage or on de-risking (`partial_close_allowed`).
+//! A short opens and grows only while shorting is enabled and on a subnet in the emission set
+//! (`ensure_in_emission_set`), and must leave the position covered: `C + P >= M * max(P, q * S)`
+//! at the slow price `S` (`math::coverage::short_cover`). A partial close of a short passes on that
+//! cover or on de-risking (`partial_close_allowed`).
 //!
 //! Every operation charges interest on touch: `Position::settle` up front for the amounts and
 //! `Pallet::pay_interest` at commit, the same pair the `Due` queue runs (see `interest`).
@@ -20,16 +22,15 @@ use sp_runtime::{
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    BlockNetLifted, BlockNetMinted, Config, Custody, DeregParamsStore, DissolvingSubnets, Enabled,
-    Error, Event, HolderPositions, LendingParamsStore, LendingPoolInterface, LongLiftedTao,
-    LongLockedAlpha, LongParamsStore, LongPositionCount, LongsEnabled, Pallet, PositionCount,
-    Positions, PositionsByNetuid, SettlementRetry, ShortParamsStore, SwappedOutAt,
+    BlockNetLifted, BlockNetMinted, Config, Custody, DeregParamsStore, DissolvingSubnets, Error,
+    Event, HolderPositions, IsShortingEnabled, LendingParamsStore, LendingPoolInterface,
+    LongLiftedTao, LongLockedAlpha, LongParamsStore, LongPositionCount, LongsEnabled, Pallet,
+    PositionCount, Positions, PositionsByNetuid, SettlementRetry, ShortParamsStore, SwappedOutAt,
     SyntheticOutstanding, TotalPositions,
     math::{
-        PriceRefs,
-        coverage::{long_need, short_need},
+        coverage::{long_need, short_cover},
         curve::{Curve, PoolState},
-        fixed::BPS,
+        fixed::{BPS, Price},
         rate::short_close_derisks,
     },
     params::{DeregParams, LendingParams, LongParams, RAO, ShortParams},
@@ -61,7 +62,7 @@ pub struct Grow {
 
 /// What closing `alpha` of one side does, quoted before any leg moves.
 pub(crate) struct Close {
-    /// The pool after the swap, before the repayment and the interest charge are credited.
+    /// The pool after the swap, before the repayment is credited.
     pub(crate) after: PoolState,
     /// The TAO the swap moved: the buy-back cost (short) or the sale (long).
     pub(crate) value: u64,
@@ -87,7 +88,7 @@ pub(crate) fn held_against(collateral: u64, leg: &Leg) -> u64 {
     collateral.saturating_add(leg.proceeds())
 }
 
-/// Whether `held` covers `need`. An infinite need (`None`) never does.
+/// Whether `held` covers `need`. A need that does not fit `u64` (`None`) is never covered.
 pub(crate) fn covers(need: Option<u64>, held: u64) -> bool {
     need.is_some_and(|need| held >= need)
 }
@@ -127,38 +128,29 @@ pub(crate) fn partial_close_allowed<B>(
     }
 }
 
-/// The pool a position's coverage is measured on: the pool after the operation, with the
-/// interest charge the operation moves into it and any debt repaid to it (SPEC 1.1).
-pub(crate) fn post_pool(pool: PoolState, credit: u64) -> PoolState {
-    pool.with_reserves(pool.tao.saturating_add(credit), pool.alpha)
+/// The pool a long's coverage is measured on: the pool after the operation, with any debt
+/// repaid to it (SPEC 1.1). Interest is burned, so it adds nothing.
+pub(crate) fn post_pool(pool: PoolState, repaid: u64) -> PoolState {
+    pool.with_reserves(pool.tao.saturating_add(repaid), pool.alpha)
 }
 
-/// The reference prices with spot read from the pool after the operation (SPEC 1.1).
-pub(crate) fn priced_at<C: Curve>(refs: PriceRefs, pool: &PoolState) -> PriceRefs {
-    PriceRefs {
-        spot: C::spot(pool),
-        ..refs
-    }
-}
-
-/// The coverage need of one position on `book` (SPEC 1.1, 7.1.3): a short's pro-rata buy-back
-/// of the whole short book from the pumped pool, or a long's debt less its share of selling the
-/// whole long book into the dumped pool. `None` is an infinite buy-back: the position is
-/// uncovered.
+/// The coverage need of one position: a short's cover `M * max(P, q * S)`, which reads the
+/// position alone, or a long's debt less its share of selling the whole long `book` into the dumped
+/// `pool` (SPEC 7.1.3). `None` is a cover no holdings reach.
 pub(crate) fn coverage_need<C: Curve>(
     leg: &Leg,
     book: u64,
     pool: &PoolState,
-    refs: &PriceRefs,
+    slow: Price,
     params: &Params,
 ) -> Option<u64> {
     match *leg {
-        Leg::Short { minted, .. } => {
-            short_need::<C>(pool, refs, minted, book, params.short.stress_bps)
+        Leg::Short { minted, proceeds } => {
+            short_cover(minted, proceeds, slow, params.short.cover_bps)
         }
         Leg::Long { locked_alpha, debt } => Some(long_need::<C>(
             pool,
-            refs,
+            slow,
             debt,
             locked_alpha,
             book,
@@ -276,22 +268,21 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// One subnet's state for an operation: the pool as the curve sees it, price references and
-    /// books.
-    pub(crate) fn market(netuid: NetUid) -> Result<Market, Error<T>> {
-        let refs = Self::price_refs(netuid)?;
-        Ok(Market {
+    /// One subnet's state for an operation: the pool as the curve sees it, the slow price and
+    /// the books.
+    pub(crate) fn market(netuid: NetUid) -> Market {
+        Market {
             pool: PoolState {
                 tao: T::Pool::pool_tao(netuid),
                 alpha: T::Pool::subnet_alpha_in(netuid),
                 quote_weight: T::Pool::quote_weight(netuid),
                 fee: T::Pool::swap_fee(netuid),
             },
-            refs,
+            slow: T::Pool::slow_price(netuid),
             short_book: SyntheticOutstanding::<T>::get(netuid),
             long_book: LongLockedAlpha::<T>::get(netuid),
             long_debt: LongLiftedTao::<T>::get(netuid),
-        })
+        }
     }
 
     /// The custody account of one position. It is seeded with the opening block, so a position
@@ -382,10 +373,12 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
+    /// The switch of one side, read by open and increase alone: closing, adding collateral,
+    /// interest charges, defaults and dissolution settlement run with the side off.
     pub(crate) fn ensure_side_enabled(side: Side) -> DispatchResult {
         match side {
             Side::Short => {
-                ensure!(Enabled::<T>::get(), Error::<T>::Disabled);
+                ensure!(IsShortingEnabled::<T>::get(), Error::<T>::ShortingDisabled);
             }
             Side::Long => {
                 ensure!(LongsEnabled::<T>::get(), Error::<T>::LongsDisabled);
@@ -496,7 +489,7 @@ impl<T: Config> Pallet<T> {
             Positions::<T>::get(&key).ok_or(Error::<T>::NoPosition)?
         };
         ensure!(size > 0, Error::<T>::InvalidAmount);
-        let market = Self::market(netuid)?;
+        let market = Self::market(netuid);
         ensure!(
             market.pool.tao >= params.lending.min_pool_tao,
             Error::<T>::PoolTooShallow
@@ -506,7 +499,7 @@ impl<T: Config> Pallet<T> {
         }
         Self::ensure_flow(side, netuid, size, opening, &market, &params, now)?;
 
-        let (pos, charge) = held.settle(&market.refs, &params.lending.rate_curve(), now);
+        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
         let (after, value) = quote_grow::<T>(side, &market.pool, size)?;
         ensure!(value > 0, Error::<T>::InvalidAmount);
         ensure!(value >= min_out, Error::<T>::SlippageExceeded);
@@ -516,7 +509,7 @@ impl<T: Config> Pallet<T> {
         );
         let leg = pos.leg.grown(size, value);
         ensure!(
-            leg.notional(market.refs.twap) >= params.lending.min_notional,
+            leg.notional(market.slow) >= params.lending.min_notional,
             Error::<T>::BelowMinNotional
         );
 
@@ -543,14 +536,7 @@ impl<T: Config> Pallet<T> {
             .book(side)
             .checked_add(added)
             .ok_or(Error::<T>::Overflow)?;
-        let post = post_pool(after, charge.amount);
-        let need = coverage_need::<T::Curve>(
-            &leg,
-            book_after,
-            &post,
-            &priced_at::<T::Curve>(market.refs, &post),
-            &params,
-        );
+        let need = coverage_need::<T::Curve>(&leg, book_after, &after, market.slow, &params);
         ensure!(
             covers(need, held_against(collateral_total, &leg)),
             coverage_error::<T>(&leg)
@@ -646,8 +632,8 @@ impl<T: Config> Pallet<T> {
         ensure!(alpha > 0, Error::<T>::InvalidAmount);
         let now = frame_system::Pallet::<T>::block_number();
         let params = Self::params();
-        let market = Self::market(netuid)?;
-        let (pos, charge) = held.settle(&market.refs, &params.lending.rate_curve(), now);
+        let market = Self::market(netuid);
+        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
         let full = alpha == pos.leg.alpha();
         let quote = quote_close::<T>(&pos.leg, &market.pool, alpha, pos.collateral, bound)?;
         let leg = pos.leg.shrunk(alpha, quote.consumed);
@@ -657,14 +643,8 @@ impl<T: Config> Pallet<T> {
             .checked_sub(alpha)
             .ok_or(Error::<T>::Overflow)?;
         if !full {
-            let post = post_pool(quote.after, charge.amount.saturating_add(quote.repaid));
-            let need = coverage_need::<T::Curve>(
-                &leg,
-                book,
-                &post,
-                &priced_at::<T::Curve>(market.refs, &post),
-                &params,
-            );
+            let post = post_pool(quote.after, quote.repaid);
+            let need = coverage_need::<T::Curve>(&leg, book, &post, market.slow, &params);
             ensure!(
                 partial_close_allowed(need, &pos, collateral, &leg),
                 coverage_error::<T>(&leg)
@@ -765,8 +745,8 @@ impl<T: Config> Pallet<T> {
         ensure!(amount > 0, Error::<T>::InvalidAmount);
         let now = frame_system::Pallet::<T>::block_number();
         let params = Self::params();
-        let market = Self::market(netuid)?;
-        let (pos, charge) = held.settle(&market.refs, &params.lending.rate_curve(), now);
+        let market = Self::market(netuid);
+        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
         ensure!(
             T::Pool::tao_balance(who) >= amount,
             Error::<T>::InsufficientBalance

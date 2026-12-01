@@ -7,12 +7,11 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 
 use super::{golden, interest::model_accrue, mock::*};
 use crate::{
-    Custody, Due, Error, Event, HolderPositions, InterestRetry, InterestTotals, LendingInterface,
+    Custody, Due, Error, Event, HolderPositions, InterestRetry, LendingInterface,
     LendingPoolInterface, LongLiftedTao, NextDue, PositionCount, Positions, ResidualAlpha,
     SyntheticOutstanding, TotalPositions,
     math::{
         default::{ChargePolicy, CollateralOnly, CollateralThenProceeds},
-        fixed::Price,
         rate::short_close_derisks,
     },
     params::{MAX_RATE_CAP_BPS, RAO},
@@ -47,10 +46,13 @@ fn live() -> sp_io::TestExternalities {
     ext.execute_with(|| {
         bare_curve();
         set_pool(SN1, tao(5_000), alpha(50_000));
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         assert_ok!(Lending::set_longs_enabled(RuntimeOrigin::root(), true));
-        set_balance(ALICE, tao(100));
-        set_balance(BOB, tao(100));
+        set_balance(ALICE, tao(1_000));
+        set_balance(BOB, tao(1_000));
     });
     ext
 }
@@ -71,9 +73,10 @@ fn custody(who: AccountId) -> AccountId {
     Lending::custody_of(Side::Short, &who, sn1(), open(who).opened_at)
 }
 
-/// A short of 200 alpha with 45 TAO of collateral: about 20 TAO of proceeds at spot 0.1.
+/// A short of 200 alpha with 65 TAO of collateral: about 20 TAO of proceeds at spot 0.1, so it
+/// holds a little over the cover of four times its 20 TAO of debt.
 fn open_short(who: AccountId) -> DispatchResult {
-    Lending::open_short(RuntimeOrigin::signed(who), sn1(), alpha(200), tao(45), 0)
+    Lending::open_short(RuntimeOrigin::signed(who), sn1(), alpha(200), tao(65), 0)
 }
 
 fn healthy() {
@@ -87,24 +90,24 @@ fn leave_collateral(who: AccountId, collateral: u64) {
     Positions::<Test>::insert(id(who), Position { collateral, ..pos });
 }
 
-/// Moves the pool and both slow prices to 0.05, half the price the shorts opened at. Every
+/// Moves the pool and the slow price to 0.05, half the price the shorts opened at. Every
 /// short then owes less than it holds whatever its collateral (`u < 1`: 10 TAO against about
-/// 20 TAO of proceeds), so it accrues at the base APR, and the TWAP stays where it is while
-/// blocks pass.
+/// 20 TAO of proceeds), so it accrues at the base APR, and the slow price stays where it is
+/// while blocks pass.
 fn settle_price_at_half() {
     set_pool(SN1, tao(2_500), alpha(50_000));
-    seed_slow_prices(SN1, px(5, 100));
+    set_slow_price(SN1, px(5, 100));
 }
 
-/// `floor(alpha * TWAP_median)` at the TWAP the pallet reads now.
-fn at_twap(alpha: u64) -> u64 {
-    let twap = Lending::price_refs(sn1()).expect("rings are seeded").twap;
-    u64::try_from((u128::from(alpha) * twap.to_bits()) >> 64).expect("fits")
+/// `floor(alpha * S)` at the slow price the pallet reads now.
+fn at_slow(alpha: u64) -> u64 {
+    let slow = FakePool::slow_price(sn1());
+    u64::try_from((u128::from(alpha) * slow.to_bits()) >> 64).expect("fits")
 }
 
 /// What a short of 200 alpha owes for one interval at the base APR, by the model's `_accrue`.
 fn interval_interest() -> u64 {
-    let (owed, _) = model_accrue(at_twap(alpha(200)), APR, INTERVAL, 0);
+    let (owed, _) = model_accrue(at_slow(alpha(200)), APR, INTERVAL, 0);
     assert!(owed > 1_000, "the charge is large enough to test around");
     owed
 }
@@ -114,7 +117,7 @@ fn charges() -> Vec<(AccountId, u64)> {
     let mut charged: Vec<_> = lending_events()
         .into_iter()
         .filter_map(|event| match event {
-            Event::InterestCharged { who, to_pool, .. } => Some((who, to_pool)),
+            Event::InterestCharged { who, burned, .. } => Some((who, burned)),
             _ => None,
         })
         .collect();
@@ -138,13 +141,14 @@ fn defaults() -> Vec<(AccountId, u64, u64)> {
         .collect()
 }
 
-/// Everything TAO can be in the mock: free balances (holders and custody), the pool reserves
-/// and what was burned.
+/// Everything TAO can be in the mock: free balances (holders and custody), the pool reserves,
+/// what was burned and the interest recycled.
 fn all_tao() -> u128 {
     total_balances()
         + u128::from(FakePool::pool_tao(sn1()))
         + u128::from(FakePool::pool_tao(NetUid::from(2)))
         + u128::from(burned_tao())
+        + u128::from(recycled_tao())
 }
 
 // The trigger.
@@ -158,7 +162,7 @@ fn collateral_that_exactly_covers_the_charge_does_not_default() {
         leave_collateral(ALICE, due);
         let first = open(ALICE).charge_at;
         run_to(first);
-        assert_eq!(interval_interest(), due, "the TWAP did not move");
+        assert_eq!(interval_interest(), due, "the slow price did not move");
 
         // The charge took the whole collateral and nothing is left due: no default.
         assert_eq!(charges(), vec![(ALICE, due)]);
@@ -200,6 +204,7 @@ fn collateral_one_rao_short_of_the_charge_defaults() {
         let everything = all_tao();
         let alice = FakePool::tao_balance(&ALICE);
         let burned = burned_tao();
+        let recycled = recycled_tao();
         let bob = open(BOB);
         assert_eq!(SyntheticOutstanding::<Test>::get(sn1()), alpha(400));
         run_to(first);
@@ -220,20 +225,15 @@ fn collateral_one_rao_short_of_the_charge_defaults() {
         assert_eq!(FakePool::alpha_issuance(sn1()), issuance);
         assert_eq!(FakePool::subnet_alpha_in(sn1()), alpha_in);
 
-        // The proceeds go to the pool's TAO reserve with the interest, the deposit is burned,
-        // the holder gets nothing back, and no TAO appears or vanishes.
-        assert_eq!(
-            FakePool::pool_tao(sn1()),
-            pool + (due - 1) + bob_charge + proceeds
-        );
+        // The proceeds go to the pool's TAO reserve, the interest is recycled and not paid to
+        // the pool, the deposit is burned, the holder gets nothing back, and no TAO appears or
+        // vanishes.
+        assert_eq!(FakePool::pool_tao(sn1()), pool + proceeds);
+        assert_eq!(recycled_tao(), recycled + (due - 1) + bob_charge);
         assert_eq!(burned_tao(), burned + deposit);
         assert_eq!(FakePool::tao_balance(&alice_custody), 0);
         assert_eq!(FakePool::tao_balance(&ALICE), alice);
         assert_eq!(all_tao(), everything);
-        // The proceeds are not interest (I19 counts the charges alone).
-        let total = InterestTotals::<Test>::get(sn1());
-        assert_eq!(total.charged, u128::from(due - 1 + bob_charge));
-        assert_eq!(total.to_pool, total.charged);
 
         // Nothing of the position is left.
         assert!(short(ALICE).is_none());
@@ -252,7 +252,7 @@ fn collateral_one_rao_short_of_the_charge_defaults() {
             RuntimeOrigin::signed(ALICE),
             sn1(),
             alpha(400),
-            tao(45),
+            tao(125),
             0
         ));
         assert_ne!(custody(ALICE), alice_custody);
@@ -336,7 +336,7 @@ fn no_touch_defaults_a_short() {
             origin(),
             sn1(),
             alpha(250),
-            tao(40),
+            tao(90),
             0
         ));
         assert_eq!(defaults(), vec![]);
@@ -395,13 +395,13 @@ fn defaults_are_bounded_by_the_charges_of_a_block() {
         let budget: u32 = <Test as crate::Config>::MaxChargesPerBlock::get();
         let holders: Vec<AccountId> = (100..100 + u128::from(budget) + 2).collect();
         set_pool(SN1, tao(5_000_000), alpha(50_000_000));
-        seed_slow_prices(SN1, px(1, 10));
+        set_slow_price(SN1, px(1, 10));
         for who in &holders {
             set_balance(*who, tao(100));
             assert_ok!(open_short(*who));
         }
         set_pool(SN1, tao(2_500_000), alpha(50_000_000));
-        seed_slow_prices(SN1, px(5, 100));
+        set_slow_price(SN1, px(5, 100));
         for who in &holders {
             leave_collateral(*who, 0);
         }
@@ -460,6 +460,7 @@ fn the_alternative_policy_pays_from_the_proceeds_and_defaults_when_both_are_spen
         let (due, before) = one_rao_short();
         let proceeds = before.leg.proceeds();
         let pool = FakePool::pool_tao(sn1());
+        let recycled = recycled_tao();
         let everything = all_tao();
 
         // The same charge code under the other policy: the missing rao comes from P.
@@ -470,7 +471,8 @@ fn the_alternative_policy_pays_from_the_proceeds_and_defaults_when_both_are_spen
         assert_eq!((pos.collateral, pos.accrual.due), (0, 0));
         assert_eq!(pos.leg.proceeds(), proceeds - 1);
         assert_eq!(pos.leg.alpha(), alpha(200));
-        assert_eq!(FakePool::pool_tao(sn1()), pool + due);
+        assert_eq!(FakePool::pool_tao(sn1()), pool);
+        assert_eq!(recycled_tao(), recycled + due);
         assert_eq!(
             FakePool::tao_balance(&custody(ALICE)),
             proceeds - 1 + pos.deposit
@@ -479,7 +481,7 @@ fn the_alternative_policy_pays_from_the_proceeds_and_defaults_when_both_are_spen
         healthy();
 
         // No collateral, proceeds left: the next charge pays from the proceeds, no default.
-        let (second, _) = model_accrue(at_twap(alpha(200)), APR, INTERVAL, pos.accrual.remainder);
+        let (second, _) = model_accrue(at_slow(alpha(200)), APR, INTERVAL, pos.accrual.remainder);
         assert!(!scheduled_charge::<CollateralThenProceeds>());
         assert_eq!(charges(), vec![(ALICE, second)]);
         assert_eq!(open(ALICE).leg.proceeds(), proceeds - 1 - second);
@@ -521,7 +523,7 @@ fn both_policies_agree_while_the_collateral_pays() {
             settle_price_at_half();
             assert!(!scheduled_charge::<P>());
             healthy();
-            out = Some((open(ALICE), FakePool::pool_tao(sn1())));
+            out = Some((open(ALICE), recycled_tao()));
         });
         out.expect("ran")
     }
@@ -534,8 +536,10 @@ fn both_policies_agree_while_the_collateral_pays() {
 // Partial close (SPEC 1.4).
 
 fn rate_of(who: AccountId) -> u32 {
-    let refs = Lending::price_refs(sn1()).expect("rings are seeded");
-    open(who).rate_bps(&refs, &Lending::params().lending.rate_curve())
+    open(who).rate_bps(
+        FakePool::slow_price(sn1()),
+        &Lending::params().lending.rate_curve(),
+    )
 }
 
 fn close(who: AccountId, amount: u64) -> DispatchResult {
@@ -557,10 +561,10 @@ fn a_partial_close_that_leaves_the_short_covered_is_allowed() {
 fn an_underwater_short_can_close_half_without_a_top_up() {
     live().execute_with(|| {
         assert_ok!(open_short(ALICE));
-        // The price is pumped: the slow price reads 0.5 and the pool trades at 0.2. The short
-        // owes 100 TAO against the 65 it holds (u about 1.5), far from covered.
+        // The price is pumped: the slow price reads 0.9 and the pool trades at 0.2. The short
+        // owes 180 TAO against the 85 it holds (u about 2.1), far from covered.
         set_pool(SN1, tao(10_000), alpha(50_000));
-        seed_slow_prices(SN1, px(5, 10));
+        set_slow_price(SN1, px(9, 10));
         let before = open(ALICE);
         let rate_before = rate_of(ALICE);
         assert!(rate_before > APR);
@@ -590,13 +594,13 @@ fn an_underwater_short_can_close_half_without_a_top_up() {
 fn a_partial_close_that_raises_the_debt_over_the_holdings_is_refused() {
     live().execute_with(|| {
         assert_ok!(open_short(ALICE));
-        // Pumped to 0.5 on the pool as well: buying back half costs about 50 of the 65 TAO
-        // held, so what is left would owe 50 against 15.
+        // Pumped to 0.5 on the pool as well: buying back half costs about 50 of the 85 TAO
+        // held, so what is left would owe 50 against 35.
         set_pool(SN1, tao(25_000), alpha(50_000));
-        seed_slow_prices(SN1, px(5, 10));
+        set_slow_price(SN1, px(5, 10));
         assert!(rate_of(ALICE) > APR);
         assert_noop!(close(ALICE, alpha(100)), Error::<Test>::CoverageNotMet);
-        // A top-up makes the same close one that does not raise u: 65 of 115 TAO are left
+        // A top-up makes the same close one that does not raise u: 85 of 135 TAO are left
         // against half the debt.
         assert_ok!(Lending::add_collateral(
             RuntimeOrigin::signed(ALICE),
@@ -787,6 +791,7 @@ struct Snapshot {
     lending_alpha: u64,
     residual: u64,
     burned: u64,
+    recycled: u64,
     all_tao: u128,
     open: u32,
 }
@@ -800,14 +805,15 @@ fn snapshot() -> Snapshot {
         lending_alpha: book + residual,
         residual,
         burned: burned_tao(),
+        recycled: recycled_tao(),
         all_tao: all_tao(),
         open: TotalPositions::<Test>::get(),
     }
 }
 
 /// Checks one step in which only charges, defaults and top-ups ran (SPEC I28): the pool's TAO
-/// reserve rose by exactly the interest credited plus the proceeds of the shorts that
-/// defaulted, and nothing else of the pool or of the alpha supply moved. Returns the number of
+/// reserve rose by exactly the proceeds of the shorts that defaulted, the interest charged was
+/// recycled, and nothing else of the pool or of the alpha supply moved. Returns the number of
 /// charges and of defaults in the step.
 fn assert_no_forced_trade(before: Snapshot, deposit: u64) -> (u64, u64) {
     let (charged, defaulted) = (charges(), defaults());
@@ -815,7 +821,8 @@ fn assert_no_forced_trade(before: Snapshot, deposit: u64) -> (u64, u64) {
     let proceeds: u64 = defaulted.iter().map(|(_, _, proceeds)| proceeds).sum();
     let residual: u64 = defaulted.iter().map(|(_, q, _)| q).sum();
     let after = snapshot();
-    assert_eq!(after.pool_tao, before.pool_tao + interest + proceeds);
+    assert_eq!(after.pool_tao, before.pool_tao + proceeds);
+    assert_eq!(after.recycled, before.recycled + interest);
     assert_eq!(
         after.alpha_in, before.alpha_in,
         "no alpha is bought or sold"
@@ -837,14 +844,14 @@ fn assert_no_forced_trade(before: Snapshot, deposit: u64) -> (u64, u64) {
 
 /// One random run: a random curve, cadence and deposit within the SPEC 2.1 bounds and five
 /// holders whose shorts have random sizes and little collateral, then 1,200 blocks in which
-/// other accounts move the pool and the slow prices at random, holders sometimes top up and a
+/// other accounts move the pool and the slow price at random, holders sometimes top up and a
 /// holder whose short defaulted sometimes opens another.
 fn random_run(seed: u64) -> (u64, u64) {
     let mut totals = (0u64, 0u64);
     live().execute_with(|| {
         let mut rng = Rng(seed);
         set_pool(SN1, tao(50_000), alpha(500_000));
-        seed_slow_prices(SN1, px(1, 10));
+        set_slow_price(SN1, px(1, 10));
         let apr = rng.range(1, 10_000);
         set_live_lending(|p| {
             p.apr_bps = apr as u32;
@@ -873,13 +880,13 @@ fn random_run(seed: u64) -> (u64, u64) {
         healthy();
 
         for _ in 0..1_200 {
-            // Other accounts trade: the pool and the slow prices move, by anything.
+            // Other accounts trade: the pool and the slow price move, by anything.
             if rng.range(0, 9) == 0 {
                 let pool_tao = tao(rng.range(2_000, 400_000));
                 set_pool(SN1, pool_tao, alpha(rng.range(100_000, 2_000_000)));
             }
             if rng.range(0, 19) == 0 {
-                seed_slow_prices(SN1, px(rng.range(1, 400), 400));
+                set_slow_price(SN1, px(rng.range(1, 400), 400));
             }
             let before = snapshot();
             next_block();
@@ -888,7 +895,7 @@ fn random_run(seed: u64) -> (u64, u64) {
 
             let who = holders[rng.range(0, 4) as usize];
             match (short(who).is_some(), rng.range(0, 19)) {
-                // A holder tops up: the only reserve change is the interest it settles.
+                // A holder tops up: it settles its interest and no reserve changes.
                 (true, 0) => {
                     System::reset_events();
                     let before = snapshot();
@@ -926,14 +933,11 @@ fn i28_charges_and_defaults_are_the_only_reserve_changes_lending_makes() {
     assert!(totals.1 > 24, "{} defaults", totals.1);
 }
 
-/// The slow price as a `Price`, to keep the import used where the tests read it.
 #[test]
 fn settle_price_at_half_matches_the_pool() {
     live().execute_with(|| {
         settle_price_at_half();
-        let refs = Lending::price_refs(sn1()).expect("rings are seeded");
-        let spot: Price = FakePool::spot_price(sn1());
-        assert_eq!((refs.twap, refs.sma), (spot, spot));
+        assert_eq!(FakePool::slow_price(sn1()), spot_price(sn1()));
     });
 }
 
@@ -947,8 +951,8 @@ fn charges_with_rate() -> Vec<(u64, u32)> {
         .into_iter()
         .filter_map(|event| match event {
             Event::InterestCharged {
-                to_pool, rate_bps, ..
-            } => Some((to_pool, rate_bps)),
+                burned, rate_bps, ..
+            } => Some((burned, rate_bps)),
             _ => None,
         })
         .collect()
@@ -956,8 +960,8 @@ fn charges_with_rate() -> Vec<(u64, u32)> {
 
 /// Differential test against `model/v21`: a short whose collateral runs out at a known charge
 /// defaults in the same block as in the model, after the same charges at the same rates, with
-/// the same residual alpha, the same proceeds to the pool, the same deposit burned and the same
-/// pool TAO after it.
+/// the same residual alpha, the same proceeds to the pool, the same deposit burned, the same
+/// interest burned and the same pool TAO after it.
 #[test]
 fn golden_default_matches_the_model() {
     let doc = golden::golden_v21();
@@ -974,10 +978,13 @@ fn golden_default_matches_the_model() {
                 p.rate_cap_bps = cap;
                 p.rate_delay_blocks = 0;
             });
-            // The model's subnet starts with both slow prices at its spot.
+            // The model's subnet starts with its slow price at its spot.
             set_pool(SN1, amount("tao"), amount("alpha"));
-            assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
-            seed_slow_prices(SN1, FakePool::spot_price(sn1()));
+            assert_ok!(Lending::set_is_shorting_enabled(
+                RuntimeOrigin::root(),
+                true
+            ));
+            set_slow_price(SN1, spot_price(sn1()));
             let (q, deposit) = (amount("q"), amount("deposit"));
             set_balance(ALICE, amount("collateral_open") + deposit);
             assert_ok!(Lending::open_short(
@@ -995,15 +1002,8 @@ fn golden_default_matches_the_model() {
             );
             assert_eq!(FakePool::tao_balance(&ALICE), 0);
 
-            // The slow prices move and the collateral bleeds down, as the generator writes them.
-            let samples = crate::LendingParamsStore::<Test>::get().twap_samples;
-            crate::TwapRing::<Test>::insert(
-                sn1(),
-                crate::prices::TwapState::seeded(golden::price(&row["twap"]), samples),
-            );
-            let sma = golden::price(&row["sma"]);
-            crate::RankRing::<Test>::insert(sn1(), crate::prices::RankState::seeded(sma, 30));
-            crate::RankPrice::<Test>::insert(sn1(), sma);
+            // The slow price moves and the collateral bleeds down, as the generator writes them.
+            set_slow_price(SN1, golden::price(&row["slow"]));
             leave_collateral(ALICE, amount("collateral_left"));
 
             let expected: Vec<(u64, u64, u32)> = row["charges"]
@@ -1043,6 +1043,7 @@ fn golden_default_matches_the_model() {
             assert_eq!(ResidualAlpha::<Test>::get(sn1()), amount("residual"));
             assert_eq!(SyntheticOutstanding::<Test>::get(sn1()), 0);
             assert_eq!(burned_tao(), amount("burned"), "burned, row {i}");
+            assert_eq!(recycled_tao(), amount("interest"), "interest, row {i}");
             assert_eq!(
                 FakePool::pool_tao(sn1()),
                 amount("tao_after"),

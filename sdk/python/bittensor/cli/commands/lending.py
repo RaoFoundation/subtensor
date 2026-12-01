@@ -78,7 +78,10 @@ def show_params(ctx: typer.Context):
         return await client.read("lending_params")
 
     params = app_ctx.run(_op)
-    fields = {"enabled": params["enabled"], "longs enabled": params["longs_enabled"]}
+    fields = {
+        "shorting enabled": params["is_shorting_enabled"],
+        "longs enabled": params["longs_enabled"],
+    }
     for group in PARAM_GROUPS:
         for name, value in params[group].items():
             fields[f"{group}.{name}"] = f"{value:,}"
@@ -196,8 +199,7 @@ def show_market(
             "long locked alpha": str(market["long_locked_alpha"]),
             "long lifted TAO": str(market["long_lifted_tao"]),
             "spot": f"{market['spot']:.9f}",
-            "twap": f"{market['twap']:.9f}",
-            "sma": f"{market['sma']:.9f}",
+            "slow": f"{market['slow']:.9f}",
         },
         market,
     )
@@ -321,7 +323,7 @@ for _alias, _op in (
     short_app.command(_alias)(intent_command(_op))
 
 for _alias, _op in (
-    ("enable", "set_lending_enabled"),
+    ("enable", "set_is_shorting_enabled"),
     ("enable-longs", "set_lending_longs_enabled"),
 ):
     params_app.command(_alias)(intent_command(_op))

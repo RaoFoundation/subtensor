@@ -33,7 +33,7 @@ RAO = 10**9
 U64_MAX = 2**64 - 1
 OPEN = {"netuid": 1, "amount_alpha": 10.0, "collateral_tao": 2.0}
 SIGNER = ALICE
-LENDING_DISABLED = {"Module": {"index": 34, "error": "0x02000000"}}
+SHORTING_DISABLED = {"Module": {"index": 34, "error": "0x01000000"}}
 SETTERS = {
     "lending": "set_lending_params",
     "short": "set_short_params",
@@ -67,7 +67,8 @@ def wallet():
             {"netuid": 1, "alpha": U64_MAX, "max_tao_in": 1_155_000_000}),
         ("short_add_collateral", {"netuid": 1, "amount_tao": 1.5}, "add_collateral",
             {"netuid": 1, "amount": 1_500_000_000}),
-        ("set_lending_enabled", {"enabled": True}, "set_enabled", {"enabled": True}),
+        ("set_is_shorting_enabled", {"enabled": True}, "set_is_shorting_enabled",
+            {"enabled": True}),
         ("set_lending_longs_enabled", {"enabled": False}, "set_longs_enabled",
             {"enabled": False}),
     ],
@@ -126,11 +127,11 @@ class TestBounds:
     @pytest.mark.asyncio
     async def test_a_refused_quote_raises_the_chain_error(self, wallet, op):
         sub = FakeSubstrate()
-        sub.seed_runtime("LendingRuntimeApi", f"quote_{op}", {"Err": LENDING_DISABLED})
+        sub.seed_runtime("LendingRuntimeApi", f"quote_{op}", {"Err": SHORTING_DISABLED})
         args = OPEN if op != "close_short" else {"netuid": 1}
         with pytest.raises(ChainError) as refused:
             await build(op, args).build(sub, wallet)
-        assert refused.value.name == "Disabled"
+        assert refused.value.name == "ShortingDisabled"
 
     @pytest.mark.asyncio
     async def test_a_chain_without_lending_is_an_error(self, wallet):
@@ -233,7 +234,6 @@ class TestSetters:
         assert PARAM_GROUPS["lending"] == (
             "apr_bps", "rate_k", "rate_cap_bps", "rate_delay_blocks",
             "charge_interval_blocks", "min_pool_tao", "min_notional", "deposit",
-            "twap_samples", "twap_interval_blocks",
         )  # fmt: skip
         assert tuple(LENDING_PARAMS["lending"]) == PARAM_GROUPS["lending"]
 
@@ -246,7 +246,9 @@ class TestSetters:
         with pytest.raises(BittensorError):
             build("set_lending_params", {"changes": {"exit_hysteresis_bps": 500}})
 
-    @pytest.mark.parametrize("removed", ["rate_floor_bps", "stress_slope_bps"])
+    @pytest.mark.parametrize(
+        "removed", ["rate_floor_bps", "stress_slope_bps", "stress_bps", "twap_samples"]
+    )
     def test_removed_fields_are_refused(self, removed):
         with pytest.raises(BittensorError):
             build("set_lending_params", {"changes": {removed: 1}})
@@ -276,7 +278,7 @@ class TestSetters:
     @pytest.mark.asyncio
     async def test_changes_merge_over_a_group_queued_this_block(self, wallet):
         sub = FakeSubstrate()
-        queued = {**LENDING_PARAMS["short"], "stress_bps": 40_000}
+        queued = {**LENDING_PARAMS["short"], "cover_bps": 50_000}
         sub.seed("Lending", "PendingShortParams", [], queued)
         intent = build("set_lending_short_params", {"changes": {"open_limit_bps": 50}})
         call = await intent.build(sub, wallet)
@@ -284,14 +286,16 @@ class TestSetters:
 
     @pytest.mark.parametrize(
         "changes",
-        [{}, None, {"apr": 1}, {"stress_bps": 1}, {"apr_bps": -1}, {"apr_bps": "5"},
+        [{}, None, {"apr": 1}, {"cover_bps": 1}, {"apr_bps": -1}, {"apr_bps": "5"},
          {"apr_bps": 1.5}, {"apr_bps": True}],
     )  # fmt: skip
     def test_changes_name_the_groups_own_fields_as_integers(self, changes):
         with pytest.raises(BittensorError):
             build("set_lending_params", {"changes": changes})
 
-    @pytest.mark.parametrize("op", sorted(op for op in REGISTRY if "lending" in op))
+    @pytest.mark.parametrize(
+        "op", sorted(op for op in REGISTRY if "lending" in op or op == "set_is_shorting_enabled")
+    )
     def test_every_setter_is_root_with_a_verify_read(self, op):
         intent = REGISTRY[op]
         assert intent.origin == "root" and intent.verify == "lending_params"
@@ -361,7 +365,7 @@ class TestReads:
         assert market["pool_tao"].rao == 50_000 * RAO and market["pool_alpha"].netuid == 1
         assert market["quote_weight"] == 0.5
         assert market["swap_fee"] == pytest.approx(33 / 65_535)
-        assert (market["spot"], market["twap"], market["sma"]) == pytest.approx((0.1, 0.1, 0.125))
+        assert (market["spot"], market["slow"]) == pytest.approx((0.1, 0.125))
         # No short has defaulted: the entry is absent and reads as zero.
         assert market["residual_alpha"].rao == 0 and market["residual_alpha"].netuid == 1
         sub.seed("Lending", "ResidualAlpha", [1], 3 * RAO)
@@ -393,12 +397,12 @@ class TestReads:
             assert tuple(params[group]) == names
 
     def test_a_short_outside_the_emission_set_is_named(self):
-        error = chain_error_from_dispatch({"Module": {"index": 34, "error": "0x19000000"}})
+        error = chain_error_from_dispatch({"Module": {"index": 34, "error": "0x18000000"}})
         assert isinstance(error, ChainError)
         assert error.name == "SubnetNotInEmission"
 
     def test_a_short_call_on_a_dissolving_subnet_is_named(self):
-        error = chain_error_from_dispatch({"Module": {"index": 34, "error": "0x1a000000"}})
+        error = chain_error_from_dispatch({"Module": {"index": 34, "error": "0x19000000"}})
         assert isinstance(error, ChainError)
         assert error.name == "DissolutionInProgress"
 
@@ -427,12 +431,12 @@ class TestReads:
 
     def test_a_refused_quote_raises_the_chain_error(self):
         sub = FakeSubstrate()
-        sub.seed_runtime("LendingRuntimeApi", "quote_open_short", {"Err": LENDING_DISABLED})
+        sub.seed_runtime("LendingRuntimeApi", "quote_open_short", {"Err": SHORTING_DISABLED})
         with pytest.raises(ChainError) as refused:
             asyncio.run(
                 Client("local", substrate=sub).lending.quote_open_short(netuid=1, amount_alpha=1)
             )
-        assert refused.value.name == "Disabled"
+        assert refused.value.name == "ShortingDisabled"
 
 
 class TestCli:
@@ -472,11 +476,11 @@ class TestCli:
 
     def test_params_set_submits_the_groups_setter(self, submitted):
         result = invoke(
-            "lending", "params", "set", "short", "open_limit_bps=50", "stress_bps=40_000"
+            "lending", "params", "set", "short", "open_limit_bps=50", "cover_bps=50_000"
         )
         assert result.exit_code == 0, result.output
         assert [(intent.op, intent.changes) for intent in submitted] == [
-            ("set_lending_short_params", {"open_limit_bps": 50, "stress_bps": 40_000})
+            ("set_lending_short_params", {"open_limit_bps": 50, "cover_bps": 50_000})
         ]
 
     @pytest.mark.parametrize(

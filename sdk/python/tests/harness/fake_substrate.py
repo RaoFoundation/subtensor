@@ -73,7 +73,7 @@ DEFAULT_CONSTANTS: dict[tuple[str, str], Any] = {
 
 # The lending runtime API's views (`LendingRuntimeApi`), as the chain decodes them.
 LENDING_PARAMS: dict[str, Any] = {
-    "enabled": True,
+    "is_shorting_enabled": True,
     "longs_enabled": False,
     "lending": {
         "apr_bps": 2_000,
@@ -84,22 +84,15 @@ LENDING_PARAMS: dict[str, Any] = {
         "min_pool_tao": 1_000 * 10**9,
         "min_notional": 10 * 10**9,
         "deposit": 10**8,
-        "twap_samples": 72,
-        "twap_interval_blocks": 300,
     },
-    "short": {"stress_bps": 30_000, "open_limit_bps": 100},
+    "short": {"cover_bps": 40_000, "open_limit_bps": 100},
     "long": {
         "stress_bps": 20_000,
         "stress_floor_bps": 15_000,
         "lift_cap_bps": 1_000,
         "open_limit_bps": 100,
     },
-    "dereg": {
-        "zone_bps": 12_500,
-        "pool_tao_ema_blocks": 7_200,
-        "rank_window_days": 30,
-        "max_long_positions_per_subnet": 256,
-    },
+    "dereg": {"max_long_positions_per_subnet": 256},
 }
 LENDING_SHORT: dict[str, Any] = {
     "collateral": 3 * 10**9,
@@ -118,8 +111,7 @@ LENDING_MARKET: dict[str, Any] = {
     "long_locked_alpha": 0,
     "long_lifted_tao": 0,
     "spot": {"bits": 2**64 // 10},
-    "twap": {"bits": 2**64 // 10},
-    "sma": {"bits": 2**64 // 8},
+    "slow": {"bits": 2**64 // 8},
 }
 LENDING_GROW_QUOTE: dict[str, Any] = {
     "proceeds": 10**9,

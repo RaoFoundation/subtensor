@@ -4,8 +4,9 @@
 //! buckets up to the current block in order, at most `MaxChargesPerBlock` charges per block;
 //! `NextDue` is the first bucket not yet drained, so a backlog carries over. A charge reads the
 //! position's rate from the curve `min(cap, apr * max(1, u^k))`, accrues the position to the current
-//! block at that rate, takes `min(due, C)` from its collateral and credits the subnet pool's
-//! TAO reserve. The curve's parameters are read when the charge runs, so a root change applies
+//! block at that rate, takes `min(due, C)` from its collateral and burns it: interest is
+//! recycled the way the chain recycles TAO, out of total issuance, and no pool is credited
+//! (v2.2). The curve's parameters are read when the charge runs, so a root change applies
 //! from each position's next accrual and no setter touches a position.
 //!
 //! The cadence is the model's (`model/v21/core.py`): a position is charged at every block
@@ -17,15 +18,15 @@
 //! tried again [`RETRY_DELAY_BLOCKS`] later, and the next successful charge realigns.
 //!
 //! The operations of `positions` charge on touch with the same two steps as the queue:
-//! [`Position::settle`] for the amounts and [`Pallet::pay_interest`] for the credit. A touch
+//! [`Position::settle`] for the amounts and [`Pallet::pay_interest`] for the burn. A touch
 //! does not move the position's `Due` entry (SPEC P15: queued entries are not moved).
 //!
 //! Short default (SPEC section 1 item 4, I2, I5). The scheduled charge is the only place a
 //! position defaults. Right after it paid what the charge policy takes (`math::default`), in
 //! the same storage layer, it asks the policy whether the short defaults: at launch, when its
-//! collateral is zero with interest still due (Jacob, Nov 27). A default credits what custody
-//! still holds apart from the deposit (the proceeds `P`) to the pool's TAO reserve through the
-//! pool-internal credit, moves the short's `q` from `SyntheticOutstanding` to `ResidualAlpha`
+//! collateral is zero with interest still due (Jacob, Nov 27). A default credits the proceeds
+//! `P` to the pool's TAO reserve through the pool-internal credit, burns any collateral left
+//! as interest, moves the short's `q` from `SyntheticOutstanding` to `ResidualAlpha`
 //! (no alpha is minted or burned), burns the deposit, forgives the unpaid interest and removes
 //! the position with its custody record, counts and retry count. A touch never defaults: the
 //! model's touches charge `min(due, C)` and leave the rest due (`model/v21/core.py`), so a short
@@ -36,7 +37,7 @@
 //! dissolution settles it (see [`Pallet::charge_due`] and `dissolution`).
 
 use alloc::vec::Vec;
-use frame_support::{dispatch::DispatchResult, storage::with_storage_layer, traits::Get};
+use frame_support::{dispatch::DispatchResult, ensure, storage::with_storage_layer, traits::Get};
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::{
     DispatchError, SaturatedConversion,
@@ -45,9 +46,9 @@ use sp_runtime::{
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, DissolvingSubnets, Due, Error, Event, InterestRetry, InterestTotals,
-    LendingParamsStore, LendingPoolInterface, NextDue, Pallet, Positions, ResidualAlpha,
-    SyntheticOutstanding, TotalPositions,
+    Config, DissolvingSubnets, Due, Error, Event, InterestRetry, LendingParamsStore,
+    LendingPoolInterface, NextDue, Pallet, Positions, ResidualAlpha, SyntheticOutstanding,
+    TotalPositions,
     math::{
         default::{ChargePolicy, Launch},
         interest::next_charge_block,
@@ -84,11 +85,10 @@ pub const RETRY_DELAY_BLOCKS: u32 = 10;
 pub const MAX_DUE_BUCKETS_PER_BLOCK: u32 = 64;
 
 impl<T: Config> Pallet<T> {
-    /// Moves an interest charge from a position's custody into the subnet pool's TAO reserve
-    /// (SPEC P4, P15) and adds it to the subnet's `InterestTotals`. The credit is pool-internal:
-    /// it goes through `credit_pool_tao` alone, so it is neither flow nor volume (SPEC I19).
-    /// `rate_bps` is the rate the accrual behind the charge read, for the event. A charge of
-    /// nothing moves nothing and emits nothing.
+    /// Burns an interest charge out of a position's custody (v2.2): the TAO is recycled, so
+    /// total issuance falls by it and no pool reserve, stake total or flow moves. `rate_bps`
+    /// is the rate the accrual behind the charge read, for the event. A charge of nothing
+    /// moves nothing and emits nothing.
     pub(crate) fn pay_interest(
         who: &T::AccountId,
         netuid: NetUid,
@@ -97,40 +97,16 @@ impl<T: Config> Pallet<T> {
         amount: u64,
         rate_bps: u32,
     ) -> DispatchResult {
-        Self::pay_interest_via(who, netuid, side, custody, amount, rate_bps, false)
-    }
-
-    /// [`Self::pay_interest`], with `dissolving` set for an interest charge settled at the
-    /// dissolution of the subnet: the credit then goes through the dissolving leg, which does not
-    /// add to `TotalStake` (see `dissolution`).
-    pub(crate) fn pay_interest_via(
-        who: &T::AccountId,
-        netuid: NetUid,
-        side: Side,
-        custody: &T::AccountId,
-        amount: u64,
-        rate_bps: u32,
-        dissolving: bool,
-    ) -> DispatchResult {
         if amount == 0 {
             return Ok(());
         }
-        let before = T::Pool::pool_tao(netuid);
-        if dissolving {
-            Self::credit_dissolving(netuid, custody, amount)?;
-        } else {
-            Self::credit_pool(netuid, custody, amount)?;
-        }
-        let risen = T::Pool::pool_tao(netuid).saturating_sub(before);
-        InterestTotals::<T>::mutate(netuid, |total| {
-            total.charged = total.charged.saturating_add(u128::from(amount));
-            total.to_pool = total.to_pool.saturating_add(u128::from(risen));
-        });
+        let burned = T::Pool::recycle_tao(custody, amount)?;
+        ensure!(burned == amount, Error::<T>::QuoteMismatch);
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
             netuid,
             side,
-            to_pool: amount,
+            burned,
             rate_bps,
         });
         Ok(())
@@ -229,10 +205,10 @@ impl<T: Config> Pallet<T> {
     /// and is tried again [`RETRY_DELAY_BLOCKS`] after `now`.
     ///
     /// A short of a subnet being dissolved is neither charged nor defaulted: from the flag on,
-    /// the pool is out of `TotalStake`, which the pool credit of a charge or a default would add
-    /// to, and a default would move alpha into `ResidualAlpha` under the frozen record. Its
-    /// entry moves to the next grid block, so it keeps exactly one (SPEC I5), and the settlement
-    /// accrues the interest it owes through the dissolving credit.
+    /// the pool is out of `TotalStake`, which the pool credit of a default would add to, and a
+    /// default would move alpha into `ResidualAlpha` under the frozen record. Its entry moves
+    /// to the next grid block, so it keeps exactly one (SPEC I5), and the settlement accrues
+    /// and burns the interest it owes.
     pub(crate) fn charge_due<P: ChargePolicy>(
         id: &PositionId<T::AccountId>,
         now: BlockNumberFor<T>,
@@ -268,9 +244,9 @@ impl<T: Config> Pallet<T> {
         false
     }
 
-    /// Accrues `pos` to `now` at its rate on `curve`, on its notional (`q * TWAP_median` for a
-    /// short, the debt for a long), takes what the policy `P` names from it (`min(due, C)` at
-    /// launch) and pays it to the pool (SPEC section 1 item 2, I5). Then, for a short the
+    /// Accrues `pos` to `now` at its rate on `curve`, on its notional (`q * S` for a short, the
+    /// debt for a long), takes what the policy `P` names from it (`min(due, C)` at launch) and
+    /// burns it (SPEC section 1 item 2, I5). Then, for a short the
     /// policy defaults, runs the default. Returns the settled position, which the caller
     /// stores, or that it defaulted.
     fn charge_position<P: ChargePolicy>(
@@ -280,8 +256,8 @@ impl<T: Config> Pallet<T> {
         now: BlockNumberFor<T>,
     ) -> Result<Charged<BlockNumberFor<T>>, DispatchError> {
         let (who, netuid, side) = id;
-        let refs = Self::price_refs(*netuid)?;
-        let (settled, charge) = pos.settle_with::<P>(&refs, curve, now);
+        let slow = T::Pool::slow_price(*netuid);
+        let (settled, charge) = pos.settle_with::<P>(slow, curve, now);
         let custody = Self::position_custody(id, pos.opened_at);
         Self::pay_interest(
             who,
@@ -294,7 +270,7 @@ impl<T: Config> Pallet<T> {
         if let Leg::Short { minted, proceeds } = settled.leg
             && P::should_default(settled.collateral, proceeds, settled.accrual.due)
         {
-            Self::default_short(id, &settled, minted, proceeds, &custody)?;
+            Self::default_short(id, &settled, minted, proceeds, &custody, charge.rate_bps)?;
             return Ok(Charged::Defaulted);
         }
         Ok(Charged::Open(settled))
@@ -302,12 +278,10 @@ impl<T: Config> Pallet<T> {
 
     /// Defaults a short whose scheduled charge was just paid (SPEC section 1 item 4):
     ///
-    /// 1. what custody holds apart from the deposit goes to the pool's TAO reserve by the
-    ///    pool-internal credit, which is neither flow nor volume (SPEC I18, I19). That is the
-    ///    proceeds `P`; the collateral is zero at a default, and any left under another policy
-    ///    goes with it, as the model sends `C + P` (`model/v201x/core.py`, `_default_short`).
-    ///    It is not interest and is not counted in `InterestTotals`;
-    /// 2. the deposit is burned;
+    /// 1. the proceeds `P` go to the pool's TAO reserve by the pool-internal credit, which is
+    ///    neither flow nor volume (SPEC I18, I19);
+    /// 2. any collateral left is burned as interest (none at launch, where a default has
+    ///    `C == 0`), and the deposit is burned;
     /// 3. `q` moves from `SyntheticOutstanding` to `ResidualAlpha`: the alpha was sold at the
     ///    open and stays in circulation, so none is minted or burned (SPEC I2);
     /// 4. the unpaid interest is forgiven with the position, which is removed with its custody
@@ -318,18 +292,16 @@ impl<T: Config> Pallet<T> {
         minted: u64,
         proceeds: u64,
         custody: &T::AccountId,
+        rate_bps: u32,
     ) -> DispatchResult {
-        let (who, netuid, _) = id;
-        let proceeds_to_pool = pos
-            .collateral
-            .checked_add(proceeds)
-            .ok_or(Error::<T>::Overflow)?;
-        if proceeds_to_pool > 0 {
-            Self::credit_pool(*netuid, custody, proceeds_to_pool)?;
+        let (who, netuid, side) = id;
+        if proceeds > 0 {
+            Self::credit_pool(*netuid, custody, proceeds)?;
         }
+        Self::pay_interest(who, *netuid, *side, custody, pos.collateral, rate_bps)?;
         if pos.deposit > 0 {
             let burned = T::Pool::burn_tao(custody, pos.deposit)?;
-            frame_support::ensure!(burned == pos.deposit, Error::<T>::QuoteMismatch);
+            ensure!(burned == pos.deposit, Error::<T>::QuoteMismatch);
         }
         let book = SyntheticOutstanding::<T>::get(netuid)
             .checked_sub(minted)
@@ -344,7 +316,7 @@ impl<T: Config> Pallet<T> {
             who: who.clone(),
             netuid: *netuid,
             residual_alpha: minted,
-            proceeds_to_pool,
+            proceeds_to_pool: proceeds,
         });
         Ok(())
     }

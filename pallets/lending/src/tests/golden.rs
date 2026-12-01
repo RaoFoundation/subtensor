@@ -1,10 +1,9 @@
 //! Differential tests: replays the reference models' vectors through the pure core and requires
-//! exact equality on every row. `golden/v21.json` (`model/gen_golden_v21.py`, from `model/v21`)
-//! holds what v2.1 defines: the final rate (floor at apr, SPEC 2.1), the short coverage need on
-//! `max(spot, SMA30_rank)` at the flat stress, and accrual at the final rate on the slow price.
-//! `golden/math.json` (`model/gen_golden.py`, from `model/v201`) holds what v2.1 keeps: the pool
-//! curve, the long coverage need and the accrual formula. Do not edit the JSON by hand;
-//! regenerate it from the models.
+//! exact equality on every row. `golden/v21.json` (`model/gen_golden_v21.py`, from `model/v21`
+//! at one slow price) holds the final rate (floor at apr) and accrual at that rate on the slow
+//! price. `golden/math.json` (`model/gen_golden.py`, from `model/v201`) holds the pool curve,
+//! the long coverage need and the accrual formula. Do not edit the JSON by hand; regenerate it
+//! from the models.
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
@@ -13,14 +12,13 @@
 )]
 
 use crate::math::{
-    PriceRefs,
-    coverage::{long_need, short_need},
+    coverage::long_need,
     curve::{ConstantProduct as Cp, Curve, FEE_DEN, FEE_NUM, PoolState},
     fixed::{Price, Q64},
     interest::{ACCRUAL_DEN, BLOCKS_PER_DAY, BLOCKS_PER_YEAR, accrue},
     rate::{RateCurve, rate_bps},
 };
-use crate::params::{LongParams, ShortParams};
+use crate::params::LongParams;
 use crate::types::{Accrual, Leg, Position};
 use serde_json::Value;
 
@@ -32,7 +30,6 @@ const INTEREST_ROWS: usize = 200;
 /// Row counts written by `gen_golden_v21.py`.
 const RATE_ROWS: usize = 3_264;
 const RATE_EDGE_ROWS: usize = 1_857;
-const SHORT_COVERAGE_ROWS: usize = 540;
 const ACCRUAL_ROWS: usize = 400;
 
 fn golden() -> Value {
@@ -147,12 +144,10 @@ fn long_coverage_rows_match_the_model() {
     let all = rows(&doc, "long_coverage");
     for (i, row) in all.iter().enumerate() {
         let p = pool(row);
-        let refs = PriceRefs {
-            spot: price(&row["spot"]),
-            twap: price(&row["twap"]),
-            sma: price(&row["sma"]),
-        };
-        assert_eq!(Cp::spot(&p), refs.spot, "spot, row {i}");
+        // The model's long reference is `min(spot, TWAP_median)`: its TWAP median is the slow
+        // price here.
+        let slow = price(&row["twap"]);
+        assert_eq!(Cp::spot(&p), price(&row["spot"]), "spot, row {i}");
         let long = &row["long"];
         let (a, book, debt) = (
             amount(&long["a"]),
@@ -160,7 +155,7 @@ fn long_coverage_rows_match_the_model() {
             amount(&long["debt"]),
         );
         assert_eq!(
-            long_need::<Cp>(&p, &refs, debt, a, book, lp.stress_bps),
+            long_need::<Cp>(&p, slow, debt, a, book, lp.stress_bps),
             amount(&long["need"]),
             "long need, row {i}"
         );
@@ -195,7 +190,7 @@ fn interest_rows_match_the_model() {
     assert_eq!(all.len(), INTEREST_ROWS);
 }
 
-// v2.1 vectors.
+// `v21.json` vectors.
 
 fn curve_of(row: &Value) -> RateCurve {
     RateCurve {
@@ -219,16 +214,14 @@ fn final_rate(row: &Value) -> u32 {
 #[test]
 fn v21_header_matches_the_core_constants() {
     let doc = golden_v21();
-    let sp = ShortParams::default();
     assert_eq!(doc["source"], "model/v21");
     assert_eq!(num(&doc["q64"]), Q64);
     assert_eq!(
         u128::from(doc["blocks_per_year"].as_u64().unwrap()),
         BLOCKS_PER_YEAR
     );
-    assert_eq!(small(&doc["stress_bps"]), sp.stress_bps);
-    // v2.1 has one flat stress: the slope is gone from the model and from the vectors.
-    assert!(doc.get("stress_slope_bps").is_none());
+    // The whole-book short coverage is gone from the vectors with its stress.
+    assert!(doc.get("stress_bps").is_none() && doc.get("coverage").is_none());
 }
 
 #[test]
@@ -287,53 +280,14 @@ fn rate_edge_rows_match_the_model() {
 }
 
 #[test]
-fn short_coverage_rows_match_the_model() {
-    let doc = golden_v21();
-    let sp = ShortParams::default();
-    let all = rows(&doc, "coverage");
-    let mut infinite = 0;
-    for (i, row) in all.iter().enumerate() {
-        let p = pool(row);
-        let refs = PriceRefs {
-            spot: price(&row["spot"]),
-            twap: price(&row["twap"]),
-            sma: price(&row["sma"]),
-        };
-        assert_eq!(Cp::spot(&p), refs.spot, "spot, row {i}");
-        let (q, book) = (amount(&row["q"]), amount(&row["book"]));
-        let need = short_need::<Cp>(&p, &refs, q, book, sp.stress_bps);
-        assert_eq!(need.map(u128::from), opt_num(&row["need"]), "need, row {i}");
-        infinite += usize::from(need.is_none());
-    }
-    assert_eq!(all.len(), SHORT_COVERAGE_ROWS);
-    assert!(infinite > 0 && infinite < all.len());
-    // Each pool, book and SMA comes with three TWAP medians (above, between and below spot
-    // and SMA) and one need: the TWAP median is not a short reference, and the stress is flat.
-    for group in all.chunks(3) {
-        let twaps: Vec<_> = group.iter().map(|row| num(&row["twap"])).collect();
-        let bounds = (num(&group[0]["spot"]), num(&group[0]["sma"]));
-        assert!(twaps[0] > bounds.0.max(bounds.1) && twaps[2] < bounds.0.min(bounds.1));
-        assert!(group.iter().all(|row| row["need"] == group[0]["need"]));
-        assert!(group.iter().all(|row| row["sma"] == group[0]["sma"]));
-        assert!(group.iter().all(|row| row["spot"] == group[0]["spot"]));
-    }
-}
-
-#[test]
 fn accrual_rows_match_the_model() {
     let doc = golden_v21();
     let all = rows(&doc, "accrual");
     let (mut shorts, mut longs, mut capped, mut at_apr) = (0, 0, 0, 0);
     for (i, row) in all.iter().enumerate() {
         let curve = curve_of(row);
-        let twap = price(&row["twap"]);
-        // The rate and the notional read only the TWAP median and SMA30 (SPEC 1 item 2), so the
-        // spot is not part of the row and does not enter the references.
-        let refs = PriceRefs {
-            spot: twap,
-            twap,
-            sma: price(&row["sma"]),
-        };
+        // The rate and the notional read only the slow price.
+        let slow = price(&row["slow"]);
         let collateral = amount(&row["collateral"]);
         let leg = if row["side"] == "short" {
             shorts += 1;
@@ -363,19 +317,19 @@ fn accrual_rows_match_the_model() {
         };
         let rate = small(&row["rate"]);
         assert_eq!(
-            leg.debt_over_holdings(collateral, &refs),
+            leg.debt_over_holdings(collateral, slow),
             (num(&row["num"]), num(&row["den"])),
             "debt over holdings, row {i}"
         );
         assert_eq!(
-            leg.notional(refs.twap),
+            leg.notional(slow),
             amount(&row["notional"]),
             "notional, row {i}"
         );
-        assert_eq!(pos.rate_bps(&refs, &curve), rate, "rate, row {i}");
+        assert_eq!(pos.rate_bps(slow, &curve), rate, "rate, row {i}");
 
         // The pure accrual at the row's rate.
-        let accrued = accrue(leg.notional(refs.twap), rate, blocks, num(&row["rem_in"]));
+        let accrued = accrue(leg.notional(slow), rate, blocks, num(&row["rem_in"]));
         let due_out = amount(&row["due_out"]);
         assert_eq!(
             amount(&row["due_in"]) + accrued.owed,
@@ -391,7 +345,7 @@ fn accrual_rows_match_the_model() {
 
         // The position's settlement: the same rate, and the due split into what the collateral
         // pays now and what stays due.
-        let (settled, charge) = pos.settle(&refs, &curve, blocks);
+        let (settled, charge) = pos.settle(slow, &curve, blocks);
         assert_eq!(charge.rate_bps, rate, "settled rate, row {i}");
         assert_eq!(charge.amount, due_out.min(collateral), "charge, row {i}");
         assert_eq!(

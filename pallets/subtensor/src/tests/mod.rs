@@ -50,6 +50,7 @@ mod registration;
 mod regression;
 mod remove_data_tests;
 mod serving;
+mod slow_price;
 mod stake_into_basket;
 mod staking;
 mod staking2;

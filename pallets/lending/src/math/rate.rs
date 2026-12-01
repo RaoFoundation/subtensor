@@ -3,10 +3,9 @@
 //! holdings at the slow price. A position whose holdings cover its debt (`u <= 1`) pays the
 //! flat base APR; an underwater one pays more, up to the cap.
 //!
-//! A short has `num = floor(q * min(TWAP_median, SMA30_rank))` and `den = C + P`; a long has
-//! `num = D` and `den = floor(A * max(TWAP_median, SMA30_rank)) + C`. Both are linear in the
-//! position's size, so the rate is the same for a position and for any pro-rata piece of it
-//! (SPEC I23).
+//! A short has `num = floor(q * S)` and `den = C + P`; a long has `num = D` and
+//! `den = floor(A * S) + C`, with `S` the subnet's slow price. Both are linear in the position's
+//! size, so the rate is the same for a position and for any pro-rata piece of it (SPEC I23).
 
 use super::fixed::mul_div_floor;
 
@@ -63,8 +62,8 @@ pub struct RateCurve {
 /// Whether a partial close de-risks a short (SPEC 1.4): `u` after it is at most `u` before
 /// it, `q2 * (C1 + P1) <= q1 * (C2 + P2)`, with `q` the minted alpha and `held` the position's
 /// `C + P` before (`1`, interest settled) and after (`2`). Both sides of `u` are valued at the
-/// same slow price `min(TWAP_median, SMA30_rank)`, so the price cancels and the comparison is
-/// exact in integers, as in the model (`model/v21/core.py`, `close_short`). A product that does
+/// same slow price `S`, so the price cancels and the comparison is exact in integers, as in the
+/// model (`model/v21/core.py`, `close_short`). A product that does
 /// not fit `u128` (no minted alpha within the supply cap produces one) is not a de-risk.
 #[must_use]
 pub fn short_close_derisks(

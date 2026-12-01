@@ -12,10 +12,8 @@
 //! together settle every short of the subnet:
 //!
 //! 1. each short's interest is accrued to the block of the first step at the curve rate and
-//!    credited to the subnet's pool TAO (`SubnetTAO`, not `TotalStake`: the flag already took the
-//!    pool out of `TotalStake`);
-//! 2. the dereg rate `r = min(T_flag, T_ema, T_A) / all_alpha` is read once, after every interest
-//!    credit, so `T_A` includes them (P12);
+//!    burned, as every interest charge is;
+//! 2. the dereg rate `r = min(T_flag, T_A) / all_alpha` is read once, after the accruals (P12);
 //! 3. each short owes `q * r` (zone part per [`P16_ZONE_SETTLEMENT`]). It pays `min(owed, C + P)`
 //!    from its collateral and proceeds into the subnet pot, and the rest of its custody, the
 //!    deposit included, goes back to the holder. The minted alpha `q` leaves `SyntheticOutstanding`
@@ -80,10 +78,9 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 
 use crate::{
     Config, DissolutionSettlements, DissolvingSubnets, Error, Event, LendingParamsStore,
-    LendingPoolInterface, Pallet, PoolTaoEma, Positions, PositionsByNetuid, ResidualAlpha,
-    SettlementRetry, SyntheticOutstanding, WeightInfo,
+    LendingPoolInterface, Pallet, Positions, PositionsByNetuid, ResidualAlpha, SettlementRetry,
+    SyntheticOutstanding, WeightInfo,
     math::{
-        PriceRefs,
         default::Launch,
         dereg::{rate, short_owed},
         fixed::{Price, mul_price_floor},
@@ -217,10 +214,8 @@ impl Step {
 struct Terms<BlockNumber> {
     /// The block the shorts are accrued to.
     at: BlockNumber,
-    /// The price references of the subnet. Without the price rings a short settles with no
-    /// accrual; the rings of a live subnet always exist (SPEC I25), so `None` only guards a
-    /// subnet that never had them.
-    refs: Option<PriceRefs>,
+    /// The slow price of the subnet.
+    slow: Price,
     /// The live rate curve.
     curve: RateCurve,
 }
@@ -308,7 +303,7 @@ impl<T: Config> Pallet<T> {
         });
         let terms = Terms {
             at: progress.at,
-            refs: Self::price_refs(netuid).ok(),
+            slow: T::Pool::slow_price(netuid),
             curve: LendingParamsStore::<T>::get().rate_curve(),
         };
         let mut step = Step {
@@ -320,12 +315,10 @@ impl<T: Config> Pallet<T> {
         if progress.stage == SettlementStage::Accruing {
             Self::accrual_stage(netuid, &mut progress, &terms, &mut step);
             if progress.stage == SettlementStage::Settling {
-                // The dereg rate (P12), read once after the interest credits. No EMA means no
-                // constraint from it: the rate is then `min(T_flag, T_A)`.
+                // The dereg rate (P12), read once after the accruals.
                 let t_a = T::Pool::pool_tao(netuid);
                 let all_alpha = u128::from(T::Pool::alpha_issuance(netuid));
-                let t_ema = PoolTaoEma::<T>::get(netuid).unwrap_or(u64::MAX);
-                progress.rate = rate(record.t_flag, t_ema, t_a, all_alpha);
+                progress.rate = rate(record.t_flag, t_a, all_alpha);
             }
         }
         if progress.stage == SettlementStage::Settling {
@@ -497,31 +490,26 @@ impl<T: Config> Pallet<T> {
         });
     }
 
-    /// Accrues the short `id` to `terms.at` and credits the interest to the dissolving pool.
-    /// Returns the short as stored after it. A short already accrued to that block, and any
-    /// short of a subnet without price rings, is returned as it is.
+    /// Accrues the short `id` to `terms.at` and burns the interest. Returns the short as stored
+    /// after it. A short already accrued to that block is returned as it is.
     fn accrue_for_settlement(
         id: &PositionId<T::AccountId>,
         terms: &Terms<BlockNumberFor<T>>,
     ) -> Result<Position<BlockNumberFor<T>>, DispatchError> {
         let pos = Positions::<T>::get(id).ok_or(Error::<T>::NoPosition)?;
-        let Some(refs) = terms.refs else {
-            return Ok(pos);
-        };
         if pos.accrual.last_accrued >= terms.at {
             return Ok(pos);
         }
-        let (settled, charge) = pos.settle_with::<Launch>(&refs, &terms.curve, terms.at);
+        let (settled, charge) = pos.settle_with::<Launch>(terms.slow, &terms.curve, terms.at);
         let custody = Self::position_custody(id, pos.opened_at);
         with_storage_layer(|| {
-            Self::pay_interest_via(
+            Self::pay_interest(
                 &id.0,
                 id.1,
                 Side::Short,
                 &custody,
                 charge.amount,
                 charge.rate_bps,
-                true,
             )
         })?;
         Positions::<T>::insert(id, settled);
@@ -614,7 +602,7 @@ impl<T: Config> Pallet<T> {
         let r = progress.rate;
         let terms = Terms {
             at: progress.at,
-            refs: Self::price_refs(netuid).ok(),
+            slow: T::Pool::slow_price(netuid),
             curve: LendingParamsStore::<T>::get().rate_curve(),
         };
         let paid = match with_storage_layer(|| Self::settle_short(&id, r, &terms)) {

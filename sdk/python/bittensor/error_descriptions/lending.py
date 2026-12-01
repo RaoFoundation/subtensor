@@ -9,7 +9,8 @@ DESCRIPTIONS: dict[str, str] = {
         "and reduce `q`."
     ),
     "BelowMinNotional": (
-        "The position's notional, its alpha size valued at the subnet's TWAP, would be below "
+        "The position's notional, its alpha size valued at the subnet's slow price, would be "
+        "below "
         "`min_notional` in `Lending.LendingParamsStore`. Open a larger position, or close the "
         "position in full instead of leaving a remainder below the minimum."
     ),
@@ -19,7 +20,8 @@ DESCRIPTIONS: dict[str, str] = {
         "`add_long_collateral` before closing."
     ),
     "CoverageNotMet": (
-        "The short's collateral and sale proceeds together are below its coverage need, on "
+        "The short's collateral and sale proceeds together are below its cover, `cover_bps` "
+        "times the larger of its sale proceeds and its alpha valued at the slow price, on "
         "an open or increase, or for the part that a partial close leaves. Read the least "
         "collateral from `LendingRuntimeApi.quote_open_short` or `quote_increase_short` "
         "(`min_collateral`) and bring at least that much, or reduce `q`."
@@ -90,11 +92,6 @@ DESCRIPTIONS: dict[str, str] = {
         "The coldkey already holds a position on this side of the subnet. Use "
         "`increase_short` or `increase_long` to grow it instead of opening another."
     ),
-    "PriceRingMissing": (
-        "The subnet has no lending price history (TWAP ring or rank ring), so lending cannot "
-        "price a position there; there is no fallback price. Check that the netuid is a live "
-        "subnet: `LendingRuntimeApi.market` returns nothing for a subnet without rings."
-    ),
     "QuoteMismatch": (
         "The pool moved a different amount than the quote the lending pallet checked its "
         "gates against, so the call was rolled back. This is an internal consistency check; "
@@ -109,6 +106,11 @@ DESCRIPTIONS: dict[str, str] = {
         "Root's `force_settle_short` named a short that is not held in the dissolution's "
         "retry list (`Lending.SettlementRetry` has no entry for this subnet and coldkey). "
         "Only a short whose settlement has failed can be forced; check the subnet and coldkey."
+    ),
+    "ShortingDisabled": (
+        "Short positions are switched off: `Lending.IsShortingEnabled` is false, so "
+        "`open_short` and `increase_short` are refused. Open shorts can still be closed and "
+        "given collateral. Check `is_shorting_enabled` in `LendingRuntimeApi.params`."
     ),
     "SlippageExceeded": (
         "The trade's price moved past the caller's bound: an open or increase would pay out "

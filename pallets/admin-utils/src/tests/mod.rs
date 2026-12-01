@@ -4530,6 +4530,43 @@ fn test_sudo_set_basket_min_trade_tao() {
 // =============================================================================
 
 #[test]
+fn test_sudo_set_slow_price_time_constant() {
+    new_test_ext().execute_with(|| {
+        use pallet_subtensor::{
+            MAX_SLOW_PRICE_TIME_CONSTANT, MIN_SLOW_PRICE_TIME_CONSTANT, SlowPriceTimeConstant,
+        };
+        assert_eq!(SlowPriceTimeConstant::<Test>::get(), 50_400);
+        assert_noop!(
+            AdminUtils::sudo_set_slow_price_time_constant(
+                RuntimeOrigin::signed(U256::from(1)),
+                7_200
+            ),
+            DispatchError::BadOrigin
+        );
+        for out_of_bounds in [
+            0,
+            MIN_SLOW_PRICE_TIME_CONSTANT - 1,
+            MAX_SLOW_PRICE_TIME_CONSTANT + 1,
+        ] {
+            assert_noop!(
+                AdminUtils::sudo_set_slow_price_time_constant(RuntimeOrigin::root(), out_of_bounds),
+                Error::<Test>::InvalidValue
+            );
+        }
+        for blocks in [MIN_SLOW_PRICE_TIME_CONSTANT, MAX_SLOW_PRICE_TIME_CONSTANT] {
+            assert_ok!(AdminUtils::sudo_set_slow_price_time_constant(
+                RuntimeOrigin::root(),
+                blocks
+            ));
+            assert_eq!(SlowPriceTimeConstant::<Test>::get(), blocks);
+            System::assert_last_event(RuntimeEvent::AdminUtils(
+                crate::Event::SlowPriceTimeConstantSet { blocks },
+            ));
+        }
+    });
+}
+
+#[test]
 fn test_sudo_set_subnet_emission_weights_rate_limit() {
     new_test_ext().execute_with(|| {
         assert!(!SubnetEmissionWeightsRateLimit::<Test>::exists());

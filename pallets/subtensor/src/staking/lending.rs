@@ -258,16 +258,12 @@ impl<T: Config + pallet_subtensor_swap::Config> LendingPoolInterface<T::AccountI
         u32::from(SubnetLimit::<T>::get())
     }
 
-    fn spot_price(netuid: NetUid) -> Price {
-        T::SwapInterface::current_alpha_price(netuid)
-    }
-
     fn pool_tao(netuid: NetUid) -> u64 {
         SubnetTAO::<T>::get(netuid).to_u64()
     }
 
-    fn moving_alpha_price(netuid: NetUid) -> Price {
-        Self::get_moving_alpha_price(netuid)
+    fn slow_price(netuid: NetUid) -> Price {
+        Self::get_slow_alpha_price(netuid)
     }
 
     fn subnet_alpha_in(netuid: NetUid) -> u64 {
@@ -380,6 +376,13 @@ impl<T: Config + pallet_subtensor_swap::Config> LendingPoolInterface<T::AccountI
     /// `burn_tao`: the TAO moves to the burn account, as every other burn of this pallet.
     fn burn_tao(from: &T::AccountId, amount: u64) -> Result<u64, DispatchError> {
         Self::burn_tao(from, TaoBalance::from(amount))?;
+        Ok(amount)
+    }
+
+    /// `recycle_tao`: the TAO leaves the account and `TotalIssuance`, as every other recycle
+    /// of this pallet.
+    fn recycle_tao(from: &T::AccountId, amount: u64) -> Result<u64, DispatchError> {
+        Self::recycle_tao(from, TaoBalance::from(amount))?;
         Ok(amount)
     }
 

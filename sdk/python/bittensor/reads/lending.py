@@ -90,16 +90,16 @@ def _ok(quote: Optional[dict]) -> dict:
 async def lending_params(view) -> dict:
     """The lending switches and the four live parameter groups.
 
-    `enabled` and `longs_enabled` gate opening and increasing shorts and longs.
+    `is_shorting_enabled` and `longs_enabled` gate opening and increasing shorts and longs.
     `lending`, `short`, `long` and `dereg` are the parameter groups as the chain
-    stores them: rates and bands in basis points, windows in blocks or days, and
+    stores them: rates and bands in basis points, windows in blocks, and
     the `lending` amounts (`min_pool_tao`, `min_notional`, `deposit`) in rao.
     `lending.apr_bps`, `rate_k` and `rate_cap_bps` are the interest rate: a
     position pays `min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year on its
     notional, with `u` its debt over its holdings at the slow price, so never
     less than `apr_bps`. A group changed by its setter is live from the block
     after the change, except a tightening (a higher rate term, a change of
-    `rate_k` or of the TWAP window, or a shorter `lending.rate_delay_blocks`),
+    `rate_k`, or a shorter `lending.rate_delay_blocks`),
     which waits the delay in force at the call: `pending_lending_params` is then
     the waiting group and `effective_at`, the block it goes live, and `None`
     when nothing waits.
@@ -107,7 +107,10 @@ async def lending_params(view) -> dict:
     params = await view.runtime(api.LendingRuntimeApi.params, [])
     if params is None:
         raise BittensorError("this chain has no lending runtime API")
-    record = {"enabled": bool(params["enabled"]), "longs_enabled": bool(params["longs_enabled"])}
+    record = {
+        "is_shorting_enabled": bool(params["is_shorting_enabled"]),
+        "longs_enabled": bool(params["longs_enabled"]),
+    }
     for group in ("lending", "short", "long", "dereg"):
         record[group] = {name: int(value) for name, value in params[group].items()}
     waiting = await view.query(st.Lending.PendingLendingParams)
@@ -163,15 +166,15 @@ async def lending_positions(view, coldkey_ss58: str) -> list[dict]:
     param_docs={"netuid": "Subnet of the market."},
 )
 async def lending_market(view, netuid: int) -> Optional[dict]:
-    """A subnet's lending market, or None for a subnet without price rings.
+    """A subnet's lending market, or None for a subnet that is not live.
 
     The pool as lending prices it (`pool_tao`, `pool_alpha`, the TAO reserve's
     `quote_weight` and the `swap_fee`, both fractions), the books
     (`synthetic_outstanding`: alpha minted by shorts and not yet bought back;
     `residual_alpha`: alpha minted by shorts that defaulted, which stays issued
     with no position behind it; `long_locked_alpha` and `long_lifted_tao`), and
-    the three price references in TAO per alpha: the live `spot`, the `twap`
-    median and the `sma` of daily means.
+    the two prices in TAO per alpha: the live `spot` and `slow`, the slow price
+    that values every short (a per-block average of spot over about a week).
 
     `dissolving` is None unless the subnet is being dissolved. Then it holds the
     pool TAO at the flag (`pool_tao_at_flag`), the lending alpha frozen at the flag
@@ -195,8 +198,7 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
         "long_locked_alpha": view.balance(int(market["long_locked_alpha"]), netuid),
         "long_lifted_tao": view.balance(int(market["long_lifted_tao"]), 0),
         "spot": _price(market["spot"]),
-        "twap": _price(market["twap"]),
-        "sma": _price(market["sma"]),
+        "slow": _price(market["slow"]),
     }
 
 
@@ -212,7 +214,7 @@ async def quote_open_short(view, netuid: int, amount_alpha: float) -> dict:
     The sale's `proceeds`, the refundable `deposit` taken on top of the
     collateral, the position's `coverage_need` and the least collateral that
     meets it (`min_collateral`), all in TAO, and the pool's `spot_after` the
-    sale. Raises the chain error that stops the open, such as `Disabled`,
+    sale. Raises the chain error that stops the open, such as `ShortingDisabled`,
     `PoolTooShallow` or `OpenImpactTooHigh`; the caller's balance is not checked.
     """
     rao = Balance.from_amount(amount_alpha, netuid).rao

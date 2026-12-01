@@ -41,17 +41,10 @@ PARAM_GROUPS: dict[str, tuple[str, ...]] = {
         "min_pool_tao",
         "min_notional",
         "deposit",
-        "twap_samples",
-        "twap_interval_blocks",
     ),
-    "short": ("stress_bps", "open_limit_bps"),
+    "short": ("cover_bps", "open_limit_bps"),
     "long": ("stress_bps", "stress_floor_bps", "lift_cap_bps", "open_limit_bps"),
-    "dereg": (
-        "zone_bps",
-        "pool_tao_ema_blocks",
-        "rank_window_days",
-        "max_long_positions_per_subnet",
-    ),
+    "dereg": ("max_long_positions_per_subnet",),
 }
 
 _PENDING = {
@@ -397,28 +390,27 @@ class ShortAddCollateral(Intent):
 
 @register
 @dataclass
-class SetLendingEnabled(Intent):
-    """Turn lending on or off (root only).
+class SetIsShortingEnabled(Intent):
+    """Turn shorting on or off (root only).
 
-    While off, no short may be opened or increased; open positions still
-    accrue interest and can be closed. Turning it on re-seeds every subnet's
-    rank price ring from the emission moving price. Verify with the
-    ``lending_params`` read.
+    While off, no short may be opened or increased; open shorts still pay
+    interest, take collateral, default, settle at dissolution and can be
+    closed. Verify with the ``lending_params`` read.
     """
 
-    op = "set_lending_enabled"
+    op = "set_is_shorting_enabled"
     signer = "coldkey"
     origin = "root"
     verify = "lending_params"
-    wraps = (("Lending", "set_enabled"), ("Sudo", "sudo"))
+    wraps = (("Lending", "set_is_shorting_enabled"), ("Sudo", "sudo"))
 
-    enabled: bool = field(metadata={"help": "True to turn lending on, false to turn it off."})
+    enabled: bool = field(metadata={"help": "True to turn shorting on, false to turn it off."})
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(calls.Lending.set_enabled(enabled=self.enabled))
+        return await substrate.compose(calls.Lending.set_is_shorting_enabled(enabled=self.enabled))
 
     def summary(self) -> str:
-        return f"turn lending {'on' if self.enabled else 'off'}"
+        return f"turn shorting {'on' if self.enabled else 'off'}"
 
     def affects_all_subnets(self) -> bool:
         return True
@@ -500,17 +492,17 @@ class SetLendingParams(Intent):
 
     ``changes`` names the fields to change among ``apr_bps``, ``rate_k``,
     ``rate_cap_bps``, ``rate_delay_blocks``, ``charge_interval_blocks``,
-    ``min_pool_tao``, ``min_notional``, ``deposit``, ``twap_samples`` and
-    ``twap_interval_blocks``; amounts are in rao. The rest keep their value.
+    ``min_pool_tao``, ``min_notional`` and ``deposit``; amounts are in rao. The
+    rest keep their value.
     ``apr_bps``, ``rate_k`` and ``rate_cap_bps`` set the interest rate
     ``min(rate_cap_bps, apr_bps * max(1, u^rate_k))`` a year, where ``u`` is a
     position's debt over its holdings at the slow price. The chain checks the
     whole group against its bounds and refuses it whole on any breach; the cap
     may not be below the base APR, in the live group or in the new one.
     A change that tightens the rate (a higher ``apr_bps`` or ``rate_cap_bps``, any
-    change of ``rate_k``, ``twap_samples`` or ``twap_interval_blocks``, or a shorter
-    ``rate_delay_blocks``) waits the ``rate_delay_blocks`` in force at the call
-    (3 days at launch); the read's ``pending_lending_params`` shows it until then.
+    change of ``rate_k``, or a shorter ``rate_delay_blocks``) waits the
+    ``rate_delay_blocks`` in force at the call (3 days at launch); the read's
+    ``pending_lending_params`` shows it until then.
     Any other change, a longer delay included, applies from the next block. Each
     call replaces the waiting group: fields left out of ``changes`` keep their
     waiting value, and the delay starts again if that value still tightens.
@@ -544,8 +536,10 @@ class SetLendingParams(Intent):
 class SetLendingShortParams(Intent):
     """Change the short-side lending parameters (root only).
 
-    ``changes`` names the fields to change among ``stress_bps`` and
-    ``open_limit_bps``; the rest keep their value.
+    ``changes`` names the fields to change among ``cover_bps`` and
+    ``open_limit_bps``; the rest keep their value. ``cover_bps`` is the cover
+    multiple: a short's collateral and proceeds must reach that many basis
+    points of the larger of its proceeds and its alpha at the slow price.
     The chain refuses the group whole on any bound breach and applies it from
     the next block. Verify with the ``lending_params`` read.
     """
@@ -611,13 +605,10 @@ class SetLendingLongParams(Intent):
 class SetLendingDeregParams(Intent):
     """Change the lending parameters tied to subnet deregistration (root only).
 
-    ``changes`` names the fields to change among ``zone_bps``,
-    ``pool_tao_ema_blocks``, ``rank_window_days`` and
-    ``max_long_positions_per_subnet``; the rest keep their value. Changing
-    ``rank_window_days`` re-seeds every subnet's rank price ring from its
-    published average. The chain refuses the group whole on any bound breach
-    and applies it from the next block. Verify with the ``lending_params``
-    read.
+    ``changes`` names the one field of the group,
+    ``max_long_positions_per_subnet``. The chain refuses the group on a bound
+    breach and applies it from the next block. Verify with the
+    ``lending_params`` read.
     """
 
     op = "set_lending_dereg_params"

@@ -16,8 +16,8 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 use super::mock::*;
 use crate::{
     DissolutionSettlements, DissolvingSubnets, Due, Error, Event, HolderPositions, InterestRetry,
-    InterestTotals, LendingInterface, LendingPoolInterface, PositionCount, Positions,
-    PositionsByNetuid, ResidualAlpha, SettlementRetry, SyntheticOutstanding, TotalPositions,
+    LendingInterface, LendingPoolInterface, PositionCount, Positions, PositionsByNetuid,
+    ResidualAlpha, SettlementRetry, SyntheticOutstanding, TotalPositions,
     dissolution::{
         MAX_SETTLEMENTS_PER_BLOCK, P16_ZONE_SETTLEMENT, SettlementStage, settle_short_amount,
         settle_short_amount_with,
@@ -53,22 +53,25 @@ fn live() -> sp_io::TestExternalities {
     let mut ext = migrated_ext();
     ext.execute_with(|| {
         set_pool(SN1, 5_000 * RAO, 50_000 * RAO);
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         assert_ok!(Lending::set_longs_enabled(RuntimeOrigin::root(), true));
         for who in [ALICE, BOB, CAROL] {
-            set_balance(who, 100 * RAO);
+            set_balance(who, 1_000 * RAO);
         }
     });
     ext
 }
 
-/// Alice opens a short of 200 RAO of alpha on subnet 1 with 45 RAO of collateral.
+/// Opens a short of 200 alpha on subnet 1 with 65 TAO of collateral.
 fn open_short(who: AccountId) {
     assert_ok!(Lending::open_short(
         RuntimeOrigin::signed(who),
         sn1(),
         200 * RAO,
-        45 * RAO,
+        65 * RAO,
         0
     ));
 }
@@ -78,12 +81,6 @@ fn flag(netuid: NetUid) -> u64 {
     let pool = <FakePool as LendingPoolInterface<AccountId>>::pool_tao(netuid);
     <Lending as LendingInterface<AccountId>>::on_dissolve_flag(netuid, TaoBalance::from(pool));
     pool
-}
-
-/// Sets the emission EMA above any pool of these tests, so that it does not bind the dereg rate
-/// (`min(T_flag, T_ema, T_A)`); the rate then reads `T_flag` and `T_A`.
-fn ema_does_not_bind(netuid: NetUid) {
-    crate::PoolTaoEma::<Test>::insert(netuid, u64::MAX);
 }
 
 /// One step of the cleanup's hook on `meter`: whether the settlement is done.
@@ -129,7 +126,7 @@ fn open_shorts(netuid: NetUid) -> Vec<AccountId> {
 /// spot, so shorts open on it as they do on subnet 1.
 fn second_pool() {
     set_pool(SN2, 5_000 * RAO, 50_000 * RAO);
-    seed_slow_prices(SN2, px(1, 10));
+    set_slow_price(SN2, px(1, 10));
 }
 
 /// The custody account of the open short of `who` on subnet 1.
@@ -149,9 +146,11 @@ fn failed_events() -> Vec<(AccountId, sp_runtime::DispatchError)> {
         .collect()
 }
 
-/// Everything TAO can be in the mock: free balances (holders and custody) and the pools.
+/// Everything TAO can be in the mock: free balances (holders and custody), the pools, and
+/// what was burned as interest.
 fn all_tao() -> u128 {
     total_balances()
+        + u128::from(recycled_tao())
         + u128::from(<FakePool as LendingPoolInterface<AccountId>>::pool_tao(
             sn1(),
         ))
@@ -173,9 +172,9 @@ fn settled_events() -> Vec<(AccountId, Price, u64)> {
         .collect()
 }
 
-/// The interest credited so far on subnet 1 (`InterestTotals`).
+/// The interest burned so far.
 fn interest_charged() -> u128 {
-    InterestTotals::<Test>::get(sn1()).charged
+    u128::from(recycled_tao())
 }
 
 /// The free TAO balance of `who`.
@@ -247,7 +246,6 @@ fn a_profitable_short_settles_at_the_dereg_rate_and_its_holdings_go_back() {
         let pool_at_flag = flag(sn1());
         let charged_at_flag = interest_charged();
         run_to(System::block_number() + 50);
-        ema_does_not_bind(sn1());
         // The custody holds the collateral, the proceeds and the deposit as the settlement starts;
         // the settlement's own interest comes out of it first.
         let custody = Lending::position_custody(&short_of(ALICE), pos.opened_at);
@@ -261,18 +259,14 @@ fn a_profitable_short_settles_at_the_dereg_rate_and_its_holdings_go_back() {
         assert_eq!(events.len(), 1);
         let (who, r, paid) = events[0];
         assert_eq!(who, ALICE);
-        // Every interest credit since the flag reached the pool, so the pool the rate reads is the
-        // flag's pool plus that interest: `T_A`, with `T_flag` the flag's pool.
-        let charged = interest_charged() - charged_at_flag;
+        // The interest since the flag was burned, not credited: the pool the rate reads is
+        // still the flag's pool.
         assert!(
-            charged > 0,
+            interest_charged() > charged_at_flag,
             "the test needs interest accrued before the settlement"
         );
-        let t_a = pool_at_flag + u64::try_from(charged).unwrap();
-        assert_eq!(
-            r,
-            rate(pool_at_flag, u64::MAX, t_a, 1_000_000 * u128::from(RAO))
-        );
+        let t_a = pool_at_flag;
+        assert_eq!(r, rate(pool_at_flag, t_a, 1_000_000 * u128::from(RAO)));
         // Profitable: the short pays what it owes, not its whole holdings.
         assert_eq!(paid, mul_price_floor(200 * RAO, r));
         assert!(
@@ -286,7 +280,7 @@ fn a_profitable_short_settles_at_the_dereg_rate_and_its_holdings_go_back() {
             alice_before + custody_before - settle_interest - paid
         );
         assert_eq!(tao_balance(custody), 0);
-        // The pool keeps the interest and the payment.
+        // The pool keeps the payment and none of the interest.
         assert_eq!(
             <FakePool as LendingPoolInterface<AccountId>>::pool_tao(sn1()),
             t_a + paid
@@ -309,7 +303,6 @@ fn a_losing_short_is_capped_at_its_holdings_and_the_event_reports_the_shortfall(
         let holdings = pos.collateral + pos.leg.proceeds();
         let alice_before = tao_balance(ALICE);
         flag(sn1());
-        ema_does_not_bind(sn1());
         settle(sn1());
 
         let events = settled_events();
@@ -329,7 +322,7 @@ fn a_losing_short_is_capped_at_its_holdings_and_the_event_reports_the_shortfall(
 }
 
 #[test]
-fn the_rate_reads_the_pool_after_the_interest_is_credited() {
+fn the_rate_reads_the_pool_as_the_settlement_starts_and_no_interest() {
     live().execute_with(|| {
         open_short(ALICE);
         set_issuance(SN1, 1_000_000 * RAO);
@@ -338,7 +331,6 @@ fn the_rate_reads_the_pool_after_the_interest_is_credited() {
         // The pool falls after the flag and before the settlement, so `T_A` binds the rate.
         set_pool(SN1, pool_at_flag - 500 * RAO, 50_000 * RAO);
         run_to(System::block_number() + 50);
-        ema_does_not_bind(sn1());
         settle(sn1());
 
         let interest = u64::try_from(interest_charged() - charged_at_flag).unwrap();
@@ -347,14 +339,11 @@ fn the_rate_reads_the_pool_after_the_interest_is_credited() {
             "the test needs interest accrued before the settlement"
         );
         let (_, r, paid) = settled_events()[0];
-        // The rate is over the pool as it stood after the interest and before the payments.
+        // The rate is over the pool before the payments; the burned interest is not in it.
         let pool_now = <FakePool as LendingPoolInterface<AccountId>>::pool_tao(sn1());
         let t_a = pool_now - paid;
-        assert_eq!(t_a, pool_at_flag - 500 * RAO + interest);
-        assert_eq!(
-            r,
-            rate(pool_at_flag, u64::MAX, t_a, 1_000_000 * u128::from(RAO))
-        );
+        assert_eq!(t_a, pool_at_flag - 500 * RAO);
+        assert_eq!(r, rate(pool_at_flag, t_a, 1_000_000 * u128::from(RAO)));
         assert!(t_a < pool_at_flag, "the pool after the fall binds the rate");
     });
 }
@@ -455,7 +444,6 @@ fn longs_are_left_as_they_are() {
         ));
         set_issuance(SN1, 1_000_000 * RAO);
         flag(sn1());
-        ema_does_not_bind(sn1());
         settle(sn1());
         // The short is settled; the long keeps its position and custody.
         assert_no_short_left(ALICE, 1);
@@ -476,7 +464,7 @@ fn the_index_holds_exactly_the_open_positions() {
             RuntimeOrigin::signed(CAROL),
             sn2(),
             200 * RAO,
-            45 * RAO,
+            65 * RAO,
             0
         ));
         assert_ok!(Lending::open_long(
@@ -555,7 +543,7 @@ fn a_subnet_is_settled_without_walking_another_subnets_shorts() {
                 RuntimeOrigin::signed(who),
                 sn2(),
                 200 * RAO,
-                45 * RAO,
+                65 * RAO,
                 0
             ));
             // The per-block open limit: one block per pair of opens.
@@ -593,7 +581,7 @@ fn a_subnet_is_settled_without_walking_another_subnets_shorts() {
 fn open_shorts_for(count: u128) -> Vec<AccountId> {
     let holders: Vec<AccountId> = (10..10 + count).collect();
     for who in &holders {
-        set_balance(*who, 100 * RAO);
+        set_balance(*who, 1_000 * RAO);
         open_short(*who);
         next_block();
     }
@@ -607,7 +595,6 @@ fn a_large_book_is_settled_over_several_steps() {
         set_issuance(SN1, 1_000_000 * RAO);
         flag(sn1());
         run_to(System::block_number() + 20);
-        ema_does_not_bind(sn1());
         let before = all_tao();
         let at = System::block_number();
 
@@ -711,7 +698,7 @@ fn no_short_call_runs_on_a_flagged_subnet() {
 
         let closed = || Error::<Test>::DissolutionInProgress;
         assert_noop!(
-            Lending::open_short(RuntimeOrigin::signed(BOB), sn1(), 200 * RAO, 45 * RAO, 0),
+            Lending::open_short(RuntimeOrigin::signed(BOB), sn1(), 200 * RAO, 65 * RAO, 0),
             closed()
         );
         assert_noop!(
@@ -749,7 +736,7 @@ fn no_short_call_runs_on_a_flagged_subnet() {
             RuntimeOrigin::signed(BOB),
             sn2(),
             200 * RAO,
-            45 * RAO,
+            65 * RAO,
             0
         ));
         assert_ok!(Lending::do_try_state());
@@ -771,7 +758,6 @@ fn the_calls_stay_closed_through_the_settlement_and_a_short_is_paid_once() {
         let custody_before = tao_balance(custody);
         let before = all_tao();
         flag(sn1());
-        ema_does_not_bind(sn1());
         assert_noop!(close(ALICE), closed());
 
         // Mid-settlement: the two shorts are accrued and one of them is settled.
@@ -841,7 +827,6 @@ fn a_scheduled_charge_takes_nothing_on_a_flagged_subnet() {
         assert_eq!(ResidualAlpha::<Test>::get(sn1()), 0);
         assert_ok!(Lending::do_try_state());
         // The settlement then settles it.
-        ema_does_not_bind(sn1());
         settle(sn1());
         assert_eq!(settled_events().len(), 1);
         assert_no_short_left(ALICE, 0);
@@ -861,7 +846,6 @@ fn a_failed_settlement_is_reported_queued_and_tried_again() {
         let custody_before = tao_balance(custody);
         let before = all_tao();
         flag(sn1());
-        ema_does_not_bind(sn1());
         // Alice's custody cannot pay: her settlement fails, Bob's does not.
         set_tao_frozen(custody, true);
 
@@ -967,7 +951,6 @@ fn a_short_rekeyed_during_the_settlement_is_still_settled_once() {
         let holders = open_shorts_for(4);
         set_issuance(SN1, 1_000_000 * RAO);
         flag(sn1());
-        ema_does_not_bind(sn1());
         // Part of the walk has run when one holder's coldkey is swapped.
         assert!(!settle_step(sn1(), &mut meter_for(6)));
         let left = open_shorts(sn1());
@@ -1048,7 +1031,6 @@ fn stuck_on_alice(steps: u32) -> (AccountId, u64) {
     set_issuance(SN1, 1_000_000 * RAO);
     let custody = custody_of(ALICE);
     flag(sn1());
-    ema_does_not_bind(sn1());
     set_tao_frozen(custody, true);
     assert!(!settle_step(sn1(), &mut WeightMeter::new()));
     let bob_paid = settled_events()[0].2;
@@ -1194,14 +1176,13 @@ fn a_write_off_pays_the_pot_first_from_what_the_custody_holds() {
         set_issuance(SN1, 1_000_000 * RAO);
         let custody = custody_of(ALICE);
         flag(sn1());
-        ema_does_not_bind(sn1());
         // The rate of this settlement, from the same reads the step makes.
         let pool = <FakePool as LendingPoolInterface<AccountId>>::pool_tao(sn1());
         let owed = settle_short_amount(
             200 * RAO,
             0,
             0,
-            rate(pool, u64::MAX, pool, u128::from(1_000_000 * RAO)),
+            rate(pool, pool, u128::from(1_000_000 * RAO)),
         );
         // The custody lost most of the TAO the position records: it holds less than the short
         // owes the pot, so the settlement's first payment fails. (The mock's balances are not
@@ -1215,7 +1196,7 @@ fn a_write_off_pays_the_pot_first_from_what_the_custody_holds() {
         assert_eq!(failed_events().len(), 1);
         assert_eq!(
             DissolutionSettlements::<Test>::get(sn1()).map(|p| p.rate),
-            Some(rate(pool, u64::MAX, pool, u128::from(1_000_000 * RAO)))
+            Some(rate(pool, pool, u128::from(1_000_000 * RAO)))
         );
 
         assert_noop!(
@@ -1266,7 +1247,6 @@ fn force_settle_is_root_only_and_only_for_a_stuck_short() {
         // Queued, but the settlement has not read its rate: there is nothing to settle at.
         set_issuance(SN1, 1_000_000 * RAO);
         flag(sn1());
-        ema_does_not_bind(sn1());
         SettlementRetry::<Test>::insert(sn1(), ALICE, 1);
         assert_noop!(
             Lending::force_settle_short(RuntimeOrigin::root(), sn1(), ALICE, true),

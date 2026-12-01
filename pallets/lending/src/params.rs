@@ -6,9 +6,8 @@
 //! `<Group>ParamsSet` event (I26).
 //!
 //! `LendingParams` is the exception when a call tightens it (SPEC 2.1, rate-tightening delay):
-//! an increase of `apr_bps` or `rate_cap_bps`, any change of `rate_k`, any change of
-//! `twap_samples` or `twap_interval_blocks`, and a decrease of `rate_delay_blocks` waits the
-//! delay live at the call in `PendingLendingParams` before the whole new group becomes live, so
+//! an increase of `apr_bps` or `rate_cap_bps`, any change of `rate_k`, and a decrease of
+//! `rate_delay_blocks` waits the delay live at the call in `PendingLendingParams` before the whole new group becomes live, so
 //! a holder sees a higher rate coming before it is charged. A decrease of the delay therefore
 //! cannot take effect before the old delay has run out.
 
@@ -18,7 +17,6 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use scale_info::TypeInfo;
 use sp_runtime::traits::{One, Saturating};
 use subtensor_macros::freeze_struct;
-use subtensor_runtime_common::NetUid;
 
 use crate::{
     Config, DeregParamsStore, Error, Event, LendingParamsStore, LongParamsStore, Pallet,
@@ -44,7 +42,7 @@ pub const LAUNCH_RATE_CAP_BPS: u32 = 20_000;
 /// Highest `LendingParams::rate_cap_bps` the setter accepts (SPEC 2.1): 10,000% a year.
 pub const MAX_RATE_CAP_BPS: u32 = 1_000_000;
 
-/// Launch value of `LendingParams::rate_delay_blocks`: 3 days, one TWAP window.
+/// Launch value of `LendingParams::rate_delay_blocks`: 3 days.
 pub const LAUNCH_RATE_DELAY_BLOCKS: u32 = 21_600;
 
 /// Highest `LendingParams::rate_delay_blocks` the setter accepts: 30 days.
@@ -74,7 +72,7 @@ fn ensure_range<T: PartialOrd>(
 }
 
 /// Parameters shared by both sides (`set_lending_params`).
-#[freeze_struct("8aa7e9e63672c054")]
+#[freeze_struct("a307fdc29e104941")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -97,10 +95,6 @@ pub struct LendingParams {
     pub min_notional: u64,
     /// Position deposit, rao TAO, both sides (P19/L11).
     pub deposit: u64,
-    /// TWAP ring length (P6/L6).
-    pub twap_samples: u32,
-    /// Blocks between TWAP samples (P6).
-    pub twap_interval_blocks: u32,
 }
 
 impl Default for LendingParams {
@@ -114,8 +108,6 @@ impl Default for LendingParams {
             min_pool_tao: 1_000 * RAO,
             min_notional: 10 * RAO,
             deposit: RAO / 10,
-            twap_samples: 72,
-            twap_interval_blocks: 300,
         }
     }
 }
@@ -132,9 +124,8 @@ impl LendingParams {
     }
 
     /// Whether moving from `live` to these parameters tightens the group (SPEC 2.1): an
-    /// increase of `apr_bps` or `rate_cap_bps`, any change of `rate_k`, any change of
-    /// `twap_samples` or `twap_interval_blocks`, or a decrease of `rate_delay_blocks`. A
-    /// tightening waits the delay live at the call (the old one, for a shorter delay). Any other
+    /// increase of `apr_bps` or `rate_cap_bps`, any change of `rate_k`, or a decrease of
+    /// `rate_delay_blocks`. A tightening waits the delay live at the call (the old one, for a shorter delay). Any other
     /// change (a decrease of the rate terms, a longer delay, the charge cadence, the minimums or
     /// the deposit) is live from the next block.
     #[must_use]
@@ -142,8 +133,6 @@ impl LendingParams {
         self.apr_bps > live.apr_bps
             || self.rate_cap_bps > live.rate_cap_bps
             || self.rate_k != live.rate_k
-            || self.twap_samples != live.twap_samples
-            || self.twap_interval_blocks != live.twap_interval_blocks
             || self.rate_delay_blocks < live.rate_delay_blocks
     }
 
@@ -173,9 +162,7 @@ impl LendingParams {
         )?;
         ensure_range("min_pool_tao", self.min_pool_tao, 100 * RAO, 100_000 * RAO)?;
         ensure_range("min_notional", self.min_notional, RAO / 10, 10_000 * RAO)?;
-        ensure_range("deposit", self.deposit, 0, 10 * RAO)?;
-        ensure_range("twap_samples", self.twap_samples, 3, 72)?;
-        ensure_range("twap_interval_blocks", self.twap_interval_blocks, 50, 1_200)
+        ensure_range("deposit", self.deposit, 0, 10 * RAO)
     }
 
     /// [`Self::validate`], and the cap cross-check of SPEC 2.1 against the live group: the cap
@@ -191,13 +178,15 @@ impl LendingParams {
 }
 
 /// Short-only parameters (`set_short_params`).
-#[freeze_struct("99c4185eab9d27e5")]
+#[freeze_struct("914c3dba20349dfc")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct ShortParams {
-    /// Coverage stress (P2), flat for every book size.
-    pub stress_bps: u32,
+    /// Cover multiple `M` in bps: a short opens, grows and partially closes only with
+    /// `C + P >= M * max(P, q * S)`: its sale proceeds or its debt at the slow price `S`,
+    /// whichever is larger.
+    pub cover_bps: u32,
     /// Net minted alpha per block as a share of SubnetAlphaIn (P8).
     pub open_limit_bps: u32,
 }
@@ -205,7 +194,7 @@ pub struct ShortParams {
 impl Default for ShortParams {
     fn default() -> Self {
         Self {
-            stress_bps: 30_000,
+            cover_bps: 40_000,
             open_limit_bps: 100,
         }
     }
@@ -214,7 +203,7 @@ impl Default for ShortParams {
 impl ShortParams {
     /// Checks every bound of the SPEC 2.1 table for this group.
     pub fn validate(&self) -> Result<(), ParamsError> {
-        ensure_range("stress_bps", self.stress_bps, 10_000, 100_000)?;
+        ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)?;
         ensure_range("open_limit_bps", self.open_limit_bps, 1, 1_000)
     }
 }
@@ -261,17 +250,11 @@ impl LongParams {
 }
 
 /// Dereg parameters (`set_dereg_params`).
-#[freeze_struct("e2f1b59454de132f")]
+#[freeze_struct("147bbdf287f2e5f5")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct DeregParams {
-    /// Dereg zone: SMA30 within this multiple of the lowest non-immune SMA30 (P16).
-    pub zone_bps: u32,
-    /// Window of the pool-TAO EMA used in r (P12).
-    pub pool_tao_ema_blocks: u32,
-    /// Rank SMA window in days (P13).
-    pub rank_window_days: u32,
     /// Longs allowed per subnet (7.4).
     pub max_long_positions_per_subnet: u32,
 }
@@ -279,9 +262,6 @@ pub struct DeregParams {
 impl Default for DeregParams {
     fn default() -> Self {
         Self {
-            zone_bps: 12_500,
-            pool_tao_ema_blocks: 7_200,
-            rank_window_days: 30,
             max_long_positions_per_subnet: 256,
         }
     }
@@ -292,14 +272,6 @@ impl DeregParams {
     /// the largest current `LongPositionCount` on any subnet and `ceiling` is the runtime's
     /// `MaxLongPositionsCeiling`.
     pub fn validate(&self, max_long_position_count: u32, ceiling: u32) -> Result<(), ParamsError> {
-        ensure_range("zone_bps", self.zone_bps, 10_000, 30_000)?;
-        ensure_range(
-            "pool_tao_ema_blocks",
-            self.pool_tao_ema_blocks,
-            300,
-            216_000,
-        )?;
-        ensure_range("rank_window_days", self.rank_window_days, 7, 30)?;
         ensure_range(
             "max_long_positions_per_subnet",
             self.max_long_positions_per_subnet,
@@ -357,10 +329,10 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Makes the pending `LendingParams` live once its `apply_at` is reached, with one
-    /// `LendingParamsSet` event, and re-seeds the TWAP rings if their window changed. Runs first
-    /// in `on_initialize`, before any charge of that block, and returns whether it applied a
-    /// group. No position is touched: each one reads the new group at its next accrual.
-    pub(crate) fn apply_pending_lending_params(now: BlockNumberFor<T>, subnets: &[NetUid]) -> bool {
+    /// `LendingParamsSet` event. Runs first in `on_initialize`, before any charge of that
+    /// block, and returns whether it applied a group. No position is touched: each one reads
+    /// the new group at its next accrual.
+    pub(crate) fn apply_pending_lending_params(now: BlockNumberFor<T>) -> bool {
         let Some((new, apply_at)) = PendingLendingParams::<T>::get() else {
             return false;
         };
@@ -370,11 +342,6 @@ impl<T: Config> Pallet<T> {
         PendingLendingParams::<T>::kill();
         let old = LendingParamsStore::<T>::get();
         LendingParamsStore::<T>::put(&new);
-        if (old.twap_samples, old.twap_interval_blocks)
-            != (new.twap_samples, new.twap_interval_blocks)
-        {
-            Self::reseed_twap_rings_from_median(subnets, new.twap_samples);
-        }
         Self::deposit_event(Event::LendingParamsSet { old, new });
         true
     }
@@ -404,9 +371,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Applies every pending group other than `LendingParams` (SPEC 2.1, I26): one
-    /// `<Group>ParamsSet` event each, and the rank ring re-seed that a rank window change
-    /// requires. No position is touched. Returns whether any group was pending.
-    pub(crate) fn apply_pending_params(subnets: &[NetUid]) -> bool {
+    /// `<Group>ParamsSet` event each. No position is touched. Returns whether any group was
+    /// pending.
+    pub(crate) fn apply_pending_params() -> bool {
         let mut applied = false;
         if let Some((old, new)) = take_pending::<_, ShortParamsStore<T>, PendingShortParams<T>>() {
             applied = true;
@@ -418,9 +385,6 @@ impl<T: Config> Pallet<T> {
         }
         if let Some((old, new)) = take_pending::<_, DeregParamsStore<T>, PendingDeregParams<T>>() {
             applied = true;
-            if old.rank_window_days != new.rank_window_days {
-                Self::reseed_rank_rings_from_published(subnets, new.rank_window_days);
-            }
             Self::deposit_event(Event::DeregParamsSet { old, new });
         }
         applied
@@ -486,11 +450,10 @@ mod tests {
             (p.min_pool_tao, p.min_notional, p.deposit),
             (1_000_000_000_000, 10_000_000_000, 100_000_000)
         );
-        assert_eq!((p.twap_samples, p.twap_interval_blocks), (72, 300));
         assert_eq!(p.validate(), Ok(()));
 
         let s = ShortParams::default();
-        assert_eq!((s.stress_bps, s.open_limit_bps), (30_000, 100));
+        assert_eq!((s.cover_bps, s.open_limit_bps), (40_000, 100));
         assert_eq!(s.validate(), Ok(()));
 
         let l = LongParams::default();
@@ -506,15 +469,7 @@ mod tests {
         assert_eq!(l.validate(), Ok(()));
 
         let d = DeregParams::default();
-        assert_eq!(
-            (
-                d.zone_bps,
-                d.pool_tao_ema_blocks,
-                d.rank_window_days,
-                d.max_long_positions_per_subnet
-            ),
-            (12_500, 7_200, 30, 256)
-        );
+        assert_eq!(d.max_long_positions_per_subnet, 256);
         assert_eq!(d.validate(0, MAX_LONG_POSITIONS_CEILING), Ok(()));
         assert_eq!(d.validate(256, MAX_LONG_POSITIONS_CEILING), Ok(()));
     }
@@ -571,22 +526,6 @@ mod tests {
             v,
         );
         check_bounds(&base, "deposit", 1, (0, 10 * RAO), |p, x| p.deposit = x, v);
-        check_bounds(
-            &base,
-            "twap_samples",
-            1,
-            (3, 72),
-            |p, x| p.twap_samples = x,
-            v,
-        );
-        check_bounds(
-            &base,
-            "twap_interval_blocks",
-            1,
-            (50, 1_200),
-            |p, x| p.twap_interval_blocks = x,
-            v,
-        );
     }
 
     #[test]
@@ -666,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_tightens_only_if_it_raises_a_rate_term_or_moves_k_or_the_twap() {
+    fn a_change_tightens_only_if_it_raises_a_rate_term_or_moves_k() {
         let live = LendingParams::default();
         let tightens = |f: fn(&mut LendingParams)| {
             let mut next = live.clone();
@@ -693,11 +632,6 @@ mod tests {
         // one raises it below.
         assert!(tightens(|p| p.rate_k += 1));
         assert!(tightens(|p| p.rate_k -= 1));
-        // Any change of the TWAP window tightens.
-        assert!(tightens(|p| p.twap_samples += 1));
-        assert!(tightens(|p| p.twap_samples -= 1));
-        assert!(tightens(|p| p.twap_interval_blocks += 1));
-        assert!(tightens(|p| p.twap_interval_blocks -= 1));
         // A longer delay is not a tightening; a shorter one is, since it waits the current delay.
         assert!(!tightens(|p| p.rate_delay_blocks += 1));
         assert!(tightens(|p| p.rate_delay_blocks -= 1));
@@ -726,10 +660,10 @@ mod tests {
         let v = ShortParams::validate;
         check_bounds(
             &base,
-            "stress_bps",
+            "cover_bps",
             1,
             (10_000, 100_000),
-            |p, x| p.stress_bps = x,
+            |p, x| p.cover_bps = x,
             v,
         );
         check_bounds(
@@ -790,30 +724,6 @@ mod tests {
         let v = |p: &DeregParams| p.validate(0, MAX_LONG_POSITIONS_CEILING);
         check_bounds(
             &base,
-            "zone_bps",
-            1,
-            (10_000, 30_000),
-            |p, x| p.zone_bps = x,
-            v,
-        );
-        check_bounds(
-            &base,
-            "pool_tao_ema_blocks",
-            1,
-            (300, 216_000),
-            |p, x| p.pool_tao_ema_blocks = x,
-            v,
-        );
-        check_bounds(
-            &base,
-            "rank_window_days",
-            1,
-            (7, 30),
-            |p, x| p.rank_window_days = x,
-            v,
-        );
-        check_bounds(
-            &base,
             "max_long_positions_per_subnet",
             1,
             (0, 1_024),
@@ -826,7 +736,6 @@ mod tests {
     fn longs_cap_may_not_drop_below_a_live_count() {
         let p = DeregParams {
             max_long_positions_per_subnet: 10,
-            ..Default::default()
         };
         assert_eq!(p.validate(10, MAX_LONG_POSITIONS_CEILING), Ok(()));
         assert_eq!(

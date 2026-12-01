@@ -410,7 +410,13 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
 
-            let price: U64F64 = Self::get_moving_alpha_price(netuid);
+            // Rank by the slow price S. A subnet that has not started ranks at zero: its
+            // pool cannot buy it a price history before `start_call`.
+            let price: U64F64 = if FirstEmissionBlockNumber::<T>::contains_key(netuid) {
+                Self::get_slow_alpha_price(netuid)
+            } else {
+                U64F64::from_num(0)
+            };
 
             // If tie on price, earliest registration wins.
             if price < candidate_price

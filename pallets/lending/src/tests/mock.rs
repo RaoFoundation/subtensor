@@ -73,9 +73,11 @@ impl crate::BenchmarkHelper<AccountId> for FakePoolBenchmarkHelper {
     }
     fn setup_pool(netuid: NetUid, tao: u64, alpha: u64) {
         let netuid = u16::from(netuid);
-        remove_pool(netuid);
+        POOLS.with_borrow_mut(|pools| pools.remove(&netuid));
         set_pool(netuid, tao, alpha);
-        set_moving_price(netuid, px(tao, alpha));
+    }
+    fn set_slow_price(netuid: NetUid, slow: Price) {
+        set_slow_price(u16::from(netuid), slow);
     }
     fn fund(who: &AccountId, tao: u64) {
         credit(*who, tao);
@@ -93,7 +95,8 @@ struct PoolEntry {
     alpha: u64,
     /// Total alpha issued on the subnet (`alpha_issuance`).
     issuance: u64,
-    moving: Price,
+    /// The slow price `S`, which the runtime owns.
+    slow: Price,
 }
 
 thread_local! {
@@ -106,6 +109,8 @@ thread_local! {
     static OUT_OF_EMISSION: RefCell<BTreeSet<u16>> = const { RefCell::new(BTreeSet::new()) };
     /// TAO burned through `burn_tao`.
     static BURNED: RefCell<u64> = const { RefCell::new(0) };
+    /// TAO recycled through `recycle_tao`: the interest.
+    static RECYCLED: RefCell<u64> = const { RefCell::new(0) };
     /// Accounts whose TAO cannot move: every debit of one fails (`set_tao_frozen`).
     static FROZEN: RefCell<BTreeSet<AccountId>> = const { RefCell::new(BTreeSet::new()) };
     /// The `(coldkey, hotkey)` the pallet hotkey was registered with.
@@ -169,22 +174,15 @@ impl LendingPoolInterface<AccountId> for FakePool {
     fn subnet_limit() -> u32 {
         SUBNET_LIMIT
     }
-    fn spot_price(netuid: NetUid) -> Price {
+    fn slow_price(netuid: NetUid) -> Price {
         POOLS.with_borrow(|pools| {
             pools
                 .get(&u16::from(netuid))
-                .map_or(Price::from_bits(0), |p| price(p.tao, u128::from(p.alpha)))
+                .map_or(Price::from_bits(0), |p| p.slow)
         })
     }
     fn pool_tao(netuid: NetUid) -> u64 {
         POOLS.with_borrow(|pools| pools.get(&u16::from(netuid)).map_or(0, |p| p.tao))
-    }
-    fn moving_alpha_price(netuid: NetUid) -> Price {
-        POOLS.with_borrow(|pools| {
-            pools
-                .get(&u16::from(netuid))
-                .map_or(Price::from_bits(0), |p| p.moving)
-        })
     }
     fn subnet_alpha_in(netuid: NetUid) -> u64 {
         reserves(netuid).alpha
@@ -249,6 +247,11 @@ impl LendingPoolInterface<AccountId> for FakePool {
         BURNED.with_borrow_mut(|burned| *burned = burned.saturating_add(amount));
         Ok(amount)
     }
+    fn recycle_tao(from: &AccountId, amount: u64) -> Result<u64, DispatchError> {
+        debit(*from, amount)?;
+        RECYCLED.with_borrow_mut(|recycled| *recycled = recycled.saturating_add(amount));
+        Ok(amount)
+    }
     fn mint_and_sell(netuid: NetUid, q: u64, to: &AccountId) -> Result<u64, DispatchError> {
         let (after, paid) =
             ConstantProduct::after_sell(&reserves(netuid), q).ok_or_else(swap_error)?;
@@ -297,20 +300,20 @@ impl LendingPoolInterface<AccountId> for FakePool {
     }
 }
 
-/// Creates or replaces a live pool's reserves, keeping its moving price (zero for a new pool).
-/// A new pool's issuance is its alpha reserve.
+/// Creates or replaces a live pool's reserves, keeping its slow price. A new pool's slow price
+/// is its spot, as registration seeds it, and its issuance is its alpha reserve.
 pub fn set_pool(netuid: u16, tao: u64, alpha: u64) {
     POOLS.with_borrow_mut(|pools| {
-        let (moving, issuance) = pools
+        let (slow, issuance) = pools
             .get(&netuid)
-            .map_or((Price::from_bits(0), alpha), |p| (p.moving, p.issuance));
+            .map_or((px(tao, alpha), alpha), |p| (p.slow, p.issuance));
         pools.insert(
             netuid,
             PoolEntry {
                 tao,
                 alpha,
                 issuance,
-                moving,
+                slow,
             },
         );
     });
@@ -330,10 +333,11 @@ pub fn set_balance(who: AccountId, amount: u64) {
     });
 }
 
-/// Sets a live pool's emission moving price (`SubnetMovingPrice`).
-pub fn set_moving_price(netuid: u16, moving: Price) {
+/// Sets a live pool's slow price `S`. A position's debt is valued at it, so this moves a
+/// position's debt over its holdings without moving the pool.
+pub fn set_slow_price(netuid: u16, slow: Price) {
     POOLS.with_borrow_mut(|pools| {
-        pools.get_mut(&netuid).expect("pool exists").moving = moving;
+        pools.get_mut(&netuid).expect("pool exists").slow = slow;
     });
 }
 
@@ -366,16 +370,15 @@ pub fn burned_tao() -> u64 {
     BURNED.with_borrow(|burned| *burned)
 }
 
+/// TAO recycled through the pool's `recycle_tao` since the externalities were built: the
+/// interest every position has paid.
+pub fn recycled_tao() -> u64 {
+    RECYCLED.with_borrow(|recycled| *recycled)
+}
+
 /// The sum of every free TAO balance: holders and custody accounts.
 pub fn total_balances() -> u128 {
     BALANCES.with_borrow(|b| b.values().map(|v| u128::from(*v)).sum())
-}
-
-/// Removes a pool: the subnet is no longer live.
-pub fn remove_pool(netuid: u16) {
-    POOLS.with_borrow_mut(|pools| {
-        pools.remove(&netuid);
-    });
 }
 
 /// The price of a pool with these reserves.
@@ -392,6 +395,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     OUT_OF_EMISSION.with_borrow_mut(BTreeSet::clear);
     FROZEN.with_borrow_mut(BTreeSet::clear);
     BURNED.with_borrow_mut(|burned| *burned = 0);
+    RECYCLED.with_borrow_mut(|recycled| *recycled = 0);
     HOTKEY_OWNER.with_borrow_mut(|owner| *owner = None);
     let storage = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
@@ -403,15 +407,13 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
 
 /// Externalities with two live subnets (1 and 2) after the v1 migration.
 ///
-/// SN1: 1,000 TAO / 10,000 alpha (spot 0.1), moving price 0.08.
-/// SN2: 5,000 TAO / 10,000 alpha (spot 0.5), moving price 0.4.
+/// SN1: 1,000 TAO / 10,000 alpha, spot and slow price 0.1.
+/// SN2: 5,000 TAO / 10,000 alpha, spot and slow price 0.5.
 pub fn migrated_ext() -> sp_io::TestExternalities {
     let mut ext = new_test_ext();
     ext.execute_with(|| {
         set_pool(1, 1_000, 10_000);
-        set_moving_price(1, px(800, 10_000));
         set_pool(2, 5_000, 10_000);
-        set_moving_price(2, px(4_000, 10_000));
         Lending::on_runtime_upgrade();
     });
     ext
@@ -420,17 +422,6 @@ pub fn migrated_ext() -> sp_io::TestExternalities {
 /// Writes a change to the live `LendingParams`, as an applied setter leaves it.
 pub fn set_live_lending(change: impl FnOnce(&mut crate::params::LendingParams)) {
     crate::LendingParamsStore::<Test>::mutate(change);
-}
-
-/// Seeds both slow prices of a subnet at `price`: the TWAP ring and the SMA30 rank ring, each a
-/// full window of `price`. A short's debt reads the lower of the two and a long's the higher
-/// (SPEC 2.1), so this moves a position's debt over its holdings without moving the pool.
-pub fn seed_slow_prices(netuid: u16, price: Price) {
-    let netuid = NetUid::from(netuid);
-    let samples = crate::LendingParamsStore::<Test>::get().twap_samples;
-    crate::TwapRing::<Test>::insert(netuid, crate::prices::TwapState::seeded(price, samples));
-    crate::RankRing::<Test>::insert(netuid, crate::prices::RankState::seeded(price, 30));
-    crate::RankPrice::<Test>::insert(netuid, price);
 }
 
 /// Sets the curve of the tests of the rate (exponent 2, cap 100%: `LAUNCH` in `tests/interest.rs`)
@@ -468,4 +459,13 @@ pub fn lending_events() -> Vec<Event<Test>> {
             _ => None,
         })
         .collect()
+}
+
+/// The spot price of a live pool; zero for a subnet with none.
+pub fn spot_price(netuid: NetUid) -> Price {
+    POOLS.with_borrow(|pools| {
+        pools
+            .get(&u16::from(netuid))
+            .map_or(Price::from_bits(0), |p| price(p.tao, u128::from(p.alpha)))
+    })
 }

@@ -17,25 +17,25 @@ use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, Enabled, Error, HolderPositions, LongsEnabled, Pallet, Positions,
+    Config, Error, HolderPositions, IsShortingEnabled, LendingPoolInterface, LongsEnabled, Pallet,
+    Positions,
     math::{
         curve::{Curve, FeeRate},
         fixed::Price,
     },
     params::{DeregParams, LendingParams, LongParams, ShortParams},
     positions::{
-        coverage_need, held_against, partial_close_allowed, post_pool, priced_at, quote_close,
-        quote_grow,
+        coverage_need, held_against, partial_close_allowed, post_pool, quote_close, quote_grow,
     },
     types::{Position, Side},
 };
 
 /// The two switches and the four live parameter groups (SPEC 2.1).
-#[freeze_struct("56d71713a46dbe6")]
+#[freeze_struct("30dc28ebfc3f44f4")]
 #[derive(Clone, PartialEq, Eq, Debug, Encode, Decode, TypeInfo)]
 pub struct ParamsView {
     /// Whether shorts may be opened or increased (SPEC P1).
-    pub enabled: bool,
+    pub is_shorting_enabled: bool,
     /// Whether longs may be opened or increased (SPEC L1).
     pub longs_enabled: bool,
     pub lending: LendingParams,
@@ -44,9 +44,9 @@ pub struct ParamsView {
     pub dereg: DeregParams,
 }
 
-/// One subnet's lending market: the pool as the curve prices it, the books and the three
-/// price references. Amounts are in rao; prices are rao TAO per rao alpha.
-#[freeze_struct("a2ae438f1cdf8eb2")]
+/// One subnet's lending market: the pool as the curve prices it, the books, the live spot
+/// and the slow price. Amounts are in rao; prices are rao TAO per rao alpha.
+#[freeze_struct("ce3761547103ecb9")]
 #[derive(Clone, PartialEq, Eq, Debug, Encode, Decode, TypeInfo)]
 pub struct MarketView {
     /// The pool's TAO reserve (`SubnetTAO`).
@@ -65,10 +65,8 @@ pub struct MarketView {
     pub long_lifted_tao: u64,
     /// Live pool spot.
     pub spot: Price,
-    /// Lower median of the TWAP ring (SPEC P6).
-    pub twap: Price,
-    /// SMA of the rank ring (SPEC P13).
-    pub sma: Price,
+    /// The slow price `S`: the per-block EMA of spot that prices every short.
+    pub slow: Price,
 }
 
 /// One open position of a holder.
@@ -91,8 +89,8 @@ pub struct ShortGrowQuote {
     /// The refundable open deposit the call takes on top of the collateral; zero for an
     /// increase.
     pub deposit: u64,
-    /// The coverage need of the grown position (SPEC 1.1), which its collateral and proceeds
-    /// together must reach.
+    /// The cover of the grown position, `M * max(P, q * S)`, which its collateral and proceeds together
+    /// must reach.
     pub coverage_need: u64,
     /// The least collateral the call must bring for the grown position to be covered.
     pub min_collateral: u64,
@@ -124,7 +122,7 @@ impl<T: Config> Pallet<T> {
     pub fn params_view() -> ParamsView {
         let params = Self::params();
         ParamsView {
-            enabled: Enabled::<T>::get(),
+            is_shorting_enabled: IsShortingEnabled::<T>::get(),
             longs_enabled: LongsEnabled::<T>::get(),
             lending: params.lending,
             short: params.short,
@@ -133,10 +131,12 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// The market of `netuid`, or `None` for a subnet without price rings (not a live subnet).
+    /// The market of `netuid`, or `None` for a subnet that is not live.
     #[must_use]
     pub fn market_view(netuid: NetUid) -> Option<MarketView> {
-        let market = Self::market(netuid).ok()?;
+        let market = T::Pool::live_subnets()
+            .contains(&netuid)
+            .then(|| Self::market(netuid))?;
         Some(MarketView {
             pool_tao: market.pool.tao,
             pool_alpha: market.pool.alpha,
@@ -145,9 +145,8 @@ impl<T: Config> Pallet<T> {
             synthetic_outstanding: market.short_book,
             long_locked_alpha: market.long_book,
             long_lifted_tao: market.long_debt,
-            spot: market.refs.spot,
-            twap: market.refs.twap,
-            sma: market.refs.sma,
+            spot: T::Curve::spot(&market.pool),
+            slow: market.slow,
         })
     }
 
@@ -211,7 +210,7 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let params = Self::params();
         ensure!(q > 0, Error::<T>::InvalidAmount);
-        let market = Self::market(netuid)?;
+        let market = Self::market(netuid);
         ensure!(
             market.pool.tao >= params.lending.min_pool_tao,
             Error::<T>::PoolTooShallow
@@ -219,7 +218,7 @@ impl<T: Config> Pallet<T> {
         Self::ensure_in_emission_set(netuid)?;
         Self::ensure_flow(side, netuid, q, opening, &market, &params, now)?;
 
-        let (pos, charge) = held.settle(&market.refs, &params.lending.rate_curve(), now);
+        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
         let (after, proceeds) = quote_grow::<T>(side, &market.pool, q)?;
         ensure!(proceeds > 0, Error::<T>::InvalidAmount);
         ensure!(
@@ -228,29 +227,22 @@ impl<T: Config> Pallet<T> {
         );
         let leg = pos.leg.grown(q, proceeds);
         ensure!(
-            leg.notional(market.refs.twap) >= params.lending.min_notional,
+            leg.notional(market.slow) >= params.lending.min_notional,
             Error::<T>::BelowMinNotional
         );
         let book_after = market
             .book(side)
             .checked_add(q)
             .ok_or(Error::<T>::Overflow)?;
-        let post = post_pool(after, charge.amount);
-        let need = coverage_need::<T::Curve>(
-            &leg,
-            book_after,
-            &post,
-            &priced_at::<T::Curve>(market.refs, &post),
-            &params,
-        )
-        .ok_or(Error::<T>::CoverageNotMet)?;
+        let need = coverage_need::<T::Curve>(&leg, book_after, &after, market.slow, &params)
+            .ok_or(Error::<T>::CoverageNotMet)?;
         Ok(ShortGrowQuote {
             proceeds,
             interest: charge.amount,
             deposit: if opening { params.lending.deposit } else { 0 },
             coverage_need: need,
             min_collateral: need.saturating_sub(held_against(pos.collateral, &leg)),
-            spot_after: T::Curve::spot(&post),
+            spot_after: T::Curve::spot(&after),
         })
     }
 
@@ -268,8 +260,8 @@ impl<T: Config> Pallet<T> {
         ensure!(alpha > 0, Error::<T>::InvalidAmount);
         let now = frame_system::Pallet::<T>::block_number();
         let params = Self::params();
-        let market = Self::market(netuid)?;
-        let (pos, charge) = held.settle(&market.refs, &params.lending.rate_curve(), now);
+        let market = Self::market(netuid);
+        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
         let full = alpha == pos.leg.alpha();
         let quote = quote_close::<T>(&pos.leg, &market.pool, alpha, pos.collateral, u64::MAX)?;
         if !full {
@@ -279,14 +271,8 @@ impl<T: Config> Pallet<T> {
                 .book(side)
                 .checked_sub(alpha)
                 .ok_or(Error::<T>::Overflow)?;
-            let post = post_pool(quote.after, charge.amount.saturating_add(quote.repaid));
-            let need = coverage_need::<T::Curve>(
-                &leg,
-                book,
-                &post,
-                &priced_at::<T::Curve>(market.refs, &post),
-                &params,
-            );
+            let post = post_pool(quote.after, quote.repaid);
+            let need = coverage_need::<T::Curve>(&leg, book, &post, market.slow, &params);
             ensure!(
                 partial_close_allowed(need, &pos, collateral, &leg),
                 Error::<T>::CoverageNotMet

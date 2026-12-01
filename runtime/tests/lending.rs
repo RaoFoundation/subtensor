@@ -1,5 +1,5 @@
-//! `pallet_lending` in the real runtime: the genesis and upgrade initialisation, the
-//! registration hook, shorts end to end, the `Lending` proxy type and the runtime API.
+//! `pallet_lending` in the real runtime: the genesis and upgrade initialisation, the slow
+//! price of a new subnet, shorts end to end, the `Lending` proxy type and the runtime API.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -27,8 +27,8 @@ use pallet_lending::{
 use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV1;
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, Owner, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetEmissionEnabled, SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubtokenEnabled,
-    TotalStake,
+    SubnetEmissionEnabled, SubnetMechanism, SubnetMovingPrice, SubnetSlowPrice, SubnetTAO,
+    SubtokenEnabled, TotalStake,
 };
 use pallet_subtensor_proxy::LastCallResult;
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer, balancer::Balancer};
@@ -78,10 +78,10 @@ fn live_subnets() -> Vec<NetUid> {
     <Pool as LendingPoolInterface<AccountId>>::live_subnets()
 }
 
-/// A dynamic subnet with a weighted pool of `tao` / `alpha` backed by the subnet account, and
-/// an emission EMA price of `moving` (the pool's spot if `None`). It is in the emission set,
-/// where alone a short may open or grow.
-fn pool_subnet(netuid: u16, tao: u64, alpha: u64, moving: Option<f64>) -> NetUid {
+/// A dynamic subnet with a weighted pool of `tao` / `alpha` backed by the subnet account, its
+/// slow price and its emission EMA price at the pool's spot. It is in the emission set, where
+/// alone a short may open or grow.
+fn pool_subnet(netuid: u16, tao: u64, alpha: u64) -> NetUid {
     let netuid = NetUid::from(netuid);
     SubtensorModule::init_new_network(netuid, 100);
     SubnetMechanism::<Runtime>::insert(netuid, 1u16);
@@ -100,13 +100,11 @@ fn pool_subnet(netuid: u16, tao: u64, alpha: u64, moving: Option<f64>) -> NetUid
     );
     PalSwapInitialized::<Runtime>::insert(netuid, true);
     FeeRate::<Runtime>::insert(netuid, 33);
-    let price = match moving {
-        Some(price) => I96F32::saturating_from_num(price),
-        None => I96F32::saturating_from_num(<Pool as LendingPoolInterface<AccountId>>::spot_price(
-            netuid,
-        )),
-    };
-    SubnetMovingPrice::<Runtime>::insert(netuid, price);
+    SubtensorModule::seed_slow_price(netuid);
+    SubnetMovingPrice::<Runtime>::insert(
+        netuid,
+        I96F32::saturating_from_num(SubtensorModule::get_slow_alpha_price(netuid)),
+    );
     netuid
 }
 
@@ -120,12 +118,12 @@ fn forget_lending() {
     );
     Owner::<Runtime>::remove(Lending::pallet_hotkey_account());
     assert_eq!(Lending::on_chain_storage_version(), StorageVersion::new(0));
-    assert!(Api::market(NetUid::from(1)).is_none());
+    assert!(!pallet_lending::migrations::has_run::<Runtime>());
 }
 
 fn default_params() -> ParamsView {
     ParamsView {
-        enabled: false,
+        is_shorting_enabled: false,
         longs_enabled: false,
         lending: LendingParams::default(),
         short: ShortParams::default(),
@@ -134,30 +132,15 @@ fn default_params() -> ParamsView {
     }
 }
 
-/// Every live subnet has a market whose TWAP is the pool's spot and whose SMA is the
-/// emission EMA price, the only seed the migration may read (SPEC I25).
-fn assert_seeded(subnets: &[NetUid]) {
-    assert!(!subnets.is_empty());
-    for netuid in subnets.iter().copied() {
-        let market = Api::market(netuid).expect("rings seeded");
-        assert_eq!(
-            market.twap,
-            <Pool as LendingPoolInterface<AccountId>>::spot_price(netuid)
-        );
-        assert_eq!(
-            market.sma,
-            <Pool as LendingPoolInterface<AccountId>>::moving_alpha_price(netuid)
-        );
-        assert_eq!(market.spot, market.twap);
-    }
-}
-
-/// A chain with lending enabled by root and one deep subnet; Alice holds 100,000 TAO.
+/// A chain with shorting enabled by root and one deep subnet; Alice holds 100,000 TAO.
 fn enabled_market() -> NetUid {
-    let netuid = pool_subnet(7, POOL_TAO, POOL_ALPHA, None);
+    let netuid = pool_subnet(7, POOL_TAO, POOL_ALPHA);
     forget_lending();
     MigrateToV1::<Runtime>::on_runtime_upgrade();
-    assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+    assert_ok!(Lending::set_is_shorting_enabled(
+        RuntimeOrigin::root(),
+        true
+    ));
     fund(&alice(), START);
     netuid
 }
@@ -182,9 +165,8 @@ fn proxied(delegate: &AccountId, real: &AccountId, call: RuntimeCall) -> Result<
 #[test]
 fn genesis_starts_with_lending_initialised_and_disabled() {
     new_test_ext().execute_with(|| {
-        assert_eq!(Lending::on_chain_storage_version(), StorageVersion::new(1));
+        assert_eq!(Lending::on_chain_storage_version(), StorageVersion::new(2));
         assert_eq!(Api::params(), default_params());
-        assert_seeded(&live_subnets());
         assert_eq!(
             Owner::<Runtime>::get(Lending::pallet_hotkey_account()),
             Lending::pallet_account()
@@ -198,14 +180,12 @@ fn genesis_starts_with_lending_initialised_and_disabled() {
 }
 
 #[test]
-fn migration_initialises_every_live_subnet_and_runs_once() {
+fn migration_initialises_lending_and_runs_once() {
     new_test_ext().execute_with(|| {
-        pool_subnet(2, POOL_TAO, POOL_ALPHA, Some(0.25));
-        pool_subnet(3, 7_000 * RAO, 90_000 * RAO, Some(0.05));
-        pool_subnet(9, 120_000 * RAO, 40_000 * RAO, Some(2.5));
+        pool_subnet(2, POOL_TAO, POOL_ALPHA);
+        pool_subnet(3, 7_000 * RAO, 90_000 * RAO);
+        pool_subnet(9, 120_000 * RAO, 40_000 * RAO);
         forget_lending();
-        let subnets = live_subnets();
-        assert!(subnets.len() >= 4);
 
         #[cfg(feature = "try-runtime")]
         let state = MigrateToV1::<Runtime>::pre_upgrade().expect("pre_upgrade");
@@ -217,43 +197,37 @@ fn migration_initialises_every_live_subnet_and_runs_once() {
         assert_eq!(
             weight,
             db.writes(1)
-                .saturating_add(SubstrateWeight::<Runtime>::migrate_to_v1(
-                    subnets.len() as u32
-                ))
+                .saturating_add(SubstrateWeight::<Runtime>::migrate_to_v1())
         );
-        assert_eq!(Lending::on_chain_storage_version(), StorageVersion::new(1));
+        assert_eq!(Lending::on_chain_storage_version(), StorageVersion::new(2));
         assert_eq!(Api::params(), default_params());
-        assert_seeded(&subnets);
         assert_eq!(
             Owner::<Runtime>::get(Lending::pallet_hotkey_account()),
             Lending::pallet_account()
         );
 
-        // A second run reads the version and changes nothing: not the switch root has set
-        // since, not the rings (the pools and their EMA prices have moved).
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
-        let before: Vec<_> = subnets.iter().map(|netuid| Api::market(*netuid)).collect();
-        for netuid in subnets.iter().copied() {
-            SubnetMovingPrice::<Runtime>::insert(netuid, I96F32::saturating_from_num(9));
-        }
+        // A second run reads its marker and changes nothing: not the switch root has set
+        // since.
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         #[cfg(feature = "try-runtime")]
         let state = MigrateToV1::<Runtime>::pre_upgrade().expect("pre_upgrade");
         assert_eq!(MigrateToV1::<Runtime>::on_runtime_upgrade(), db.reads(1));
         #[cfg(feature = "try-runtime")]
         MigrateToV1::<Runtime>::post_upgrade(state).expect("post_upgrade");
-        let after: Vec<_> = subnets.iter().map(|netuid| Api::market(*netuid)).collect();
-        assert_eq!(after, before);
-        assert!(Api::params().enabled);
+        assert!(Api::params().is_shorting_enabled);
     });
 }
 
 /// The runtime's own upgrade path (the `Migrations` tuple and the pallet hooks) initialises
-/// lending on a chain that has none.
+/// lending on a chain that has none and gives every live subnet a slow price.
 #[test]
 fn runtime_upgrade_initialises_lending() {
     new_test_ext().execute_with(|| {
-        pool_subnet(2, POOL_TAO, POOL_ALPHA, Some(0.25));
-        pool_subnet(3, 7_000 * RAO, 90_000 * RAO, Some(0.05));
+        pool_subnet(2, POOL_TAO, POOL_ALPHA);
+        pool_subnet(3, 7_000 * RAO, 90_000 * RAO);
         forget_lending();
 
         // FRAME stamps the storage version of a pallet with no storage before any migration
@@ -261,13 +235,12 @@ fn runtime_upgrade_initialises_lending() {
         let weight: Weight = Executive::execute_on_runtime_upgrade();
         assert!(weight.any_gt(Weight::zero()));
 
-        assert_eq!(Lending::on_chain_storage_version(), StorageVersion::new(1));
+        assert_eq!(Lending::on_chain_storage_version(), StorageVersion::new(2));
         assert!(pallet_lending::migrations::has_run::<Runtime>());
         assert_eq!(Api::params(), default_params());
-        // The historic subtensor migrations that run after it on this genesis state reset the
-        // test pools, so the rings are checked against what the migration read.
+        assert!(!live_subnets().is_empty());
         for netuid in live_subnets() {
-            assert!(Lending::price_refs(netuid).is_ok());
+            assert!(SubnetSlowPrice::<Runtime>::contains_key(netuid));
         }
         assert_eq!(
             Owner::<Runtime>::get(Lending::pallet_hotkey_account()),
@@ -281,10 +254,11 @@ fn runtime_upgrade_initialises_lending() {
 }
 
 #[test]
-fn registered_subnet_gets_price_rings() {
+fn registered_subnet_starts_its_slow_price_at_spot() {
     new_test_ext().execute_with(|| {
         let netuid = SubtensorModule::get_next_netuid();
         assert!(Api::market(netuid).is_none());
+        assert!(!SubnetSlowPrice::<Runtime>::contains_key(netuid));
         let lock = SubtensorModule::get_network_lock_cost().to_u64();
         fund(&alice(), lock + RAO);
         assert_ok!(SubtensorModule::register_network(
@@ -292,10 +266,9 @@ fn registered_subnet_gets_price_rings() {
             bob()
         ));
         assert!(live_subnets().contains(&netuid));
-        let market = Api::market(netuid).expect("registration seeds the rings");
-        // Both rings start at the new pool's own price.
-        assert_eq!(market.twap, market.spot);
-        assert_eq!(market.sma, market.spot);
+        let market = Api::market(netuid).expect("a live subnet has a market");
+        assert_eq!(SubnetSlowPrice::<Runtime>::get(netuid), Some(market.spot));
+        assert_eq!(market.slow, market.spot);
         assert!(market.pool_tao > 0);
     });
 }
@@ -303,7 +276,7 @@ fn registered_subnet_gets_price_rings() {
 #[test]
 fn short_opens_and_closes_at_the_quoted_amounts() {
     new_test_ext().execute_with(|| {
-        let netuid = pool_subnet(7, POOL_TAO, POOL_ALPHA, None);
+        let netuid = pool_subnet(7, POOL_TAO, POOL_ALPHA);
         forget_lending();
         MigrateToV1::<Runtime>::on_runtime_upgrade();
         fund(&alice(), START);
@@ -312,17 +285,20 @@ fn short_opens_and_closes_at_the_quoted_amounts() {
         // Disabled until root enables it; nobody else can.
         assert_noop!(
             Lending::open_short(RuntimeOrigin::signed(alice()), netuid, q, 5_000 * RAO, 0),
-            pallet_lending::Error::<Runtime>::Disabled
+            pallet_lending::Error::<Runtime>::ShortingDisabled
         );
         assert_eq!(
             Api::quote_open_short(netuid, q),
-            Err(pallet_lending::Error::<Runtime>::Disabled.into())
+            Err(pallet_lending::Error::<Runtime>::ShortingDisabled.into())
         );
         assert_noop!(
-            Lending::set_enabled(RuntimeOrigin::signed(alice()), true),
+            Lending::set_is_shorting_enabled(RuntimeOrigin::signed(alice()), true),
             DispatchError::BadOrigin
         );
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
 
         // A subnet out of the emission set takes no new short, and the quote says so.
         SubnetEmissionEnabled::<Runtime>::insert(netuid, false);
@@ -535,11 +511,13 @@ fn lending_proxy_manages_positions_and_nothing_else() {
             proxied(
                 &bob(),
                 &alice(),
-                RuntimeCall::Lending(pallet_lending::Call::set_enabled { enabled: false })
+                RuntimeCall::Lending(pallet_lending::Call::set_is_shorting_enabled {
+                    enabled: false
+                })
             )
             .is_err()
         );
-        assert!(Api::params().enabled);
+        assert!(Api::params().is_shorting_enabled);
 
         // A staking proxy cannot touch the position.
         assert_ok!(Proxy::add_proxy(
@@ -572,7 +550,7 @@ fn runtime_api_views_report_the_state() {
     new_test_ext().execute_with(|| {
         let netuid = enabled_market();
         let mut expected = default_params();
-        expected.enabled = true;
+        expected.is_shorting_enabled = true;
         assert_eq!(Api::params(), expected);
 
         let market = Api::market(netuid).expect("market");
@@ -587,9 +565,10 @@ fn runtime_api_views_report_the_state() {
             ),
             (0, 0, 0)
         );
+        assert_eq!(market.slow, market.spot);
         assert_eq!(
-            market.spot,
-            <Pool as LendingPoolInterface<AccountId>>::spot_price(netuid)
+            market.slow,
+            <Pool as LendingPoolInterface<AccountId>>::slow_price(netuid)
         );
         assert_eq!(Api::market(NetUid::from(4_000)), None);
 
@@ -610,7 +589,7 @@ fn runtime_api_views_report_the_state() {
         );
         assert_eq!(
             Api::quote_open_short(NetUid::from(4_000), RAO),
-            Err(pallet_lending::Error::<Runtime>::PriceRingMissing.into())
+            Err(pallet_lending::Error::<Runtime>::PoolTooShallow.into())
         );
 
         // With a short open: an increase and a partial close are quoted and execute at the

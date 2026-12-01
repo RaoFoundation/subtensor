@@ -503,8 +503,9 @@ impl<T: Config> Pallet<T> {
             weight.saturating_accrue(db_weight.writes(1));
         }
 
-        // The pool has its first reserves: lending seeds the subnet's price rings from them.
-        weight.saturating_accrue(T::Lending::on_subnet_registered(netuid_to_register));
+        // The pool has its first reserves: the slow price starts at its spot price.
+        Self::seed_slow_price(netuid_to_register);
+        weight.saturating_accrue(db_weight.reads_writes(3, 1));
 
         // --- 8. Add the identity if it exists
         if let Some(identity_value) = identity {

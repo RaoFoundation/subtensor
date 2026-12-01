@@ -15,19 +15,24 @@ The generators write the vectors the Rust differential tests in `../src/tests/go
     python3 gen_golden_v21.py                              # ../src/tests/golden/v21.json
     python3 gen_golden.py ../src/tests/golden/math.json
 
-`gen_golden_v21.py` (from `v21`) writes three sections and exits nonzero unless every row agrees with
+`gen_golden_v21.py` (from `v21`) writes four sections and exits nonzero unless every row agrees with
 `v21.core`; it prints the row counts and the mismatches:
 
   * `rate`: `rate(apr, k, cap, floor, num, den)`, 3,264 rows: `apr` 1, 2,000 and 10,000 x `k` 1..8 x `cap`
     2,000 to 1,000,000 x 12 operand pairs x the floor off and on. The floor-on rows are the final rate (floor at
-    `apr`, SPEC 2.1); the floor-off rows are the pure curve `min(cap, apr × u^k)`.
+    `apr`); the floor-off rows are the pure curve `min(cap, apr × u^k)`.
   * `rate_edge`: the final rate on edge operands, 1,857 rows: zeros for every exponent, the cap reached at each
     step and missed by one, `u` up to 100 on the launch curve, small and wide random operands, and the top of `u128`.
-  * `coverage`: the short coverage need with `ref = max(spot, SMA30_rank)`, 540 rows. Each pool, book and
-    SMA appears with three TWAP medians (above, between and below spot and SMA) and one need.
   * `accrual`: due and remainder after `n` blocks at the rate, 400 rows, half shorts
-    (`num = ⌊q × TWAP_median⌋`, `den = C + P`) and half longs (`num = D`, `den = ⌊A × TWAP_median⌋ + C`).
-    The floor binds in 171 rows.
+    (`num = ⌊q × S⌋`, `den = C + P`) and half longs (`num = D`, `den = ⌊A × S⌋ + C`).
+  * `default`: 48 whole-model runs of a short to its default: every charge, the residual alpha, the proceeds
+    to the pool, the deposit and the interest burned.
+
+v2.2 has one slow price `S` per subnet and burns interest. The model is v2.1 (a TWAP median and an SMA30,
+interest paid to the pool), so the generator sets both of the model's prices to `S` and takes the interest
+back out of the model's pool TAO. The per-position short cover of v2.2,
+`C + P ≥ ⌈max(P, ⌊q × S⌋) × cover_bps / 10⁴⌉`, is not in the model: the whole-book `coverage` section of v2.1
+(540 rows) is gone and the rule is pinned by the unit tests of `../src/math/coverage.rs`.
 
 The rate floor is `apr` itself (SPEC 2.1); there is no separate floor parameter. The model's `rate_floor`
 switch applies it: off, a position with no debt pays 0 and the rate is the pure curve; on, it pays at least

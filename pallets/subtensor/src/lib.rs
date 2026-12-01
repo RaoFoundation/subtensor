@@ -266,6 +266,11 @@ pub const BASKET_DIVIDEND_MINT_IMPACT_BPS: u64 = 200;
 /// the capital behind it — against arbitrage for several half-lives.
 pub const BASKET_FAST_EMA_HALF_LIFE_BLOCKS: u64 = 600;
 
+/// Shortest settable [`SlowPriceTimeConstant`]: 1 day of blocks.
+pub const MIN_SLOW_PRICE_TIME_CONSTANT: u64 = 7_200;
+/// Longest settable [`SlowPriceTimeConstant`]: 90 days of blocks.
+pub const MAX_SLOW_PRICE_TIME_CONSTANT: u64 = 648_000;
+
 pub struct SubtensorDustRemoval<T>(PhantomData<T>);
 impl<T> frame_support::traits::OnUnbalanced<pallet_balances::CreditOf<T, ()>>
     for SubtensorDustRemoval<T>
@@ -1608,6 +1613,12 @@ pub mod pallet {
         I96F32::saturating_from_num(0.000003)
     }
 
+    /// Default time constant of the slow price: 7 days.
+    #[pallet::type_value]
+    pub fn DefaultSlowPriceTimeConstant<T: Config>() -> u64 {
+        50_400
+    }
+
     /// Default subnet moving price.
     #[pallet::type_value]
     pub fn DefaultMovingPrice<T: Config>() -> I96F32 {
@@ -2103,6 +2114,21 @@ pub mod pallet {
     #[pallet::storage]
     pub type SubnetFastMovingPrice<T: Config> =
         StorageMap<_, Identity, NetUid, U64F64, OptionQuery>;
+
+    /// MAP ( netuid ) --> slow price S | A per-block EMA of the subnet's spot price (TAO per
+    /// alpha, unclamped): `S += (spot - S) / tau`, with `tau` =
+    /// [`SlowPriceTimeConstant`] blocks (`Pallet::slow_price_step`). Seeded at the spot
+    /// price when the subnet is registered, stepped right after [`SubnetMovingPrice`] for
+    /// every live subnet and removed with the subnet. It ranks subnets for deregistration and
+    /// is the one price lending reads; emission keeps [`SubnetMovingPrice`].
+    #[pallet::storage]
+    pub type SubnetSlowPrice<T: Config> = StorageMap<_, Identity, NetUid, U64F64, OptionQuery>;
+
+    /// ITEM ( tau ) -- time constant of [`SubnetSlowPrice`] in blocks, within
+    /// [`MIN_SLOW_PRICE_TIME_CONSTANT`] and [`MAX_SLOW_PRICE_TIME_CONSTANT`].
+    #[pallet::storage]
+    pub type SlowPriceTimeConstant<T> =
+        StorageValue<_, u64, ValueQuery, DefaultSlowPriceTimeConstant<T>>;
 
     /// MAP ( netuid ) --> root_prop | The subnet root proportion.
     #[pallet::storage]

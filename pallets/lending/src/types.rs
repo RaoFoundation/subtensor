@@ -8,7 +8,6 @@ use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::NetUid;
 
 use crate::math::{
-    PriceRefs,
     curve::PoolState,
     default::{ChargePolicy, Launch},
     fixed::{Price, mul_price_floor},
@@ -139,34 +138,31 @@ impl Leg {
         }
     }
 
-    /// The interest notional (SPEC 1.2): `floor(q * TWAP_median)` for a short, the debt for a
-    /// long.
+    /// The debt interest accrues on: `floor(q * S)` for a short, at the slow price `S`; `D` for
+    /// a long.
     #[must_use]
-    pub fn notional(&self, twap: Price) -> u64 {
+    pub fn notional(&self, slow: Price) -> u64 {
         match *self {
-            Leg::Short { minted, .. } => short_notional(minted, twap),
+            Leg::Short { minted, .. } => short_notional(minted, slow),
             Leg::Long { debt, .. } => debt,
         }
     }
 
     /// The two terms of `u`, the debt over the holdings the rate curve reads (SPEC section 1
-    /// item 2, 7.1 item 4), with `collateral` the position's `C`. The alpha is valued at the
-    /// slow price, the one of the TWAP median and the 30-day rank SMA that makes `u` smaller:
-    /// a short has `floor(q * min(TWAP_median, SMA30_rank))` over `C + P`, a long has `D` over
-    /// `floor(A * max(TWAP_median, SMA30_rank)) + C`. The notional interest accrues on stays at
-    /// the TWAP median ([`Leg::notional`]).
+    /// item 2, 7.1 item 4), with `collateral` the position's `C` and the alpha valued at the
+    /// slow price `S`: a short has `floor(q * S)` over `C + P`, a long has `D` over
+    /// `floor(A * S) + C`.
     #[must_use]
-    pub fn debt_over_holdings(&self, collateral: u64, refs: &PriceRefs) -> (u128, u128) {
+    pub fn debt_over_holdings(&self, collateral: u64, slow: Price) -> (u128, u128) {
         let collateral = u128::from(collateral);
         match *self {
-            Leg::Short { minted, proceeds } => (
-                u128::from(mul_price_floor(minted, refs.twap.min(refs.sma))),
+            Leg::Short { proceeds, .. } => (
+                u128::from(self.notional(slow)),
                 collateral.saturating_add(u128::from(proceeds)),
             ),
             Leg::Long { locked_alpha, debt } => (
                 u128::from(debt),
-                u128::from(mul_price_floor(locked_alpha, refs.twap.max(refs.sma)))
-                    .saturating_add(collateral),
+                u128::from(mul_price_floor(locked_alpha, slow)).saturating_add(collateral),
             ),
         }
     }
@@ -201,7 +197,7 @@ pub struct Accrual<BlockNumber> {
     pub last_accrued: BlockNumber,
     /// Fraction of a rao carried to the next accrual (see `math::interest::accrue`).
     pub remainder: u128,
-    /// Interest accrued but not yet charged to the pool (the model's `due`).
+    /// Interest accrued but not yet charged (the model's `due`).
     pub due: u64,
 }
 
@@ -238,8 +234,8 @@ pub struct Position<BlockNumber> {
 /// One interest charge: what an accrual takes from the collateral, and the rate it accrued at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Charge {
-    /// What the charge takes from the position, in rao TAO, which the caller moves to the
-    /// pool: `min(due, C)` under the launch policy (`math::default`).
+    /// What the charge takes from the position, in rao TAO, which the caller burns:
+    /// `min(due, C)` under the launch policy (`math::default`).
     pub amount: u64,
     /// The yearly rate in bps the accrual read from the position (SPEC I23).
     pub rate_bps: u32,
@@ -247,19 +243,18 @@ pub struct Charge {
 
 impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
     /// The yearly rate in bps of the position as it stands (SPEC section 1 item 2): the curve
-    /// at its debt over its holdings, the alpha valued at the slow price of `refs`.
+    /// at its debt over its holdings, the alpha valued at the slow price.
     #[must_use]
-    pub fn rate_bps(&self, refs: &PriceRefs, curve: &RateCurve) -> u32 {
-        let (debt, holdings) = self.leg.debt_over_holdings(self.collateral, refs);
+    pub fn rate_bps(&self, slow: Price, curve: &RateCurve) -> u32 {
+        let (debt, holdings) = self.leg.debt_over_holdings(self.collateral, slow);
         curve.rate(debt, holdings)
     }
 
     /// Charge-on-touch settlement (SPEC section 1 item 2, P15): reads the rate from the position
     /// as stored, before anything changes it, accrues interest at that rate on the leg's notional
-    /// (at the TWAP median) up to `now`, then takes what is due from the sources the launch
+    /// (at the slow price) up to `now`, then takes what is due from the sources the launch
     /// charge policy names (`math::default`: `min(due, collateral)` from the collateral).
-    /// Returns the settled position and the charge, which the caller moves to the pool at
-    /// commit (pool-internal, not flow).
+    /// Returns the settled position and the charge, which the caller burns at commit.
     ///
     /// The rate is read here and nowhere else, so whatever the caller does to the position
     /// next (a top-up, a resize) changes the rate only from this block on, and a
@@ -268,8 +263,8 @@ impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
     /// Settling never defaults a position: interest the sources cannot pay stays in
     /// `accrual.due`, and only the scheduled charge acts on it (`interest`).
     #[must_use]
-    pub fn settle(self, refs: &PriceRefs, curve: &RateCurve, now: BlockNumber) -> (Self, Charge) {
-        self.settle_with::<Launch>(refs, curve, now)
+    pub fn settle(self, slow: Price, curve: &RateCurve, now: BlockNumber) -> (Self, Charge) {
+        self.settle_with::<Launch>(slow, curve, now)
     }
 
     /// [`Self::settle`] under the charge policy `P`. The pallet runs `Launch`; the tests also
@@ -277,16 +272,16 @@ impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
     #[must_use]
     pub fn settle_with<P: ChargePolicy>(
         self,
-        refs: &PriceRefs,
+        slow: Price,
         curve: &RateCurve,
         now: BlockNumber,
     ) -> (Self, Charge) {
         let now_blocks: u64 = now.unique_saturated_into();
         let last: u64 = self.accrual.last_accrued.unique_saturated_into();
         let elapsed = now_blocks.saturating_sub(last);
-        let rate_bps = self.rate_bps(refs, curve);
+        let rate_bps = self.rate_bps(slow, curve);
         let owed = accrue(
-            self.leg.notional(refs.twap),
+            self.leg.notional(slow),
             rate_bps,
             elapsed,
             self.accrual.remainder,
@@ -330,36 +325,14 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     }
 }
 
-/// Cumulative interest of one subnet (SPEC I19).
-#[freeze_struct("6559790839bae251")]
-#[derive(
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    Debug,
-    Encode,
-    Decode,
-    DecodeWithMemTracking,
-    MaxEncodedLen,
-    TypeInfo,
-)]
-pub struct InterestTotal {
-    /// Σ interest taken from the collateral of the subnet's positions, in rao.
-    pub charged: u128,
-    /// Σ rise of the pool's TAO reserve measured across those credits, in rao.
-    pub to_pool: u128,
-}
-
 /// One subnet's state at the start of an operation, read once and then used for every gate and
 /// quote of that operation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Market {
     /// Live pool reserves (`SubnetTAO`, `SubnetAlphaIn`).
     pub pool: PoolState,
-    /// The three price references (SPEC 1.1, P6, P13).
-    pub refs: PriceRefs,
+    /// The slow price `S`.
+    pub slow: Price,
     /// `SyntheticOutstanding`: the short book `Q`.
     pub short_book: u64,
     /// `LongLockedAlpha`: the long book, alpha held by all longs.

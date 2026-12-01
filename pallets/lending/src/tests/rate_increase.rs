@@ -1,5 +1,5 @@
 //! The delay of a tightening (SPEC 2.1, I26): a `set_lending_params` call that raises the base
-//! APR or the cap, changes the exponent or the TWAP ring, or shortens `rate_delay_blocks` writes
+//! APR or the cap, changes the exponent, or shortens `rate_delay_blocks` writes
 //! the whole new `LendingParams` to `PendingLendingParams`, due the delay live at the call (so a
 //! shortening waits the delay it replaces). Any other call, a lengthening of the delay included,
 //! is live from the next block, and a later call replaces whatever is pending. No setter touches
@@ -14,7 +14,7 @@ use subtensor_runtime_common::NetUid;
 use super::interest::{Curve, model_accrue, model_rate};
 use super::mock::*;
 use crate::{
-    Error, Event, LendingParamsStore, PendingLendingParams, Positions,
+    Error, Event, LendingParamsStore, LendingPoolInterface, PendingLendingParams, Positions,
     math::fixed::Price,
     params::{LendingParams, RAO},
     types::{Leg, Position, Side},
@@ -42,7 +42,10 @@ fn launch() -> sp_io::TestExternalities {
     let mut ext = migrated_ext();
     ext.execute_with(|| {
         set_pool(SN1, tao(5_000), tao(50_000));
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         set_balance(ALICE, tao(2_000));
     });
     ext
@@ -52,10 +55,10 @@ fn origin() -> RuntimeOrigin {
     RuntimeOrigin::signed(ALICE)
 }
 
-/// A short of 200 alpha (about 20 TAO of notional) holding 60 TAO of collateral: `u` near
+/// A short of 200 alpha (about 20 TAO of notional) holding 65 TAO of collateral: `u` near
 /// 0.25, where the rate is the base APR.
 fn open_short() -> DispatchResult {
-    Lending::open_short(origin(), sn1(), tao(200), tao(60), 0)
+    Lending::open_short(origin(), sn1(), tao(200), tao(65), 0)
 }
 
 fn position() -> Position<u64> {
@@ -80,10 +83,9 @@ fn value_at(alpha: u64, price: Price) -> u64 {
     u64::try_from((u128::from(alpha) * price.to_bits()) >> 64).expect("fits")
 }
 
-/// The notional of a short: `floor(q * TWAP median)`.
+/// The notional of a short: `floor(q * S)`.
 fn notional(pos: &Position<u64>) -> u64 {
-    pos.leg
-        .notional(Lending::price_refs(sn1()).expect("rings are seeded").twap)
+    pos.leg.notional(FakePool::slow_price(sn1()))
 }
 
 /// The rate curve of a group, as the model reads it.
@@ -95,16 +97,14 @@ fn as_curve(params: &LendingParams) -> Curve {
     )
 }
 
-/// The rate of the stored short on `params`' curve: its `floor(q * min(TWAP, SMA30)) / (C + P)`
-/// (SPEC 2.1).
+/// The rate of the stored short on `params`' curve: its `floor(q * S) / (C + P)`.
 fn rate_on(params: &LendingParams, pos: &Position<u64>) -> u32 {
     let Leg::Short { minted, proceeds } = pos.leg else {
         panic!("a short")
     };
-    let refs = Lending::price_refs(sn1()).expect("rings are seeded");
     model_rate(
         as_curve(params),
-        u128::from(value_at(minted, refs.twap.min(refs.sma))),
+        u128::from(value_at(minted, FakePool::slow_price(sn1()))),
         u128::from(pos.collateral) + u128::from(proceeds),
     )
 }
@@ -115,8 +115,8 @@ fn charges() -> Vec<(u64, u32)> {
         .into_iter()
         .filter_map(|event| match event {
             Event::InterestCharged {
-                to_pool, rate_bps, ..
-            } => Some((to_pool, rate_bps)),
+                burned, rate_bps, ..
+            } => Some((burned, rate_bps)),
             _ => None,
         })
         .collect()
@@ -310,7 +310,7 @@ fn only_the_listed_changes_are_tightenings() {
     // A shorter delay than the launch one keeps the run short: the tightenings wait 50 blocks.
     const WAIT: u32 = 50;
     type Change = (fn(&mut LendingParams), bool);
-    let cases: [Change; 12] = [
+    let cases: [Change; 10] = [
         (|p: &mut LendingParams| p.apr_bps = 1_999, false),
         (|p: &mut LendingParams| p.rate_cap_bps = 19_999, false),
         (|p: &mut LendingParams| p.apr_bps = 2_001, true),
@@ -324,8 +324,6 @@ fn only_the_listed_changes_are_tightenings() {
         ),
         (|p: &mut LendingParams| p.min_notional = 2 * RAO, false),
         (|p: &mut LendingParams| p.deposit = RAO, false),
-        (|p: &mut LendingParams| p.twap_samples = 71, true),
-        (|p: &mut LendingParams| p.twap_interval_blocks = 299, true),
     ];
     for (change, tightening) in cases {
         launch().execute_with(|| {

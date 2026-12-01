@@ -15,17 +15,3 @@ pub mod dereg;
 pub mod fixed;
 pub mod interest;
 pub mod rate;
-pub mod ring;
-
-use fixed::Price;
-
-/// The three price references of a subnet (SPEC 1.1, P6, P13), all rao TAO per rao alpha.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct PriceRefs {
-    /// Live pool spot.
-    pub spot: Price,
-    /// Lower median of the TWAP ring (P6).
-    pub twap: Price,
-    /// 30-day SMA of raw spot used for dereg ranking (P13).
-    pub sma: Price,
-}

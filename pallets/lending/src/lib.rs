@@ -2,9 +2,10 @@
 //!
 //! The normative spec is `docs/SPEC.md` and the code design is `docs/DESIGN-v2.md`.
 //! This crate currently holds the pure numeric core ([`math`]), the root-settable parameter
-//! groups with their pending-apply cycle ([`params`], SPEC 2.1) and the price rings
-//! ([`prices`], SPEC P6, P12, P13, section 9), the position operations of both sides
-//! ([`positions`]) and the interest queue ([`interest`], SPEC P15).
+//! groups with their pending-apply cycle ([`params`], SPEC 2.1), the position operations of
+//! both sides ([`positions`]) and the interest queue ([`interest`], SPEC P15). It keeps no
+//! price of its own: every price it reads is the subnet's slow price `S`, which the runtime
+//! owns ([`LendingPoolInterface::slow_price`]).
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
@@ -20,7 +21,6 @@ pub mod migrations;
 pub mod params;
 pub mod pool;
 pub mod positions;
-pub mod prices;
 pub mod types;
 pub mod views;
 pub mod weights;
@@ -44,7 +44,6 @@ pub use weights::WeightInfo;
 pub mod pallet {
     use frame_support::{PalletId, pallet_prelude::*};
     use frame_system::pallet_prelude::*;
-    use sp_runtime::traits::UniqueSaturatedInto;
     use subtensor_runtime_common::NetUid;
 
     use crate::{
@@ -55,12 +54,12 @@ pub mod pallet {
         migrations,
         params::{DeregParams, LendingParams, LongParams, ShortParams},
         positions::Grow,
-        prices::{RankState, TwapState},
-        types::{InterestTotal, Position, PositionId, Side},
+        types::{Position, PositionId, Side},
     };
 
-    /// Storage layout version; v1 is the initialisation in [`migrations`].
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+    /// Storage layout version; v1 is the initialisation and v2 the v2.2 layout, both in
+    /// [`migrations`].
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -98,9 +97,11 @@ pub mod pallet {
         type BenchmarkHelper: crate::BenchmarkHelper<Self::AccountId>;
     }
 
-    /// Shorts on (SPEC P1). False until root enables lending.
+    /// Shorts on (SPEC P1): the one switch of `open_short` and `increase_short`. Closing,
+    /// adding collateral, interest, defaults and dissolution settlement do not read it. False
+    /// until root turns it on.
     #[pallet::storage]
-    pub type Enabled<T> = StorageValue<_, bool, ValueQuery>;
+    pub type IsShortingEnabled<T> = StorageValue<_, bool, ValueQuery>;
 
     /// Longs on (SPEC L1).
     #[pallet::storage]
@@ -150,30 +151,6 @@ pub mod pallet {
     /// `DeregParams` written by `set_dereg_params`, applied in the next `on_initialize`.
     #[pallet::storage]
     pub type PendingDeregParams<T> = StorageValue<_, DeregParams, OptionQuery>;
-
-    /// TWAP samples per subnet, read as a lower median (SPEC P6).
-    #[pallet::storage]
-    pub type TwapRing<T> = StorageMap<_, Identity, NetUid, TwapState, OptionQuery>;
-
-    /// Daily means and the open day behind the dereg-ranking SMA (SPEC P13).
-    #[pallet::storage]
-    pub type RankRing<T> = StorageMap<_, Identity, NetUid, RankState, OptionQuery>;
-
-    /// Published ranking SMA: the mean of the subnet's `RankRing` days (SPEC P13).
-    #[pallet::storage]
-    pub type RankPrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
-
-    /// Current rank-ring generation; bumped by every re-seed of all rings (SPEC section 9).
-    #[pallet::storage]
-    pub type RankGeneration<T> = StorageValue<_, u32, ValueQuery>;
-
-    /// Generation each subnet's `RankRing` was seeded under (SPEC I25).
-    #[pallet::storage]
-    pub type RankRingGeneration<T> = StorageMap<_, Identity, NetUid, u32, OptionQuery>;
-
-    /// `T_ema`: EMA of pool TAO in rao, used only in the dereg rate r (SPEC P12, 8.7).
-    #[pallet::storage]
-    pub type PoolTaoEma<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
 
     /// Every open position, keyed by holder, subnet and side (DESIGN-v2 section 3).
     #[pallet::storage]
@@ -329,11 +306,6 @@ pub mod pallet {
         ValueQuery,
     >;
 
-    /// Cumulative interest per subnet (SPEC I19): the rao taken from collateral and the rao the
-    /// pool's TAO reserve rose by across those credits. The two are equal.
-    #[pallet::storage]
-    pub type InterestTotals<T> = StorageMap<_, Identity, NetUid, InterestTotal, ValueQuery>;
-
     /// Net minted alpha of the block it is tagged with, per subnet (SPEC P8). Read as zero in
     /// any other block.
     #[pallet::storage]
@@ -349,8 +321,8 @@ pub mod pallet {
     #[pallet::event]
     #[pallet::generate_deposit(pub(crate) fn deposit_event)]
     pub enum Event<T: Config> {
-        /// `Enabled` was set by root.
-        EnabledSet { enabled: bool },
+        /// `IsShortingEnabled` was set by root.
+        IsShortingEnabledSet { enabled: bool },
         /// `LongsEnabled` was set by root.
         LongsEnabledSet { enabled: bool },
         /// A pending `LendingParams` became live.
@@ -414,21 +386,21 @@ pub mod pallet {
             side: Side,
             amount: u64,
         },
-        /// Interest was charged from a position's collateral to the pool's TAO reserve
-        /// (SPEC P4, P15). `rate_bps` is the yearly rate the accrual read from the position
+        /// Interest was charged from a position's collateral and burned: `burned` rao left
+        /// total issuance (SPEC P4, P15). `rate_bps` is the yearly rate the accrual read from the position
         /// (SPEC section 1 item 2, I23).
         InterestCharged {
             who: T::AccountId,
             netuid: NetUid,
             side: Side,
-            to_pool: u64,
+            burned: u64,
             rate_bps: u32,
         },
         /// A short defaulted at a scheduled charge that found its collateral exhausted with
         /// interest still due (SPEC section 1 item 4). Its `residual_alpha` (`q`) moved from
-        /// `SyntheticOutstanding` to `ResidualAlpha`, `proceeds_to_pool` (what its custody
-        /// still held apart from the deposit) was credited to the pool's TAO reserve, its
-        /// deposit was burned and the unpaid interest was forgiven.
+        /// `SyntheticOutstanding` to `ResidualAlpha`, `proceeds_to_pool` (its proceeds `P`) was
+        /// credited to the pool's TAO reserve, its deposit was burned and the unpaid interest
+        /// was forgiven.
         ShortDefaulted {
             who: T::AccountId,
             netuid: NetUid,
@@ -486,11 +458,8 @@ pub mod pallet {
     pub enum Error<T> {
         /// A parameter group violates a SPEC 2.1 bound or cross-check; nothing was written.
         InvalidParams,
-        /// The subnet has no TWAP ring, or no rank ring of the current generation (SPEC I25).
-        /// There is no fallback price.
-        PriceRingMissing,
-        /// Shorts are off (SPEC P1).
-        Disabled,
+        /// Shorting is off (SPEC P1): no short opens or grows.
+        ShortingDisabled,
         /// Longs are off (SPEC L1).
         LongsDisabled,
         /// A size, amount or quoted value is zero, or a close asks for more than is held.
@@ -570,30 +539,21 @@ pub mod pallet {
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         /// Applies the pending lending parameters that are due and the other pending parameters
-        /// first, then samples prices for every live subnet,
-        /// whether lending is enabled or not (SPEC 2.1, section 9 item 4), then runs the
-        /// interest charges that are due, up to `MaxChargesPerBlock` (SPEC P15).
+        /// first (SPEC 2.1), then runs the interest charges that are due, up to
+        /// `MaxChargesPerBlock` (SPEC P15).
         ///
-        /// The weight is the measured hook of this block's kind (one that only steps `T_ema`,
-        /// or one that samples the rings), plus the measured parts that ran on top of it: the
-        /// parameter apply if a group was pending, the charges and the `Due` buckets read.
+        /// The weight is the measured idle hook, plus the measured parts that ran on top of it:
+        /// the parameter apply if a group was pending, the charges and the `Due` buckets read.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
-            let subnets = T::Pool::live_subnets();
-            let live = u32::try_from(subnets.len()).unwrap_or(u32::MAX);
-            let lending = Self::apply_pending_lending_params(now, &subnets);
-            let applied = Self::apply_pending_params(&subnets);
-            let sampled = Self::sample_prices(now.unique_saturated_into(), &subnets);
+            let lending = Self::apply_pending_lending_params(now);
+            let applied = Self::apply_pending_params();
             let collected = Self::collect_due(now);
-            let mut weight = if sampled {
-                T::WeightInfo::on_initialize_sampling(live)
-            } else {
-                T::WeightInfo::on_initialize_ema(live)
-            };
+            let mut weight = T::WeightInfo::on_initialize();
             // The apply is measured with all four groups pending, so it covers a block that
             // applies the lending group or any other. A block with nothing pending pays only the
-            // pending-parameter reads that the hooks above are measured with.
+            // pending-parameter reads that the idle hook is measured with.
             if lending || applied {
-                weight = weight.saturating_add(T::WeightInfo::apply_pending_params(live));
+                weight = weight.saturating_add(T::WeightInfo::apply_pending_params());
             }
             // A default is part of its charge: `collect_due` is measured with every charge
             // defaulting its short, so the defaults of a block add nothing to it.
@@ -603,7 +563,7 @@ pub mod pallet {
         }
 
         fn on_runtime_upgrade() -> Weight {
-            migrations::migrate_to_v1::<T>()
+            migrations::migrate_to_v1::<T>().saturating_add(migrations::migrate_to_v2::<T>())
         }
 
         #[cfg(feature = "try-runtime")]
@@ -771,13 +731,15 @@ pub mod pallet {
 
         // Call index 10 is retired: it was `withdraw_long_collateral`. The index is not reused.
 
-        /// Turns lending on or off (SPEC P1). Turning it on re-seeds every rank ring from the
-        /// emission moving price in this call (SPEC section 9 item 3, I25).
+        /// Turns shorting on or off (SPEC P1): the one global switch of `open_short` and
+        /// `increase_short`. Open shorts keep closing, taking collateral, paying interest,
+        /// defaulting and settling at dissolution while it is off.
         #[pallet::call_index(20)]
-        #[pallet::weight(T::WeightInfo::set_enabled(T::Pool::subnet_limit()))]
-        pub fn set_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+        #[pallet::weight(T::WeightInfo::set_is_shorting_enabled())]
+        pub fn set_is_shorting_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
             ensure_root(origin)?;
-            Self::do_set_enabled(enabled);
+            IsShortingEnabled::<T>::put(enabled);
+            Self::deposit_event(Event::IsShortingEnabledSet { enabled });
             Ok(())
         }
 
@@ -792,8 +754,7 @@ pub mod pallet {
         }
 
         /// Replaces `LendingParams` (SPEC 2.1). A call that tightens the live group (a higher
-        /// `apr_bps` or `rate_cap_bps`, any change of `rate_k` or of `twap_samples` or
-        /// `twap_interval_blocks`, or a shorter `rate_delay_blocks`) is live only at the block
+        /// `apr_bps` or `rate_cap_bps`, any change of `rate_k`, or a shorter `rate_delay_blocks`) is live only at the block
         /// set by the `rate_delay_blocks` in force at the call, and emits
         /// `LendingParamsScheduled`; any other call, a longer delay included, is live from the
         /// next block.

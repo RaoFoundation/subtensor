@@ -10,8 +10,8 @@
 
 use frame_support::{assert_noop, assert_ok};
 use pallet_lending::{
-    DissolutionSettlements, DissolvingSubnets, InterestTotals, PositionCount, PositionsByNetuid,
-    ResidualAlpha, SettlementRetry, SyntheticOutstanding, types::Side,
+    DissolutionSettlements, DissolvingSubnets, PositionCount, PositionsByNetuid, ResidualAlpha,
+    SettlementRetry, SyntheticOutstanding, types::Side,
 };
 use sp_core::U256;
 use substrate_fixed::types::U64F64;
@@ -189,35 +189,30 @@ fn a_profitable_short_settles_at_the_dereg_rate_and_its_holdings_go_back() {
         let alice_before = balance(&alice());
         let stakers_before: u64 = stakers.iter().map(balance).sum();
         let pool_at_flag = SubnetTAO::<Test>::get(netuid).to_u64();
-        let charged_before = InterestTotals::<Test>::get(netuid).charged;
         let stakers_alpha = staker_alpha(netuid, 2);
         let protocol_alpha = SubnetProtocolAlpha::<Test>::get(netuid).to_u64() as u128;
 
+        let tao_issued = TotalIssuance::<Test>::get();
         let settled = dissolve_to_completion(netuid);
-        let interest =
-            u64::try_from(InterestTotals::<Test>::get(netuid).charged - charged_before).unwrap();
 
         assert_eq!(settled.len(), 1);
         let (who, r, paid) = settled[0];
         assert_eq!(who, alice());
         // Profitable: the short pays what it owes at the rate, not its holdings.
         assert_eq!(paid, owed(2_000 * RAO, r));
-        assert!(
-            paid < holdings - interest,
-            "the holdings cover what is owed"
-        );
-        // The custody's rest, the deposit included, goes back to the holder; the interest and the
-        // payment leave it.
-        assert_eq!(balance(&alice()), alice_before + holdings - interest - paid);
+        // The custody's rest, the deposit included, goes back to the holder; the payment
+        // leaves it for the stakers, and the interest of the 50 blocks is burned.
+        let interest = holdings - paid - (balance(&alice()) - alice_before);
+        assert!(interest > 2 * DUST, "the short paid interest");
+        assert!(TotalIssuance::<Test>::get() <= tao_issued - interest.into());
         assert_eq!(balance(&custody_account), 0);
         assert!(short(alice(), netuid).is_none());
         assert_lending_books_empty(netuid);
 
-        // The stakers get their share of the pot, which is the pool's TAO once the interest is in,
-        // and the whole settlement. Rounding of each payee's share is the only difference.
+        // The stakers get their share of the pot, which is the pool's TAO with no interest in
+        // it, and the whole settlement. Rounding of each payee's share is the only difference.
         let stakers_gain = stakers.iter().map(balance).sum::<u64>() - stakers_before;
-        let expected =
-            stakers_pot_share(pool_at_flag + interest, stakers_alpha, protocol_alpha) + paid;
+        let expected = stakers_pot_share(pool_at_flag, stakers_alpha, protocol_alpha) + paid;
         assert!(
             stakers_gain <= expected && expected - stakers_gain <= 2 * DUST,
             "stakers gain {stakers_gain}, expected {expected}"
@@ -236,9 +231,6 @@ fn a_losing_short_is_capped_at_its_holdings_and_the_stakers_get_them() {
         // times its holdings at a rate of 1).
         let big = stake_external(netuid, 2, 10_000_000 * RAO);
         let stakers = [stakers[0], stakers[1], big];
-        // The emission EMA would bind the rate below the flag's pool; the loss needs the rate of the
-        // pool itself, so the EMA does not bind here.
-        pallet_lending::PoolTaoEma::<Test>::insert(netuid, u64::MAX);
         let pos = short(alice(), netuid).expect("the short is open");
         let custody_account = custody(alice(), netuid);
         let holdings = balance(&custody_account);

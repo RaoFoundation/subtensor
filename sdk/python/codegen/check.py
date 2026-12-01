@@ -298,6 +298,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_basket_trade_max_slippage_bps",
         "sudo_set_basket_trade_price_reference",
         "sudo_set_basket_trade_refill_blocks",
+        # time constant of the slow price S (deregistration ranking, lending) — root-only
+        "sudo_set_slow_price_time_constant",
         "sudo_set_basket_claim_dust",
         "sudo_set_sn_owner_hotkey",
         "sudo_set_stake_threshold",

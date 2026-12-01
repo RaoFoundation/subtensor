@@ -1,18 +1,14 @@
-//! Root setters (SPEC 2.1, I26): origins, bounds at the edges, the pending-apply cycle and the
-//! ring re-seeds on window changes.
+//! Root setters (I26): origins, bounds at the edges and the pending-apply cycle.
 
 use frame_support::{assert_noop, assert_ok, dispatch::DispatchResult};
 use sp_runtime::DispatchError;
-use subtensor_runtime_common::NetUid;
 
 use super::mock::*;
 use crate::{
-    DeregParamsStore, Enabled, Error, Event, LendingParamsStore, LongParamsStore, LongsEnabled,
-    PendingDeregParams, PendingLendingParams, PendingLongParams, PendingShortParams, PoolTaoEma,
-    RankGeneration, RankPrice, RankRing, RankRingGeneration, ShortParamsStore, TwapRing,
-    math::fixed::Price,
+    DeregParamsStore, Error, Event, IsShortingEnabled, LendingParamsStore, LongParamsStore,
+    LongsEnabled, PendingDeregParams, PendingLendingParams, PendingLongParams, PendingShortParams,
+    ShortParamsStore,
     params::{DeregParams, LendingParams, LongParams, RAO, ShortParams},
-    prices::{RankState, TwapState},
 };
 
 fn root() -> RuntimeOrigin {
@@ -58,7 +54,7 @@ fn every_root_call_rejects_signed_and_unsigned_origins() {
     migrated_ext().execute_with(|| {
         for origin in [RuntimeOrigin::signed(1), RuntimeOrigin::none()] {
             assert_noop!(
-                Lending::set_enabled(origin.clone(), true),
+                Lending::set_is_shorting_enabled(origin.clone(), true),
                 DispatchError::BadOrigin
             );
             assert_noop!(
@@ -82,7 +78,7 @@ fn every_root_call_rejects_signed_and_unsigned_origins() {
                 DispatchError::BadOrigin
             );
         }
-        assert!(!Enabled::<Test>::get());
+        assert!(!IsShortingEnabled::<Test>::get());
         assert!(!LongsEnabled::<Test>::get());
         assert!(lending_events().is_empty());
     });
@@ -143,20 +139,6 @@ fn set_lending_params_bounds_at_the_edges() {
             c,
         );
         check_edges("deposit", &base, (0, 10 * RAO), |p, v| p.deposit = v, c);
-        check_edges(
-            "twap_samples",
-            &base,
-            (3, 72),
-            |p, v| p.twap_samples = v as u32,
-            c,
-        );
-        check_edges(
-            "twap_interval_blocks",
-            &base,
-            (50, 1_200),
-            |p, v| p.twap_interval_blocks = v as u32,
-            c,
-        );
     });
 }
 
@@ -249,10 +231,10 @@ fn set_short_params_bounds_at_the_edges() {
         let base = ShortParams::default();
         let c = set_short;
         check_edges(
-            "stress_bps",
+            "cover_bps",
             &base,
             (10_000, 100_000),
-            |p, v| p.stress_bps = v as u32,
+            |p, v| p.cover_bps = v as u32,
             c,
         );
         check_edges(
@@ -327,27 +309,6 @@ fn set_dereg_params_bounds_at_the_edges() {
     migrated_ext().execute_with(|| {
         let base = DeregParams::default();
         let c = set_dereg;
-        check_edges(
-            "zone_bps",
-            &base,
-            (10_000, 30_000),
-            |p, v| p.zone_bps = v as u32,
-            c,
-        );
-        check_edges(
-            "pool_tao_ema_blocks",
-            &base,
-            (300, 216_000),
-            |p, v| p.pool_tao_ema_blocks = v as u32,
-            c,
-        );
-        check_edges(
-            "rank_window_days",
-            &base,
-            (7, 30),
-            |p, v| p.rank_window_days = v as u32,
-            c,
-        );
         // The upper edge is the runtime's `MaxLongPositionsCeiling` (1,024).
         check_edges(
             "max_long_positions_per_subnet",
@@ -385,8 +346,7 @@ fn a_rejected_setter_writes_nothing() {
         );
         assert_noop!(
             set_dereg(DeregParams {
-                rank_window_days: 6,
-                ..Default::default()
+                max_long_positions_per_subnet: 1_025,
             }),
             Error::<Test>::InvalidParams
         );
@@ -409,7 +369,7 @@ fn each_group_applies_in_the_next_block_with_exactly_one_event() {
             ..Default::default()
         };
         let short = ShortParams {
-            stress_bps: 40_000,
+            cover_bps: 30_000,
             ..Default::default()
         };
         let long = LongParams {
@@ -417,8 +377,7 @@ fn each_group_applies_in_the_next_block_with_exactly_one_event() {
             ..Default::default()
         };
         let dereg = DeregParams {
-            zone_bps: 15_000,
-            ..Default::default()
+            max_long_positions_per_subnet: 16,
         };
         assert_ok!(set_lending(lending.clone()));
         assert_ok!(set_short(short.clone()));
@@ -474,11 +433,11 @@ fn each_group_applies_in_the_next_block_with_exactly_one_event() {
 fn two_sets_in_one_block_apply_the_last_with_one_event() {
     migrated_ext().execute_with(|| {
         let first = ShortParams {
-            stress_bps: 40_000,
+            cover_bps: 30_000,
             ..Default::default()
         };
         let second = ShortParams {
-            stress_bps: 50_000,
+            cover_bps: 50_000,
             ..Default::default()
         };
         assert_ok!(set_short(first));
@@ -499,160 +458,17 @@ fn enable_flags_are_set_immediately_with_an_event() {
     migrated_ext().execute_with(|| {
         assert_ok!(Lending::set_longs_enabled(root(), true));
         assert!(LongsEnabled::<Test>::get());
-        assert_ok!(Lending::set_enabled(root(), true));
-        assert!(Enabled::<Test>::get());
-        assert_ok!(Lending::set_enabled(root(), false));
-        assert!(!Enabled::<Test>::get());
+        assert_ok!(Lending::set_is_shorting_enabled(root(), true));
+        assert!(IsShortingEnabled::<Test>::get());
+        assert_ok!(Lending::set_is_shorting_enabled(root(), false));
+        assert!(!IsShortingEnabled::<Test>::get());
         assert_eq!(
             lending_events(),
             vec![
                 Event::LongsEnabledSet { enabled: true },
-                Event::EnabledSet { enabled: true },
-                Event::EnabledSet { enabled: false },
+                Event::IsShortingEnabledSet { enabled: true },
+                Event::IsShortingEnabledSet { enabled: false },
             ]
         );
-    });
-}
-
-/// Gives SN1 a TWAP ring whose median (3) differs from every other statistic of the ring.
-fn skew_sn1_twap() -> Price {
-    let mut ring = TwapState::seeded(Price::from_bits(3), 72);
-    for bits in [1u128, 1, 900, 900, 900] {
-        ring.push(Price::from_bits(bits));
-    }
-    TwapRing::<Test>::insert(NetUid::from(1), ring);
-    Price::from_bits(3)
-}
-
-/// Sets the delay of a tightening to zero, so that a tightening is live in the next block.
-fn no_delay() {
-    set_live_lending(|p| p.rate_delay_blocks = 0);
-}
-
-#[test]
-fn a_twap_samples_change_reseeds_every_ring_with_its_median_not_spot() {
-    migrated_ext().execute_with(|| {
-        no_delay();
-        let median = skew_sn1_twap();
-        let sn2_median = px(5_000, 10_000);
-        assert_ok!(set_lending(LendingParams {
-            twap_samples: 12,
-            ..Default::default()
-        }));
-        // A one-block spot spike at the switch must not become the window.
-        set_pool(1, 145_000, 10_000);
-        next_block();
-        assert_eq!(
-            TwapRing::<Test>::get(NetUid::from(1)),
-            Some(TwapState::seeded(median, 12))
-        );
-        assert_eq!(
-            TwapRing::<Test>::get(NetUid::from(2)),
-            Some(TwapState::seeded(sn2_median, 12))
-        );
-        assert_ok!(Lending::do_try_state());
-    });
-}
-
-#[test]
-fn a_twap_interval_change_reseeds_and_other_lending_changes_do_not() {
-    migrated_ext().execute_with(|| {
-        no_delay();
-        let median = skew_sn1_twap();
-        let skewed = TwapRing::<Test>::get(NetUid::from(1));
-
-        // Each group carries no delay: a group's delay is live once it applies, so a default
-        // (three days) would hold back the next tightening.
-        assert_ok!(set_lending(LendingParams {
-            apr_bps: 2_500,
-            rate_delay_blocks: 0,
-            ..Default::default()
-        }));
-        next_block();
-        assert_eq!(TwapRing::<Test>::get(NetUid::from(1)), skewed);
-
-        assert_ok!(set_lending(LendingParams {
-            apr_bps: 2_500,
-            twap_interval_blocks: 600,
-            rate_delay_blocks: 0,
-            ..Default::default()
-        }));
-        next_block();
-        assert_eq!(
-            TwapRing::<Test>::get(NetUid::from(1)),
-            Some(TwapState::seeded(median, 72))
-        );
-        // The new cadence is in force: block 300 is skipped, block 600 samples.
-        run_to(599);
-        assert_eq!(
-            TwapRing::<Test>::get(NetUid::from(1)),
-            Some(TwapState::seeded(median, 72))
-        );
-        run_to(600);
-        let ring = TwapRing::<Test>::get(NetUid::from(1)).expect("ring");
-        assert_eq!(ring.cursor, 1);
-        assert_eq!(ring.samples.first(), Some(&px(1_000, 10_000)));
-    });
-}
-
-#[test]
-fn a_rank_window_change_bumps_the_generation_and_reseeds_from_rank_price() {
-    migrated_ext().execute_with(|| {
-        // Published SMA and moving price differ, and the ring is mid-day.
-        let published = Price::from_bits(777);
-        let mut ring = RankState::seeded(published, 30);
-        ring.sample(Price::from_bits(5));
-        RankRing::<Test>::insert(NetUid::from(1), ring);
-        RankPrice::<Test>::insert(NetUid::from(1), published);
-        assert_ne!(published, px(800, 10_000));
-        let generation = RankGeneration::<Test>::get();
-
-        assert_ok!(set_dereg(DeregParams {
-            rank_window_days: 14,
-            ..Default::default()
-        }));
-        assert_eq!(RankGeneration::<Test>::get(), generation);
-        next_block();
-
-        assert_eq!(RankGeneration::<Test>::get(), generation + 1);
-        for (netuid, price) in [(1, published), (2, px(4_000, 10_000))] {
-            let netuid = NetUid::from(netuid);
-            assert_eq!(
-                RankRing::<Test>::get(netuid),
-                Some(RankState::seeded(price, 14))
-            );
-            assert_eq!(RankPrice::<Test>::get(netuid), Some(price));
-            assert_eq!(
-                RankRingGeneration::<Test>::get(netuid),
-                Some(generation + 1)
-            );
-        }
-        assert_ok!(Lending::do_try_state());
-    });
-}
-
-#[test]
-fn other_dereg_changes_leave_rings_and_the_pool_tao_ema_value_alone() {
-    migrated_ext().execute_with(|| {
-        let generation = RankGeneration::<Test>::get();
-        let ring = RankRing::<Test>::get(NetUid::from(1));
-        // Pool TAO equals the EMA, so a block's step leaves the EMA where it is.
-        let ema = PoolTaoEma::<Test>::get(NetUid::from(1));
-        assert_eq!(ema, Some(1_000));
-        assert_ok!(set_dereg(DeregParams {
-            zone_bps: 20_000,
-            pool_tao_ema_blocks: 300,
-            max_long_positions_per_subnet: 1_024,
-            ..Default::default()
-        }));
-        next_block();
-        assert_eq!(RankGeneration::<Test>::get(), generation);
-        assert_eq!(RankRing::<Test>::get(NetUid::from(1)), ring);
-        assert_eq!(PoolTaoEma::<Test>::get(NetUid::from(1)), ema);
-
-        // Only the smoothing factor changed: the next step uses the 300-block window.
-        set_pool(1, 4_000, 10_000);
-        next_block();
-        assert_eq!(PoolTaoEma::<Test>::get(NetUid::from(1)), Some(1_010));
     });
 }

@@ -892,9 +892,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 672,
-        "end_line": 680,
-        "url": "/code/pallets/lending/src/lib.rs#L670-L680",
+        "line": 632,
+        "end_line": 640,
+        "url": "/code/pallets/lending/src/lib.rs#L630-L640",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -1797,9 +1797,9 @@
         "pallet": "Lending",
         "call": "increase_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 647,
-        "end_line": 666,
-        "url": "/code/pallets/lending/src/lib.rs#L645-L666",
+        "line": 607,
+        "end_line": 626,
+        "url": "/code/pallets/lending/src/lib.rs#L605-L626",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2812,9 +2812,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 623,
-        "end_line": 642,
-        "url": "/code/pallets/lending/src/lib.rs#L621-L642",
+        "line": 583,
+        "end_line": 602,
+        "url": "/code/pallets/lending/src/lib.rs#L581-L602",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4155,45 +4155,45 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3171,
-        "end_line": 3182,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3169-L3182",
+        "line": 3176,
+        "end_line": 3187,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3174-L3187",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_min",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3187,
-        "end_line": 3200,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3185-L3200",
+        "line": 3192,
+        "end_line": 3205,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3190-L3205",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_max",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3205,
-        "end_line": 3218,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3203-L3218",
+        "line": 3210,
+        "end_line": 3223,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3208-L3223",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3223,
-        "end_line": 3238,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3221-L3238",
+        "line": 3228,
+        "end_line": 3243,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3226-L3243",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3243,
-        "end_line": 3255,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3241-L3255",
+        "line": 3248,
+        "end_line": 3260,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3246-L3260",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -4494,297 +4494,297 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_epoch_consensus",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1599,
-        "end_line": 1621,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1594-L1621",
+        "line": 1604,
+        "end_line": 1626,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1599-L1626",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_tempo",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1276,
-        "end_line": 1280,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1265-L1280",
+        "line": 1281,
+        "end_line": 1285,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1270-L1285",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_immunity_period",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 642,
-        "end_line": 668,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L640-L668",
+        "line": 647,
+        "end_line": 673,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L645-L673",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_allowed_weights",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 675,
-        "end_line": 701,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L673-L701",
+        "line": 680,
+        "end_line": 706,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L678-L706",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_weights_version_key",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 527,
-        "end_line": 555,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L525-L555",
+        "line": 532,
+        "end_line": 560,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L530-L560",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_activity_cutoff_factor",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 851,
-        "end_line": 865,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L849-L865",
+        "line": 856,
+        "end_line": 870,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L854-L870",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 986,
-        "end_line": 1018,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L984-L1018",
+        "line": 991,
+        "end_line": 1023,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L989-L1023",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_burn",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1025,
-        "end_line": 1057,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1023-L1057",
+        "line": 1030,
+        "end_line": 1062,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1028-L1062",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_moving_average",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1141,
-        "end_line": 1173,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1139-L1173",
+        "line": 1146,
+        "end_line": 1178,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1144-L1178",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_penalty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1180,
-        "end_line": 1204,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1178-L1204",
+        "line": 1185,
+        "end_line": 1209,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1183-L1209",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_serving_rate_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 426,
-        "end_line": 445,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L424-L445",
+        "line": 431,
+        "end_line": 450,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L429-L450",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_interval",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1673,
-        "end_line": 1700,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1671-L1700",
+        "line": 1678,
+        "end_line": 1705,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1676-L1705",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 708,
-        "end_line": 755,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L706-L755",
+        "line": 713,
+        "end_line": 760,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L711-L760",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2547,
-        "end_line": 2585,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2545-L2585",
+        "line": 2552,
+        "end_line": 2590,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2550-L2590",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2505,
-        "end_line": 2541,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2503-L2541",
+        "line": 2510,
+        "end_line": 2546,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2508-L2546",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_lock_share",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2661,
-        "end_line": 2694,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2659-L2694",
+        "line": 2666,
+        "end_line": 2699,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2664-L2699",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_drain_ratio",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2704,
-        "end_line": 2743,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2702-L2743",
+        "line": 2709,
+        "end_line": 2748,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2707-L2748",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_adjustment_alpha",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 611,
-        "end_line": 635,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L609-L635",
+        "line": 616,
+        "end_line": 640,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L614-L640",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_rho",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 778,
-        "end_line": 798,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L776-L798",
+        "line": 783,
+        "end_line": 803,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L781-L803",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_max_difficulty",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 494,
-        "end_line": 520,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L492-L520",
+        "line": 499,
+        "end_line": 525,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L497-L525",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_sigmoid_steepness",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1927,
-        "end_line": 1959,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1925-L1959",
+        "line": 1932,
+        "end_line": 1964,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1930-L1964",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_min_childkey_take_per_subnet",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1444,
-        "end_line": 1476,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1442-L1476",
+        "line": 1449,
+        "end_line": 1481,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1447-L1481",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_immune_neuron_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2113,
-        "end_line": 2131,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2111-L2131",
+        "line": 2118,
+        "end_line": 2136,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2116-L2136",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_values",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1545,
-        "end_line": 1568,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1543-L1568",
+        "line": 1550,
+        "end_line": 1573,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1548-L1573",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_reveal_weights_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1483,
-        "end_line": 1508,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1481-L1508",
+        "line": 1488,
+        "end_line": 1513,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1486-L1513",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_liquid_alpha_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1521,
-        "end_line": 1540,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1519-L1540",
+        "line": 1526,
+        "end_line": 1545,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1524-L1545",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 872,
-        "end_line": 914,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L870-L914",
+        "line": 877,
+        "end_line": 919,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L875-L919",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_network_pow_registration_allowed",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 921,
-        "end_line": 952,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L919-L952",
+        "line": 926,
+        "end_line": 957,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L924-L957",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2977,
-        "end_line": 3003,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2975-L3003",
+        "line": 2982,
+        "end_line": 3008,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2980-L3008",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_yuma3_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1972,
-        "end_line": 1993,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1970-L1993",
+        "line": 1977,
+        "end_line": 1998,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1975-L1998",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_reset_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2006,
-        "end_line": 2027,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2004-L2027",
+        "line": 2011,
+        "end_line": 2032,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2009-L2032",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_toggle_transfer",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1765,
-        "end_line": 1785,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1763-L1785",
+        "line": 1770,
+        "end_line": 1790,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1768-L1790",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_cut_auto_lock_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2605,
-        "end_line": 2623,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2603-L2623",
+        "line": 2610,
+        "end_line": 2628,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2608-L2628",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -4856,9 +4856,55 @@
     ]
   },
   {
+    "name": "set_is_shorting_enabled",
+    "summary": "Turn shorting on or off (root only).",
+    "description": "Turn shorting on or off (root only).\n\nWhile off, no short may be opened or increased; open shorts still pay\ninterest, take collateral, default, settle at dissolution and can be\nclosed. Verify with the `lending_params` read.",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_is_shorting_enabled"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-is-shorting-enabled",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "True to turn shorting on, false to turn it off."
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-is-shorting-enabled --enabled/--no-enabled",
+    "python_class": "SetIsShortingEnabled",
+    "markdown_url": "/llms.mdx/docs/tx/set-is-shorting-enabled/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_is_shorting_enabled",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 739,
+        "end_line": 744,
+        "url": "/code/pallets/lending/src/lib.rs#L737-L744",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "set_lending_dereg_params",
     "summary": "Change the lending parameters tied to subnet deregistration (root only).",
-    "description": "Change the lending parameters tied to subnet deregistration (root only).\n\n`changes` names the fields to change among `zone_bps`,\n`pool_tao_ema_blocks`, `rank_window_days` and\n`max_long_positions_per_subnet`; the rest keep their value. Changing\n`rank_window_days` re-seeds every subnet's rank price ring from its\npublished average. The chain refuses the group whole on any bound breach\nand applies it from the next block. Verify with the `lending_params`\nread.",
+    "description": "Change the lending parameters tied to subnet deregistration (root only).\n\n`changes` names the one field of the group,\n`max_long_positions_per_subnet`. The chain refuses the group on a bound\nbreach and applies it from the next block. Verify with the\n`lending_params` read.",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -4894,55 +4940,9 @@
         "pallet": "Lending",
         "call": "set_dereg_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 826,
-        "end_line": 829,
-        "url": "/code/pallets/lending/src/lib.rs#L824-L829",
-        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
-      }
-    ]
-  },
-  {
-    "name": "set_lending_enabled",
-    "summary": "Turn lending on or off (root only).",
-    "description": "Turn lending on or off (root only).\n\nWhile off, no short may be opened or increased; open positions still\naccrue interest and can be closed. Turning it on re-seeds every subnet's\nrank price ring from the emission moving price. Verify with the\n`lending_params` read.",
-    "signer": "coldkey",
-    "origin": "root",
-    "verify": "lending_params",
-    "wraps": [
-      [
-        "Lending",
-        "set_enabled"
-      ],
-      [
-        "Sudo",
-        "sudo"
-      ]
-    ],
-    "docs_url": "/docs/tx/set-lending-enabled",
-    "input_schema": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "description": "True to turn lending on, false to turn it off."
-        }
-      },
-      "required": [
-        "enabled"
-      ],
-      "additionalProperties": false
-    },
-    "cli": "btcli tx set-lending-enabled --enabled/--no-enabled",
-    "python_class": "SetLendingEnabled",
-    "markdown_url": "/llms.mdx/docs/tx/set-lending-enabled/content.md",
-    "sources": [
-      {
-        "pallet": "Lending",
-        "call": "set_enabled",
-        "path": "pallets/lending/src/lib.rs",
-        "line": 778,
-        "end_line": 782,
-        "url": "/code/pallets/lending/src/lib.rs#L776-L782",
+        "line": 787,
+        "end_line": 790,
+        "url": "/code/pallets/lending/src/lib.rs#L785-L790",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4986,9 +4986,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 818,
-        "end_line": 821,
-        "url": "/code/pallets/lending/src/lib.rs#L816-L821",
+        "line": 779,
+        "end_line": 782,
+        "url": "/code/pallets/lending/src/lib.rs#L777-L782",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5032,9 +5032,9 @@
         "pallet": "Lending",
         "call": "set_longs_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 787,
-        "end_line": 792,
-        "url": "/code/pallets/lending/src/lib.rs#L785-L792",
+        "line": 749,
+        "end_line": 754,
+        "url": "/code/pallets/lending/src/lib.rs#L747-L754",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5042,7 +5042,7 @@
   {
     "name": "set_lending_params",
     "summary": "Change the lending parameters shared by shorts and longs (root only).",
-    "description": "Change the lending parameters shared by shorts and longs (root only).\n\n`changes` names the fields to change among `apr_bps`, `rate_k`,\n`rate_cap_bps`, `rate_delay_blocks`, `charge_interval_blocks`,\n`min_pool_tao`, `min_notional`, `deposit`, `twap_samples` and\n`twap_interval_blocks`; amounts are in rao. The rest keep their value.\n`apr_bps`, `rate_k` and `rate_cap_bps` set the interest rate\n`min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year, where `u` is a\nposition's debt over its holdings at the slow price. The chain checks the\nwhole group against its bounds and refuses it whole on any breach; the cap\nmay not be below the base APR, in the live group or in the new one.\nA change that tightens the rate (a higher `apr_bps` or `rate_cap_bps`, any\nchange of `rate_k`, `twap_samples` or `twap_interval_blocks`, or a shorter\n`rate_delay_blocks`) waits the `rate_delay_blocks` in force at the call\n(3 days at launch); the read's `pending_lending_params` shows it until then.\nAny other change, a longer delay included, applies from the next block. Each\ncall replaces the waiting group: fields left out of `changes` keep their\nwaiting value, and the delay starts again if that value still tightens.\nVerify with the `lending_params` read.",
+    "description": "Change the lending parameters shared by shorts and longs (root only).\n\n`changes` names the fields to change among `apr_bps`, `rate_k`,\n`rate_cap_bps`, `rate_delay_blocks`, `charge_interval_blocks`,\n`min_pool_tao`, `min_notional` and `deposit`; amounts are in rao. The\nrest keep their value.\n`apr_bps`, `rate_k` and `rate_cap_bps` set the interest rate\n`min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year, where `u` is a\nposition's debt over its holdings at the slow price. The chain checks the\nwhole group against its bounds and refuses it whole on any breach; the cap\nmay not be below the base APR, in the live group or in the new one.\nA change that tightens the rate (a higher `apr_bps` or `rate_cap_bps`, any\nchange of `rate_k`, or a shorter `rate_delay_blocks`) waits the\n`rate_delay_blocks` in force at the call (3 days at launch); the read's\n`pending_lending_params` shows it until then.\nAny other change, a longer delay included, applies from the next block. Each\ncall replaces the waiting group: fields left out of `changes` keep their\nwaiting value, and the delay starts again if that value still tightens.\nVerify with the `lending_params` read.",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -5078,9 +5078,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 802,
-        "end_line": 805,
-        "url": "/code/pallets/lending/src/lib.rs#L800-L805",
+        "line": 763,
+        "end_line": 766,
+        "url": "/code/pallets/lending/src/lib.rs#L761-L766",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5088,7 +5088,7 @@
   {
     "name": "set_lending_short_params",
     "summary": "Change the short-side lending parameters (root only).",
-    "description": "Change the short-side lending parameters (root only).\n\n`changes` names the fields to change among `stress_bps` and\n`open_limit_bps`; the rest keep their value.\nThe chain refuses the group whole on any bound breach and applies it from\nthe next block. Verify with the `lending_params` read.",
+    "description": "Change the short-side lending parameters (root only).\n\n`changes` names the fields to change among `cover_bps` and\n`open_limit_bps`; the rest keep their value. `cover_bps` is the cover\nmultiple: a short's collateral and proceeds must reach that many basis\npoints of the larger of its proceeds and its alpha at the slow price.\nThe chain refuses the group whole on any bound breach and applies it from\nthe next block. Verify with the `lending_params` read.",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -5124,9 +5124,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 810,
-        "end_line": 813,
-        "url": "/code/pallets/lending/src/lib.rs#L808-L813",
+        "line": 771,
+        "end_line": 774,
+        "url": "/code/pallets/lending/src/lib.rs#L769-L774",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5221,9 +5221,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_mechanism_count",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2174,
-        "end_line": 2194,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2171-L2194",
+        "line": 2179,
+        "end_line": 2199,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2176-L2199",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5572,9 +5572,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2633,
-        "end_line": 2651,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2631-L2651",
+        "line": 2638,
+        "end_line": 2656,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2636-L2656",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5645,9 +5645,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_weights_v2",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3048,
-        "end_line": 3068,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3042-L3068",
+        "line": 3053,
+        "end_line": 3073,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3047-L3073",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5696,9 +5696,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_emission_whitelisted",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3075,
-        "end_line": 3096,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3072-L3096",
+        "line": 3080,
+        "end_line": 3101,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3077-L3101",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6001,9 +6001,9 @@
         "pallet": "Lending",
         "call": "add_collateral",
         "path": "pallets/lending/src/lib.rs",
-        "line": 685,
-        "end_line": 688,
-        "url": "/code/pallets/lending/src/lib.rs#L683-L688",
+        "line": 645,
+        "end_line": 648,
+        "url": "/code/pallets/lending/src/lib.rs#L643-L648",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -6847,9 +6847,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_null_uids_batch",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2259,
-        "end_line": 2283,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2257-L2283",
+        "line": 2264,
+        "end_line": 2288,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2262-L2288",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6894,9 +6894,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_to_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2232,
-        "end_line": 2252,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2226-L2252",
+        "line": 2237,
+        "end_line": 2257,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2231-L2257",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]

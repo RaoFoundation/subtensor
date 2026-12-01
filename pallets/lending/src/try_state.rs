@@ -8,11 +8,10 @@ use subtensor_runtime_common::NetUid;
 
 use crate::{
     Config, DeregParamsStore, DissolutionSettlements, DissolvingSubnets, Due, HolderPositions,
-    InterestRetry, InterestTotals, LendingParamsStore, LendingPoolInterface, LongLiftedTao,
-    LongLockedAlpha, LongParamsStore, LongPositionCount, NextDue, Pallet, PendingDeregParams,
-    PendingLendingParams, PendingLongParams, PendingShortParams, PositionCount, Positions,
-    PositionsByNetuid, RankGeneration, RankPrice, RankRing, RankRingGeneration, ResidualAlpha,
-    SettlementRetry, ShortParamsStore, SyntheticOutstanding, TotalPositions, TwapRing,
+    InterestRetry, LendingParamsStore, LendingPoolInterface, LongLiftedTao, LongLockedAlpha,
+    LongParamsStore, LongPositionCount, NextDue, Pallet, PendingDeregParams, PendingLendingParams,
+    PendingLongParams, PendingShortParams, PositionCount, Positions, PositionsByNetuid,
+    ResidualAlpha, SettlementRetry, ShortParamsStore, SyntheticOutstanding, TotalPositions,
     dissolution::SettlementStage,
     math::interest::ACCRUAL_DEN,
     positions::ALPHA_SUPPLY_CAP,
@@ -60,7 +59,6 @@ fn as_book(entries: impl Iterator<Item = (NetUid, impl Into<u128>)>) -> BTreeMap
 impl<T: Config> Pallet<T> {
     /// Runs every invariant check.
     pub fn do_try_state() -> Result<(), TryRuntimeError> {
-        Self::check_i25_price_rings()?;
         Self::check_i26_params()?;
         Self::check_i1_synthetic_book()?;
         Self::check_i2_residual_alpha()?;
@@ -68,7 +66,6 @@ impl<T: Config> Pallet<T> {
         Self::check_i5_interest_schedule()?;
         Self::check_i23_rate()?;
         Self::check_i12_long_books()?;
-        Self::check_i19_interest_to_pool()?;
         Self::check_position_counts()?;
         Self::check_holder_positions()?;
         Self::check_position_index()?;
@@ -104,39 +101,6 @@ impl<T: Config> Pallet<T> {
             }
         }
         totals
-    }
-
-    /// SPEC I25: every live non-root subnet has a full rank ring (`rank_window_days` daily
-    /// means) of the current generation and a published `RankPrice` equal to the ring's mean,
-    /// whether lending is enabled or not. The TWAP ring is held to the same standard (full at
-    /// `twap_samples`), since no read may fall back when a ring is missing.
-    fn check_i25_price_rings() -> Result<(), TryRuntimeError> {
-        let generation = RankGeneration::<T>::get();
-        let rank_days = DeregParamsStore::<T>::get().rank_window_days;
-        let twap_samples = LendingParamsStore::<T>::get().twap_samples;
-        for netuid in T::Pool::live_subnets() {
-            let rank = RankRing::<T>::get(netuid).ok_or("I25: live subnet has no rank ring")?;
-            ensure!(
-                rank.days.len() == rank_days as usize,
-                "I25: rank ring is not a full window"
-            );
-            ensure!(
-                RankRingGeneration::<T>::get(netuid) == Some(generation),
-                "I25: rank ring generation is stale"
-            );
-            let published =
-                RankPrice::<T>::get(netuid).ok_or("I25: live subnet has no published RankPrice")?;
-            ensure!(
-                rank.sma() == Some(published),
-                "I25: RankPrice is not the mean of the ring"
-            );
-            let twap = TwapRing::<T>::get(netuid).ok_or("I25: live subnet has no TWAP ring")?;
-            ensure!(
-                twap.samples.len() == twap_samples as usize,
-                "I25: TWAP ring is not a full window"
-            );
-        }
-        Ok(())
     }
 
     /// SPEC I26: every live and pending parameter value satisfies the section 2.1 bounds. The
@@ -306,25 +270,10 @@ impl<T: Config> Pallet<T> {
                 pos.accrual.remainder < ACCRUAL_DEN,
                 "I23: accrual remainder is a rao or more"
             );
-            // A subnet without price rings fails I25; its positions have no rate to check.
-            if let Ok(refs) = Self::price_refs(netuid) {
-                let rate = pos.rate_bps(&refs, &curve);
-                ensure!(
-                    rate >= curve.apr_bps && rate <= curve.cap_bps,
-                    "I23: rate outside apr_bps..=rate_cap_bps"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// SPEC I19: on every subnet the pool's TAO reserve rose, across the interest credits, by
-    /// exactly the interest charged from collateral.
-    fn check_i19_interest_to_pool() -> Result<(), TryRuntimeError> {
-        for total in InterestTotals::<T>::iter_values() {
+            let rate = pos.rate_bps(T::Pool::slow_price(netuid), &curve);
             ensure!(
-                total.to_pool == total.charged,
-                "I19: pool TAO did not rise by the interest charged"
+                rate >= curve.apr_bps && rate <= curve.cap_bps,
+                "I23: rate outside apr_bps..=rate_cap_bps"
             );
         }
         Ok(())

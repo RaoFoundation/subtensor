@@ -1,26 +1,21 @@
 //! The convex rate in the position paths (SPEC section 1 items 2 and 11, P2, P3, P5, I23): the
-//! rate every touch accrues at, a top-up, split invariance, and the short coverage reference
-//! without the TWAP median.
+//! rate every touch accrues at, a top-up and split invariance, all on the slow price `S`.
 //!
 //! Expected rates and amounts are computed with the plain-integer closed forms of
 //! `tests::interest` (the model's `rate_from` and `_accrue`), not with the pallet's own math.
 
-use frame_support::{assert_noop, assert_ok, dispatch::DispatchResult};
+use frame_support::{assert_ok, dispatch::DispatchResult};
 use subtensor_runtime_common::NetUid;
 
 use super::interest::{Curve, model_accrue, model_rate};
 use super::mock::*;
 use crate::{
-    Error, Event, LendingParamsStore, Positions, RankPrice, RankRing, TwapRing,
+    Event, LendingParamsStore, LendingPoolInterface, Positions,
     math::{
-        PriceRefs,
-        coverage::short_need,
-        curve::{ConstantProduct, Curve as _},
-        fixed::{Price, mul_div_ceil, price},
+        fixed::{Price, price},
         rate::RateCurve,
     },
-    params::{RAO, ShortParams},
-    prices::{RankState, TwapState},
+    params::RAO,
     types::{Accrual, Leg, Position, Side},
 };
 
@@ -50,7 +45,10 @@ fn launch() -> sp_io::TestExternalities {
     let mut ext = migrated_ext();
     ext.execute_with(|| {
         set_pool(SN1, tao(5_000), alpha(50_000));
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         assert_ok!(Lending::set_longs_enabled(RuntimeOrigin::root(), true));
         set_balance(ALICE, tao(200));
     });
@@ -76,9 +74,9 @@ fn origin() -> RuntimeOrigin {
     RuntimeOrigin::signed(ALICE)
 }
 
-/// A short of 200 alpha (about 20 TAO of notional) holding 60 TAO of collateral.
+/// A short of 200 alpha (about 20 TAO of notional) holding 65 TAO of collateral.
 fn open_short() -> DispatchResult {
-    Lending::open_short(origin(), sn1(), alpha(200), tao(60), 0)
+    Lending::open_short(origin(), sn1(), alpha(200), tao(65), 0)
 }
 
 /// A long with 20 TAO lifted, holding 20 TAO of collateral.
@@ -100,45 +98,38 @@ fn charges() -> Vec<(Side, u64, u32)> {
         .filter_map(|event| match event {
             Event::InterestCharged {
                 side,
-                to_pool,
+                burned,
                 rate_bps,
                 ..
-            } => Some((side, to_pool, rate_bps)),
+            } => Some((side, burned, rate_bps)),
             _ => None,
         })
         .collect()
 }
 
-fn twap() -> Price {
-    Lending::price_refs(sn1()).expect("rings are seeded").twap
-}
-
-/// `floor(alpha * TWAP_median)` at the TWAP the pallet reads now.
-fn at_twap(alpha: u64) -> u64 {
-    u64::try_from((u128::from(alpha) * twap().to_bits()) >> 64).expect("fits")
+fn slow() -> Price {
+    FakePool::slow_price(sn1())
 }
 
 /// The notional interest accrues on: `N` of a short, `D` of a long.
 fn notional(pos: &Position<u64>) -> u64 {
     match pos.leg {
-        Leg::Short { minted, .. } => at_twap(minted),
+        Leg::Short { minted, .. } => value_at(minted, slow()),
         Leg::Long { debt, .. } => debt,
     }
 }
 
-/// A position's debt over its holdings (the model's `short_u`, `long_u`, SPEC 2.1): a short's
-/// `floor(q * min(TWAP, SMA30)) / (C + P)`, a long's `D / (floor(A * max(TWAP, SMA30)) + C)`.
+/// A position's debt over its holdings, the alpha at the slow price `S`: a short's
+/// `floor(q * S) / (C + P)`, a long's `D / (floor(A * S) + C)`.
 fn debt_over_holdings(pos: &Position<u64>) -> (u128, u128) {
-    let refs = Lending::price_refs(sn1()).expect("rings are seeded");
     match pos.leg {
         Leg::Short { minted, proceeds } => (
-            u128::from(value_at(minted, refs.twap.min(refs.sma))),
+            u128::from(value_at(minted, slow())),
             u128::from(pos.collateral) + u128::from(proceeds),
         ),
         Leg::Long { locked_alpha, debt } => (
             u128::from(debt),
-            u128::from(value_at(locked_alpha, refs.twap.max(refs.sma)))
-                + u128::from(pos.collateral),
+            u128::from(value_at(locked_alpha, slow())) + u128::from(pos.collateral),
         ),
     }
 }
@@ -146,15 +137,6 @@ fn debt_over_holdings(pos: &Position<u64>) -> (u128, u128) {
 /// `floor(alpha * price)`.
 fn value_at(alpha: u64, price: Price) -> u64 {
     u64::try_from((u128::from(alpha) * price.to_bits()) >> 64).expect("fits")
-}
-
-/// The references of a price that is flat: TWAP, SMA30 and spot all at `price`.
-fn flat(price: Price) -> PriceRefs {
-    PriceRefs {
-        spot: price,
-        twap: price,
-        sma: price,
-    }
 }
 
 /// The rate of `pos` as stored, on `curve`.
@@ -179,7 +161,7 @@ type Touch = (&'static str, Side, bool, fn() -> DispatchResult);
 fn touches() -> Vec<Touch> {
     vec![
         ("increase_short", Side::Short, false, || {
-            Lending::increase_short(origin(), sn1(), alpha(20), 0, 0)
+            Lending::increase_short(origin(), sn1(), alpha(20), tao(5), 0)
         }),
         ("add_collateral", Side::Short, false, || {
             Lending::add_collateral(origin(), sn1(), tao(5))
@@ -249,7 +231,7 @@ fn stressed(side: Side) {
         Side::Short => (px(15, 100), tao(1) / 100),
         Side::Long => (px(5, 100), tao(3)),
     };
-    seed_slow_prices(SN1, price);
+    set_slow_price(SN1, price);
     let pos = position(ALICE, side);
     set_balance(
         Lending::custody_of(side, &ALICE, sn1(), pos.opened_at),
@@ -293,21 +275,17 @@ fn a_top_up_lowers_the_rate_only_from_its_block() {
 
 // Split invariance (SPEC I23).
 
-/// The pool of the split tests: 2,000,000 TAO / 16,000,000 alpha, with every price reference
-/// at exactly 0.125, so that a pro-rata piece's notional is exact.
+/// The pool of the split tests: 2,000,000 TAO / 16,000,000 alpha, with the slow price at
+/// exactly 0.125, so that a pro-rata piece's notional is exact.
 fn split_ext() -> sp_io::TestExternalities {
     let mut ext = migrated_ext();
     ext.execute_with(|| {
         set_pool(SN1, tao(2_000_000), alpha(16_000_000));
-        let eighth = price(1, 8);
-        // The hourly rank samples read the pool's moving price, not its spot: pin it at the same
-        // 0.125, or the first sample moves the SMA off the reference.
-        set_moving_price(SN1, eighth);
-        let samples = LendingParamsStore::<Test>::get().twap_samples;
-        TwapRing::<Test>::insert(sn1(), TwapState::seeded(eighth, samples));
-        RankRing::<Test>::insert(sn1(), RankState::seeded(eighth, 30));
-        RankPrice::<Test>::insert(sn1(), eighth);
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        set_slow_price(SN1, price(1, 8));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         bare_curve();
     });
     ext
@@ -351,7 +329,7 @@ fn charges_of_a_split_short(pieces: u64) -> Vec<(u32, u64)> {
         healthy();
         for round in 1..=3 {
             run_to(1 + round * INTERVAL);
-            assert_eq!(twap(), price(1, 8));
+            assert_eq!(slow(), price(1, 8));
             let charged = charges();
             assert_eq!(charged.len() as u64, pieces);
             // Every piece pays the same rate and, to the rao, the same amount.
@@ -394,8 +372,8 @@ fn a_long_and_its_pro_rata_pieces_pay_the_same_rate_and_interest() {
         k: 2,
         cap_bps: 10_000,
     };
-    let twap = price(1, 16);
-    // A long of 1,000 TAO of debt holding 8,000 alpha (500 TAO at the TWAP) and 300 TAO.
+    let slow = price(1, 16);
+    // A long of 1,000 TAO of debt holding 8,000 alpha (500 TAO at the slow price) and 300 TAO.
     let piece = |pieces: u64| Position {
         collateral: tao(300) / pieces,
         deposit: 0,
@@ -414,16 +392,15 @@ fn a_long_and_its_pro_rata_pieces_pay_the_same_rate_and_interest() {
     // u = 1,000 / 800 = 1.25: 2,000 * 1.25 = 2,500, then 3,125.
     let expected = model_rate(LAUNCH, 1_000, 800);
     assert_eq!(expected, 3_125);
-    let refs = flat(twap);
     let mut whole = piece(1);
     let mut split = [piece(10), piece(100)];
     for round in 1..=3 {
         let now = 1 + round * INTERVAL;
-        let (next, one) = whole.settle(&refs, &curve, now);
+        let (next, one) = whole.settle(slow, &curve, now);
         whole = next;
         for part in &mut split {
-            let pieces = tao(1_000) / part.leg.notional(twap);
-            let (next, many) = part.settle(&refs, &curve, now);
+            let pieces = tao(1_000) / part.leg.notional(slow);
+            let (next, many) = part.settle(slow, &curve, now);
             *part = next;
             assert_eq!(
                 many.rate_bps, one.rate_bps,
@@ -442,94 +419,6 @@ fn a_long_and_its_pro_rata_pieces_pay_the_same_rate_and_interest() {
             );
         }
     }
-}
-
-// The short coverage reference (SPEC P2, section 1 item 1).
-
-#[test]
-fn the_twap_median_does_not_move_the_short_open_check() {
-    let q = alpha(400);
-    let quote = |twap: Option<Price>, sma: Option<Price>| {
-        let mut ext = live();
-        ext.execute_with(|| {
-            let samples = LendingParamsStore::<Test>::get().twap_samples;
-            if let Some(twap) = twap {
-                TwapRing::<Test>::insert(sn1(), TwapState::seeded(twap, samples));
-            }
-            if let Some(sma) = sma {
-                RankRing::<Test>::insert(sn1(), RankState::seeded(sma, 30));
-                RankPrice::<Test>::insert(sn1(), sma);
-            }
-            let quote = Lending::quote_open_short(sn1(), q).expect("quote");
-            // The quoted collateral is the least the open accepts.
-            assert_noop!(
-                Lending::open_short(origin(), sn1(), q, quote.min_collateral - 1, 0),
-                Error::<Test>::CoverageNotMet
-            );
-            assert_ok!(Lending::open_short(
-                origin(),
-                sn1(),
-                q,
-                quote.min_collateral,
-                0
-            ));
-            healthy();
-            (quote.coverage_need, quote.min_collateral)
-        })
-    };
-    let base = quote(None, None);
-    // A TWAP median at twice and at half the spot of 0.1: the same need and collateral.
-    assert_eq!(quote(Some(price(2, 10)), None), base);
-    assert_eq!(quote(Some(price(1, 20)), None), base);
-    // The SMA below spot leaves the reference at spot; above spot it is the reference.
-    assert_eq!(quote(None, Some(price(1, 20))), base);
-    let raised = quote(None, Some(price(15, 100)));
-    assert!(raised.0 > base.0 && raised.1 > base.1);
-    // With the SMA as the reference, the TWAP median still moves nothing.
-    assert_eq!(quote(Some(price(1, 2)), Some(price(15, 100))), raised);
-}
-
-#[test]
-fn a_twap_pump_alone_leaves_a_shorts_rate() {
-    live().execute_with(|| {
-        assert_ok!(open_short());
-        stressed(Side::Short);
-        let before = rate_of(&position(ALICE, Side::Short));
-        assert!(before > 2_000, "{before}");
-        // Only the TWAP median moves: a short reads the lower of the TWAP and the SMA30, so a
-        // pump of the median alone leaves its debt and its rate where they were.
-        let samples = LendingParamsStore::<Test>::get().twap_samples;
-        TwapRing::<Test>::insert(sn1(), TwapState::seeded(price(1, 2), samples));
-        assert_eq!(rate_of(&position(ALICE, Side::Short)), before);
-        // The SMA30 falling below it sets the debt, and the rate falls with it.
-        RankRing::<Test>::insert(sn1(), RankState::seeded(price(1, 10), 30));
-        RankPrice::<Test>::insert(sn1(), price(1, 10));
-        assert!(rate_of(&position(ALICE, Side::Short)) < before);
-        healthy();
-    });
-}
-
-#[test]
-fn the_short_stress_is_one_multiplier_at_every_book_size() {
-    split_ext().execute_with(|| {
-        let market = Lending::market(sn1()).expect("live");
-        let stress = ShortParams::default().stress_bps;
-        assert_eq!(stress, 30_000);
-        // Two equal opens of `q` on books of different sizes each need their share of buying the
-        // whole book back from a pool pumped to three times the reference (the stress). The
-        // multiplier does not depend on the book's size.
-        let q = alpha(100);
-        let pumped = ConstantProduct::pumped(&market.pool, price(3, 8)).expect("pumped");
-        for book in [q, 10 * q, 100 * q] {
-            let cost = ConstantProduct::tao_in_for_alpha(&pumped, book).expect("cost");
-            let share = mul_div_ceil(cost, u128::from(q), u128::from(book)).expect("share");
-            assert_eq!(
-                short_need::<ConstantProduct>(&market.pool, &market.refs, q, book, stress),
-                Some(u64::try_from(share).expect("fits")),
-                "book of {book}"
-            );
-        }
-    });
 }
 
 // Try-state (SPEC I23).
@@ -560,8 +449,7 @@ fn i23_holds_on_every_curve_and_fails_for_a_remainder_of_a_rao_or_more() {
                 (p.apr_bps, p.rate_k, p.rate_cap_bps) = (apr_bps, rate_k, rate_cap_bps);
             });
             let curve = LendingParamsStore::<Test>::get().rate_curve();
-            let refs = Lending::price_refs(sn1()).expect("rings are seeded");
-            assert_eq!(drained.rate_bps(&refs, &curve), rate_cap_bps);
+            assert_eq!(drained.rate_bps(slow(), &curve), rate_cap_bps);
             healthy();
         }
 

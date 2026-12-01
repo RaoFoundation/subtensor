@@ -1,19 +1,13 @@
-//! Dereg settlement (SPEC 1.8, P12, P16, 7.4): the rate r, the zone test, a short's payment
+//! Dereg settlement (SPEC 1.8, P12, P16, 7.4): the rate r, a short's payment
 //! into the pot and the lender-first split of the one-shot long sale.
 
-use super::fixed::{BPS, Price, mul_price_floor, price, pro_rata_floor, scale_price_floor};
+use super::fixed::{Price, mul_price_floor, price, pro_rata_floor};
 
-/// Dereg rate (SPEC 7.4 phase B): `r = floor(min(T_flag, T_ema, T_A) * 2^64 / all_alpha)`.
+/// Dereg rate (SPEC 7.4 phase B): `r = floor(min(T_flag, T_A) * 2^64 / all_alpha)`.
 /// `all_alpha` is total issuance including synthetic and residual alpha (at least 1).
 #[must_use]
-pub fn rate(t_flag: u64, t_ema: u64, t_a: u64, all_alpha: u128) -> Price {
-    price(t_flag.min(t_ema).min(t_a), all_alpha.max(1))
-}
-
-/// Dereg zone test (SPEC P16): `SMA30 * 1e4 <= zone_bps * lowest non-immune SMA30`.
-#[must_use]
-pub fn in_zone(sma: Price, lowest_other_sma: Price, zone_bps: u32) -> bool {
-    scale_price_floor(lowest_other_sma, u128::from(zone_bps), BPS).is_none_or(|limit| sma <= limit)
+pub fn rate(t_flag: u64, t_a: u64, all_alpha: u128) -> Price {
+    price(t_flag.min(t_a), all_alpha.max(1))
 }
 
 /// What a short pays into the pot at dereg (SPEC 1.8, P16): zone-minted alpha settles at its
@@ -80,19 +74,11 @@ mod tests {
 
     #[test]
     fn rate_uses_the_smallest_tao_snapshot() {
-        for (flag, ema, a) in [(10, 20, 30), (20, 10, 30), (30, 20, 10)] {
-            assert_eq!(rate(flag, ema, a, 40).to_bits(), Q64 / 4);
+        for (flag, a) in [(10, 30), (30, 10), (10, 10)] {
+            assert_eq!(rate(flag, a, 40).to_bits(), Q64 / 4);
         }
-        assert_eq!(rate(10, 10, 10, 3).to_bits(), 10 * Q64 / 3);
-        assert_eq!(rate(10, 10, 10, 0).to_bits(), 10 * Q64);
-    }
-
-    #[test]
-    fn zone_is_within_the_band_of_the_lowest_ranked_price() {
-        let low = Price::from_bits(10_000);
-        assert!(in_zone(Price::from_bits(12_500), low, 12_500));
-        assert!(!in_zone(Price::from_bits(12_501), low, 12_500));
-        assert!(in_zone(Price::max_value(), Price::max_value(), 12_500));
+        assert_eq!(rate(10, 10, 3).to_bits(), 10 * Q64 / 3);
+        assert_eq!(rate(10, 10, 0).to_bits(), 10 * Q64);
     }
 
     #[test]

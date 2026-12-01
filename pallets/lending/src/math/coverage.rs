@@ -1,57 +1,45 @@
-//! Opening coverage (SPEC 1.1 and P2 for shorts, 7.1.3 and L2 for longs): each position's
-//! pro-rata share of unwinding the whole book against a stressed pool, with swap fees.
+//! Opening coverage: a short's own cover, valued at the larger of its sale proceeds and its
+//! debt at the slow price `S` (v2.2), and a long's pro-rata
+//! share of selling the whole long book into a stressed pool, with swap fees (SPEC 7.1.3, L2).
 
 use super::{
-    PriceRefs,
     curve::{Curve, PoolState},
-    fixed::{BPS, mul_div_ceil, pro_rata_floor, scale_price_floor},
+    fixed::{BPS, Price, mul_div_ceil, pro_rata_floor, scale_price_floor},
+    interest::short_notional,
 };
 
-/// Short coverage need (SPEC 1.1): `ceil(BuyCost(book | pumped pool) * q_pos / book)`, the pool
-/// pumped to `Stress * max(spot, SMA30_rank)` and the buy-back quoted with fees. `Stress` is the
-/// same flat multiple for every book size: a larger book costs more per position only through
-/// the slippage of the whole-book buy-back. The TWAP median is not part of the short reference
-/// (SPEC P2).
-/// The position is covered while `C + P >= need`.
+/// Short cover (v2.2): `ceil(max(P, floor(q * S)) * cover_bps / 1e4)`, the cover multiple `M`
+/// times the short valued at the larger of `P`, the proceeds its alpha sold for, and its debt
+/// at the slow price `S`. The position is covered while `C + P >= cover`. It reads the
+/// position alone: no other short and no pool reserve enters it.
 ///
-/// `book` is `SyntheticOutstanding` with this position counted. `None` means the whole-book
-/// buy-back is infinite (the book is at least the pumped pool's alpha), so the open fails.
+/// `P` is there because `S` lags spot. Alpha minted while spot is above `S` sells for more
+/// than `q * S`, so a cover on `q * S` alone would let those proceeds stand as cover for more
+/// alpha, block after block. Valued at `P`, a mint needs `C >= (M - 1) * P` of its own.
+///
+/// `None` is a cover that does not fit `u64`: no holdings reach it.
 #[must_use]
-pub fn short_need<C: Curve>(
-    pool: &PoolState,
-    refs: &PriceRefs,
-    q_pos: u64,
-    book: u64,
-    stress_bps: u32,
-) -> Option<u64> {
-    if book == 0 {
-        return Some(0);
-    }
-    let reference = refs.spot.max(refs.sma);
-    let target = scale_price_floor(reference, u128::from(stress_bps), BPS)?;
-    let pumped = C::pumped(pool, target)?;
-    let book_cost = C::tao_in_for_alpha(&pumped, book)?;
-    let share = mul_div_ceil(book_cost, u128::from(q_pos), u128::from(book))?;
-    u64::try_from(share).ok()
+pub fn short_cover(q: u64, proceeds: u64, slow: Price, cover_bps: u32) -> Option<u64> {
+    let value = u128::from(short_notional(q, slow).max(proceeds));
+    u64::try_from(mul_div_ceil(value, u128::from(cover_bps), BPS)?).ok()
 }
 
 /// Long coverage need (SPEC 7.1.3):
 /// `max(0, D_pos - floor(SellProceeds(book | dumped pool) * a_pos / book))`, the pool dumped to
-/// `min(spot, TWAP_median) / m` and the sale quoted with fees. The position is covered while
-/// `C >= need`.
+/// `min(spot, S) / m` and the sale quoted with fees. The position is covered while `C >= need`.
 ///
 /// `book` is `LongLockedAlpha` with this position counted. When the dumped pool is not
 /// representable the sale is counted as worthless, so the need saturates at `D_pos`.
 #[must_use]
 pub fn long_need<C: Curve>(
     pool: &PoolState,
-    refs: &PriceRefs,
+    slow: Price,
     debt: u64,
     a_pos: u64,
     book: u64,
     stress_bps: u32,
 ) -> u64 {
-    let reference = refs.spot.min(refs.twap);
+    let reference = C::spot(pool).min(slow);
     let book_proceeds = scale_price_floor(reference, BPS, u128::from(stress_bps))
         .and_then(|target| C::dumped(pool, target))
         .map_or(0, |dumped| C::out_tao_for_alpha(&dumped, book));
@@ -62,114 +50,76 @@ pub fn long_need<C: Curve>(
 mod tests {
     #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
     use super::*;
-    use crate::math::{curve::ConstantProduct as Cp, fixed::Price};
+    use crate::math::curve::ConstantProduct as Cp;
 
     const RAO: u64 = 1_000_000_000;
     const POOL: PoolState = PoolState::model(1_000 * RAO, 480_000 * RAO);
 
-    fn flat_refs() -> PriceRefs {
-        let spot = Cp::spot(&POOL);
-        PriceRefs {
-            spot,
-            twap: spot,
-            sma: spot,
-        }
+    fn spot() -> Price {
+        Cp::spot(&POOL)
     }
 
     #[test]
-    fn short_need_is_zero_without_a_book_or_a_position() {
-        assert_eq!(short_need::<Cp>(&POOL, &flat_refs(), 0, 0, 30_000), Some(0));
+    fn short_cover_is_the_multiple_of_the_larger_of_proceeds_and_debt() {
+        let q = 4_800 * RAO;
+        let debt = short_notional(q, spot());
+        // Proceeds below the debt at the slow price: the debt is the value.
+        assert_eq!(short_cover(q, 0, spot(), 40_000), Some(4 * debt));
+        assert_eq!(short_cover(q, debt, spot(), 40_000), Some(4 * debt));
+        assert_eq!(short_cover(q, debt, spot(), 10_000), Some(debt));
+        // Proceeds above it (alpha sold while spot was above the slow price): the proceeds are.
         assert_eq!(
-            short_need::<Cp>(&POOL, &flat_refs(), 0, RAO, 30_000),
-            Some(0)
+            short_cover(q, debt + 1, spot(), 40_000),
+            Some(4 * (debt + 1))
+        );
+        assert_eq!(short_cover(q, 3 * debt, spot(), 40_000), Some(12 * debt));
+        assert_eq!(short_cover(q, 7, Price::from_bits(0), 40_000), Some(28));
+        assert_eq!(short_cover(0, 0, spot(), 40_000), Some(0));
+        // The debt term is linear in the slow price and in the size.
+        let double = Price::from_bits(spot().to_bits() * 2);
+        assert_eq!(
+            short_cover(q, 0, double, 40_000),
+            Some(4 * short_notional(q, double))
         );
     }
 
     #[test]
-    fn short_need_is_infinite_once_the_book_outgrows_the_pumped_pool() {
-        // Pumped 3x the pool holds X / sqrt(3) alpha (57.7 % of X), so a book of 60 % of X
-        // cannot be bought.
-        let book = POOL.alpha / 5 * 3;
-        assert_eq!(
-            short_need::<Cp>(&POOL, &flat_refs(), book, book, 30_000),
-            None
-        );
-    }
-
-    #[test]
-    fn short_need_uses_the_higher_of_spot_and_sma_and_rounds_shares_up() {
-        let refs = flat_refs();
-        let book = POOL.alpha / 100;
-        let base = short_need::<Cp>(&POOL, &refs, book, book, 30_000).unwrap();
-        // At least Stress x the spot value of the book.
-        assert!(base > 3 * (POOL.tao / 100));
-        let high = Price::from_bits(refs.spot.to_bits() * 2);
-        let lifted = PriceRefs { sma: high, ..refs };
-        assert!(short_need::<Cp>(&POOL, &lifted, book, book, 30_000).unwrap() > base);
-        let low = Price::from_bits(refs.spot.to_bits() / 2);
-        let lowered = PriceRefs { sma: low, ..refs };
-        assert_eq!(
-            short_need::<Cp>(&POOL, &lowered, book, book, 30_000),
-            Some(base)
-        );
-        // The TWAP median is not a short reference: it moves the need in neither direction.
-        for twap in [high, low] {
-            let moved = PriceRefs { twap, ..refs };
-            assert_eq!(
-                short_need::<Cp>(&POOL, &moved, book, book, 30_000),
-                Some(base)
-            );
-        }
-        // An empty pool has no pumped state.
-        let empty = PoolState::model(0, 0);
-        assert_eq!(short_need::<Cp>(&empty, &refs, 1, 1, 30_000), None);
-        // Three equal thirds each round up, so together they cover at least the whole book.
-        let third = short_need::<Cp>(&POOL, &refs, book / 3, book, 30_000).unwrap();
-        assert!(third * 3 >= base - 3 && third >= base / 3);
+    fn short_cover_rounds_up_and_refuses_what_does_not_fit() {
+        // A value of 3 rao at 1.25x is 3.75 rao: 4.
+        let one = Price::from_bits(1 << 64);
+        assert_eq!(short_cover(3, 0, one, 12_500), Some(4));
+        assert_eq!(short_cover(0, 3, one, 12_500), Some(4));
+        assert_eq!(short_cover(u64::MAX, 0, one, 10_000), Some(u64::MAX));
+        assert_eq!(short_cover(u64::MAX, 0, one, 10_001), None);
+        assert_eq!(short_cover(0, u64::MAX, one, 10_001), None);
     }
 
     #[test]
     fn long_need_is_the_debt_without_a_book_or_a_usable_dump() {
-        let refs = flat_refs();
         assert_eq!(
-            long_need::<Cp>(&POOL, &refs, 7 * RAO, 0, 0, 20_000),
+            long_need::<Cp>(&POOL, spot(), 7 * RAO, 0, 0, 20_000),
             7 * RAO
         );
-        assert_eq!(long_need::<Cp>(&POOL, &refs, 7 * RAO, RAO, RAO, 0), 7 * RAO);
+        assert_eq!(
+            long_need::<Cp>(&POOL, spot(), 7 * RAO, RAO, RAO, 0),
+            7 * RAO
+        );
         let wide = PoolState::model(u64::MAX, u64::MAX);
         let one = Price::from_bits(1 << 64);
-        let wide_refs = PriceRefs {
-            spot: one,
-            twap: one,
-            sma: one,
-        };
-        assert_eq!(long_need::<Cp>(&wide, &wide_refs, 7, 5, 5, 40_000), 7);
+        assert_eq!(long_need::<Cp>(&wide, one, 7, 5, 5, 40_000), 7);
     }
 
     #[test]
-    fn long_need_uses_the_lowest_reference_and_never_goes_negative() {
-        let refs = flat_refs();
+    fn long_need_uses_the_lower_of_spot_and_slow_and_never_goes_negative() {
         let book = POOL.alpha / 100;
         let debt = POOL.tao / 100;
-        let base = long_need::<Cp>(&POOL, &refs, debt, book, book, 20_000);
+        let base = long_need::<Cp>(&POOL, spot(), debt, book, book, 20_000);
         // Dumped 2x, the book sells for a little under half its spot value.
         assert!(base > debt / 2 && base < debt * 6 / 10);
-        let low = Price::from_bits(refs.spot.to_bits() / 2);
-        assert!(
-            long_need::<Cp>(
-                &POOL,
-                &PriceRefs { twap: low, ..refs },
-                debt,
-                book,
-                book,
-                20_000
-            ) > base
-        );
-        let low_sma = PriceRefs { sma: low, ..refs };
-        assert_eq!(
-            long_need::<Cp>(&POOL, &low_sma, debt, book, book, 20_000),
-            base
-        );
-        assert_eq!(long_need::<Cp>(&POOL, &refs, 1, book, book, 20_000), 0);
+        let low = Price::from_bits(spot().to_bits() / 2);
+        assert!(long_need::<Cp>(&POOL, low, debt, book, book, 20_000) > base);
+        let high = Price::from_bits(spot().to_bits() * 2);
+        assert_eq!(long_need::<Cp>(&POOL, high, debt, book, book, 20_000), base);
+        assert_eq!(long_need::<Cp>(&POOL, spot(), 1, book, book, 20_000), 0);
     }
 }

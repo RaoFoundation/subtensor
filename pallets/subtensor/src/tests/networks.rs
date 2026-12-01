@@ -9,7 +9,7 @@ use frame_system::Config;
 use sp_core::U256;
 use sp_runtime::PerU16;
 use sp_std::collections::{btree_map::BTreeMap, vec_deque::VecDeque};
-use substrate_fixed::types::{I96F32, U64F64, U96F32};
+use substrate_fixed::types::{U64F64, U96F32};
 use subtensor_runtime_common::{GammaBalance, MechId, NetUidStorageIndex, TaoBalance};
 use subtensor_swap_interface::{Order, SwapHandler};
 
@@ -1842,8 +1842,8 @@ fn prune_selects_network_with_lowest_price() {
         System::set_block_number(imm + 10);
 
         // n1 has lower price → should be pruned
-        SubnetMovingPrice::<Test>::insert(n1, I96F32::from_num(1));
-        SubnetMovingPrice::<Test>::insert(n2, I96F32::from_num(10));
+        SubnetSlowPrice::<Test>::insert(n1, U64F64::from_num(1));
+        SubnetSlowPrice::<Test>::insert(n2, U64F64::from_num(10));
 
         assert_eq!(SubtensorModule::get_network_to_prune(), Some(n1));
     });
@@ -1862,8 +1862,8 @@ fn prune_ignores_immune_network_even_if_lower_price() {
         let n2 = add_dynamic_network(&U256::from(44), &U256::from(33));
 
         // prices: n2 lower but immune; n1 must be selected
-        SubnetMovingPrice::<Test>::insert(n1, I96F32::from_num(5));
-        SubnetMovingPrice::<Test>::insert(n2, I96F32::from_num(1));
+        SubnetSlowPrice::<Test>::insert(n1, U64F64::from_num(5));
+        SubnetSlowPrice::<Test>::insert(n2, U64F64::from_num(1));
 
         System::set_block_number(imm + 10); // still immune for n2
         assert_eq!(SubtensorModule::get_network_to_prune(), Some(n1));
@@ -1885,8 +1885,8 @@ fn prune_tie_on_price_earlier_registration_wins() {
         System::set_block_number(imm + 20);
 
         // identical prices → tie; earlier (n1) must be chosen
-        SubnetMovingPrice::<Test>::insert(n1, I96F32::from_num(7));
-        SubnetMovingPrice::<Test>::insert(n2, I96F32::from_num(7));
+        SubnetSlowPrice::<Test>::insert(n1, U64F64::from_num(7));
+        SubnetSlowPrice::<Test>::insert(n2, U64F64::from_num(7));
 
         assert_eq!(SubtensorModule::get_network_to_prune(), Some(n1));
     });
@@ -1938,18 +1938,18 @@ fn prune_selection_complex_state_exhaustive() {
         let root = NetUid::ROOT;
 
         // ---------------------------------------------------------------------
-        // Drive pruning via the EMA/moving price used by `get_network_to_prune()`.
-        // We set the moving prices directly to create deterministic selections.
+        // Drive pruning via the slow price S used by `get_network_to_prune()`.
+        // We set the slow prices directly to create deterministic selections.
         //
         // Intended prices:
         // n1: 25, n2: 25, n3: 100, n4: 1, n5: 0 (immune initially), n6: 0 (immune initially)
         // ---------------------------------------------------------------------
-        SubnetMovingPrice::<Test>::insert(n1, I96F32::from_num(25));
-        SubnetMovingPrice::<Test>::insert(n2, I96F32::from_num(25));
-        SubnetMovingPrice::<Test>::insert(n3, I96F32::from_num(100));
-        SubnetMovingPrice::<Test>::insert(n4, I96F32::from_num(1));
-        SubnetMovingPrice::<Test>::insert(n5, I96F32::from_num(0));
-        SubnetMovingPrice::<Test>::insert(n6, I96F32::from_num(0));
+        SubnetSlowPrice::<Test>::insert(n1, U64F64::from_num(25));
+        SubnetSlowPrice::<Test>::insert(n2, U64F64::from_num(25));
+        SubnetSlowPrice::<Test>::insert(n3, U64F64::from_num(100));
+        SubnetSlowPrice::<Test>::insert(n4, U64F64::from_num(1));
+        SubnetSlowPrice::<Test>::insert(n5, U64F64::from_num(0));
+        SubnetSlowPrice::<Test>::insert(n6, U64F64::from_num(0));
 
         // ---------------------------------------------------------------------
         // Phase A: Only n1..n4 are mature → lowest price (n4=1) should win.
@@ -1967,7 +1967,7 @@ fn prune_selection_complex_state_exhaustive() {
         // n1 and n2 share the *same registered_at*. The tie should keep the
         // first encountered (stable iteration by key order) → n1.
         // ---------------------------------------------------------------------
-        SubnetMovingPrice::<Test>::insert(n4, I96F32::from_num(25)); // n4 now 25
+        SubnetSlowPrice::<Test>::insert(n4, U64F64::from_num(25)); // n4 now 25
         assert_eq!(
             SubtensorModule::get_network_to_prune(),
             Some(n1),
@@ -1979,7 +1979,7 @@ fn prune_selection_complex_state_exhaustive() {
         // Make n3 price=25 as well. Now n1,n2,n3,n4 all have price=25.
         // Earliest registration among them is n1 (block 0).
         // ---------------------------------------------------------------------
-        SubnetMovingPrice::<Test>::insert(n3, I96F32::from_num(25));
+        SubnetSlowPrice::<Test>::insert(n3, U64F64::from_num(25));
         assert_eq!(
             SubtensorModule::get_network_to_prune(),
             Some(n1),
@@ -2053,8 +2053,8 @@ fn prune_selection_complex_state_exhaustive() {
         // Phase H: Dynamic price changes.
         // Make n6 expensive (price 100); make n3 cheapest (price 1).
         // ---------------------------------------------------------------------
-        SubnetMovingPrice::<Test>::insert(n6, I96F32::from_num(100));
-        SubnetMovingPrice::<Test>::insert(n3, I96F32::from_num(1));
+        SubnetSlowPrice::<Test>::insert(n6, U64F64::from_num(100));
+        SubnetSlowPrice::<Test>::insert(n3, U64F64::from_num(1));
         assert_eq!(
             SubtensorModule::get_network_to_prune(),
             Some(n3),
@@ -2066,7 +2066,7 @@ fn prune_selection_complex_state_exhaustive() {
         // Give n2 the same price as n3; n2 registered at block 0, n3 at block 1.
         // n2 should be chosen.
         // ---------------------------------------------------------------------
-        SubnetMovingPrice::<Test>::insert(n2, I96F32::from_num(1));
+        SubnetSlowPrice::<Test>::insert(n2, U64F64::from_num(1));
         assert_eq!(
             SubtensorModule::get_network_to_prune(),
             Some(n2),

@@ -534,7 +534,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "OrderAccountMissing": _C.NOT_FOUND,
     "InvalidAuthorizationMode": _C.INVALID_ARGUMENT,
     # ── HashedAccounts ──────────────────────────────────────────────────
-    "Disabled": _C.DISABLED,  # also Lending (shorts switched off)
+    "Disabled": _C.DISABLED,
     "UnsupportedDescriptor": _C.INVALID_ARGUMENT,
     "DescriptorMismatch": _C.INVALID_ARGUMENT,
     "NotRegistered": _C.NOT_REGISTERED,
@@ -548,9 +548,9 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "DerivedAuthorityTooComplex": _C.LIMIT_EXCEEDED,
     "RegistrationDepositTooHigh": _C.LIMIT_EXCEEDED,
     # ── Lending ─────────────────────────────────────────────────────────
-    # `Disabled`, `InsufficientBalance` and `Overflow` are classified above.
+    # `InsufficientBalance` and `Overflow` are classified above.
     "InvalidParams": _C.INVALID_ARGUMENT,
-    "PriceRingMissing": _C.NOT_FOUND,
+    "ShortingDisabled": _C.DISABLED,
     "LongsDisabled": _C.DISABLED,
     "InvalidAmount": _C.INVALID_ARGUMENT,
     "PositionExists": _C.ALREADY_EXISTS,

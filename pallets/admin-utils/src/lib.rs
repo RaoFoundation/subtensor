@@ -261,6 +261,11 @@ pub mod pallet {
             /// Blocks an owner must wait between updates to a subnet's emission weights.
             rate_limit: u64,
         },
+        /// The time constant of the slow price was set.
+        SlowPriceTimeConstantSet {
+            /// Blocks of the slow price's time constant.
+            blocks: u64,
+        },
         /// A channel commitment burn setting was changed by its owner or root.
         CommitBurnConfigSet {
             /// Subnet whose channel configuration changed.
@@ -3267,6 +3272,27 @@ pub mod pallet {
             pallet_subtensor::SubnetEmissionWeightsRateLimit::<T>::put(rate_limit);
             Self::deposit_event(Event::SubnetEmissionWeightsRateLimitSet { rate_limit });
             log::debug!("SubnetEmissionWeightsRateLimitSet( rate_limit: {rate_limit:?} )");
+            Ok(())
+        }
+
+        /// Sets the time constant of the slow price `S` in blocks, within
+        /// `[MIN_SLOW_PRICE_TIME_CONSTANT, MAX_SLOW_PRICE_TIME_CONSTANT]` (1 to 90 days).
+        #[pallet::call_index(132)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_slow_price_time_constant())]
+        pub fn sudo_set_slow_price_time_constant(
+            origin: OriginFor<T>,
+            blocks: u64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                (pallet_subtensor::MIN_SLOW_PRICE_TIME_CONSTANT
+                    ..=pallet_subtensor::MAX_SLOW_PRICE_TIME_CONSTANT)
+                    .contains(&blocks),
+                Error::<T>::InvalidValue
+            );
+            pallet_subtensor::SlowPriceTimeConstant::<T>::put(blocks);
+            Self::deposit_event(Event::SlowPriceTimeConstantSet { blocks });
+            log::debug!("SlowPriceTimeConstantSet( blocks: {blocks:?} )");
             Ok(())
         }
     }

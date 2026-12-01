@@ -13,8 +13,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::mock::*;
 use crate::{
-    Custody, Due, Error, Event, HolderPositions, InterestRetry, InterestTotals, LendingInterface,
-    Positions, SwappedOutAt, SyntheticOutstanding,
+    Custody, Due, Error, Event, HolderPositions, InterestRetry, LendingInterface, Positions,
+    SwappedOutAt, SyntheticOutstanding,
     hooks::MAX_POSITIONS_PER_HOLDER,
     params::RAO,
     types::{PositionId, Side},
@@ -38,10 +38,13 @@ fn live() -> sp_io::TestExternalities {
     let mut ext = migrated_ext();
     ext.execute_with(|| {
         set_pool(SN1, 5_000 * RAO, 50_000 * RAO);
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
         assert_ok!(Lending::set_longs_enabled(RuntimeOrigin::root(), true));
         for who in [ALICE, BOB, CAROL] {
-            set_balance(who, 100 * RAO);
+            set_balance(who, 1_000 * RAO);
         }
     });
     ext
@@ -52,7 +55,7 @@ fn open_short(who: AccountId) {
         RuntimeOrigin::signed(who),
         sn1(),
         200 * RAO,
-        45 * RAO,
+        65 * RAO,
         0
     ));
 }
@@ -79,10 +82,13 @@ fn many_subnets(subnets: u16) -> sp_io::TestExternalities {
     ext.execute_with(|| {
         for netuid in 1..=subnets {
             set_pool(netuid, 5_000 * RAO, 50_000 * RAO);
-            set_moving_price(netuid, px(800, 10_000));
+            set_slow_price(netuid, px(800, 10_000));
         }
         Lending::on_runtime_upgrade();
-        assert_ok!(Lending::set_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
     });
     ext
 }
@@ -92,7 +98,7 @@ fn open_short_on(who: AccountId, netuid: u16) -> frame_support::dispatch::Dispat
         RuntimeOrigin::signed(who),
         NetUid::from(netuid),
         200 * RAO,
-        45 * RAO,
+        65 * RAO,
         0,
     )
 }
@@ -190,7 +196,7 @@ fn the_rekey_moves_position_schedule_retries_and_custody() {
         // Interest still charges the moved position on its schedule, and a second swap moves
         // the recorded custody on.
         run_to(pos.charge_at);
-        assert!(InterestTotals::<Test>::get(sn1()).charged > 0);
+        assert!(recycled_tao() > 0);
         assert!(
             Positions::<Test>::get(id(CAROL, Side::Short))
                 .unwrap()
@@ -233,7 +239,7 @@ fn the_rekey_moves_a_position_opened_this_block() {
         assert_ok!(Lending::do_try_state());
 
         assert_noop!(
-            Lending::open_short(RuntimeOrigin::signed(ALICE), sn1(), 200 * RAO, 45 * RAO, 0),
+            Lending::open_short(RuntimeOrigin::signed(ALICE), sn1(), 200 * RAO, 65 * RAO, 0),
             Error::<Test>::SwappedOutThisBlock
         );
         next_block();
@@ -253,7 +259,7 @@ fn the_rekey_moves_a_position_opened_this_block() {
 fn a_destination_with_positions_is_refused_for_a_holder_of_positions() {
     many_subnets(2).execute_with(|| {
         for who in [ALICE, BOB, CAROL] {
-            set_balance(who, 100 * RAO);
+            set_balance(who, 1_000 * RAO);
         }
         assert_ok!(open_short_on(ALICE, 1));
         assert_ok!(open_short_on(BOB, 2));

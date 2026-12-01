@@ -1466,6 +1466,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_serving_rate_limit', {'netuid': netuid, 'serving_rate_limit': serving_rate_limit})
 
     @staticmethod
+    def sudo_set_slow_price_time_constant(blocks: 'u64') -> Call:
+        'Sets the time constant of the slow price `S` in blocks, within `[MIN_SLOW_PRICE_TIME_CONSTANT, MAX_SLOW_PRICE_TIME_CONSTANT]` (1 to 90 days).'
+        return Call('AdminUtils', 'sudo_set_slow_price_time_constant', {'blocks': blocks})
+
+    @staticmethod
     def sudo_set_sn_owner_hotkey(netuid: 'NetUid', hotkey: 'AccountId32') -> Call:
         'Sets or updates the hotkey account associated with the owner of a specific subnet.  This function allows either the root origin or the current subnet owner to set or update the hotkey for a given subnet. The subnet must already exist. To prevent abuse, the call is rate-limited to once per configured interval (default: one week) per subnet.  # Arguments * `origin`: The dispatch origin of the call. Must be either root or the current owner of the subnet. * `netuid`: The unique identifier of the subnet whose owner hotkey is being set. * `hotkey`: The new hotkey account to associate with the subnet owner.  # Returns * `DispatchResult`: Returns `Ok(())` if the hotkey was successfully set, or an appropriate error otherwise.  # Errors * `Error::SubnetNotExists`: If the specified subnet does not exist. * `Error::TxRateLimitExceeded`: If the function is called more frequently than the allowed rate limit.  # Access Control Only callable by: * Root origin, or * The coldkey account that owns the subnet.  # Storage * Updates [`SubnetOwnerHotkey`] for the given `netuid`. * Reads and updates [`LastRateLimitedBlock`] for rate-limiting. * Reads [`DefaultSetSNOwnerHotkeyRateLimit`] to determine the interval between allowed updates.  # Rate Limiting This function is rate-limited to one call per subnet per interval (e.g., one week).'
         return Call('AdminUtils', 'sudo_set_sn_owner_hotkey', {'netuid': netuid, 'hotkey': hotkey})
@@ -2038,13 +2043,13 @@ class Lending:
         return Call('Lending', 'set_dereg_params', {'params': params})
 
     @staticmethod
-    def set_enabled(enabled: 'bool') -> Call:
-        'Turns lending on or off (SPEC P1). Turning it on re-seeds every rank ring from the emission moving price in this call (SPEC section 9 item 3, I25).'
-        return Call('Lending', 'set_enabled', {'enabled': enabled})
+    def set_is_shorting_enabled(enabled: 'bool') -> Call:
+        'Turns shorting on or off (SPEC P1): the one global switch of `open_short` and `increase_short`. Open shorts keep closing, taking collateral, paying interest, defaulting and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_shorting_enabled', {'enabled': enabled})
 
     @staticmethod
     def set_lending_params(params: 'LendingParams') -> Call:
-        'Replaces `LendingParams` (SPEC 2.1). A call that tightens the live group (a higher `apr_bps` or `rate_cap_bps`, any change of `rate_k` or of `twap_samples` or `twap_interval_blocks`, or a shorter `rate_delay_blocks`) is live only at the block set by the `rate_delay_blocks` in force at the call, and emits `LendingParamsScheduled`; any other call, a longer delay included, is live from the next block.'
+        'Replaces `LendingParams` (SPEC 2.1). A call that tightens the live group (a higher `apr_bps` or `rate_cap_bps`, any change of `rate_k`, or a shorter `rate_delay_blocks`) is live only at the block set by the `rate_delay_blocks` in force at the call, and emits `LendingParamsScheduled`; any other call, a longer delay included, is live from the next block.'
         return Call('Lending', 'set_lending_params', {'params': params})
 
     @staticmethod

@@ -26,7 +26,7 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         // --- 4c. The background beta-index sweep advances one bounded page per block from
         // `on_initialize` (not here), so its work is charged into the hook's weight.
         // --- 5. Update moving prices AFTER using them for emissions.
-        Self::update_moving_prices();
+        let slow_price_weight = Self::update_moving_prices();
         // --- 6. Update roop prop AFTER using them for emissions.
         Self::update_root_prop();
         // --- 7. Set pending children on the epoch; but only after the coinbase has been run.
@@ -39,7 +39,9 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         }
 
         // Return the weight that the fixed block-step envelope does not include.
-        Ok(basket_flush_weight.saturating_add(null_epoch_weight))
+        Ok(basket_flush_weight
+            .saturating_add(null_epoch_weight)
+            .saturating_add(slow_price_weight))
     }
 
     fn try_set_pending_children(block_number: u64) {
@@ -52,8 +54,12 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
             }
         }
     }
-    pub fn update_moving_prices() {
+    /// Steps every price average. Returns the weight of the slow price steps, which the
+    /// measured block-step envelope does not include: the time constant, then one price read
+    /// and one write per subnet (the spot price is already read by the other averages).
+    pub fn update_moving_prices() -> Weight {
         let netuids = Self::get_all_subnet_netuids();
+        let stepped = netuids.iter().filter(|netuid| !netuid.is_root()).count() as u64;
         // Price anchors protect basket valuation and trading even when a subnet is not
         // currently eligible for emission (for example, registration was disabled). Keep
         // every live dynamic subnet's EMA moving so governance cannot freeze its anchor.
@@ -62,9 +68,14 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
                 Self::update_moving_price(netuid);
             }
         }
+        let tau = SlowPriceTimeConstant::<T>::get();
         for netuid in netuids.into_iter().filter(|netuid| !netuid.is_root()) {
             Self::update_gamma_price(netuid);
+            Self::update_slow_price(netuid, tau);
         }
+        T::DbWeight::get()
+            .reads_writes(stepped, stepped)
+            .saturating_add(T::DbWeight::get().reads(1))
     }
 
     pub fn update_root_prop() {

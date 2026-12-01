@@ -19,10 +19,11 @@ pub struct Accrued {
     pub remainder: u128,
 }
 
-/// Short interest notional (SPEC 1.2): `floor(q * TWAP_median)`. A long's notional is its debt.
+/// A short's debt, the notional its interest accrues on: `floor(q * S)` at the slow price `S`.
+/// A long's notional is its debt.
 #[must_use]
-pub fn short_notional(q: u64, twap: Price) -> u64 {
-    mul_price_floor(q, twap)
+pub fn short_notional(q: u64, slow: Price) -> u64 {
+    mul_price_floor(q, slow)
 }
 
 /// Accrues `blocks` of interest on `notional` (SPEC 1.2, P15):

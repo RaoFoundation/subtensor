@@ -1611,14 +1611,18 @@ impl pallet_lending::BenchmarkHelper<AccountId> for LendingBenchmarkHelper {
         }
         pallet_subtensor_swap::PalSwapInitialized::<Runtime>::insert(netuid, true);
         pallet_subtensor_swap::FeeRate::<Runtime>::insert(netuid, 33);
-        // The emission moving price at spot.
-        let spot = <SubtensorModule as pallet_lending::LendingPoolInterface<AccountId>>::spot_price(
-            netuid,
-        );
+        // The slow price and the emission moving price at spot.
+        SubtensorModule::seed_slow_price(netuid);
         pallet_subtensor::SubnetMovingPrice::<Runtime>::insert(
             netuid,
-            substrate_fixed::types::I96F32::saturating_from_num(spot),
+            substrate_fixed::types::I96F32::saturating_from_num(
+                SubtensorModule::get_slow_alpha_price(netuid),
+            ),
         );
+    }
+
+    fn set_slow_price(netuid: NetUid, slow: substrate_fixed::types::U64F64) {
+        pallet_subtensor::SubnetSlowPrice::<Runtime>::insert(netuid, slow);
     }
 
     fn fund(who: &AccountId, tao: u64) {
@@ -1988,12 +1992,18 @@ type Migrations = (
     // one-shot marker.
     pallet_subtensor::migrations::migrate_subnet_state::subnet_state::Migration<Runtime>,
     // Spec 498: initialise pallet-lending on a chain that has no lending storage. Registers
-    // the pallet hotkey, writes the default parameters and seeds the TWAP and rank rings of
-    // every live subnet; lending and longs stay disabled. Guarded by the pallet's
-    // `HasMigrationRun` flag, not its `StorageVersion`: FRAME stamps the in-code version on a
-    // pallet with no storage before any migration runs. try-runtime checks the rings, the
-    // defaults and both switches.
+    // the pallet hotkey and writes the default parameters; shorting and longs stay disabled.
+    // Guarded by the pallet's `HasMigrationRun` flag, not its `StorageVersion`: FRAME stamps
+    // the in-code version on a pallet with no storage before any migration runs. try-runtime
+    // checks the defaults and both switches.
     pallet_lending::migrations::MigrateToV1<Runtime>,
+    // Lending v2.2: seed the slow price S of every live subnet from its moving price, so the
+    // deregistration ranking does not move at the upgrade. try-runtime checks every seed.
+    pallet_subtensor::migrations::migrate_seed_slow_price::seed_slow_price::Migration<Runtime>,
+    // Lending v2.2: delete the price rings, `PoolTaoEma` and `InterestTotals`, move the
+    // parameter groups to their v2.2 layouts and `Enabled` to `IsShortingEnabled`. try-runtime
+    // checks that no removed key is left and that the kept parameters and the switch carry.
+    pallet_lending::migrations::MigrateToV2<Runtime>,
 );
 
 // Unchecked extrinsic type as expected by this runtime.
