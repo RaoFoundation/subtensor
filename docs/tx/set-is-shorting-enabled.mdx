@@ -11,7 +11,7 @@ closed. Verify with the `lending_params` read.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_shorting_enabled`](/code/pallets/lending/src/lib.rs#L737-L744), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_shorting_enabled`](/code/pallets/lending/src/lib.rs#L748-L755), `Sudo.sudo` |
 
 ## Verify
 
@@ -69,7 +69,7 @@ result = sub.execute_tool("set_is_shorting_enabled", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_is_shorting_enabled` — [`pallets/lending/src/lib.rs#L739`](/code/pallets/lending/src/lib.rs#L737-L744):
+`Lending.set_is_shorting_enabled` — [`pallets/lending/src/lib.rs#L750`](/code/pallets/lending/src/lib.rs#L748-L755):
 
 ```rust
 #[pallet::call_index(20)]

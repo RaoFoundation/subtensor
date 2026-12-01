@@ -52,7 +52,6 @@ use crate::{
     math::{
         default::{ChargePolicy, Launch},
         interest::next_charge_block,
-        rate::RateCurve,
     },
     params::LendingParams,
     types::{Leg, Position, PositionId, Side},
@@ -225,8 +224,7 @@ impl<T: Config> Pallet<T> {
             Self::schedule_charge(id, charge_at);
             return false;
         }
-        let charged =
-            with_storage_layer(|| Self::charge_position::<P>(id, pos, &lending.rate_curve(), now));
+        let charged = with_storage_layer(|| Self::charge_position::<P>(id, pos, lending, now));
         let (pos, charge_at) = match charged {
             Ok(Charged::Defaulted) => return true,
             Ok(Charged::Open(settled)) => {
@@ -244,20 +242,21 @@ impl<T: Config> Pallet<T> {
         false
     }
 
-    /// Accrues `pos` to `now` at its rate on `curve`, on its notional (`q * S` for a short, the
-    /// debt for a long), takes what the policy `P` names from it (`min(due, C)` at launch) and
-    /// burns it (SPEC section 1 item 2, I5). Then, for a short the
-    /// policy defaults, runs the default. Returns the settled position, which the caller
-    /// stores, or that it defaulted.
+    /// Accrues `pos` to `now` at its rate on its subnet's curve, on its notional (`q * S` for a
+    /// short, the debt for a long), takes what the policy `P` names from it (`min(due, C)` at
+    /// launch) and burns it (SPEC section 1 item 2, I5). Then, for a short the policy defaults,
+    /// runs the default. Returns the settled position, which the caller stores, or that it
+    /// defaulted.
     fn charge_position<P: ChargePolicy>(
         id: &PositionId<T::AccountId>,
         pos: Position<BlockNumberFor<T>>,
-        curve: &RateCurve,
+        lending: &LendingParams,
         now: BlockNumberFor<T>,
     ) -> Result<Charged<BlockNumberFor<T>>, DispatchError> {
         let (who, netuid, side) = id;
         let slow = T::Pool::slow_price(*netuid);
-        let (settled, charge) = pos.settle_with::<P>(slow, curve, now);
+        let curve = Self::rate_curve(*netuid, lending);
+        let (settled, charge) = pos.settle_with::<P>(slow, &curve, now);
         let custody = Self::position_custody(id, pos.opened_at);
         Self::pay_interest(
             who,
@@ -267,7 +266,9 @@ impl<T: Config> Pallet<T> {
             charge.amount,
             charge.rate_bps,
         )?;
-        if let Leg::Short { minted, proceeds } = settled.leg
+        if let Leg::Short {
+            minted, proceeds, ..
+        } = settled.leg
             && P::should_default(settled.collateral, proceeds, settled.accrual.due)
         {
             Self::default_short(id, &settled, minted, proceeds, &custody, charge.rate_bps)?;

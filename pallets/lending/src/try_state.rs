@@ -254,18 +254,21 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// SPEC I23: the rate of every open position, recomputed from its stored `q`, `C`, `P` (or
-    /// `D`, `A`, `C`) and the subnet's slow price on the live curve, lies in `apr_bps..=
-    /// rate_cap_bps`. A stored position keeps no record of the rate it was last charged at (the
+    /// SPEC I23: the rate floor of every subnet with a position, `max(apr, y + m)` on its
+    /// staker yield `y`, lies in `apr_bps..=rate_cap_bps`, and the rate of every open position,
+    /// recomputed from its stored `q`, `C`, `P` (or `D`, `A`, `C`) and the subnet's slow price
+    /// on the subnet's curve, lies between that floor and `rate_cap_bps`. A stored position
+    /// keeps no record of the rate it was last charged at (the
     /// charge reports it in `InterestCharged`), so the equality half of I23 is checked by the
     /// tests. The carried remainder of every accrual is below one rao (`math::interest::accrue`).
     fn check_i23_rate() -> Result<(), TryRuntimeError> {
-        let curve = LendingParamsStore::<T>::get().rate_curve();
-        ensure!(
-            curve.apr_bps <= curve.cap_bps,
-            "I23: rate_cap_bps below apr_bps"
-        );
+        let lending = LendingParamsStore::<T>::get();
         for ((_, netuid, _), pos) in Positions::<T>::iter() {
+            let curve = Self::rate_curve(netuid, &lending);
+            ensure!(
+                lending.apr_bps <= curve.apr_bps && curve.apr_bps <= curve.cap_bps,
+                "I23: rate floor outside apr_bps..=rate_cap_bps"
+            );
             ensure!(
                 pos.accrual.remainder < ACCRUAL_DEN,
                 "I23: accrual remainder is a rao or more"
@@ -273,7 +276,7 @@ impl<T: Config> Pallet<T> {
             let rate = pos.rate_bps(T::Pool::slow_price(netuid), &curve);
             ensure!(
                 rate >= curve.apr_bps && rate <= curve.cap_bps,
-                "I23: rate outside apr_bps..=rate_cap_bps"
+                "I23: rate outside its floor..=rate_cap_bps"
             );
         }
         Ok(())
@@ -358,9 +361,7 @@ impl<T: Config> Pallet<T> {
     /// SPEC I8, the part storage can show: on a subnet being dissolved, every short still open
     /// is still to be settled by the path the settlement is on, and nothing else is recorded.
     ///
-    /// - Before the first settlement step and while the accrual walk runs, every short is ahead
-    ///   of the settling walk, which starts at the head of the index.
-    /// - While the settling walk runs, a short lies after the walk's cursor in the index, or is
+    /// - While the walk runs, a short lies after the walk's cursor in the index, or is
     ///   queued in `SettlementRetry`.
     /// - In the retry pass every short left is queued in `SettlementRetry`.
     /// - Once the settlement is done the subnet has no short, no queued retry and no
@@ -380,7 +381,6 @@ impl<T: Config> Pallet<T> {
             for who in PositionsByNetuid::<T>::iter_key_prefix((netuid, Side::Short)) {
                 let queued = SettlementRetry::<T>::contains_key(netuid, &who);
                 let pending = match progress.stage {
-                    SettlementStage::Accruing => true,
                     SettlementStage::Settling => {
                         let key = PositionsByNetuid::<T>::hashed_key_for((
                             netuid,

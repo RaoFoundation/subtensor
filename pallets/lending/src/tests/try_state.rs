@@ -3,7 +3,7 @@
 
 use frame_support::{assert_ok, weights::WeightMeter};
 use sp_runtime::TryRuntimeError;
-use subtensor_runtime_common::{NetUid, TaoBalance};
+use subtensor_runtime_common::NetUid;
 
 use super::mock::*;
 use crate::{
@@ -157,10 +157,7 @@ fn assert_short_fault(message: &'static str, fault: impl FnOnce()) {
                 0
             ));
         }
-        <Lending as LendingInterface<AccountId>>::on_dissolve_flag(
-            sn1(),
-            TaoBalance::from(5_000 * RAO),
-        );
+        <Lending as LendingInterface<AccountId>>::on_dissolve_flag(sn1());
         assert_ok!(Lending::do_try_state());
         fault();
         assert_eq!(
@@ -196,12 +193,12 @@ fn i8_fails_for_a_short_the_settlement_would_not_reach() {
     assert_short_fault(
         "I8: a short of a dissolving subnet is neither settled nor pending",
         || {
-            // Two accruals and no settlement: the settling walk is at its start.
-            settle_visits(2);
+            // One short is settled and the walk goes on.
+            settle_visits(1);
             assert_ok!(Lending::do_try_state());
             let last = PositionsByNetuid::<Test>::iter_key_prefix((sn1(), Side::Short))
                 .last()
-                .expect("two shorts are open");
+                .expect("one short is still open");
             DissolutionSettlements::<Test>::mutate(sn1(), |progress| {
                 let progress = progress.as_mut().expect("the step left its progress");
                 assert_eq!(progress.stage, SettlementStage::Settling);
@@ -213,7 +210,7 @@ fn i8_fails_for_a_short_the_settlement_would_not_reach() {
     assert_short_fault(
         "I8: a short of a dissolving subnet is neither settled nor pending",
         || {
-            settle_visits(2);
+            settle_visits(1);
             DissolutionSettlements::<Test>::mutate(sn1(), |progress| {
                 progress.as_mut().expect("progress").stage = SettlementStage::Retrying;
             });
@@ -223,7 +220,7 @@ fn i8_fails_for_a_short_the_settlement_would_not_reach() {
     assert_short_fault(
         "I8: a short of a dissolving subnet is neither settled nor pending",
         || {
-            settle_visits(2);
+            settle_visits(1);
             DissolutionSettlements::<Test>::mutate(sn1(), |progress| {
                 progress.as_mut().expect("progress").stage = SettlementStage::Done;
             });
@@ -234,7 +231,7 @@ fn i8_fails_for_a_short_the_settlement_would_not_reach() {
 #[test]
 fn i8_fails_for_records_the_settlement_does_not_own() {
     assert_short_fault("I8: settlement retry without an open short", || {
-        settle_visits(2);
+        settle_visits(1);
         SettlementRetry::<Test>::insert(sn1(), 77, 1);
     });
     assert_short_fault(
@@ -251,7 +248,7 @@ fn i8_fails_for_records_the_settlement_does_not_own() {
     assert_short_fault(
         "I8: settlement progress without a dissolution record",
         || {
-            settle_visits(2);
+            settle_visits(1);
             crate::DissolvingSubnets::<Test>::remove(sn1());
         },
     );

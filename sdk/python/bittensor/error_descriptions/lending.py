@@ -88,6 +88,12 @@ DESCRIPTIONS: dict[str, str] = {
         "now or after the trade, so positions cannot be opened or increased there. Compare "
         "`pool_tao` from `LendingRuntimeApi.market` with `min_pool_tao`."
     ),
+    "PoolAlphaExceedsOutside": (
+        "The mint would leave more alpha in the subnet's pool (`SubnetAlphaIn`) than outside "
+        "it (`SubnetAlphaOut`), on a subnet registered before the refund deployment, whose "
+        "dissolution pays its holders by the legacy rule. Mint less; the room is "
+        "`SubnetAlphaOut - SubnetAlphaIn`."
+    ),
     "PositionExists": (
         "The coldkey already holds a position on this side of the subnet. Use "
         "`increase_short` or `increase_long` to grow it instead of opening another."
@@ -96,11 +102,6 @@ DESCRIPTIONS: dict[str, str] = {
         "The pool moved a different amount than the quote the lending pallet checked its "
         "gates against, so the call was rolled back. This is an internal consistency check; "
         "retry the call."
-    ),
-    "SettlementRateNotRead": (
-        "Root's `force_settle_short` came before the subnet's dissolution read the price it "
-        "settles its shorts at (`Lending.DissolutionSettlements` is not yet at the settling "
-        "stage). Let the dissolution cleanup advance, then retry."
     ),
     "ShortNotStuck": (
         "Root's `force_settle_short` named a short that is not held in the dissolution's "
@@ -118,6 +119,25 @@ DESCRIPTIONS: dict[str, str] = {
         "than `max_tao_in`. Re-quote with `LendingRuntimeApi.quote_open_short`, "
         "`quote_increase_short` or `quote_close_short` and resubmit with a bound that "
         "matches the current price."
+    ),
+    "SpotBelowFloor": (
+        "The mint's own sale would leave the subnet's spot price below the floor the mint "
+        "stores: `floor_discount_bps` under the lowest slow price of any other subnet. A "
+        "short would then owe more per alpha at deregistration than the alpha sells for. "
+        "Mint less, or retry when the price is higher; `quote_open_short` reports the "
+        "`floor` and the `spot_after`."
+    ),
+    "SpotBelowSlowPrice": (
+        "The mint's own sale would leave the subnet's spot price further below its slow "
+        "price than `spot_gap_bps` allows (15% at launch). Mint less, or retry once the spot "
+        "price has recovered or the slow price has followed it down; the market read shows "
+        "`spot` and `slow`."
+    ),
+    "SubnetIsPruneCandidate": (
+        "The subnet is the one deregistration would take now (the lowest slow price among "
+        "the subnets past their immunity period), so no short can be opened or increased on "
+        "it. Closing a short and adding collateral stay available. Use another subnet, or "
+        "retry once this one is no longer the candidate."
     ),
     "SubnetNotInEmission": (
         "The subnet is not in the emission set (it currently receives no share of the block "

@@ -99,7 +99,10 @@ fn as_curve(params: &LendingParams) -> Curve {
 
 /// The rate of the stored short on `params`' curve: its `floor(q * S) / (C + P)`.
 fn rate_on(params: &LendingParams, pos: &Position<u64>) -> u32 {
-    let Leg::Short { minted, proceeds } = pos.leg else {
+    let Leg::Short {
+        minted, proceeds, ..
+    } = pos.leg
+    else {
         panic!("a short")
     };
     model_rate(

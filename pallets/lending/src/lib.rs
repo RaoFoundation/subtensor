@@ -231,9 +231,9 @@ pub mod pallet {
     pub type DissolvingSubnets<T> = StorageMap<_, Identity, NetUid, Dissolving, OptionQuery>;
 
     /// How far the settlement of a dissolving subnet's shorts has got: its stage, the block the
-    /// shorts are accrued to, the dereg rate once it is read and the cursor of the walk over
-    /// [`PositionsByNetuid`]. Written by the first settlement step and removed with the
-    /// subnet's record (`on_dissolve_done`).
+    /// shorts are accrued to, the subnet's slow price at the first step and the cursor of the
+    /// walk over [`PositionsByNetuid`]. Written by the first settlement step and removed with
+    /// the subnet's record (`on_dissolve_done`).
     #[pallet::storage]
     pub type DissolutionSettlements<T: Config> = StorageMap<
         _,
@@ -407,14 +407,16 @@ pub mod pallet {
             residual_alpha: u64,
             proceeds_to_pool: u64,
         },
-        /// A short was settled when its subnet was dissolved (SPEC section 7.4 phase E). It paid
-        /// `paid` (`min(q * price, C + P)`) from its collateral and proceeds into the subnet's pot,
-        /// at the dereg rate `price`; the rest of its custody went back to the holder.
+        /// A short was settled when its subnet was dissolved (SPEC 1.8). Per alpha it owed it paid
+        /// the larger of `price`, the subnet's slow price at the deregistration, and its floor,
+        /// out of its collateral and proceeds: `paid` (the part at `price`) into the subnet's pot
+        /// and `recycled` (the part above it). The rest of its custody went back to the holder.
         ShortSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
             price: Price,
             paid: u64,
+            recycled: u64,
         },
         /// The settlement of a short at the dissolution of its subnet failed with `error`. The
         /// short is as it was, with its custody, and is queued in `SettlementRetry`: every later
@@ -426,27 +428,29 @@ pub mod pallet {
         },
         /// Root settled a short whose dissolution settlement had failed (`force_settle_short`).
         /// The settlement was the cleanup's own: the short accrued, paid `paid` into the
-        /// subnet's pot at the recorded dereg rate `price` and took the rest of its custody
-        /// back, and `ShortSettledOnDissolution` was emitted with it. The short is gone and is
-        /// no longer queued in `SettlementRetry`.
+        /// subnet's pot at the recorded slow price `price`, had `recycled` recycled and took
+        /// the rest of its custody back, and `ShortSettledOnDissolution` was emitted with it.
+        /// The short is gone and is no longer queued in `SettlementRetry`.
         ShortSettlementForced {
             who: T::AccountId,
             netuid: NetUid,
             price: Price,
             paid: u64,
+            recycled: u64,
         },
         /// Root wrote off a short whose dissolution settlement cannot succeed
         /// (`force_settle_short` with `write_off`), after one more attempt failed with `error`.
         /// The short is gone without its last interest accrual. Of its custody `paid` went into
-        /// the subnet's pot (at most what it owed at the dereg rate `price`), `refunded` went to
-        /// the holder (at most what the settlement would have returned) and `left_in_custody`
-        /// stays in the account `custody`, which no position refers to any more. No TAO was
-        /// minted or burned.
+        /// the subnet's pot (at most what it owed at the recorded slow price `price`), `recycled`
+        /// was recycled (at most what it owed above that for its floor), `refunded` went to the
+        /// holder (at most what the settlement would have returned) and `left_in_custody` stays
+        /// in the account `custody`, which no position refers to any more.
         ShortSettlementWrittenOff {
             who: T::AccountId,
             netuid: NetUid,
             price: Price,
             paid: u64,
+            recycled: u64,
             refunded: u64,
             left_in_custody: u64,
             custody: T::AccountId,
@@ -515,9 +519,16 @@ pub mod pallet {
         /// `force_settle_short` names a short that is not queued in `SettlementRetry`: it has
         /// not failed a dissolution settlement, or it is already settled.
         ShortNotStuck,
-        /// `force_settle_short` came before the subnet's settlement read its dereg rate: there is
-        /// no recorded rate to settle the short at yet.
-        SettlementRateNotRead,
+        /// The subnet is the one deregistration would take now: no short is minted on it.
+        SubnetIsPruneCandidate,
+        /// The mint's own sale would leave the spot price below the floor the mint stores.
+        SpotBelowFloor,
+        /// The mint's own sale would leave the spot price further below the subnet's slow price
+        /// than `spot_gap_bps` allows.
+        SpotBelowSlowPrice,
+        /// The mint's own sale would leave more alpha in the pool than outside it, on a subnet
+        /// whose dissolution pays its holders by the legacy rule.
+        PoolAlphaExceedsOutside,
     }
 
     /// Nothing to configure: a chain that starts with this pallet gets the state the runtime
@@ -792,8 +803,7 @@ pub mod pallet {
         /// Unsticks the dissolution of `netuid` from the short of `who`, whose settlement keeps
         /// failing and holds the subnet's cleanup, and every subnet queued behind it, at the
         /// lending phase (`dissolution`). Root only, and only for a short that is queued in
-        /// `SettlementRetry` on a subnet whose settlement has read its dereg rate; it touches no
-        /// other position.
+        /// `SettlementRetry`; it touches no other position.
         ///
         /// It first runs the cleanup's own settlement of that short, now, at the recorded rate:
         /// the accrual, the payment into the pot, the refund of the rest of custody and the

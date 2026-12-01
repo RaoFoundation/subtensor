@@ -47,6 +47,7 @@ def _position_record(view, netuid: int, position: dict) -> dict:
     if side == "Short":
         record["minted_alpha"] = view.balance(int(leg["minted"]), netuid)
         record["proceeds"] = view.balance(int(leg["proceeds"]), 0)
+        record["floor"] = _price(leg["floor"])
     else:
         record["locked_alpha"] = view.balance(int(leg["locked_alpha"]), netuid)
         record["debt"] = view.balance(int(leg["debt"]), 0)
@@ -63,6 +64,7 @@ def _grow_quote(view, quote: Optional[dict], netuid: int) -> dict:
         "coverage_need": view.balance(int(quote["coverage_need"]), 0),
         "min_collateral": view.balance(int(quote["min_collateral"]), 0),
         "spot_after": _price(quote["spot_after"]),
+        "floor": _price(quote["floor"]),
     }
 
 
@@ -71,7 +73,6 @@ def _dissolving(view, netuid: int, record: Optional[dict]) -> Optional[dict]:
     if record is None:
         return None
     return {
-        "pool_tao_at_flag": view.balance(int(record["t_flag"]), 0),
         "lending_alpha": view.balance(int(record["lending_alpha"]), netuid),
         "settled_tao": view.balance(int(record["settled_tao"]), 0),
     }
@@ -94,10 +95,13 @@ async def lending_params(view) -> dict:
     `lending`, `short`, `long` and `dereg` are the parameter groups as the chain
     stores them: rates and bands in basis points, windows in blocks, and
     the `lending` amounts (`min_pool_tao`, `min_notional`, `deposit`) in rao.
-    `lending.apr_bps`, `rate_k` and `rate_cap_bps` are the interest rate: a
-    position pays `min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year on its
-    notional, with `u` its debt over its holdings at the slow price, so never
-    less than `apr_bps`. A group changed by its setter is live from the block
+    `lending.apr_bps`, `yield_margin_bps`, `rate_k` and `rate_cap_bps` are the
+    interest rate: a position pays `min(rate_cap_bps, base * max(1, u^rate_k))` a
+    year on its notional, with `u` its debt over its holdings at the slow price
+    and `base` the larger of `apr_bps` and the subnet's staker yield plus
+    `yield_margin_bps` (the market read's `rate_floor_bps`), so never less than
+    `apr_bps`. `short.floor_discount_bps` and `spot_gap_bps` are the mint gates
+    (see `quote_open_short`). A group changed by its setter is live from the block
     after the change, except a tightening (a higher rate term, a change of
     `rate_k`, or a shorter `lending.rate_delay_blocks`),
     which waits the delay in force at the call: `pending_lending_params` is then
@@ -138,7 +142,8 @@ async def lending_position(view, coldkey_ss58: str, netuid: int, side: str) -> O
     (accrued, not yet charged to the collateral) in TAO, and the blocks it was
     opened (`opened_at`), last accrued interest (`last_accrued`) and is next
     charged (`charge_at`). A short also has `minted_alpha`, the alpha owed back,
-    and `proceeds`, the TAO its sale paid into custody. A long has
+    `proceeds`, the TAO its sale paid into custody, and `floor`, the least price
+    in TAO per alpha it pays if its subnet is deregistered. A long has
     `locked_alpha` and `debt`.
     """
     position = await view.runtime(
@@ -175,11 +180,14 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
     with no position behind it; `long_locked_alpha` and `long_lifted_tao`), and
     the two prices in TAO per alpha: the live `spot` and `slow`, the slow price
     that values every short (a per-block average of spot over about a week).
+    `rate_floor_bps` is the least yearly rate a position on the subnet pays now:
+    the larger of the base APR and the subnet's staker yield plus the margin,
+    never above the rate cap.
 
     `dissolving` is None unless the subnet is being dissolved. Then it holds the
-    pool TAO at the flag (`pool_tao_at_flag`), the lending alpha frozen at the flag
-    (`lending_alpha`) and the TAO its shorts have settled so far (`settled_tao`,
-    paid to the stakers). The record is removed once the owner refund has read it.
+    lending alpha frozen at the flag (`lending_alpha`) and the TAO its shorts
+    have settled so far (`settled_tao`, paid to the stakers). The record is
+    removed once the owner refund has read it.
     """
     market = await view.runtime(api.LendingRuntimeApi.market, [netuid])
     if not market:
@@ -199,6 +207,7 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
         "long_lifted_tao": view.balance(int(market["long_lifted_tao"]), 0),
         "spot": _price(market["spot"]),
         "slow": _price(market["slow"]),
+        "rate_floor_bps": int(market["rate_floor_bps"]),
     }
 
 
@@ -213,9 +222,13 @@ async def quote_open_short(view, netuid: int, amount_alpha: float) -> dict:
 
     The sale's `proceeds`, the refundable `deposit` taken on top of the
     collateral, the position's `coverage_need` and the least collateral that
-    meets it (`min_collateral`), all in TAO, and the pool's `spot_after` the
-    sale. Raises the chain error that stops the open, such as `ShortingDisabled`,
-    `PoolTooShallow` or `OpenImpactTooHigh`; the caller's balance is not checked.
+    meets it (`min_collateral`), all in TAO, the pool's `spot_after` the sale
+    and the `floor` the mint stores (the least price per alpha the short pays
+    if the subnet is deregistered), both in TAO per alpha. Raises the chain
+    error that stops the open, such as `ShortingDisabled`, `PoolTooShallow`,
+    `OpenImpactTooHigh` or a mint gate (`SubnetIsPruneCandidate`,
+    `SpotBelowFloor`, `SpotBelowSlowPrice`, `PoolAlphaExceedsOutside`); the
+    caller's balance is not checked.
     """
     rao = Balance.from_amount(amount_alpha, netuid).rao
     quote = await view.runtime(api.LendingRuntimeApi.quote_open_short, [netuid, rao])

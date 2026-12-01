@@ -200,6 +200,7 @@ def show_market(
             "long lifted TAO": str(market["long_lifted_tao"]),
             "spot": f"{market['spot']:.9f}",
             "slow": f"{market['slow']:.9f}",
+            "rate floor": f"{market['rate_floor_bps'] / 100:.2f}%",
         },
         market,
     )
@@ -215,6 +216,7 @@ def _show_grow_quote(app_ctx: AppContext, title: str, quote: dict) -> None:
             "deposit": str(quote["deposit"]),
             "interest settled": str(quote["interest"]),
             "spot after": f"{quote['spot_after']:.9f}",
+            "floor": f"{quote['floor']:.9f}",
         },
         quote,
     )

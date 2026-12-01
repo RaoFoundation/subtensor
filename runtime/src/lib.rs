@@ -280,14 +280,17 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    // Spec 499: `Lending::force_settle_short` (call index 26, root only) with its two events and
-    // two errors, and the lending flag added to the weight of `dissolve_network` and
-    // `root_dissolve_network`. No storage changed and no migration runs. `transaction_version`
-    // stays 2: no existing call changed its index, arguments or encoding.
-    spec_version: 499,
+    // Spec 500: lending v2.2. The runtime keeps a slow price `S` per subnet and ranks
+    // deregistration by it; a short is covered on its own, stores a floor at each mint, passes
+    // four mint gates and settles at `max(S, floor)` when its subnet is dissolved; the rate
+    // floor follows the subnet's staker yield and interest is recycled. `MigrateToV2` and the
+    // slow price seed run. `transaction_version` moves to 3: the root calls
+    // `Lending::set_lending_params`, `set_short_params` and `set_dereg_params` take parameter
+    // groups with other fields, and `Lending::set_enabled` is `set_is_shorting_enabled`.
+    spec_version: 500,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
-    transaction_version: 2,
+    transaction_version: 3,
     system_version: 1,
 };
 
@@ -1625,6 +1628,21 @@ impl pallet_lending::BenchmarkHelper<AccountId> for LendingBenchmarkHelper {
         pallet_subtensor::SubnetSlowPrice::<Runtime>::insert(netuid, slow);
     }
 
+    /// On the legacy dissolution rule (registered no later than the refund deployment), with
+    /// `alpha_out` alpha outside the pool and a last block's emission for the staker yield:
+    /// 0.2 alpha a block, which puts the rate floor above the base APR and leaves the curve
+    /// its steps below the cap.
+    fn set_legacy(netuid: NetUid, alpha_out: u64) {
+        pallet_subtensor::TaoInRefundDeploymentBlock::<Runtime>::put(
+            pallet_subtensor::NetworkRegisteredAt::<Runtime>::get(netuid),
+        );
+        pallet_subtensor::SubnetAlphaOut::<Runtime>::insert(netuid, AlphaBalance::new(alpha_out));
+        pallet_subtensor::SubnetAlphaOutEmission::<Runtime>::insert(
+            netuid,
+            AlphaBalance::new(200_000_000),
+        );
+    }
+
     fn fund(who: &AccountId, tao: u64) {
         let credit = SubtensorModule::mint_tao(tao.into());
         let _ = SubtensorModule::spend_tao(who, credit, tao.into());
@@ -2001,8 +2019,10 @@ type Migrations = (
     // deregistration ranking does not move at the upgrade. try-runtime checks every seed.
     pallet_subtensor::migrations::migrate_seed_slow_price::seed_slow_price::Migration<Runtime>,
     // Lending v2.2: delete the price rings, `PoolTaoEma` and `InterestTotals`, move the
-    // parameter groups to their v2.2 layouts and `Enabled` to `IsShortingEnabled`. try-runtime
-    // checks that no removed key is left and that the kept parameters and the switch carry.
+    // parameter groups to their v2.2 layouts and `Enabled` to `IsShortingEnabled`, give every
+    // open short a zero floor and re-encode the records of a dissolution under way. try-runtime
+    // checks that no removed key is left, that the kept parameters, the switch and every
+    // position carry, and that no short has a floor.
     pallet_lending::migrations::MigrateToV2<Runtime>,
 );
 

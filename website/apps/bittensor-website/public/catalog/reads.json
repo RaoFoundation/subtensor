@@ -68,9 +68,9 @@
         "container": "SwapRuntimeApi",
         "name": "current_alpha_price_all",
         "path": "runtime/src/lib.rs",
-        "line": 3075,
-        "end_line": 3085,
-        "url": "/code/runtime/src/lib.rs#L3075-L3085",
+        "line": 3095,
+        "end_line": 3105,
+        "url": "/code/runtime/src/lib.rs#L3095-L3105",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -973,8 +973,8 @@
         "container": "Balances",
         "name": "ExistentialDeposit",
         "path": "runtime/src/lib.rs",
-        "line": 530,
-        "url": "/code/runtime/src/lib.rs#L530",
+        "line": 533,
+        "url": "/code/runtime/src/lib.rs#L533",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1087,9 +1087,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_hotkey_conviction",
         "path": "runtime/src/lib.rs",
-        "line": 2859,
-        "end_line": 2861,
-        "url": "/code/runtime/src/lib.rs#L2859-L2861",
+        "line": 2879,
+        "end_line": 2881,
+        "url": "/code/runtime/src/lib.rs#L2879-L2881",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1296,7 +1296,7 @@
   {
     "name": "lending_market",
     "summary": "A subnet's lending market, or None for a subnet that is not live.",
-    "description": "A subnet's lending market, or None for a subnet that is not live.\n\nThe pool as lending prices it (`pool_tao`, `pool_alpha`, the TAO reserve's\n`quote_weight` and the `swap_fee`, both fractions), the books\n(`synthetic_outstanding`: alpha minted by shorts and not yet bought back;\n`residual_alpha`: alpha minted by shorts that defaulted, which stays issued\nwith no position behind it; `long_locked_alpha` and `long_lifted_tao`), and\nthe two prices in TAO per alpha: the live `spot` and `slow`, the slow price\nthat values every short (a per-block average of spot over about a week).\n\n`dissolving` is None unless the subnet is being dissolved. Then it holds the\npool TAO at the flag (`pool_tao_at_flag`), the lending alpha frozen at the flag\n(`lending_alpha`) and the TAO its shorts have settled so far (`settled_tao`,\npaid to the stakers). The record is removed once the owner refund has read it.",
+    "description": "A subnet's lending market, or None for a subnet that is not live.\n\nThe pool as lending prices it (`pool_tao`, `pool_alpha`, the TAO reserve's\n`quote_weight` and the `swap_fee`, both fractions), the books\n(`synthetic_outstanding`: alpha minted by shorts and not yet bought back;\n`residual_alpha`: alpha minted by shorts that defaulted, which stays issued\nwith no position behind it; `long_locked_alpha` and `long_lifted_tao`), and\nthe two prices in TAO per alpha: the live `spot` and `slow`, the slow price\nthat values every short (a per-block average of spot over about a week).\n`rate_floor_bps` is the least yearly rate a position on the subnet pays now:\nthe larger of the base APR and the subnet's staker yield plus the margin,\nnever above the rate cap.\n\n`dissolving` is None unless the subnet is being dissolved. Then it holds the\nlending alpha frozen at the flag (`lending_alpha`) and the TAO its shorts\nhave settled so far (`settled_tao`, paid to the stakers). The record is\nremoved once the owner refund has read it.",
     "params": {
       "netuid": "integer"
     },
@@ -1331,9 +1331,9 @@
         "container": "LendingRuntimeApi",
         "name": "market",
         "path": "runtime/src/lib.rs",
-        "line": 3040,
-        "end_line": 3042,
-        "url": "/code/runtime/src/lib.rs#L3040-L3042",
+        "line": 3060,
+        "end_line": 3062,
+        "url": "/code/runtime/src/lib.rs#L3060-L3062",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1341,7 +1341,7 @@
   {
     "name": "lending_params",
     "summary": "The lending switches and the four live parameter groups.",
-    "description": "The lending switches and the four live parameter groups.\n\n`is_shorting_enabled` and `longs_enabled` gate opening and increasing shorts and longs.\n`lending`, `short`, `long` and `dereg` are the parameter groups as the chain\nstores them: rates and bands in basis points, windows in blocks, and\nthe `lending` amounts (`min_pool_tao`, `min_notional`, `deposit`) in rao.\n`lending.apr_bps`, `rate_k` and `rate_cap_bps` are the interest rate: a\nposition pays `min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year on its\nnotional, with `u` its debt over its holdings at the slow price, so never\nless than `apr_bps`. A group changed by its setter is live from the block\nafter the change, except a tightening (a higher rate term, a change of\n`rate_k`, or a shorter `lending.rate_delay_blocks`),\nwhich waits the delay in force at the call: `pending_lending_params` is then\nthe waiting group and `effective_at`, the block it goes live, and `None`\nwhen nothing waits.",
+    "description": "The lending switches and the four live parameter groups.\n\n`is_shorting_enabled` and `longs_enabled` gate opening and increasing shorts and longs.\n`lending`, `short`, `long` and `dereg` are the parameter groups as the chain\nstores them: rates and bands in basis points, windows in blocks, and\nthe `lending` amounts (`min_pool_tao`, `min_notional`, `deposit`) in rao.\n`lending.apr_bps`, `yield_margin_bps`, `rate_k` and `rate_cap_bps` are the\ninterest rate: a position pays `min(rate_cap_bps, base * max(1, u^rate_k))` a\nyear on its notional, with `u` its debt over its holdings at the slow price\nand `base` the larger of `apr_bps` and the subnet's staker yield plus\n`yield_margin_bps` (the market read's `rate_floor_bps`), so never less than\n`apr_bps`. `short.floor_discount_bps` and `spot_gap_bps` are the mint gates\n(see `quote_open_short`). A group changed by its setter is live from the block\nafter the change, except a tightening (a higher rate term, a change of\n`rate_k`, or a shorter `lending.rate_delay_blocks`),\nwhich waits the delay in force at the call: `pending_lending_params` is then\nthe waiting group and `effective_at`, the block it goes live, and `None`\nwhen nothing waits.",
     "params": {},
     "param_docs": {},
     "category": "Lending",
@@ -1363,9 +1363,9 @@
         "container": "LendingRuntimeApi",
         "name": "params",
         "path": "runtime/src/lib.rs",
-        "line": 3024,
-        "end_line": 3026,
-        "url": "/code/runtime/src/lib.rs#L3024-L3026",
+        "line": 3044,
+        "end_line": 3046,
+        "url": "/code/runtime/src/lib.rs#L3044-L3046",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1373,7 +1373,7 @@
   {
     "name": "lending_position",
     "summary": "The position a coldkey holds on one side of a subnet, or None.",
-    "description": "The position a coldkey holds on one side of a subnet, or None.\n\nIts `netuid`, `side`, `collateral`, refundable `deposit` and `interest_due`\n(accrued, not yet charged to the collateral) in TAO, and the blocks it was\nopened (`opened_at`), last accrued interest (`last_accrued`) and is next\ncharged (`charge_at`). A short also has `minted_alpha`, the alpha owed back,\nand `proceeds`, the TAO its sale paid into custody. A long has\n`locked_alpha` and `debt`.",
+    "description": "The position a coldkey holds on one side of a subnet, or None.\n\nIts `netuid`, `side`, `collateral`, refundable `deposit` and `interest_due`\n(accrued, not yet charged to the collateral) in TAO, and the blocks it was\nopened (`opened_at`), last accrued interest (`last_accrued`) and is next\ncharged (`charge_at`). A short also has `minted_alpha`, the alpha owed back,\n`proceeds`, the TAO its sale paid into custody, and `floor`, the least price\nin TAO per alpha it pays if its subnet is deregistered. A long has\n`locked_alpha` and `debt`.",
     "params": {
       "coldkey_ss58": "string",
       "netuid": "integer",
@@ -1394,9 +1394,9 @@
         "container": "LendingRuntimeApi",
         "name": "position",
         "path": "runtime/src/lib.rs",
-        "line": 3028,
-        "end_line": 3034,
-        "url": "/code/runtime/src/lib.rs#L3028-L3034",
+        "line": 3048,
+        "end_line": 3054,
+        "url": "/code/runtime/src/lib.rs#L3048-L3054",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1421,9 +1421,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "runtime/src/lib.rs",
-        "line": 3036,
-        "end_line": 3038,
-        "url": "/code/runtime/src/lib.rs#L3036-L3038",
+        "line": 3056,
+        "end_line": 3058,
+        "url": "/code/runtime/src/lib.rs#L3056-L3058",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1703,9 +1703,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_most_convicted_hotkey_on_subnet",
         "path": "runtime/src/lib.rs",
-        "line": 2863,
-        "end_line": 2865,
-        "url": "/code/runtime/src/lib.rs#L2863-L2865",
+        "line": 2883,
+        "end_line": 2885,
+        "url": "/code/runtime/src/lib.rs#L2883-L2885",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1984,9 +1984,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "runtime/src/lib.rs",
-        "line": 3059,
-        "end_line": 3065,
-        "url": "/code/runtime/src/lib.rs#L3059-L3065",
+        "line": 3079,
+        "end_line": 3085,
+        "url": "/code/runtime/src/lib.rs#L3079-L3085",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2015,9 +2015,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_increase_short",
         "path": "runtime/src/lib.rs",
-        "line": 3051,
-        "end_line": 3057,
-        "url": "/code/runtime/src/lib.rs#L3051-L3057",
+        "line": 3071,
+        "end_line": 3077,
+        "url": "/code/runtime/src/lib.rs#L3071-L3077",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2083,7 +2083,7 @@
   {
     "name": "quote_open_short",
     "summary": "What `open_short` of an amount would do now.",
-    "description": "What `open_short` of an amount would do now.\n\nThe sale's `proceeds`, the refundable `deposit` taken on top of the\ncollateral, the position's `coverage_need` and the least collateral that\nmeets it (`min_collateral`), all in TAO, and the pool's `spot_after` the\nsale. Raises the chain error that stops the open, such as `ShortingDisabled`,\n`PoolTooShallow` or `OpenImpactTooHigh`; the caller's balance is not checked.",
+    "description": "What `open_short` of an amount would do now.\n\nThe sale's `proceeds`, the refundable `deposit` taken on top of the\ncollateral, the position's `coverage_need` and the least collateral that\nmeets it (`min_collateral`), all in TAO, the pool's `spot_after` the sale\nand the `floor` the mint stores (the least price per alpha the short pays\nif the subnet is deregistered), both in TAO per alpha. Raises the chain\nerror that stops the open, such as `ShortingDisabled`, `PoolTooShallow`,\n`OpenImpactTooHigh` or a mint gate (`SubnetIsPruneCandidate`,\n`SpotBelowFloor`, `SpotBelowSlowPrice`, `PoolAlphaExceedsOutside`); the\ncaller's balance is not checked.",
     "params": {
       "netuid": "integer",
       "amount_alpha": "number"
@@ -2102,9 +2102,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "runtime/src/lib.rs",
-        "line": 3044,
-        "end_line": 3049,
-        "url": "/code/runtime/src/lib.rs#L3044-L3049",
+        "line": 3064,
+        "end_line": 3069,
+        "url": "/code/runtime/src/lib.rs#L3064-L3069",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2131,9 +2131,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_tao_for_alpha",
         "path": "runtime/src/lib.rs",
-        "line": 3087,
-        "end_line": 3115,
-        "url": "/code/runtime/src/lib.rs#L3087-L3115",
+        "line": 3107,
+        "end_line": 3135,
+        "url": "/code/runtime/src/lib.rs#L3107-L3135",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2160,9 +2160,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_alpha_for_tao",
         "path": "runtime/src/lib.rs",
-        "line": 3117,
-        "end_line": 3145,
-        "url": "/code/runtime/src/lib.rs#L3117-L3145",
+        "line": 3137,
+        "end_line": 3165,
+        "url": "/code/runtime/src/lib.rs#L3137-L3165",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2241,9 +2241,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_owed",
         "path": "runtime/src/lib.rs",
-        "line": 2887,
-        "end_line": 2889,
-        "url": "/code/runtime/src/lib.rs#L2887-L2889",
+        "line": 2907,
+        "end_line": 2909,
+        "url": "/code/runtime/src/lib.rs#L2907-L2909",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2306,9 +2306,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_total_nav",
         "path": "runtime/src/lib.rs",
-        "line": 2899,
-        "end_line": 2901,
-        "url": "/code/runtime/src/lib.rs#L2899-L2901",
+        "line": 2919,
+        "end_line": 2921,
+        "url": "/code/runtime/src/lib.rs#L2919-L2921",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2993,9 +2993,9 @@
         "container": "SubnetRegistrationRuntimeApi",
         "name": "get_network_registration_cost",
         "path": "runtime/src/lib.rs",
-        "line": 2870,
-        "end_line": 2872,
-        "url": "/code/runtime/src/lib.rs#L2870-L2872",
+        "line": 2890,
+        "end_line": 2892,
+        "url": "/code/runtime/src/lib.rs#L2890-L2892",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3029,8 +3029,8 @@
         "container": "SubtensorModule",
         "name": "InitialStartCallDelay",
         "path": "runtime/src/lib.rs",
-        "line": 1075,
-        "url": "/code/runtime/src/lib.rs#L1075",
+        "line": 1078,
+        "url": "/code/runtime/src/lib.rs#L1078",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3396,9 +3396,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_validator_basket_nav",
         "path": "runtime/src/lib.rs",
-        "line": 2893,
-        "end_line": 2895,
-        "url": "/code/runtime/src/lib.rs#L2893-L2895",
+        "line": 2913,
+        "end_line": 2915,
+        "url": "/code/runtime/src/lib.rs#L2913-L2915",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]

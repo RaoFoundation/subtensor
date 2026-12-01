@@ -79,11 +79,17 @@ impl crate::BenchmarkHelper<AccountId> for FakePoolBenchmarkHelper {
     fn set_slow_price(netuid: NetUid, slow: Price) {
         set_slow_price(u16::from(netuid), slow);
     }
+    fn set_legacy(netuid: NetUid, alpha_out: u64) {
+        set_legacy_alpha_out(u16::from(netuid), Some(alpha_out));
+    }
     fn fund(who: &AccountId, tao: u64) {
         credit(*who, tao);
     }
     fn set_block_author() {}
 }
+
+/// The lowest-priced subnet of [`migrated_ext`].
+pub const CHEAPEST: u16 = 3;
 
 /// Subnet limit reported by [`FakePool`].
 pub const SUBNET_LIMIT: u32 = 128;
@@ -113,6 +119,12 @@ thread_local! {
     static RECYCLED: RefCell<u64> = const { RefCell::new(0) };
     /// Accounts whose TAO cannot move: every debit of one fails (`set_tao_frozen`).
     static FROZEN: RefCell<BTreeSet<AccountId>> = const { RefCell::new(BTreeSet::new()) };
+    /// The subnet deregistration would take now (`set_prune_candidate`).
+    static PRUNE_CANDIDATE: RefCell<Option<u16>> = const { RefCell::new(None) };
+    /// The alpha outside the pool of each subnet on the legacy rule (`set_legacy_alpha_out`).
+    static LEGACY_ALPHA_OUT: RefCell<BTreeMap<u16, u64>> = const { RefCell::new(BTreeMap::new()) };
+    /// The staker yield of each subnet in bps (`set_staker_yield`); zero where unset.
+    static STAKER_YIELD: RefCell<BTreeMap<u16, u32>> = const { RefCell::new(BTreeMap::new()) };
     /// The `(coldkey, hotkey)` the pallet hotkey was registered with.
     static HOTKEY_OWNER: RefCell<Option<(AccountId, AccountId)>> = const { RefCell::new(None) };
 }
@@ -200,6 +212,15 @@ impl LendingPoolInterface<AccountId> for FakePool {
         let netuid = u16::from(netuid);
         POOLS.with_borrow(|pools| pools.contains_key(&netuid))
             && OUT_OF_EMISSION.with_borrow(|out| !out.contains(&netuid))
+    }
+    fn prune_candidate() -> Option<NetUid> {
+        PRUNE_CANDIDATE.with_borrow(|candidate| candidate.map(NetUid::from))
+    }
+    fn legacy_alpha_out(netuid: NetUid) -> Option<u64> {
+        LEGACY_ALPHA_OUT.with_borrow(|out| out.get(&u16::from(netuid)).copied())
+    }
+    fn staker_yield_bps(netuid: NetUid) -> u32 {
+        STAKER_YIELD.with_borrow(|y| y.get(&u16::from(netuid)).copied().unwrap_or(0))
     }
     fn tao_balance(who: &AccountId) -> u64 {
         BALANCES.with_borrow(|b| b.get(who).copied().unwrap_or(0))
@@ -352,6 +373,27 @@ pub fn set_in_emission(netuid: u16, in_set: bool) {
     });
 }
 
+/// Names the subnet deregistration would take now, or none.
+pub fn set_prune_candidate(netuid: Option<u16>) {
+    PRUNE_CANDIDATE.with_borrow_mut(|candidate| *candidate = netuid);
+}
+
+/// Puts a subnet on the legacy dissolution rule with `alpha_out` alpha outside its pool, or
+/// takes it off the rule.
+pub fn set_legacy_alpha_out(netuid: u16, alpha_out: Option<u64>) {
+    LEGACY_ALPHA_OUT.with_borrow_mut(|out| match alpha_out {
+        Some(alpha) => out.insert(netuid, alpha),
+        None => out.remove(&netuid),
+    });
+}
+
+/// Sets the yearly yield of a subnet's stakers in bps.
+pub fn set_staker_yield(netuid: u16, bps: u32) {
+    STAKER_YIELD.with_borrow_mut(|y| {
+        y.insert(netuid, bps);
+    });
+}
+
 /// Freezes or thaws an account's TAO: while frozen, every debit of it fails before anything
 /// moves. The mock's balances are not part of the externalities, so a test that needs a
 /// failure a storage layer can undo freezes the account the failing call debits first.
@@ -397,6 +439,9 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     BURNED.with_borrow_mut(|burned| *burned = 0);
     RECYCLED.with_borrow_mut(|recycled| *recycled = 0);
     HOTKEY_OWNER.with_borrow_mut(|owner| *owner = None);
+    PRUNE_CANDIDATE.with_borrow_mut(|candidate| *candidate = None);
+    LEGACY_ALPHA_OUT.with_borrow_mut(BTreeMap::clear);
+    STAKER_YIELD.with_borrow_mut(BTreeMap::clear);
     let storage = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
         .expect("system genesis builds");
@@ -405,15 +450,19 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     ext
 }
 
-/// Externalities with two live subnets (1 and 2) after the v1 migration.
+/// Externalities with three live subnets after the v1 migration.
 ///
 /// SN1: 1,000 TAO / 10,000 alpha, spot and slow price 0.1.
 /// SN2: 5,000 TAO / 10,000 alpha, spot and slow price 0.5.
+/// SN3 ([`CHEAPEST`]): 10 TAO / 10,000 alpha, spot and slow price 0.001. It is the lowest-priced
+/// subnet, so the mints of SN1 and SN2 store a floor of 0.00095 and the tests of the floor
+/// move its price.
 pub fn migrated_ext() -> sp_io::TestExternalities {
     let mut ext = new_test_ext();
     ext.execute_with(|| {
         set_pool(1, 1_000, 10_000);
         set_pool(2, 5_000, 10_000);
+        set_pool(CHEAPEST, 10, 10_000);
         Lending::on_runtime_upgrade();
     });
     ext

@@ -1,9 +1,11 @@
 //! Benchmarks of `pallet_lending`: the short calls, the root setters, the parts of
 //! `on_initialize`, the coldkey-swap re-key, the dissolution hooks and the v1 migration.
 //!
-//! Every benchmark that accrues interest runs the rate curve at its worst case: the exponent
-//! `k` at its upper bound, the cap at its upper bound, and the position underwater at the slow
-//! price (`u > 1`), so the curve takes all `k` steps (`strain`).
+//! Every benchmark of a live position that accrues interest runs the rate curve at its worst
+//! case: the exponent `k` at its upper bound, the cap at its upper bound, and the position
+//! underwater at the slow price (`u > 1`), so the curve takes all `k` steps (`strain`). A
+//! settlement at a dissolution runs its three transfers instead (`floored`), which a short
+//! that is underwater cannot.
 //!
 //! The pools come from `Config::BenchmarkHelper`. In the runtime that is the real subnet pool,
 //! so the short calls are measured through the adapter's swap legs with the fee settled to a
@@ -36,7 +38,7 @@ use crate::{
     dissolution::{MAX_SETTLEMENTS_PER_BLOCK, Settlement, SettlementStage},
     hooks::MAX_POSITIONS_PER_HOLDER,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
-    math::dereg::rate,
+    math::fixed::{BPS, Price},
     migrations,
     params::{DeregParams, LendingParams, LongParams, MAX_RATE_CAP_BPS, RAO, ShortParams},
     types::{Leg, PositionId, Side},
@@ -77,6 +79,9 @@ fn netuid_of(index: u32) -> NetUid {
 }
 
 /// Leaves exactly `subnets` live subnets, `1..=subnets`, each with a pool and no lending state.
+/// Each is on the legacy dissolution rule with as much alpha outside its pool as twice the
+/// pool's, and the coinbase emits to it: a mint there runs all four gates and the rate floor
+/// reads the staker yield.
 fn pools<T: Config>(subnets: u32) -> Vec<NetUid> {
     // The benchmark runner starts a run at block 0 and moves to block 1 only after the setup.
     // Starting the setup at block 1 keeps "opened in this block" true in the measured code.
@@ -88,6 +93,7 @@ fn pools<T: Config>(subnets: u32) -> Vec<NetUid> {
         .map(|index| {
             let netuid = netuid_of(index);
             T::BenchmarkHelper::setup_pool(netuid, POOL_TAO, POOL_ALPHA);
+            T::BenchmarkHelper::set_legacy(netuid, 2 * POOL_ALPHA);
             netuid
         })
         .collect()
@@ -177,8 +183,9 @@ fn leave<T: Config>(id: &PositionId<T::AccountId>, keep: u64) {
 
 /// Doubles the slow price of `netuid` and leaves the spot where it is, as after a fall of the
 /// spot from a long plateau: every short of the subnet owes twice its proceeds at the slow
-/// price.
+/// price. The spot gap is opened to its bound, so that a short can still be minted there.
 fn stress<T: Config>(netuid: NetUid) {
+    ShortParamsStore::<T>::mutate(|params| params.spot_gap_bps = BPS as u32);
     let slow = T::Pool::slow_price(netuid);
     T::BenchmarkHelper::set_slow_price(netuid, slow.saturating_add(slow));
 }
@@ -187,7 +194,7 @@ fn stress<T: Config>(netuid: NetUid) {
 /// `k` steps.
 fn assert_strained<T: Config>(id: &PositionId<T::AccountId>) {
     let pos = Positions::<T>::get(id).expect("position exists");
-    let curve = LendingParamsStore::<T>::get().rate_curve();
+    let curve = Pallet::<T>::rate_curve(id.1, &LendingParamsStore::<T>::get());
     assert_eq!(curve.k, MAX_RATE_K);
     let rate = pos.rate_bps(T::Pool::slow_price(id.1), &curve);
     assert!(rate > curve.apr_bps && rate < curve.cap_bps);
@@ -200,13 +207,29 @@ fn strain<T: Config>(id: &PositionId<T::AccountId>, keep: u64) {
     assert_strained::<T>(id);
 }
 
+/// Sets up the costliest settlement of the shorts `ids` of `netuid` and returns the price it
+/// reads: each short gets a floor of the slow price and the settlement half that price, so a
+/// short pays half of what it owes into the pot, recycles the other half and takes the rest of
+/// its custody back. All three transfers run.
+fn floored<T: Config>(netuid: NetUid, ids: &[PositionId<T::AccountId>]) -> Price {
+    let slow = T::Pool::slow_price(netuid);
+    for id in ids {
+        Positions::<T>::mutate(id, |pos| {
+            if let Some(Leg::Short { floor, .. }) = pos.as_mut().map(|pos| &mut pos.leg) {
+                *floor = slow;
+            }
+        });
+    }
+    Price::from_bits(slow.to_bits() / 2)
+}
+
 #[benchmarks]
 mod benchmarks {
     use super::*;
 
     /// A holder one position short of the cap opens the last one, in a block after a coldkey
-    /// swap marked the key (the marker is read and cleared). The emission-set gate passes over
-    /// each of the `s` live subnets.
+    /// swap marked the key (the marker is read and cleared). The emission-set gate, the
+    /// mint floor and the prune candidate each pass over the `s` live subnets.
     #[benchmark]
     fn open_short(s: Linear<MAX_POSITIONS_PER_HOLDER, MAX_SUBNETS>) {
         let caller: T::AccountId = funded::<T>(whitelisted_caller());
@@ -240,7 +263,8 @@ mod benchmarks {
     }
 
     /// An aged, strained short grows: the increase pays the interest accrued so far at the
-    /// stretched rate, and the emission-set gate passes over each of the `s` live subnets.
+    /// stretched rate, and the emission-set gate, the mint floor and the prune candidate each pass
+    /// over the `s` live subnets.
     #[benchmark]
     fn increase_short(s: Linear<1, MAX_SUBNETS>) {
         let caller: T::AccountId = funded::<T>(whitelisted_caller());
@@ -467,17 +491,15 @@ mod benchmarks {
     #[benchmark]
     fn collect_due(c: Linear<0, { T::MaxChargesPerBlock::get() }>) {
         let netuids = market::<T>(c.clamp(1, MAX_SUBNETS));
+        // Every short opens before any subnet is stressed: a doubled slow price of another
+        // subnet would put the floor of a mint above its spot.
         let ids: Vec<_> = (0..c)
-            .map(|index| {
-                let netuid = netuids[index as usize % netuids.len()];
-                let id = open::<T>(&holder::<T>(index), netuid);
-                if (index as usize) < netuids.len() {
-                    stress::<T>(netuid);
-                }
-                strain::<T>(&id, 1);
-                id
-            })
+            .map(|index| open::<T>(&holder::<T>(index), netuids[index as usize % netuids.len()]))
             .collect();
+        if c > 0 {
+            netuids.iter().copied().for_each(stress::<T>);
+        }
+        ids.iter().for_each(|id| strain::<T>(id, 1));
         let interval = LendingParamsStore::<T>::get().charge_interval_blocks;
         age::<T>(interval);
         let block = now::<T>();
@@ -573,31 +595,24 @@ mod benchmarks {
     fn on_dissolve_flag() {
         let netuid = holding::<T>(&holder::<T>(0), 1)[0];
         ResidualAlpha::<T>::insert(netuid, SHORT_Q);
-        let pool_tao = T::Pool::pool_tao(netuid);
 
         #[block]
         {
-            <Pallet<T> as LendingInterface<T::AccountId>>::on_dissolve_flag(
-                netuid,
-                pool_tao.into(),
-            );
+            <Pallet<T> as LendingInterface<T::AccountId>>::on_dissolve_flag(netuid);
         }
 
         let record = DissolvingSubnets::<T>::get(netuid).expect("recorded");
-        assert_eq!(
-            (record.t_flag, record.lending_alpha),
-            (pool_tao, 2 * SHORT_Q)
-        );
+        assert_eq!(record.lending_alpha, 2 * SHORT_Q);
     }
 
     /// One step of the settlement of a dissolved subnet's shorts (`on_dissolve`) that makes `c`
     /// visits, up to the most a step makes ([`MAX_SETTLEMENTS_PER_BLOCK`]). Every visit is the
-    /// costliest kind: the walk is in its settling stage and reaches a short that is not
-    /// accrued yet, so the visit accrues it at the stretched rate and burns the interest, then pays what it owes at the dereg rate into the pot and gives the rest of its
-    /// custody back, so both transfers run, and the position is removed with its index key,
-    /// custody record, retry count, holder entry, counts and `Due` entry. An accrual visit and
-    /// a retry visit do a part of that work. The step reads and rewrites the subnet's record
-    /// and progress, and with fewer shorts than the bound it also ends the walk and clears the
+    /// costliest kind ([`floored`]): the walk reaches a short that is not accrued yet, so the
+    /// visit accrues it and burns the interest, pays its market part into the pot, recycles its
+    /// excess and gives the rest of its custody back, and the position is removed with its
+    /// index key, custody record, retry count, holder entry, counts and `Due` entry. A retry
+    /// visit does a part of that work. The step reads and rewrites the subnet's record and
+    /// progress, and with fewer shorts than the bound it also ends the walk and clears the
     /// `ResidualAlpha`.
     #[benchmark]
     fn on_dissolve(c: Linear<1, MAX_SETTLEMENTS_PER_BLOCK>) {
@@ -611,24 +626,15 @@ mod benchmarks {
                 open::<T>(&who, netuid)
             })
             .collect();
-        stress::<T>(netuid);
-        for id in &ids {
-            strain::<T>(id, STRAINED_COLLATERAL);
-        }
         ResidualAlpha::<T>::insert(netuid, SHORT_Q);
-        let pool_tao = T::Pool::pool_tao(netuid);
-        Pallet::<T>::record_dissolve_flag(netuid, pool_tao.into());
+        Pallet::<T>::record_dissolve_flag(netuid);
         age::<T>(AGE_BLOCKS);
         DissolutionSettlements::<T>::insert(
             netuid,
             Settlement {
                 stage: SettlementStage::Settling,
                 at: now::<T>(),
-                rate: rate(
-                    pool_tao,
-                    pool_tao,
-                    u128::from(T::Pool::alpha_issuance(netuid)),
-                ),
+                price: floored::<T>(netuid, &ids),
                 cursor: None,
             },
         );
@@ -656,12 +662,12 @@ mod benchmarks {
 
     /// `force_settle_short` on a short that is queued to be tried again and can settle: the
     /// costliest settlement, as in `on_dissolve`. The short is not accrued yet, so the call
-    /// accrues it at the stretched rate and burns the interest, pays what it owes at
-    /// the recorded rate into the pot, gives the rest of its custody back and removes the
-    /// position with its index key, custody record, retry entry, holder entry, counts and `Due`
-    /// entry, then adds the payment to the subnet's record. A write-off repeats at most the two
-    /// transfers and the removal after an attempt that is rolled back; the call is charged
-    /// twice this measurement to cover it.
+    /// accrues it and burns the interest, pays its market part into the pot, recycles its
+    /// excess, gives the rest of its custody back and removes the position with its index key,
+    /// custody record, retry entry, holder entry, counts and `Due` entry, then adds the payment
+    /// to the subnet's record. A write-off repeats at most the three transfers and the removal
+    /// after an attempt that is rolled back; the call is charged twice this measurement to
+    /// cover it.
     #[benchmark]
     fn force_settle_short() {
         let netuid = market::<T>(1)[0];
@@ -669,22 +675,15 @@ mod benchmarks {
         let who: T::AccountId = account("holder", 0, 0);
         T::BenchmarkHelper::fund(&who, SETTLED_HOLDER_TAO);
         let id = open::<T>(&who, netuid);
-        stress::<T>(netuid);
-        strain::<T>(&id, STRAINED_COLLATERAL);
         ResidualAlpha::<T>::insert(netuid, SHORT_Q);
-        let pool_tao = T::Pool::pool_tao(netuid);
-        Pallet::<T>::record_dissolve_flag(netuid, pool_tao.into());
+        Pallet::<T>::record_dissolve_flag(netuid);
         age::<T>(AGE_BLOCKS);
         DissolutionSettlements::<T>::insert(
             netuid,
             Settlement {
                 stage: SettlementStage::Retrying,
                 at: now::<T>(),
-                rate: rate(
-                    pool_tao,
-                    pool_tao,
-                    u128::from(T::Pool::alpha_issuance(netuid)),
-                ),
+                price: floored::<T>(netuid, core::slice::from_ref(&id)),
                 cursor: None,
             },
         );

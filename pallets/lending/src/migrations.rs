@@ -3,7 +3,8 @@
 //! * v1 ([`migrate_to_v1`]) initialises the pallet on a chain that has no lending storage.
 //! * v2 ([`migrate_to_v2`]) moves a chain initialised under the v2.1 layout to v2.2: lending
 //!   keeps no price of its own (the runtime's slow price `S` replaces the rings), a short is
-//!   covered on its own, `Enabled` is `IsShortingEnabled` and interest is burned.
+//!   covered on its own and stores its floor, a dissolved subnet's shorts settle at `S`,
+//!   `Enabled` is `IsShortingEnabled` and interest is burned.
 //!
 //! A chain that runs v1 now is initialised in the v2.2 layout, so v2 has nothing to do there.
 
@@ -21,10 +22,14 @@ use frame_support::{
 use frame_system::pallet_prelude::BlockNumberFor;
 
 use crate::{
-    Config, DeregParamsStore, HasMigrationRun, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, Pallet, PendingDeregParams, PendingLendingParams, PendingShortParams,
-    ShortParamsStore, WeightInfo,
+    Config, DeregParamsStore, DissolutionSettlements, DissolvingSubnets, HasMigrationRun,
+    IsShortingEnabled, LendingParamsStore, LendingPoolInterface, LongParamsStore, Pallet,
+    PendingDeregParams, PendingLendingParams, PendingShortParams, Positions, ShortParamsStore,
+    WeightInfo,
+    dissolution::{Dissolving, Settlement, SettlementStage},
+    math::fixed::Price,
     params::{DeregParams, LendingParams, LongParams, ShortParams},
+    types::{Accrual, Leg, Position},
 };
 
 /// Key of [`migrate_to_v1`] in `HasMigrationRun`.
@@ -91,12 +96,36 @@ pub fn migrate_to_v1<T: Config>() -> Weight {
         .saturating_add(T::WeightInfo::migrate_to_v1())
 }
 
-/// `LendingParams` as v2.1 stored it: the v2.2 group and the TWAP window after it.
+/// `LendingParams` as v2.1 stored it.
 #[derive(Decode)]
 struct LendingParamsV1 {
-    current: LendingParams,
+    apr_bps: u32,
+    rate_k: u8,
+    rate_cap_bps: u32,
+    rate_delay_blocks: u32,
+    charge_interval_blocks: u32,
+    min_pool_tao: u64,
+    min_notional: u64,
+    deposit: u64,
     _twap_samples: u32,
     _twap_interval_blocks: u32,
+}
+
+impl From<LendingParamsV1> for LendingParams {
+    /// The TWAP window goes; the yield margin starts at its launch value.
+    fn from(old: LendingParamsV1) -> Self {
+        Self {
+            apr_bps: old.apr_bps,
+            rate_k: old.rate_k,
+            rate_cap_bps: old.rate_cap_bps,
+            rate_delay_blocks: old.rate_delay_blocks,
+            charge_interval_blocks: old.charge_interval_blocks,
+            min_pool_tao: old.min_pool_tao,
+            min_notional: old.min_notional,
+            deposit: old.deposit,
+            ..Self::default()
+        }
+    }
 }
 
 /// `ShortParams` as v2.1 stored it.
@@ -107,7 +136,8 @@ struct ShortParamsV1 {
 }
 
 impl From<ShortParamsV1> for ShortParams {
-    /// The whole-book stress has no v2.2 meaning: the cover multiple starts at its launch value.
+    /// The whole-book stress has no v2.2 meaning: the cover multiple, the floor discount and
+    /// the spot gap start at their launch values.
     fn from(old: ShortParamsV1) -> Self {
         Self {
             open_limit_bps: old.open_limit_bps,
@@ -133,6 +163,70 @@ impl From<DeregParamsV1> for DeregParams {
     }
 }
 
+/// A position as v2.1 stored it: its short leg has no floor.
+#[derive(Decode)]
+struct PositionV1<BlockNumber> {
+    collateral: u64,
+    deposit: u64,
+    opened_at: BlockNumber,
+    accrual: Accrual<BlockNumber>,
+    charge_at: BlockNumber,
+    leg: LegV1,
+}
+
+#[derive(Decode)]
+enum LegV1 {
+    Short { minted: u64, proceeds: u64 },
+    Long { locked_alpha: u64, debt: u64 },
+}
+
+impl<BlockNumber> From<PositionV1<BlockNumber>> for Position<BlockNumber> {
+    /// A short open at the upgrade gets a zero floor: no mint of it stored one, so at a
+    /// deregistration it pays the slow price and nothing above it.
+    fn from(old: PositionV1<BlockNumber>) -> Self {
+        Self {
+            collateral: old.collateral,
+            deposit: old.deposit,
+            opened_at: old.opened_at,
+            accrual: old.accrual,
+            charge_at: old.charge_at,
+            leg: match old.leg {
+                LegV1::Short { minted, proceeds } => Leg::Short {
+                    minted,
+                    proceeds,
+                    floor: Price::from_bits(0),
+                },
+                LegV1::Long { locked_alpha, debt } => Leg::Long { locked_alpha, debt },
+            },
+        }
+    }
+}
+
+/// `Dissolving` as v2.1 stored it.
+#[derive(Decode)]
+struct DissolvingV1 {
+    _t_flag: u64,
+    lending_alpha: u64,
+    settled_tao: u64,
+}
+
+/// `Settlement` as v2.1 stored it: `rate` was the dereg rate `r`, zero while `Accruing`.
+#[derive(Decode)]
+struct SettlementV1<AccountId, BlockNumber> {
+    stage: SettlementStageV1,
+    at: BlockNumber,
+    rate: Price,
+    cursor: Option<AccountId>,
+}
+
+#[derive(Decode)]
+enum SettlementStageV1 {
+    Accruing,
+    Settling,
+    Retrying,
+    Done,
+}
+
 /// v1 -> v2, the v2.2 layout. Guarded by its `HasMigrationRun` entry, so a second run reads
 /// one value and writes nothing.
 ///
@@ -142,6 +236,11 @@ impl From<DeregParamsV1> for DeregParams {
 ///    loses the TWAP window, `ShortParams::stress_bps` becomes `cover_bps` at its launch value
 ///    and `DeregParams` keeps only the longs cap.
 /// 3. Moves `Enabled` to `IsShortingEnabled`.
+/// 4. Gives every open short a zero floor: it settles at the slow price.
+/// 5. Re-encodes the records of a dissolution under way: `Dissolving` loses `t_flag`. A
+///    settlement that had read its dereg rate finishes at that rate, so every short of the
+///    subnet settles at one price; one that was still accruing starts its walk again and
+///    settles at the subnet's slow price.
 ///
 /// The slow price itself is the runtime's: `pallet_subtensor` seeds it in its own migration.
 pub fn migrate_to_v2<T: Config>() -> Weight {
@@ -157,12 +256,10 @@ pub fn migrate_to_v2<T: Config>() -> Weight {
     }
     let _ = take_storage_value::<u32>(pallet, REMOVED_VALUE, &[]);
 
-    let _ = LendingParamsStore::<T>::translate(|old: Option<LendingParamsV1>| {
-        old.map(|old| old.current)
-    });
+    let _ = LendingParamsStore::<T>::translate(|old: Option<LendingParamsV1>| old.map(Into::into));
     let _ = PendingLendingParams::<T>::translate(
         |old: Option<(LendingParamsV1, BlockNumberFor<T>)>| {
-            old.map(|(old, apply_at)| (old.current, apply_at))
+            old.map(|(old, apply_at)| (old.into(), apply_at))
         },
     );
     let _ = ShortParamsStore::<T>::translate(|old: Option<ShortParamsV1>| old.map(Into::into));
@@ -173,11 +270,46 @@ pub fn migrate_to_v2<T: Config>() -> Weight {
     if let Some(enabled) = take_storage_value::<bool>(pallet, OLD_SWITCH, &[]) {
         IsShortingEnabled::<T>::put(enabled);
     }
+
+    let mut moved = 0u64;
+    Positions::<T>::translate(|_, old: PositionV1<BlockNumberFor<T>>| {
+        moved = moved.saturating_add(1);
+        Some(old.into())
+    });
+    DissolvingSubnets::<T>::translate(|_, old: DissolvingV1| {
+        moved = moved.saturating_add(1);
+        Some(Dissolving {
+            lending_alpha: old.lending_alpha,
+            settled_tao: old.settled_tao,
+        })
+    });
+    DissolutionSettlements::<T>::translate(
+        |netuid, old: SettlementV1<T::AccountId, BlockNumberFor<T>>| {
+            // The slow price of a dissolving subnet costs one more read.
+            moved = moved.saturating_add(2);
+            let (stage, price, cursor) = match old.stage {
+                SettlementStageV1::Accruing => {
+                    (SettlementStage::Settling, T::Pool::slow_price(netuid), None)
+                }
+                SettlementStageV1::Settling => (SettlementStage::Settling, old.rate, old.cursor),
+                SettlementStageV1::Retrying => (SettlementStage::Retrying, old.rate, old.cursor),
+                SettlementStageV1::Done => (SettlementStage::Done, old.rate, old.cursor),
+            };
+            Some(Settlement {
+                stage,
+                at: old.at,
+                price,
+                cursor,
+            })
+        },
+    );
     StorageVersion::new(2).put::<Pallet<T>>();
     HasMigrationRun::<T>::insert(key(V2_KEY), true);
-    // Each cleared key is read and removed; then the guard, the removed value, the six
-    // parameter values and the switch are read and written, and the version and guard set.
-    db.reads_writes(removed.saturating_add(9), removed.saturating_add(11))
+    // Each cleared key is read and removed and each moved record read and written; then the
+    // guard, the removed value, the six parameter values and the switch are read and written,
+    // and the version and guard set.
+    let keys = removed.saturating_add(moved);
+    db.reads_writes(keys.saturating_add(9), keys.saturating_add(11))
 }
 
 /// What [`MigrateToV2::pre_upgrade`] hands to its `post_upgrade`.
@@ -188,6 +320,8 @@ struct PreV2 {
     migrating: bool,
     /// `Enabled` before the run.
     enabled: bool,
+    /// Open positions before the run.
+    positions: u32,
 }
 
 /// Whether any key is left under a storage this migration deletes or moves.
@@ -290,13 +424,16 @@ impl<T: Config> OnRuntimeUpgrade for MigrateToV2<T> {
         Ok(PreV2 {
             migrating: has_run::<T>() && !HasMigrationRun::<T>::get(key(V2_KEY)),
             enabled: get_storage_value::<bool>(pallet, OLD_SWITCH, &[]).unwrap_or(false),
+            positions: Positions::<T>::iter_keys().count() as u32,
         }
         .encode())
     }
 
     /// After any run: the storage version is 2, no deleted storage holds a key, every
-    /// parameter group decodes within its bounds and every invariant of `do_try_state` holds.
-    /// After the migrating run also: `IsShortingEnabled` is what `Enabled` was.
+    /// parameter group decodes within its bounds and every invariant of `do_try_state` holds
+    /// (it decodes every position and dissolution record). After the migrating run also:
+    /// `IsShortingEnabled` is what `Enabled` was, as many positions are open as before and no
+    /// short has a floor.
     #[cfg(feature = "try-runtime")]
     fn post_upgrade(state: alloc::vec::Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
         use frame_support::{ensure, traits::GetStorageVersion};
@@ -319,6 +456,17 @@ impl<T: Config> OnRuntimeUpgrade for MigrateToV2<T> {
             ensure!(
                 IsShortingEnabled::<T>::get() == pre.enabled,
                 "lending v2: the shorting switch did not carry over"
+            );
+            ensure!(
+                Positions::<T>::iter_values().count() as u32 == pre.positions,
+                "lending v2: a position did not carry over"
+            );
+            ensure!(
+                Positions::<T>::iter_values().all(|pos| !matches!(
+                    pos.leg,
+                    Leg::Short { floor, .. } if floor != Price::from_bits(0)
+                )),
+                "lending v2: a short has a floor after the upgrade"
             );
         }
         Pallet::<T>::do_try_state()

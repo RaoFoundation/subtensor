@@ -578,10 +578,15 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "SubnetNotInEmission": _C.POLICY_VIOLATION,
     # From the dissolution flag to the end of the cleanup no short call runs on the subnet.
     "DissolutionInProgress": _C.POLICY_VIOLATION,
-    # Root's `force_settle_short` names a short that is not held in the settlement queue,
-    # or comes before the dissolution has read the rate it settles at.
+    # Root's `force_settle_short` names a short that is not held in the settlement queue.
     "ShortNotStuck": _C.NOT_FOUND,
-    "SettlementRateNotRead": _C.TOO_EARLY,
+    # The mint gates: no short is minted on the subnet deregistration would take now, and a
+    # mint's own sale may not leave the pool past a price or alpha bound. A smaller mint passes
+    # the last three.
+    "SubnetIsPruneCandidate": _C.POLICY_VIOLATION,
+    "SpotBelowFloor": _C.LIMIT_EXCEEDED,
+    "SpotBelowSlowPrice": _C.LIMIT_EXCEEDED,
+    "PoolAlphaExceedsOutside": _C.LIMIT_EXCEEDED,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

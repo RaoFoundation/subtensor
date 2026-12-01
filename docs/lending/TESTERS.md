@@ -1,8 +1,14 @@
-# Lending v2.1 shorts: mainnet-clone testnet
+# Lending v2.2 shorts: mainnet-clone testnet
 
 A private clone of Bittensor mainnet (Finney) state with the `lending-v2-synthetic`
-runtime (spec v2.1) applied. It is a throwaway chain. Balances are play money, and
-nothing here touches the production chain. All times below are UTC.
+runtime applied. It is a throwaway chain. Balances are play money, and nothing here
+touches the production chain. All times below are UTC.
+
+The branch is now at spec v2.2 (`docs/lending/SPEC-v2.2.md`, spec_version **500**):
+the parameters, rules and errors below are v2.2's. The clone in the table runs the
+v2.1 runtime (spec_version 499) until the operator rebuilds it from the branch; the
+smoke results at the end are from that v2.1 run. Check what a chain runs with
+`state_getRuntimeVersion`.
 
 ## Chain
 
@@ -13,7 +19,7 @@ nothing here touches the production chain. All times below are UTC.
 | Runtime | `node-subtensor` spec_version **499**, applied by a sudo `set_code` at chain block #3 |
 | Source | `RaoFoundation/subtensor`, branch `lending-v2-synthetic`, commit `282436d927c76757b54720a595f5e1a1f7c52881` |
 | Block time | 12 s, as on mainnet |
-| Lending | `Enabled = true`, `LongsEnabled = false` (longs are on hold; shorts only) |
+| Lending | shorting on, `LongsEnabled = false` (longs are on hold; shorts only). The switch is `IsShortingEnabled` from spec 500 (`Enabled` on 499) |
 
 The chain started with block #1 at about 11:59 UTC on 2026-11-28, so block numbers
 are small. Subnet 58 was dissolved by the smoke test (see below); 129 subnets remain.
@@ -22,24 +28,39 @@ are small. Subnet 58 was dissolved by the smoke test (see below); 129 subnets re
 
 | Group | Values |
 | --- | --- |
-| Rate | `apr_bps 2000` (20%), `rate_k 1`, `rate_cap_bps 20000` (200%) |
-| Rate formula | `rate = min(200%, 20% * max(1, u^k))`, `u` = debt / holdings at the slow price (integer floor) |
+| Slow price | `S` moves toward spot by `(spot - S) / 50400` every block (7 days). It is the only lending price besides the trade itself |
+| Rate | `apr_bps 2000` (20%), `yield_margin_bps 500` (5 points), `rate_k 1`, `rate_cap_bps 20000` (200%) |
+| Rate formula | `rate = min(200%, base * max(1, u^k))`, `base = min(200%, max(20%, y + 5%))`, `u = q * S / (collateral + proceeds)` |
+| Staker yield `y` | the subnet's alpha staker yield per year, from the last block's emission; 0 for a subnet out of the emission set. `lending-market` shows the base as `rate floor` |
 | Rate delay | `rate_delay_blocks 21600` (3 days). A tightening of the rate terms waits this long. A loosening is live next block |
-| Charging | `charge_interval_blocks 360` (72 min). Interest is charged to the collateral |
-| Minimums | `min_pool_tao` 1,000 TAO, `min_notional` 10 TAO (at the slow price), refundable `deposit` 0.1 TAO |
-| Price | TWAP of 72 samples every 300 blocks, median; the interest base is `q * TWAP` |
-| Short | `stress_bps 30000` (collateral plus proceeds must reach 3x the debt value), `open_limit_bps 100` (1% of the pool's alpha per block) |
+| Charging | `charge_interval_blocks 360` (72 min). Interest is charged to the collateral and recycled (it leaves total issuance) |
+| Minimums | `min_pool_tao` 1,000 TAO, `min_notional` 10 TAO (at `S`), refundable `deposit` 0.1 TAO |
+| Short | `cover_bps 40000` (collateral plus proceeds must reach 4x `max(proceeds, q * S)`), `open_limit_bps 100` (1% of the pool's alpha per block) |
+| Floor and gates | `floor_discount_bps 500` (5%), `spot_gap_bps 1500` (15%) |
 
 Rules to know:
 
 - A short opens or grows only on a subnet that is **in the emission set** now
-  (`SubnetNotInEmission` otherwise). Closing and adding collateral are always allowed.
-  At launch about 20 subnets were not in the set. Check with a quote (below).
+  (`SubnetNotInEmission` otherwise) and only when it passes the four mint gates:
+
+  | Error | The mint is refused when |
+  | --- | --- |
+  | `SubnetIsPruneCandidate` | the subnet is the one deregistration would take now |
+  | `SpotBelowFloor` | it leaves spot below the floor the mint would store |
+  | `SpotBelowSlowPrice` | it leaves spot more than 15% below the subnet's `S` |
+  | `PoolAlphaExceedsOutside` | on a subnet registered under the old refund rule, it leaves more alpha in the pool than outside it |
+
+  Closing and adding collateral are never gated. A quote fails with the same error
+  the call would.
+- Every mint stores a **floor**: 95% of the lowest `S` among the other subnets. An
+  increase averages it by size. The quote and the position show it.
 - There is no collateral withdrawal. Collateral comes back when you close.
 - One short per coldkey per subnet. Grow it with `increase-short`.
-- When a subnet dissolves, its shorts are settled automatically at the dereg rate,
-  the rest of the custody (deposit included) returns to the holder, and the settled
-  TAO goes to the stakers.
+- When a subnet dissolves, each short pays `max(S, floor)` per alpha it owes, with
+  `S` read once at the dissolution. `q * S` goes to the stakers, the part above it
+  is recycled, and the rest of the custody (deposit included) returns to the holder.
+  A short that cannot pay both pays the stakers first.
+- A short open before the upgrade to spec 500 has floor 0 and settles at `S`.
 
 ## Getting test TAO (faucet)
 
@@ -80,7 +101,7 @@ Point every command at the clone with `-n ws://3.21.143.83:9944` (or
 ```bash
 N="-n ws://3.21.143.83:9944"
 btcli $N query lending-params                              # live groups and PendingLendingParams
-btcli $N query lending-market --netuid 4                   # pool, books, spot / twap / sma
+btcli $N query lending-market --netuid 4                   # pool, books, spot / slow, rate floor
 btcli $N query quote-open-short --netuid 4 --amount-alpha 2000
 btcli $N -w mytest tx open-short --netuid 4 --amount-alpha 2000 \
         --collateral-tao 215 --dry-run --no-mev-shield     # preview, nothing sent
@@ -94,7 +115,7 @@ btcli $N -w mytest --yes tx close-short --netuid 4 --amount-alpha all --no-mev-s
 ```
 
 Sizing: `collateral-tao` must be at least the quote's `min_collateral`. The notional
-(`amount * TWAP`) must reach 10 TAO, and one block may mint at most 1% of the
+(`amount * S`) must reach 10 TAO, and one block may mint at most 1% of the
 pool's alpha, so a small subnet needs a smaller amount. Quote errors name the rule
 that failed.
 
@@ -111,7 +132,7 @@ me = wallet.coldkeypub.ss58_address
 print(sub.read("lending_params"))
 print(sub.read("lending_market", netuid=4))
 q = sub.read("quote_open_short", netuid=4, amount_alpha=2000.0)  # raises the chain error if it would fail
-print(q["proceeds"], q["min_collateral"], q["coverage_need"])
+print(q["proceeds"], q["min_collateral"], q["coverage_need"], q["floor"])
 
 r = sub.execute(bt.OpenShort(netuid=4, amount_alpha=2000.0,
                              collateral_tao=float(q["min_collateral"].tao) + 0.05,
@@ -124,18 +145,30 @@ r = sub.execute(bt.CloseShort(netuid=4, amount_alpha="all", rate_tolerance=0.05)
 
 `sub.plan(intent, wallet)` previews without sending. The SDK refuses an
 under-collateralised open before it reaches the chain. To see the chain's own
-`CoverageNotMet` or `SubnetNotInEmission`, submit `Lending.open_short(netuid, q,
+`CoverageNotMet`, `SubnetNotInEmission` or a mint gate, submit `Lending.open_short(netuid, q,
 collateral, min_tao_out)` with a raw extrinsic (amounts in rao).
 
 ## Reading the interest
 
-Each charge emits `Lending.InterestCharged { who, netuid, side, to_pool, rate_bps }`.
-Expect `rate_bps = 2000` while `u <= 1`, which a position at the minimum
-collateral is (u is about 0.33). Interest per charge is
-`q * TWAP * rate_bps * blocks / (10_000 * 7_200 * 365)` rao, where `blocks` is the
+Each charge emits `Lending.InterestCharged` with the amount and `rate_bps`. Expect
+`rate_bps` to equal the market's `rate floor` while `u <= 1`, which a position at
+the minimum collateral is (u is at most 0.25): 2000 on a subnet whose staker yield
+is below 15%, `y + 500` above that. Interest per charge is
+`q * S * rate_bps * blocks / (10_000 * 7_200 * 365)` rao, where `blocks` is the
 time since the last accrual.
 
-## Smoke results at hand-over (2026-11-28, 12:00 to 12:19 UTC)
+## Root calls (operator)
+
+`set_lending_params`, `set_short_params`, `set_long_params` and `set_dereg_params`
+each take their whole group; `set_is_shorting_enabled` is the switch.
+`AdminUtils.sudo_set_slow_price_time_constant` sets the 7 days. The bounds are in
+section 6 of the spec. `transaction_version` is 3 from spec 500: rebuild signed
+payloads made for 499.
+
+## Smoke results at hand-over (2026-11-28, 12:00 to 12:19 UTC), v2.1 runtime
+
+These are the spec 499 run and are kept as history. The interest base was the
+TWAP and the dissolution paid the dereg rate `r` then; neither exists in v2.2.
 
 | Check | Result |
 | --- | --- |
@@ -156,4 +189,6 @@ that is not stuck with `ShortNotStuck`).
 - The chain can be rebuilt from a fresh mainnet scrape when the branch changes.
   Positions and balances do not survive a rebuild.
 - Parameters are at their launch values above. Any change is announced here.
+- The v2.2 gates, floor, settlement split and rate floor have not been run on the
+  clone yet.
 - The public RPC allows safe methods only.

@@ -30,8 +30,8 @@ use crate::{
     math::{
         coverage::{long_need, short_cover},
         curve::{Curve, PoolState},
-        fixed::{BPS, Price},
-        rate::short_close_derisks,
+        fixed::{BPS, Price, scale_price_floor},
+        rate::{RateCurve, short_close_derisks},
     },
     params::{DeregParams, LendingParams, LongParams, RAO, ShortParams},
     types::{Leg, Market, Position, PositionId, Side},
@@ -113,10 +113,12 @@ pub(crate) fn partial_close_allowed<B>(
             Leg::Short {
                 minted: q_before,
                 proceeds: p_before,
+                ..
             },
             Leg::Short {
                 minted: q_after,
                 proceeds: p_after,
+                ..
             },
         ) => short_close_derisks(
             q_before,
@@ -145,9 +147,9 @@ pub(crate) fn coverage_need<C: Curve>(
     params: &Params,
 ) -> Option<u64> {
     match *leg {
-        Leg::Short { minted, proceeds } => {
-            short_cover(minted, proceeds, slow, params.short.cover_bps)
-        }
+        Leg::Short {
+            minted, proceeds, ..
+        } => short_cover(minted, proceeds, slow, params.short.cover_bps),
         Leg::Long { locked_alpha, debt } => Some(long_need::<C>(
             pool,
             slow,
@@ -285,6 +287,13 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// The rate curve of `netuid` under `lending`: its base is `max(apr, y + m)` with `y` the
+    /// yearly yield of the subnet's stakers (`LendingPoolInterface::staker_yield_bps`), so
+    /// borrowing alpha never costs less than staking it earns.
+    pub(crate) fn rate_curve(netuid: NetUid, lending: &LendingParams) -> RateCurve {
+        lending.rate_curve(T::Pool::staker_yield_bps(netuid))
+    }
+
     /// The custody account of one position. It is seeded with the opening block, so a position
     /// opened later gets a fresh account; a position closed in full leaves its account empty.
     /// The seed is hashed first: the sub-account keeps only the leading bytes of its seed, and
@@ -303,6 +312,13 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn move_tao(from: &T::AccountId, to: &T::AccountId, amount: u64) -> DispatchResult {
         let moved = T::Pool::transfer_tao(from, to, amount)?;
         ensure!(moved == amount, Error::<T>::QuoteMismatch);
+        Ok(())
+    }
+
+    /// Recycles `amount` TAO of `from` and refuses a pool that recycled any other amount.
+    pub(crate) fn recycle(from: &T::AccountId, amount: u64) -> DispatchResult {
+        let recycled = T::Pool::recycle_tao(from, amount)?;
+        ensure!(recycled == amount, Error::<T>::QuoteMismatch);
         Ok(())
     }
 
@@ -353,6 +369,66 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
+    /// The floor a mint on `netuid` stores (SPEC 1.8): `(1 - d)` of the lowest slow price of
+    /// every other live subnet, root excluded. Deregistration takes the subnet with the lowest
+    /// slow price, so a subnet is deregistered at about this price or above; a short pays at
+    /// least it per alpha then. Zero when `netuid` is the only live subnet.
+    #[must_use]
+    pub fn mint_floor(netuid: NetUid, discount_bps: u32) -> Price {
+        T::Pool::live_subnets()
+            .into_iter()
+            .filter(|other| *other != netuid)
+            .map(T::Pool::slow_price)
+            .min()
+            .and_then(|lowest| {
+                scale_price_floor(lowest, BPS.saturating_sub(u128::from(discount_bps)), BPS)
+            })
+            .unwrap_or_default()
+    }
+
+    /// The mint gates (SPEC 1.9): `open_short`, `increase_short` and their quotes each run them
+    /// once on the pool `after` the sale of the `size` they mint, and no other call does.
+    /// Returns the floor the mint stores.
+    ///
+    /// 1. the subnet is not the one deregistration would take now (`SubnetIsPruneCandidate`);
+    /// 2. the sale leaves the spot price at or above the mint's floor (`SpotBelowFloor`);
+    /// 3. the sale leaves the spot price at most `g` below the subnet's own slow price
+    ///    (`SpotBelowSlowPrice`);
+    /// 4. on a subnet whose dissolution pays by the legacy rule, the mint leaves no more alpha
+    ///    in the pool than outside it (`PoolAlphaExceedsOutside`). All `size` alpha counts as
+    ///    in the pool: the sale's fee alpha, which `after` leaves out, is sold into the pool for
+    ///    the block author by the same call. The alpha outside is `SubnetAlphaOut`, which a
+    ///    mint never raises.
+    pub(crate) fn ensure_mint_gates(
+        netuid: NetUid,
+        market: &Market,
+        size: u64,
+        after: &PoolState,
+        short: &ShortParams,
+    ) -> Result<Price, DispatchError> {
+        ensure!(
+            T::Pool::prune_candidate() != Some(netuid),
+            Error::<T>::SubnetIsPruneCandidate
+        );
+        let floor = Self::mint_floor(netuid, short.floor_discount_bps);
+        let spot = T::Curve::spot(after);
+        ensure!(spot >= floor, Error::<T>::SpotBelowFloor);
+        let kept = BPS.saturating_sub(u128::from(short.spot_gap_bps));
+        ensure!(
+            scale_price_floor(market.slow, kept, BPS).is_some_and(|lowest| spot >= lowest),
+            Error::<T>::SpotBelowSlowPrice
+        );
+        ensure!(
+            T::Pool::legacy_alpha_out(netuid).is_none_or(|outside| market
+                .pool
+                .alpha
+                .saturating_add(size)
+                <= outside),
+            Error::<T>::PoolAlphaExceedsOutside
+        );
+        Ok(floor)
+    }
+
     /// The dissolution gate (SPEC section 1 item 12, P12): from the dissolution flag of a subnet
     /// until its lending record is dropped (`on_dissolve_done`), its shorts are settled by the
     /// dissolution alone. `open_short`, `increase_short`, `close_short`, `add_collateral` and
@@ -361,8 +437,8 @@ impl<T: Config> Pallet<T> {
     /// A close is refused for the whole of that time, not only once the settlement has passed
     /// the short: the flag has taken the subnet's pool out of `TotalStake` and frozen the
     /// lending alpha the owner refund reads, and a buy-back would add its TAO back to
-    /// `TotalStake`, burn alpha under the frozen record and move the pool the dereg rate is read
-    /// from. So a short is settled exactly once (SPEC I8) and never also closed.
+    /// `TotalStake` and burn alpha under the frozen record.
+    /// So a short is settled exactly once (SPEC I8) and never also closed.
     ///
     /// Longs are on hold and are not gated here.
     pub(crate) fn ensure_not_dissolving(netuid: NetUid, side: Side) -> DispatchResult {
@@ -499,7 +575,8 @@ impl<T: Config> Pallet<T> {
         }
         Self::ensure_flow(side, netuid, size, opening, &market, &params, now)?;
 
-        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
+        let curve = Self::rate_curve(netuid, &params.lending);
+        let (pos, charge) = held.settle(market.slow, &curve, now);
         let (after, value) = quote_grow::<T>(side, &market.pool, size)?;
         ensure!(value > 0, Error::<T>::InvalidAmount);
         ensure!(value >= min_out, Error::<T>::SlippageExceeded);
@@ -507,7 +584,11 @@ impl<T: Config> Pallet<T> {
             after.tao >= params.lending.min_pool_tao,
             Error::<T>::PoolTooShallow
         );
-        let leg = pos.leg.grown(size, value);
+        let floor = match side {
+            Side::Short => Self::ensure_mint_gates(netuid, &market, size, &after, &params.short)?,
+            Side::Long => Price::from_bits(0),
+        };
+        let leg = pos.leg.grown(size, value, floor);
         ensure!(
             leg.notional(market.slow) >= params.lending.min_notional,
             Error::<T>::BelowMinNotional
@@ -633,7 +714,8 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let params = Self::params();
         let market = Self::market(netuid);
-        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
+        let curve = Self::rate_curve(netuid, &params.lending);
+        let (pos, charge) = held.settle(market.slow, &curve, now);
         let full = alpha == pos.leg.alpha();
         let quote = quote_close::<T>(&pos.leg, &market.pool, alpha, pos.collateral, bound)?;
         let leg = pos.leg.shrunk(alpha, quote.consumed);
@@ -746,7 +828,8 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let params = Self::params();
         let market = Self::market(netuid);
-        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
+        let curve = Self::rate_curve(netuid, &params.lending);
+        let (pos, charge) = held.settle(market.slow, &curve, now);
         ensure!(
             T::Pool::tao_balance(who) >= amount,
             Error::<T>::InsufficientBalance

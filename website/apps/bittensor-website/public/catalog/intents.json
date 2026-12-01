@@ -892,9 +892,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 632,
-        "end_line": 640,
-        "url": "/code/pallets/lending/src/lib.rs#L630-L640",
+        "line": 643,
+        "end_line": 651,
+        "url": "/code/pallets/lending/src/lib.rs#L641-L651",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -1797,9 +1797,9 @@
         "pallet": "Lending",
         "call": "increase_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 607,
-        "end_line": 626,
-        "url": "/code/pallets/lending/src/lib.rs#L605-L626",
+        "line": 618,
+        "end_line": 637,
+        "url": "/code/pallets/lending/src/lib.rs#L616-L637",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2812,9 +2812,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 583,
-        "end_line": 602,
-        "url": "/code/pallets/lending/src/lib.rs#L581-L602",
+        "line": 594,
+        "end_line": 613,
+        "url": "/code/pallets/lending/src/lib.rs#L592-L613",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4894,9 +4894,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 739,
-        "end_line": 744,
-        "url": "/code/pallets/lending/src/lib.rs#L737-L744",
+        "line": 750,
+        "end_line": 755,
+        "url": "/code/pallets/lending/src/lib.rs#L748-L755",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4940,9 +4940,9 @@
         "pallet": "Lending",
         "call": "set_dereg_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 787,
-        "end_line": 790,
-        "url": "/code/pallets/lending/src/lib.rs#L785-L790",
+        "line": 798,
+        "end_line": 801,
+        "url": "/code/pallets/lending/src/lib.rs#L796-L801",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4986,9 +4986,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 779,
-        "end_line": 782,
-        "url": "/code/pallets/lending/src/lib.rs#L777-L782",
+        "line": 790,
+        "end_line": 793,
+        "url": "/code/pallets/lending/src/lib.rs#L788-L793",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5032,9 +5032,9 @@
         "pallet": "Lending",
         "call": "set_longs_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 749,
-        "end_line": 754,
-        "url": "/code/pallets/lending/src/lib.rs#L747-L754",
+        "line": 760,
+        "end_line": 765,
+        "url": "/code/pallets/lending/src/lib.rs#L758-L765",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5042,7 +5042,7 @@
   {
     "name": "set_lending_params",
     "summary": "Change the lending parameters shared by shorts and longs (root only).",
-    "description": "Change the lending parameters shared by shorts and longs (root only).\n\n`changes` names the fields to change among `apr_bps`, `rate_k`,\n`rate_cap_bps`, `rate_delay_blocks`, `charge_interval_blocks`,\n`min_pool_tao`, `min_notional` and `deposit`; amounts are in rao. The\nrest keep their value.\n`apr_bps`, `rate_k` and `rate_cap_bps` set the interest rate\n`min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year, where `u` is a\nposition's debt over its holdings at the slow price. The chain checks the\nwhole group against its bounds and refuses it whole on any breach; the cap\nmay not be below the base APR, in the live group or in the new one.\nA change that tightens the rate (a higher `apr_bps` or `rate_cap_bps`, any\nchange of `rate_k`, or a shorter `rate_delay_blocks`) waits the\n`rate_delay_blocks` in force at the call (3 days at launch); the read's\n`pending_lending_params` shows it until then.\nAny other change, a longer delay included, applies from the next block. Each\ncall replaces the waiting group: fields left out of `changes` keep their\nwaiting value, and the delay starts again if that value still tightens.\nVerify with the `lending_params` read.",
+    "description": "Change the lending parameters shared by shorts and longs (root only).\n\n`changes` names the fields to change among `apr_bps`, `rate_k`,\n`rate_cap_bps`, `rate_delay_blocks`, `charge_interval_blocks`,\n`min_pool_tao`, `min_notional` and `deposit`; amounts are in rao. The\nrest keep their value.\n`apr_bps`, `rate_k` and `rate_cap_bps` set the interest rate\n`min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year, where `u` is a\nposition's debt over its holdings at the slow price. The chain checks the\nwhole group against its bounds and refuses it whole on any breach; the cap\nmay not be below the base APR, in the live group or in the new one.\nA change that tightens the rate (a higher `apr_bps`, `yield_margin_bps` or\n`rate_cap_bps`, any change of `rate_k`, or a shorter `rate_delay_blocks`) waits the\n`rate_delay_blocks` in force at the call (3 days at launch); the read's\n`pending_lending_params` shows it until then.\nAny other change, a longer delay included, applies from the next block. Each\ncall replaces the waiting group: fields left out of `changes` keep their\nwaiting value, and the delay starts again if that value still tightens.\nVerify with the `lending_params` read.",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -5078,9 +5078,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 763,
-        "end_line": 766,
-        "url": "/code/pallets/lending/src/lib.rs#L761-L766",
+        "line": 774,
+        "end_line": 777,
+        "url": "/code/pallets/lending/src/lib.rs#L772-L777",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5088,7 +5088,7 @@
   {
     "name": "set_lending_short_params",
     "summary": "Change the short-side lending parameters (root only).",
-    "description": "Change the short-side lending parameters (root only).\n\n`changes` names the fields to change among `cover_bps` and\n`open_limit_bps`; the rest keep their value. `cover_bps` is the cover\nmultiple: a short's collateral and proceeds must reach that many basis\npoints of the larger of its proceeds and its alpha at the slow price.\nThe chain refuses the group whole on any bound breach and applies it from\nthe next block. Verify with the `lending_params` read.",
+    "description": "Change the short-side lending parameters (root only).\n\n`changes` names the fields to change among `cover_bps`,\n`open_limit_bps`, `floor_discount_bps` and `spot_gap_bps`; the rest\nkeep their value. `cover_bps` is the cover multiple: a short's collateral\nand proceeds must reach that many basis points of the larger of its\nproceeds and its alpha at the slow price. `floor_discount_bps` sets the\nfloor a mint stores, that far below the lowest slow price of any other\nsubnet; `spot_gap_bps` is how far below the subnet's own slow price a\nmint may leave the spot price.\nThe chain refuses the group whole on any bound breach and applies it from\nthe next block. Verify with the `lending_params` read.",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -5124,9 +5124,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 771,
-        "end_line": 774,
-        "url": "/code/pallets/lending/src/lib.rs#L769-L774",
+        "line": 782,
+        "end_line": 785,
+        "url": "/code/pallets/lending/src/lib.rs#L780-L785",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -6001,9 +6001,9 @@
         "pallet": "Lending",
         "call": "add_collateral",
         "path": "pallets/lending/src/lib.rs",
-        "line": 645,
-        "end_line": 648,
-        "url": "/code/pallets/lending/src/lib.rs#L643-L648",
+        "line": 656,
+        "end_line": 659,
+        "url": "/code/pallets/lending/src/lib.rs#L654-L659",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]

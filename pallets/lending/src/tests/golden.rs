@@ -294,6 +294,7 @@ fn accrual_rows_match_the_model() {
             Leg::Short {
                 minted: amount(&row["q"]),
                 proceeds: amount(&row["proceeds"]),
+                floor: Price::from_bits(0),
             }
         } else {
             longs += 1;

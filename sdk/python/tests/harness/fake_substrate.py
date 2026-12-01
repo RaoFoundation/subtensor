@@ -77,6 +77,7 @@ LENDING_PARAMS: dict[str, Any] = {
     "longs_enabled": False,
     "lending": {
         "apr_bps": 2_000,
+        "yield_margin_bps": 500,
         "rate_k": 2,
         "rate_cap_bps": 10_000,
         "rate_delay_blocks": 21_600,
@@ -85,7 +86,12 @@ LENDING_PARAMS: dict[str, Any] = {
         "min_notional": 10 * 10**9,
         "deposit": 10**8,
     },
-    "short": {"cover_bps": 40_000, "open_limit_bps": 100},
+    "short": {
+        "cover_bps": 40_000,
+        "open_limit_bps": 100,
+        "floor_discount_bps": 500,
+        "spot_gap_bps": 1_500,
+    },
     "long": {
         "stress_bps": 20_000,
         "stress_floor_bps": 15_000,
@@ -100,7 +106,7 @@ LENDING_SHORT: dict[str, Any] = {
     "opened_at": 100,
     "accrual": {"last_accrued": 460, "remainder": 0, "due": 5_000},
     "charge_at": 820,
-    "leg": {"Short": {"minted": 10 * 10**9, "proceeds": 10**9}},
+    "leg": {"Short": {"minted": 10 * 10**9, "proceeds": 10**9, "floor": {"bits": 2**64 // 16}}},
 }
 LENDING_MARKET: dict[str, Any] = {
     "pool_tao": 50_000 * 10**9,
@@ -112,6 +118,7 @@ LENDING_MARKET: dict[str, Any] = {
     "long_lifted_tao": 0,
     "spot": {"bits": 2**64 // 10},
     "slow": {"bits": 2**64 // 8},
+    "rate_floor_bps": 2_500,
 }
 LENDING_GROW_QUOTE: dict[str, Any] = {
     "proceeds": 10**9,
@@ -120,6 +127,7 @@ LENDING_GROW_QUOTE: dict[str, Any] = {
     "coverage_need": 3 * 10**9,
     "min_collateral": 2 * 10**9,
     "spot_after": {"bits": 2**64 // 10},
+    "floor": {"bits": 2**64 // 16},
 }
 LENDING_CLOSE_QUOTE: dict[str, Any] = {
     "alpha": 10 * 10**9,

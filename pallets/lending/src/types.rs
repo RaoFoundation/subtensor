@@ -10,7 +10,7 @@ use subtensor_runtime_common::NetUid;
 use crate::math::{
     curve::PoolState,
     default::{ChargePolicy, Launch},
-    fixed::{Price, mul_price_floor},
+    fixed::{Price, mul_price_floor, weighted_price_floor},
     interest::{accrue, short_notional},
     rate::RateCurve,
 };
@@ -66,8 +66,14 @@ pub type PositionId<AccountId> = (AccountId, NetUid, Side);
 )]
 pub enum Leg {
     /// `minted` is `q`, the synthetic alpha owed back; `proceeds` is `P`, the TAO paid out at
-    /// the mint and held in custody against the buy-back.
-    Short { minted: u64, proceeds: u64 },
+    /// the mint and held in custody against the buy-back; `floor` is the least price per alpha
+    /// the short pays if its subnet is deregistered, the mean of its mints' floors weighted by
+    /// their `q` (`Pallet::ensure_mint_gates`).
+    Short {
+        minted: u64,
+        proceeds: u64,
+        floor: Price,
+    },
     /// `locked_alpha` is `A`, the alpha bought with the lifted TAO and held in custody;
     /// `debt` is `D`, the lifted TAO owed back to the pool.
     Long { locked_alpha: u64, debt: u64 },
@@ -90,6 +96,7 @@ impl Leg {
             Side::Short => Leg::Short {
                 minted: 0,
                 proceeds: 0,
+                floor: Price::from_bits(0),
             },
             Side::Long => Leg::Long {
                 locked_alpha: 0,
@@ -107,13 +114,19 @@ impl Leg {
         }
     }
 
-    /// The leg after growing by `size` (`q` or `L`) that bought `value` (`P` or `A`).
+    /// The leg after growing by `size` (`q` or `L`) that bought `value` (`P` or `A`). A short's
+    /// mint brings its own `floor`, which joins the stored one weighted by `q`; a long has none.
     #[must_use]
-    pub fn grown(self, size: u64, value: u64) -> Self {
+    pub fn grown(self, size: u64, value: u64, floor: Price) -> Self {
         match self {
-            Leg::Short { minted, proceeds } => Leg::Short {
+            Leg::Short {
+                minted,
+                proceeds,
+                floor: held,
+            } => Leg::Short {
                 minted: minted.saturating_add(size),
                 proceeds: proceeds.saturating_add(value),
+                floor: weighted_price_floor(held, minted, floor, size),
             },
             Leg::Long { locked_alpha, debt } => Leg::Long {
                 locked_alpha: locked_alpha.saturating_add(value),
@@ -123,13 +136,18 @@ impl Leg {
     }
 
     /// The leg after closing `alpha` of it, with `consumed` taken from its TAO book: the
-    /// proceeds a short spent on its buy-back, or the debt a long repaid.
+    /// proceeds a short spent on its buy-back, or the debt a long repaid. A short keeps its floor.
     #[must_use]
     pub fn shrunk(self, alpha: u64, consumed: u64) -> Self {
         match self {
-            Leg::Short { minted, proceeds } => Leg::Short {
+            Leg::Short {
+                minted,
+                proceeds,
+                floor,
+            } => Leg::Short {
                 minted: minted.saturating_sub(alpha),
                 proceeds: proceeds.saturating_sub(consumed),
+                floor,
             },
             Leg::Long { locked_alpha, debt } => Leg::Long {
                 locked_alpha: locked_alpha.saturating_sub(alpha),

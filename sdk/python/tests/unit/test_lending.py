@@ -232,7 +232,7 @@ class TestSetters:
 
     def test_the_lending_group_is_the_rate_curve_and_the_shared_limits(self):
         assert PARAM_GROUPS["lending"] == (
-            "apr_bps", "rate_k", "rate_cap_bps", "rate_delay_blocks",
+            "apr_bps", "yield_margin_bps", "rate_k", "rate_cap_bps", "rate_delay_blocks",
             "charge_interval_blocks", "min_pool_tao", "min_notional", "deposit",
         )  # fmt: skip
         assert tuple(LENDING_PARAMS["lending"]) == PARAM_GROUPS["lending"]
@@ -366,6 +366,7 @@ class TestReads:
         assert market["quote_weight"] == 0.5
         assert market["swap_fee"] == pytest.approx(33 / 65_535)
         assert (market["spot"], market["slow"]) == pytest.approx((0.1, 0.125))
+        assert market["rate_floor_bps"] == 2_500
         # No short has defaulted: the entry is absent and reads as zero.
         assert market["residual_alpha"].rao == 0 and market["residual_alpha"].netuid == 1
         sub.seed("Lending", "ResidualAlpha", [1], 3 * RAO)
@@ -382,11 +383,10 @@ class TestReads:
             "Lending",
             "DissolvingSubnets",
             [1],
-            {"t_flag": 40_000 * RAO, "lending_alpha": 6 * RAO, "settled_tao": 2 * RAO},
+            {"lending_alpha": 6 * RAO, "settled_tao": 2 * RAO},
         )
         dissolving = asyncio.run(lending.lending_market(netuid=1))["dissolving"]
-        assert dissolving["pool_tao_at_flag"].rao == 40_000 * RAO
-        assert dissolving["pool_tao_at_flag"].netuid == 0
+        assert set(dissolving) == {"lending_alpha", "settled_tao"}
         assert dissolving["lending_alpha"].rao == 6 * RAO
         assert dissolving["lending_alpha"].netuid == 1
         assert dissolving["settled_tao"].rao == 2 * RAO
@@ -400,6 +400,22 @@ class TestReads:
         error = chain_error_from_dispatch({"Module": {"index": 34, "error": "0x18000000"}})
         assert isinstance(error, ChainError)
         assert error.name == "SubnetNotInEmission"
+
+    @pytest.mark.parametrize(
+        "index, name",
+        [
+            (27, "SubnetIsPruneCandidate"),
+            (28, "SpotBelowFloor"),
+            (29, "SpotBelowSlowPrice"),
+            (30, "PoolAlphaExceedsOutside"),
+        ],
+    )
+    def test_a_mint_gate_is_named(self, index, name):
+        error = chain_error_from_dispatch(
+            {"Module": {"index": 34, "error": f"0x{index:02x}000000"}}
+        )
+        assert isinstance(error, ChainError)
+        assert error.name == name
 
     def test_a_short_call_on_a_dissolving_subnet_is_named(self):
         error = chain_error_from_dispatch({"Module": {"index": 34, "error": "0x19000000"}})
@@ -418,6 +434,7 @@ class TestReads:
         opened = asyncio.run(lending.quote_open_short(netuid=1, amount_alpha=10))
         assert opened["proceeds"].rao == RAO and opened["min_collateral"].rao == 2 * RAO
         assert opened["deposit"].rao == 10**8 and opened["spot_after"] == pytest.approx(0.1)
+        assert opened["floor"] == pytest.approx(0.0625)
         grown = asyncio.run(
             lending.quote_increase_short(coldkey_ss58=ALICE, netuid=1, amount_alpha=10)
         )
@@ -467,7 +484,7 @@ class TestCli:
             "Lending",
             "DissolvingSubnets",
             [1],
-            {"t_flag": RAO, "lending_alpha": RAO, "settled_tao": 2 * RAO},
+            {"lending_alpha": RAO, "settled_tao": 2 * RAO},
         )
         result = invoke("lending", "market", "--netuid", "1")
         assert result.exit_code == 0, result.output

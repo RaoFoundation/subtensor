@@ -21,7 +21,8 @@ use pallet_lending::{
     LendingInterface, LendingPoolInterface,
     math::{
         curve::{Curve, FeeRate, PoolState},
-        fixed::Price,
+        fixed::{BPS, Price, mul_div_floor},
+        interest::BLOCKS_PER_YEAR,
     },
 };
 use pallet_subtensor_swap::balancer::{Balancer, fee_amount};
@@ -32,9 +33,11 @@ use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, NetUid, TaoBalance,
 use subtensor_swap_interface::SwapHandler;
 
 use crate::{
-    Config, Error, NetworksAdded, OwnedHotkeys, Owner, Pallet, StakingHotkeys, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetLimit, SubnetTAO, TotalStake,
+    Config, Error, NetworkRegisteredAt, NetworksAdded, OwnedHotkeys, Owner, Pallet, StakingHotkeys,
+    SubnetAlphaIn, SubnetAlphaOut, SubnetAlphaOutEmission, SubnetLimit, SubnetTAO,
+    TaoInRefundDeploymentBlock, TotalStake,
 };
+use substrate_fixed::types::U96F32;
 
 /// Fee rates are parts of `u16::MAX`.
 const FEE_DEN: u128 = 65_535;
@@ -290,6 +293,41 @@ impl<T: Config + pallet_subtensor_swap::Config> LendingPoolInterface<T::AccountI
     /// The coinbase's own answer (`Pallet::is_in_emission_set`), read-only.
     fn is_in_emission_set(netuid: NetUid) -> bool {
         Self::is_in_emission_set(netuid)
+    }
+
+    fn prune_candidate() -> Option<NetUid> {
+        Self::get_network_to_prune()
+    }
+
+    /// `SubnetAlphaOut` where `dissolution_protocol_alpha_value` takes its legacy branch.
+    fn legacy_alpha_out(netuid: NetUid) -> Option<u64> {
+        (NetworkRegisteredAt::<T>::get(netuid) <= TaoInRefundDeploymentBlock::<T>::get())
+            .then(|| SubnetAlphaOut::<T>::get(netuid).to_u64())
+    }
+
+    /// The validator slot of the last block's alpha emission less root's share of it, as the
+    /// coinbase adds it to `PendingValidatorEmission`, per year and per alpha outside the pool.
+    /// `SubnetAlphaOutEmission` is only written for a subnet the coinbase emits to, so any
+    /// other subnet yields nothing.
+    fn staker_yield_bps(netuid: NetUid) -> u32 {
+        let outside = SubnetAlphaOut::<T>::get(netuid).to_u64();
+        if outside == 0 || Self::get_subnets_to_emit_to(&[netuid]).is_empty() {
+            return 0;
+        }
+        let emitted =
+            U96F32::saturating_from_num(SubnetAlphaOutEmission::<T>::get(netuid).to_u64());
+        let validators =
+            emitted.saturating_mul(Self::get_float_subnet_validator_emission_cut(netuid));
+        let root = emitted
+            .saturating_mul(Self::get_root_emission_share(netuid))
+            .min(validators);
+        let earned = validators.saturating_sub(root).saturating_to_num::<u64>();
+        mul_div_floor(
+            u128::from(earned),
+            BLOCKS_PER_YEAR.saturating_mul(BPS),
+            u128::from(outside),
+        )
+        .map_or(u32::MAX, |bps| u32::try_from(bps).unwrap_or(u32::MAX))
     }
 
     fn tao_balance(who: &T::AccountId) -> u64 {

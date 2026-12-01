@@ -517,5 +517,8 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (34, 24): ErrorInfo('Lending', 'SubnetNotInEmission', 'The subnet is not in the emission set: shorts open and grow only on a subnet that currently receives emission. Closing and adding collateral stay allowed.'),
     (34, 25): ErrorInfo('Lending', 'DissolutionInProgress', 'The subnet is being dissolved: from its dissolution flag on, its shorts are settled by the dissolution alone (SPEC P12), so no short opens, grows, closes or takes collateral.'),
     (34, 26): ErrorInfo('Lending', 'ShortNotStuck', '`force_settle_short` names a short that is not queued in `SettlementRetry`: it has not failed a dissolution settlement, or it is already settled.'),
-    (34, 27): ErrorInfo('Lending', 'SettlementRateNotRead', "`force_settle_short` came before the subnet's settlement read its dereg rate: there is no recorded rate to settle the short at yet."),
+    (34, 27): ErrorInfo('Lending', 'SubnetIsPruneCandidate', 'The subnet is the one deregistration would take now: no short is minted on it.'),
+    (34, 28): ErrorInfo('Lending', 'SpotBelowFloor', "The mint's own sale would leave the spot price below the floor the mint stores."),
+    (34, 29): ErrorInfo('Lending', 'SpotBelowSlowPrice', "The mint's own sale would leave the spot price further below the subnet's slow price than `spot_gap_bps` allows."),
+    (34, 30): ErrorInfo('Lending', 'PoolAlphaExceedsOutside', "The mint's own sale would leave more alpha in the pool than outside it, on a subnet whose dissolution pays its holders by the legacy rule."),
 }

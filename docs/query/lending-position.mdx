@@ -9,7 +9,8 @@ Its `netuid`, `side`, `collateral`, refundable `deposit` and `interest_due`
 (accrued, not yet charged to the collateral) in TAO, and the blocks it was
 opened (`opened_at`), last accrued interest (`last_accrued`) and is next
 charged (`charge_at`). A short also has `minted_alpha`, the alpha owed back,
-and `proceeds`, the TAO its sale paid into custody. A long has
+`proceeds`, the TAO its sale paid into custody, and `floor`, the least price
+in TAO per alpha it pays if its subnet is deregistered. A long has
 `locked_alpha` and `debt`.
 
 **Category:** Lending
@@ -49,6 +50,6 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.position`](/code/runtime/src/lib.rs#L3028-L3034)
+- Runtime API [`LendingRuntimeApi.position`](/code/runtime/src/lib.rs#L3048-L3054)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

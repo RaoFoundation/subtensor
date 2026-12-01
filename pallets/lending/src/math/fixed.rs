@@ -67,6 +67,18 @@ pub fn scale_price_ceil(price: Price, num: u128, den: u128) -> Option<Price> {
     mul_div_ceil(price.to_bits(), num, den).map(Price::from_bits)
 }
 
+/// The mean of the prices `a` and `b` weighted by the amounts `wa` and `wb`:
+/// `floor(a * wa / (wa + wb)) + floor(b * wb / (wa + wb))`, at most two units of the last bit
+/// below the exact mean and never above the larger price. Zero when both weights are zero.
+#[must_use]
+pub fn weighted_price_floor(a: Price, wa: u64, b: Price, wb: u64) -> Price {
+    let total = u128::from(wa).saturating_add(u128::from(wb));
+    let part = |price: Price, weight: u64| {
+        mul_div_floor(price.to_bits(), u128::from(weight), total).unwrap_or(0)
+    };
+    Price::from_bits(part(a, wa).saturating_add(part(b, wb)))
+}
+
 /// `floor(amount * price)` in rao, saturating at `u64::MAX`.
 #[must_use]
 pub fn mul_price_floor(amount: u64, price: Price) -> u64 {
@@ -146,6 +158,23 @@ mod tests {
         assert_eq!(
             mul_price_floor(u64::MAX, Price::from_bits(2 * Q64)),
             u64::MAX
+        );
+    }
+
+    #[test]
+    fn weighted_price_is_the_floored_mean_by_amount() {
+        let px = Price::from_bits;
+        assert_eq!(weighted_price_floor(px(100), 1, px(200), 3), px(175));
+        assert_eq!(weighted_price_floor(px(0), 5, px(90), 10), px(60));
+        // One weight at zero returns the other price, and equal prices their own value.
+        assert_eq!(weighted_price_floor(px(7), 0, px(9), 4), px(9));
+        assert_eq!(weighted_price_floor(px(7), 4, px(9), 0), px(7));
+        assert_eq!(weighted_price_floor(px(Q64), 3, px(Q64), 4), px(Q64 - 1));
+        assert_eq!(weighted_price_floor(px(7), 0, px(9), 0), px(0));
+        let max = Price::max_value();
+        assert_eq!(
+            weighted_price_floor(max, u64::MAX, max, u64::MAX).to_bits(),
+            max.to_bits() - 1
         );
     }
 

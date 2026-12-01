@@ -8,7 +8,7 @@ use frame_support::{
     traits::{GetStorageVersion, PalletInfoAccess, StorageVersion},
     weights::WeightMeter,
 };
-use subtensor_runtime_common::{NetUid, TaoBalance};
+use subtensor_runtime_common::NetUid;
 
 use super::mock::*;
 use crate::{
@@ -372,8 +372,7 @@ fn with_shorting_off_a_dissolution_still_settles_the_shorts() {
             false
         ));
         run_to(50);
-        let pool = FakePool::pool_tao(sn1());
-        <Lending as LendingInterface<AccountId>>::on_dissolve_flag(sn1(), TaoBalance::from(pool));
+        <Lending as LendingInterface<AccountId>>::on_dissolve_flag(sn1());
         assert!(<Lending as LendingInterface<AccountId>>::on_dissolve(
             sn1(),
             &mut WeightMeter::new()
@@ -472,7 +471,19 @@ fn rewind_to_v21(lending: &LendingParams) {
             unhashed::put(&key, &[netuid; 24]);
         }
     }
-    let old_lending = (lending.clone(), 72u32, 300u32);
+    // The v2.1 fields in their order: no yield margin, and the TWAP window at the end.
+    let old_lending = (
+        lending.apr_bps,
+        lending.rate_k,
+        lending.rate_cap_bps,
+        lending.rate_delay_blocks,
+        lending.charge_interval_blocks,
+        lending.min_pool_tao,
+        lending.min_notional,
+        lending.deposit,
+        72u32,
+        300u32,
+    );
     unhashed::put(&LendingParamsStore::<Test>::hashed_key(), &old_lending);
     unhashed::put(
         &PendingLendingParams::<Test>::hashed_key(),
@@ -513,11 +524,20 @@ fn the_v2_migration_deletes_the_rings_and_carries_the_parameters_and_the_switch(
         assert!(IsShortingEnabled::<Test>::get());
         assert_eq!(LendingParamsStore::<Test>::get(), lending);
         assert_eq!(PendingLendingParams::<Test>::get(), Some((lending, 9)));
-        // The stress has no successor: the cover multiple starts at its launch value.
+        // The stress has no successor: the cover multiple, the floor discount and the spot gap
+        // start at their launch values.
         let short = |open_limit_bps| ShortParams {
-            cover_bps: 40_000,
             open_limit_bps,
+            ..ShortParams::default()
         };
+        assert_eq!(
+            (
+                short(0).cover_bps,
+                short(0).floor_discount_bps,
+                short(0).spot_gap_bps
+            ),
+            (40_000, 500, 1_500)
+        );
         assert_eq!(ShortParamsStore::<Test>::get(), short(50));
         assert_eq!(PendingShortParams::<Test>::get(), Some(short(60)));
         let dereg = |max_long_positions_per_subnet| DeregParams {
@@ -533,6 +553,82 @@ fn the_v2_migration_deletes_the_rings_and_carries_the_parameters_and_the_switch(
         let root = sp_io::storage::root(sp_runtime::StateVersion::V1);
         migrate_to_v2::<Test>();
         assert_eq!(root, sp_io::storage::root(sp_runtime::StateVersion::V1));
+    });
+}
+
+#[test]
+fn the_v2_migration_gives_open_shorts_no_floor_and_carries_a_dissolution_under_way() {
+    use crate::{
+        DissolutionSettlements, DissolvingSubnets,
+        dissolution::{Dissolving, Settlement, SettlementStage},
+        math::fixed::Price,
+        types::Leg,
+    };
+
+    live().execute_with(|| {
+        assert_ok!(open(ALICE, alpha(200), tao(65)));
+        let stored = short(ALICE);
+        assert!(matches!(stored.leg, Leg::Short { floor, .. } if floor > Price::from_bits(0)));
+        // The v2.1 short leg ended at its proceeds: the floor is the last sixteen bytes.
+        let key = Positions::<Test>::hashed_key_for((ALICE, sn1(), Side::Short));
+        let old = stored.encode();
+        unhashed::put_raw(&key, &old[..old.len() - 16]);
+
+        // Two dissolutions under way as v2.1 stored them (`t_flag`, `lending_alpha`,
+        // `settled_tao`): subnet 2 still accruing, with no rate read yet, and subnet 3
+        // settling at the dereg rate it read.
+        let (accruing, settling) = (NetUid::from(2), NetUid::from(CHEAPEST));
+        let rate = px(1, 4);
+        for netuid in [accruing, settling] {
+            unhashed::put(
+                &DissolvingSubnets::<Test>::hashed_key_for(netuid),
+                &(9u64, 5u64, 3u64),
+            );
+        }
+        unhashed::put(
+            &DissolutionSettlements::<Test>::hashed_key_for(accruing),
+            &(0u8, 4u64, Price::from_bits(0), Some(BOB)),
+        );
+        unhashed::put(
+            &DissolutionSettlements::<Test>::hashed_key_for(settling),
+            &(1u8, 4u64, rate, Some(BOB)),
+        );
+        rewind_to_v21(&LendingParams::default());
+
+        migrate_to_v2::<Test>();
+
+        // The short is as it was, with a zero floor: it settles at the slow price.
+        let mut expected = stored;
+        if let Leg::Short { floor, .. } = &mut expected.leg {
+            *floor = Price::from_bits(0);
+        }
+        assert_eq!(short(ALICE), expected);
+        let record = Dissolving {
+            lending_alpha: 5,
+            settled_tao: 3,
+        };
+        assert_eq!(DissolvingSubnets::<Test>::get(accruing), Some(record));
+        assert_eq!(DissolvingSubnets::<Test>::get(settling), Some(record));
+        // The accruing settlement starts its walk again at the subnet's slow price; the other
+        // finishes at the rate it read, from where it stood.
+        assert_eq!(
+            DissolutionSettlements::<Test>::get(accruing),
+            Some(Settlement {
+                stage: SettlementStage::Settling,
+                at: 4,
+                price: FakePool::slow_price(accruing),
+                cursor: None,
+            })
+        );
+        assert_eq!(
+            DissolutionSettlements::<Test>::get(settling),
+            Some(Settlement {
+                stage: SettlementStage::Settling,
+                at: 4,
+                price: rate,
+                cursor: Some(BOB),
+            })
+        );
     });
 }
 

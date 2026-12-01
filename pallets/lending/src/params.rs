@@ -6,10 +6,11 @@
 //! `<Group>ParamsSet` event (I26).
 //!
 //! `LendingParams` is the exception when a call tightens it (SPEC 2.1, rate-tightening delay):
-//! an increase of `apr_bps` or `rate_cap_bps`, any change of `rate_k`, and a decrease of
-//! `rate_delay_blocks` waits the delay live at the call in `PendingLendingParams` before the whole new group becomes live, so
-//! a holder sees a higher rate coming before it is charged. A decrease of the delay therefore
-//! cannot take effect before the old delay has run out.
+//! an increase of `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, any change of `rate_k`, and a
+//! decrease of `rate_delay_blocks` waits the delay live at the call in `PendingLendingParams`
+//! before the whole new group becomes live, so a holder sees a higher rate coming before it is
+//! charged. A decrease of the delay therefore cannot take effect before the old delay has run
+//! out.
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::{dispatch::DispatchResult, storage::StorageValue, traits::Get};
@@ -48,6 +49,15 @@ pub const LAUNCH_RATE_DELAY_BLOCKS: u32 = 21_600;
 /// Highest `LendingParams::rate_delay_blocks` the setter accepts: 30 days.
 pub const MAX_RATE_DELAY_BLOCKS: u32 = 216_000;
 
+/// Launch value of `LendingParams::yield_margin_bps`: 5 percentage points.
+pub const LAUNCH_YIELD_MARGIN_BPS: u32 = 500;
+
+/// Launch value of `ShortParams::floor_discount_bps`: 5%.
+pub const LAUNCH_FLOOR_DISCOUNT_BPS: u32 = 500;
+
+/// Launch value of `ShortParams::spot_gap_bps`: 15%.
+pub const LAUNCH_SPOT_GAP_BPS: u32 = 1_500;
+
 /// Why a parameter group was rejected (surfaced as `InvalidParams`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ParamsError {
@@ -72,14 +82,20 @@ fn ensure_range<T: PartialOrd>(
 }
 
 /// Parameters shared by both sides (`set_lending_params`).
-#[freeze_struct("a307fdc29e104941")]
+#[freeze_struct("2f9b1762fc3c338a")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct LendingParams {
-    /// Base APR, both sides (P3/L3): the yearly rate of a position at `u <= 1`, and the floor
-    /// of every position's rate. Must be positive: interest is what ends a stretched position.
+    /// Base APR, both sides (P3/L3). The yearly rate of a position at `u <= 1`, and the floor
+    /// of every position's rate, is `max(apr_bps, y + yield_margin_bps)` capped at
+    /// `rate_cap_bps`, with `y` the subnet's staker yield. Must be positive: interest is what
+    /// ends a stretched position.
     pub apr_bps: u32,
+    /// Margin `m` in bps a position's rate floor keeps over the subnet's staker yield `y`
+    /// (`LendingPoolInterface::staker_yield_bps`), so borrowing alpha never costs less than
+    /// staking it earns.
+    pub yield_margin_bps: u32,
     /// Exponent `k` of the rate curve `min(cap, apr * max(1, u^k))`, both sides (P5).
     pub rate_k: u8,
     /// Cap of the yearly rate in bps, both sides (P5). At least `apr_bps`.
@@ -101,6 +117,7 @@ impl Default for LendingParams {
     fn default() -> Self {
         Self {
             apr_bps: 2_000,
+            yield_margin_bps: LAUNCH_YIELD_MARGIN_BPS,
             rate_k: LAUNCH_RATE_K,
             rate_cap_bps: LAUNCH_RATE_CAP_BPS,
             rate_delay_blocks: LAUNCH_RATE_DELAY_BLOCKS,
@@ -113,24 +130,29 @@ impl Default for LendingParams {
 }
 
 impl LendingParams {
-    /// The rate curve these parameters define (SPEC section 1 item 2).
+    /// The rate curve these parameters define on a subnet whose stakers earn `yield_bps` a
+    /// year (SPEC section 1 item 2): its base rate is `max(apr, y + m)`, never above the cap.
     #[must_use]
-    pub fn rate_curve(&self) -> RateCurve {
+    pub fn rate_curve(&self, yield_bps: u32) -> RateCurve {
         RateCurve {
-            apr_bps: self.apr_bps,
+            apr_bps: self
+                .apr_bps
+                .max(yield_bps.saturating_add(self.yield_margin_bps))
+                .min(self.rate_cap_bps),
             k: self.rate_k,
             cap_bps: self.rate_cap_bps,
         }
     }
 
     /// Whether moving from `live` to these parameters tightens the group (SPEC 2.1): an
-    /// increase of `apr_bps` or `rate_cap_bps`, any change of `rate_k`, or a decrease of
-    /// `rate_delay_blocks`. A tightening waits the delay live at the call (the old one, for a shorter delay). Any other
-    /// change (a decrease of the rate terms, a longer delay, the charge cadence, the minimums or
-    /// the deposit) is live from the next block.
+    /// increase of `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, any change of `rate_k`, or a
+    /// decrease of `rate_delay_blocks`. A tightening waits the delay live at the call (the old
+    /// one, for a shorter delay). Any other change (a decrease of the rate terms, a longer
+    /// delay, the charge cadence, the minimums or the deposit) is live from the next block.
     #[must_use]
     pub fn tightens(&self, live: &Self) -> bool {
         self.apr_bps > live.apr_bps
+            || self.yield_margin_bps > live.yield_margin_bps
             || self.rate_cap_bps > live.rate_cap_bps
             || self.rate_k != live.rate_k
             || self.rate_delay_blocks < live.rate_delay_blocks
@@ -141,6 +163,7 @@ impl LendingParams {
     /// base rate at `u = 1`.
     pub fn validate(&self) -> Result<(), ParamsError> {
         ensure_range("apr_bps", self.apr_bps, 1, 10_000)?;
+        ensure_range("yield_margin_bps", self.yield_margin_bps, 0, 10_000)?;
         ensure_range("rate_k", self.rate_k, 1, 8)?;
         ensure_range(
             "rate_cap_bps",
@@ -178,7 +201,7 @@ impl LendingParams {
 }
 
 /// Short-only parameters (`set_short_params`).
-#[freeze_struct("914c3dba20349dfc")]
+#[freeze_struct("dc32ec4253daa19c")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -189,6 +212,13 @@ pub struct ShortParams {
     pub cover_bps: u32,
     /// Net minted alpha per block as a share of SubnetAlphaIn (P8).
     pub open_limit_bps: u32,
+    /// Discount `d` in bps of a mint's floor: `(1 - d)` of the lowest slow price of any other
+    /// live subnet. A deregistered short pays `max(S, floor)` per alpha, and no mint may leave
+    /// the spot price below the floor it stores.
+    pub floor_discount_bps: u32,
+    /// Gap `g` in bps: no mint may leave the spot price more than `g` below the subnet's own
+    /// slow price `S`.
+    pub spot_gap_bps: u32,
 }
 
 impl Default for ShortParams {
@@ -196,6 +226,8 @@ impl Default for ShortParams {
         Self {
             cover_bps: 40_000,
             open_limit_bps: 100,
+            floor_discount_bps: LAUNCH_FLOOR_DISCOUNT_BPS,
+            spot_gap_bps: LAUNCH_SPOT_GAP_BPS,
         }
     }
 }
@@ -204,7 +236,9 @@ impl ShortParams {
     /// Checks every bound of the SPEC 2.1 table for this group.
     pub fn validate(&self) -> Result<(), ParamsError> {
         ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)?;
-        ensure_range("open_limit_bps", self.open_limit_bps, 1, 1_000)
+        ensure_range("open_limit_bps", self.open_limit_bps, 1, 1_000)?;
+        ensure_range("floor_discount_bps", self.floor_discount_bps, 0, 5_000)?;
+        ensure_range("spot_gap_bps", self.spot_gap_bps, 1, 10_000)
     }
 }
 
@@ -452,8 +486,11 @@ mod tests {
         );
         assert_eq!(p.validate(), Ok(()));
 
+        assert_eq!(p.yield_margin_bps, 500);
+
         let s = ShortParams::default();
         assert_eq!((s.cover_bps, s.open_limit_bps), (40_000, 100));
+        assert_eq!((s.floor_discount_bps, s.spot_gap_bps), (500, 1_500));
         assert_eq!(s.validate(), Ok(()));
 
         let l = LongParams::default();
@@ -484,6 +521,14 @@ mod tests {
             ..Default::default()
         };
         check_bounds(&wide, "apr_bps", 1, (1, 10_000), |p, x| p.apr_bps = x, v);
+        check_bounds(
+            &base,
+            "yield_margin_bps",
+            1,
+            (0, 10_000),
+            |p, x| p.yield_margin_bps = x,
+            v,
+        );
         check_bounds(&base, "rate_k", 1, (1, 8), |p, x| p.rate_k = x, v);
         check_bounds(
             &base,
@@ -623,6 +668,9 @@ mod tests {
         // Increases of either term are.
         assert!(tightens(|p| p.apr_bps += 1));
         assert!(tightens(|p| p.rate_cap_bps += 1));
+        // The yield margin raises the floor of the rate, so it tightens on the way up only.
+        assert!(tightens(|p| p.yield_margin_bps += 1));
+        assert!(!tightens(|p| p.yield_margin_bps -= 1));
         // One term up tightens whatever comes down with it.
         assert!(tightens(|p| {
             p.apr_bps -= 1;
@@ -650,8 +698,26 @@ mod tests {
             rate_cap_bps: 50_000,
             ..Default::default()
         };
-        let curve = moved.rate_curve();
+        let curve = moved.rate_curve(0);
         assert_eq!((curve.apr_bps, curve.k, curve.cap_bps), (1_500, 3, 50_000));
+    }
+
+    #[test]
+    fn the_rate_floor_is_the_larger_of_the_apr_and_the_yield_plus_the_margin() {
+        let p = LendingParams::default(); // apr 20%, margin 5 pp, cap 200%
+        let floor = |y| p.rate_curve(y).apr_bps;
+        // An empty subnet yields nothing: the floor is the base APR.
+        assert_eq!(floor(0), 2_000);
+        // y + m reaches the base APR at y = 15% and exceeds it one bp later.
+        assert_eq!(floor(1_500), 2_000);
+        assert_eq!(floor(1_501), 2_001);
+        assert_eq!(floor(4_000), 4_500);
+        // The floor never exceeds the cap, whatever the yield.
+        assert_eq!(floor(19_500), 20_000);
+        assert_eq!(floor(19_501), 20_000);
+        assert_eq!(floor(u32::MAX), 20_000);
+        let curve = p.rate_curve(u32::MAX);
+        assert_eq!(curve.rate(5, 1), 20_000);
     }
 
     #[test]
@@ -672,6 +738,22 @@ mod tests {
             1,
             (1, 1_000),
             |p, x| p.open_limit_bps = x,
+            v,
+        );
+        check_bounds(
+            &base,
+            "floor_discount_bps",
+            1,
+            (0, 5_000),
+            |p, x| p.floor_discount_bps = x,
+            v,
+        );
+        check_bounds(
+            &base,
+            "spot_gap_bps",
+            1,
+            (1, 10_000),
+            |p, x| p.spot_gap_bps = x,
             v,
         );
     }

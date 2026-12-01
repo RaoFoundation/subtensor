@@ -34,6 +34,7 @@ SHORT_CLOSE_TOLERANCE_HELP = (
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
     "lending": (
         "apr_bps",
+        "yield_margin_bps",
         "rate_k",
         "rate_cap_bps",
         "rate_delay_blocks",
@@ -42,7 +43,7 @@ PARAM_GROUPS: dict[str, tuple[str, ...]] = {
         "min_notional",
         "deposit",
     ),
-    "short": ("cover_bps", "open_limit_bps"),
+    "short": ("cover_bps", "open_limit_bps", "floor_discount_bps", "spot_gap_bps"),
     "long": ("stress_bps", "stress_floor_bps", "lift_cap_bps", "open_limit_bps"),
     "dereg": ("max_long_positions_per_subnet",),
 }
@@ -499,8 +500,8 @@ class SetLendingParams(Intent):
     position's debt over its holdings at the slow price. The chain checks the
     whole group against its bounds and refuses it whole on any breach; the cap
     may not be below the base APR, in the live group or in the new one.
-    A change that tightens the rate (a higher ``apr_bps`` or ``rate_cap_bps``, any
-    change of ``rate_k``, or a shorter ``rate_delay_blocks``) waits the
+    A change that tightens the rate (a higher ``apr_bps``, ``yield_margin_bps`` or
+    ``rate_cap_bps``, any change of ``rate_k``, or a shorter ``rate_delay_blocks``) waits the
     ``rate_delay_blocks`` in force at the call (3 days at launch); the read's
     ``pending_lending_params`` shows it until then.
     Any other change, a longer delay included, applies from the next block. Each
@@ -536,10 +537,14 @@ class SetLendingParams(Intent):
 class SetLendingShortParams(Intent):
     """Change the short-side lending parameters (root only).
 
-    ``changes`` names the fields to change among ``cover_bps`` and
-    ``open_limit_bps``; the rest keep their value. ``cover_bps`` is the cover
-    multiple: a short's collateral and proceeds must reach that many basis
-    points of the larger of its proceeds and its alpha at the slow price.
+    ``changes`` names the fields to change among ``cover_bps``,
+    ``open_limit_bps``, ``floor_discount_bps`` and ``spot_gap_bps``; the rest
+    keep their value. ``cover_bps`` is the cover multiple: a short's collateral
+    and proceeds must reach that many basis points of the larger of its
+    proceeds and its alpha at the slow price. ``floor_discount_bps`` sets the
+    floor a mint stores, that far below the lowest slow price of any other
+    subnet; ``spot_gap_bps`` is how far below the subnet's own slow price a
+    mint may leave the spot price.
     The chain refuses the group whole on any bound breach and applies it from
     the next block. Verify with the ``lending_params`` read.
     """

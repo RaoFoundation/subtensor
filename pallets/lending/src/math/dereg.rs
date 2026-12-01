@@ -1,27 +1,38 @@
-//! Dereg settlement (SPEC 1.8, P12, P16, 7.4): the rate r, a short's payment
-//! into the pot and the lender-first split of the one-shot long sale.
+//! Dereg settlement (SPEC 1.8, P12, 7.4): a short's payment at `max(S, floor)` split into its
+//! market part and its excess, and the lender-first split of the one-shot long sale.
 
-use super::fixed::{Price, mul_price_floor, price, pro_rata_floor};
+use super::fixed::{Price, mul_price_floor, pro_rata_floor};
 
-/// Dereg rate (SPEC 7.4 phase B): `r = floor(min(T_flag, T_A) * 2^64 / all_alpha)`.
-/// `all_alpha` is total issuance including synthetic and residual alpha (at least 1).
-#[must_use]
-pub fn rate(t_flag: u64, t_a: u64, all_alpha: u128) -> Price {
-    price(t_flag.min(t_a), all_alpha.max(1))
+/// What a short pays when its subnet is deregistered (SPEC 1.8). Per alpha owed it pays
+/// `max(S, floor)`: `S` the subnet's slow price at dereg and `floor` the price the position
+/// stored at its mints. Invariant: `market + excess + refund == holdings`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ShortSettlement {
+    /// The market part `min(floor(q * S), holdings)`, paid to the subnet's stakers.
+    pub market: u64,
+    /// The excess `floor(q * max(S, floor)) - floor(q * S)`, capped by what the market part
+    /// left, recycled.
+    pub excess: u64,
+    /// What is left of the holdings, returned to the holder.
+    pub refund: u64,
 }
 
-/// What a short pays into the pot at dereg (SPEC 1.8, P16): zone-minted alpha settles at its
-/// own proceeds, older alpha at r: `zone_proceeds + floor((q - zone_minted) * r)`.
-/// The caller takes it from P first and then C.
+/// Settles a short of `q` alpha holding `holdings = C + P` at the dereg price `slow` and its
+/// stored `floor`. The payment is capped by the holdings, and a short that cannot pay in full
+/// pays the market part first: the stakers are made whole before anything is recycled.
 #[must_use]
-pub fn short_owed(q: u64, zone_minted: u64, zone_proceeds: u64, r: Price) -> u64 {
-    zone_proceeds.saturating_add(mul_price_floor(q.saturating_sub(zone_minted), r))
-}
-
-/// What a staker is paid at dereg (SPEC 7.4 phase E): `floor(staked_alpha * r)`.
-#[must_use]
-pub fn staker_payout(staked_alpha: u64, r: Price) -> u64 {
-    mul_price_floor(staked_alpha, r)
+pub fn settle_short(q: u64, slow: Price, floor: Price, holdings: u64) -> ShortSettlement {
+    let at_market = mul_price_floor(q, slow);
+    let market = at_market.min(holdings);
+    let left = holdings.saturating_sub(market);
+    let excess = mul_price_floor(q, slow.max(floor))
+        .saturating_sub(at_market)
+        .min(left);
+    ShortSettlement {
+        market,
+        excess,
+        refund: left.saturating_sub(excess),
+    }
 }
 
 /// One long's share of the one-shot book sale (SPEC 7.4 phase A, step 3):
@@ -72,23 +83,72 @@ mod tests {
     use super::*;
     use crate::math::fixed::Q64;
 
-    #[test]
-    fn rate_uses_the_smallest_tao_snapshot() {
-        for (flag, a) in [(10, 30), (30, 10), (10, 10)] {
-            assert_eq!(rate(flag, a, 40).to_bits(), Q64 / 4);
-        }
-        assert_eq!(rate(10, 10, 3).to_bits(), 10 * Q64 / 3);
-        assert_eq!(rate(10, 10, 0).to_bits(), 10 * Q64);
+    fn px(bits: u128) -> Price {
+        Price::from_bits(bits)
     }
 
     #[test]
-    fn short_pays_r_on_old_alpha_and_its_proceeds_on_zone_alpha() {
-        let r = Price::from_bits(Q64 / 4);
-        assert_eq!(short_owed(103, 0, 0, r), 25);
-        assert_eq!(short_owed(103, 3, 40, r), 65);
-        assert_eq!(short_owed(103, 103, 40, r), 40);
-        assert_eq!(short_owed(0, 0, 0, r), 0);
-        assert_eq!(staker_payout(103, r), 25);
+    fn a_short_pays_the_larger_of_the_slow_price_and_its_floor() {
+        let quarter = px(Q64 / 4);
+        let half = px(Q64 / 2);
+        // A floor at or below S adds nothing: the short pays floor(q * S).
+        for floor in [px(0), px(Q64 / 8), quarter] {
+            assert_eq!(
+                settle_short(103, quarter, floor, 100),
+                ShortSettlement {
+                    market: 25,
+                    excess: 0,
+                    refund: 75
+                }
+            );
+        }
+        // A floor above S: the market part is still floor(q * S), the rest of floor(q * floor)
+        // is the excess.
+        assert_eq!(
+            settle_short(103, quarter, half, 100),
+            ShortSettlement {
+                market: 25,
+                excess: 26,
+                refund: 49
+            }
+        );
+        assert_eq!(
+            settle_short(0, quarter, half, 100),
+            ShortSettlement {
+                market: 0,
+                excess: 0,
+                refund: 100
+            }
+        );
+    }
+
+    #[test]
+    fn a_capped_payment_pays_the_market_part_before_the_excess() {
+        let quarter = px(Q64 / 4);
+        let half = px(Q64 / 2);
+        // Owed 25 + 26. Holdings of 51 pay both exactly; one rao less comes off the excess.
+        for (holdings, market, excess) in [(51, 25, 26), (50, 25, 25), (25, 25, 0), (24, 24, 0)] {
+            assert_eq!(
+                settle_short(103, quarter, half, holdings),
+                ShortSettlement {
+                    market,
+                    excess,
+                    refund: 0
+                }
+            );
+        }
+        // The split conserves the holdings at the extremes.
+        for (q, slow, floor, holdings) in [
+            (u64::MAX, Price::max_value(), Price::max_value(), u64::MAX),
+            (u64::MAX, px(1), Price::max_value(), u64::MAX),
+            (1, px(0), px(0), 0),
+        ] {
+            let s = settle_short(q, slow, floor, holdings);
+            assert_eq!(
+                u128::from(s.market) + u128::from(s.excess) + u128::from(s.refund),
+                u128::from(holdings)
+            );
+        }
     }
 
     #[test]

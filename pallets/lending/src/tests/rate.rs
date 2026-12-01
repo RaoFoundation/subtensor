@@ -123,7 +123,9 @@ fn notional(pos: &Position<u64>) -> u64 {
 /// `floor(q * S) / (C + P)`, a long's `D / (floor(A * S) + C)`.
 fn debt_over_holdings(pos: &Position<u64>) -> (u128, u128) {
     match pos.leg {
-        Leg::Short { minted, proceeds } => (
+        Leg::Short {
+            minted, proceeds, ..
+        } => (
             u128::from(value_at(minted, slow())),
             u128::from(pos.collateral) + u128::from(proceeds),
         ),
@@ -316,6 +318,7 @@ fn charges_of_a_split_short(pieces: u64) -> Vec<(u32, u64)> {
             let leg = Leg::Short {
                 minted: alpha(8_000) / pieces,
                 proceeds,
+                floor: Price::from_bits(0),
             };
             Positions::<Test>::insert(
                 key,
@@ -435,6 +438,7 @@ fn i23_holds_on_every_curve_and_fails_for_a_remainder_of_a_rao_or_more() {
         let leg = Leg::Short {
             minted: alpha(200),
             proceeds: 0,
+            floor: Price::from_bits(0),
         };
         let drained = Position {
             collateral: 0,
@@ -448,7 +452,7 @@ fn i23_holds_on_every_curve_and_fails_for_a_remainder_of_a_rao_or_more() {
             LendingParamsStore::<Test>::mutate(|p| {
                 (p.apr_bps, p.rate_k, p.rate_cap_bps) = (apr_bps, rate_k, rate_cap_bps);
             });
-            let curve = LendingParamsStore::<Test>::get().rate_curve();
+            let curve = LendingParamsStore::<Test>::get().rate_curve(0);
             assert_eq!(drained.rate_bps(slow(), &curve), rate_cap_bps);
             healthy();
         }

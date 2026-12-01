@@ -116,7 +116,7 @@ fn dissolve_to_completion(netuid: NetUid) -> Vec<(U256, U64F64, u64)> {
     panic!("dissolve cleanup stalled");
 }
 
-/// `q` alpha at `price`, floored: what a short of `q` owes at the dereg rate `price`.
+/// `q` alpha at `price`, floored: what a short of `q` owes at `price`.
 fn owed(q: u64, price: U64F64) -> u64 {
     (U64F64::from_num(q) * price).floor().to_num::<u64>()
 }
@@ -176,7 +176,7 @@ fn failed_events() -> Vec<U256> {
 }
 
 #[test]
-fn a_profitable_short_settles_at_the_dereg_rate_and_its_holdings_go_back() {
+fn a_profitable_short_settles_at_the_slow_price_and_its_holdings_go_back() {
     new_test_ext(1).execute_with(|| {
         let (netuid, stakers) = legacy_lending_subnet();
         open_short(netuid);
@@ -193,11 +193,13 @@ fn a_profitable_short_settles_at_the_dereg_rate_and_its_holdings_go_back() {
         let protocol_alpha = SubnetProtocolAlpha::<Test>::get(netuid).to_u64() as u128;
 
         let tao_issued = TotalIssuance::<Test>::get();
+        let slow_at_flag = SubtensorModule::get_slow_alpha_price(netuid);
         let settled = dissolve_to_completion(netuid);
 
         assert_eq!(settled.len(), 1);
         let (who, r, paid) = settled[0];
         assert_eq!(who, alice());
+        assert_eq!(r, slow_at_flag);
         // Profitable: the short pays what it owes at the rate, not its holdings.
         assert_eq!(paid, owed(2_000 * RAO, r));
         // The custody's rest, the deposit included, goes back to the holder; the payment
@@ -226,18 +228,16 @@ fn a_losing_short_is_capped_at_its_holdings_and_the_stakers_get_them() {
     new_test_ext(1).execute_with(|| {
         let (netuid, stakers) = legacy_lending_subnet();
         open_short(netuid);
-        // A large stake after the open raises the pool's price, so the short owes more than it holds
-        // (the rate is the pool TAO over the alpha, about 10 at this stake; the short owes about 2.6
-        // times its holdings at a rate of 1).
-        let big = stake_external(netuid, 2, 10_000_000 * RAO);
-        let stakers = [stakers[0], stakers[1], big];
+        // The slow price rises to 10 after the open, as after a long climb of the pool: the
+        // short owes about four times what it holds.
+        SubnetSlowPrice::<Test>::insert(netuid, U64F64::from_num(10));
         let pos = short(alice(), netuid).expect("the short is open");
         let custody_account = custody(alice(), netuid);
         let holdings = balance(&custody_account);
         let alice_before = balance(&alice());
         let stakers_before: u64 = stakers.iter().map(balance).sum();
         let pool_at_flag = SubnetTAO::<Test>::get(netuid).to_u64();
-        let stakers_alpha = staker_alpha(netuid, 3);
+        let stakers_alpha = staker_alpha(netuid, 2);
         let protocol_alpha = SubnetProtocolAlpha::<Test>::get(netuid).to_u64() as u128;
 
         let settled = dissolve_to_completion(netuid);
@@ -266,6 +266,129 @@ fn a_losing_short_is_capped_at_its_holdings_and_the_stakers_get_them() {
             "stakers gain {stakers_gain}, expected {expected}"
         );
     });
+}
+
+/// The `ShortSettledOnDissolution` events of the current block: the recycled part of each.
+fn recycled_events() -> Vec<u64> {
+    System::events()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            RuntimeEvent::Lending(pallet_lending::Event::ShortSettledOnDissolution {
+                recycled,
+                ..
+            }) => Some(recycled),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the dissolution of the legacy subnet of these tests pays out when its slow price has
+/// halved since another subnet, priced just below it, set the floor of a short's mint.
+struct FlooredDissolution {
+    /// The owner's gain.
+    owner: u64,
+    /// The two stakers' gain.
+    stakers: u64,
+    /// The stakers' share of the pool's TAO at the flag, with no lending TAO in it.
+    pot_share: u64,
+    /// The fall of the TAO issuance over the dissolution.
+    issuance_fall: u64,
+    /// The short's `(market part, recycled part, floor, slow price at the flag)`.
+    short: Option<(u64, u64, U64F64, U64F64)>,
+}
+
+fn floored_dissolution(with_short: bool) -> FlooredDissolution {
+    new_test_ext(1).execute_with(|| {
+        // Registered first: `legacy_lending_subnet` closes registration behind itself.
+        let other = add_dynamic_network(&U256::from(3), &U256::from(4));
+        SubnetSlowPrice::<Test>::insert(other, U64F64::from_num(0.09));
+        let (netuid, stakers) = legacy_lending_subnet();
+        let q = 2_000 * RAO;
+        if with_short {
+            open_short(netuid);
+        }
+        // The subnet's slow price halves, to 0.05: under the floor of 0.0855 the mint stored.
+        SubnetSlowPrice::<Test>::insert(netuid, U64F64::from_num(0.05));
+        let slow = SubtensorModule::get_slow_alpha_price(netuid);
+        let floor = pallet_lending::Pallet::<Test>::mint_floor(netuid, 500);
+        let holdings = with_short.then(|| balance(&custody(alice(), netuid)));
+        let owner = SubnetOwner::<Test>::get(netuid);
+        let owner_before = balance(&owner);
+        let alice_before = balance(&alice());
+        let stakers_before: u64 = stakers.iter().map(balance).sum();
+        let pot_share = stakers_pot_share(
+            SubnetTAO::<Test>::get(netuid).to_u64(),
+            staker_alpha(netuid, 2),
+            SubnetProtocolAlpha::<Test>::get(netuid).to_u64() as u128,
+        );
+        let issued = TotalIssuance::<Test>::get();
+
+        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+        let (mut settled, mut recycled) = (Vec::new(), Vec::new());
+        while CurrentDissolveCleanupStatus::<Test>::get().is_some()
+            || DissolveCleanupQueue::<Test>::get().contains(&netuid)
+        {
+            System::reset_events();
+            run_block_idle();
+            settled.extend(settled_events());
+            recycled.extend(recycled_events());
+        }
+
+        let short = holdings.map(|holdings| {
+            assert_eq!((settled.len(), recycled.len()), (1, 1));
+            let (who, price, paid) = settled[0];
+            assert_eq!((who, price), (alice(), slow));
+            // The market part at the slow price, the excess up to the floor.
+            assert_eq!(paid, owed(q, slow));
+            assert_eq!(recycled[0], owed(q, floor) - owed(q, slow));
+            assert!(recycled[0] > 0);
+            // The holder keeps the rest.
+            assert_eq!(
+                balance(&alice()),
+                alice_before + holdings - paid - recycled[0]
+            );
+            (paid, recycled[0], floor, slow)
+        });
+        assert_eq!(short.is_none(), settled.is_empty());
+        assert_lending_books_empty(netuid);
+        assert_ok!(pallet_lending::Pallet::<Test>::do_try_state());
+        FlooredDissolution {
+            owner: balance(&owner) - owner_before,
+            stakers: stakers.iter().map(balance).sum::<u64>() - stakers_before,
+            pot_share,
+            issuance_fall: (issued - TotalIssuance::<Test>::get()).to_u64(),
+            short,
+        }
+    })
+}
+
+/// A short whose floor is above the slow price at the deregistration (SPEC 1.8): the stakers
+/// get the market part `q * S` on top of their share of the pool, as holders are paid with no
+/// lending; the excess up to the floor is recycled and reaches neither them nor the owner,
+/// whose refund is the twin's.
+#[test]
+fn a_floored_short_pays_the_stakers_the_market_part_and_recycles_the_excess() {
+    let with_short = floored_dissolution(true);
+    let twin = floored_dissolution(false);
+    let (paid, recycled, floor, slow) = with_short.short.expect("the short settled");
+    assert!(floor > slow);
+    assert!(recycled > DUST && paid > DUST);
+    // The excess leaves the issuance, and nothing else of the lending does.
+    assert_eq!(with_short.issuance_fall, twin.issuance_fall + recycled);
+
+    for (run, lending_tao) in [(&with_short, paid), (&twin, 0)] {
+        let expected = run.pot_share + lending_tao;
+        assert!(
+            run.stakers <= expected && expected - run.stakers <= 2 * DUST,
+            "stakers gain {}, expected {expected}",
+            run.stakers
+        );
+        assert!(
+            (LOCK..=LOCK + DUST).contains(&run.owner),
+            "owner gain {}",
+            run.owner
+        );
+    }
 }
 
 #[test]
@@ -499,6 +622,8 @@ fn written_off_events() -> Vec<(U256, u64, u64, u64)> {
 fn cleanup_held_by_a_short(missing: u64) -> (NetUid, NetUid, [U256; 2], U256) {
     // Registered first: `legacy_lending_subnet` closes registration behind itself.
     let behind = add_dynamic_network(&U256::from(3), &U256::from(4));
+    // Priced far below the first subnet, so the floor of the short's mint is under its spot.
+    SubnetSlowPrice::<Test>::insert(behind, U64F64::from_num(0.001));
     let (netuid, stakers) = legacy_lending_subnet();
     open_short(netuid);
     let custody_account = custody(alice(), netuid);
@@ -614,7 +739,7 @@ fn root_writes_off_a_short_that_cannot_settle_and_the_cleanup_finishes() {
         let issuance_before = TotalIssuance::<Test>::get();
         let rate = DissolutionSettlements::<Test>::get(netuid)
             .expect("in progress")
-            .rate;
+            .price;
         let due = owed(2_000 * RAO, rate);
         assert!(due > 0 && due < held, "the pot can be paid in full");
 

@@ -171,7 +171,9 @@ fn notional(pos: &Position<u64>) -> u64 {
 /// `curve` at them: a short's `floor(q * S) / (C + P)`, a long's `D / (floor(A * S) + C)`.
 fn rate_on(curve: Curve, pos: &Position<u64>) -> u32 {
     let (num, den) = match pos.leg {
-        Leg::Short { minted, proceeds } => (
+        Leg::Short {
+            minted, proceeds, ..
+        } => (
             u128::from(at_slow(minted)),
             u128::from(pos.collateral) + u128::from(proceeds),
         ),

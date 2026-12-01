@@ -12,6 +12,7 @@ use crate::{
     SyntheticOutstanding, TotalPositions,
     math::{
         default::{ChargePolicy, CollateralOnly, CollateralThenProceeds},
+        fixed::Price,
         rate::short_close_derisks,
     },
     params::{MAX_RATE_CAP_BPS, RAO},
@@ -497,6 +498,7 @@ fn the_alternative_policy_pays_from_the_proceeds_and_defaults_when_both_are_spen
                 leg: Leg::Short {
                     minted: alpha(200),
                     proceeds: 3,
+                    floor: Price::from_bits(0),
                 },
                 ..pos
             },
@@ -538,7 +540,7 @@ fn both_policies_agree_while_the_collateral_pays() {
 fn rate_of(who: AccountId) -> u32 {
     open(who).rate_bps(
         FakePool::slow_price(sn1()),
-        &Lending::params().lending.rate_curve(),
+        &Lending::params().lending.rate_curve(0),
     )
 }
 
@@ -568,10 +570,10 @@ fn an_underwater_short_can_close_half_without_a_top_up() {
         let before = open(ALICE);
         let rate_before = rate_of(ALICE);
         assert!(rate_before > APR);
-        // It cannot grow: growth needs coverage.
+        // It cannot grow: the spot is too far under the slow price for a mint.
         assert_noop!(
             Lending::increase_short(RuntimeOrigin::signed(ALICE), sn1(), alpha(100), 0, 0),
-            Error::<Test>::CoverageNotMet
+            Error::<Test>::SpotBelowSlowPrice
         );
 
         // Closing half costs less per alpha than the short holds per alpha (the proceeds and a
@@ -620,13 +622,18 @@ fn a_partial_close_that_raises_the_debt_over_the_holdings_is_refused() {
 fn the_partial_close_rule_is_coverage_or_no_rise_of_u() {
     let pos = |collateral: u64, minted: u64, proceeds: u64| Position::<u64> {
         collateral,
-        leg: Leg::Short { minted, proceeds },
+        leg: Leg::Short {
+            minted,
+            proceeds,
+            floor: Price::from_bits(0),
+        },
         ..Position::fresh(Side::Short, 1, 361)
     };
     let before = pos(40, 200, 60);
     let half = Leg::Short {
         minted: 100,
         proceeds: 10,
+        floor: Price::from_bits(0),
     };
     // Covered: allowed whatever u does.
     assert!(partial_close_allowed(Some(50), &before, 40, &half));
@@ -974,6 +981,8 @@ fn golden_default_matches_the_model() {
             let (apr, cap) = (golden::small(&row["apr"]), golden::small(&row["cap"]));
             set_live_lending(|p| {
                 p.apr_bps = apr;
+                // The model's floor is the base APR alone.
+                p.yield_margin_bps = 0;
                 p.rate_k = u8::try_from(golden::small(&row["k"])).expect("exponent fits");
                 p.rate_cap_bps = cap;
                 p.rate_delay_blocks = 0;

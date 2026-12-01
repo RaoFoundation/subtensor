@@ -101,7 +101,10 @@ fn open_short_locks_collateral_deposit_and_proceeds() {
         let pos = position(ALICE, Side::Short).expect("opened");
         assert_eq!(pos.collateral, tao(65));
         assert_eq!(pos.deposit, RAO / 10);
-        let Leg::Short { minted, proceeds } = pos.leg else {
+        let Leg::Short {
+            minted, proceeds, ..
+        } = pos.leg
+        else {
             panic!("short leg expected");
         };
         assert_eq!(minted, alpha(200));
@@ -678,6 +681,7 @@ fn settle_charges_interest_up_to_the_collateral() {
     let leg = Leg::Short {
         minted: alpha(10),
         proceeds: 0,
+        floor: Price::from_bits(0),
     };
     let slow = price(1, 1);
     let (drained, charge) =
@@ -702,6 +706,7 @@ fn settle_reads_the_rate_before_it_takes_the_charge() {
     let leg = Leg::Short {
         minted: alpha(10),
         proceeds: tao(5),
+        floor: Price::from_bits(0),
     };
     let slow = price(1, 1);
     let pos = position_at(tao(3), 0, leg, 1);
@@ -762,7 +767,11 @@ fn short_coverage_need_is_the_cover_of_the_position_alone() {
     assert_eq!(params.short.cover_bps, 40_000);
     let slow = price(1, 8);
     let need = |minted, proceeds, book, pool: &PoolState| {
-        let leg = Leg::Short { minted, proceeds };
+        let leg = Leg::Short {
+            minted,
+            proceeds,
+            floor: Price::from_bits(0),
+        };
         coverage_need::<ConstantProduct>(&leg, book, pool, slow, &params)
     };
     let deep = PoolState::model(tao(5_000), tao(40_000));

@@ -120,7 +120,10 @@ fn short_round_trip(weight: u64) {
             quoted
         ));
         let pos = short(alice(), netuid).expect("opened");
-        let Leg::Short { minted, proceeds } = pos.leg else {
+        let Leg::Short {
+            minted, proceeds, ..
+        } = pos.leg
+        else {
             panic!("short leg expected");
         };
         assert_eq!((minted, proceeds), (q, quoted));
@@ -445,7 +448,10 @@ fn a_default_credits_the_pool_burns_the_deposit_and_keeps_the_alpha_issued() {
         let netuid = lending_subnet(30);
         let q = 2_000 * RAO;
         let pos = short_with_collateral_left(netuid, due - 1);
-        let Leg::Short { minted, proceeds } = pos.leg else {
+        let Leg::Short {
+            minted, proceeds, ..
+        } = pos.leg
+        else {
             panic!("short leg expected");
         };
         assert_eq!(minted, q);
@@ -703,5 +709,166 @@ fn shorts_open_and_grow_only_on_a_subnet_in_the_emission_set() {
         ));
         assert!(short(alice(), netuid).is_none());
         assert_ok!(Lending::do_try_state());
+    });
+}
+
+fn open_short(netuid: NetUid, q: u64) -> frame_support::dispatch::DispatchResult {
+    Lending::open_short(RuntimeOrigin::signed(alice()), netuid, q, 5_000 * RAO, 0)
+}
+
+/// The floor through the real adapter (SPEC 1.8): 95% of the lowest slow price of the other
+/// live subnets. The subnet's own price and root's are not in it.
+#[test]
+fn the_mint_floor_reads_the_other_subnets_and_neither_the_subnet_itself_nor_root() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = lending_subnet(50);
+        let floor = || pallet_lending::Pallet::<Test>::mint_floor(netuid, 500);
+        // The only live subnet: no floor.
+        assert_eq!(floor(), U64F64::from_num(0));
+
+        // Root is live and has the lowest price of all: still no floor.
+        NetworksAdded::<Test>::insert(NetUid::ROOT, true);
+        SubnetSlowPrice::<Test>::insert(NetUid::ROOT, U64F64::from_num(0.000_001));
+        assert!(
+            !<SubtensorModule as LendingPoolInterface<U256>>::live_subnets()
+                .contains(&NetUid::ROOT)
+        );
+        assert_eq!(floor(), U64F64::from_num(0));
+
+        // Two other subnets: the cheaper one sets it, whatever the subnet's own price.
+        let (dear, cheap) = (priced_subnet(10, 0.05), priced_subnet(20, 0.02));
+        SubnetSlowPrice::<Test>::insert(dear, U64F64::from_num(0.05));
+        SubnetSlowPrice::<Test>::insert(cheap, U64F64::from_num(0.02));
+        let expected = U64F64::from_bits(U64F64::from_num(0.02).to_bits() * 9_500 / 10_000);
+        assert_eq!(floor(), expected);
+        SubnetSlowPrice::<Test>::insert(netuid, U64F64::from_num(0.000_1));
+        assert_eq!(floor(), expected);
+
+        // A mint stores it.
+        SubtensorModule::seed_slow_price(netuid);
+        assert_ok!(open_short(netuid, 2_000 * RAO));
+        assert!(matches!(
+            short(alice(), netuid).expect("open").leg,
+            Leg::Short { floor, .. } if floor == expected
+        ));
+    });
+}
+
+/// Gate (a) through the real adapter: the subnet `get_network_to_prune` names cannot mint;
+/// with no candidate (every subnet immune) or another one, it can.
+#[test]
+fn the_prune_candidate_cannot_mint() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = lending_subnet(50);
+        let other = priced_subnet(10, 0.05);
+        let candidate = || <SubtensorModule as LendingPoolInterface<U256>>::prune_candidate();
+        // Both immune: no candidate.
+        assert_eq!(candidate(), None);
+        assert_ok!(Lending::quote_open_short(netuid, 2_000 * RAO));
+
+        // Immunity over, and the other subnet has the lower slow price.
+        NetworkImmunityPeriod::<Test>::put(0);
+        SubnetSlowPrice::<Test>::insert(other, U64F64::from_num(0.05));
+        assert_eq!(candidate(), Some(other));
+        assert_eq!(candidate(), SubtensorModule::get_network_to_prune());
+        assert_ok!(open_short(netuid, 2_000 * RAO));
+
+        // The other subnet's slow price rises above this one's.
+        SubnetSlowPrice::<Test>::insert(other, U64F64::from_num(0.5));
+        assert_eq!(candidate(), Some(netuid));
+        assert_noop!(
+            Lending::increase_short(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                2_000 * RAO,
+                5_000 * RAO,
+                0
+            ),
+            pallet_lending::Error::<Test>::SubnetIsPruneCandidate
+        );
+        assert_eq!(
+            Lending::quote_open_short(netuid, 2_000 * RAO),
+            Err(pallet_lending::Error::<Test>::SubnetIsPruneCandidate.into())
+        );
+    });
+}
+
+/// Gate (d) through the real adapter: on a subnet whose dissolution pays by the legacy rule
+/// (`NetworkRegisteredAt <= TaoInRefundDeploymentBlock`) a mint may leave as much alpha in the
+/// pool (`SubnetAlphaIn`) as outside it (`SubnetAlphaOut`) and no more; any other subnet is
+/// not gated.
+#[test]
+fn a_legacy_subnet_cannot_mint_more_alpha_into_its_pool_than_is_outside_it() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = lending_subnet(50);
+        let q = 2_000 * RAO;
+        let legacy = || <SubtensorModule as LendingPoolInterface<U256>>::legacy_alpha_out(netuid);
+        // All of the mint lands in the pool: the sale, and its fee alpha sold for the author.
+        let after = SubnetAlphaIn::<Test>::get(netuid).to_u64() + q;
+
+        // Registered after the refund deployment: not on the legacy rule, whatever is outside.
+        let registered_at = NetworkRegisteredAt::<Test>::get(netuid);
+        TaoInRefundDeploymentBlock::<Test>::put(registered_at - 1);
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1));
+        assert_eq!(legacy(), None);
+        assert_ok!(Lending::quote_open_short(netuid, q));
+
+        // Registered at the deployment block: on the rule.
+        TaoInRefundDeploymentBlock::<Test>::put(registered_at);
+        assert_eq!(legacy(), Some(1));
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(after - 1));
+        assert_noop!(
+            open_short(netuid, q),
+            pallet_lending::Error::<Test>::PoolAlphaExceedsOutside
+        );
+        assert_eq!(
+            Lending::quote_open_short(netuid, q),
+            Err(pallet_lending::Error::<Test>::PoolAlphaExceedsOutside.into())
+        );
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(after));
+        assert_ok!(open_short(netuid, q));
+        assert_eq!(SubnetAlphaIn::<Test>::get(netuid).to_u64(), after);
+        // The mint leaves the alpha outside the pool as it found it.
+        assert_eq!(legacy(), Some(after));
+    });
+}
+
+/// The staker yield `y` of the rate floor (SPEC section 1 item 2): what one block's coinbase
+/// adds to `PendingValidatorEmission`, per year, over `SubnetAlphaOut`, in bps.
+#[test]
+fn the_staker_yield_is_the_validator_emission_per_year_over_the_alpha_outside() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = lending_subnet(50);
+        let y = || <SubtensorModule as LendingPoolInterface<U256>>::staker_yield_bps(netuid);
+        let rate_floor = || Lending::market_view(netuid).expect("live").rate_floor_bps;
+        let cap = pallet_lending::LendingParamsStore::<Test>::get().rate_cap_bps;
+        // No block has emitted yet: no yield, and the rate floor is the base rate.
+        assert_eq!(y(), 0);
+        assert_eq!(rate_floor(), 2_000);
+
+        let pending = PendingValidatorEmission::<Test>::get(netuid).to_u64();
+        next_block_no_epoch(netuid);
+        let earned = PendingValidatorEmission::<Test>::get(netuid).to_u64() - pending;
+        assert!(earned > 0, "the coinbase paid the validators");
+        let outside = SubnetAlphaOut::<Test>::get(netuid).to_u64();
+        let expected = (u128::from(earned) * 2_628_000 * 10_000 / u128::from(outside)) as u32;
+        assert!(expected > 0);
+        assert_eq!(y(), expected);
+        assert_eq!(rate_floor(), 2_000.max(expected + 500).min(cap));
+
+        // An empty subnet yields nothing; a nearly empty one saturates, and the rate floor stops
+        // at the cap.
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::ZERO);
+        assert_eq!(y(), 0);
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1));
+        assert_eq!(y(), u32::MAX);
+        assert_eq!(rate_floor(), cap);
+
+        // A subnet the coinbase no longer emits to yields nothing, whatever its last emission.
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(outside));
+        assert_eq!(y(), expected);
+        SubtokenEnabled::<Test>::insert(netuid, false);
+        assert_eq!(y(), 0);
+        assert_eq!(rate_floor(), 2_000);
     });
 }

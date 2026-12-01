@@ -7,6 +7,7 @@
 
 mod default;
 mod dissolution;
+mod gates;
 mod golden;
 mod hooks;
 mod interest;

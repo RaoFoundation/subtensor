@@ -132,9 +132,16 @@ fn default_params() -> ParamsView {
     }
 }
 
+/// The subnet shorts are opened on, with a cheaper neighbour: a mint's floor is 95% of the
+/// lowest slow price among the other subnets, and the mint must leave spot above it.
+fn short_subnet() -> NetUid {
+    pool_subnet(8, POOL_TAO / 10, POOL_ALPHA);
+    pool_subnet(7, POOL_TAO, POOL_ALPHA)
+}
+
 /// A chain with shorting enabled by root and one deep subnet; Alice holds 100,000 TAO.
 fn enabled_market() -> NetUid {
-    let netuid = pool_subnet(7, POOL_TAO, POOL_ALPHA);
+    let netuid = short_subnet();
     forget_lending();
     MigrateToV1::<Runtime>::on_runtime_upgrade();
     assert_ok!(Lending::set_is_shorting_enabled(
@@ -147,7 +154,9 @@ fn enabled_market() -> NetUid {
 
 fn short_of(who: &AccountId, netuid: NetUid) -> Option<(u64, u64, u64)> {
     Api::position(who.clone(), netuid, Side::Short).map(|pos| match pos.leg {
-        Leg::Short { minted, proceeds } => (minted, proceeds, pos.collateral),
+        Leg::Short {
+            minted, proceeds, ..
+        } => (minted, proceeds, pos.collateral),
         Leg::Long { .. } => panic!("short leg expected"),
     })
 }
@@ -276,7 +285,7 @@ fn registered_subnet_starts_its_slow_price_at_spot() {
 #[test]
 fn short_opens_and_closes_at_the_quoted_amounts() {
     new_test_ext().execute_with(|| {
-        let netuid = pool_subnet(7, POOL_TAO, POOL_ALPHA);
+        let netuid = short_subnet();
         forget_lending();
         MigrateToV1::<Runtime>::on_runtime_upgrade();
         fund(&alice(), START);

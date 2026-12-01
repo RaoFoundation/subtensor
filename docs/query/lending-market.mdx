@@ -12,11 +12,14 @@ The pool as lending prices it (`pool_tao`, `pool_alpha`, the TAO reserve's
 with no position behind it; `long_locked_alpha` and `long_lifted_tao`), and
 the two prices in TAO per alpha: the live `spot` and `slow`, the slow price
 that values every short (a per-block average of spot over about a week).
+`rate_floor_bps` is the least yearly rate a position on the subnet pays now:
+the larger of the base APR and the subnet's staker yield plus the margin,
+never above the rate cap.
 
 `dissolving` is None unless the subnet is being dissolved. Then it holds the
-pool TAO at the flag (`pool_tao_at_flag`), the lending alpha frozen at the flag
-(`lending_alpha`) and the TAO its shorts have settled so far (`settled_tao`,
-paid to the stakers). The record is removed once the owner refund has read it.
+lending alpha frozen at the flag (`lending_alpha`) and the TAO its shorts
+have settled so far (`settled_tao`, paid to the stakers). The record is
+removed once the owner refund has read it.
 
 **Category:** Lending
 
@@ -55,6 +58,6 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 - Storage [`Lending.ResidualAlpha`](/code/pallets/lending/src/lib.rs#L226)
 - Storage [`Lending.DissolvingSubnets`](/code/pallets/lending/src/lib.rs#L231)
-- Runtime API [`LendingRuntimeApi.market`](/code/runtime/src/lib.rs#L3040-L3042)
+- Runtime API [`LendingRuntimeApi.market`](/code/runtime/src/lib.rs#L3060-L3062)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

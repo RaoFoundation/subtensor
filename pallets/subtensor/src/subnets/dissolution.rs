@@ -195,8 +195,8 @@ impl<T: Config> Pallet<T> {
         // Reduce the total networks count.
         TotalNetworks::<T>::mutate(|n: &mut u16| *n = n.saturating_sub(1));
         TotalStake::<T>::mutate(|total| *total = total.saturating_sub(SubnetTAO::<T>::get(netuid)));
-        // The lending record of the subnet's shorts, with the pool TAO just taken out of TotalStake.
-        T::Lending::on_dissolve_flag(netuid, SubnetTAO::<T>::get(netuid));
+        // The lending record of the subnet's shorts.
+        T::Lending::on_dissolve_flag(netuid);
 
         dissolved_networks.push(netuid);
         DissolveCleanupQueue::<T>::set(dissolved_networks);

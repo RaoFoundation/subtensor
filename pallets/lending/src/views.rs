@@ -46,7 +46,7 @@ pub struct ParamsView {
 
 /// One subnet's lending market: the pool as the curve prices it, the books, the live spot
 /// and the slow price. Amounts are in rao; prices are rao TAO per rao alpha.
-#[freeze_struct("ce3761547103ecb9")]
+#[freeze_struct("acf528f81a9ff665")]
 #[derive(Clone, PartialEq, Eq, Debug, Encode, Decode, TypeInfo)]
 pub struct MarketView {
     /// The pool's TAO reserve (`SubnetTAO`).
@@ -67,6 +67,9 @@ pub struct MarketView {
     pub spot: Price,
     /// The slow price `S`: the per-block EMA of spot that prices every short.
     pub slow: Price,
+    /// The floor of every position's yearly rate on the subnet, in bps: `max(apr, y + m)`
+    /// capped at the rate cap, with `y` the yearly yield of the subnet's stakers.
+    pub rate_floor_bps: u32,
 }
 
 /// One open position of a holder.
@@ -79,7 +82,7 @@ pub struct HeldPosition<BlockNumber> {
 }
 
 /// What `open_short` or `increase_short` of some `q` would do.
-#[freeze_struct("f4f3da6d5aeea0d1")]
+#[freeze_struct("c0f830b2c85ea40c")]
 #[derive(Clone, PartialEq, Eq, Debug, Encode, Decode, TypeInfo)]
 pub struct ShortGrowQuote {
     /// TAO the sale of `q` pays into custody (`P`): the call's `min_tao_out` bounds it.
@@ -96,6 +99,9 @@ pub struct ShortGrowQuote {
     pub min_collateral: u64,
     /// Pool spot after the sale.
     pub spot_after: Price,
+    /// The floor this mint stores: the least price per alpha it pays if the subnet is
+    /// deregistered. The position keeps the mean of its mints' floors weighted by `q`.
+    pub floor: Price,
 }
 
 /// What `close_short` of some `alpha` would do.
@@ -147,6 +153,7 @@ impl<T: Config> Pallet<T> {
             long_lifted_tao: market.long_debt,
             spot: T::Curve::spot(&market.pool),
             slow: market.slow,
+            rate_floor_bps: Self::rate_curve(netuid, &Self::params().lending).apr_bps,
         })
     }
 
@@ -218,14 +225,16 @@ impl<T: Config> Pallet<T> {
         Self::ensure_in_emission_set(netuid)?;
         Self::ensure_flow(side, netuid, q, opening, &market, &params, now)?;
 
-        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
+        let curve = Self::rate_curve(netuid, &params.lending);
+        let (pos, charge) = held.settle(market.slow, &curve, now);
         let (after, proceeds) = quote_grow::<T>(side, &market.pool, q)?;
         ensure!(proceeds > 0, Error::<T>::InvalidAmount);
         ensure!(
             after.tao >= params.lending.min_pool_tao,
             Error::<T>::PoolTooShallow
         );
-        let leg = pos.leg.grown(q, proceeds);
+        let floor = Self::ensure_mint_gates(netuid, &market, q, &after, &params.short)?;
+        let leg = pos.leg.grown(q, proceeds, floor);
         ensure!(
             leg.notional(market.slow) >= params.lending.min_notional,
             Error::<T>::BelowMinNotional
@@ -243,6 +252,7 @@ impl<T: Config> Pallet<T> {
             coverage_need: need,
             min_collateral: need.saturating_sub(held_against(pos.collateral, &leg)),
             spot_after: T::Curve::spot(&after),
+            floor,
         })
     }
 
@@ -261,7 +271,8 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let params = Self::params();
         let market = Self::market(netuid);
-        let (pos, charge) = held.settle(market.slow, &params.lending.rate_curve(), now);
+        let curve = Self::rate_curve(netuid, &params.lending);
+        let (pos, charge) = held.settle(market.slow, &curve, now);
         let full = alpha == pos.leg.alpha();
         let quote = quote_close::<T>(&pos.leg, &market.pool, alpha, pos.collateral, u64::MAX)?;
         if !full {

@@ -9,10 +9,13 @@ description: "The lending switches and the four live parameter groups."
 `lending`, `short`, `long` and `dereg` are the parameter groups as the chain
 stores them: rates and bands in basis points, windows in blocks, and
 the `lending` amounts (`min_pool_tao`, `min_notional`, `deposit`) in rao.
-`lending.apr_bps`, `rate_k` and `rate_cap_bps` are the interest rate: a
-position pays `min(rate_cap_bps, apr_bps * max(1, u^rate_k))` a year on its
-notional, with `u` its debt over its holdings at the slow price, so never
-less than `apr_bps`. A group changed by its setter is live from the block
+`lending.apr_bps`, `yield_margin_bps`, `rate_k` and `rate_cap_bps` are the
+interest rate: a position pays `min(rate_cap_bps, base * max(1, u^rate_k))` a
+year on its notional, with `u` its debt over its holdings at the slow price
+and `base` the larger of `apr_bps` and the subnet's staker yield plus
+`yield_margin_bps` (the market read's `rate_floor_bps`), so never less than
+`apr_bps`. `short.floor_discount_bps` and `spot_gap_bps` are the mint gates
+(see `quote_open_short`). A group changed by its setter is live from the block
 after the change, except a tightening (a higher rate term, a change of
 `rate_k`, or a shorter `lending.rate_delay_blocks`),
 which waits the delay in force at the call: `pending_lending_params` is then
@@ -53,6 +56,6 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 ## On-chain implementation
 
 - Storage [`Lending.PendingLendingParams`](/code/pallets/lending/src/lib.rs#L140)
-- Runtime API [`LendingRuntimeApi.params`](/code/runtime/src/lib.rs#L3024-L3026)
+- Runtime API [`LendingRuntimeApi.params`](/code/runtime/src/lib.rs#L3044-L3046)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

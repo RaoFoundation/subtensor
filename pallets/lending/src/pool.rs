@@ -44,6 +44,22 @@ pub trait LendingPoolInterface<AccountId> {
     /// pass over the live subnets, which the benchmarks of `open_short` and `increase_short`
     /// measure per live subnet.
     fn is_in_emission_set(netuid: NetUid) -> bool;
+    /// The subnet `get_network_to_prune` would deregister now, if any. No short is minted on it.
+    /// The cost is one pass over the live subnets.
+    fn prune_candidate() -> Option<NetUid>;
+    /// Alpha outside the pool (`SubnetAlphaOut`) in rao, on a subnet whose dissolution pays its
+    /// holders by the legacy rule (registered at or before `TaoInRefundDeploymentBlock`, where
+    /// `dissolution_protocol_alpha_value` leaves the pool's alpha out); `None` on any other.
+    fn legacy_alpha_out(netuid: NetUid) -> Option<u64>;
+    /// The yearly yield `y` of the subnet's stakers in bps, from what the coinbase wrote for
+    /// the last block: `floor(v * BLOCKS_PER_YEAR * 10_000 / A)`, with `v` the alpha of the
+    /// block's emission that went to the validators and their stakers (`SubnetAlphaOutEmission`
+    /// times the validator share less root's share, floored: what the block added to
+    /// `PendingValidatorEmission`) and `A` the alpha held outside the pool (`SubnetAlphaOut`).
+    /// Both are alpha, so no price enters. Zero on a subnet with no alpha outside the pool or
+    /// one the coinbase does not emit to; saturates at `u32::MAX`. A position's rate floor is
+    /// `max(apr, y + m)` (`LendingParams::rate_curve`).
+    fn staker_yield_bps(netuid: NetUid) -> u32;
     /// Free TAO balance of `who` in rao.
     fn tao_balance(who: &AccountId) -> u64;
     /// Alpha of `netuid` held by `who` (the custody's locked alpha for a long).
@@ -101,6 +117,10 @@ pub trait BenchmarkHelper<AccountId> {
     fn setup_pool(netuid: NetUid, tao: u64, alpha: u64);
     /// Sets the slow price of `netuid`.
     fn set_slow_price(netuid: NetUid, slow: Price);
+    /// Makes `netuid` a subnet the dissolution pays by the legacy rule, with `alpha_out` alpha
+    /// outside its pool, and one the coinbase emits to, so that a mint runs every gate and
+    /// every read of the rate floor.
+    fn set_legacy(netuid: NetUid, alpha_out: u64);
     /// Adds `tao` to the free balance of `who`.
     fn fund(who: &AccountId, tao: u64);
     /// Gives the current block a known author, so that a swap leg settles its fee to an
@@ -113,6 +133,7 @@ impl<AccountId> BenchmarkHelper<AccountId> for () {
     fn clear_subnets() {}
     fn setup_pool(_netuid: NetUid, _tao: u64, _alpha: u64) {}
     fn set_slow_price(_netuid: NetUid, _slow: Price) {}
+    fn set_legacy(_netuid: NetUid, _alpha_out: u64) {}
     fn fund(_who: &AccountId, _tao: u64) {}
     fn set_block_author() {}
 }

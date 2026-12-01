@@ -67,15 +67,14 @@ pub trait LendingInterface<AccountId> {
     /// The hotkey custody alpha is staked on, or `None` in a runtime without lending. Nobody
     /// else may stake to it, register it or name it as a child.
     fn pallet_hotkey() -> Option<AccountId>;
-    /// Called once when a subnet is flagged for dissolution, with the pool's TAO at that moment
-    /// (`T_flag`). Records the subnet's lending values for the settlement and the refund. From
-    /// here until [`Self::on_dissolve_done`] no short of the subnet opens, grows, closes or takes
-    /// collateral.
-    fn on_dissolve_flag(netuid: NetUid, pool_tao: TaoBalance);
+    /// Called once when a subnet is flagged for dissolution. Records the subnet's lending alpha
+    /// for the refund. From here until [`Self::on_dissolve_done`] no short of the subnet opens,
+    /// grows, closes or takes collateral.
+    fn on_dissolve_flag(netuid: NetUid);
     /// The weight of [`Self::on_dissolve_flag`], which the dispatchables that flag a subnet add
     /// to their own: the hook runs inside them and their benchmarks do not measure it.
     fn dissolve_flag_weight() -> Weight;
-    /// One step of the settlement of the subnet's shorts at the dereg rate (`dissolution`),
+    /// One step of the settlement of the subnet's shorts at deregistration (`dissolution`),
     /// called by the cleanup of a dissolved subnet before any of its pot is distributed, once
     /// per cleanup step until it returns `true`. A step settles as many shorts as `meter` and
     /// the per-step bound allow and keeps its place for the next one. It returns `true` once
@@ -131,7 +130,7 @@ impl<AccountId> LendingInterface<AccountId> for () {
         None
     }
 
-    fn on_dissolve_flag(_netuid: NetUid, _pool_tao: TaoBalance) {}
+    fn on_dissolve_flag(_netuid: NetUid) {}
 
     fn dissolve_flag_weight() -> Weight {
         Weight::zero()
@@ -349,8 +348,8 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         Some(Self::pallet_hotkey_account())
     }
 
-    fn on_dissolve_flag(netuid: NetUid, pool_tao: TaoBalance) {
-        Self::record_dissolve_flag(netuid, pool_tao);
+    fn on_dissolve_flag(netuid: NetUid) {
+        Self::record_dissolve_flag(netuid);
     }
 
     /// The measured flag (`WeightInfo::on_dissolve_flag`): the reads of `SyntheticOutstanding`

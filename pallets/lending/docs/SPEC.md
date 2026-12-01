@@ -1,4 +1,6 @@
 <!-- Generated from the working spec by make_public_spec_v21.py; edit the source, not this file. -->
+> **Superseded for shorts by v2.2.** The spec that matches the code is [`docs/lending/SPEC-v2.2.md`](../../../docs/lending/SPEC-v2.2.md): one slow price `S`, per-position cover, the floor stored at each mint, the mint gates, the dereg settlement at `max(S, floor)`, the yield rate floor and burned interest. This file is the v2.1 record and is kept for the longs (section 7) and the evidence sections.
+
 # Synthetic-mint shorts and pool-lifted longs: build spec v2.1 (rewrite of PR #3268)
 
 Status: build spec for review. Nothing has been posted or deployed. v2.1 is a simplification of v2.0.1: the protocol never trades on anyone's behalf while a subnet is live. Stretched positions are wound down by a convex interest rate that pays the subnet's pool, and a position ends by its own close or by default when its collateral is spent. Evidence for v2.1 is the reference model `model/v21` (section 10). Evidence for everything v2.1 does not change (coverage, dereg settlement and ranking, supply cap, longs economics) is the v2.0.1 record, sections 9–21 of the previous revision of this file, which v2.1 keeps by reference and does not repeat (section 11).

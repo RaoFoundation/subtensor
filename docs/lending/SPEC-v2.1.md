@@ -1,4 +1,6 @@
 <!-- Generated from the working spec; edit the source, not this file. -->
+> **Superseded for shorts by [`SPEC-v2.2.md`](SPEC-v2.2.md)** (runtime spec_version 500). In particular P13 ranking no longer uses a 30-day ring: deregistration ranks by the slow price `S`. This file is kept for the longs (section 7) and the evidence sections.
+
 # Synthetic-mint shorts and pool-lifted longs: build spec v2.1 (rewrite of PR #3268)
 
 Status: build spec for review. Nothing has been posted or deployed. v2.1 is a simplification of v2.0.1: the protocol never trades on anyone's behalf while a subnet is live. Stretched positions are wound down by a stretch-priced interest rate (flat while holdings cover debt, rising once a position is underwater) that pays the subnet's pool, and a position ends by its own close or by default when its collateral is spent. Evidence for v2.1 is the reference model `model/v21` (section 10). Evidence for everything v2.1 does not change (coverage, dereg settlement and ranking, supply cap, longs economics) is the v2.0.1 record, sections 9–21 of the previous revision of this file, which v2.1 keeps by reference and does not repeat (section 11).
