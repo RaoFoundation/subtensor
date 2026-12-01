@@ -794,7 +794,8 @@ async def discover(
             try:
                 service = await _threaded(_fetch_service, n, hotkey, url, local)
             except Exception as error:  # one service's failure is never the listing's
-                item = Published(n, hotkey, url, problem=_line(str(error)), owner=owner)
+                problem = _line(str(error)) or type(error).__name__
+                item = Published(n, hotkey, url, problem=problem, owner=owner)
             else:
                 problem = (
                     ""
