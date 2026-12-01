@@ -473,7 +473,7 @@ mod errors {
         TaoUsdPriceUnavailable,
         /// Gamma minting is disabled network-wide or on this subnet.
         GammaDisabled,
-        /// The coldkey would exceed 64 gamma deposits on this subnet, or 32 if another opens one.
+        /// The coldkey would exceed 64 gamma deposits on this subnet, or 32 in all if another opens one.
         TooManyGammaDeposits,
         /// The hotkey holds no gamma deposit on this subnet.
         GammaDepositDoesNotExist,

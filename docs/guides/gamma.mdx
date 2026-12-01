@@ -330,8 +330,6 @@ EVM accounts and contracts mint, hold, move, send and spend gamma through the
   the deposit or sets its daily spend cap to 0.
 - A coldkey swap adds the coldkey's deposits and balances to the new coldkey's.
   It fails if the new coldkey would hold more than 64 deposits on a subnet, and
-  is refused when the two coldkeys hold more than 128 together. A deposit at the
-  coldkey's own address keeps that address as its key, so move it to another
-  hotkey before announcing the swap.
+  is refused when the two coldkeys hold more than 128 together.
 - The oracle is trusted: its accepted price can rise at most about 61% per day,
   until root replaces or removes it.

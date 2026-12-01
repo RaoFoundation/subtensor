@@ -1096,7 +1096,7 @@ DESCRIPTIONS: dict[str, str] = {
     "TooManyGammaDeposits": (
         "The coldkey would hold more than 64 gamma deposits on this subnet, by opening one or "
         "by a coldkey swap into it, or another coldkey's transfer would open one for it while it "
-        "holds 32 or more. Move gamma into an existing deposit, or close an empty one with "
+        "holds 32 or more in all. Move gamma into an existing deposit, or close an empty one with "
         "`close_gamma_deposit`, then retry."
     ),
     "GammaDepositDoesNotExist": (
