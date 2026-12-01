@@ -348,6 +348,12 @@ def main_callback(
     )
 
 
+# `btcli overview`: every UID the local wallets' hotkeys hold, with its
+# metrics (the v9 `wallet overview` neuron table). Defined with the wallet
+# commands whose wallet selection and registration reads it shares.
+app.command("overview")(wallet.neuron_overview)
+
+
 @app.command("tools", rich_help_panel=PANEL_CHAIN)
 def tools():
     """Print the machine-readable operation catalog (JSON) for agents."""
