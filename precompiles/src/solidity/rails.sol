@@ -111,11 +111,13 @@ interface IRails {
     function alphaRate(uint16 netuid) external view returns (uint256);
 
     /// @notice The gamma that payments through the rails have spent at `service` on
-    /// `netuid` for the address `payer`, since ever. A service credits an address by the
-    /// growth of this total.
+    /// `netuid` for the address `payer` on the EVM chain `chainId`, since ever. A service
+    /// credits a payer by the growth of this total. The payer is the chain and the address
+    /// together: the same address on another chain has a total of its own.
     function creditsOf(
         uint16 netuid,
         bytes32 service,
+        uint64 chainId,
         address payer
     ) external view returns (uint64);
 }

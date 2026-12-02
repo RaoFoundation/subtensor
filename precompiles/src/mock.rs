@@ -460,6 +460,7 @@ impl pallet_rails::Config for Runtime {
     type MaxOutbox = ConstU32<16>;
     type StaleAfter = ConstU32<10>;
     type ReceiptsKept = ConstU64<8>;
+    type LimitPeriod = ConstU32<100>;
     type WeightInfo = ();
 }
 

@@ -786,7 +786,7 @@ mod address_and_selector_tests {
             "receipt(uint32,uint64)",
             "nextOrder(uint32)",
             "alphaRate(uint16)",
-            "creditsOf(uint16,bytes32,address)",
+            "creditsOf(uint16,bytes32,uint64,address)",
         ] {
             assert!(
                 rails::RailsPrecompileCall::<Runtime>::supports_selector(selector_u32(signature)),

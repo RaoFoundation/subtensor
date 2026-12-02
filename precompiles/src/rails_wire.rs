@@ -37,6 +37,11 @@
 //! abi.encode(uint8 kind = 2, uint64 nonce, uint16 netuid, address token,
 //!            string name, string symbol)
 //! abi.encode(uint8 kind = 3, uint64 nonce, uint64 orderLimit)
+//! abi.encode(uint8 kind = 4, uint64 nonce, uint64 version, uint64 escrowCap,
+//!            uint64 perMessage, uint64 chainHourly, uint64 netuidHourly)
+//! abi.encode(uint8 kind = 5, uint64 nonce, uint64 version, uint16 netuid, bool own,
+//!            uint64 hourly)
+//! abi.encode(uint8 kind = 6, uint64 nonce, uint16 netuid, address to, uint64 amount)
 //! ```
 //!
 //! `kind` 1 pays `amount` of an asset to `to`; `kind` 2 creates a subnet's alpha token.
@@ -45,12 +50,19 @@
 //! whose nonce is below it. It is a total, not a number of new orders, so the portal
 //! keeps the highest that it has seen. `kind` 1 brings it with a payment, and `kind` 3
 //! brings it alone.
+//!
+//! `kind` 4 brings the limits of the portal's chain, in dollars with 9 decimals, and
+//! `kind` 5 the hourly rate of one subnet: its own if `own` is set, and otherwise the
+//! rate that the chain's limits give every subnet (`hourly` is then zero). `version`
+//! counts the changes of the chain's limits on the hub, so the portal keeps what has the
+//! highest. `kind` 6 is reserved for lock-and-mint: the hub sends none, and a portal
+//! refuses it.
 
 use alloc::vec::Vec;
 
 use pallet_rails::{Destination, Message, Order, Outbound, SpokeAsset};
 use sp_core::{H160, H256};
-use subtensor_runtime_common::NetUid;
+use subtensor_runtime_common::{NetUid, Token};
 
 /// The version of the order encoding this runtime reads.
 pub const ORDER_VERSION: u8 = 1;
@@ -62,6 +74,12 @@ pub const KIND_CREDIT: u8 = 1;
 pub const KIND_REGISTER_TOKEN: u8 = 2;
 /// The `kind` of a message that only brings the order limit.
 pub const KIND_ORDER_LIMIT: u8 = 3;
+/// The `kind` of a message that brings the limits of the portal's chain.
+pub const KIND_LIMITS: u8 = 4;
+/// The `kind` of a message that brings the hourly rate of one subnet.
+pub const KIND_NETUID_LIMIT: u8 = 5;
+/// The `kind` of a message that mints wrapped gamma. Reserved: the hub sends none.
+pub const KIND_MINT_GAMMA: u8 = 6;
 
 const WORD: usize = 32;
 
@@ -300,6 +318,41 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .uint((*limit).into())
                 .0
         }
+        Message::Limits { version, limits } => {
+            Encoder::default()
+                .uint(KIND_LIMITS.into())
+                .uint(outbound.nonce.into())
+                .uint((*version).into())
+                .uint(limits.escrow_cap.to_u64().into())
+                .uint(limits.per_message.to_u64().into())
+                .uint(limits.chain_hourly.to_u64().into())
+                .uint(limits.netuid_hourly.to_u64().into())
+                .uint(limits.min_deposit.to_u64().into())
+                .0
+        }
+        Message::NetuidLimit {
+            version,
+            netuid,
+            hourly,
+        } => {
+            Encoder::default()
+                .uint(KIND_NETUID_LIMIT.into())
+                .uint(outbound.nonce.into())
+                .uint((*version).into())
+                .uint(u16::from(*netuid).into())
+                .uint(hourly.is_some().into())
+                .uint(hourly.unwrap_or_default().to_u64().into())
+                .0
+        }
+        Message::MintGamma { netuid, to, amount } => {
+            Encoder::default()
+                .uint(KIND_MINT_GAMMA.into())
+                .uint(outbound.nonce.into())
+                .uint(u16::from(*netuid).into())
+                .address(*to)
+                .uint((*amount).into())
+                .0
+        }
     }
 }
 
@@ -312,6 +365,7 @@ mod tests {
         prelude::{Address, UnboundedString},
         solidity::encode_arguments,
     };
+    use subtensor_runtime_common::{TusdBalance, rails::ChainLimits};
 
     type Account = [u8; 32];
 
@@ -647,6 +701,123 @@ mod tests {
                 "000000000000000000000000000000000000000000000000000000000000000b",
                 "0000000000000000000000000000000000000000000000000000000000000040",
             )
+        );
+        // The limits of a chain until the admin sets others: 50,000 dollars in escrow,
+        // 2,000 a message, 5,000 an hour for the chain and 2,000 for a subnet.
+        let limits = Outbound {
+            bridge: 8453,
+            nonce: 13,
+            message: Message::Limits {
+                version: 2,
+                limits: ChainLimits::PHASE_ONE,
+            },
+        };
+        assert_eq!(
+            hex::encode(encode_message(&limits)),
+            concat!(
+                "0000000000000000000000000000000000000000000000000000000000000004",
+                "000000000000000000000000000000000000000000000000000000000000000d",
+                "0000000000000000000000000000000000000000000000000000000000000002",
+                "00000000000000000000000000000000000000000000000000002d79883d2000",
+                "000000000000000000000000000000000000000000000000000001d1a94a2000",
+                "0000000000000000000000000000000000000000000000000000048c27395000",
+                "000000000000000000000000000000000000000000000000000001d1a94a2000",
+                "000000000000000000000000000000000000000000000000000000012a05f200",
+            )
+        );
+        let netuid_limit = Outbound {
+            bridge: 8453,
+            nonce: 14,
+            message: Message::NetuidLimit {
+                version: 3,
+                netuid: NetUid::from(64),
+                hourly: Some(TusdBalance::new(500_000_000_000)),
+            },
+        };
+        assert_eq!(
+            hex::encode(encode_message(&netuid_limit)),
+            concat!(
+                "0000000000000000000000000000000000000000000000000000000000000005",
+                "000000000000000000000000000000000000000000000000000000000000000e",
+                "0000000000000000000000000000000000000000000000000000000000000003",
+                "0000000000000000000000000000000000000000000000000000000000000040",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "000000000000000000000000000000000000000000000000000000746a528800",
+            )
+        );
+    }
+
+    #[test]
+    fn limits_are_the_abi_encoding_of_their_fields() {
+        let limits = ChainLimits {
+            escrow_cap: TusdBalance::new(u64::MAX),
+            per_message: TusdBalance::new(1),
+            chain_hourly: TusdBalance::new(2),
+            netuid_hourly: TusdBalance::new(3),
+            min_deposit: TusdBalance::new(4),
+        };
+        let outbound = |message| Outbound {
+            bridge: 8453,
+            nonce: 21,
+            message,
+        };
+        assert_eq!(
+            encode_message(&outbound(Message::Limits {
+                version: u64::MAX,
+                limits
+            })),
+            encode_arguments((
+                KIND_LIMITS,
+                21u64,
+                u64::MAX,
+                u64::MAX,
+                1u64,
+                2u64,
+                3u64,
+                4u64
+            ))
+        );
+        // A rate of the subnet's own, and none: the rate of the chain's limits.
+        assert_eq!(
+            encode_message(&outbound(Message::NetuidLimit {
+                version: 5,
+                netuid: NetUid::from(u16::MAX),
+                hourly: Some(TusdBalance::new(7)),
+            })),
+            encode_arguments((KIND_NETUID_LIMIT, 21u64, 5u64, u16::MAX, true, 7u64))
+        );
+        assert_eq!(
+            encode_message(&outbound(Message::NetuidLimit {
+                version: 5,
+                netuid: NetUid::from(1),
+                hourly: None,
+            })),
+            encode_arguments((KIND_NETUID_LIMIT, 21u64, 5u64, 1u16, false, 0u64))
+        );
+    }
+
+    /// The hub queues no such message. The encoding is fixed all the same, so that the
+    /// number of the kind is taken.
+    #[test]
+    fn the_reserved_mint_of_wrapped_gamma_has_its_kind() {
+        let reserved = Outbound {
+            bridge: 8453,
+            nonce: 22,
+            message: Message::MintGamma {
+                netuid: NetUid::from(51),
+                to: H160::repeat_byte(0xBB),
+                amount: 9,
+            },
+        };
+        assert_eq!(
+            encode_message(&reserved),
+            encode_arguments((
+                KIND_MINT_GAMMA,
+                22u64,
+                51u16,
+                Address(H160::repeat_byte(0xBB)),
+                9u64
+            ))
         );
     }
 

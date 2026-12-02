@@ -286,6 +286,11 @@
 				"type": "bytes32"
 			},
 			{
+				"internalType": "uint64",
+				"name": "chainId",
+				"type": "uint64"
+			},
+			{
 				"internalType": "address",
 				"name": "payer",
 				"type": "address"

@@ -309,21 +309,26 @@ where
     }
 
     /// The gamma, with 9 decimals, that payments through the rails have spent at `service`
-    /// on `netuid` for the address `payer`, since ever. A service credits an address by
-    /// the growth of this total.
-    #[precompile::public("creditsOf(uint16,bytes32,address)")]
+    /// on `netuid` for the address `payer` on the EVM chain `chain_id`, since ever. A
+    /// service credits a payer by the growth of this total. The payer is the chain and
+    /// the address together: the same address on another chain has a total of its own.
+    #[precompile::public("creditsOf(uint16,bytes32,uint64,address)")]
     #[precompile::view]
     fn credits_of(
         handle: &mut impl PrecompileHandle,
         netuid: u16,
         service: H256,
+        chain_id: u64,
         payer: Address,
     ) -> EvmResult<u64> {
         handle.record_db_reads::<R>(1)?;
         Ok(pallet_subtensor::GammaSpentByPayer::<R>::get((
             NetUid::from(netuid),
             R::AccountId::from(service.0),
-            Payer::Evm(payer.0),
+            Payer::Evm {
+                chain_id,
+                address: payer.0,
+            },
         ))
         .into())
     }
@@ -405,7 +410,7 @@ mod tests {
     use sp_runtime::Permill;
     use subtensor_runtime_common::{
         AlphaBalance, TaoBalance, TusdBalance,
-        rails::{OriginChain, StableAsset},
+        rails::{ChainLimits, OriginChain, StableAsset},
     };
     use subtensor_swap_interface::SwapHandler;
 
@@ -512,6 +517,20 @@ mod tests {
                 1,
             ));
             assert_ok!(Tusd::set_bridge_enabled(RuntimeOrigin::root(), BASE, true));
+            // Limits that these tests do not reach: the pool below is funded through the
+            // bridge. The hub does not serve the bridge yet, so no message is queued.
+            let wide = TusdBalance::from(u64::MAX / 4);
+            assert_ok!(Rails::set_bridge_limits(
+                RuntimeOrigin::root(),
+                OriginChain::Evm(8453),
+                ChainLimits {
+                    escrow_cap: wide,
+                    per_message: wide,
+                    chain_hourly: wide,
+                    netuid_hourly: wide,
+                    min_deposit: 0.into(),
+                }
+            ));
             // The gateway's account exists, and holds nothing to pay the transport with.
             fund_account(&mapped_account(gateway()), 1);
             assert_ok!(Rails::set_gateway(
@@ -1055,18 +1074,22 @@ mod tests {
                 .expect_no_logs()
                 .execute_returns((STATUS_SETTLED, gamma, BASE));
 
-            // The service reads the total of the address.
-            precompiles::<RailsPrecompile<Runtime>>()
-                .prepare_test(
-                    stranger(),
-                    rails(),
-                    encode_with_selector(
-                        selector_u32("creditsOf(uint16,bytes32,address)"),
-                        (NETUID, H256::repeat_byte(0x5E), Address(wallet())),
-                    ),
+            // The service reads the total of the address on Base, the chain of the order.
+            let credits_on = |chain_id: u64| {
+                encode_with_selector(
+                    selector_u32("creditsOf(uint16,bytes32,uint64,address)"),
+                    (NETUID, H256::repeat_byte(0x5E), chain_id, Address(wallet())),
                 )
+            };
+            precompiles::<RailsPrecompile<Runtime>>()
+                .prepare_test(stranger(), rails(), credits_on(8453))
                 .with_static_call(true)
                 .execute_returns(gamma);
+            // The same address on another chain is another payer, with no credit.
+            precompiles::<RailsPrecompile<Runtime>>()
+                .prepare_test(stranger(), rails(), credits_on(1))
+                .with_static_call(true)
+                .execute_returns(0u64);
             // Nothing is paid out for credits, and nothing is left in the hub.
             assert_eq!(pallet_rails::NextMessage::<Runtime>::get(BASE), 1);
             assert_ok!(Rails::do_try_state());
