@@ -91,15 +91,18 @@ fn sponsored_derived_benchmark_decodes_near_limit_envelope_and_checks_maximum_gr
 
 #[test]
 fn protected_child_benchmarks_start_from_valid_maximum_parent_graph() {
+    use pallet_evm::AddressMapping;
+    use pallet_subtensor::{GammaBalances, SubnetLimit};
     for pure in [false, true] {
         ext().execute_with(|| {
-            System::set_block_number(1);
             let marker = AccountId::new([94; 32]);
             let parent = if pure {
                 <hashed_auth::HashedProxyPolicy as pallet_proxy::ProxyAccountPolicy<AccountId>>::setup_protected_benchmark(&marker).unwrap()
             } else {
                 <hashed_auth::HashedDerivedPolicy as pallet_utility::DerivedAccountPolicy<AccountId>>::setup_protected_benchmark(&marker).unwrap()
             };
+            // FRAME runs the setup at block 0 and the call at block 1.
+            System::set_block_number(1);
             let prior = DerivedAuthorities::<Runtime>::get(&parent).unwrap();
             assert_eq!((prior.depth, prior.nodes), (15, 1023));
             let child = if pure {
@@ -112,9 +115,22 @@ fn protected_child_benchmarks_start_from_valid_maximum_parent_graph() {
                     Box::new(RuntimeCall::System(SystemCall::remark { remark: Vec::new() }))));
                 child
             };
-            let record = DerivedAuthorities::<Runtime>::get(child).unwrap();
+            let record = DerivedAuthorities::<Runtime>::get(&child).unwrap();
             assert_eq!((record.depth, record.nodes), (16, 1024));
             assert_eq!(record.pq_dependencies.as_slice(), &[parent]);
+            let backing = pallet_evm::HashedAddressMapping::<BlakeTwo256>::into_account_id(
+                H160::from(HashedAccounts::evm_alias(&child)),
+            );
+            for netuid in 0..=SubnetLimit::<Runtime>::get() {
+                let netuid = NetUid::from(netuid);
+                assert_eq!(
+                    (
+                        GammaBalances::<Runtime>::get(netuid, &backing),
+                        GammaBalances::<Runtime>::get(netuid, &child)
+                    ),
+                    (GammaBalance::ZERO, GammaBalance::from(1))
+                );
+            }
         });
     }
 }
