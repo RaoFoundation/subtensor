@@ -10,7 +10,7 @@ from typing import Optional
 from .._generated import constants
 from .._generated import runtime_apis as api
 from .._generated import storage as st
-from .._transport.errors import StorageFunctionNotFound
+from .._transport.errors import RuntimeApiNotFound, StorageFunctionNotFound
 from ..balance import Balance
 from ..emission_weights import (
     DEFAULT_OWNER,
@@ -326,19 +326,15 @@ async def root_preservation_inputs(query, netuid: int) -> tuple[int, int, float]
     return int(root_tao or 0), issuance, share_to_float(int(tao_weight or 0))
 
 
-# First runtime ``spec_version`` with ``get_subnet_emission_weights_v2``.
-EMISSION_WEIGHTS_V2_SPEC = 498
-
-
 async def emission_weights_info_v1(runtime, query, netuid: int) -> Optional[dict]:
-    """The subnet's info as ``get_subnet_emission_weights_v2`` gives it, on a runtime before
-    :data:`EMISSION_WEIGHTS_V2_SPEC`: the first method's info and the gamma shares in storage.
+    """The subnet's info as ``get_subnet_emission_weights_v2`` gives it, on a runtime without
+    that method: the first method's info and the gamma shares in storage.
     ``runtime(method, params)`` and ``query(item, keys)`` are async reads."""
-    info, shares = await asyncio.gather(
-        runtime(api.SubnetInfoRuntimeApi.get_subnet_emission_weights, [netuid]),
-        query(st.SubtensorModule.SubnetGammaEmission, [netuid]),
-    )
-    return None if info is None else {**info, "gamma_shares": shares or []}
+    info = await runtime(api.SubnetInfoRuntimeApi.get_subnet_emission_weights, [netuid])
+    if info is None:
+        return None
+    shares = await query(st.SubtensorModule.SubnetGammaEmission, [netuid])
+    return {**info, "gamma_shares": shares or []}
 
 
 def gamma_emission_shares(info: dict) -> dict[int, int]:
@@ -444,10 +440,10 @@ async def subnet_emission_weights(view, netuid: int) -> Optional[SubnetEmissionW
     if netuid == 0:
         return None  # the runtime API answers for the root subnet, which has no vector
     view = await view.at()
-    if await view.spec_version() < EMISSION_WEIGHTS_V2_SPEC:
-        info = await emission_weights_info_v1(view.runtime, view.query, netuid)
-    else:
+    try:
         info = await view.runtime(api.SubnetInfoRuntimeApi.get_subnet_emission_weights_v2, [netuid])
+    except RuntimeApiNotFound:
+        info = await emission_weights_info_v1(view.runtime, view.query, netuid)
     if info is None:
         return None
     weights = normalize_weights(info["weights"])

@@ -23,8 +23,8 @@ from .. import emission_weights as ew
 from .._generated import calls
 from .._generated import runtime_apis as api
 from .._generated import storage as st
+from .._transport.errors import RuntimeApiNotFound
 from ..reads.subnets import (
-    EMISSION_WEIGHTS_V2_SPEC,
     emission_weights_info_v1,
     emission_weights_rate_limit_blocks,
     emission_weights_rate_limit_key,
@@ -166,15 +166,16 @@ class SetSubnetEmissionWeights(Intent):
     async def _current(self, substrate) -> Optional[dict]:
         if self.netuid == 0:
             return None  # the runtime API answers for the root subnet, which has no vector
-        if await substrate.spec_version() < EMISSION_WEIGHTS_V2_SPEC:
+        try:
+            return await substrate.runtime_call(
+                *api.SubnetInfoRuntimeApi.get_subnet_emission_weights_v2, [self.netuid]
+            )
+        except RuntimeApiNotFound:
             return await emission_weights_info_v1(
                 lambda method, params: substrate.runtime_call(*method, params),
                 lambda item, keys: substrate.query(*item, keys),
                 self.netuid,
             )
-        return await substrate.runtime_call(
-            *api.SubnetInfoRuntimeApi.get_subnet_emission_weights_v2, [self.netuid]
-        )
 
     def _gamma_shares(self, current: Optional[dict]) -> tuple[dict[int, int], dict[int, int]]:
         """The subnet's gamma shares by target netuid, now and after this change."""
