@@ -19,9 +19,6 @@ mod hooks {
             let hotkey_swap_clean_up_weight = Self::clean_up_hotkey_swap_records(block_number);
 
             let block_step_result = Self::block_step();
-            // Step the slow price of every live subnet after the block step. Only lending
-            // reads it; the block step itself (emission, moving prices) is left as it is.
-            let slow_price_weight = Self::update_slow_prices();
             // Advance the paged beta-index sweep right after the block step (deposit
             // queue drained), charging its bounded page into the hook weight.
             let beta_index_sweep_weight = Self::advance_beta_index_sweep_weight();
@@ -45,7 +42,6 @@ mod hooks {
                         .saturating_add(metered_weight)
                         .saturating_add(hotkey_swap_clean_up_weight)
                         .saturating_add(beta_index_sweep_weight)
-                        .saturating_add(slow_price_weight)
                 }
                 Err(e) => {
                     // --- If the block step was unsuccessful, return the weight anyway.
@@ -53,7 +49,6 @@ mod hooks {
                     block_step_weight
                         .saturating_add(hotkey_swap_clean_up_weight)
                         .saturating_add(beta_index_sweep_weight)
-                        .saturating_add(slow_price_weight)
                 }
             }
         }

@@ -2,16 +2,18 @@
 //!
 //! The normative spec is `docs/lending/SPEC-v2.3.md`. A short mints alpha, sells it into the
 //! subnet's pool and locks the proceeds and the holder's collateral in a custody account. It
-//! owes the alpha back and pays interest on its value at the subnet's slow price `S`. It ends
-//! by a close, an expiry, a default or the dissolution of its subnet.
+//! owes the alpha back and pays interest on its value at the pool's spot price. It ends by a
+//! close, an expiry, a default or the dissolution of its subnet.
 //!
-//! The pallet keeps no price and no pool of its own. It reads the slow price, the live pool
-//! and the emission set from `pallet_subtensor`, and trades through its swap, so every quote
-//! and every execution use the one curve the chain trades on.
+//! The pallet keeps no price average and no pool of its own. Inside lending the price is the
+//! pool's spot price; a dissolution settles at the subnet's moving price. The pallet reads
+//! both, the live pool and the emission set from `pallet_subtensor`, and trades through its
+//! swap, so every quote and every execution use the one curve the chain trades on.
 //!
 //! - [`positions`]: `open_short`, `add_collateral`, `close_short` and the buy-back they share
 //!   with the paths below;
-//! - [`interest`]: the due index, the scheduled charge and the default;
+//! - [`interest`]: the debt index interest accrues on, the due index, the scheduled charge
+//!   and the default;
 //! - [`expiry`]: the expiry index and the automatic close;
 //! - [`dissolution`]: the settlement of a dissolved subnet's shorts;
 //! - [`hooks`]: what `pallet_subtensor` calls (`LendingInterface`);
@@ -74,7 +76,7 @@ pub mod pallet {
         math::Price,
         migrations,
         params::{LendingParams, ShortParams, WorkBudgets},
-        types::{Position, Settlement},
+        types::{DebtIndex, Position, Settlement},
     };
 
     /// Storage layout version.
@@ -188,6 +190,14 @@ pub mod pallet {
     #[pallet::storage]
     pub type ShortProceedsTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
+    /// The debt index of every subnet with open shorts: the running sums interest accrues on
+    /// (`math::DebtSums`). `on_initialize` adds one block to each every block. A subnet gets
+    /// its entry with its first short and loses it with its last, or at the first step of
+    /// its dissolution settlement, which keeps the sums in the settlement record.
+    #[pallet::storage]
+    pub type DebtIndexes<T: Config> =
+        StorageMap<_, Identity, NetUid, DebtIndex<BlockNumberFor<T>>, OptionQuery>;
+
     /// Scheduled interest charges by block. Every open short of a live subnet has exactly one
     /// entry, at its `charge_at`.
     #[pallet::storage]
@@ -271,7 +281,8 @@ pub mod pallet {
             refund: u64,
         },
         /// Interest was charged from a short's collateral and burned: `burned` rao left
-        /// total issuance. `rate_bps` is the yearly rate the accrual read from the position.
+        /// total issuance, the interest of the blocks since the short's last accrual.
+        /// `rate_bps` is the short's yearly rate at this block, before the charge.
         InterestCharged {
             who: T::AccountId,
             netuid: NetUid,
@@ -300,8 +311,8 @@ pub mod pallet {
             residual_alpha: u64,
         },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
-        /// the subnet's slow price at the first settlement step. `paid` went to the subnet's
-        /// stakers and `refund` back to the holder.
+        /// the subnet's moving price at the first settlement step. `paid` went to the
+        /// subnet's stakers and `refund` back to the holder.
         ShortSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
@@ -341,12 +352,13 @@ pub mod pallet {
         /// The trade is worse than the caller's bound: the sale pays less than `min_tao_out`,
         /// or the buy-back costs more than `max_tao_in` or cannot be made at any price.
         SlippageExceeded,
-        /// The short's size at the slow price is below `min_notional`.
+        /// The short's size at the spot price before its sale is below `min_notional`.
         BelowMinNotional,
         /// The open would take the proceeds of the subnet's shorts past
         /// `max_short_share_bps` of its live pool TAO.
         ShortInterestCapExceeded,
-        /// The collateral and proceeds are below the cover: `M * max(P, q * S)`.
+        /// The collateral and proceeds are below the cover: `M * max(P, q * spot)`, with the
+        /// spot price read before the short's sale.
         CoverageNotMet,
         /// The caller cannot pay the collateral and keep its account alive.
         InsufficientBalance,
@@ -376,15 +388,17 @@ pub mod pallet {
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
-        /// Makes the pending lending parameters live if their block has come, closes the
-        /// shorts that have expired and runs the interest charges that are due. Expiries and
-        /// charges each run within their per-block budget; the rest carries over.
+        /// Makes the pending lending parameters live if their block has come, adds this
+        /// block to the debt index of every subnet with open shorts, closes the shorts that
+        /// have expired and runs the interest charges that are due. Expiries and charges each
+        /// run within their per-block budget; the rest carries over.
         ///
         /// The weight is the measured idle hook plus the measured parts that ran on top of
         /// it. A skipped index entry (a short of a subnet being dissolved) is charged as the
         /// work it replaces.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             let applied = Self::apply_pending_lending_params(now);
+            let indexed = Self::step_debt_indexes(now);
             let expired = Self::expire_due(now);
             let collected = Self::collect_due(now);
             let mut weight = <T as Config>::WeightInfo::on_initialize_idle();
@@ -393,6 +407,7 @@ pub mod pallet {
                     .saturating_add(<T as Config>::WeightInfo::apply_pending_lending_params());
             }
             weight
+                .saturating_add(<T as Config>::WeightInfo::step_debt_indexes(indexed))
                 .saturating_add(<T as Config>::WeightInfo::expire_shorts(expired))
                 .saturating_add(<T as Config>::WeightInfo::charge_due(collected.charges))
                 .saturating_add(<T as Config>::WeightInfo::collect_due_buckets(

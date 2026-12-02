@@ -21,17 +21,18 @@ use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
 use sp_runtime::{DispatchError, SaturatedConversion};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
+use subtensor_swap_interface::SwapHandler;
 
 use crate::{
-    Config, Due, Error, Event, Expiries, HolderPositions, IsShortingEnabled, LendingParamsStore,
-    Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions,
+    Config, DebtIndexes, Due, Error, Event, Expiries, HolderPositions, IsShortingEnabled,
+    LendingParamsStore, Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal,
+    SyntheticOutstanding, TotalPositions,
     math::{
-        ALPHA_SUPPLY_CAP, Price, next_charge_block, short_cover, smallest_input, value_floor,
-        within_share,
+        ALPHA_SUPPLY_CAP, DebtSums, Price, next_charge_block, short_cover, smallest_input,
+        value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
-    types::{Charge, Position},
+    types::Position,
 };
 
 type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
@@ -47,9 +48,9 @@ const FEE_DEN: u128 = 65_535;
 pub struct Sale {
     /// `P`: the TAO the sale paid. It is on the subnet account until the open moves it.
     pub proceeds: u64,
-    /// `floor(q * S)`: the short's size at the slow price.
+    /// `floor(q * spot)`: the short's size at the spot price before the sale.
     pub notional: u64,
-    /// The cover `M * max(P, q * S)`, rounded up; `None` if it does not fit `u64`.
+    /// The cover `M * max(P, q * spot)`, rounded up; `None` if it does not fit `u64`.
     pub cover: Option<u64>,
 }
 
@@ -65,10 +66,10 @@ pub struct Closed {
 }
 
 impl<T: Config> Pallet<T> {
-    /// The slow price `S` of `netuid`.
+    /// The spot price of `netuid`: the price of its pool now, in TAO per alpha.
     #[must_use]
-    pub fn slow_price(netuid: NetUid) -> Price {
-        pallet_subtensor::Pallet::<T>::get_slow_alpha_price(netuid)
+    pub fn spot_price(netuid: NetUid) -> Price {
+        <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price(netuid.into())
     }
 
     /// The base rate of `netuid` under `lending`: `min(max(apr, y + m), cap)` with `y` the
@@ -109,9 +110,9 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Accrues `pos` to `now` on its subnet's rate and burns the interest its collateral pays.
-    /// Then writes the books down to what custody holds, if the burn left dust the chain
-    /// removed. Returns the interest burned.
+    /// Accrues `pos` to the debt sums `sums` of its subnet and burns the interest its
+    /// collateral pays. Then writes the books down to what custody holds, if the burn left
+    /// dust the chain removed. Returns the interest burned.
     ///
     /// This is the accrual of a touch and of a scheduled charge. It never defaults the
     /// position: interest the collateral cannot pay stays due.
@@ -120,16 +121,20 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         pos: &mut Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
-        now: BlockNumberFor<T>,
-        slow: Price,
+        sums: &DebtSums,
         lending: &LendingParams,
     ) -> u64 {
-        let base_bps = Self::base_rate_bps(netuid, lending);
-        let Charge { amount, rate_bps } = pos.accrue_to(now, slow, base_bps, lending.rate_cap_bps);
+        let before = *pos;
+        let amount = pos.accrue_to(sums);
         if amount == 0 {
             return 0;
         }
         let burned = Self::burn(custody, amount);
+        let rate_bps = before.rate_bps(
+            Self::spot_price(netuid),
+            Self::base_rate_bps(netuid, lending),
+            lending.rate_cap_bps,
+        );
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
             netuid,
@@ -163,10 +168,12 @@ impl<T: Config> Pallet<T> {
             }
         });
         TotalPositions::<T>::mutate(|count| *count = count.saturating_sub(1));
-        Self::set_book::<SyntheticOutstanding<T>>(
-            netuid,
-            SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q),
-        );
+        let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
+        Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
+        if outstanding == 0 {
+            // The subnet's last short: nothing accrues on its debt index any more.
+            DebtIndexes::<T>::remove(netuid);
+        }
         Self::lower_proceeds_total(netuid, pos.proceeds);
         if residual > 0 {
             ResidualAlpha::<T>::mutate(netuid, |total| *total = total.saturating_add(residual));
@@ -285,6 +292,9 @@ impl<T: Config> Pallet<T> {
     /// the sale and its slippage bound, the minimum size and the open-interest cap, in that
     /// order. The sale is executed here; the caller's storage layer rolls it back if this or
     /// a later check fails. The proceeds stay on the subnet account.
+    ///
+    /// The minimum size and the cover read the spot price as it is before the sale: the
+    /// short's own sale lowers the price, and must not lower what the short is held to.
     pub(crate) fn mint_and_check(
         netuid: NetUid,
         q: u64,
@@ -300,12 +310,12 @@ impl<T: Config> Pallet<T> {
                 .is_some_and(|total| total <= ALPHA_SUPPLY_CAP),
             Error::<T>::AlphaSupplyCap
         );
+        let spot = Self::spot_price(netuid);
         let proceeds =
             pallet_subtensor::Pallet::<T>::lending_mint_and_sell(netuid, AlphaBalance::from(q))?
                 .to_u64();
         ensure!(proceeds >= min_tao_out, Error::<T>::SlippageExceeded);
-        let slow = Self::slow_price(netuid);
-        let notional = value_floor(q, slow);
+        let notional = value_floor(q, spot);
         ensure!(
             notional >= lending.min_notional,
             Error::<T>::BelowMinNotional
@@ -320,7 +330,7 @@ impl<T: Config> Pallet<T> {
         Ok(Sale {
             proceeds,
             notional,
-            cover: short_cover(q, proceeds, slow, short.cover_bps),
+            cover: short_cover(q, proceeds, spot, short.cover_bps),
         })
     }
 
@@ -406,7 +416,8 @@ impl<T: Config> Pallet<T> {
         }
 
         let charge_at = Self::grid_block(now, now, lending.charge_interval_blocks);
-        let pos = Position::open(q, sale.proceeds, collateral, now, charge_at);
+        let seen = Self::open_debt_index(netuid, now, &lending);
+        let pos = Position::open(q, sale.proceeds, collateral, now, charge_at, seen);
         Positions::<T>::insert(netuid, who, pos);
         Self::schedule_charge(netuid, who, charge_at);
         Expiries::<T>::insert((Self::block_key(now), netuid, who.clone()), ());
@@ -476,15 +487,8 @@ impl<T: Config> Pallet<T> {
             Preservation::Preserve,
         )
         .map_err(|_| Error::<T>::InsufficientBalance)?;
-        Self::settle_interest(
-            netuid,
-            who,
-            &mut pos,
-            &custody,
-            now,
-            Self::slow_price(netuid),
-            &lending,
-        );
+        let sums = Self::debt_sums(netuid, now, &lending);
+        Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
         pos.collateral = pos.collateral.saturating_add(amount);
         Positions::<T>::insert(netuid, who, pos);
         Self::deposit_event(Event::CollateralAdded {
@@ -520,15 +524,8 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let custody = Self::custody_of(who, netuid, pos.opened_at);
-        let interest = Self::settle_interest(
-            netuid,
-            who,
-            &mut pos,
-            &custody,
-            now,
-            Self::slow_price(netuid),
-            &lending,
-        );
+        let sums = Self::debt_sums(netuid, now, &lending);
+        let interest = Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
         let cost = Self::buy_cost(netuid, pos.q).ok_or(Error::<T>::SlippageExceeded)?;
         ensure!(cost <= max_tao_in, Error::<T>::SlippageExceeded);
         ensure!(

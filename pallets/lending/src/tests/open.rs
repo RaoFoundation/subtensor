@@ -8,7 +8,10 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_noop, assert_ok};
+use frame_support::{
+    assert_noop, assert_ok,
+    storage::{TransactionOutcome, with_transaction},
+};
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaOut, SubnetVolume,
     SubtokenEnabled, TotalStake,
@@ -19,10 +22,11 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Due, Error, Event, Expiries, HolderPositions, LendingParamsStore, NextDue, ShortParamsStore,
-    TotalPositions,
-    math::{ALPHA_SUPPLY_CAP, short_cover, value_floor, within_share},
+    DebtIndexes, Due, Error, Event, Expiries, HolderPositions, LendingParamsStore, NextDue,
+    ShortParamsStore, TotalPositions,
+    math::{ALPHA_SUPPLY_CAP, DebtSums, short_cover, value_floor, within_share},
     params::{LendingParams, ShortParams},
+    types::DebtIndex,
 };
 
 fn open(who: U256, netuid: NetUid, q: u64, collateral: u64, min_tao_out: u64) -> DispatchResult {
@@ -58,7 +62,16 @@ fn an_open_mints_sells_locks_and_records() {
             (pos.q, pos.proceeds, pos.collateral),
             (Q, quote.proceeds, COLLATERAL)
         );
-        assert_eq!((pos.opened_at, pos.accrual.last_accrued), (7, 7));
+        assert_eq!(pos.opened_at, 7);
+        // The subnet's first short starts its debt index, and accrues from the next block.
+        assert_eq!(pos.accrual.seen, DebtSums::default());
+        assert_eq!(
+            DebtIndexes::<Test>::get(netuid),
+            Some(DebtIndex {
+                sums: DebtSums::default(),
+                at: 7
+            })
+        );
         assert_eq!((pos.accrual.due, pos.accrual.remainder), (0, 0));
         // The first interest charge is one interval after the open.
         assert_eq!(pos.charge_at, 7 + 1_800);
@@ -347,12 +360,12 @@ fn check_6_the_sale_must_pay_min_tao_out() {
 }
 
 #[test]
-fn check_7_the_minimum_size_is_read_at_the_slow_price() {
+fn check_7_the_minimum_size_is_read_at_the_spot_price_before_the_sale() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // 10 TAO at a slow price just under 0.1: 100 alpha is a hair short of it.
-        let slow_price = slow(netuid);
-        assert!(value_floor(100 * RAO, slow_price) < 10 * RAO);
+        // 10 TAO at a spot price a hair under 0.1: 100 alpha is a hair short of it.
+        let before = spot(netuid);
+        assert!(value_floor(100 * RAO, before) < 10 * RAO);
         assert_noop!(
             open(alice(), netuid, 100 * RAO, COLLATERAL, 0),
             Error::<Test>::BelowMinNotional
@@ -363,12 +376,16 @@ fn check_7_the_minimum_size_is_read_at_the_slow_price() {
             Error::<Test>::BelowMinNotional
         );
         let enough = 100 * RAO + 1;
-        assert!(value_floor(enough, slow_price) >= 10 * RAO);
+        assert!(value_floor(enough, before) >= 10 * RAO);
         assert_ok!(open(alice(), netuid, enough, COLLATERAL, 0));
+        // The size is read before the short's own sale: the sale took the price down, and at
+        // the price it left the same short is below the minimum.
+        assert!(spot(netuid) < before);
+        assert!(value_floor(enough, spot(netuid)) < 10 * RAO);
 
-        // The size is `q * S`, not the proceeds: with the slow price halved, twice the alpha
-        // is needed, whatever the sale pays.
-        set_slow(netuid, 0.05);
+        // The size is `q * spot`, not the proceeds: at half the price twice the alpha is
+        // needed, whatever the sale pays.
+        set_spot(netuid, 0.05);
         assert_noop!(
             open(bob(), netuid, 199 * RAO, COLLATERAL, 0),
             Error::<Test>::BelowMinNotional
@@ -499,8 +516,10 @@ fn the_cap_follows_its_parameter() {
 fn check_9_the_cover_is_exact_at_its_boundary() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        let before = spot(netuid);
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
-        // Spot is at the slow price and the sale pays a little less than `q * S`.
+        // The sale pays a little less than `q * spot` before it: slippage and the fee.
+        assert_eq!(quote.notional, value_floor(Q, before));
         assert!(quote.notional > quote.proceeds);
         assert_eq!(quote.cover, 4 * quote.notional);
         assert_eq!(quote.min_collateral, quote.cover - quote.proceeds);
@@ -514,28 +533,86 @@ fn check_9_the_cover_is_exact_at_its_boundary() {
         assert_ok!(open(alice(), netuid, Q, quote.min_collateral, 0));
         // Invariant 4.
         let pos = position(alice(), netuid).unwrap();
-        let cover = short_cover(pos.q, pos.proceeds, slow(netuid), 40_000).unwrap();
+        let cover = short_cover(pos.q, pos.proceeds, before, 40_000).unwrap();
         assert_eq!(pos.collateral + pos.proceeds, cover);
         assert_invariants();
     });
 }
 
 #[test]
-fn the_cover_values_a_short_at_the_larger_of_proceeds_and_debt() {
+fn the_cover_reads_the_spot_price_before_the_short_s_own_sale() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // The slow price lags far below spot: the sale pays much more than `q * S`.
-        set_slow(netuid, 0.02);
+        uncap(netuid);
+        // A short of a tenth of the pool's alpha: its sale takes the price down by a sixth.
+        let q = 50_000 * RAO;
+        let before = spot(netuid);
+        let quote = Lending::quote_open_short(netuid, q).unwrap();
+        // The cover is on the debt at the price before the sale: 4 x 5,000 TAO.
+        assert_eq!(quote.notional, value_floor(q, before));
+        assert!(quote.notional.abs_diff(5_000 * RAO) <= 1);
+        assert_eq!(quote.cover, 4 * quote.notional);
+        assert_eq!(quote.min_collateral, quote.cover - quote.proceeds);
+        // The sale paid about 9% less than that debt, and the price it left is lower still.
+        assert!(quote.proceeds < 4_600 * RAO);
+
+        // What the cover would be at the price after the sale is not enough.
+        let (after, cover_after) = with_transaction(|| {
+            assert_ok!(open(alice(), netuid, q, quote.min_collateral, 0));
+            let after = spot(netuid);
+            let cover = short_cover(q, quote.proceeds, after, 40_000).unwrap();
+            TransactionOutcome::Rollback(Ok::<_, DispatchError>((after, cover)))
+        })
+        .unwrap();
+        assert!(after < before);
+        // At that price the debt is about 4,130 TAO, below the proceeds: the cover would be
+        // four times the proceeds, 1,800 TAO less than the cover the short is held to.
+        assert!(value_floor(q, after) < 4_200 * RAO);
+        assert!(cover_after < quote.cover - 1_500 * RAO);
+        assert_noop!(
+            open(alice(), netuid, q, cover_after - quote.proceeds, 0),
+            Error::<Test>::CoverageNotMet
+        );
+        assert_noop!(
+            open(alice(), netuid, q, quote.min_collateral - 1, 0),
+            Error::<Test>::CoverageNotMet
+        );
+        assert_ok!(open(alice(), netuid, q, quote.min_collateral, 0));
+        // Invariant 4, at the price before the sale.
+        let pos = position(alice(), netuid).unwrap();
+        assert_eq!(
+            pos.collateral + pos.proceeds,
+            short_cover(q, pos.proceeds, before, 40_000).unwrap()
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_cover_is_on_the_larger_of_the_proceeds_and_the_debt() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        let before = spot(netuid);
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
-        assert!(quote.proceeds > 4 * quote.notional);
-        assert_eq!(quote.cover, 4 * quote.proceeds);
-        assert_eq!(quote.min_collateral, 3 * quote.proceeds);
-        // The slow price far above spot: the debt is the larger.
-        set_slow(netuid, 0.5);
+        // On a pool the sale pays less than the debt at the price before it, so the debt is
+        // the larger of the two and the cover is at least four times the proceeds.
+        assert!(quote.proceeds < quote.notional);
+        assert_eq!(
+            Some(quote.cover),
+            short_cover(Q, quote.proceeds, before, 40_000)
+        );
+        assert!(quote.cover > 4 * quote.proceeds);
+        // The rule itself takes the larger: proceeds above the debt would set the cover.
+        assert_eq!(
+            short_cover(Q, 2 * quote.notional, before, 40_000),
+            Some(8 * quote.notional)
+        );
+        // The debt term follows the price: at five times the price, five times the cover.
+        set_spot(netuid, 0.5);
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
-        assert_eq!(quote.notional, 500 * RAO);
-        assert_eq!(quote.cover, 2_000 * RAO);
-        assert_eq!(quote.min_collateral, 2_000 * RAO - quote.proceeds);
+        assert!(quote.notional.abs_diff(500 * RAO) < RAO / 1_000);
+        assert_eq!(quote.cover, 4 * quote.notional);
+        assert_eq!(quote.min_collateral, quote.cover - quote.proceeds);
     });
 }
 
@@ -543,7 +620,8 @@ fn the_cover_values_a_short_at_the_larger_of_proceeds_and_debt() {
 fn the_cover_follows_its_parameter() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // At the lowest multiple, 1x, a sale that pays `q * S` or more needs no collateral.
+        // At the lowest multiple, 1x, the collateral is what the sale lost to slippage and
+        // the fee against the price before it: a quarter of a percent here.
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
             ShortParams {
@@ -551,13 +629,17 @@ fn the_cover_follows_its_parameter() {
                 ..ShortParamsStore::<Test>::get()
             }
         ));
-        set_slow(netuid, 0.09);
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
-        assert_eq!(quote.min_collateral, 0);
-        assert_ok!(open(alice(), netuid, Q, 0, 0));
+        assert_eq!(quote.min_collateral, quote.notional - quote.proceeds);
+        assert!(quote.min_collateral > 0 && quote.min_collateral < RAO / 2);
+        assert_noop!(
+            open(alice(), netuid, Q, quote.min_collateral - 1, 0),
+            Error::<Test>::CoverageNotMet
+        );
+        assert_ok!(open(alice(), netuid, Q, quote.min_collateral, 0));
         let pos = position(alice(), netuid).unwrap();
-        assert_eq!(pos.collateral, 0);
-        assert_eq!(balance(&alice()), START_BALANCE);
+        assert_eq!(pos.collateral, quote.min_collateral);
+        assert_eq!(balance(&alice()), START_BALANCE - quote.min_collateral);
         assert_invariants();
         // At the highest, 10x.
         assert_ok!(Lending::set_short_params(
@@ -568,7 +650,8 @@ fn the_cover_follows_its_parameter() {
             }
         ));
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
-        assert_eq!(quote.min_collateral, 9 * quote.proceeds);
+        assert_eq!(quote.min_collateral, 10 * quote.notional - quote.proceeds);
+        assert!(quote.min_collateral > 9 * quote.proceeds);
         assert_noop!(
             open(bob(), netuid, Q, quote.min_collateral - 1, 0),
             Error::<Test>::CoverageNotMet
@@ -698,36 +781,40 @@ fn without_a_block_author_the_sale_fee_is_burned_and_issuance_still_rises_by_q()
     });
 }
 
-// PROTECTED_REGRESSION: a short's cover values it at max(P, q * S), never at q * S alone.
-// With spot above S, a short re-minted block after block was covered by its own sale
-// proceeds under a q * S cover: the minter posted no collateral of its own and gained about
-// 1,144 TAO at an eight-times rise on a 5,000 TAO pool.
+// PROTECTED_REGRESSION: a short's cover values it at max(P, q * spot), with the spot price
+// read before its own sale, never at less than its proceeds. A cover that the sale proceeds
+// alone could meet let a short be re-minted block after block with no collateral of the
+// minter: under an earlier price rule such a loop gained about 1,144 TAO at an eight-times
+// rise on a 5,000 TAO pool.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
-fn a_remint_loop_above_the_slow_price_is_not_covered_by_its_proceeds_and_gains_nothing() {
+fn a_remint_loop_is_not_covered_by_its_proceeds_and_gains_nothing() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // Spot is eight times the slow price.
-        set_slow(netuid, 0.0125);
         let start = balance(&alice());
         let pool = pool_tao(netuid);
         let q = 1_000 * RAO;
-        let debt = value_floor(q, slow(netuid));
 
         for round in 0..20u64 {
+            let before = spot(netuid);
+            let debt = value_floor(q, before);
             let quote = Lending::quote_open_short(netuid, q).unwrap();
-            // The sale alone pays more than `M * q * S`: a cover on `q * S` asks for nothing.
-            assert!(quote.proceeds > 4 * debt, "round {round}");
+            // The sale never pays the debt at the price before it, so the proceeds alone
+            // never cover the short, at any multiple.
+            assert!(quote.proceeds < debt, "round {round}");
             assert_noop!(
                 open(alice(), netuid, q, 0, 0),
                 Error::<Test>::CoverageNotMet
             );
-            // Nor does the collateral of a `q * S` cover on top of the proceeds pass.
+            // The cover is `M` times the larger of the two: more than three times the
+            // proceeds come from the minter.
+            assert_eq!(quote.cover, 4 * debt);
+            assert_eq!(quote.min_collateral, 4 * debt - quote.proceeds);
+            assert!(quote.min_collateral > 3 * quote.proceeds);
             assert_noop!(
-                open(alice(), netuid, q, 4 * debt, 0),
+                open(alice(), netuid, q, 3 * quote.proceeds, 0),
                 Error::<Test>::CoverageNotMet
             );
-            assert_eq!(quote.min_collateral, 3 * quote.proceeds);
             assert_noop!(
                 open(alice(), netuid, q, quote.min_collateral - 1, 0),
                 Error::<Test>::CoverageNotMet

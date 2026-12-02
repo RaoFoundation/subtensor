@@ -69,6 +69,7 @@ fn run(seed: u64, steps: u32) {
                         Err(_) => rng.range(0, 500) * RAO,
                     };
                     let had = position(who, netuid).is_some();
+                    let spot_before = spot(netuid);
                     let opened =
                         Lending::open_short(RuntimeOrigin::signed(who), netuid, q, collateral, 0);
                     if let Err(error) = opened {
@@ -86,9 +87,9 @@ fn run(seed: u64, steps: u32) {
                         assert!(!had);
                         let short = ShortParamsStore::<Test>::get();
                         let pos = position(who, netuid).unwrap();
-                        // Invariant 4.
-                        let cover = short_cover(pos.q, pos.proceeds, slow(netuid), short.cover_bps)
-                            .unwrap();
+                        // Invariant 4, at the price before the short's sale.
+                        let cover =
+                            short_cover(pos.q, pos.proceeds, spot_before, short.cover_bps).unwrap();
                         assert!(pos.collateral + pos.proceeds >= cover, "seed {seed}");
                         // Invariant 5.
                         assert!(
@@ -120,8 +121,17 @@ fn run(seed: u64, steps: u32) {
                     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(moved));
                     expected[index].alpha_issuance = expected[index].alpha_issuance - alpha + moved;
                 }
-                // The slow price moves.
-                63..=70 => set_slow(netuid, rng.range(10, 900) as f64 / 1_000.0),
+                // A large move of the price: a pump or a crash.
+                63..=70 => {
+                    let alpha = pool_alpha(netuid);
+                    // Within a thousandth and a thousand times the standard pool's alpha.
+                    let moved = (u128::from(alpha) * u128::from(rng.range(25, 400)) / 100).clamp(
+                        u128::from(POOL_ALPHA / 1_000),
+                        u128::from(POOL_ALPHA) * 1_000,
+                    ) as u64;
+                    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(moved));
+                    expected[index].alpha_issuance = expected[index].alpha_issuance - alpha + moved;
+                }
                 // Root changes a parameter.
                 71..=75 => {
                     assert_ok!(Lending::set_short_params(
@@ -243,14 +253,6 @@ fn random_market(rng: &mut Rng, cover_bps: u32, share_bps: u32) -> NetUid {
     netuid
 }
 
-/// Sets the slow price of `netuid` to `percent`% of its spot price.
-fn set_slow_to_spot_percent(netuid: NetUid, percent: u64) {
-    set_slow(
-        netuid,
-        spot(netuid).to_num::<f64>() * percent as f64 / 100.0,
-    );
-}
-
 /// Multiplies the spot price of `netuid` by `percent`%, by the pool's alpha reserve.
 fn move_price(netuid: NetUid, percent: u64) {
     let alpha = u128::from(pool_alpha(netuid)) * 100 / u128::from(percent);
@@ -261,8 +263,8 @@ fn open(who: U256, netuid: NetUid, q: u64, collateral: u64) -> Result<(), Dispat
     Lending::open_short(RuntimeOrigin::signed(who), netuid, q, collateral, 0)
 }
 
-// Invariant 4, as a property. For any pool weight, any slow price from a fifth of spot to
-// five times spot, any cover multiple and any size: the cover is the formula on the sale's own
+// Invariant 4, as a property. For any pool weight, any pool price, any cover multiple and any
+// size: the cover is the formula on the price before the short's sale and on the sale's own
 // proceeds, an open one rao under it is refused, and an open at it succeeds.
 #[test]
 fn property_an_open_needs_exactly_its_cover_for_any_price_size_and_multiple() {
@@ -271,21 +273,23 @@ fn property_an_open_needs_exactly_its_cover_for_any_price_size_and_multiple() {
             let mut rng = scenario(seed);
             let cover_bps = rng.range(10_000, 100_000) as u32;
             let netuid = random_market(&mut rng, cover_bps, 10_000);
-            // Below spot the proceeds are the larger side of the cover; above it the debt is.
-            set_slow_to_spot_percent(netuid, rng.range(20, 500));
-            let slow_price = slow(netuid);
-            let q = rng.range(20, 3_000) * RAO;
+            // A price between a fifth of the standard pool's and five times it.
+            move_price(netuid, rng.range(20, 500));
+            let spot_before = spot(netuid);
+            let q = rng.range(200, 3_000) * RAO;
             let who = trader(seed);
 
             let quote = Lending::quote_open_short(netuid, q).expect("the open is quotable");
-            let notional = value_floor(q, slow_price);
-            // `M * max(P, floor(q * S))`, rounded up.
+            let notional = value_floor(q, spot_before);
+            // The sale pays less than the debt at the price before it.
+            assert!(quote.proceeds < notional, "seed {seed}");
+            // `M * max(P, floor(q * spot))`, rounded up.
             let cover = (u128::from(cover_bps) * u128::from(quote.proceeds.max(notional)))
                 .div_ceil(10_000) as u64;
             assert_eq!(quote.notional, notional, "seed {seed}");
             assert_eq!(quote.cover, cover, "seed {seed}");
             assert_eq!(
-                short_cover(q, quote.proceeds, slow_price, cover_bps),
+                short_cover(q, quote.proceeds, spot_before, cover_bps),
                 Some(cover)
             );
             assert_eq!(quote.min_collateral, cover - quote.proceeds);
@@ -332,9 +336,8 @@ fn property_the_open_interest_cap_is_measured_on_the_live_pool_after_each_sale()
             let netuid = random_market(&mut rng, 10_000, share_bps);
             let mut total = 0u64;
             for index in 0..24 {
-                // The pool moves between opens, and the sale's own proceeds cover the short.
+                // The pool moves between opens.
                 move_price(netuid, rng.range(80, 125));
-                set_slow_to_spot_percent(netuid, 80);
                 let q = rng.range(20, 2_000) * RAO;
                 let who = trader(1_000 * seed + index);
                 let before = (books(netuid), pool_tao(netuid), pool_alpha(netuid));
@@ -395,12 +398,12 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_the_rest() {
         new_test_ext().execute_with(|| {
             let mut rng = scenario(seed);
             let netuid = random_market(&mut rng, 10_000, 10_000);
-            set_slow_to_spot_percent(netuid, 80);
             let q = rng.range(100, 3_000) * RAO;
             // Less collateral than the first charge takes: the short defaults at that charge.
-            let collateral = rng.range(0, 50_000);
+            let collateral = rng.range(1, 50_000);
             let who = trader(seed);
-            assert_ok!(open(who, netuid, q, collateral));
+            open_min(who, netuid, q);
+            leave_collateral(who, netuid, collateral);
             let pos = position(who, netuid).unwrap();
             let custody_account = custody(who, netuid);
 

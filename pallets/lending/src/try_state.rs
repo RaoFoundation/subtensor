@@ -4,6 +4,10 @@
 //! and 13. The others are statements about a transition (what one open, charge, close or
 //! settlement changes: 4, 5, 6, 7, 12) or about another pallet's code (14), and storage keeps
 //! no history to check them against; the tests assert them around every operation.
+//!
+//! The debt index is checked with the interest invariants: a subnet has an index exactly
+//! while it has open shorts and its settlement has not started, and no position has accrued
+//! past its subnet's sums.
 
 use alloc::collections::BTreeMap;
 use frame_support::ensure;
@@ -12,9 +16,9 @@ use sp_runtime::TryRuntimeError;
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore, NextDue, Pallet,
-    PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions, WorkBudgetsStore, math::ACCRUAL_DEN,
+    Config, DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore,
+    NextDue, Pallet, PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal,
+    SyntheticOutstanding, TotalPositions, WorkBudgetsStore, math::ACCRUAL_DEN,
 };
 
 impl<T: Config> Pallet<T> {
@@ -117,11 +121,42 @@ impl<T: Config> Pallet<T> {
 
     /// Invariants 8 and 9: no stored position has a collateral of zero with interest due (the
     /// scheduled charge that leaves one so defaults it, and no other operation does), and the
-    /// rate of every position, read as its next accrual will read it, satisfies
-    /// `apr <= base <= rate <= cap`. The carried remainder of an accrual is below one rao.
+    /// rate of every position at the spot price satisfies `apr <= base <= rate <= cap`. The
+    /// carried remainder of an accrual is below one rao.
+    ///
+    /// The debt index: a subnet has one exactly while it has open shorts and no settlement
+    /// record, it is not ahead of the chain, and every position's sums are within the sums
+    /// it accrues to next (the index, or the settlement record's).
     fn check_interest() -> Result<(), TryRuntimeError> {
         let lending = LendingParamsStore::<T>::get();
+        let now = frame_system::Pallet::<T>::block_number();
+        for (netuid, index) in DebtIndexes::<T>::iter() {
+            ensure!(
+                SyntheticOutstanding::<T>::get(netuid) > 0,
+                "debt index of a subnet with no open short"
+            );
+            ensure!(
+                !DissolvingSubnets::<T>::contains_key(netuid),
+                "debt index of a subnet whose settlement has started"
+            );
+            ensure!(index.at <= now, "debt index ahead of the chain");
+        }
+        for (netuid, _) in SyntheticOutstanding::<T>::iter() {
+            ensure!(
+                DebtIndexes::<T>::contains_key(netuid)
+                    != DissolvingSubnets::<T>::contains_key(netuid),
+                "a subnet with open shorts has no debt sums, or two"
+            );
+        }
         for (netuid, _, pos) in Positions::<T>::iter() {
+            let sums = DebtIndexes::<T>::get(netuid)
+                .map(|index| index.sums)
+                .or_else(|| DissolvingSubnets::<T>::get(netuid).map(|record| record.sums))
+                .ok_or("a position has no debt sums to accrue to")?;
+            ensure!(
+                sums.covers(&pos.accrual.seen),
+                "a position has accrued past its subnet's debt sums"
+            );
             ensure!(
                 !(pos.collateral == 0 && pos.accrual.due > 0),
                 "8: a position has no collateral and interest due"
@@ -131,7 +166,7 @@ impl<T: Config> Pallet<T> {
                 "9: accrual remainder is a rao or more"
             );
             let base = Self::base_rate_bps(netuid, &lending);
-            let rate = pos.rate_bps(Self::slow_price(netuid), base, lending.rate_cap_bps);
+            let rate = pos.rate_bps(Self::spot_price(netuid), base, lending.rate_cap_bps);
             ensure!(
                 lending.apr_bps <= base && base <= rate && rate <= lending.rate_cap_bps,
                 "9: apr <= base <= rate <= cap does not hold"

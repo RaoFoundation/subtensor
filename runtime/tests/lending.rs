@@ -71,7 +71,7 @@ fn alpha_issuance(netuid: NetUid) -> u64 {
 }
 
 /// A dynamic subnet in the emission set, with a 50,000 TAO / 500,000 alpha constant-product
-/// pool backed by the subnet account and its slow and moving prices at the pool's spot.
+/// pool backed by the subnet account and its moving price at the pool's spot price.
 fn pool_subnet(netuid: u16) -> NetUid {
     let netuid = NetUid::from(netuid);
     SubtensorModule::init_new_network(netuid, 100);
@@ -87,10 +87,9 @@ fn pool_subnet(netuid: u16) -> NetUid {
     TotalStake::<Runtime>::mutate(|total| *total += TaoBalance::from(POOL_TAO));
     PalSwapInitialized::<Runtime>::insert(netuid, true);
     FeeRate::<Runtime>::insert(netuid, 33);
-    SubtensorModule::seed_slow_price(netuid);
     SubnetMovingPrice::<Runtime>::insert(
         netuid,
-        I96F32::saturating_from_num(SubtensorModule::get_slow_alpha_price(netuid)),
+        I96F32::saturating_from_num(Lending::spot_price(netuid)),
     );
     netuid
 }
@@ -219,10 +218,6 @@ fn genesis_starts_with_the_launch_parameters_and_shorting_off() {
             }
         );
         assert_eq!(params.budgets.settlement_batch_size, 64);
-        assert_eq!(
-            pallet_subtensor::SlowPriceTimeConstant::<Runtime>::get(),
-            50_400
-        );
     });
 }
 
@@ -402,15 +397,19 @@ fn a_coldkey_swap_onto_a_holder_of_shorts_is_refused() {
 }
 
 // The hard maxima of the work budgets are runtime constants. With every budget at its hard
-// maximum, the block hook stays within a tenth of the block and one settlement step within
-// a twentieth, by the measured weights.
+// maximum and open shorts on every subnet the chain allows, the block hook stays within a
+// tenth of the block and one settlement step within a twentieth, by the measured weights.
 #[test]
 fn the_hard_maxima_keep_the_hooks_within_the_block() {
     let charges = <Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get();
     let expiries = <Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get();
     let batch = <Runtime as pallet_lending::Config>::MaxSettlementBatchLimit::get();
+    // One debt index per subnet with open shorts: at most the subnet limit.
+    let subnets = new_test_ext().execute_with(SubtensorModule::get_max_subnets);
+    assert_eq!(subnets, 128);
     let worst_on_initialize = Weights::on_initialize_idle()
         + Weights::apply_pending_lending_params()
+        + Weights::step_debt_indexes(u32::from(subnets))
         + Weights::expire_shorts(expiries)
         + Weights::charge_due(charges)
         + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);

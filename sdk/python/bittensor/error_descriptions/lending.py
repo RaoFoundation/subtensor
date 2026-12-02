@@ -52,9 +52,9 @@ DESCRIPTIONS: dict[str, str] = {
         "amounts and set the bound from them."
     ),
     "BelowMinNotional": (
-        "The short is too small: `q` times the subnet's slow price `S` "
-        "(`SubtensorModule.SubnetSlowPrice`) is below `min_notional` of "
-        "`Lending.LendingParamsStore`. Open a larger `q`."
+        "The short is too small: `q` times the pool's spot price, read before the short's "
+        "own sale, is below `min_notional` of `Lending.LendingParamsStore`. The "
+        "`quote_open_short` runtime API gives the size as `notional`. Open a larger `q`."
     ),
     "ShortInterestCapExceeded": (
         "The open would take the proceeds of the subnet's open shorts "
@@ -64,9 +64,9 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "CoverageNotMet": (
         "The collateral plus the sale proceeds are below the cover: `cover_bps` (4 times by "
-        "default) of the larger of the proceeds and `q` times the slow price `S`. The "
-        "`quote_open_short` runtime API gives `min_collateral` for a given `q`. Pass at "
-        "least that much collateral."
+        "default) of the larger of the proceeds and `q` times the pool's spot price, read "
+        "before the short's own sale. The `quote_open_short` runtime API gives "
+        "`min_collateral` for a given `q`. Pass at least that much collateral."
     ),
     "CloseInsolvent": (
         "The proceeds and collateral of the short cannot pay for the buy-back of its alpha at "

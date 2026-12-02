@@ -1,16 +1,15 @@
-//! Stored types: a short position with its interest accrual, and the settlement record of a
-//! dissolving subnet.
+//! Stored types: a short position with its interest accrual, the debt index of a subnet and
+//! the settlement record of a dissolving subnet.
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
-use sp_runtime::traits::UniqueSaturatedInto;
 use subtensor_macros::freeze_struct;
 
-use crate::math::{Price, accrue, rate_bps, value_floor};
+use crate::math::{DebtSums, Price, accrue, rate_bps, value_floor};
 
 /// Interest accrual of one position. Every scheduled charge and every touch (top-up, close)
 /// accrues the position to the current block before it reads or moves collateral.
-#[freeze_struct("8cb4590d8ccfd129")]
+#[freeze_struct("fb28df939ed572b1")]
 #[derive(
     Clone,
     Copy,
@@ -23,9 +22,10 @@ use crate::math::{Price, accrue, rate_bps, value_floor};
     MaxEncodedLen,
     TypeInfo,
 )]
-pub struct Accrual<BlockNumber> {
-    /// Block the accrual was last brought up to.
-    pub last_accrued: BlockNumber,
+pub struct Accrual {
+    /// The debt sums of the subnet at the last accrual: the position has paid, or carries as
+    /// `due`, the interest of every block they include.
+    pub seen: DebtSums,
     /// Fraction of a rao carried to the next accrual (see `math::accrue`).
     pub remainder: u128,
     /// Interest accrued and not yet charged, in rao TAO: what the collateral could not pay.
@@ -34,7 +34,7 @@ pub struct Accrual<BlockNumber> {
 
 /// A short position. Its custody account is derived from its holder, its subnet and
 /// `opened_at` (`Pallet::custody_of`) and holds exactly `collateral + proceeds`.
-#[freeze_struct("a8f752099debd49")]
+#[freeze_struct("2c2da231dbd29852")]
 #[derive(
     Clone,
     Copy,
@@ -57,22 +57,14 @@ pub struct Position<BlockNumber> {
     /// Block the position was opened. It fixes the charge grid and the expiry.
     pub opened_at: BlockNumber,
     /// Interest accrual.
-    pub accrual: Accrual<BlockNumber>,
+    pub accrual: Accrual,
     /// Block of the position's one scheduled interest charge (its `Due` entry).
     pub charge_at: BlockNumber,
 }
 
-/// What one accrual takes from a position.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Charge {
-    /// What the collateral pays, in rao TAO: `min(due, C)`. The caller burns it.
-    pub amount: u64,
-    /// The yearly rate in bps the accrual read from the position.
-    pub rate_bps: u32,
-}
-
-impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
-    /// A position opened at `now` with its first charge at `charge_at`.
+impl<BlockNumber: Copy> Position<BlockNumber> {
+    /// A position opened at `now` with its first charge at `charge_at`, on a subnet whose
+    /// debt sums are `seen`: interest accrues from the next block.
     #[must_use]
     pub fn open(
         q: u64,
@@ -80,6 +72,7 @@ impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
         collateral: u64,
         now: BlockNumber,
         charge_at: BlockNumber,
+        seen: DebtSums,
     ) -> Self {
         Self {
             q,
@@ -87,7 +80,7 @@ impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
             collateral,
             opened_at: now,
             accrual: Accrual {
-                last_accrued: now,
+                seen,
                 remainder: 0,
                 due: 0,
             },
@@ -95,10 +88,10 @@ impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
         }
     }
 
-    /// The debt interest accrues on: `floor(q * S)` at the slow price `S`.
+    /// The debt value at `spot`: `floor(q * spot)`.
     #[must_use]
-    pub fn notional(&self, slow: Price) -> u64 {
-        value_floor(self.q, slow)
+    pub fn notional(&self, spot: Price) -> u64 {
+        value_floor(self.q, spot)
     }
 
     /// What the position holds against its debt: `C + P`.
@@ -107,38 +100,31 @@ impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
         u128::from(self.collateral).saturating_add(u128::from(self.proceeds))
     }
 
-    /// The yearly rate in bps of the position as it stands, on a subnet whose base rate is
-    /// `base_bps`: `min(cap, base * max(1, u))` with `u = q * S / (C + P)`.
+    /// The yearly rate in bps of the position as it stands at the spot price `spot`, on a
+    /// subnet whose base rate is `base_bps`: `min(cap, base * max(1, u))` with
+    /// `u = q * spot / (C + P)`.
     #[must_use]
-    pub fn rate_bps(&self, slow: Price, base_bps: u32, cap_bps: u32) -> u32 {
+    pub fn rate_bps(&self, spot: Price, base_bps: u32, cap_bps: u32) -> u32 {
         rate_bps(
             base_bps,
             cap_bps,
-            u128::from(self.notional(slow)),
+            u128::from(self.notional(spot)),
             self.holdings(),
         )
     }
 
-    /// Accrues the position to `now`: reads its rate as it stands, accrues interest at that
-    /// rate on `floor(q * S)` for the blocks since the last accrual, and takes `min(due, C)`
+    /// Accrues the position to the debt sums `sums` of its subnet: adds the interest of the
+    /// blocks since its last accrual (`math::accrue`) to what it owes and takes `min(due, C)`
     /// from the collateral. Interest the collateral cannot pay stays in `accrual.due`.
     ///
-    /// Returns the charge, which the caller burns. Accruing never defaults a position: only
-    /// the scheduled charge acts on a collateral of zero with interest still due.
-    pub fn accrue_to(
-        &mut self,
-        now: BlockNumber,
-        slow: Price,
-        base_bps: u32,
-        cap_bps: u32,
-    ) -> Charge {
-        let now_blocks: u64 = now.unique_saturated_into();
-        let last: u64 = self.accrual.last_accrued.unique_saturated_into();
-        let rate_bps = self.rate_bps(slow, base_bps, cap_bps);
+    /// Returns what the collateral pays, which the caller burns. Accruing never defaults a
+    /// position: only the scheduled charge acts on a collateral of zero with interest still
+    /// due.
+    pub fn accrue_to(&mut self, sums: &DebtSums) -> u64 {
         let accrued = accrue(
-            self.notional(slow),
-            rate_bps,
-            now_blocks.saturating_sub(last),
+            self.q,
+            self.holdings(),
+            &sums.since(&self.accrual.seen),
             self.accrual.remainder,
         );
         let due = self.accrual.due.saturating_add(accrued.owed);
@@ -146,16 +132,38 @@ impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
         self.collateral = self.collateral.saturating_sub(amount);
         self.accrual.due = due.saturating_sub(amount);
         self.accrual.remainder = accrued.remainder;
-        if now_blocks > last {
-            self.accrual.last_accrued = now;
+        if sums.covers(&self.accrual.seen) {
+            self.accrual.seen = *sums;
         }
-        Charge { amount, rate_bps }
+        amount
     }
+}
+
+/// The debt index of a subnet with open shorts: its debt sums and the last block they
+/// include. `on_initialize` adds one block to it every block (`Pallet::step_debt_indexes`).
+#[freeze_struct("4d53352c18224c80")]
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Debug,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    MaxEncodedLen,
+    TypeInfo,
+)]
+pub struct DebtIndex<BlockNumber> {
+    /// The running sums (`math::DebtSums`).
+    pub sums: DebtSums,
+    /// The last block the sums include.
+    pub at: BlockNumber,
 }
 
 /// The settlement of a dissolving subnet's shorts, kept from its first step until the
 /// subnet's lending records are dropped.
-#[freeze_struct("c5c89ab7f725eeef")]
+#[freeze_struct("de084abbc920d808")]
 #[derive(
     Clone,
     Copy,
@@ -169,12 +177,15 @@ impl<BlockNumber: Copy + UniqueSaturatedInto<u64>> Position<BlockNumber> {
     TypeInfo,
 )]
 pub struct Settlement<BlockNumber> {
-    /// `S_dereg`: the subnet's slow price, read once at the first step. Every short of the
-    /// subnet owes `q * S_dereg`.
+    /// `S_dereg`: the subnet's moving price (`SubnetMovingPrice`, the price the
+    /// deregistration ranking reads), read once at the first step. Every short of the subnet
+    /// owes `q * S_dereg`.
     pub price: Price,
-    /// The block of the first step. Every short's interest is accrued to it, whichever step
-    /// reaches the short.
+    /// The block of the first step.
     pub at: BlockNumber,
+    /// The subnet's debt sums at the first step. Every short's interest is accrued to them,
+    /// whichever step reaches the short.
+    pub sums: DebtSums,
     /// TAO the settled shorts paid onto the subnet account for its stakers, in rao.
     pub settled_tao: u64,
     /// Whether every short of the subnet is settled.

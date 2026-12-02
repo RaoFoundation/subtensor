@@ -1,5 +1,6 @@
-//! Benchmarks of every call and of the work the hooks run: the scheduled charges, the due
-//! bucket scan, the expiries, the dissolution settlement and the coldkey-swap re-key.
+//! Benchmarks of every call and of the work the hooks run: the step of the debt indexes, the
+//! scheduled charges, the due bucket scan, the expiries, the dissolution settlement and the
+//! coldkey-swap re-key.
 //!
 //! The pool is a real subnet pool and every trade is the swap the chain runs. The hook
 //! benchmarks measure the costliest kind of each unit of work: a charge that defaults its
@@ -25,13 +26,14 @@ use frame_system::{RawOrigin, pallet_prelude::BlockNumberFor};
 use pallet_subtensor::{
     DissolveCleanupQueue, FirstEmissionBlockNumber, LendingInterface, NetworkRegistrationAllowed,
     NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetAlphaOutEmission, SubnetLifecycleState,
-    SubnetMechanism, SubnetState, SubnetTAO, SubtokenEnabled, TotalStake,
+    SubnetMechanism, SubnetMovingPrice, SubnetState, SubnetTAO, SubtokenEnabled, TotalStake,
 };
 use sp_runtime::traits::Saturating;
+use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 
 use crate::{
-    BenchmarkHelper, Call, Config, DissolvingSubnets, Due, Expiries, HolderPositions,
+    BenchmarkHelper, Call, Config, DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions,
     IsShortingEnabled, LendingParamsStore, NextDue, Pallet, PendingLendingParams, Positions,
     ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
@@ -48,6 +50,8 @@ const POOL_ALPHA: u64 = 500_000 * RAO;
 /// One benchmark short: 100 alpha, about 10 TAO, with 40 TAO of collateral.
 const SHORT_Q: u64 = 100 * RAO;
 const SHORT_COLLATERAL: u64 = 40 * RAO;
+/// The most subnets the debt-index benchmark steps: the default subnet limit of the chain.
+const MAX_INDEXED_SUBNETS: u32 = 128;
 
 fn fund<T: Config>(who: &T::AccountId, tao: u64) {
     let credit = pallet_subtensor::Pallet::<T>::mint_tao(TaoBalance::from(tao));
@@ -101,7 +105,12 @@ fn setup_subnet<T: Config>(netuid: NetUid) {
     TotalStake::<T>::mutate(|total| *total = total.saturating_add(TaoBalance::from(POOL_TAO)));
     pallet_subtensor_swap::PalSwapInitialized::<T>::insert(netuid, true);
     pallet_subtensor_swap::FeeRate::<T>::insert(netuid, 33);
-    pallet_subtensor::Pallet::<T>::seed_slow_price(netuid);
+    // The moving price a dissolution settles at: at spot, so a settled short pays both the
+    // stakers' pot and its holder.
+    SubnetMovingPrice::<T>::insert(
+        netuid,
+        I96F32::saturating_from_num(Pallet::<T>::spot_price(netuid)),
+    );
 }
 
 /// [`setup_chain`] with one subnet.
@@ -158,7 +167,8 @@ fn drain_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
 fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
     let now = frame_system::Pallet::<T>::block_number();
     let charge_at = now.saturating_add(1_800u32.into());
-    let pos = Position::open(SHORT_Q, 10 * RAO, SHORT_COLLATERAL, now, charge_at);
+    let seen = Pallet::<T>::open_debt_index(netuid, now, &LendingParamsStore::<T>::get());
+    let pos = Position::open(SHORT_Q, 10 * RAO, SHORT_COLLATERAL, now, charge_at, seen);
     fund::<T>(
         &Pallet::<T>::custody_of(who, netuid, now),
         pos.proceeds.saturating_add(pos.collateral),
@@ -174,6 +184,15 @@ fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
 
 fn set_block<T: Config>(block: BlockNumberFor<T>) {
     frame_system::Pallet::<T>::set_block_number(block);
+}
+
+/// Moves the chain `blocks` blocks on and steps the debt indexes, as the hook of the new
+/// block has done before any call or any other hook work reads them. Returns the new block.
+fn advance<T: Config>(blocks: u32) -> BlockNumberFor<T> {
+    let now = frame_system::Pallet::<T>::block_number().saturating_add(blocks.into());
+    set_block::<T>(now);
+    Pallet::<T>::step_debt_indexes(now);
+    now
 }
 
 #[benchmarks]
@@ -210,7 +229,7 @@ mod benchmarks {
         let caller = open_shorts::<T>(netuid, 1).remove(0);
         let before = Positions::<T>::get(netuid, &caller).unwrap().collateral;
         // Interest has accrued, so the call burns it.
-        set_block::<T>(frame_system::Pallet::<T>::block_number().saturating_add(1_000u32.into()));
+        advance::<T>(1_000);
 
         #[extrinsic_call]
         _(RawOrigin::Signed(caller.clone()), netuid, RAO);
@@ -224,7 +243,7 @@ mod benchmarks {
         let netuid = NetUid::from(1);
         setup_market::<T>(netuid);
         let caller = open_shorts::<T>(netuid, 1).remove(0);
-        set_block::<T>(frame_system::Pallet::<T>::block_number().saturating_add(1_000u32.into()));
+        advance::<T>(1_000);
 
         #[extrinsic_call]
         _(RawOrigin::Signed(caller.clone()), netuid, u64::MAX);
@@ -294,8 +313,8 @@ mod benchmarks {
         assert_eq!(WorkBudgetsStore::<T>::get(), budgets);
     }
 
-    /// The hook of a block with shorts open and nothing to do: no pending parameters, no
-    /// expiry due and no charge due.
+    /// The hook of a block with a short open and nothing else to do: no pending parameters,
+    /// no expiry due and no charge due. It steps the one debt index.
     #[benchmark]
     fn on_initialize_idle() {
         let netuid = NetUid::from(1);
@@ -333,6 +352,24 @@ mod benchmarks {
         assert_eq!(LendingParamsStore::<T>::get(), params);
     }
 
+    /// The step of the debt indexes of `n` subnets with open shorts: per subnet the spot
+    /// price, the staker yield of the base rate and the write of the sums.
+    #[benchmark]
+    fn step_debt_indexes(n: Linear<1, MAX_INDEXED_SUBNETS>) {
+        open_shorts_on_own_subnets::<T>(n);
+        let now = frame_system::Pallet::<T>::block_number().saturating_add(1u32.into());
+        set_block::<T>(now);
+        let stepped;
+
+        #[block]
+        {
+            stepped = Pallet::<T>::step_debt_indexes(now);
+        }
+
+        assert_eq!(stepped, n);
+        assert!(DebtIndexes::<T>::iter().all(|(_, index)| index.at == now));
+    }
+
     /// `n` scheduled charges in one block, each of them the costliest kind: it burns the last
     /// of the collateral and defaults the short, which buys its alpha back, burns it and
     /// refunds the holder. Each short is on a subnet of its own.
@@ -342,9 +379,7 @@ mod benchmarks {
         for (index, who) in (0u32..).zip(&holders) {
             drain_collateral::<T>(subnet_of(index), who);
         }
-        let now = frame_system::Pallet::<T>::block_number()
-            .saturating_add(LendingParamsStore::<T>::get().charge_interval_blocks.into());
-        set_block::<T>(now);
+        let now = advance::<T>(LendingParamsStore::<T>::get().charge_interval_blocks);
         let collected;
 
         #[block]
@@ -381,12 +416,7 @@ mod benchmarks {
     #[benchmark]
     fn expire_shorts(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
         open_shorts_on_own_subnets::<T>(n);
-        let now = frame_system::Pallet::<T>::block_number().saturating_add(
-            ShortParamsStore::<T>::get()
-                .max_short_duration_blocks
-                .into(),
-        );
-        set_block::<T>(now);
+        let now = advance::<T>(ShortParamsStore::<T>::get().max_short_duration_blocks);
         let taken;
 
         #[block]
@@ -405,7 +435,7 @@ mod benchmarks {
         let netuid = NetUid::from(1);
         setup_market::<T>(netuid);
         open_shorts::<T>(netuid, n);
-        set_block::<T>(frame_system::Pallet::<T>::block_number().saturating_add(1_000u32.into()));
+        advance::<T>(1_000);
         // The dissolution flag.
         NetworksAdded::<T>::remove(netuid);
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::PendingDissolution);

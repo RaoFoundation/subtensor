@@ -11,5 +11,6 @@ mod fuzz;
 mod interest;
 mod open;
 mod params;
+mod ranking;
 mod try_state;
 mod views;

@@ -1,11 +1,25 @@
-//! Scheduled interest charges and the default.
+//! The debt index, scheduled interest charges and the default.
 //!
-//! Every open short of a live subnet has one entry in `Due`, at its `charge_at`.
+//! Accrual. A short owes interest for every block on its debt value at that block's spot
+//! price, `q * spot_b`, at that block's rate `min(cap, base_b * max(1, u_b))` with
+//! `u_b = q * spot_b / (C + P)` and `base_b = min(max(apr, y_b + m), cap)`. No short is
+//! visited per block. Each subnet with open shorts has a debt index (`DebtIndexes`): three
+//! running sums of per-block terms that do not depend on any position (`math::DebtSums`).
+//! `on_initialize` reads the subnet's spot price and base rate once per block and adds one
+//! term to each sum: the only per-block work, and it is per subnet. A position keeps the
+//! sums it last accrued to. Its interest over the blocks since is a function of its `q`,
+//! its `C + P` and the difference of the sums (`math::accrue`), so a charge or a touch costs
+//! the same after one block as after a thousand.
+//!
+//! The index is stepped before anything else in a block reads it, so a short opened in a
+//! block starts to accrue with the next block, and a short that ends in a block has paid
+//! for that block. A subnet gets its index with its first short and loses it with its last.
+//!
+//! Charges. Every open short of a live subnet has one entry in `Due`, at its `charge_at`.
 //! `on_initialize` drains the buckets up to the current block in order, at most
 //! `max_charges_per_block` charges per block; `NextDue` is the first bucket not yet drained,
-//! so a backlog carries over. A charge accrues the position to the current block at the rate
-//! it reads from the position then (`types::Position::accrue_to`), takes `min(due, C)` from
-//! the collateral and burns it.
+//! so a backlog carries over. A charge accrues the position to the current block
+//! (`types::Position::accrue_to`), takes `min(due, C)` from the collateral and burns it.
 //!
 //! The grid. A position is charged at `opened_at + n * charge_interval_blocks`, with the
 //! interval live at the charge. After a charge at `now` the next one is the first grid block
@@ -19,16 +33,20 @@
 //! interest is forgiven. A touch (top-up, close) never defaults a position.
 //!
 //! A short of a subnet being dissolved has no scheduled charge and no default: its entry is
-//! dropped when it comes due and the dissolution settles the short, with its interest.
+//! dropped when it comes due and the dissolution settles the short, with its interest. The
+//! subnet's index keeps stepping until the first step of that settlement, which takes it.
 
 use alloc::vec::Vec;
 use frame_system::pallet_prelude::BlockNumberFor;
-use sp_runtime::traits::{One, Saturating};
+use sp_runtime::{
+    SaturatedConversion,
+    traits::{One, Saturating},
+};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, Due, Event, LendingParamsStore, NextDue, Pallet, Positions, TotalPositions,
-    params::LendingParams,
+    Config, DebtIndexes, Due, Event, LendingParamsStore, NextDue, Pallet, Positions,
+    TotalPositions, math::DebtSums, params::LendingParams, types::DebtIndex,
 };
 
 /// What one `collect_due` did, for the weight of `on_initialize`.
@@ -48,6 +66,86 @@ pub struct Collected {
 pub const MAX_DUE_BUCKETS_PER_BLOCK: u32 = 64;
 
 impl<T: Config> Pallet<T> {
+    /// Adds the blocks since its last step to the debt index of every subnet with open
+    /// shorts: one block, on a running chain. Returns the number of indexes.
+    pub(crate) fn step_debt_indexes(now: BlockNumberFor<T>) -> u32 {
+        let indexes: Vec<_> = DebtIndexes::<T>::iter().collect();
+        if indexes.is_empty() {
+            return 0;
+        }
+        let lending = LendingParamsStore::<T>::get();
+        let mut stepped = 0u32;
+        for (netuid, index) in indexes {
+            Self::step_debt_index(netuid, index, now, &lending);
+            stepped = stepped.saturating_add(1);
+        }
+        stepped
+    }
+
+    /// Brings one debt index up to `now` and returns its sums. Every block it had not
+    /// counted is added at the spot price and the base rate read now: on a running chain
+    /// that is this block alone, added by `on_initialize`, and a later call in the block
+    /// adds nothing.
+    fn step_debt_index(
+        netuid: NetUid,
+        mut index: DebtIndex<BlockNumberFor<T>>,
+        now: BlockNumberFor<T>,
+        lending: &LendingParams,
+    ) -> DebtSums {
+        let blocks: u64 = now.saturating_sub(index.at).saturated_into();
+        if blocks > 0 {
+            index.sums.step(
+                Self::spot_price(netuid),
+                Self::base_rate_bps(netuid, lending),
+                lending.rate_cap_bps,
+                blocks,
+            );
+            index.at = now;
+            DebtIndexes::<T>::insert(netuid, index);
+        }
+        index.sums
+    }
+
+    /// The debt sums of `netuid` up to `now`: what a position of the subnet accrues to.
+    pub(crate) fn debt_sums(
+        netuid: NetUid,
+        now: BlockNumberFor<T>,
+        lending: &LendingParams,
+    ) -> DebtSums {
+        DebtIndexes::<T>::get(netuid).map_or_else(DebtSums::default, |index| {
+            Self::step_debt_index(netuid, index, now, lending)
+        })
+    }
+
+    /// The debt sums a short opened at `now` starts from. Starts the subnet's index if this
+    /// is its first short.
+    pub(crate) fn open_debt_index(
+        netuid: NetUid,
+        now: BlockNumberFor<T>,
+        lending: &LendingParams,
+    ) -> DebtSums {
+        match DebtIndexes::<T>::get(netuid) {
+            Some(index) => Self::step_debt_index(netuid, index, now, lending),
+            None => {
+                let sums = DebtSums::default();
+                DebtIndexes::<T>::insert(netuid, DebtIndex { sums, at: now });
+                sums
+            }
+        }
+    }
+
+    /// Ends the debt index of `netuid` at `now` and returns its sums: nothing accrues on the
+    /// subnet after them.
+    pub(crate) fn close_debt_index(
+        netuid: NetUid,
+        now: BlockNumberFor<T>,
+        lending: &LendingParams,
+    ) -> DebtSums {
+        let sums = Self::debt_sums(netuid, now, lending);
+        DebtIndexes::<T>::remove(netuid);
+        sums
+    }
+
     /// Adds the `Due` entry of a short at `at` and keeps `NextDue` at or before it.
     pub(crate) fn schedule_charge(netuid: NetUid, who: &T::AccountId, at: BlockNumberFor<T>) {
         Due::<T>::insert(at, (netuid, who.clone()), ());
@@ -117,15 +215,8 @@ impl<T: Config> Pallet<T> {
             return false;
         }
         let custody = Self::custody_of(who, netuid, pos.opened_at);
-        Self::settle_interest(
-            netuid,
-            who,
-            &mut pos,
-            &custody,
-            now,
-            Self::slow_price(netuid),
-            lending,
-        );
+        let sums = Self::debt_sums(netuid, now, lending);
+        Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         if pos.collateral == 0 && pos.accrual.due > 0 {
             Self::default_short(netuid, who, &pos, &custody);
             return true;

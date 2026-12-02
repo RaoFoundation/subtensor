@@ -75,7 +75,6 @@ pub mod migrate_reset_unactive_sn;
 pub mod migrate_restore_staking_hotkeys;
 pub mod migrate_resync_total_stake;
 pub mod migrate_seed_beta_basket;
-pub mod migrate_seed_slow_price;
 pub mod migrate_seed_subnet_emission_weights;
 pub mod migrate_set_first_emission_block_number;
 pub mod migrate_set_min_burn;

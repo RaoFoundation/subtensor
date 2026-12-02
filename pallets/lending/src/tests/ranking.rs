@@ -1,0 +1,125 @@
+//! Invariant 14: the deregistration ranking is mainnet's. `get_network_to_prune` reads the
+//! moving price and the registration block of each subnet, as on `main`, and nothing lending
+//! stores or does changes its answer.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing
+)]
+
+use frame_support::assert_ok;
+use pallet_subtensor::{NetworkRegisteredAt, NetworksAdded, SubnetMovingPrice};
+use substrate_fixed::types::{I96F32, U64F64};
+use subtensor_runtime_common::NetUid;
+
+use super::{mock::*, setup::*};
+use crate::{DebtIndexes, TotalPositions};
+
+/// The deregistration rule of mainnet, written out again: among the live non-root subnets out
+/// of immunity, the lowest moving price goes, and the earliest registration on a tie.
+fn mainnet_prune_candidate() -> Option<NetUid> {
+    let now = SubtensorModule::get_current_block_as_u64();
+    let immunity = SubtensorModule::get_network_immunity_period();
+    let mut candidate: Option<(NetUid, U64F64, u64)> = None;
+    for (netuid, added) in NetworksAdded::<Test>::iter() {
+        let registered_at = NetworkRegisteredAt::<Test>::get(netuid);
+        if !added || netuid.is_root() || now < registered_at + immunity {
+            continue;
+        }
+        let moving = SubtensorModule::get_moving_alpha_price(netuid);
+        let goes = match candidate {
+            None => true,
+            Some((_, lowest, earliest)) => {
+                moving < lowest || (moving == lowest && registered_at < earliest)
+            }
+        };
+        if goes {
+            candidate = Some((netuid, moving, registered_at));
+        }
+    }
+    candidate.map(|(netuid, _, _)| netuid)
+}
+
+/// Three lending subnets out of immunity.
+fn three_subnets() -> [NetUid; 3] {
+    let subnets = [lending_subnet(), another_subnet(1), another_subnet(2)];
+    System::set_block_number(SubtensorModule::get_network_immunity_period() + 1_000);
+    subnets
+}
+
+#[test]
+fn the_ranking_reads_the_moving_price_and_the_registration_block() {
+    new_test_ext().execute_with(|| {
+        let [n1, n2, n3] = three_subnets();
+        for (netuid, moving) in [(n1, 0.5), (n2, 0.001), (n3, 0.2)] {
+            set_moving(netuid, moving);
+        }
+        assert_eq!(SubtensorModule::get_network_to_prune(), Some(n2));
+        // The spot price of a pool does not count: only its moving price does.
+        set_spot(n1, 0.000_001);
+        set_spot(n2, 9.0);
+        assert_eq!(SubtensorModule::get_network_to_prune(), Some(n2));
+        set_moving(n2, 0.75);
+        assert_eq!(SubtensorModule::get_network_to_prune(), Some(n3));
+        // Equal moving prices: the earlier registration goes.
+        set_moving(n1, 0.2);
+        NetworkRegisteredAt::<Test>::insert(n1, 1);
+        NetworkRegisteredAt::<Test>::insert(n3, 2);
+        assert_eq!(SubtensorModule::get_network_to_prune(), Some(n1));
+        NetworkRegisteredAt::<Test>::insert(n1, 2);
+        NetworkRegisteredAt::<Test>::insert(n3, 1);
+        assert_eq!(SubtensorModule::get_network_to_prune(), Some(n3));
+    });
+}
+
+#[test]
+fn property_the_ranking_is_the_mainnet_rule_whatever_lending_holds() {
+    new_test_ext().execute_with(|| {
+        let subnets = three_subnets();
+        let immunity = SubtensorModule::get_network_immunity_period();
+        let mut rng = Rng(0x00C0_FFEE_1234_5678);
+        uncap(subnets[0]);
+        for round in 0..120u64 {
+            for netuid in subnets {
+                // A few price levels, so ties happen; some subnets are still immune.
+                let moving = [0.0, 0.01, 0.01, 0.2, 3.0][rng.range(0, 4) as usize];
+                SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(moving));
+                NetworkRegisteredAt::<Test>::insert(netuid, rng.range(0, immunity + 1_200));
+            }
+            let expected = mainnet_prune_candidate();
+            assert_eq!(SubtensorModule::get_network_to_prune(), expected);
+
+            // Lending works on the subnets: opens that move the pools, closes, and blocks
+            // of the lending hook with their charges, defaults and expiries.
+            let netuid = subnets[rng.range(0, 2) as usize];
+            let who = trader(round % 6);
+            if position(who, netuid).is_none() {
+                if let Ok(quote) = Lending::quote_open_short(netuid, 200 * RAO) {
+                    assert_ok!(Lending::open_short(
+                        RuntimeOrigin::signed(who),
+                        netuid,
+                        200 * RAO,
+                        quote.min_collateral,
+                        0
+                    ));
+                }
+            } else if rng.chance(40) {
+                let _ = Lending::close_short(RuntimeOrigin::signed(who), netuid, u64::MAX);
+            } else {
+                leave_collateral(who, netuid, rng.range(0, 100_000));
+            }
+            assert_eq!(SubtensorModule::get_network_to_prune(), expected);
+            step_lending(rng.range(1, 700));
+            // The clock moved, so a subnet may have left its immunity: read the rule again.
+            assert_eq!(
+                SubtensorModule::get_network_to_prune(),
+                mainnet_prune_candidate()
+            );
+            assert_invariants();
+        }
+        // Lending did hold state while the ranking was read.
+        assert!(TotalPositions::<Test>::get() > 0 || DebtIndexes::<Test>::iter().count() == 0);
+    });
+}

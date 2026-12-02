@@ -15,7 +15,6 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 use super::{mock::*, setup::*};
 use crate::{
     Due, Event, Expiries, ShortParamsStore, TotalPositions, WorkBudgetsStore,
-    math::accrue,
     params::{ShortParams, WorkBudgets},
 };
 
@@ -83,22 +82,19 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
         run_lending_to(50_400);
         assert!(expiries().is_empty());
         let before = position(alice(), netuid).unwrap();
-        assert_eq!(before.accrual.last_accrued, 1 + 27 * 1_800);
+        assert_eq!(
+            before.accrual.seen,
+            flat_sums(spot(netuid), 2_000, 27 * 1_800)
+        );
         let cost = Lending::buy_cost(netuid, Q).unwrap();
         let tao_issued = tao_issuance();
+        let interest = flat_interest(&before, netuid, 2_000, 1_800).owed;
         System::reset_events();
 
         run_lending_to(50_401);
 
         // The expiry is a full close: the interest since the last charge first, then the
         // buy-back of all of `q`, with no slippage bound, and the refund.
-        let interest = accrue(
-            before.notional(slow(netuid)),
-            2_000,
-            1_800,
-            before.accrual.remainder,
-        )
-        .owed;
         let refund = before.proceeds + before.collateral - interest - cost;
         assert_eq!(
             lending_events(),
@@ -250,13 +246,7 @@ fn an_expiry_that_cannot_buy_all_of_q_burns_what_it_buys_and_leaves_the_rest_res
         let issued = alpha_issuance(netuid);
         run_lending_to(7_200);
         let before = position(alice(), netuid).unwrap();
-        let interest = accrue(
-            before.notional(slow(netuid)),
-            2_000,
-            1_800,
-            before.accrual.remainder,
-        )
-        .owed;
+        let interest = flat_interest(&before, netuid, 2_000, 1_800).owed;
         let funds = before.proceeds + before.collateral - interest;
         assert!(Lending::buy_cost(netuid, Q).unwrap() > funds);
         let buys = SubtensorModule::lending_sim_buy(netuid, funds.into())
@@ -321,7 +311,9 @@ fn an_expiry_on_a_pool_that_cannot_trade_buys_nothing_and_refunds_the_holdings()
         assert_eq!(expired.len(), 1);
         let (_, bought, spent, refund, residual) = expired[0];
         assert_eq!((bought, spent, residual), (0, 0, Q));
-        assert!(refund > before.proceeds && refund < before.proceeds + before.collateral);
+        // The price of a pool with almost no alpha is so high that the one block of
+        // interest at it takes all the collateral. The proceeds are untouched.
+        assert_eq!(refund, before.proceeds);
         assert_eq!(balance(&alice()), holder + refund);
         assert!(position(alice(), netuid).is_none());
         assert_eq!(books(netuid), (0, Q, 0));

@@ -96,15 +96,8 @@ impl<T: Config> Pallet<T> {
         lending: &LendingParams,
     ) {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
-        Self::settle_interest(
-            netuid,
-            who,
-            &mut pos,
-            &custody,
-            now,
-            Self::slow_price(netuid),
-            lending,
-        );
+        let sums = Self::debt_sums(netuid, now, lending);
+        Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         let funds = pos.proceeds.saturating_add(pos.collateral);
         let (alpha_bought, tao_spent, refund) = Self::buy_back(netuid, who, &custody, pos.q, funds);
         let residual_alpha = pos.q.saturating_sub(alpha_bought);

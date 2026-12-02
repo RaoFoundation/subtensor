@@ -383,7 +383,7 @@ impl<T: Config> Pallet<T> {
         // Flat write charge for the `::remove(netuid)` list below. Bump this when
         // adding or removing entries from that list so the weight stays in step.
         let removal_weight = T::DbWeight::get()
-            .writes(96)
+            .writes(95)
             .saturating_add(Self::remove_gamma_emission_target_weight());
         if !weight_meter.can_consume(removal_weight) {
             return false;
@@ -413,7 +413,6 @@ impl<T: Config> Pallet<T> {
         SubnetTaoInEmission::<T>::remove(netuid);
         SubnetVolume::<T>::remove(netuid);
         SubnetMovingPrice::<T>::remove(netuid);
-        SubnetSlowPrice::<T>::remove(netuid);
         SubnetTaoFlow::<T>::remove(netuid);
         SubnetEmaTaoFlow::<T>::remove(netuid);
         SubnetProtocolFlow::<T>::remove(netuid);
@@ -822,7 +821,7 @@ impl<T: Config> Pallet<T> {
 
                 DissolveCleanupPhase::SubnetRootDividendsRootClaimed => {
                     // The lending hook runs here, before the first step of the pot
-                    // distribution: it settles the subnet's shorts at the frozen slow price,
+                    // distribution: it settles the subnet's shorts at the frozen moving price,
                     // one batch per step, and takes their weight from the meter. It reports
                     // `false` until every short is settled, so the phase stays here (the
                     // claimed watermarks are already cleared, and clearing them again is a

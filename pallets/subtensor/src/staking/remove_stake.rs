@@ -2,7 +2,6 @@ use super::*;
 use crate::migrations::migrate_alpha_v2::retired::{Alpha, TotalHotkeyShares};
 use crate::subnets::dissolution::DissolveCleanupStatus;
 use crate::weights::WeightInfo;
-use frame_support::traits::tokens::{DepositConsequence, Provenance, fungible::Inspect};
 use frame_support::weights::{Weight, WeightMeter};
 use num_traits::ToPrimitive;
 use sp_core::Get;
@@ -893,17 +892,19 @@ impl<T: Config> Pallet<T> {
 
         let mut hotkeys_in_subnet: Vec<T::AccountId> = Vec::new();
         let mut coldkeys = BTreeSet::<T::AccountId>::new();
+        // The coldkeys whose payout transfer the meter has reserved.
+        let mut reserved_coldkeys = BTreeSet::<T::AccountId>::new();
         let mut last_completed_key = last_key.clone();
         // Finish the current hotkey even if weight runs out mid-prefix; otherwise a fat
         // Alpha/AlphaV2 hotkey prefix livelocks dissolution across blocks.
         let mut exhausted = false;
 
         // The lending settlement: the TAO the subnet's shorts paid onto the subnet account when
-        // they were settled. Its payout adds no transfer to this function: a staker's share of
-        // it is part of the one transfer the walk below reserves for each coldkey. What it does
-        // add is taken from the meter here, before any staker is accepted into this batch: the
-        // lookup of the total and the progress entry (one read, one write). A batch that
-        // cannot take them does nothing and is tried again.
+        // they were settled. Its payout adds no storage access per staker and no transfer of
+        // its own: a staker's share of it is part of the one transfer the walk below reserves
+        // for each coldkey. What it does add is taken from the meter here, before any staker
+        // is accepted into this batch: the lookup of the total and the progress entry (one
+        // read, one write). A batch that cannot take them does nothing and is tried again.
         let lending_lookup = T::Lending::dissolution_settled_tao_weight();
         if !weight_meter.can_consume(lending_lookup) {
             return (false, last_completed_key);
@@ -973,7 +974,8 @@ impl<T: Config> Pallet<T> {
                     let mut need_to_consume_weight = w;
 
                     // if the coldkey is not in the set, we need to consume the weight for the transfer_tao_from_subnet function call
-                    if !coldkeys.contains(&cold) {
+                    let new_coldkey = !coldkeys.contains(&cold);
+                    if new_coldkey {
                         need_to_consume_weight =
                             need_to_consume_weight.saturating_add(weight_for_tansfer_tao);
                         coldkeys.insert(cold.clone());
@@ -981,6 +983,9 @@ impl<T: Config> Pallet<T> {
 
                     if weight_meter.can_consume(need_to_consume_weight) {
                         weight_meter.consume(need_to_consume_weight);
+                        if new_coldkey {
+                            reserved_coldkeys.insert(cold.clone());
+                        }
                     } else {
                         exhausted = true;
                     }
@@ -1094,33 +1099,25 @@ impl<T: Config> Pallet<T> {
         }
 
         // Credit each coldkey of this batch once: its pot share and, if the subnet has a
-        // lending settlement, its share of that in the same transfer. So the settlement adds
-        // no transfer to the one the walk reserved for the coldkey.
+        // lending settlement, its share of that in the same transfer. The settlement never
+        // causes a transfer whose weight the meter did not reserve: a coldkey with no pot
+        // share gets its settlement share only if the walk reserved its transfer. A share
+        // that is not paid here stays on the subnet account and is recycled with it.
         let mut lending_paid_now: u64 = 0;
-        let recipients: BTreeSet<&T::AccountId> =
-            transfer_map.keys().chain(lending_map.keys()).collect();
-        for cold in recipients {
-            let pot_share = transfer_map.get(cold).copied().unwrap_or(TaoBalance::ZERO);
+        for (cold, pot_share) in transfer_map.iter() {
             // Cannot fail the whole transaction if this transfer fails
             distributed_tao_value_u128 =
                 distributed_tao_value_u128.saturating_add(pot_share.to_u128().unwrap_or(0_u128));
-            let Some(lending_share) = lending_map.get(cold).copied() else {
-                let _ = Self::transfer_tao_from_subnet(netuid, cold, pot_share);
-                continue;
-            };
-            // A pot share that could not be credited on its own (it would leave the account
-            // below the existential deposit) is not credited here either: the staker gets
-            // from the pot what it gets with no lending.
-            let pot_lands = pot_share.is_zero()
-                || <T as Config>::Currency::can_deposit(cold, pot_share, Provenance::Extant)
-                    == DepositConsequence::Success;
-            let amount = if pot_lands {
-                pot_share.saturating_add(lending_share.into())
-            } else {
-                lending_share.into()
-            };
-            // A failed transfer leaves the lending share unpaid; it is recycled, not refunded.
+            let lending_share = lending_map.remove(cold).unwrap_or(0);
+            let amount = pot_share.saturating_add(lending_share.into());
             if Self::transfer_tao_from_subnet(netuid, cold, amount).is_ok() {
+                lending_paid_now = lending_paid_now.saturating_add(lending_share);
+            }
+        }
+        for (cold, lending_share) in lending_map {
+            if reserved_coldkeys.contains(&cold)
+                && Self::transfer_tao_from_subnet(netuid, &cold, lending_share.into()).is_ok()
+            {
                 lending_paid_now = lending_paid_now.saturating_add(lending_share);
             }
         }

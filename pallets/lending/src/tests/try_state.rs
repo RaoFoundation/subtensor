@@ -13,12 +13,12 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore, NextDue,
+    DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore, NextDue,
     PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions, WorkBudgetsStore,
-    math::ACCRUAL_DEN,
+    math::{ACCRUAL_DEN, DebtSums},
     params::{LendingParams, ShortParams, WorkBudgets},
-    types::Settlement,
+    types::{DebtIndex, Settlement},
 };
 
 /// Runs `corrupt` on a chain with two open shorts and returns what try-state says.
@@ -142,6 +142,52 @@ fn invariant_9_the_accrual_remainder() {
 }
 
 #[test]
+fn the_debt_index_belongs_to_a_subnet_with_open_shorts_and_is_never_behind_a_position() {
+    // A subnet with open shorts and no sums to accrue to.
+    fails_with(
+        DebtIndexes::<Test>::remove,
+        "a subnet with open shorts has no debt sums, or two",
+    );
+    // An index of a subnet with no short.
+    fails_with(
+        |netuid| {
+            DebtIndexes::<Test>::insert(
+                NetUid::from(u16::from(netuid) + 7),
+                DebtIndex {
+                    sums: DebtSums::default(),
+                    at: 1u64,
+                },
+            );
+        },
+        "debt index of a subnet with no open short",
+    );
+    // An index from the future.
+    fails_with(
+        |netuid| {
+            DebtIndexes::<Test>::mutate(netuid, |index| index.as_mut().unwrap().at = 9);
+        },
+        "debt index ahead of the chain",
+    );
+    // A position that has accrued more blocks than its subnet has counted.
+    fails_with(
+        |netuid| {
+            Positions::<Test>::mutate(netuid, alice(), |pos| {
+                pos.as_mut().unwrap().accrual.seen = flat_sums(spot(netuid), 2_000, 1);
+            });
+        },
+        "a position has accrued past its subnet's debt sums",
+    );
+    // The index steps with the chain and the positions follow it at their charges.
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        run_lending_to(2_000);
+        assert_eq!(DebtIndexes::<Test>::get(netuid).unwrap().at, 2_000);
+        assert_ok!(Lending::do_try_state());
+    });
+}
+
+#[test]
 fn invariant_10_the_schedule_and_the_expiry_index() {
     fails_with(
         |netuid| {
@@ -210,28 +256,54 @@ fn the_holder_lists_and_the_count() {
 
 #[test]
 fn invariant_11_the_settlement_record() {
-    let record = |done| Settlement {
-        price: Default::default(),
-        at: 1u64,
-        settled_tao: 0,
-        done,
+    // The first settlement step takes the subnet's debt index into its record.
+    let start = |netuid: NetUid, done: bool| {
+        let sums = DebtIndexes::<Test>::take(netuid).unwrap().sums;
+        DissolvingSubnets::<Test>::insert(
+            netuid,
+            Settlement {
+                price: Default::default(),
+                at: 1u64,
+                sums,
+                settled_tao: 0,
+                done,
+            },
+        );
     };
     fails_with(
-        |netuid| DissolvingSubnets::<Test>::insert(netuid, record(false)),
+        |netuid| start(netuid, false),
         "11: settlement record of a subnet that is not being dissolved",
     );
     fails_with(
         |netuid| {
             assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-            DissolvingSubnets::<Test>::insert(netuid, record(true));
+            start(netuid, true);
         },
         "11: a short is left after the settlement",
+    );
+    // A record next to an index that still steps is a subnet with two sets of sums.
+    fails_with(
+        |netuid| {
+            assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+            let sums = debt_sums(netuid);
+            DissolvingSubnets::<Test>::insert(
+                netuid,
+                Settlement {
+                    price: Default::default(),
+                    at: 1u64,
+                    sums,
+                    settled_tao: 0,
+                    done: false,
+                },
+            );
+        },
+        "debt index of a subnet whose settlement has started",
     );
     // While the settlement runs, open shorts of the subnet are as they should be.
     assert_eq!(
         broken(|netuid| {
             assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-            DissolvingSubnets::<Test>::insert(netuid, record(false));
+            start(netuid, false);
         }),
         Ok(())
     );

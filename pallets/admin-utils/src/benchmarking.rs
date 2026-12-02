@@ -1464,14 +1464,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn sudo_set_slow_price_time_constant() {
-        #[extrinsic_call]
-        _(RawOrigin::Root, 7_200u64);
-
-        assert_eq!(pallet_subtensor::SlowPriceTimeConstant::<T>::get(), 7_200);
-    }
-
-    #[benchmark]
     fn sudo_set_subnet_gamma_emission_whitelisted() {
         let netuid = NetUid::from(1);
         setup_worst_case_admin_subnet::<T>(netuid);

@@ -63,14 +63,13 @@ fn params_shows_the_switch_every_group_and_a_pending_one() {
 }
 
 #[test]
-fn market_shows_the_pool_the_slow_price_the_books_and_the_cap_room() {
+fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
     new_test_ext().execute_with(|| {
         assert_eq!(Lending::market_view(NetUid::from(9)), None);
         let netuid = lending_subnet();
         let empty = Lending::market_view(netuid).unwrap();
         assert_eq!((empty.pool_tao, empty.pool_alpha), (POOL_TAO, POOL_ALPHA));
         assert_eq!(empty.spot_price, spot(netuid));
-        assert_eq!(empty.slow_price, slow(netuid));
         assert_eq!(
             (
                 empty.synthetic_outstanding,
@@ -126,16 +125,16 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         open_standard(alice(), first);
         System::set_block_number(12);
         open_standard(alice(), second);
-        set_slow(second, 1.0);
+        set_spot(second, 1.0);
 
         let view = Lending::position_view(&alice(), second).unwrap();
         let pos = position(alice(), second).unwrap();
         assert_eq!(view.netuid, second);
         assert_eq!(view.position, pos);
         assert_eq!(view.custody, custody(alice(), second));
-        assert_eq!(view.notional, value_floor(Q, slow(second)));
-        assert_eq!(view.notional, 1_000 * RAO);
-        assert_eq!(view.rate_bps, pos.rate_bps(slow(second), 2_000, 20_000));
+        assert_eq!(view.notional, value_floor(Q, spot(second)));
+        assert!(view.notional.abs_diff(1_000 * RAO) < RAO / 1_000);
+        assert_eq!(view.rate_bps, pos.rate_bps(spot(second), 2_000, 20_000));
         assert!(view.rate_bps > 4_000);
         assert_eq!(view.expires_at, 12 + 50_400);
 
@@ -155,9 +154,11 @@ fn quote_open_short_is_the_open_and_changes_nothing() {
         let netuid = lending_subnet();
         for q in [Q, 150 * RAO, 4_321 * RAO + 17] {
             let root = storage_root(StateVersion::V1);
+            let before = spot(netuid);
             let quote = Lending::quote_open_short(netuid, q).unwrap();
             assert_eq!(storage_root(StateVersion::V1), root);
-            assert_eq!(quote.notional, value_floor(q, slow(netuid)));
+            // The size and the cover read the price before the sale.
+            assert_eq!(quote.notional, value_floor(q, before));
             assert_eq!(quote.cover, 4 * quote.notional.max(quote.proceeds));
             assert_eq!(quote.min_collateral, quote.cover - quote.proceeds);
 

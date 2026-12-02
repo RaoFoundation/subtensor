@@ -13,9 +13,7 @@ use pallet_subtensor::LendingInterface;
 use sp_core::U256;
 
 use super::{mock::*, setup::*};
-use crate::{
-    Due, Error, Event, Expiries, HolderPositions, TotalPositions, WeightInfo, math::accrue,
-};
+use crate::{Due, Error, Event, Expiries, HolderPositions, TotalPositions, WeightInfo};
 
 fn fresh() -> U256 {
     U256::from(77_001)
@@ -108,7 +106,7 @@ fn the_new_key_is_charged_tops_up_and_closes_the_moved_short() {
         // The charge runs on the grid of the opening block, under the new key.
         System::reset_events();
         run_lending_to(1_801);
-        let interest = accrue(opened.notional(slow(netuid)), 2_000, 1_800, 0).owed;
+        let interest = flat_interest(&opened, netuid, 2_000, 1_800).owed;
         assert_eq!(
             lending_events(),
             vec![Event::InterestCharged {

@@ -822,7 +822,6 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_basket_trade_max_slippage_bps),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_basket_trade_price_reference),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_basket_trade_refill_blocks),
-        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_slow_price_time_constant),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_basket_claim_dust),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_usd_price_oracle),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_gamma_enabled),

@@ -1544,15 +1544,16 @@ parameter_types! {
     pub const LendingMaxPositionsPerHolder: u32 = 32;
     /// Hard maximum of scheduled interest charges per block, whatever root sets. By the
     /// measured weights, 64 charges that each default a short on a subnet of its own take
-    /// about 184 ms.
+    /// about 190 ms.
     pub const LendingMaxChargesPerBlockLimit: u32 = 64;
     /// Hard maximum of expiries per block, whatever root sets. By the measured weights, 32
-    /// expiries, each on a subnet of its own, take about 93 ms. With the charges above, the
-    /// block hook of lending stays below a tenth of the block
+    /// expiries, each on a subnet of its own, take about 96 ms. With the charges above and
+    /// the step of the debt indexes (about 59 ms when each of 128 subnets has open shorts),
+    /// the block hook of lending stays below a tenth of the block
     /// (`runtime/tests/lending.rs`).
     pub const LendingMaxExpiriesPerBlockLimit: u32 = 32;
     /// Hard maximum of shorts settled per step of a dissolution, whatever root sets. By the
-    /// measured weights, a step of 128 takes about 116 ms of the idle weight it is given.
+    /// measured weights, a step of 128 takes about 117 ms of the idle weight it is given.
     pub const LendingMaxSettlementBatchLimit: u32 = 128;
 }
 
@@ -1935,11 +1936,6 @@ type Migrations = (
     // try-runtime compares the complete result with a pre-upgrade snapshot and checks the
     // one-shot marker.
     pallet_subtensor::migrations::migrate_subnet_state::subnet_state::Migration<Runtime>,
-    // Spec 501: seed the slow price S of every live subnet from its moving price and store
-    // the default time constant. Only lending reads S. One-shot, guarded by HasMigrationRun;
-    // try-runtime checks every seed. The lending pallet writes its launch parameters, with
-    // shorting off, in its own `on_runtime_upgrade`.
-    pallet_subtensor::migrations::migrate_seed_slow_price::seed_slow_price::Migration<Runtime>,
 );
 
 // Unchecked extrinsic type as expected by this runtime.

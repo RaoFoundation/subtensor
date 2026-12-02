@@ -14,7 +14,7 @@ use sp_runtime::DispatchError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
-use crate::{Due, Error, Event, Expiries, HolderPositions, TotalPositions, math::accrue};
+use crate::{Due, Error, Event, Expiries, HolderPositions, TotalPositions};
 
 fn close(who: U256, netuid: NetUid, max_tao_in: u64) -> frame_support::dispatch::DispatchResult {
     Lending::close_short(RuntimeOrigin::signed(who), netuid, max_tao_in)
@@ -44,13 +44,12 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
         let author_before = balance(&U256::from(BLOCK_AUTHOR));
         let pool_before = pool_tao(netuid);
         let stake_before = TotalStake::<Test>::get().to_u64();
+        // 100 blocks of interest at the base rate on the debt at the spot price.
+        let interest = flat_interest(&opened, netuid, 2_000, 100).owed;
         System::reset_events();
 
         assert_ok!(close(alice(), netuid, quote.cost));
 
-        // 100 blocks of interest at the base rate on the debt at the slow price.
-        let notional = opened.notional(slow(netuid));
-        let interest = accrue(notional, 2_000, 100, 0).owed;
         assert!(interest > 0);
         assert_eq!(quote.interest, interest);
         let refund = opened.proceeds + opened.collateral - interest - quote.cost;
@@ -329,7 +328,7 @@ fn a_top_up_settles_interest_first_then_adds_to_the_collateral() {
 
         assert_ok!(top_up(alice(), netuid, 7 * RAO));
 
-        let interest = accrue(opened.notional(slow(netuid)), 2_000, 250, 0).owed;
+        let interest = flat_interest(&opened, netuid, 2_000, 250).owed;
         assert_eq!(
             lending_events(),
             vec![
@@ -349,7 +348,8 @@ fn a_top_up_settles_interest_first_then_adds_to_the_collateral() {
         let pos = position(alice(), netuid).unwrap();
         assert_eq!(pos.collateral, COLLATERAL - interest + 7 * RAO);
         assert_eq!((pos.q, pos.proceeds), (opened.q, opened.proceeds));
-        assert_eq!(pos.accrual.last_accrued, 251);
+        assert_eq!(pos.accrual.seen, debt_sums(netuid));
+        assert_eq!(pos.accrual.seen, flat_sums(spot(netuid), 2_000, 250));
         assert_eq!(pos.accrual.due, 0);
         // The schedule and the expiry do not move.
         assert_eq!(

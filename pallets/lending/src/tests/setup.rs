@@ -13,7 +13,7 @@ use frame_system::RawOrigin;
 use pallet_subtensor::{
     BurnHalfLife, BurnIncreaseMult, CurrentDissolveCleanupStatus, DissolveCleanupQueue,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMovingPrice, SubnetSlowPrice, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
+    SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
 use sp_core::U256;
@@ -24,7 +24,9 @@ use subtensor_swap_interface::SwapHandler;
 
 use super::mock::*;
 use crate::{
-    Event, Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding, types::Position,
+    DebtIndexes, Event, Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding,
+    math::{Accrued, DebtSums, accrue},
+    types::Position,
 };
 
 pub const RAO: u64 = 1_000_000_000;
@@ -102,12 +104,60 @@ pub fn spot(netuid: NetUid) -> U64F64 {
     <Test as pallet_subtensor::Config>::SwapInterface::current_alpha_price(netuid)
 }
 
-pub fn slow(netuid: NetUid) -> U64F64 {
-    SubtensorModule::get_slow_alpha_price(netuid)
+/// Moves the spot price of `netuid` to about `price`, by the pool's alpha reserve. Read
+/// [`spot`] for the exact price it left.
+pub fn set_spot(netuid: NetUid, price: f64) {
+    let alpha = pool_alpha(netuid) as f64 * spot(netuid).to_num::<f64>() / price;
+    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha as u64));
 }
 
-pub fn set_slow(netuid: NetUid, price: f64) {
-    SubnetSlowPrice::<Test>::insert(netuid, U64F64::from_num(price));
+/// The moving price of `netuid`: the price the deregistration ranking reads, and the price
+/// a dissolution settles its shorts at.
+pub fn moving(netuid: NetUid) -> U64F64 {
+    SubtensorModule::get_moving_alpha_price(netuid)
+}
+
+pub fn set_moving(netuid: NetUid, price: f64) {
+    SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(price));
+}
+
+/// The debt sums of `netuid` as its index holds them.
+pub fn debt_sums(netuid: NetUid) -> DebtSums {
+    DebtIndexes::<Test>::get(netuid)
+        .expect("the subnet has open shorts")
+        .sums
+}
+
+/// The debt sums of `blocks` blocks at one spot price, base rate and the launch cap.
+pub fn flat_sums(spot: U64F64, base_bps: u32, blocks: u64) -> DebtSums {
+    let mut sums = DebtSums::default();
+    sums.step(spot, base_bps, 20_000, blocks);
+    sums
+}
+
+/// What `pos` accrues over `blocks` blocks at the spot price of `netuid` as it is now and
+/// the base rate `base_bps`: the model of a window in which neither moves.
+pub fn flat_interest(pos: &Position<u64>, netuid: NetUid, base_bps: u32, blocks: u64) -> Accrued {
+    accrue(
+        pos.q,
+        pos.holdings(),
+        &flat_sums(spot(netuid), base_bps, blocks),
+        pos.accrual.remainder,
+    )
+}
+
+/// Sets the collateral of the short of `who` on `netuid` to `amount`, in its books and in
+/// its custody: the state a short reaches after its charges have taken the rest.
+pub fn leave_collateral(who: U256, netuid: NetUid, amount: u64) {
+    let mut pos = position(who, netuid).expect("the short is open");
+    let custody = custody(who, netuid);
+    if pos.collateral > amount {
+        Lending::burn(&custody, pos.collateral - amount);
+    } else {
+        fund(&custody, amount - pos.collateral);
+    }
+    pos.collateral = amount;
+    Positions::<Test>::insert(netuid, who, pos);
 }
 
 /// Registers a dynamic subnet owned by `coldkey` that is in the emission set.
@@ -129,7 +179,7 @@ pub fn add_dynamic_network(hotkey: &U256, coldkey: &U256) -> NetUid {
 
 /// Gives `netuid` the standard pool at quote weight `weight`% and the default swap fee, with
 /// its TAO reserve backed by the subnet account, 1,000,000 alpha outside the pool and the
-/// slow and moving prices at spot.
+/// moving price at spot.
 pub fn setup_pool(netuid: NetUid, weight: u64) {
     let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
     let before = SubnetTAO::<Test>::get(netuid);
@@ -148,7 +198,6 @@ pub fn setup_pool(netuid: NetUid, weight: u64) {
     FeeRate::<Test>::insert(netuid, 33);
     SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1_000_000 * RAO));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::saturating_from_num(spot(netuid)));
-    SubtensorModule::seed_slow_price(netuid);
 }
 
 /// A subnet with the standard pool at quote weight `weight`%, shorting on, and Alice, Bob,
@@ -227,7 +276,7 @@ pub fn uncap(netuid: NetUid) {
     ));
 }
 
-/// Runs the lending hook of every block up to `n`, and nothing else: the pool and the slow
+/// Runs the lending hook of every block up to `n`, and nothing else: the pool and the spot
 /// price stay as the test left them.
 pub fn run_lending_to(n: u64) {
     while System::block_number() < n {
@@ -376,10 +425,9 @@ pub fn trader(index: u64) -> U256 {
     who
 }
 
-/// Lets shorts open with any collateral from zero up: the cover multiple at its lowest, one,
-/// and the slow price a little under spot, so the sale itself covers the short. Returns the
-/// subnet's slow price.
-pub fn thin_cover(netuid: NetUid) -> U64F64 {
+/// Sets the cover multiple to its lowest, one: a short then opens with the collateral that
+/// pays for the slippage and the fee of its own sale, and no more.
+pub fn thin_cover() {
     assert_ok!(Lending::set_short_params(
         RuntimeOrigin::root(),
         crate::params::ShortParams {
@@ -387,6 +435,12 @@ pub fn thin_cover(netuid: NetUid) -> U64F64 {
             ..crate::ShortParamsStore::<Test>::get()
         }
     ));
-    set_slow(netuid, 0.09);
-    slow(netuid)
+}
+
+/// Opens a short of `Q` for `who` under the lowest cover and leaves it `collateral`: a short
+/// whose collateral is about to run out.
+pub fn open_thin(who: U256, netuid: NetUid, collateral: u64) {
+    thin_cover();
+    open_min(who, netuid, Q);
+    leave_collateral(who, netuid, collateral);
 }

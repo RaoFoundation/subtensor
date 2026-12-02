@@ -6,11 +6,13 @@
 //!
 //! The cleanup calls [`Pallet::settle_shorts_at_dissolution`] before the subnet's pot is
 //! distributed, once per cleanup step until it reports that it is done. The first step reads
-//! the subnet's slow price once and keeps it in the settlement record: `S_dereg`. The flag
-//! took the subnet out of the per-block step, so it is `S` at the deregistration. Each step
-//! settles one batch of shorts, each short in one visit:
+//! the subnet's moving price (`SubnetMovingPrice`, the price the deregistration ranking
+//! reads) once and keeps it in the settlement record: `S_dereg`. It also takes the subnet's
+//! debt index out of the per-block step and keeps its sums in the record, so every short
+//! pays interest up to the first step and no further. Each step settles one batch of
+//! shorts, each short in one visit:
 //!
-//! 1. its interest is accrued to the block of the first step and burned;
+//! 1. its interest is accrued to the debt sums of the first step and burned;
 //! 2. it owes `q * S_dereg`. Of what its custody holds, that much (or all of it, if it holds
 //!    less) is paid onto the subnet account for the subnet's stakers;
 //! 3. the rest of custody goes back to the holder;
@@ -32,8 +34,8 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, DissolvingSubnets, Event, LendingParamsStore, Pallet, Positions, ResidualAlpha,
-    ShortProceedsTotal, SyntheticOutstanding, WeightInfo,
+    Config, DebtIndexes, DissolvingSubnets, Event, LendingParamsStore, Pallet, Positions,
+    ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding, WeightInfo,
     math::value_floor,
     params::LendingParams,
     types::{Position, Settlement},
@@ -54,11 +56,16 @@ impl<T: Config> Pallet<T> {
         }) else {
             return false;
         };
-        let mut record = DissolvingSubnets::<T>::get(netuid).unwrap_or_else(|| Settlement {
-            price: Self::slow_price(netuid),
-            at: frame_system::Pallet::<T>::block_number(),
-            settled_tao: 0,
-            done: false,
+        let lending = LendingParamsStore::<T>::get();
+        let mut record = DissolvingSubnets::<T>::get(netuid).unwrap_or_else(|| {
+            let now = frame_system::Pallet::<T>::block_number();
+            Settlement {
+                price: pallet_subtensor::Pallet::<T>::get_moving_alpha_price(netuid),
+                at: now,
+                sums: Self::close_debt_index(netuid, now, &lending),
+                settled_tao: 0,
+                done: false,
+            }
         });
         let room = usize::try_from(budget).unwrap_or(usize::MAX);
         // One key past the batch tells whether this step ends the walk.
@@ -71,7 +78,6 @@ impl<T: Config> Pallet<T> {
         };
         let ended = holders.len() <= room;
         holders.truncate(room);
-        let lending = LendingParamsStore::<T>::get();
         let mut visits = 0u32;
         for who in holders {
             visits = visits.saturating_add(1);
@@ -98,15 +104,7 @@ impl<T: Config> Pallet<T> {
         lending: &LendingParams,
     ) -> u64 {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
-        Self::settle_interest(
-            netuid,
-            who,
-            &mut pos,
-            &custody,
-            record.at,
-            record.price,
-            lending,
-        );
+        Self::settle_interest(netuid, who, &mut pos, &custody, &record.sums, lending);
         let owed = value_floor(pos.q, record.price);
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
         let (paid, refund) = Self::pay_out(&custody, pot.as_ref(), owed, who);
@@ -126,6 +124,7 @@ impl<T: Config> Pallet<T> {
     /// defaulted shorts stays in the pool's issuance, which the cleanup removes with the pool.
     pub(crate) fn drop_subnet_records(netuid: NetUid) {
         DissolvingSubnets::<T>::remove(netuid);
+        DebtIndexes::<T>::remove(netuid);
         SyntheticOutstanding::<T>::remove(netuid);
         ResidualAlpha::<T>::remove(netuid);
         ShortProceedsTotal::<T>::remove(netuid);

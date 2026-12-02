@@ -13,7 +13,6 @@ use scale_info::TypeInfo;
 use sp_runtime::DispatchError;
 use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::{NetUid, Token};
-use subtensor_swap_interface::SwapHandler;
 
 use crate::{
     Config, Error, HolderPositions, IsShortingEnabled, LendingParamsStore, Pallet,
@@ -41,17 +40,15 @@ pub struct ParamsView<BlockNumber> {
 }
 
 /// One subnet as lending sees it.
-#[freeze_struct("adf1849fecf2d7b")]
+#[freeze_struct("935ea0c0bea01d54")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct MarketView {
     /// Live pool TAO (`SubnetTAO`), in rao.
     pub pool_tao: u64,
     /// Live pool alpha (`SubnetAlphaIn`), in rao.
     pub pool_alpha: u64,
-    /// The spot price.
+    /// The spot price of the pool.
     pub spot_price: Price,
-    /// The slow price `S`.
-    pub slow_price: Price,
     /// The alpha the open shorts owe, in rao.
     pub synthetic_outstanding: u64,
     /// Minted alpha that was not bought back, in rao.
@@ -82,9 +79,9 @@ pub struct PositionView<AccountId, BlockNumber> {
     pub position: Position<BlockNumber>,
     /// Its custody account.
     pub custody: AccountId,
-    /// Its debt at the slow price, `floor(q * S)`, in rao TAO.
+    /// Its debt value at the spot price, `floor(q * spot)`, in rao TAO.
     pub notional: u64,
-    /// The yearly rate it would be charged at now, in bps.
+    /// Its yearly rate at the spot price now, in bps.
     pub rate_bps: u32,
     /// The block at which it expires under the duration in force now.
     pub expires_at: BlockNumber,
@@ -96,9 +93,9 @@ pub struct PositionView<AccountId, BlockNumber> {
 pub struct OpenQuote {
     /// `P`: the TAO the sale of `q` would pay, in rao.
     pub proceeds: u64,
-    /// `floor(q * S)`: the short's size at the slow price, in rao TAO.
+    /// `floor(q * spot)`: the short's size at the spot price before its sale, in rao TAO.
     pub notional: u64,
-    /// The cover `M * max(P, q * S)`, in rao TAO.
+    /// The cover `M * max(P, q * spot)`, in rao TAO.
     pub cover: u64,
     /// The least collateral that meets the cover: `cover - P`, in rao TAO.
     pub min_collateral: u64,
@@ -151,10 +148,7 @@ impl<T: Config> Pallet<T> {
         Some(MarketView {
             pool_tao,
             pool_alpha: SubnetAlphaIn::<T>::get(netuid).to_u64(),
-            spot_price: <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price(
-                netuid.into(),
-            ),
-            slow_price: Self::slow_price(netuid),
+            spot_price: Self::spot_price(netuid),
             synthetic_outstanding: SyntheticOutstanding::<T>::get(netuid),
             residual_alpha: ResidualAlpha::<T>::get(netuid),
             short_proceeds_total,
@@ -174,14 +168,14 @@ impl<T: Config> Pallet<T> {
     ) -> Option<PositionView<T::AccountId, BlockNumberFor<T>>> {
         let position = Positions::<T>::get(netuid, who)?;
         let lending = LendingParamsStore::<T>::get();
-        let slow = Self::slow_price(netuid);
+        let spot = Self::spot_price(netuid);
         Some(PositionView {
             netuid,
             position,
             custody: Self::custody_of(who, netuid, position.opened_at),
-            notional: position.notional(slow),
+            notional: position.notional(spot),
             rate_bps: position.rate_bps(
-                slow,
+                spot,
                 Self::base_rate_bps(netuid, &lending),
                 lending.rate_cap_bps,
             ),
