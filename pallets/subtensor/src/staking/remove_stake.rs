@@ -600,30 +600,13 @@ impl<T: Config> Pallet<T> {
             return false;
         };
 
-        // The shares of the lending settlement that waited for weight are paid first, within
-        // the meter. Until all of them are paid this step does nothing else and is tried again.
-        if !Self::pay_deferred_settlement_shares(netuid, weight_meter) {
-            return false;
-        }
-
         // Check if there is enought weight to complete all the operations in this function
         // It is the maximum weight that can be consumed by the function. including all potential reads and writes.
-        // The lending records add two reads and five writes: the settled total, the payout
-        // progress taken here and the records `on_dissolve_done` drops.
-        let max_weight = T::DbWeight::get().reads_writes(22, 17);
+        let max_weight = T::DbWeight::get().reads_writes(20, 12);
         if !weight_meter.can_consume(max_weight) {
             return false;
         }
         weight_meter.consume(max_weight);
-        // The TAO the lending positions set apart for the stakers when they were settled. The
-        // stakers were paid their shares of it in `destroy_alpha_in_out_stakes_settle_stakes`
-        // and, for the shares that waited for weight, just above. What a failed transfer left
-        // unpaid is not the owner's: it stays out of the refund below and is recycled with the
-        // rest of the subnet account.
-        let lending_settled: TaoBalance = T::Lending::dissolution_settled_tao(netuid);
-        let (lending_paid, _) = DissolutionSettlementProgress::<T>::take(netuid);
-        let lending_unpaid: TaoBalance =
-            lending_settled.saturating_sub(TaoBalance::from(lending_paid));
         let owner_coldkey: T::AccountId = SubnetOwner::<T>::get(netuid);
         let lock_cost: TaoBalance = Self::get_subnet_locked_balance(netuid);
 
@@ -690,9 +673,8 @@ impl<T: Config> Pallet<T> {
             && let Some(subnet_account) = Self::get_subnet_account_id(netuid)
         {
             // Transfer maximum transferrable up to refund to owner
-            let transferrable = Self::get_coldkey_balance(&subnet_account)
-                .saturating_sub(protocol_tao_share)
-                .saturating_sub(lending_unpaid);
+            let transferrable =
+                Self::get_coldkey_balance(&subnet_account).saturating_sub(protocol_tao_share);
 
             distributed_tao_value_u128 = distributed_tao_value_u128.saturating_add(refund.into());
 
@@ -714,90 +696,11 @@ impl<T: Config> Pallet<T> {
             }
         }
 
-        // The lending records of the subnet have served the payout and the refund; drop them.
-        T::Lending::on_dissolve_done(netuid);
-
         status.subnet_total_alpha_value = None;
         status.subnet_distributed_tao = None;
         SubnetTAO::<T>::remove(netuid);
 
         true
-    }
-
-    /// Pays the shares of the lending settlement that
-    /// [`Self::destroy_alpha_in_out_stakes_settle_stakes`] deferred (`DissolutionSettlementOwed`):
-    /// one transfer per entry, each taken from the meter before it runs. Returns `false` if the
-    /// meter ran out; the entries that are left are paid by the next call. An entry is removed
-    /// when its transfer is tried, so no share is paid twice.
-    pub fn pay_deferred_settlement_shares(netuid: NetUid, weight_meter: &mut WeightMeter) -> bool {
-        // One entry: its read and its removal, its transfer (as the staker walk counts one),
-        // and the update of the paid total.
-        let per_share = T::DbWeight::get().reads_writes(13, 5);
-        let mut owed = DissolutionSettlementOwed::<T>::drain_prefix(netuid);
-        loop {
-            if !weight_meter.can_consume(per_share) {
-                return false;
-            }
-            let Some((coldkey, share)) = owed.next() else {
-                // The read that found no entry.
-                weight_meter.consume(T::DbWeight::get().reads(1));
-                return true;
-            };
-            weight_meter.consume(per_share);
-            if Self::transfer_tao_from_subnet(netuid, &coldkey, share.into()).is_ok() {
-                DissolutionSettlementProgress::<T>::mutate(netuid, |(paid, _)| {
-                    *paid = paid.saturating_add(share);
-                });
-            }
-        }
-    }
-
-    /// The alpha the dissolution total counts for the subnet itself, not for its stakers. Legacy
-    /// subnets keep the old dereg behavior and ignore `SubnetAlphaIn`; new subnets include it.
-    /// The total of [`Self::destroy_alpha_in_out_stakes_get_total_alpha_value`] is this plus the
-    /// stakers' alpha values.
-    pub fn dissolution_protocol_alpha_value(netuid: NetUid) -> u128 {
-        let reg_at: u64 = NetworkRegisteredAt::<T>::get(netuid);
-        let tao_in_refund_deployment_block: u64 = TaoInRefundDeploymentBlock::<T>::get();
-        if reg_at > tao_in_refund_deployment_block {
-            SubnetAlphaIn::<T>::get(netuid)
-                .saturating_add(SubnetProtocolAlpha::<T>::get(netuid))
-                .to_u64() as u128
-        } else {
-            SubnetProtocolAlpha::<T>::get(netuid).to_u64() as u128
-        }
-    }
-
-    /// Splits the lending settlement `total` over `stakers` (`(hotkey, coldkey, alpha value)`, in
-    /// walk order) out of `denominator`, the stakers' whole alpha value. The walk is cumulative:
-    /// `walked_before` is the value walked by the earlier chunks, and each staker's share is the
-    /// step of `floor(total * walked / denominator)` (capped at `total`) that its value adds. The
-    /// shares of all chunks add up to exactly `total` once the walk covers `denominator`, and
-    /// never exceed it. Returns the share per staker and the value walked after this chunk.
-    pub fn lending_settlement_shares(
-        total: u64,
-        denominator: u128,
-        walked_before: u128,
-        stakers: &[(T::AccountId, T::AccountId, u128)],
-    ) -> (Vec<(T::AccountId, u64)>, u128) {
-        let cumulative = |walked: u128| -> u64 {
-            let walked = walked.min(denominator);
-            let owed = u128::from(total)
-                .saturating_mul(walked)
-                .checked_div(denominator)
-                .unwrap_or_default();
-            owed.min(u128::from(total)) as u64
-        };
-        let mut walked = walked_before;
-        let mut paid_upto = cumulative(walked);
-        let mut shares = Vec::with_capacity(stakers.len());
-        for (_, cold, value) in stakers {
-            walked = walked.saturating_add(*value);
-            let next = cumulative(walked);
-            shares.push((cold.clone(), next.saturating_sub(paid_upto)));
-            paid_upto = next;
-        }
-        (shares, walked)
     }
 
     /// This function calculates the total alpha value for a subnet.
@@ -826,7 +729,19 @@ impl<T: Config> Pallet<T> {
         if let Some(value) = status.subnet_total_alpha_value {
             total_alpha_value_u128 = value;
         } else {
-            total_alpha_value_u128 = Self::dissolution_protocol_alpha_value(netuid);
+            let reg_at: u64 = NetworkRegisteredAt::<T>::get(netuid);
+            let tao_in_refund_deployment_block: u64 = TaoInRefundDeploymentBlock::<T>::get();
+
+            // Legacy subnets keep the old dereg behavior: ignore SubnetAlphaIn.
+            // New subnets include SubnetAlphaIn.
+            let protocol_alpha_value_u128: u128 = if reg_at > tao_in_refund_deployment_block {
+                SubnetAlphaIn::<T>::get(netuid)
+                    .saturating_add(SubnetProtocolAlpha::<T>::get(netuid))
+                    .to_u64() as u128
+            } else {
+                SubnetProtocolAlpha::<T>::get(netuid).to_u64() as u128
+            };
+            total_alpha_value_u128 = protocol_alpha_value_u128;
         }
 
         // Preserve the inbound cursor so a pass that only skips other-netuid rows (or
@@ -927,33 +842,10 @@ impl<T: Config> Pallet<T> {
 
         let mut hotkeys_in_subnet: Vec<T::AccountId> = Vec::new();
         let mut coldkeys = BTreeSet::<T::AccountId>::new();
-        // The coldkeys whose payout transfer the meter has reserved.
-        let mut reserved_coldkeys = BTreeSet::<T::AccountId>::new();
         let mut last_completed_key = last_key.clone();
         // Finish the current hotkey even if weight runs out mid-prefix; otherwise a fat
         // Alpha/AlphaV2 hotkey prefix livelocks dissolution across blocks.
         let mut exhausted = false;
-
-        // The lending settlement: the TAO the subnet's lending positions set apart for its
-        // stakers when they were settled. Its payout adds no transfer of its own: a staker's
-        // share of it is part of the one transfer the walk below reserves for each coldkey.
-        // What it does add per batch is taken from the meter here, before any staker is
-        // accepted into this batch: the lookup of the total, the stakers' part of the alpha
-        // total (up to four reads) and the progress entry (one read, one write). A batch that
-        // cannot take them does nothing and is tried again.
-        let lending_lookup = T::Lending::dissolution_settled_tao_weight();
-        if !weight_meter.can_consume(lending_lookup) {
-            return (false, last_completed_key);
-        }
-        weight_meter.consume(lending_lookup);
-        let lending_total: u64 = T::Lending::dissolution_settled_tao(netuid).into();
-        if lending_total > 0 {
-            let lending_progress = T::DbWeight::get().reads_writes(5, 1);
-            if !weight_meter.can_consume(lending_progress) {
-                return (false, last_completed_key);
-            }
-            weight_meter.consume(lending_progress);
-        }
 
         let iter = match last_key {
             Some(key) => TotalHotkeyAlpha::<T>::iter_from(key),
@@ -1010,8 +902,7 @@ impl<T: Config> Pallet<T> {
                     let mut need_to_consume_weight = w;
 
                     // if the coldkey is not in the set, we need to consume the weight for the transfer_tao_from_subnet function call
-                    let new_coldkey = !coldkeys.contains(&cold);
-                    if new_coldkey {
+                    if !coldkeys.contains(&cold) {
                         need_to_consume_weight =
                             need_to_consume_weight.saturating_add(weight_for_tansfer_tao);
                         coldkeys.insert(cold.clone());
@@ -1019,9 +910,6 @@ impl<T: Config> Pallet<T> {
 
                     if weight_meter.can_consume(need_to_consume_weight) {
                         weight_meter.consume(need_to_consume_weight);
-                        if new_coldkey {
-                            reserved_coldkeys.insert(cold.clone());
-                        }
                     } else {
                         exhausted = true;
                     }
@@ -1051,8 +939,6 @@ impl<T: Config> Pallet<T> {
             rem: u128,  // remainder for largest‑remainder method
         }
         let mut portions: Vec<Portion<_, _>> = Vec::with_capacity(stakers.len());
-        // The pot share of each coldkey of this batch.
-        let mut transfer_map = BTreeMap::<T::AccountId, TaoBalance>::new();
 
         // Pro‑rata distribution of the pot by α value (largest‑remainder),
         //    **credited directly to each staker's COLDKEY free balance**.
@@ -1095,6 +981,7 @@ impl<T: Config> Pallet<T> {
                 .collect::<Vec<_>>();
 
             // Aggregate the transfer amount for each coldkey
+            let mut transfer_map = BTreeMap::<T::AccountId, TaoBalance>::new();
             for p in portions {
                 if transfer_map.contains_key(&p.cold) {
                     transfer_map.insert(
@@ -1108,64 +995,14 @@ impl<T: Config> Pallet<T> {
                     transfer_map.insert(p.cold.clone(), p.share.into());
                 }
             }
-        }
 
-        // The lending settlement is not part of `SubnetTAO`, so the pot above is the pot of the
-        // same subnet with no lending. It goes to the stakers alone, by their alpha value over
-        // the stakers' total, so none of it reaches the protocol share or the owner refund.
-        let mut lending_map = BTreeMap::<T::AccountId, u64>::new();
-        let mut lending_progress: Option<(u64, u128)> = None;
-        if lending_total > 0 && !stakers.is_empty() {
-            let staker_alpha_value: u128 = total_alpha_value_u128
-                .saturating_sub(Self::dissolution_protocol_alpha_value(netuid));
-            let (paid_so_far, walked_so_far) = DissolutionSettlementProgress::<T>::get(netuid);
-            let (shares, walked) = Self::lending_settlement_shares(
-                lending_total,
-                staker_alpha_value,
-                walked_so_far,
-                &stakers,
-            );
-            for (cold, share) in shares {
-                if share > 0 {
-                    let entry = lending_map.entry(cold).or_insert(0);
-                    *entry = entry.saturating_add(share);
-                }
+            // Credit each share directly to coldkey free balance.
+            for transfer in transfer_map.iter() {
+                // Cannot fail the whole transaction if this transfer fails
+                distributed_tao_value_u128 = distributed_tao_value_u128
+                    .saturating_add(transfer.1.to_u128().unwrap_or(0_u128));
+                let _ = Self::transfer_tao_from_subnet(netuid, transfer.0, *transfer.1);
             }
-            lending_progress = Some((paid_so_far, walked));
-        }
-
-        // Credit each coldkey of this batch once: its pot share and, if the subnet has a
-        // lending settlement, its share of that in the same transfer. The settlement never
-        // causes a transfer whose weight the meter did not reserve: a coldkey with no pot
-        // share gets its settlement share here only if the walk reserved its transfer. If it
-        // did not, the share is recorded in `DissolutionSettlementOwed` and waits:
-        // `destroy_alpha_in_out_stakes` pays it within its own weight. A lack of weight
-        // delays a share and never drops it.
-        let mut lending_paid_now: u64 = 0;
-        for (cold, pot_share) in transfer_map.iter() {
-            // Cannot fail the whole transaction if this transfer fails
-            distributed_tao_value_u128 =
-                distributed_tao_value_u128.saturating_add(pot_share.to_u128().unwrap_or(0_u128));
-            let lending_share = lending_map.remove(cold).unwrap_or(0);
-            let amount = pot_share.saturating_add(lending_share.into());
-            if Self::transfer_tao_from_subnet(netuid, cold, amount).is_ok() {
-                lending_paid_now = lending_paid_now.saturating_add(lending_share);
-            }
-        }
-        for (cold, lending_share) in lending_map {
-            if !reserved_coldkeys.contains(&cold) {
-                DissolutionSettlementOwed::<T>::mutate(netuid, &cold, |owed| {
-                    *owed = owed.saturating_add(lending_share);
-                });
-            } else if Self::transfer_tao_from_subnet(netuid, &cold, lending_share.into()).is_ok() {
-                lending_paid_now = lending_paid_now.saturating_add(lending_share);
-            }
-        }
-        if let Some((paid_so_far, walked)) = lending_progress {
-            DissolutionSettlementProgress::<T>::insert(
-                netuid,
-                (paid_so_far.saturating_add(lending_paid_now), walked),
-            );
         }
 
         // ignore the weight for handling the final operation, we must set the correct status for the next run

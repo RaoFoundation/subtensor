@@ -82,14 +82,16 @@ impl ShortParams {
 }
 
 /// Long parameters (`set_long_params`).
-#[freeze_struct("ea58a6e82769e568")]
+#[freeze_struct("f74d1f01e3192018")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct LongParams {
-    /// Cover multiple `M` in bps: a long opens only with `sale(A) >= M * L`, with the sale
-    /// value of its collateral measured on the pool after its lift.
-    pub cover_bps: u32,
+    /// The dump cover in bps of the alpha count the cover check asks for: a long opens only
+    /// with `A + lifted alpha >= X * (1 - (1 - l)^(1 / w_alpha)) * dump_cover_bps / 10,000
+    /// + h` (`Pallet::dump_cover`). 10,000 is the amount that keeps the pool whole after a
+    /// dump of all the alpha there is. Zero turns the cover check off.
+    pub dump_cover_bps: u32,
     /// The lift cap in bps: the lifted TAO of a subnet's open longs may be at most this
     /// share of its live pool TAO, measured right after each open.
     pub max_long_share_bps: u32,
@@ -100,7 +102,7 @@ pub struct LongParams {
 impl Default for LongParams {
     fn default() -> Self {
         Self {
-            cover_bps: 40_000,
+            dump_cover_bps: 10_000,
             max_long_share_bps: 100,
             max_long_duration_blocks: 50_400,
         }
@@ -110,7 +112,7 @@ impl Default for LongParams {
 impl LongParams {
     /// Checks every bound of this group.
     pub fn validate(&self) -> Result<(), OutOfRange> {
-        ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)?;
+        ensure_range("dump_cover_bps", self.dump_cover_bps, 0, 100_000)?;
         ensure_range("max_long_share_bps", self.max_long_share_bps, 1, 10_000)?;
         ensure_range(
             "max_long_duration_blocks",
@@ -199,7 +201,7 @@ impl LendingParams {
 
 /// Per-block work budgets (`set_work_budgets`). Each is at least one and at most its hard
 /// maximum, a runtime constant set from the benchmarks.
-#[freeze_struct("260a341bc79f8075")]
+#[freeze_struct("909ec37c5b70be3e")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -209,21 +211,18 @@ pub struct WorkBudgets {
     pub max_charges_per_block: u32,
     /// Expiries `on_initialize` runs per block, of shorts and longs together.
     pub max_expiries_per_block: u32,
-    /// Positions one step of a dissolution settlement settles.
-    pub settlement_batch_size: u32,
 }
 
 impl Default for WorkBudgets {
     /// The launch budgets, from the benchmarks, each at its worst. 32 charges take about
     /// 98 ms: each one on a subnet of its own, a short that defaults or a long with its
     /// search at its limit. 16 expiries take about 89 ms: each one a long on a subnet of its
-    /// own (16 shorts take about 49 ms). A settlement step of 64 positions takes about 59 ms
-    /// of idle weight.
+    /// own (16 shorts take about 49 ms). The settlement of a dissolved subnet has no
+    /// budget: it runs whole in one block.
     fn default() -> Self {
         Self {
             max_charges_per_block: 32,
             max_expiries_per_block: 16,
-            settlement_batch_size: 64,
         }
     }
 }
@@ -243,12 +242,6 @@ impl WorkBudgets {
             self.max_expiries_per_block,
             1,
             u32::MAX,
-        )?;
-        ensure_range(
-            "settlement_batch_size",
-            self.settlement_batch_size,
-            1,
-            u32::MAX,
         )
     }
 
@@ -262,9 +255,6 @@ impl WorkBudgets {
             max_expiries_per_block: self
                 .max_expiries_per_block
                 .min(T::MaxExpiriesPerBlockLimit::get()),
-            settlement_batch_size: self
-                .settlement_batch_size
-                .min(T::MaxSettlementBatchLimit::get()),
         }
     }
 }

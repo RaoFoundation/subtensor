@@ -10,7 +10,7 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_noop, assert_ok, traits::Hooks};
+use frame_support::{assert_ok, traits::Hooks};
 use pallet_subtensor::{SubnetAlphaOutEmission, SubnetTAO};
 use pallet_subtensor_swap::FeeRate;
 use sp_core::U256;
@@ -18,28 +18,22 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Error, Event, LendingParamsStore, LongParamsStore, NextDue, TotalPositions,
-    WeightInfo,
+    DebtIndexes, Due, Event, LendingParamsStore, NextDue, TotalPositions, WeightInfo,
     longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{RATE_DEN, RateSums, accrue_long, rate_bps},
-    params::{LendingParams, LongParams, WorkBudgets},
+    params::{LendingParams, WorkBudgets},
 };
 
 fn author() -> U256 {
     U256::from(BLOCK_AUTHOR)
 }
 
-/// Opens a long for `who` whose collateral covers its lift once and no more: the least
-/// collateral whose sale pays `LIFT` on the pool the lift leaves.
+/// Opens a long for `who` whose collateral sells for its lift once and no more: the least
+/// collateral whose sale pays `LIFT` on the pool the lift leaves. The cover check would
+/// refuse it, so the check is off.
 fn open_thin_long(who: U256, netuid: NetUid) {
-    assert_ok!(Lending::set_long_params(
-        RuntimeOrigin::root(),
-        LongParams {
-            cover_bps: 10_000,
-            ..LongParamsStore::<Test>::get()
-        }
-    ));
-    let collateral = least_collateral_for(netuid, LIFT, LIFT);
+    uncover_longs();
+    let collateral = thin_collateral_for(netuid, LIFT);
     assert_ok!(open_long(who, netuid, LIFT, collateral));
 }
 
@@ -488,121 +482,185 @@ fn a_long_whose_collateral_cannot_be_sold_defaults_at_its_charge() {
     });
 }
 
-/// Makes the pool of `netuid` refuse an interest sale that its own simulation prices. At
-/// the lowest fee rate the swap fee of such a sale is below the existential deposit, and
-/// the block author has no account to receive it: the fee transfer fails, and the swap
-/// with it.
-fn refuse_interest_sales(netuid: NetUid) {
-    FeeRate::<Test>::insert(netuid, 1);
-    assert_ok!(Balances::force_set_balance(
-        RuntimeOrigin::root(),
-        author(),
-        TaoBalance::from(0)
-    ));
-    assert_eq!(balance(&author()), 0);
+/// The lift of a small long, as on the mainnet clone the dust bug was found on. One block
+/// of its interest at the base rate is 799 rao.
+const SMALL_LIFT: u64 = 21 * RAO / 2;
+
+fn open_small_long(who: U256, netuid: NetUid) {
+    assert_ok!(open_long(who, netuid, SMALL_LIFT, 1_000 * RAO));
 }
 
+// Regression (mainnet clone, spec 501, commit a8055f1f5): `close_long` failed with
+// `CloseInsolvent` in the block after the open and in the block after every interest
+// charge, and worked from two blocks on. The interest of one block sells a few thousand
+// rao of alpha. The swap fee of that sale is a few rao of alpha, which the pool does not
+// buy: they sell for less than one rao of TAO. The fee leg of the sale failed and took the
+// sale with it, so the close saw its interest unpaid. The fee alpha of such a sale now
+// goes into the pool with no TAO out, and the sale stands.
 #[test]
-fn a_charge_whose_sale_the_pool_refuses_waits_for_the_next_charge() {
+fn regression_a_close_one_block_after_the_open_pays_its_dust_interest() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        open_standard_long(alice(), netuid);
-        let opened = long(alice(), netuid).unwrap();
-        refuse_interest_sales(netuid);
-        // The collateral sells for far more than the interest of one interval.
-        let due = interest_at(LIFT, 2_000, 1_800);
-        assert!(sale(netuid, LONG_COLLATERAL) > 4 * LIFT - RAO);
-        let pool = (pool_tao(netuid), pool_alpha(netuid));
-        let issued = tao_issuance();
-        System::reset_events();
-        run_lending_to(1_801);
-        // The hook did not fail, and the long did not default: its collateral can pay.
-        // Nothing was sold and nothing was burned. The interest stays accrued, and the
-        // next charge is scheduled.
-        assert!(lending_events().is_empty());
-        let pos = long(alice(), netuid).unwrap();
-        assert_eq!(pos.collateral, LONG_COLLATERAL);
-        assert_eq!(pos.accrual, opened.accrual);
-        assert_eq!(pos.charge_at, 3_601);
-        assert!(Due::<Test>::contains_key(
-            3_601,
-            (Side::Long, netuid, alice())
-        ));
-        assert_eq!((pool_tao(netuid), pool_alpha(netuid)), pool);
-        assert_eq!(tao_issuance(), issued);
-        assert_invariants();
-
-        // A close in this state is refused, and changes nothing.
-        assert_noop!(
-            Lending::close_long(RuntimeOrigin::signed(alice()), netuid),
-            Error::<Test>::CloseInsolvent
+        open_small_long(alice(), netuid);
+        let due = interest_at(SMALL_LIFT, 2_000, 1);
+        assert_eq!(due, 799);
+        step_lending(1);
+        // The sale that pays it: its fee, sold on its own, pays no TAO at all.
+        let sell = least_alpha_for(netuid, 1_000 * RAO, due);
+        let fee = sell * 33 / 65_535;
+        assert!(
+            fee > 0 && sale(netuid, fee) == 0,
+            "{sell} sells with a fee of {fee}"
         );
 
-        // The author gets an account. The next charge pays the interest of both intervals.
-        fund(&author(), RAO);
+        let quote = Lending::quote_close_long(&alice(), netuid).expect("the close is quotable");
+        assert!(pays(quote.interest_burned, due));
         let issued = tao_issuance();
+        let alpha_issued = alpha_issuance(netuid);
+        let (pool, pool_a) = (pool_tao(netuid), pool_alpha(netuid));
+        let (held, staked) = (balance(&alice()), stake(alice(), netuid));
+        let author_held = balance(&author());
         System::reset_events();
-        run_lending_to(3_601);
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        assert_eq!(
+            lending_events().last(),
+            Some(&Event::LongClosed {
+                who: alice(),
+                netuid,
+                lifted_tao: SMALL_LIFT,
+                lifted_alpha: quote.lifted_alpha,
+                interest_burned: quote.interest_burned,
+                collateral_returned: 1_000 * RAO - quote.alpha_sold,
+            })
+        );
+        // The interest is burned, to the rao.
+        assert_eq!(tao_issuance(), issued - quote.interest_burned);
+        assert_eq!(pool_tao(netuid), pool + SMALL_LIFT - quote.interest_burned);
+        // All the alpha the sale took, its fee with it, is in the pool: the pool keeps the
+        // dust and the author gets none of it.
+        assert_eq!(
+            pool_alpha(netuid),
+            pool_a + quote.lifted_alpha + quote.alpha_sold
+        );
+        assert_eq!(alpha_issuance(netuid), alpha_issued);
+        assert_eq!(balance(&author()), author_held);
+        // The holder paid back the lift and has the rest of the collateral.
+        assert_eq!(balance(&alice()), held - SMALL_LIFT);
+        assert_eq!(
+            stake(alice(), netuid),
+            staked + 1_000 * RAO - quote.alpha_sold
+        );
+        assert!(long(alice(), netuid).is_none());
+        assert_invariants();
+    });
+}
+
+// Regression (the same bug): the close replayed block by block, after the open and after
+// a scheduled charge. It is quotable and it closes in every block, the first included.
+#[test]
+fn regression_a_close_works_in_every_block_after_the_open_and_after_a_charge() {
+    for after_charge in [false, true] {
+        for blocks in 1..=5u64 {
+            new_test_ext().execute_with(|| {
+                let netuid = long_subnet();
+                open_small_long(alice(), netuid);
+                if after_charge {
+                    System::reset_events();
+                    run_lending_to(1_801);
+                    assert_eq!(long_charges().len(), 1);
+                }
+                step_lending(blocks);
+                let due = interest_at(SMALL_LIFT, 2_000, blocks);
+                let quote = Lending::quote_close_long(&alice(), netuid);
+                assert!(
+                    quote.is_ok(),
+                    "{blocks} blocks, after a charge: {after_charge}: {quote:?}"
+                );
+                let burned = quote.unwrap().interest_burned;
+                assert!(pays(burned, due) || pays(burned, due + 1), "{burned}");
+                assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+                assert!(long(alice(), netuid).is_none());
+                assert_invariants();
+            });
+        }
+    }
+}
+
+// Regression (the same bug, on the scheduled path): with a charge in every block, each
+// charge is one block of interest. Each is paid and burned; none is skipped and none
+// defaults the long.
+#[test]
+fn regression_a_charge_of_one_block_of_interest_is_paid_and_burned() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert_ok!(Lending::set_lending_params(
+            RuntimeOrigin::root(),
+            LendingParams {
+                charge_interval_blocks: 1,
+                ..LendingParamsStore::<Test>::get()
+            }
+        ));
+        open_small_long(alice(), netuid);
+        let issued = tao_issuance();
+        let author_held = balance(&author());
+        System::reset_events();
+        run_lending_to(51);
         let charges = long_charges();
-        assert_eq!(charges.len(), 1);
-        assert!(pays(charges[0].1, 2 * due) || pays(charges[0].1, 2 * due + 1));
-        assert_eq!(tao_issuance(), issued - charges[0].1);
+        assert_eq!(lending_events().len(), 50);
+        assert_eq!(charges.len(), 50);
+        for (_, burned, alpha_sold, rate) in &charges {
+            assert!(pays(*burned, 799) || pays(*burned, 800), "{burned}");
+            assert!(*alpha_sold > 0);
+            assert_eq!(*rate, 2_000);
+        }
+        let burned: u64 = charges.iter().map(|charge| charge.1).sum();
+        let sold: u64 = charges.iter().map(|charge| charge.2).sum();
+        assert!(burned >= interest_at(SMALL_LIFT, 2_000, 50));
+        assert_eq!(tao_issuance(), issued - burned);
+        assert_eq!(balance(&author()), author_held);
         assert_eq!(
             long(alice(), netuid).unwrap().collateral,
-            LONG_COLLATERAL - charges[0].2
+            1_000 * RAO - sold
         );
         assert_invariants();
     });
 }
 
+// A fee that cannot reach the block author for another reason: at the lowest fee rate the
+// fee of an interest sale, in TAO, is below the existential deposit, and the author has no
+// account to receive it. The sale stands here too, and the pool keeps the fee alpha.
 #[test]
-fn an_expiry_whose_interest_sale_the_pool_refuses_counts_the_interest_as_unpaid() {
+fn an_interest_sale_whose_fee_the_author_cannot_receive_still_pays() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        assert_ok!(Lending::set_long_params(
+        open_standard_long(alice(), netuid);
+        FeeRate::<Test>::insert(netuid, 1);
+        assert_ok!(Balances::force_set_balance(
             RuntimeOrigin::root(),
-            LongParams {
-                max_long_duration_blocks: 7_200,
-                ..LongParamsStore::<Test>::get()
-            }
+            author(),
+            TaoBalance::from(0)
         ));
-        // A small long: the swap fee of all the interest of its life is below the
-        // existential deposit.
-        let (lift, collateral) = (10 * RAO, 500 * RAO);
-        assert_ok!(open_long(alice(), netuid, lift, collateral));
-        let opened = long(alice(), netuid).unwrap();
-        refuse_interest_sales(netuid);
-        let staked = stake(alice(), netuid);
+        let due = interest_at(LIFT, 2_000, 1_800);
+        let pool_a = pool_alpha(netuid);
         let issued = tao_issuance();
         System::reset_events();
-        run_lending_to(7_201);
-        // No charge could sell, and the sale of the expiry is refused too. The expiry owes
-        // the interest of the whole duration: it is unpaid, and the pool keeps collateral
-        // for it with the lifted TAO.
-        let due = interest_at(lift, 2_000, 7_200);
-        let events = lending_events();
-        assert_eq!(events.len(), 1);
-        let Event::LongExpired {
-            alpha_kept,
-            alpha_refunded,
-            unpaid_interest,
-            tao_burned,
-            ..
-        } = events[0].clone()
-        else {
-            panic!("the long expired");
-        };
-        assert_eq!((unpaid_interest, tao_burned), (due, 0));
-        assert_eq!(alpha_kept + alpha_refunded, collateral);
-        // The kept collateral is the least that sells for the lifted TAO and the interest,
-        // on the pool before the default's deposit.
-        let kept = with_reserves_lowered(netuid, 0, opened.lifted_alpha + alpha_kept, || {
-            least_alpha_for(netuid, collateral, lift + due)
-        });
-        assert_eq!(alpha_kept, kept);
-        assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
-        assert_eq!(tao_issuance(), issued);
-        assert!(long(alice(), netuid).is_none());
+        run_lending_to(1_801);
+        let charges = long_charges();
+        assert_eq!(charges.len(), 1);
+        let (_, burned, alpha_sold, _) = charges[0];
+        assert!(pays(burned, due));
+        // The fee, in TAO, is below what creates an account.
+        let fee = alpha_sold / 65_535;
+        assert!(fee > 0 && sale(netuid, fee) > 0 && sale(netuid, fee) < EXISTENTIAL_DEPOSIT);
+        assert_eq!(balance(&author()), 0);
+        assert_eq!(pool_alpha(netuid), pool_a + alpha_sold);
+        assert_eq!(tao_issuance(), issued - burned);
+        let pos = long(alice(), netuid).unwrap();
+        assert_eq!(pos.collateral, LONG_COLLATERAL - alpha_sold);
+        assert_eq!(pos.charge_at, 3_601);
+        // The close works in this state too.
+        step_lending(1);
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
         assert_invariants();
     });
 }
@@ -611,7 +669,6 @@ fn an_expiry_whose_interest_sale_the_pool_refuses_counts_the_interest_as_unpaid(
 fn charges_of_longs_and_shorts_share_one_budget() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        uncap(netuid);
         uncap_longs();
         assert_ok!(Lending::set_work_budgets(
             RuntimeOrigin::root(),

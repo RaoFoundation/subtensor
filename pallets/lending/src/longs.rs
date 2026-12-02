@@ -7,11 +7,18 @@
 //! not move. The holder gets `L`. A close puts back exactly what was lifted. The collateral
 //! is fixed at the open: there is no top-up and no withdrawal.
 //!
-//! The collateral is valued by what the pool would pay for it: `sale(A)`, the swap's own
-//! simulation of a sale, after price impact and fees ([`Pallet::sale_value`]). The cover of
-//! an open reads it on the pool as the lift leaves it, with the lifted TAO and alpha
-//! already out ([`Pallet::sale_value_after_lift`]). The interest rate and a default read it
-//! on the live pool, with the lift still out.
+//! The cover of an open counts alpha ([`Pallet::dump_cover`]): the collateral and the lifted
+//! alpha together must be at least the alpha that makes the pool whole if the lifted TAO
+//! never comes back and all the alpha there can be is sold into the pool, plus the alpha
+//! that pays the most interest the long can owe on that pool. A long that passes it cannot
+//! leave the pool worse off by a dump and a default, whatever the price does. The check
+//! reads no price and no sale value, so a pump before the open and a split of the long
+//! gain nothing.
+//!
+//! The collateral is valued by what the pool would pay for it only after the open:
+//! `sale(A)`, the swap's own simulation of a sale, after price impact and fees
+//! ([`Pallet::sale_value`]), on the live pool with the lift still out. The interest rate
+//! and a default read it.
 //!
 //! Interest. A long owes interest on `L`, in TAO, and pays it from its collateral. The base
 //! rate and the cap of every block count in full, from the subnet's rate sums (`interest`,
@@ -49,15 +56,18 @@ use frame_support::{
     },
 };
 use frame_system::pallet_prelude::BlockNumberFor;
-use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
+use pallet_subtensor::{SubnetAlphaIn, SubnetAlphaOutEmission, SubnetMechanism, SubnetTAO};
 use sp_runtime::DispatchError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
-    Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore, LongLiftTotal,
-    LongParamsStore, LongPositions, Pallet,
-    math::{RateSums, bisect_smallest, lifted_alpha, long_cover, smallest_input, within_share},
-    params::LendingParams,
+    Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, ShortParamsStore,
+    math::{
+        RateSums, bisect_smallest, dump_cover_alpha, interest_at_cap, lifted_alpha, mul_div_ceil,
+        smallest_input, value_floor, with_short_mints, within_share,
+    },
+    params::{LendingParams, LongParams},
     positions::FEE_DEN,
     types::{LongAccrual, LongPosition, Side},
 };
@@ -75,6 +85,13 @@ pub const MAX_ESTIMATE_PROBES: u32 = 6;
 /// to the amount: a bisection of the whole collateral, to one part in `2^10`.
 pub const MAX_BISECT_PROBES: u32 = 10;
 
+/// The basis-point denominator as `u64`.
+const BPS_U64: u64 = 10_000;
+
+/// The scale the short share goes through the pool's power function at: the function takes
+/// reserves, and a reserve of ten thousand rao would lose precision.
+const POWER_SCALE: u64 = 1_000_000_000_000;
+
 /// The most swap simulations one search runs: both of its limits.
 pub const MAX_PROBES_PER_SEARCH: u32 = MAX_ESTIMATE_PROBES + MAX_BISECT_PROBES;
 
@@ -89,10 +106,32 @@ pub const MAX_EXPIRY_PROBES: u32 = 2 * MAX_PROBES_PER_SEARCH;
 pub struct Lift {
     /// The alpha lifted with `L`: `floor(L * R / T)`.
     pub lifted_alpha: u64,
-    /// `sale(A)`: what the pool would pay for the collateral once the lift is out of it.
-    pub sale_value: u64,
-    /// The cover `M * L`, rounded up; `None` if it does not fit `u64`.
-    pub cover: Option<u64>,
+    /// The alpha the collateral and the lifted alpha together must reach
+    /// ([`Pallet::dump_cover`]). Zero when the cover check is off. `None` if no amount of
+    /// alpha covers this lift.
+    pub required_alpha: Option<u64>,
+}
+
+impl Lift {
+    /// Whether `collateral` covers this lift.
+    #[must_use]
+    pub fn is_covered_by(&self, collateral: u64) -> bool {
+        self.required_alpha
+            .is_some_and(|required| collateral.saturating_add(self.lifted_alpha) >= required)
+    }
+}
+
+/// The pool an open of a long is checked on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LiftedPool {
+    /// `T`: the pool TAO before the lift.
+    pub tao: u64,
+    /// `R`: the pool alpha before the lift.
+    pub alpha: u64,
+    /// `L`: the TAO the open lifts.
+    pub lifted_tao: u64,
+    /// The alpha the open lifts with it.
+    pub lifted_alpha: u64,
 }
 
 /// What settling the accrued interest of a long did.
@@ -142,25 +181,6 @@ impl<T: Config> Pallet<T> {
         pallet_subtensor::Pallet::<T>::lending_sim_sell(netuid, AlphaBalance::from(alpha)).to_u64()
     }
 
-    /// `sale(A)` at an open: the TAO a sale of `alpha` would pay on the pool of `netuid` as a
-    /// lift of `lifted_tao` and `lifted_alpha` leaves it, by the swap's own simulation. The
-    /// pool is not changed.
-    #[must_use]
-    pub fn sale_value_after_lift(
-        netuid: NetUid,
-        lifted_tao: u64,
-        lifted_alpha: u64,
-        alpha: u64,
-    ) -> u64 {
-        pallet_subtensor::Pallet::<T>::lending_sim_sell_after_lift(
-            netuid,
-            TaoBalance::from(lifted_tao),
-            AlphaBalance::from(lifted_alpha),
-            AlphaBalance::from(alpha),
-        )
-        .to_u64()
-    }
-
     /// Checks 1 to 3 of an open of a long: longing is on, the subnet is not being dissolved
     /// and it is in the emission set.
     pub(crate) fn ensure_long_open_allowed(netuid: NetUid) -> DispatchResult {
@@ -176,10 +196,107 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Checks 5 to 7 of an open of a long, and the amounts check 8 reads: the size, what the
-    /// lift leaves in the pool, the minimum size and the lift cap, in that order. Reads
-    /// only: nothing is lifted here. The sale value is the one of the pool after the lift,
-    /// by a simulation that removes the lifted TAO and alpha and is rolled back.
+    /// `X`: the alpha that can reach the pool of `netuid` while a long opened now is open.
+    ///
+    /// `X = (issuance + max_long_duration_blocks * SubnetAlphaOutEmission) * (1 + s_max)`.
+    ///
+    /// - The issuance is the chain's own count: `SubnetAlphaIn + SubnetAlphaOut`, and the
+    ///   alpha the swap keeps in its reservoir. `SubnetProtocolAlpha` is not added: the
+    ///   protocol buys its alpha out of the pool, which already puts it in
+    ///   `SubnetAlphaOut`.
+    /// - The emission is what the coinbase emitted outside the pool in the last block,
+    ///   for every block of the longest life of a long.
+    /// - `1 + s_max` is the most the shorts can add. The proceeds of the open shorts are
+    ///   at most the share `s` of the pool TAO their sales leave (`max_short_share_bps`).
+    ///   A sale that takes the share `s / (1 + s)` of the pool's TAO adds
+    ///   `(1 + s)^(w_tao / w_alpha) - 1` of the pool's alpha, and the pool holds at most
+    ///   all the alpha there is. On an even pool `s_max = s`.
+    ///
+    /// `None` if it does not fit.
+    #[must_use]
+    pub fn dumpable_alpha(netuid: NetUid, long: &LongParams) -> Option<u128> {
+        let issuance =
+            u128::from(pallet_subtensor::Pallet::<T>::get_alpha_issuance(netuid).to_u64());
+        let emitted = u128::from(SubnetAlphaOutEmission::<T>::get(netuid).to_u64())
+            .checked_mul(u128::from(long.max_long_duration_blocks))?;
+        // `(1 / (1 + s))^(w_tao / w_alpha)`, as the pool's own power function gives it.
+        let short_share = u64::from(ShortParamsStore::<T>::get().max_short_share_bps);
+        let shrink = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid).exp_quote_base(
+            BPS_U64.saturating_mul(POWER_SCALE),
+            short_share.saturating_mul(POWER_SCALE),
+        );
+        with_short_mints(issuance.checked_add(emitted)?, shrink)
+    }
+
+    /// The dump cover of an open (spec section 4): the alpha count that `collateral` and
+    /// the lifted alpha together must reach.
+    ///
+    /// `required = ceil(X * (1 - (1 - l)^(1 / w_alpha)) * dump_cover_bps / 10,000) + h`
+    ///
+    /// - `l = L / T`, with `T` the pool TAO before the lift, and `w_alpha` the pool's alpha
+    ///   weight. On an even pool the factor is `2l - l^2`.
+    /// - `X` is [`Self::dumpable_alpha`].
+    /// - `h` is the interest headroom: the alpha whose sale raises the most interest the
+    ///   long can owe (`L` at `rate_cap_bps` for `max_long_duration_blocks`) on the pool as
+    ///   it would be with all the alpha but this long's in it, `X - (A + lifted alpha)`.
+    ///   The swap fee of that sale is in it.
+    ///
+    /// Everything is rounded up, in the pool's favour. Zero when `dump_cover_bps` is zero:
+    /// the check is off. `None` if no amount covers the lift: the dumped pool could not pay
+    /// the interest at any size of sale, or an amount does not fit.
+    #[must_use]
+    pub fn dump_cover(
+        netuid: NetUid,
+        pool: &LiftedPool,
+        collateral: u64,
+        long: &LongParams,
+        lending: &LendingParams,
+    ) -> Option<u64> {
+        if long.dump_cover_bps == 0 {
+            return Some(0);
+        }
+        let balancer = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid);
+        let supply = Self::dumpable_alpha(netuid, long)?;
+        let tao_left = pool.tao.checked_sub(pool.lifted_tao)?;
+        let alpha_left = pool.alpha.checked_sub(pool.lifted_alpha)?;
+        // `(1 - l)^(w_tao / w_alpha)`.
+        let shrink = balancer.exp_quote_base(tao_left, pool.lifted_tao);
+        let dump = dump_cover_alpha(
+            supply,
+            pool.tao,
+            pool.lifted_tao,
+            shrink,
+            long.dump_cover_bps,
+        )?;
+
+        // The pool after a dump of all the alpha but this long's: its alpha, and the TAO
+        // the pool's invariant leaves it, rounded down.
+        let locked = collateral.saturating_add(pool.lifted_alpha);
+        let dumped_alpha = u64::try_from(supply.saturating_sub(u128::from(locked)))
+            .ok()?
+            .max(alpha_left);
+        let squeeze = balancer.exp_base_quote(alpha_left, dumped_alpha.saturating_sub(alpha_left));
+        let dumped_tao = value_floor(tao_left, squeeze);
+        let interest = interest_at_cap(
+            pool.lifted_tao,
+            lending.rate_cap_bps,
+            long.max_long_duration_blocks,
+        )?;
+        if interest >= dumped_tao {
+            return None;
+        }
+        let net = balancer.get_base_needed_for_quote(dumped_tao, dumped_alpha, interest);
+        let fee = u128::from(pallet_subtensor_swap::FeeRate::<T>::get(netuid));
+        let keep = FEE_DEN.saturating_sub(fee).max(1);
+        let headroom = u64::try_from(mul_div_ceil(u128::from(net), FEE_DEN, keep)?)
+            .ok()?
+            .checked_add(1)?;
+        dump.checked_add(headroom)
+    }
+
+    /// Checks 5 to 7 of an open of a long, and the amount check 8 reads: the size, what the
+    /// lift leaves in the pool, the minimum size and the lift cap, in that order, and then
+    /// the dump cover of the lift. Reads only: nothing is lifted here.
     pub(crate) fn check_lift(
         netuid: NetUid,
         lifted_tao: u64,
@@ -207,10 +324,15 @@ impl<T: Config> Pallet<T> {
             within_share(lift_total, pool_tao_after, long.max_long_share_bps),
             Error::<T>::LongInterestCapExceeded
         );
+        let pool = LiftedPool {
+            tao: pool_tao,
+            alpha: pool_alpha,
+            lifted_tao,
+            lifted_alpha,
+        };
         Ok(Lift {
             lifted_alpha,
-            sale_value: Self::sale_value_after_lift(netuid, lifted_tao, lifted_alpha, collateral),
-            cover: long_cover(lifted_tao, long.cover_bps),
+            required_alpha: Self::dump_cover(netuid, &pool, collateral, &long, &lending),
         })
     }
 
@@ -219,6 +341,18 @@ impl<T: Config> Pallet<T> {
         Self::set_book::<LongLiftTotal<T>>(
             netuid,
             LongLiftTotal::<T>::get(netuid).saturating_sub(lifted),
+        );
+    }
+
+    /// Takes `alpha` out of the collateral total of `netuid`: collateral that an interest
+    /// sale sold, or that left a long that ended.
+    pub(crate) fn lower_collateral_total(netuid: NetUid, alpha: u64) {
+        if alpha == 0 {
+            return;
+        }
+        Self::set_book::<LongCollateralTotal<T>>(
+            netuid,
+            LongCollateralTotal::<T>::get(netuid).saturating_sub(alpha),
         );
     }
 
@@ -324,6 +458,7 @@ impl<T: Config> Pallet<T> {
         let sell = Self::alpha_to_raise(netuid, pos.collateral, worth, due);
         let (alpha_sold, burned) = Self::sell_and_burn(netuid, sell);
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
+        Self::lower_collateral_total(netuid, alpha_sold);
         if alpha_sold > 0 {
             Self::deposit_event(Event::LongInterestCharged {
                 who: who.clone(),
@@ -344,12 +479,14 @@ impl<T: Config> Pallet<T> {
 
     /// Removes every record of a long that ended (a close, a default, an expiry or a
     /// dissolution settlement): the position, its scheduled charge, its expiry entry, the
-    /// holder's entry and the count, and takes its lifted TAO off the subnet's lift total.
-    /// Moves no funds and no alpha.
+    /// holder's entry and the count, and takes its lifted TAO off the subnet's lift total
+    /// and the collateral it still held off the collateral total. Moves no funds and no
+    /// alpha.
     pub(crate) fn retire_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         LongPositions::<T>::remove(netuid, who);
         Self::drop_position_records(Side::Long, netuid, who, pos.charge_at, pos.opened_at);
         Self::lower_lift_total(netuid, pos.lifted_tao);
+        Self::lower_collateral_total(netuid, pos.collateral);
         Self::drop_idle_debt_index(netuid);
     }
 
@@ -486,10 +623,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::TooManyPositions
         );
         let lift = Self::check_lift(netuid, lifted_tao, collateral)?;
-        ensure!(
-            lift.cover.is_some_and(|cover| lift.sale_value >= cover),
-            Error::<T>::CoverageNotMet
-        );
+        ensure!(lift.is_covered_by(collateral), Error::<T>::CoverageNotMet);
         ensure!(
             pallet_subtensor::Pallet::<T>::get_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey, who, netuid
@@ -533,6 +667,12 @@ impl<T: Config> Pallet<T> {
             netuid,
             LongLiftTotal::<T>::get(netuid)
                 .checked_add(lifted_tao)
+                .ok_or(Error::<T>::Overflow)?,
+        );
+        LongCollateralTotal::<T>::insert(
+            netuid,
+            LongCollateralTotal::<T>::get(netuid)
+                .checked_add(collateral)
                 .ok_or(Error::<T>::Overflow)?,
         );
         Self::deposit_event(Event::LongOpened {

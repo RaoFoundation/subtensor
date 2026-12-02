@@ -1,7 +1,7 @@
 //! What lending reads and runs in this pallet (`staking::lending`): the two swap legs of a
-//! short, the lift, the sale value and the collateral of a long, the staker yield, the
-//! emission-set and dissolution predicates, the split of a dissolved subnet's lending
-//! payments over its stakers, and the hooks of a runtime with no lending.
+//! short, the lift, the sale value, the interest sale and the collateral of a long, the
+//! staker yield, the emission-set and dissolution predicates, the stakers of a dissolved
+//! subnet as its cleanup counts them, and the hooks of a runtime with no lending.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -19,7 +19,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 use subtensor_swap_interface::{Order, SwapHandler};
 
 use super::mock::*;
-use crate::*;
+use crate::{subnets::dissolution::DissolveCleanupStatus, *};
 
 const RAO: u64 = 1_000_000_000;
 const POOL_TAO: u64 = 50_000 * RAO;
@@ -341,93 +341,155 @@ fn a_subnet_is_dissolving_from_its_flag_to_the_end_of_its_cleanup() {
             run_block_idle();
         }
         assert!(!SubtensorModule::lending_is_dissolving(netuid));
-        // The cleanup leaves no trace of a settlement the subnet never had.
-        assert!(!DissolutionSettlementProgress::<Test>::contains_key(netuid));
-        assert_eq!(
-            DissolutionSettlementOwed::<Test>::iter_prefix(netuid).count(),
-            0
-        );
     });
 }
 
-/// One staker of a settlement split: its hotkey, its coldkey and its alpha value.
-fn staker(index: u64, value: u128) -> (U256, U256, u128) {
-    (U256::from(1_000 + index), U256::from(2_000 + index), value)
-}
-
-#[test]
-fn settlement_shares_follow_the_alpha_values_and_add_up_to_the_total() {
-    let stakers = [staker(0, 100), staker(1, 300), staker(2, 600)];
-    let (shares, walked) = SubtensorModule::lending_settlement_shares(1_000, 1_000, 0, &stakers);
-    assert_eq!(walked, 1_000);
-    assert_eq!(
-        shares,
-        vec![
-            (U256::from(2_000), 100),
-            (U256::from(2_001), 300),
-            (U256::from(2_002), 600)
-        ]
+/// The alpha total the cleanup of `netuid` counts, by the cleanup's own walk.
+fn counted_by_the_cleanup(netuid: NetUid) -> u128 {
+    let mut status = DissolveCleanupStatus::new(netuid);
+    let (counted, _) = SubtensorModule::destroy_alpha_in_out_stakes_get_total_alpha_value(
+        netuid,
+        &mut WeightMeter::new(),
+        None,
+        &mut status,
     );
-
-    // Rounding: three equal stakers of 100 rao get 33, 33 and 34. Nothing is lost.
-    let equal = [staker(0, 1), staker(1, 1), staker(2, 1)];
-    let (shares, _) = SubtensorModule::lending_settlement_shares(100, 3, 0, &equal);
-    let amounts: Vec<u64> = shares.iter().map(|(_, share)| *share).collect();
-    assert_eq!(amounts, vec![33, 33, 34]);
-
-    // No stakers' value: nothing is paid, and nothing divides by zero.
-    let (shares, _) = SubtensorModule::lending_settlement_shares(100, 0, 0, &equal);
-    assert!(shares.iter().all(|(_, share)| *share == 0));
-
-    // A walk that covers more than the denominator never pays more than the total.
-    let (shares, _) = SubtensorModule::lending_settlement_shares(100, 2, 0, &equal);
-    assert_eq!(shares.iter().map(|(_, share)| *share).sum::<u64>(), 100);
+    assert!(counted);
+    status.subnet_total_alpha_value.expect("the walk ended")
 }
 
 #[test]
-fn settlement_shares_are_the_same_in_one_chunk_or_many() {
-    // A small deterministic generator (xorshift), so the test repeats exactly.
-    let mut state = 0x2545_F491_4F6C_DD1Du64;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
-    for _ in 0..500 {
-        let count = 1 + (next() % 40) as usize;
-        let stakers: Vec<(U256, U256, u128)> = (0..count)
-            .map(|index| staker(index as u64, u128::from(next() % 1_000_000_000_000)))
-            .collect();
-        let denominator: u128 = stakers.iter().map(|(_, _, value)| value).sum();
-        let total = next() % (1_000_000 * RAO);
+fn the_stakers_of_a_dissolution_are_the_ones_the_cleanup_counts() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let other = add_dynamic_network(&U256::from(3), &U256::from(4));
+        let stake = |hotkey: u64, coldkey: u64, on: NetUid, alpha: u64| {
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &U256::from(hotkey),
+                &U256::from(coldkey),
+                on,
+                AlphaBalance::from(alpha),
+            );
+        };
+        // Three coldkeys on two hotkeys. Coldkey 7,001 stakes on both hotkeys; hotkey 6,001
+        // also carries stake of another subnet.
+        stake(6_001, 7_001, netuid, 100 * RAO);
+        stake(6_001, 7_002, netuid, 250 * RAO);
+        stake(6_002, 7_001, netuid, 40 * RAO);
+        stake(6_002, 7_003, netuid, 7);
+        stake(6_001, 7_002, other, 900 * RAO);
+        stake(6_003, 7_009, other, 5 * RAO);
+        SubnetProtocolAlpha::<Test>::insert(netuid, AlphaBalance::from(33 * RAO));
+        let root = sp_io::storage::root(sp_runtime::StateVersion::V1);
 
-        let (whole, walked_whole) =
-            SubtensorModule::lending_settlement_shares(total, denominator, 0, &stakers);
-        // The shares add up to the whole payment, to the rao.
-        let paid: u64 = whole.iter().map(|(_, share)| *share).sum();
-        assert_eq!(paid, if denominator == 0 { 0 } else { total });
-        // Each share is the staker's pro-rata part, within one rao.
-        for ((_, share), (_, _, value)) in whole.iter().zip(&stakers) {
-            if denominator > 0 {
-                let exact = u128::from(total) * value / denominator;
-                assert!(u128::from(*share).abs_diff(exact) <= 1);
+        let stakers = SubtensorModule::lending_dissolution_stakers(netuid);
+
+        // The walk reads only.
+        assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), root);
+        // One entry for each coldkey, ordered by coldkey, with its value over all its
+        // hotkeys.
+        let value = |hotkey: u64, coldkey: u64| {
+            u128::from(
+                SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                    &U256::from(hotkey),
+                    &U256::from(coldkey),
+                    netuid,
+                )
+                .to_u64(),
+            )
+        };
+        assert_eq!(
+            stakers.values,
+            vec![
+                (U256::from(7_001), value(6_001, 7_001) + value(6_002, 7_001)),
+                (U256::from(7_002), value(6_001, 7_002)),
+                (U256::from(7_003), value(6_002, 7_003)),
+            ]
+        );
+        assert_eq!(
+            stakers.staked,
+            stakers.values.iter().map(|(_, value)| value).sum::<u128>()
+        );
+        assert!(stakers.staked > 389 * u128::from(RAO));
+        // The total is the one the cleanup counts and splits the pot over.
+        assert_eq!(
+            stakers.staked + stakers.protocol,
+            counted_by_the_cleanup(netuid)
+        );
+        // The four stake rows of the subnet, and the other rows the walk read: every hotkey
+        // total of the chain (two hotkeys on this subnet, two on the other, and the totals
+        // the registrations made), and the other subnet's stake under a hotkey of this one.
+        assert_eq!(stakers.stake_rows, 4);
+        assert_eq!(
+            stakers.other_rows,
+            TotalHotkeyAlpha::<Test>::iter().count() as u64 + 1
+        );
+        assert!(stakers.other_rows >= 5, "{}", stakers.other_rows);
+
+        // A newer subnet counts the pool's own alpha with the protocol's; a legacy subnet
+        // counts the protocol's alone. The cleanup does the same.
+        let pool_alpha = u128::from(SubnetAlphaIn::<Test>::get(netuid).to_u64());
+        let protocol = 33 * u128::from(RAO);
+        let newer =
+            NetworkRegisteredAt::<Test>::get(netuid) > TaoInRefundDeploymentBlock::<Test>::get();
+        assert_eq!(
+            stakers.protocol,
+            if newer {
+                pool_alpha + protocol
+            } else {
+                protocol
             }
-        }
+        );
+        TaoInRefundDeploymentBlock::<Test>::put(if newer {
+            NetworkRegisteredAt::<Test>::get(netuid)
+        } else {
+            0
+        });
+        let flipped = SubtensorModule::lending_dissolution_stakers(netuid);
+        assert_eq!(
+            flipped.protocol,
+            if newer {
+                protocol
+            } else {
+                pool_alpha + protocol
+            }
+        );
+        assert_eq!(
+            flipped.staked + flipped.protocol,
+            counted_by_the_cleanup(netuid)
+        );
 
-        // The same walk in chunks, as the cleanup runs it across blocks.
-        let chunk = 1 + (next() % 7) as usize;
-        let mut walked = 0u128;
-        let mut chunked = Vec::new();
-        for part in stakers.chunks(chunk) {
-            let (shares, after) =
-                SubtensorModule::lending_settlement_shares(total, denominator, walked, part);
-            chunked.extend(shares);
-            walked = after;
-        }
-        assert_eq!(chunked, whole);
-        assert_eq!(walked, walked_whole);
-    }
+        // A subnet with no staker lists none.
+        let empty = SubtensorModule::lending_dissolution_stakers(NetUid::from(99));
+        assert!(empty.values.is_empty());
+        assert_eq!((empty.staked, empty.protocol, empty.stake_rows), (0, 0, 0));
+    });
+}
+
+#[test]
+fn a_weight_charged_in_full_is_counted_whatever_room_the_meter_has() {
+    let unit = Weight::from_parts(1_000, 100);
+    // A weight that fits is consumed as any weight is.
+    let mut meter = WeightMeter::with_limit(unit.saturating_mul(10));
+    meter.consume(unit);
+    SubtensorModule::charge_in_full(&mut meter, unit.saturating_mul(4));
+    assert_eq!(meter.consumed(), unit.saturating_mul(5));
+    assert_eq!(meter.remaining(), unit.saturating_mul(5));
+    // A weight that does not fit is counted in full: the meter comes out full, with all of
+    // it consumed, and takes nothing more.
+    SubtensorModule::charge_in_full(&mut meter, unit.saturating_mul(30));
+    assert_eq!(meter.consumed(), unit.saturating_mul(35));
+    assert_eq!(meter.remaining(), Weight::zero());
+    assert!(!meter.can_consume(Weight::from_parts(1, 0)));
+    assert!(!meter.can_consume(Weight::from_parts(0, 1)));
+    // Only one of the two parts is short: both are still counted in full.
+    let mut meter = WeightMeter::with_limit(Weight::from_parts(1_000, 1_000));
+    SubtensorModule::charge_in_full(&mut meter, Weight::from_parts(5_000, 10));
+    assert_eq!(meter.consumed(), Weight::from_parts(5_000, 10));
+    assert!(!meter.can_consume(Weight::from_parts(1, 0)));
+    // A weight of nothing changes nothing.
+    let mut meter = WeightMeter::with_limit(unit);
+    SubtensorModule::charge_in_full(&mut meter, Weight::zero());
+    assert_eq!(meter.consumed(), Weight::zero());
 }
 
 #[test]
@@ -448,21 +510,10 @@ fn a_runtime_with_no_lending_admits_every_swap_and_settles_nothing() {
         <() as LendingInterface<U256>>::coldkey_swap_weight(),
         Weight::zero()
     );
-    let mut meter = WeightMeter::with_limit(Weight::from_parts(1_000, 1_000));
-    assert!(<() as LendingInterface<U256>>::on_dissolve(
-        NetUid::from(1),
-        &mut meter
-    ));
-    assert_eq!(meter.consumed(), Weight::zero());
     assert_eq!(
-        <() as LendingInterface<U256>>::dissolution_settled_tao(NetUid::from(1)),
-        TaoBalance::ZERO
-    );
-    assert_eq!(
-        <() as LendingInterface<U256>>::dissolution_settled_tao_weight(),
+        <() as LendingInterface<U256>>::on_dissolve(NetUid::from(1)),
         Weight::zero()
     );
-    <() as LendingInterface<U256>>::on_dissolve_done(NetUid::from(1));
 }
 
 /// Gives the trader `alpha` of stake on a hotkey it owns, counted outside the pool.
@@ -755,60 +806,6 @@ fn a_return_to_a_hotkey_that_was_removed_makes_it_the_holders_again() {
 }
 
 #[test]
-fn the_sale_value_after_a_lift_is_the_quote_on_the_thinner_pool_and_changes_nothing() {
-    new_test_ext(1).execute_with(|| {
-        let netuid = pool_subnet();
-        let (tao, lifted) = (5_000 * RAO, 50_000 * RAO);
-        let alpha = 300_000 * RAO;
-        let before = (
-            pool(netuid),
-            issuance(netuid),
-            SubnetAlphaOut::<Test>::get(netuid),
-            balance(&subnet_account(netuid)),
-        );
-        let on_the_pool_now = quote_sell(netuid, alpha);
-        let after_lift = SubtensorModule::lending_sim_sell_after_lift(
-            netuid,
-            TaoBalance::from(tao),
-            AlphaBalance::from(lifted),
-            AlphaBalance::from(alpha),
-        )
-        .to_u64();
-        // The simulation changed nothing.
-        assert_eq!(
-            before,
-            (
-                pool(netuid),
-                issuance(netuid),
-                SubnetAlphaOut::<Test>::get(netuid),
-                balance(&subnet_account(netuid)),
-            )
-        );
-        // The thinner pool pays less for the same alpha.
-        assert!(after_lift < on_the_pool_now);
-        // It is the swap's quote on the pool the lift leaves.
-        assert_ok!(SubtensorModule::lending_lift(
-            netuid,
-            &trader(),
-            TaoBalance::from(tao),
-            AlphaBalance::from(lifted)
-        ));
-        assert_eq!(quote_sell(netuid, alpha), after_lift);
-        // A lift of nothing is the pool as it is.
-        assert_eq!(
-            SubtensorModule::lending_sim_sell_after_lift(
-                netuid,
-                TaoBalance::ZERO,
-                AlphaBalance::ZERO,
-                AlphaBalance::from(alpha),
-            )
-            .to_u64(),
-            after_lift
-        );
-    });
-}
-
-#[test]
 fn an_interest_sale_moves_alpha_from_outside_into_the_pool_and_leaves_its_tao_to_burn() {
     new_test_ext(1).execute_with(|| {
         let netuid = pool_subnet();
@@ -850,7 +847,60 @@ fn an_interest_sale_moves_alpha_from_outside_into_the_pool_and_leaves_its_tao_to
             Ok((AlphaBalance::ZERO, TaoBalance::ZERO))
         );
         assert_eq!((pool(netuid), issuance(netuid)), before);
-        // A subnet that does not exist sells nothing.
-        assert!(SubtensorModule::lending_sell(NetUid::from(77), AlphaBalance::from(RAO)).is_err());
+        // A subnet that does not exist sells nothing, and nothing changes.
+        let root = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_noop!(
+            SubtensorModule::lending_sell(NetUid::from(77), AlphaBalance::from(RAO)),
+            Error::<Test>::SubnetNotExists
+        );
+        assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), root);
+    });
+}
+
+// The swap fee of a small interest sale is a few rao of alpha. Sold on their own for the
+// block author they buy no TAO, and the pool refuses a swap that pays nothing. The sale
+// stands: the fee alpha goes into the pool's reserve with no TAO out.
+#[test]
+fn an_interest_sale_whose_fee_buys_no_tao_stands_and_the_pool_keeps_the_fee() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        pallet_subtensor_swap::FeeRate::<Test>::insert(netuid, 33);
+        // About 800 rao of TAO: the interest of one block of a small long.
+        let alpha = 8_000;
+        let fee = alpha * 33 / 65_535;
+        assert!(fee > 0);
+        assert_eq!(
+            SubtensorModule::lending_sim_sell(netuid, AlphaBalance::from(fee)),
+            TaoBalance::ZERO
+        );
+        // The fee leg alone fails, as it did for the whole sale before.
+        assert!(
+            SubtensorModule::settle_alpha_fee_to_author(netuid, AlphaBalance::from(fee)).is_err()
+        );
+        let issued = issuance(netuid);
+        let outside = SubnetAlphaOut::<Test>::get(netuid).to_u64();
+        let (tao, reserve) = pool(netuid);
+        let held = balance(&subnet_account(netuid));
+        let author_before = balance(&author());
+        let quoted = quote_sell(netuid, alpha);
+        assert!(quoted > 700 && quoted < 800);
+
+        let (sold, paid) = SubtensorModule::lending_sell(netuid, AlphaBalance::from(alpha))
+            .expect("the sale stands");
+
+        assert_eq!((sold.to_u64(), paid.to_u64()), (alpha, quoted));
+        // All the alpha, the fee with it, went from outside the pool into its reserve.
+        assert_eq!(issuance(netuid), issued);
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid).to_u64(),
+            outside - alpha
+        );
+        let (tao_after, reserve_after) = pool(netuid);
+        assert_eq!(reserve_after, reserve + alpha);
+        // The reserve paid the sale and nothing else: the author got no TAO, and the TAO of
+        // the sale is on the subnet account for the caller to burn.
+        assert_eq!(tao_after, tao - quoted);
+        assert_eq!(balance(&author()), author_before);
+        assert_eq!(balance(&subnet_account(netuid)), held);
     });
 }

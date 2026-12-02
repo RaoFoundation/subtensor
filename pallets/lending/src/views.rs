@@ -122,16 +122,16 @@ pub struct LongPositionView<AccountId, BlockNumber> {
 }
 
 /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now.
-#[freeze_struct("f8cbedaf613cf0c6")]
+#[freeze_struct("39cb262d10b32950")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct LongOpenQuote {
     /// The alpha the lift would take out of the pool with the TAO, in rao.
     pub lifted_alpha: u64,
-    /// `sale(A)`: what the pool would pay for the collateral once the lift is out of it, in
-    /// rao TAO.
-    pub sale_value: u64,
-    /// The cover `M * L` the sale value must reach, in rao TAO.
-    pub cover: u64,
+    /// The alpha the collateral and the lifted alpha together must reach, in rao: the dump
+    /// cover of the lift and its interest headroom. The open needs
+    /// `collateral_alpha + lifted_alpha >= required_alpha`. Zero when the cover check is
+    /// off; `u64::MAX` if no amount of alpha covers this lift.
+    pub required_alpha: u64,
 }
 
 /// What `close_long(netuid)` would do now.
@@ -313,7 +313,7 @@ impl<T: Config> Pallet<T> {
     /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now, or the error
     /// it would fail with before it reads the caller: the checks on the switch, the subnet,
     /// the size, the minimum size and the lift cap. The cover is reported, not checked: the
-    /// open needs `sale_value >= cover`.
+    /// open needs `collateral_alpha + lifted_alpha >= required_alpha`.
     pub fn quote_open_long(
         netuid: NetUid,
         lifted_tao: u64,
@@ -323,8 +323,7 @@ impl<T: Config> Pallet<T> {
         let lift = Self::check_lift(netuid, lifted_tao, collateral_alpha)?;
         Ok(LongOpenQuote {
             lifted_alpha: lift.lifted_alpha,
-            sale_value: lift.sale_value,
-            cover: lift.cover.ok_or(Error::<T>::Overflow)?,
+            required_alpha: lift.required_alpha.unwrap_or(u64::MAX),
         })
     }
 

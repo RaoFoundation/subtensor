@@ -21,7 +21,7 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    Config, DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore,
+    Config, DebtIndexes, Due, Expiries, HolderPositions, LendingParamsStore, LongCollateralTotal,
     LongLiftTotal, LongParamsStore, LongPositions, NextDue, Pallet, PendingLendingParams,
     Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     WorkBudgetsStore,
@@ -37,8 +37,7 @@ impl<T: Config> Pallet<T> {
         Self::check_books()?;
         Self::check_custody()?;
         Self::check_interest()?;
-        Self::check_indexes()?;
-        Self::check_dissolution()
+        Self::check_indexes()
     }
 
     /// Invariant 13: every live and pending parameter is within its bounds, and a pending
@@ -62,9 +61,7 @@ impl<T: Config> Pallet<T> {
         );
         let budgets = Self::work_budgets();
         ensure!(
-            budgets.max_charges_per_block >= 1
-                && budgets.max_expiries_per_block >= 1
-                && budgets.settlement_batch_size >= 1,
+            budgets.max_charges_per_block >= 1 && budgets.max_expiries_per_block >= 1,
             "13: a work budget in force is zero"
         );
         if let Some((pending, apply_at)) = PendingLendingParams::<T>::get() {
@@ -128,6 +125,23 @@ impl<T: Config> Pallet<T> {
                 "L1: LongLiftTotal is not the sum of the longs' lifted TAO"
             );
         }
+        // Invariant 14 of the longs: per subnet, the sum of `A` over its open longs is
+        // `LongCollateralTotal`.
+        let mut locked = BTreeMap::<NetUid, u128>::new();
+        for (netuid, _, pos) in LongPositions::<T>::iter() {
+            let total = locked.entry(netuid).or_default();
+            *total = total.saturating_add(u128::from(pos.collateral));
+        }
+        let stored_locked: BTreeMap<NetUid, u128> = LongCollateralTotal::<T>::iter()
+            .map(|(netuid, total)| (netuid, u128::from(total)))
+            .collect();
+        for netuid in locked.keys().chain(stored_locked.keys()) {
+            ensure!(
+                locked.get(netuid).copied().unwrap_or(0)
+                    == stored_locked.get(netuid).copied().unwrap_or(0),
+                "L14: LongCollateralTotal is not the sum of the longs' collateral"
+            );
+        }
         Ok(())
     }
 
@@ -169,9 +183,8 @@ impl<T: Config> Pallet<T> {
     /// rate of every position at the spot price satisfies `apr <= base <= rate <= cap`. The
     /// carried remainder of an accrual is below one rao.
     ///
-    /// The debt index: a subnet has one exactly while it has open positions and no
-    /// settlement record, it is not ahead of the chain, and every position's sums are within
-    /// the sums it accrues to next (the index, or the settlement record's).
+    /// The debt index: a subnet has one exactly while it has open positions, it is not
+    /// ahead of the chain, and every position's sums are within the sums of the index.
     ///
     /// Invariant 8 of the longs: the rate of every long satisfies
     /// `apr <= base <= rate <= cap`. (Invariant 7 has no state to check: an accrual takes
@@ -184,25 +197,19 @@ impl<T: Config> Pallet<T> {
                 SyntheticOutstanding::<T>::get(netuid) > 0 || LongLiftTotal::<T>::get(netuid) > 0,
                 "debt index of a subnet with no open position"
             );
-            ensure!(
-                !DissolvingSubnets::<T>::contains_key(netuid),
-                "debt index of a subnet whose settlement has started"
-            );
             ensure!(index.at <= now, "debt index ahead of the chain");
         }
         let with_positions =
             SyntheticOutstanding::<T>::iter_keys().chain(LongLiftTotal::<T>::iter_keys());
         for netuid in with_positions {
             ensure!(
-                DebtIndexes::<T>::contains_key(netuid)
-                    != DissolvingSubnets::<T>::contains_key(netuid),
-                "a subnet with open positions has no debt sums, or two"
+                DebtIndexes::<T>::contains_key(netuid),
+                "a subnet with open positions has no debt index"
             );
         }
         for (netuid, _, pos) in LongPositions::<T>::iter() {
             let rates = DebtIndexes::<T>::get(netuid)
                 .map(|index| index.rates)
-                .or_else(|| DissolvingSubnets::<T>::get(netuid).map(|record| record.rates))
                 .ok_or("a long has no rate sums to accrue to")?;
             ensure!(
                 rates.covers(&pos.accrual.seen),
@@ -226,7 +233,6 @@ impl<T: Config> Pallet<T> {
         for (netuid, _, pos) in Positions::<T>::iter() {
             let sums = DebtIndexes::<T>::get(netuid)
                 .map(|index| index.sums)
-                .or_else(|| DissolvingSubnets::<T>::get(netuid).map(|record| record.sums))
                 .ok_or("a position has no debt sums to accrue to")?;
             ensure!(
                 sums.covers(&pos.accrual.seen),
@@ -337,39 +343,6 @@ impl<T: Config> Pallet<T> {
             TotalPositions::<T>::get() == open,
             "TotalPositions is not the number of open positions"
         );
-        Ok(())
-    }
-
-    /// Invariant 11 of the shorts and 10 of the longs, the part storage can show: a
-    /// settlement record belongs to a subnet that is being dissolved, and once the
-    /// settlement is done the subnet has no position left, so none can be settled a second
-    /// time.
-    fn check_dissolution() -> Result<(), TryRuntimeError> {
-        for (netuid, record) in DissolvingSubnets::<T>::iter() {
-            ensure!(
-                Self::is_dissolving(netuid),
-                "11: settlement record of a subnet that is not being dissolved"
-            );
-            if record.done {
-                ensure!(
-                    Positions::<T>::iter_key_prefix(netuid).next().is_none(),
-                    "11: a short is left after the settlement"
-                );
-                ensure!(
-                    SyntheticOutstanding::<T>::get(netuid) == 0
-                        && ShortProceedsTotal::<T>::get(netuid) == 0,
-                    "11: a book is not empty after the settlement"
-                );
-                ensure!(
-                    LongPositions::<T>::iter_key_prefix(netuid).next().is_none(),
-                    "L10: a long is left after the settlement"
-                );
-                ensure!(
-                    LongLiftTotal::<T>::get(netuid) == 0,
-                    "L10: the lift total is not empty after the settlement"
-                );
-            }
-        }
         Ok(())
     }
 

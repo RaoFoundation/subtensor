@@ -15,6 +15,7 @@ use subtensor_runtime_common::NetUid;
 use super::{mock::*, setup::*};
 use crate::{
     Error, Event, LendingParamsStore, ShortParamsStore,
+    longs::LiftedPool,
     math::{value_floor, within_share},
     params::{LendingParams, LongParams, WorkBudgets},
 };
@@ -45,7 +46,6 @@ fn params_shows_the_switch_every_group_and_a_pending_one() {
         crate::WorkBudgetsStore::<Test>::put(WorkBudgets {
             max_charges_per_block: u32::MAX,
             max_expiries_per_block: 2,
-            settlement_batch_size: 3,
         });
         let view = Lending::params_view();
         assert!(view.is_shorting_enabled);
@@ -56,7 +56,6 @@ fn params_shows_the_switch_every_group_and_a_pending_one() {
             WorkBudgets {
                 max_charges_per_block: MAX_CHARGES_LIMIT,
                 max_expiries_per_block: 2,
-                settlement_batch_size: 3,
             }
         );
     });
@@ -283,7 +282,7 @@ fn long_params_shows_the_switch_and_the_long_parameters() {
         assert_eq!(view.long, LongParams::default());
         assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
         let new = LongParams {
-            cover_bps: 25_000,
+            dump_cover_bps: 25_000,
             max_long_share_bps: 300,
             max_long_duration_blocks: 10_000,
         };
@@ -379,14 +378,25 @@ fn quote_open_long_reads_what_the_open_reads_and_changes_nothing() {
         let quote = Lending::quote_open_long(netuid, LIFT, LONG_COLLATERAL).unwrap();
         assert_eq!(storage_root(StateVersion::V1), root);
         assert_eq!(quote.lifted_alpha, 1_000 * RAO);
-        // The sale value is the one on the pool the lift leaves: a little less than on the
-        // pool as it is.
+        // The alpha the open asks for is the dump cover of the lift, with its headroom:
+        // the collateral and the lifted alpha reach it.
         assert_eq!(
-            quote.sale_value,
-            sale_after_lift(netuid, LIFT, LONG_COLLATERAL)
+            Some(quote.required_alpha),
+            Lending::dump_cover(
+                netuid,
+                &LiftedPool {
+                    tao: POOL_TAO,
+                    alpha: POOL_ALPHA,
+                    lifted_tao: LIFT,
+                    lifted_alpha: quote.lifted_alpha,
+                },
+                LONG_COLLATERAL,
+                &LongParams::default(),
+                &LendingParams::default(),
+            )
         );
-        assert!(quote.sale_value < sale(netuid, LONG_COLLATERAL));
-        assert_eq!(quote.cover, 4 * LIFT);
+        assert!(quote.required_alpha > 0);
+        assert!(LONG_COLLATERAL + quote.lifted_alpha >= quote.required_alpha);
         // The open does what the quote said.
         System::reset_events();
         open_standard_long(alice(), netuid);
@@ -400,10 +410,24 @@ fn quote_open_long_reads_what_the_open_reads_and_changes_nothing() {
                 collateral: LONG_COLLATERAL,
             }
         );
-        // The cover is reported, not checked: collateral that sells for too little is
-        // quoted with its sale value below the cover.
+        // The cover is reported, not checked: too little collateral is quoted with the
+        // alpha it would need.
         let thin = Lending::quote_open_long(netuid, LIFT, 100 * RAO).unwrap();
-        assert!(thin.sale_value < thin.cover);
+        assert!(100 * RAO + thin.lifted_alpha < thin.required_alpha);
+        // With the check off, the quote asks for nothing.
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            LongParams {
+                dump_cover_bps: 0,
+                ..LongParams::default()
+            }
+        ));
+        assert_eq!(
+            Lending::quote_open_long(netuid, LIFT, 100 * RAO)
+                .unwrap()
+                .required_alpha,
+            0
+        );
     });
 }
 

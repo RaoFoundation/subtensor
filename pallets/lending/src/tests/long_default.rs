@@ -28,10 +28,11 @@ fn set_long_params(change: impl FnOnce(&mut LongParams)) {
     assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), params));
 }
 
-/// Opens a long for `who` with the least collateral whose sale pays its lift once.
+/// Opens a long for `who` with the least collateral whose sale pays its lift once. The
+/// cover check would refuse it, so the check is off.
 fn open_thin_long(who: U256, netuid: NetUid) {
-    set_long_params(|params| params.cover_bps = 10_000);
-    let collateral = least_collateral_for(netuid, LIFT, LIFT);
+    uncover_longs();
+    let collateral = thin_collateral_for(netuid, LIFT);
     assert_ok!(open_long(who, netuid, LIFT, collateral));
 }
 
@@ -141,8 +142,9 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
                 (sale(netuid, alpha_kept), sale(netuid, alpha_kept - 1))
             });
         assert!(pays >= LIFT && one_less < LIFT);
-        // A little more than a quarter of the collateral: the open needed four times.
-        assert!(alpha_kept > LONG_COLLATERAL / 5 && alpha_kept < LONG_COLLATERAL / 3);
+        // A little more than a tenth of the collateral: at the price of the open the
+        // collateral was worth ten times the lifted TAO.
+        assert!(alpha_kept > LONG_COLLATERAL / 10 && alpha_kept < LONG_COLLATERAL / 8);
 
         let after = snapshot(alice(), netuid);
         // The chain did not take the lifted TAO from the holder, and gave it none.
@@ -287,7 +289,6 @@ fn accrue_at_cap(pos: &crate::types::LongPosition<U256, u64>) -> u64 {
 fn longs_expire_by_their_own_duration_and_share_the_budget_with_shorts() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        uncap(netuid);
         uncap_longs();
         set_long_params(|params| params.max_long_duration_blocks = 7_200);
         assert_ok!(Lending::set_short_params(

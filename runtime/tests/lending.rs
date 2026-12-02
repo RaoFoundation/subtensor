@@ -1,6 +1,7 @@
 //! `pallet_lending` in the real runtime: its place in the runtime, the initialisation at
 //! genesis and at the upgrade, a short and a long end to end, the coldkey swap, the runtime
-//! API and the weight of the block hook at the hard maxima of the work budgets.
+//! API, the weight of the block hook at the hard maxima of the work budgets and the weight
+//! of the settlement of a dissolved subnet.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -18,6 +19,7 @@ use node_subtensor_runtime::{
 use pallet_lending::{
     IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore, ShortParamsStore,
     WorkBudgetsStore,
+    dissolution::Dissolved,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
     weights::{SubstrateWeight, WeightInfo},
@@ -40,9 +42,10 @@ const POOL_ALPHA: u64 = 500_000 * RAO;
 const START: u64 = 100_000 * RAO;
 const Q: u64 = 1_000 * RAO;
 const COLLATERAL: u64 = 400 * RAO;
-/// One long: 100 TAO lifted against 5,000 alpha, which sells for about 490 TAO.
+/// One long: 100 TAO lifted against 10,000 alpha. The dump cover of the lift on this market
+/// is about 6,100 alpha, with the 1,000 alpha the lift takes counted towards it.
 const LIFT: u64 = 100 * RAO;
-const LONG_COLLATERAL: u64 = 5_000 * RAO;
+const LONG_COLLATERAL: u64 = 10_000 * RAO;
 
 fn alice() -> AccountId {
     AccountId::new([0xA1; 32])
@@ -153,9 +156,6 @@ fn launch_budgets() -> WorkBudgets {
         max_expiries_per_block: launch
             .max_expiries_per_block
             .min(<Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get()),
-        settlement_batch_size: launch
-            .settlement_batch_size
-            .min(<Runtime as pallet_lending::Config>::MaxSettlementBatchLimit::get()),
     }
 }
 
@@ -244,7 +244,7 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
         assert_eq!(
             long.long,
             LongParams {
-                cover_bps: 40_000,
+                dump_cover_bps: 10_000,
                 max_long_share_bps: 100,
                 max_long_duration_blocks: 50_400,
             }
@@ -273,7 +273,6 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
                 charge_interval_blocks: 1_800,
             }
         );
-        assert_eq!(params.budgets.settlement_batch_size, 64);
     });
 }
 
@@ -412,8 +411,10 @@ fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
         assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
         let issued = alpha_issuance(netuid);
         let quote = Api::quote_open_long(netuid, LIFT, LONG_COLLATERAL).expect("quotable");
-        assert!(quote.sale_value >= quote.cover);
-        assert_eq!(quote.cover, 4 * LIFT);
+        // The cover counts alpha: the collateral and the lifted alpha reach it.
+        assert_eq!(quote.lifted_alpha, 1_000 * RAO);
+        assert!(quote.required_alpha > 6_000 * RAO);
+        assert!(LONG_COLLATERAL + quote.lifted_alpha >= quote.required_alpha);
 
         assert_ok!(Lending::open_long(
             RuntimeOrigin::signed(alice()),
@@ -652,13 +653,11 @@ fn worst_split(budget: u32, shorts: fn(u32) -> Weight, longs: fn(u32) -> Weight)
 
 // The hard maxima of the work budgets are runtime constants. With every budget at its hard
 // maximum, spent on any mix of shorts and longs, and open positions on every subnet the
-// chain allows, the block hook stays within a tenth of the block and one settlement step
-// within a twentieth, by the measured weights.
+// chain allows, the block hook stays within a tenth of the block, by the measured weights.
 #[test]
 fn the_hard_maxima_keep_the_hooks_within_the_block() {
     let charges = <Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get();
     let expiries = <Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get();
-    let batch = <Runtime as pallet_lending::Config>::MaxSettlementBatchLimit::get();
     // One debt index per subnet with open positions: at most the subnet limit.
     let subnets = new_test_ext().execute_with(SubtensorModule::get_max_subnets);
     assert_eq!(subnets, 128);
@@ -703,17 +702,95 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
     assert!(
         Lending::long_charges_weight(charges).ref_time() >= Weights::charge_due(charges).ref_time()
     );
-    let worst_step = Lending::settlement_weight(batch);
-    assert!(
-        worst_step.ref_time() <= MAXIMUM_BLOCK_WEIGHT.ref_time() / 20,
-        "one settlement step at the hard maximum: {worst_step:?}"
-    );
-    // The launch budgets are within the hard maxima, and the spec's batch of 64 fits.
+    // The launch budgets are within the hard maxima.
     assert!(launch.max_charges_per_block <= charges);
     assert!(launch.max_expiries_per_block <= expiries);
-    assert!(launch.settlement_batch_size <= batch);
-    assert_eq!(launch.settlement_batch_size, 64);
     assert_ne!(worst_on_initialize, Weight::zero());
+}
+
+/// The weight the settlement of a dissolved subnet is charged: `positions` positions, half
+/// shorts and half longs, `stake_rows` stake rows of the subnet (each weighed as a staker
+/// that is paid), and `other_rows` rows of the stake tables that the staker walk reads and
+/// that are no stake of the subnet.
+fn settlement_weight(positions: u32, stake_rows: u32, other_rows: u64) -> Weight {
+    Lending::dissolution_weight(&Dissolved {
+        shorts: positions / 2,
+        longs: positions - positions / 2,
+        stakers: stake_rows,
+        stake_rows: u64::from(stake_rows),
+        other_rows,
+        ..Dissolved::default()
+    })
+}
+
+// The settlement of a dissolved subnet runs whole, in the one block the cleanup reaches
+// it, and the cleanup charges its measured weight in full. The weight is a line in the
+// positions, in the stake rows and in the other rows the staker walk reads. This prints it
+// for subnets of mainnet, against the block limit.
+#[test]
+fn the_settlement_of_a_dissolved_subnet_is_weighed_in_full_and_in_a_line() {
+    let block = MAXIMUM_BLOCK_WEIGHT.ref_time();
+    // A subnet with no position is not walked: a few reads and writes.
+    let nothing = settlement_weight(0, 0, 0);
+    assert!(nothing.ref_time() < block / 1_000, "{nothing:?}");
+    // A line in each part.
+    let line = |weigh: fn(u32) -> Weight| {
+        let (one, two, three) = (weigh(1_000), weigh(2_000), weigh(3_000));
+        assert_eq!(
+            two.ref_time() - one.ref_time(),
+            three.ref_time() - two.ref_time()
+        );
+        assert!(two.ref_time() > one.ref_time());
+    };
+    line(|n| settlement_weight(n, 1, 0));
+    line(|n| settlement_weight(2, n, 0));
+    line(|n| settlement_weight(2, 1, u64::from(n)));
+
+    // Mainnet's stake tables at block 9,631,118 (2026-12-02 UTC): 45,141 hotkey totals over
+    // all subnets and 338,363 stake rows. The walk reads every hotkey total, and every stake
+    // row under a hotkey that has alpha on the subnet. The validators' hotkeys have alpha
+    // on every subnet and carry most of the chain's stake rows. So on each of the 128
+    // subnets the walk reads 288,000 to 320,000 rows that are no stake of that subnet, as
+    // the staker walk of the cleanup itself does.
+    for (label, positions, stake_rows, other_rows) in [
+        (
+            "50 positions and 5,000 stakers on a chain with no other stake",
+            50,
+            5_000,
+            0,
+        ),
+        (
+            "50 positions on mainnet subnet 62 (5,247 stakers, 6,957 stake rows)",
+            50,
+            6_957,
+            316_128,
+        ),
+        (
+            "50 positions on mainnet subnet 64, the most stakers (12,459 stakers, 15,757 stake \
+             rows)",
+            50,
+            15_757,
+            312_447,
+        ),
+        (
+            "50 positions on mainnet subnet 78, the fewest stakers (48 stakers, 100 stake rows)",
+            50,
+            100,
+            288_656,
+        ),
+        ("50 positions, no staker", 50, 0, 0),
+    ] {
+        let weight = settlement_weight(positions, stake_rows, other_rows);
+        println!(
+            "settlement of a dissolved subnet, {label}: {} ms of ref time, {:.1}% of the \
+             block ({weight:?})",
+            weight.ref_time() / 1_000_000_000,
+            weight.ref_time() as f64 * 100.0 / block as f64,
+        );
+    }
+    // The positions alone are a small part of a block. The staker walk is what weighs.
+    let positions_only = settlement_weight(50, 0, 0);
+    assert!(positions_only.ref_time() < block / 10, "{positions_only:?}");
 }
 
 // A budget above its hard maximum is stored as the maximum, and zero is refused.
@@ -725,7 +802,6 @@ fn the_work_budgets_are_clamped_to_the_runtime_maxima() {
             WorkBudgets {
                 max_charges_per_block: u32::MAX,
                 max_expiries_per_block: u32::MAX,
-                settlement_batch_size: u32::MAX,
             }
         ));
         assert_eq!(
@@ -735,8 +811,6 @@ fn the_work_budgets_are_clamped_to_the_runtime_maxima() {
                     <Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get(),
                 max_expiries_per_block:
                     <Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get(),
-                settlement_batch_size:
-                    <Runtime as pallet_lending::Config>::MaxSettlementBatchLimit::get(),
             }
         );
         assert_noop!(
@@ -745,7 +819,6 @@ fn the_work_budgets_are_clamped_to_the_runtime_maxima() {
                 WorkBudgets {
                     max_charges_per_block: 0,
                     max_expiries_per_block: 1,
-                    settlement_batch_size: 1,
                 }
             ),
             pallet_lending::Error::<Runtime>::InvalidParams

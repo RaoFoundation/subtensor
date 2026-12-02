@@ -29,7 +29,6 @@ use frame_benchmarking::v2::*;
 use frame_support::{
     BoundedVec,
     traits::{Get, Hooks},
-    weights::WeightMeter,
 };
 use frame_system::{RawOrigin, pallet_prelude::BlockNumberFor};
 use pallet_subtensor::{
@@ -42,10 +41,11 @@ use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
-    BenchmarkHelper, Call, Config, DebtIndexes, DissolvingSubnets, Due, HolderPositions,
-    IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore,
-    LongPositions, NextDue, Pallet, PendingLendingParams, Positions, ShortParamsStore,
-    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    BenchmarkHelper, Call, Config, DebtIndexes, Due, HolderPositions, IsLongingEnabled,
+    IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, NextDue,
+    Pallet, PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal,
+    SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    dissolution::Dissolved,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
     longs::{LongOf, MAX_EXPIRY_PROBES},
     math::RAO,
@@ -64,6 +64,11 @@ const SHORT_COLLATERAL: u64 = 40 * RAO;
 /// One benchmark long: 10 TAO lifted against 1,000 alpha, which sells for about 100 TAO.
 const LONG_LIFT: u64 = 10 * RAO;
 const LONG_COLLATERAL: u64 = 1_000 * RAO;
+/// The most positions of one side the settlement benchmarks settle. The settlement of a
+/// dissolved subnet has no limit; its weight is this measurement, extended in a line.
+const MAX_BENCHED_POSITIONS: u32 = 128;
+/// The most stakers the staker benchmark pays. As for the positions, there is no limit.
+const MAX_BENCHED_STAKERS: u32 = 1_000;
 /// The most subnets the debt-index benchmark steps: the default subnet limit of the chain.
 const MAX_INDEXED_SUBNETS: u32 = 128;
 
@@ -121,7 +126,6 @@ fn setup_chain<T: Config>() {
     WorkBudgetsStore::<T>::put(WorkBudgets {
         max_charges_per_block: T::MaxChargesPerBlockLimit::get(),
         max_expiries_per_block: T::MaxExpiriesPerBlockLimit::get(),
-        settlement_batch_size: T::MaxSettlementBatchLimit::get(),
     });
 }
 
@@ -256,6 +260,26 @@ fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
     LongLiftTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(LONG_LIFT));
 }
 
+/// Gives `count` coldkeys stake on one hotkey on `netuid`: the stakers a dissolution pays.
+fn add_stakers<T: Config>(netuid: NetUid, count: u32) {
+    let hotkey: T::AccountId = account("staked", 0, 0);
+    for index in 0..count {
+        let coldkey: T::AccountId = account("staker", index, 0);
+        let alpha = AlphaBalance::from(100 * RAO);
+        pallet_subtensor::Pallet::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &coldkey, netuid, alpha,
+        );
+        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_add(alpha));
+    }
+}
+
+/// Flags `netuid` for dissolution, as `do_dissolve_network` does.
+fn flag_dissolution<T: Config>(netuid: NetUid) {
+    NetworksAdded::<T>::remove(netuid);
+    SubnetState::<T>::insert(netuid, SubnetLifecycleState::PendingDissolution);
+    DissolveCleanupQueue::<T>::mutate(|queue| queue.push(netuid));
+}
+
 /// Leaves the short of `who` one rao of collateral, in its books and in its custody, so its
 /// next scheduled charge defaults it.
 fn drain_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
@@ -337,10 +361,14 @@ mod benchmarks {
         assert!(!Positions::<T>::contains_key(netuid, &caller));
     }
 
+    /// An open on a subnet that already has a long, with its dump cover: the supply of
+    /// alpha, the pool's power function for the lift, for the short share and for the
+    /// dumped pool, and the interest headroom.
     #[benchmark]
     fn open_long() {
         let netuid = NetUid::from(1);
         setup_market::<T>(netuid);
+        open_long_of::<T>(1, netuid);
         let caller = long_holder::<T>(0, netuid);
         // The holder's list is one short of full: the longest list an open appends to.
         let held: Vec<(Side, NetUid)> = (2..=T::MaxPositionsPerHolder::get().saturating_sub(1))
@@ -387,7 +415,7 @@ mod benchmarks {
     fn set_long_params() {
         migrations::initialize::<T>();
         let params = LongParams {
-            cover_bps: 50_000,
+            dump_cover_bps: 20_000,
             max_long_share_bps: 200,
             max_long_duration_blocks: 100_000,
         };
@@ -451,7 +479,6 @@ mod benchmarks {
         let budgets = WorkBudgets {
             max_charges_per_block: 1,
             max_expiries_per_block: 1,
-            settlement_batch_size: 1,
         };
 
         #[extrinsic_call]
@@ -655,57 +682,85 @@ mod benchmarks {
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
-    /// One step of a dissolution settlement that settles `n` shorts, each paying its interest,
-    /// the pot and its holder.
+    /// The settlement of a dissolved subnet with `n` shorts and no long: each short pays its
+    /// interest, the stakers' part and its holder, and one staker is paid what the shorts
+    /// owed.
     #[benchmark]
-    fn settle_on_dissolution(n: Linear<1, { T::MaxSettlementBatchLimit::get() }>) {
+    fn settle_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);
         setup_market::<T>(netuid);
         open_shorts::<T>(netuid, n);
+        add_stakers::<T>(netuid, 1);
         advance::<T>(1_000);
-        // The dissolution flag.
-        NetworksAdded::<T>::remove(netuid);
-        SubnetState::<T>::insert(netuid, SubnetLifecycleState::PendingDissolution);
-        DissolveCleanupQueue::<T>::mutate(|queue| queue.push(netuid));
-        let mut meter = WeightMeter::new();
+        flag_dissolution::<T>(netuid);
         let done;
 
         #[block]
         {
-            done = Pallet::<T>::settle_at_dissolution(netuid, &mut meter);
+            done = Pallet::<T>::dissolve_positions(netuid);
         }
 
-        assert!(done);
+        // The runtime's own subnet setup can leave a staker of its own next to the one the
+        // benchmark adds.
+        assert_eq!((done.shorts, done.longs), (n, 0));
+        assert!(done.stakers >= 1 && done.stake_rows >= 1);
+        assert!(done.owed_to_stakers > 0);
+        assert!(done.paid_to_stakers > done.owed_to_stakers / 2);
         assert_eq!(TotalPositions::<T>::get(), 0);
-        assert!(DissolvingSubnets::<T>::get(netuid).is_some_and(|record| record.settled_tao > 0));
     }
 
-    /// One step of a dissolution settlement that settles `n` longs, each burning its
-    /// interest out of the pot and paying both the stakers' part and its holder.
+    /// The settlement of a dissolved subnet with `n` longs and no short: each long burns
+    /// its interest out of its share of the pot and pays both the stakers' part and its
+    /// holder, and one staker is paid what the longs owed.
     #[benchmark]
-    fn settle_longs_on_dissolution(n: Linear<1, { T::MaxSettlementBatchLimit::get() }>) {
+    fn settle_longs_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);
         setup_market::<T>(netuid);
         open_longs::<T>(netuid, n);
+        add_stakers::<T>(netuid, 1);
         advance::<T>(1_000);
-        // The dissolution flag.
-        NetworksAdded::<T>::remove(netuid);
-        SubnetState::<T>::insert(netuid, SubnetLifecycleState::PendingDissolution);
-        DissolveCleanupQueue::<T>::mutate(|queue| queue.push(netuid));
-        let mut meter = WeightMeter::new();
+        flag_dissolution::<T>(netuid);
         let done;
 
         #[block]
         {
-            done = Pallet::<T>::settle_at_dissolution(netuid, &mut meter);
+            done = Pallet::<T>::dissolve_positions(netuid);
         }
 
-        assert!(done);
+        assert_eq!((done.shorts, done.longs), (0, n));
+        assert!(done.stakers >= 1 && done.stake_rows >= 1);
+        assert_eq!(done.owed_to_stakers, u64::from(n).saturating_mul(LONG_LIFT));
+        assert!(done.paid_to_stakers > done.owed_to_stakers / 2);
+        assert!(done.pot_taken > done.owed_to_stakers);
         assert_eq!(TotalPositions::<T>::get(), 0);
-        assert!(DissolvingSubnets::<T>::get(netuid).is_some_and(|record| {
-            record.settled_tao == u64::from(n).saturating_mul(LONG_LIFT)
-                && record.pot_taken > record.settled_tao
-        }));
+    }
+
+    /// The staker part of a settlement with `n` staking coldkeys: the walk that lists them
+    /// with their alpha value, and one transfer to each.
+    #[benchmark]
+    fn pay_stakers_on_dissolution(n: Linear<1, MAX_BENCHED_STAKERS>) {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        add_stakers::<T>(netuid, n);
+        // What the positions owed the stakers is on the subnet account.
+        let owed = 1_000 * RAO;
+        let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid).unwrap();
+        fund::<T>(&pot, owed);
+        let mut done = Dissolved {
+            owed_to_stakers: owed,
+            ..Dissolved::default()
+        };
+
+        #[block]
+        {
+            let stakers = pallet_subtensor::Pallet::<T>::lending_dissolution_stakers(netuid);
+            Pallet::<T>::pay_stakers(netuid, &stakers, &mut done);
+        }
+
+        // Every staker the benchmark added was paid. The runtime's own subnet setup can
+        // leave a staker of its own, which is paid too.
+        assert!(done.stakers >= n);
+        assert!(done.paid_to_stakers <= owed && done.paid_to_stakers > owed / 2);
     }
 
     /// The re-key of a coldkey swap that moves `n` shorts, each with its custody, its

@@ -455,7 +455,6 @@ pub const MAX_POSITIONS_PER_HOLDER: u32 = 4;
 /// The hard maxima of the work budgets in the mock.
 pub const MAX_CHARGES_LIMIT: u32 = 256;
 pub const MAX_EXPIRIES_LIMIT: u32 = 64;
-pub const MAX_SETTLEMENT_LIMIT: u32 = 128;
 
 impl pallet_lending::Config for Test {
     type WeightInfo = ();
@@ -463,7 +462,6 @@ impl pallet_lending::Config for Test {
     type MaxPositionsPerHolder = ConstU32<MAX_POSITIONS_PER_HOLDER>;
     type MaxChargesPerBlockLimit = ConstU32<MAX_CHARGES_LIMIT>;
     type MaxExpiriesPerBlockLimit = ConstU32<MAX_EXPIRIES_LIMIT>;
-    type MaxSettlementBatchLimit = ConstU32<MAX_SETTLEMENT_LIMIT>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = ();
 }

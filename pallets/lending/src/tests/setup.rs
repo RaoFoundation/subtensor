@@ -13,7 +13,8 @@ use frame_system::RawOrigin;
 use pallet_subtensor::{
     BurnHalfLife, BurnIncreaseMult, CurrentDissolveCleanupStatus, DissolveCleanupQueue,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
+    SubnetAlphaOutEmission, SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance,
+    TotalStake, subnets::dissolution::DissolveCleanupStatus,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
 use sp_core::U256;
@@ -25,8 +26,9 @@ use subtensor_swap_interface::SwapHandler;
 use super::mock::*;
 pub use crate::types::Side;
 use crate::{
-    DebtIndexes, Event, LongLiftTotal, LongPositions, Positions, ResidualAlpha, ShortProceedsTotal,
-    SyntheticOutstanding,
+    DebtIndexes, Event, LongCollateralTotal, LongLiftTotal, LongPositions, Positions,
+    ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding,
+    dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
     types::{LongPosition, Position},
 };
@@ -45,7 +47,7 @@ pub const COLLATERAL: u64 = 400 * RAO;
 pub const LIFT: u64 = 100 * RAO;
 /// Alpha collateral whose sale into the standard pool pays about 495 TAO: it covers the
 /// standard long four times over with room to spare.
-pub const LONG_COLLATERAL: u64 = 5_000 * RAO;
+pub const LONG_COLLATERAL: u64 = 10_000 * RAO;
 /// What each test account has staked on the hotkey of the tests' longs.
 pub const START_STAKE: u64 = 100_000 * RAO;
 
@@ -341,14 +343,6 @@ pub fn with_reserves_lowered<R>(
     result
 }
 
-/// `sale(alpha)` on the pool of `netuid` as a lift of `lifted_tao` leaves it: the value an
-/// open holds its collateral to.
-pub fn sale_after_lift(netuid: NetUid, lifted_tao: u64, alpha: u64) -> u64 {
-    let lifted_alpha = (u128::from(lifted_tao) * u128::from(pool_alpha(netuid))
-        / u128::from(pool_tao(netuid))) as u64;
-    with_reserves_lowered(netuid, lifted_tao, lifted_alpha, || sale(netuid, alpha))
-}
-
 /// The least amount of alpha, up to `most`, whose sale into the pool of `netuid` now pays
 /// at least `tao`, or `most` if no part of it does: what an interest charge sells and what
 /// a default keeps, by a search of the tests' own.
@@ -371,20 +365,95 @@ pub fn least_alpha_for(netuid: NetUid, most: u64, tao: u64) -> u64 {
     high
 }
 
-/// The least collateral whose sale covers `cover` on the pool of `netuid` as a lift of
-/// `lifted_tao` leaves it.
-pub fn least_collateral_for(netuid: NetUid, lifted_tao: u64, cover: u64) -> u64 {
-    let (mut low, mut high) = (0u64, 450_000 * RAO);
-    assert!(sale_after_lift(netuid, lifted_tao, high) >= cover);
+/// The alpha the collateral and the lifted alpha of an open of `lifted_tao` with
+/// `collateral` must reach together, by the open's own quote: the dump cover and its
+/// interest headroom.
+pub fn required_alpha(netuid: NetUid, lifted_tao: u64, collateral: u64) -> u64 {
+    Lending::quote_open_long(netuid, lifted_tao, collateral)
+        .expect("the open is quotable")
+        .required_alpha
+}
+
+/// Whether the dump cover lets `collateral` lift `lifted_tao` on `netuid` now.
+pub fn is_covered(netuid: NetUid, lifted_tao: u64, collateral: u64) -> bool {
+    Lending::quote_open_long(netuid, lifted_tao, collateral)
+        .is_ok_and(|quote| collateral.saturating_add(quote.lifted_alpha) >= quote.required_alpha)
+}
+
+/// The least collateral the dump cover lets lift `lifted_tao` on `netuid` now. More
+/// collateral always covers: the headroom falls as the collateral grows.
+pub fn least_collateral_for(netuid: NetUid, lifted_tao: u64) -> u64 {
+    let (mut low, mut high) = (0u64, 1_000_000_000 * RAO);
+    assert!(is_covered(netuid, lifted_tao, high));
+    if is_covered(netuid, lifted_tao, low) {
+        return low;
+    }
     while high - low > 1 {
         let mid = low + (high - low) / 2;
-        if sale_after_lift(netuid, lifted_tao, mid) >= cover {
+        if is_covered(netuid, lifted_tao, mid) {
             high = mid;
         } else {
             low = mid;
         }
     }
     high
+}
+
+/// The dump cover of `SPEC-longs.md` section 4 in floating point, for a long that lifts
+/// `lift` with `collateral` on `netuid`, whose pool has the alpha weight `alpha_weight`: the
+/// model the chain's fixed-point amount is held against.
+///
+/// `X * (1 - (1 - l)^(1 / w_alpha)) * dump_cover_bps / 10,000 + h`, with
+/// `X = (issuance + duration * emission) * (1 + s)^(w_tao / w_alpha)` and `h` the alpha
+/// whose sale raises the interest at the rate cap for the longest life on the pool that
+/// holds `X - (A + lifted alpha)`.
+pub fn model_required_alpha(netuid: NetUid, lift: u64, collateral: u64, alpha_weight: f64) -> f64 {
+    let long = crate::LongParamsStore::<Test>::get();
+    let lending = crate::LendingParamsStore::<Test>::get();
+    let short_share =
+        f64::from(crate::ShortParamsStore::<Test>::get().max_short_share_bps) / 10_000.0;
+    let tao_weight = 1.0 - alpha_weight;
+    let (pool_tao, pool_alpha) = (pool_tao(netuid) as f64, pool_alpha(netuid) as f64);
+    let duration = f64::from(long.max_long_duration_blocks);
+    let emitted = SubnetAlphaOutEmission::<Test>::get(netuid).to_u64() as f64 * duration;
+    let supply = (alpha_issuance(netuid) as f64 + emitted)
+        * (1.0 + short_share).powf(tao_weight / alpha_weight);
+    let (lift, collateral) = (lift as f64, collateral as f64);
+    let dump = supply
+        * (1.0 - (1.0 - lift / pool_tao).powf(1.0 / alpha_weight))
+        * f64::from(long.dump_cover_bps)
+        / 10_000.0;
+    // The pool after the lift, and after a dump of all the alpha but this long's.
+    let lifted_alpha = lift * pool_alpha / pool_tao;
+    let (tao_left, alpha_left) = (pool_tao - lift, pool_alpha - lifted_alpha);
+    let dumped_alpha = (supply - collateral - lifted_alpha).max(alpha_left);
+    let dumped_tao = tao_left * (alpha_left / dumped_alpha).powf(alpha_weight / tao_weight);
+    let interest = lift * f64::from(lending.rate_cap_bps) * duration / (10_000.0 * 2_628_000.0);
+    let net = dumped_alpha
+        * ((dumped_tao / (dumped_tao - interest)).powf(tao_weight / alpha_weight) - 1.0);
+    dump + net * 65_535.0 / (65_535.0 - 33.0)
+}
+
+/// Turns the cover check of the longs off, for tests of longs the check would refuse.
+pub fn uncover_longs() {
+    assert_ok!(Lending::set_long_params(
+        RuntimeOrigin::root(),
+        crate::params::LongParams {
+            dump_cover_bps: 0,
+            ..crate::LongParamsStore::<Test>::get()
+        }
+    ));
+}
+
+/// The least collateral whose sale pays `lifted_tao` once on the pool of `netuid` as the
+/// lift leaves it: a long with it is on the edge of its default. It opens only with the
+/// cover check off.
+pub fn thin_collateral_for(netuid: NetUid, lifted_tao: u64) -> u64 {
+    let lifted_alpha = (u128::from(lifted_tao) * u128::from(pool_alpha(netuid))
+        / u128::from(pool_tao(netuid))) as u64;
+    with_reserves_lowered(netuid, lifted_tao, lifted_alpha, || {
+        least_alpha_for(netuid, 450_000 * RAO, lifted_tao)
+    })
 }
 
 /// The interest of `lifted` TAO over `blocks` blocks at `bps` a year, rounded down.
@@ -448,6 +517,52 @@ pub fn flat_long_interest(
 /// The lift total of `netuid`.
 pub fn lift_total(netuid: NetUid) -> u64 {
     LongLiftTotal::<Test>::get(netuid)
+}
+
+/// The collateral total of `netuid`: the alpha locked in its open longs.
+pub fn collateral_total(netuid: NetUid) -> u64 {
+    LongCollateralTotal::<Test>::get(netuid)
+}
+
+/// The sum of the collateral of the open longs of `netuid`, from the positions themselves.
+pub fn locked_collateral(netuid: NetUid) -> u64 {
+    LongPositions::<Test>::iter_prefix(netuid)
+        .map(|(_, pos)| pos.collateral)
+        .sum()
+}
+
+/// Sets the collateral of the long of `who` in its books and in the subnet's total: the
+/// state a long run of interest sales leaves. Nothing but interest lowers the alpha of a
+/// long, so the tests that need such a state write the books.
+pub fn set_long_collateral(netuid: NetUid, who: U256, collateral: u64) {
+    LongPositions::<Test>::mutate(netuid, who, |pos| {
+        let pos = pos.as_mut().expect("the long is open");
+        LongCollateralTotal::<Test>::mutate(netuid, |total| {
+            *total = *total - pos.collateral + collateral;
+        });
+        pos.collateral = collateral;
+    });
+}
+
+/// The largest lift the cover allows `collateral` on `netuid` now, by the open's own quote.
+/// Zero if not even the smallest lift is covered. The lift cap must not bind.
+pub fn largest_covered_lift(netuid: NetUid, collateral: u64) -> u64 {
+    let covered = |lift: u64| is_covered(netuid, lift, collateral);
+    let mut low = crate::LendingParamsStore::<Test>::get().min_notional;
+    if !covered(low) {
+        return 0;
+    }
+    let mut high = pool_tao(netuid) / 2;
+    assert!(!covered(high));
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if covered(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
 }
 
 /// The custody account of the open short of `who` on `netuid`.
@@ -548,20 +663,41 @@ pub fn dissolve_rest(netuid: NetUid) -> Vec<Event<Test>> {
     panic!("the dissolution cleanup stalled");
 }
 
-/// One settlement step of a flagged subnet on a meter with no limit.
-pub fn settle_step(netuid: NetUid) -> bool {
-    Lending::settle_at_dissolution(netuid, &mut frame_support::weights::WeightMeter::new())
+/// Flags `netuid` for dissolution, as the deregistration does.
+pub fn flag(netuid: NetUid) {
+    assert_ok!(SubtensorModule::do_dissolve_network(netuid));
 }
 
-/// Sets the settlement batch of a dissolution.
-pub fn set_batch(size: u32) {
-    assert_ok!(Lending::set_work_budgets(
-        RuntimeOrigin::root(),
-        crate::params::WorkBudgets {
-            settlement_batch_size: size,
-            ..crate::WorkBudgetsStore::<Test>::get()
-        }
-    ));
+/// The settlement of the positions of a flagged subnet, as the cleanup calls it: all of it,
+/// in this one call. Returns what it did.
+pub fn settle_now(netuid: NetUid) -> Dissolved {
+    Lending::dissolve_positions(netuid)
+}
+
+/// The alpha value the cleanup counts for `netuid` and splits the pot over: its stakers and
+/// the protocol's own alpha, without the collateral of the longs.
+pub fn counted_alpha(netuid: NetUid) -> u128 {
+    let mut status = DissolveCleanupStatus::new(netuid);
+    let (counted, _) = SubtensorModule::destroy_alpha_in_out_stakes_get_total_alpha_value(
+        netuid,
+        &mut frame_support::weights::WeightMeter::new(),
+        None,
+        &mut status,
+    );
+    assert!(counted);
+    status.subnet_total_alpha_value.unwrap()
+}
+
+/// Whether lending holds any record of `netuid`: a position, a book or a debt index.
+pub fn has_lending_records(netuid: NetUid) -> bool {
+    Positions::<Test>::iter_prefix(netuid).next().is_some()
+        || LongPositions::<Test>::iter_prefix(netuid).next().is_some()
+        || DebtIndexes::<Test>::contains_key(netuid)
+        || SyntheticOutstanding::<Test>::contains_key(netuid)
+        || ResidualAlpha::<Test>::contains_key(netuid)
+        || ShortProceedsTotal::<Test>::contains_key(netuid)
+        || LongLiftTotal::<Test>::contains_key(netuid)
+        || LongCollateralTotal::<Test>::contains_key(netuid)
 }
 
 /// Stakes `amount` rao from a fresh coldkey on `netuid`; returns the coldkey.

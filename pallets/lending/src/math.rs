@@ -72,17 +72,78 @@ pub fn short_cover(q: u64, proceeds: u64, spot: Price, cover_bps: u32) -> Option
     u64::try_from(mul_div_ceil(value, u128::from(cover_bps), BPS)?).ok()
 }
 
-/// The cover of a long: `ceil(L * cover_bps / 10,000)`. The long is covered at its open when
-/// the sale value of its collateral, measured on the pool after its lift, is at least this.
-/// `None` is a cover that does not fit `u64`: no sale reaches it.
+/// The alpha count the dump cover of a long asks for:
+/// `ceil(X * (1 - (1 - l)^(1 / w_alpha)) * bps / 10,000)` with `l = L / T`.
+///
+/// `supply` is `X`, the alpha that can ever reach the pool. `pool_tao` is `T`, the pool TAO
+/// before the lift, and `lifted_tao` is `L`. `shrink` is `(1 - l)^(w_tao / w_alpha)`, from
+/// the pool's own weights, so `(1 - l) * shrink = (1 - l)^(1 / w_alpha)`: on an even pool
+/// `shrink = 1 - l` and the factor is `2l - l^2`.
+///
+/// This is the alpha that makes the pool whole when the lifted TAO never comes back: the
+/// pool's invariant `T^w_tao * R^w_alpha` falls by the factor `1 - l` at the lift, and adding
+/// this much alpha to a pool that holds `X` of it brings the invariant back. A pool with less
+/// alpha in it needs less.
+///
+/// The factor is rounded up, in the pool's favour. `None` if the lift is not less than the
+/// pool, or the amount does not fit `u64`.
 #[must_use]
-pub fn long_cover(lifted_tao: u64, cover_bps: u32) -> Option<u64> {
-    u64::try_from(mul_div_ceil(
-        u128::from(lifted_tao),
-        u128::from(cover_bps),
-        BPS,
-    )?)
-    .ok()
+pub fn dump_cover_alpha(
+    supply: u128,
+    pool_tao: u64,
+    lifted_tao: u64,
+    shrink: Price,
+    bps: u32,
+) -> Option<u64> {
+    let left = pool_tao.checked_sub(lifted_tao).filter(|left| *left > 0)?;
+    // `(1 - l)^(1 / w_alpha)` in 64 fractional bits, rounded down. One unit off `shrink`
+    // covers the last bit of the pool's own power function.
+    let shrink_bits = shrink.to_bits().min(Q64).saturating_sub(1);
+    let kept = mul_div_floor(u128::from(left), shrink_bits, u128::from(pool_tao))?;
+    let factor = Q64.saturating_sub(kept);
+    let cover = mul_div_wide(
+        U256::from(supply).saturating_mul(U256::from(bps)),
+        U256::from(factor),
+        U256::from(Q64).saturating_mul(U256::from(BPS)),
+    )
+    .saturating_add(U256::one());
+    u64::try_from(cover).ok()
+}
+
+/// The most interest a long with `lifted_tao` can owe over `blocks` blocks: every block at
+/// `cap_bps`. Rounded up; `None` if it does not fit `u64`.
+#[must_use]
+pub fn interest_at_cap(lifted_tao: u64, cap_bps: u32, blocks: u32) -> Option<u64> {
+    let rate = u128::from(cap_bps).checked_mul(u128::from(blocks))?;
+    u64::try_from(mul_div_ceil(u128::from(lifted_tao), rate, RATE_DEN)?).ok()
+}
+
+/// A supply of alpha grown by the most the shorts can mint on top of it: `supply / shrink`,
+/// rounded up, with `shrink = (1 / (1 + s))^(w_tao / w_alpha)` and `s` the short open-interest
+/// cap as a share. `None` if `shrink` is zero or the result does not fit `u128`.
+#[must_use]
+pub fn with_short_mints(supply: u128, shrink: Price) -> Option<u128> {
+    mul_div_ceil(supply, Q64, shrink.to_bits().min(Q64).saturating_sub(1))
+}
+
+/// The share of `pot` that `alpha` gets when the pot is split over `total_alpha` by alpha:
+/// `floor(pot * alpha / total_alpha)`. Zero for a split over no alpha.
+#[must_use]
+pub fn pro_rata_floor(pot: u64, alpha: u64, total_alpha: u128) -> u64 {
+    saturate_u64(mul_div_floor(u128::from(pot), u128::from(alpha), total_alpha).or(Some(0)))
+        .min(pot)
+}
+
+/// The TAO one alpha gets when `pot` is split over `total_alpha`, as a price. Zero for a
+/// split over no alpha.
+#[must_use]
+pub fn pot_price(pot: u64, total_alpha: u128) -> Price {
+    Price::from_bits(
+        u128::from(pot)
+            .saturating_mul(Q64)
+            .checked_div(total_alpha)
+            .unwrap_or(0),
+    )
 }
 
 /// The alpha a lift of `lifted_tao` takes with it out of a pool of `pool_tao` and
@@ -918,14 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn long_cover_rounds_up_and_lifted_alpha_rounds_down() {
-        assert_eq!(long_cover(100, 40_000), Some(400));
-        // 25,001 bps of 3 is 7.5003: rounded up.
-        assert_eq!(long_cover(3, 25_001), Some(8));
-        assert_eq!(long_cover(0, 40_000), Some(0));
-        assert_eq!(long_cover(u64::MAX, 10_000), Some(u64::MAX));
-        // A cover that does not fit is no cover at all.
-        assert_eq!(long_cover(u64::MAX, 10_001), None);
+    fn lifted_alpha_rounds_down() {
         // The pool's own ratio, rounded down.
         assert_eq!(lifted_alpha(100, 50_000, 500_000), Some(1_000));
         assert_eq!(lifted_alpha(1, 3, 2), Some(0));
@@ -1046,5 +1100,118 @@ mod tests {
         );
         assert_eq!(top.owed, u64::MAX);
         assert!(top.remainder < RATE_DEN);
+    }
+
+    #[test]
+    fn the_dump_cover_is_the_alpha_that_makes_the_pool_whole() {
+        let price = |value: f64| Price::from_num(value);
+        // An even pool: `shrink = 1 - l`, and the factor is `2l - l^2`. A lift of 100 TAO
+        // out of 50,000 on a supply of 2,000,000 alpha: `l = 0.002`, factor 0.003996.
+        let (supply, pool, lift) = (2_000_000 * u128::from(RAO), 50_000 * RAO, 100 * RAO);
+        let cover = dump_cover_alpha(supply, pool, lift, price(0.998), 10_000).unwrap();
+        let exact = 2_000_000.0 * (2.0 * 0.002 - 0.002 * 0.002) * RAO as f64;
+        assert!((cover as f64 - exact).abs() < exact * 1e-9, "{cover}");
+        // The pool is whole. The lift took the share `l` of both reserves, so the product
+        // of the reserves fell to `(1 - l)^2` of itself. A pool that holds all the supply
+        // but the cover gets the product back when the cover is added to it:
+        // `(X - cover) / X <= (1 - l)^2`. In whole TAO, so the products fit.
+        let whole = |cover: u64| (supply - u128::from(cover)) * 50_000 * 50_000;
+        assert!(whole(cover) <= supply * 49_900 * 49_900);
+        // And it is the least such amount, to the precision of the price.
+        assert!(whole(cover - 1_000) > supply * 49_900 * 49_900);
+        // The cover scales with its parameter, and zero bps asks for the rounding unit.
+        let double = dump_cover_alpha(supply, pool, lift, price(0.998), 20_000).unwrap();
+        assert!(double.abs_diff(2 * cover) <= 2);
+        assert_eq!(
+            dump_cover_alpha(supply, pool, lift, price(0.998), 0),
+            Some(1)
+        );
+        // A weighted pool: alpha weight 0.4, `(1 - l)^(1 / 0.4)`. `shrink` is
+        // `(1 - l)^(0.6 / 0.4)`.
+        let shrink = 0.998f64.powf(1.5);
+        let weighted = dump_cover_alpha(supply, pool, lift, price(shrink), 10_000).unwrap();
+        let exact = 2_000_000.0 * (1.0 - 0.998f64.powf(2.5)) * RAO as f64;
+        assert!((weighted as f64 - exact).abs() < exact * 1e-6, "{weighted}");
+        assert!(weighted > cover);
+        // It grows faster than the lift on one pool, so two lifts need more than one of
+        // their sum.
+        let half = dump_cover_alpha(supply, pool, lift / 2, price(0.999), 10_000).unwrap();
+        let second = dump_cover_alpha(
+            supply,
+            pool - lift / 2,
+            lift / 2,
+            price(1.0 - 50.0 / 49_950.0),
+            10_000,
+        )
+        .unwrap();
+        assert!(half + second >= cover);
+        // A lift of the whole pool or more has no cover, and neither has an amount that
+        // does not fit.
+        assert_eq!(
+            dump_cover_alpha(supply, pool, pool, price(0.0), 10_000),
+            None
+        );
+        assert_eq!(
+            dump_cover_alpha(supply, pool, pool + 1, price(0.5), 10_000),
+            None
+        );
+        assert_eq!(
+            dump_cover_alpha(u128::MAX, pool, lift, price(0.5), 100_000),
+            None
+        );
+    }
+
+    #[test]
+    fn the_interest_at_the_cap_and_the_supply_with_short_mints_round_up() {
+        // 100 TAO at 200% for 50,400 blocks: 3.8356.. TAO.
+        let interest = interest_at_cap(100 * RAO, 20_000, 50_400).unwrap();
+        assert_eq!(interest, 3_835_616_439);
+        assert_eq!(interest_at_cap(1, 1, 1), Some(1));
+        assert_eq!(interest_at_cap(0, 20_000, 50_400), Some(0));
+        assert_eq!(interest_at_cap(u64::MAX, u32::MAX, u32::MAX), None);
+        // A short cap of 1% on an even pool: the shorts can add 1% of the supply.
+        let grown = with_short_mints(1_000_000, Price::from_num(1.0 / 1.01)).unwrap();
+        assert!((1_010_000..=1_010_001).contains(&grown), "{grown}");
+        // No short cap, no growth beyond the rounding.
+        let same = with_short_mints(1_000_000, Price::from_num(1)).unwrap();
+        assert!((1_000_000..=1_000_001).contains(&same), "{same}");
+        assert_eq!(with_short_mints(1_000_000, Price::from_num(0)), None);
+    }
+
+    #[test]
+    fn a_pot_share_is_the_pot_by_alpha_rounded_down() {
+        // 49,900 TAO over 904,000 alpha: 5,000 alpha get 275.99.. TAO.
+        let (pot, total) = (49_900 * RAO, 904_000 * u128::from(RAO));
+        let share = pro_rata_floor(pot, 5_000 * RAO, total);
+        assert_eq!(share, 275_995_575_221);
+        // Rounded down: `0 <= pot * alpha - share * total < total`.
+        let exact = u128::from(pot) * u128::from(5_000 * RAO);
+        assert!(exact >= u128::from(share) * total);
+        assert!(exact - u128::from(share) * total < total);
+        // Shares of parts add up to no more than the share of the whole, and all the alpha
+        // gets all the pot.
+        let parts: u64 = [1_234 * RAO, 3_000 * RAO, 766 * RAO]
+            .iter()
+            .map(|alpha| pro_rata_floor(pot, *alpha, total))
+            .sum();
+        assert!(parts <= share && share - parts <= 2);
+        assert_eq!(pro_rata_floor(pot, 904_000 * RAO, total), pot);
+        // No alpha gets nothing, and a split over no alpha pays nothing.
+        assert_eq!(pro_rata_floor(pot, 0, total), 0);
+        assert_eq!(pro_rata_floor(pot, 5, 0), 0);
+        // Never more than the pot.
+        assert_eq!(pro_rata_floor(pot, u64::MAX, 1), pot);
+        // The price of the split: the TAO one alpha gets.
+        let price = pot_price(pot, total);
+        assert!(share - value_floor(5_000 * RAO, price) <= 1);
+        // The alpha a share stands for is the alpha that got it, to the rounding of the
+        // share: one rao of TAO is about eighteen rao of alpha here.
+        let alpha = alpha_for_tao(share, price).unwrap();
+        assert!(alpha <= 5_000 * RAO && alpha + 20 > 5_000 * RAO);
+        assert_eq!(pot_price(pot, 0), Price::from_num(0));
+        assert_eq!(
+            pot_price(u64::MAX, 1),
+            Price::from_bits(u128::from(u64::MAX) << 64)
+        );
     }
 }

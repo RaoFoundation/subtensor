@@ -30,25 +30,9 @@ fn sell(who: U256, netuid: NetUid, alpha: u64) {
     ));
 }
 
-/// The largest lift the collateral covers on the pool of `netuid`: the cover reads the pool
-/// after the lift, so the lift is a little less than a quarter of what the collateral sells
-/// for now.
+/// The largest lift the collateral covers on the pool of `netuid`.
 fn largest_lift(netuid: NetUid, collateral: u64) -> u64 {
-    let (mut low, mut high) = (10 * RAO, sale(netuid, collateral) / 4 + 1);
-    let covered = |lift: u64| {
-        Lending::quote_open_long(netuid, lift, collateral)
-            .is_ok_and(|quote| quote.sale_value >= quote.cover)
-    };
-    assert!(covered(low) && !covered(high));
-    while high - low > 1 {
-        let mid = low + (high - low) / 2;
-        if covered(mid) {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    low
+    largest_covered_lift(netuid, collateral)
 }
 
 /// The team's collateral and the other alpha it holds and dumps.
@@ -135,7 +119,7 @@ fn a_default_leaves_the_holder_less_than_the_sale_of_the_collateral_at_the_open(
             ));
             let sale_at_open = sale(netuid, TEAM_COLLATERAL);
             let lift = largest_lift(netuid, TEAM_COLLATERAL);
-            assert!(lift < sale_at_open / 4);
+            assert!(lift < sale_at_open / 4 && lift > 400 * RAO);
             assert_ok!(open_long(alice(), netuid, lift, TEAM_COLLATERAL));
             let staked = stake(alice(), netuid);
             set_spot(netuid, price_after);

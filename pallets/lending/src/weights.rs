@@ -58,6 +58,7 @@ pub trait WeightInfo {
 	fn expire_longs(n: u32, ) -> Weight;
 	fn settle_on_dissolution(n: u32, ) -> Weight;
 	fn settle_longs_on_dissolution(n: u32, ) -> Weight;
+	fn pay_stakers_on_dissolution(n: u32, ) -> Weight;
 	fn rekey_positions(n: u32, ) -> Weight;
 	fn rekey_long_positions(n: u32, ) -> Weight;
 	fn coldkey_swap_destination_ok() -> Weight;
@@ -128,10 +129,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	fn open_short() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2272`
+		//  Measured:  `2268`
 		//  Estimated: `11306`
-		// Minimum execution time: 392_629_000 picoseconds.
-		Weight::from_parts(402_968_000, 11306)
+		// Minimum execution time: 384_307_000 picoseconds.
+		Weight::from_parts(389_280_000, 11306)
 			.saturating_add(T::DbWeight::get().reads(31_u64))
 			.saturating_add(T::DbWeight::get().writes(19_u64))
 	}
@@ -205,10 +206,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	fn close_short() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2947`
+		//  Measured:  `2943`
 		//  Estimated: `11306`
-		// Minimum execution time: 682_452_000 picoseconds.
-		Weight::from_parts(698_729_000, 11306)
+		// Minimum execution time: 667_078_000 picoseconds.
+		Weight::from_parts(675_321_000, 11306)
 			.saturating_add(T::DbWeight::get().reads(35_u64))
 			.saturating_add(T::DbWeight::get().writes(21_u64))
 	}
@@ -238,14 +239,18 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Lending::LongLiftTotal` (r:1 w:1)
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::PalSwapInitialized` (r:1 w:0)
-	/// Proof: `Swap::PalSwapInitialized` (`max_values`: None, `max_size`: Some(11), added: 2486, mode: `MaxEncodedLen`)
-	/// Storage: `Swap::FeeRate` (r:1 w:0)
-	/// Proof: `Swap::FeeRate` (`max_values`: None, `max_size`: Some(12), added: 2487, mode: `MaxEncodedLen`)
 	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
 	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::SubnetAlphaOut` (r:1 w:1)
+	/// Proof: `SubtensorModule::SubnetAlphaOut` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Swap::BalancerAlphaReservoir` (r:1 w:0)
+	/// Proof: `Swap::BalancerAlphaReservoir` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::SubnetAlphaOutEmission` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetAlphaOutEmission` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::ShortParamsStore` (r:1 w:0)
+	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `Swap::FeeRate` (r:1 w:0)
+	/// Proof: `Swap::FeeRate` (`max_values`: None, `max_size`: Some(12), added: 2487, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::AlphaV2` (r:2 w:1)
 	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::AlphaSharePoolEpoch` (r:1 w:1)
@@ -278,27 +283,27 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `SubtensorModule::AutoStakeDestination` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::TotalStake` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetAlphaOut` (r:1 w:1)
-	/// Proof: `SubtensorModule::SubnetAlphaOut` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `System::Account` (r:2 w:2)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::DebtIndexes` (r:1 w:1)
+	/// Storage: `Lending::DebtIndexes` (r:1 w:0)
 	/// Proof: `Lending::DebtIndexes` (`max_values`: None, `max_size`: Some(134), added: 2609, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::NextDue` (r:1 w:1)
 	/// Proof: `Lending::NextDue` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::TotalPositions` (r:1 w:1)
 	/// Proof: `Lending::TotalPositions` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::LongCollateralTotal` (r:1 w:1)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:0 w:1)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:0 w:1)
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	fn open_long() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2897`
-		//  Estimated: `8837`
-		// Minimum execution time: 428_526_000 picoseconds.
-		Weight::from_parts(441_515_000, 8837)
-			.saturating_add(T::DbWeight::get().reads(40_u64))
+		//  Measured:  `3353`
+		//  Estimated: `9293`
+		// Minimum execution time: 515_093_000 picoseconds.
+		Weight::from_parts(533_357_000, 9293)
+			.saturating_add(T::DbWeight::get().reads(42_u64))
 			.saturating_add(T::DbWeight::get().writes(21_u64))
 	}
 	/// Storage: `SubtensorModule::SubnetState` (r:1 w:0)
@@ -349,6 +354,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:1 w:1)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::Owner` (r:1 w:1)
 	/// Proof: `SubtensorModule::Owner` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `HashedAccounts::Accounts` (r:1 w:0)
@@ -393,12 +400,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	fn close_long() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `3314`
+		//  Measured:  `3342`
 		//  Estimated: `9925`
-		// Minimum execution time: 707_807_000 picoseconds.
-		Weight::from_parts(724_672_000, 9925)
-			.saturating_add(T::DbWeight::get().reads(44_u64))
-			.saturating_add(T::DbWeight::get().writes(26_u64))
+		// Minimum execution time: 705_908_000 picoseconds.
+		Weight::from_parts(729_350_000, 9925)
+			.saturating_add(T::DbWeight::get().reads(45_u64))
+			.saturating_add(T::DbWeight::get().writes(27_u64))
 	}
 	/// Storage: `Lending::IsLongingEnabled` (r:0 w:1)
 	/// Proof: `Lending::IsLongingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
@@ -406,8 +413,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 5_335_000 picoseconds.
-		Weight::from_parts(5_750_000, 0)
+		// Minimum execution time: 5_568_000 picoseconds.
+		Weight::from_parts(5_774_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Lending::LongParamsStore` (r:1 w:1)
@@ -416,8 +423,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `234`
 		//  Estimated: `1497`
-		// Minimum execution time: 10_223_000 picoseconds.
-		Weight::from_parts(11_164_000, 1497)
+		// Minimum execution time: 10_411_000 picoseconds.
+		Weight::from_parts(10_949_000, 1497)
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
@@ -427,8 +434,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 5_193_000 picoseconds.
-		Weight::from_parts(5_816_000, 0)
+		// Minimum execution time: 5_253_000 picoseconds.
+		Weight::from_parts(5_549_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:1)
@@ -437,8 +444,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `198`
 		//  Estimated: `1497`
-		// Minimum execution time: 9_706_000 picoseconds.
-		Weight::from_parts(10_084_000, 1497)
+		// Minimum execution time: 9_256_000 picoseconds.
+		Weight::from_parts(10_033_000, 1497)
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
@@ -450,19 +457,19 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `280`
 		//  Estimated: `1513`
-		// Minimum execution time: 11_856_000 picoseconds.
-		Weight::from_parts(12_850_000, 1513)
+		// Minimum execution time: 11_782_000 picoseconds.
+		Weight::from_parts(12_360_000, 1513)
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 	/// Storage: `Lending::WorkBudgetsStore` (r:0 w:1)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	fn set_work_budgets() -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 2_835_000 picoseconds.
-		Weight::from_parts(3_040_000, 0)
+		// Minimum execution time: 2_841_000 picoseconds.
+		Weight::from_parts(3_083_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Lending::PendingLendingParams` (r:1 w:0)
@@ -498,7 +505,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
 	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:0)
 	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:2 w:0)
@@ -509,10 +516,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Lending::NextDue` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	fn on_initialize_idle() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2077`
-		//  Estimated: `8017`
-		// Minimum execution time: 105_344_000 picoseconds.
-		Weight::from_parts(108_480_000, 8017)
+		//  Measured:  `2073`
+		//  Estimated: `8013`
+		// Minimum execution time: 102_429_000 picoseconds.
+		Weight::from_parts(104_905_000, 8013)
 			.saturating_add(T::DbWeight::get().reads(24_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
@@ -524,8 +531,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `299`
 		//  Estimated: `1517`
-		// Minimum execution time: 11_128_000 picoseconds.
-		Weight::from_parts(11_918_000, 1517)
+		// Minimum execution time: 10_608_000 picoseconds.
+		Weight::from_parts(11_532_000, 1517)
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
@@ -564,10 +571,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `1791 + n * (275 ±0)`
 		//  Estimated: `5211 + n * (2751 ±0)`
-		// Minimum execution time: 80_609_000 picoseconds.
-		Weight::from_parts(124_360_633, 5211)
-			// Standard Error: 59_134
-			.saturating_add(Weight::from_parts(31_119_659, 0).saturating_mul(n.into()))
+		// Minimum execution time: 78_163_000 picoseconds.
+		Weight::from_parts(115_294_694, 5211)
+			// Standard Error: 44_060
+			.saturating_add(Weight::from_parts(30_617_774, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().reads((13_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes((1_u64).saturating_mul(n.into())))
@@ -578,7 +585,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:64 w:64)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Positions` (r:64 w:64)
@@ -650,12 +657,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `n` is `[1, 64]`.
 	fn charge_due(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1693 + n * (951 ±0)`
-		//  Estimated: `5222 + n * (5158 ±0)`
-		// Minimum execution time: 663_879_000 picoseconds.
-		Weight::from_parts(174_734_165, 5222)
-			// Standard Error: 817_934
-			.saturating_add(Weight::from_parts(587_853_605, 0).saturating_mul(n.into()))
+		//  Measured:  `1689 + n * (951 ±0)`
+		//  Estimated: `5218 + n * (5158 ±0)`
+		// Minimum execution time: 660_866_000 picoseconds.
+		Weight::from_parts(664_073_000, 5218)
+			// Standard Error: 580_581
+			.saturating_add(Weight::from_parts(570_347_776, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(11_u64))
 			.saturating_add(T::DbWeight::get().reads((28_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(5_u64))
@@ -667,7 +674,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:64 w:128)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LongPositions` (r:64 w:64)
@@ -716,29 +723,31 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:64 w:64)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::TotalPositions` (r:1 w:0)
 	/// Proof: `Lending::TotalPositions` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// The range of component `n` is `[1, 64]`.
 	fn charge_due_longs(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1842 + n * (672 ±0)`
-		//  Estimated: `5356 + n * (3147 ±0)`
-		// Minimum execution time: 579_523_000 picoseconds.
-		Weight::from_parts(54_184_505, 5356)
-			// Standard Error: 521_493
-			.saturating_add(Weight::from_parts(497_571_913, 0).saturating_mul(n.into()))
+		//  Measured:  `1864 + n * (685 ±0)`
+		//  Estimated: `5376 + n * (3159 ±0)`
+		// Minimum execution time: 582_719_000 picoseconds.
+		Weight::from_parts(83_959_488, 5376)
+			// Standard Error: 468_333
+			.saturating_add(Weight::from_parts(498_670_272, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(11_u64))
-			.saturating_add(T::DbWeight::get().reads((20_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().reads((21_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(4_u64))
-			.saturating_add(T::DbWeight::get().writes((8_u64).saturating_mul(n.into())))
-			.saturating_add(Weight::from_parts(0, 3147).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().writes((9_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 3159).saturating_mul(n.into()))
 	}
 	/// Storage: `Lending::NextDue` (r:1 w:1)
 	/// Proof: `Lending::NextDue` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:64 w:64)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LongPositions` (r:64 w:64)
@@ -787,6 +796,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:64 w:64)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::HolderPositions` (r:64 w:64)
 	/// Proof: `Lending::HolderPositions` (`max_values`: None, `max_size`: Some(145), added: 2620, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::TotalPositions` (r:1 w:1)
@@ -800,17 +811,17 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `n` is `[1, 64]`.
 	fn default_due_longs(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1824 + n * (743 ±0)`
-		//  Estimated: `5331 + n * (3217 ±0)`
-		// Minimum execution time: 424_841_000 picoseconds.
-		Weight::from_parts(160_206_468, 5331)
-			// Standard Error: 458_382
-			.saturating_add(Weight::from_parts(339_678_408, 0).saturating_mul(n.into()))
+		//  Measured:  `1846 + n * (755 ±0)`
+		//  Estimated: `5350 + n * (3230 ±0)`
+		// Minimum execution time: 430_960_000 picoseconds.
+		Weight::from_parts(120_461_476, 5350)
+			// Standard Error: 208_694
+			.saturating_add(Weight::from_parts(342_897_211, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(11_u64))
-			.saturating_add(T::DbWeight::get().reads((23_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().reads((24_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(5_u64))
-			.saturating_add(T::DbWeight::get().writes((11_u64).saturating_mul(n.into())))
-			.saturating_add(Weight::from_parts(0, 3217).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().writes((12_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 3230).saturating_mul(n.into()))
 	}
 	/// Storage: `SubtensorModule::SubnetAlphaIn` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -829,10 +840,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `881`
 		//  Estimated: `4346`
-		// Minimum execution time: 89_169_000 picoseconds.
-		Weight::from_parts(31_061_971, 4346)
-			// Standard Error: 18_708
-			.saturating_add(Weight::from_parts(63_244_995, 0).saturating_mul(p.into()))
+		// Minimum execution time: 89_481_000 picoseconds.
+		Weight::from_parts(30_663_478, 4346)
+			// Standard Error: 19_244
+			.saturating_add(Weight::from_parts(62_885_934, 0).saturating_mul(p.into()))
 			.saturating_add(T::DbWeight::get().reads(6_u64))
 	}
 	/// Storage: `Lending::NextDue` (r:1 w:1)
@@ -840,7 +851,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:64 w:0)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::TotalPositions` (r:1 w:0)
@@ -848,19 +859,19 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `b` is `[1, 64]`.
 	fn collect_due_buckets(b: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `545`
+		//  Measured:  `541`
 		//  Estimated: `1513 + b * (2538 ±0)`
-		// Minimum execution time: 22_358_000 picoseconds.
-		Weight::from_parts(22_526_152, 1513)
-			// Standard Error: 3_421
-			.saturating_add(Weight::from_parts(3_204_704, 0).saturating_mul(b.into()))
+		// Minimum execution time: 22_413_000 picoseconds.
+		Weight::from_parts(23_231_472, 1513)
+			// Standard Error: 4_636
+			.saturating_add(Weight::from_parts(3_175_018, 0).saturating_mul(b.into()))
 			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(b.into())))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 			.saturating_add(Weight::from_parts(0, 2538).saturating_mul(b.into()))
 	}
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:0)
 	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:16 w:16)
@@ -936,12 +947,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `n` is `[1, 16]`.
 	fn expire_shorts(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1982 + n * (1000 ±0)`
-		//  Estimated: `6286 + n * (7737 ±0)`
-		// Minimum execution time: 691_559_000 picoseconds.
-		Weight::from_parts(106_335_233, 6286)
-			// Standard Error: 862_425
-			.saturating_add(Weight::from_parts(609_807_163, 0).saturating_mul(n.into()))
+		//  Measured:  `1978 + n * (1000 ±0)`
+		//  Estimated: `6286 + n * (7737 ±6)`
+		// Minimum execution time: 684_665_000 picoseconds.
+		Weight::from_parts(119_893_694, 6286)
+			// Standard Error: 318_419
+			.saturating_add(Weight::from_parts(600_181_676, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(13_u64))
 			.saturating_add(T::DbWeight::get().reads((28_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(4_u64))
@@ -949,7 +960,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(Weight::from_parts(0, 7737).saturating_mul(n.into()))
 	}
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:0)
 	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:17 w:16)
@@ -1004,6 +1015,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:16 w:16)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::Owner` (r:1 w:1)
 	/// Proof: `SubtensorModule::Owner` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `HashedAccounts::Accounts` (r:1 w:0)
@@ -1047,35 +1060,31 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `n` is `[1, 16]`.
 	fn expire_longs(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2621 + n * (733 ±0)`
-		//  Estimated: `9925 + n * (3207 ±0)`
-		// Minimum execution time: 966_527_000 picoseconds.
-		Weight::from_parts(142_578_145, 9925)
-			// Standard Error: 1_420_771
-			.saturating_add(Weight::from_parts(804_009_074, 0).saturating_mul(n.into()))
+		//  Measured:  `2640 + n * (745 ±0)`
+		//  Estimated: `9925 + n * (3219 ±0)`
+		// Minimum execution time: 916_479_000 picoseconds.
+		Weight::from_parts(137_419_834, 9925)
+			// Standard Error: 229_254
+			.saturating_add(Weight::from_parts(800_364_206, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(20_u64))
-			.saturating_add(T::DbWeight::get().reads((29_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().reads((30_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
-			.saturating_add(T::DbWeight::get().writes((19_u64).saturating_mul(n.into())))
-			.saturating_add(Weight::from_parts(0, 3207).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().writes((20_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 3219).saturating_mul(n.into()))
 	}
-	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::Positions` (r:129 w:128)
+	/// Proof: `Lending::Positions` (`max_values`: None, `max_size`: Some(202), added: 2677, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::LongPositions` (r:1 w:0)
+	/// Proof: `Lending::LongPositions` (`max_values`: None, `max_size`: Some(162), added: 2637, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::DissolvingSubnets` (r:1 w:1)
-	/// Proof: `Lending::DissolvingSubnets` (`max_values`: None, `max_size`: Some(167), added: 2642, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::DebtIndexes` (r:1 w:1)
 	/// Proof: `Lending::DebtIndexes` (`max_values`: None, `max_size`: Some(134), added: 2609, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::SubnetMovingPrice` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetMovingPrice` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Lending::Positions` (r:129 w:128)
-	/// Proof: `Lending::Positions` (`max_values`: None, `max_size`: Some(202), added: 2677, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::LongPositions` (r:1 w:0)
-	/// Proof: `Lending::LongPositions` (`max_values`: None, `max_size`: Some(162), added: 2637, mode: `MaxEncodedLen`)
-	/// Storage: `System::Account` (r:257 w:257)
+	/// Storage: `System::Account` (r:259 w:259)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
@@ -1099,53 +1108,87 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Lending::SyntheticOutstanding` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortProceedsTotal` (r:1 w:1)
 	/// Proof: `Lending::ShortProceedsTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::LongLiftTotal` (r:1 w:0)
+	/// Storage: `Lending::LongLiftTotal` (r:1 w:1)
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::TotalHotkeyAlpha` (r:3 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeyAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaV2` (r:4 w:0)
+	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaSharePoolEpoch` (r:2 w:0)
+	/// Proof: `SubtensorModule::AlphaSharePoolEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaShareEpoch` (r:1 w:0)
+	/// Proof: `SubtensorModule::AlphaShareEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TotalHotkeySharesV2` (r:2 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeySharesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetProtocolAlpha` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetProtocolAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworkRegisteredAt` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworkRegisteredAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TaoInRefundDeploymentBlock` (r:1 w:0)
+	/// Proof: `SubtensorModule::TaoInRefundDeploymentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `LimitOrders::ApprovedOrders` (r:0 w:128)
 	/// Proof: `LimitOrders::ApprovedOrders` (`max_values`: None, `max_size`: Some(1034), added: 3509, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:0 w:128)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ResidualAlpha` (r:0 w:1)
+	/// Proof: `Lending::ResidualAlpha` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::LongCollateralTotal` (r:0 w:1)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:0 w:128)
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	/// The range of component `n` is `[1, 128]`.
 	fn settle_on_dissolution(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1546 + n * (486 ±0)`
-		//  Estimated: `5043 + n * (5158 ±0)`
-		// Minimum execution time: 192_350_000 picoseconds.
-		Weight::from_parts(38_045_294, 5043)
-			// Standard Error: 109_637
-			.saturating_add(Weight::from_parts(106_057_207, 0).saturating_mul(n.into()))
-			.saturating_add(T::DbWeight::get().reads(20_u64))
+		//  Measured:  `2557 + n * (486 ±0)`
+		//  Estimated: `13479 + n * (5158 ±0)`
+		// Minimum execution time: 372_576_000 picoseconds.
+		Weight::from_parts(214_334_058, 13479)
+			// Standard Error: 113_039
+			.saturating_add(Weight::from_parts(105_513_653, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(35_u64))
 			.saturating_add(T::DbWeight::get().reads((4_u64).saturating_mul(n.into())))
-			.saturating_add(T::DbWeight::get().writes(7_u64))
+			.saturating_add(T::DbWeight::get().writes(11_u64))
 			.saturating_add(T::DbWeight::get().writes((7_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 5158).saturating_mul(n.into()))
 	}
-	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::Positions` (r:1 w:0)
+	/// Proof: `Lending::Positions` (`max_values`: None, `max_size`: Some(202), added: 2677, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::LongPositions` (r:129 w:128)
+	/// Proof: `Lending::LongPositions` (`max_values`: None, `max_size`: Some(162), added: 2637, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::DissolvingSubnets` (r:1 w:1)
-	/// Proof: `Lending::DissolvingSubnets` (`max_values`: None, `max_size`: Some(167), added: 2642, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::DebtIndexes` (r:1 w:1)
 	/// Proof: `Lending::DebtIndexes` (`max_values`: None, `max_size`: Some(134), added: 2609, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::SubnetMovingPrice` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetMovingPrice` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Lending::Positions` (r:1 w:0)
-	/// Proof: `Lending::Positions` (`max_values`: None, `max_size`: Some(202), added: 2677, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::LongPositions` (r:129 w:128)
-	/// Proof: `Lending::LongPositions` (`max_values`: None, `max_size`: Some(162), added: 2637, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::TotalHotkeyAlpha` (r:3 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeyAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaV2` (r:4 w:0)
+	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaSharePoolEpoch` (r:2 w:0)
+	/// Proof: `SubtensorModule::AlphaSharePoolEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaShareEpoch` (r:1 w:0)
+	/// Proof: `SubtensorModule::AlphaShareEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TotalHotkeySharesV2` (r:2 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeySharesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetProtocolAlpha` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetProtocolAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworkRegisteredAt` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworkRegisteredAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TaoInRefundDeploymentBlock` (r:1 w:0)
+	/// Proof: `SubtensorModule::TaoInRefundDeploymentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:1)
+	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:1 w:1)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::SubnetAlphaIn` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Swap::PalSwapInitialized` (r:1 w:0)
 	/// Proof: `Swap::PalSwapInitialized` (`max_values`: None, `max_size`: Some(11), added: 2486, mode: `MaxEncodedLen`)
 	/// Storage: `Swap::FeeRate` (r:1 w:0)
 	/// Proof: `Swap::FeeRate` (`max_values`: None, `max_size`: Some(12), added: 2487, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:1)
-	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
 	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::SubnetAlphaOut` (r:1 w:0)
@@ -1154,7 +1197,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::DissolveCleanupQueue` (r:1 w:0)
 	/// Proof: `SubtensorModule::DissolveCleanupQueue` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `System::Account` (r:129 w:129)
+	/// Storage: `System::Account` (r:131 w:131)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
@@ -1164,26 +1207,67 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Lending::TotalPositions` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LongLiftTotal` (r:1 w:1)
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::SyntheticOutstanding` (r:1 w:0)
+	/// Storage: `Lending::SyntheticOutstanding` (r:1 w:1)
 	/// Proof: `Lending::SyntheticOutstanding` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:0 w:128)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ShortProceedsTotal` (r:0 w:1)
+	/// Proof: `Lending::ShortProceedsTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ResidualAlpha` (r:0 w:1)
+	/// Proof: `Lending::ResidualAlpha` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:0 w:128)
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	/// The range of component `n` is `[1, 128]`.
 	fn settle_longs_on_dissolution(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1627 + n * (333 ±0)`
-		//  Estimated: `5110 + n * (2637 ±0)`
-		// Minimum execution time: 235_646_000 picoseconds.
-		Weight::from_parts(136_966_740, 5110)
-			// Standard Error: 124_920
-			.saturating_add(Weight::from_parts(138_874_409, 0).saturating_mul(n.into()))
-			.saturating_add(T::DbWeight::get().reads(21_u64))
+		//  Measured:  `2707 + n * (333 ±0)`
+		//  Estimated: `13615 + n * (2637 ±0)`
+		// Minimum execution time: 413_404_000 picoseconds.
+		Weight::from_parts(299_463_381, 13615)
+			// Standard Error: 93_251
+			.saturating_add(Weight::from_parts(140_679_240, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(37_u64))
 			.saturating_add(T::DbWeight::get().reads((3_u64).saturating_mul(n.into())))
-			.saturating_add(T::DbWeight::get().writes(7_u64))
+			.saturating_add(T::DbWeight::get().writes(12_u64))
 			.saturating_add(T::DbWeight::get().writes((5_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 2637).saturating_mul(n.into()))
+	}
+	/// Storage: `SubtensorModule::TotalHotkeyAlpha` (r:3 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeyAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaV2` (r:1002 w:0)
+	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaSharePoolEpoch` (r:2 w:0)
+	/// Proof: `SubtensorModule::AlphaSharePoolEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaShareEpoch` (r:999 w:0)
+	/// Proof: `SubtensorModule::AlphaShareEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TotalHotkeySharesV2` (r:2 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeySharesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetProtocolAlpha` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetProtocolAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworkRegisteredAt` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworkRegisteredAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TaoInRefundDeploymentBlock` (r:1 w:0)
+	/// Proof: `SubtensorModule::TaoInRefundDeploymentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `System::Account` (r:1001 w:1001)
+	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// The range of component `n` is `[1, 1000]`.
+	fn pay_stakers_on_dissolution(n: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `1898 + n * (144 ±0)`
+		//  Estimated: `10298 + n * (2619 ±0)`
+		// Minimum execution time: 192_752_000 picoseconds.
+		Weight::from_parts(195_029_000, 10298)
+			// Standard Error: 20_607
+			.saturating_add(Weight::from_parts(59_576_599, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(17_u64))
+			.saturating_add(T::DbWeight::get().reads((3_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+			.saturating_add(T::DbWeight::get().writes((1_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 2619).saturating_mul(n.into()))
 	}
 	/// Storage: `Lending::HolderPositions` (r:2 w:2)
 	/// Proof: `Lending::HolderPositions` (`max_values`: None, `max_size`: Some(145), added: 2620, mode: `MaxEncodedLen`)
@@ -1200,12 +1284,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `n` is `[1, 32]`.
 	fn rekey_positions(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `456 + n * (417 ±0)`
+		//  Measured:  `452 + n * (417 ±0)`
 		//  Estimated: `6230 + n * (5158 ±0)`
-		// Minimum execution time: 91_716_000 picoseconds.
-		Weight::from_parts(33_546_332, 6230)
-			// Standard Error: 87_549
-			.saturating_add(Weight::from_parts(65_428_234, 0).saturating_mul(n.into()))
+		// Minimum execution time: 91_372_000 picoseconds.
+		Weight::from_parts(33_751_642, 6230)
+			// Standard Error: 25_635
+			.saturating_add(Weight::from_parts(64_499_941, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().reads((5_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
@@ -1223,12 +1307,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `n` is `[1, 32]`.
 	fn rekey_long_positions(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `440 + n * (283 ±0)`
+		//  Measured:  `436 + n * (283 ±0)`
 		//  Estimated: `6230 + n * (2637 ±0)`
-		// Minimum execution time: 38_341_000 picoseconds.
-		Weight::from_parts(27_470_483, 6230)
-			// Standard Error: 18_059
-			.saturating_add(Weight::from_parts(19_436_568, 0).saturating_mul(n.into()))
+		// Minimum execution time: 37_927_000 picoseconds.
+		Weight::from_parts(26_907_407, 6230)
+			// Standard Error: 17_347
+			.saturating_add(Weight::from_parts(19_224_819, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().reads((3_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
@@ -1241,8 +1325,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `606`
 		//  Estimated: `6230`
-		// Minimum execution time: 13_541_000 picoseconds.
-		Weight::from_parts(15_030_000, 6230)
+		// Minimum execution time: 14_185_000 picoseconds.
+		Weight::from_parts(15_186_000, 6230)
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 	}
 }
@@ -1311,10 +1395,10 @@ impl WeightInfo for () {
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	fn open_short() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2272`
+		//  Measured:  `2268`
 		//  Estimated: `11306`
-		// Minimum execution time: 392_629_000 picoseconds.
-		Weight::from_parts(402_968_000, 11306)
+		// Minimum execution time: 384_307_000 picoseconds.
+		Weight::from_parts(389_280_000, 11306)
 			.saturating_add(RocksDbWeight::get().reads(31_u64))
 			.saturating_add(RocksDbWeight::get().writes(19_u64))
 	}
@@ -1388,10 +1472,10 @@ impl WeightInfo for () {
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	fn close_short() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2947`
+		//  Measured:  `2943`
 		//  Estimated: `11306`
-		// Minimum execution time: 682_452_000 picoseconds.
-		Weight::from_parts(698_729_000, 11306)
+		// Minimum execution time: 667_078_000 picoseconds.
+		Weight::from_parts(675_321_000, 11306)
 			.saturating_add(RocksDbWeight::get().reads(35_u64))
 			.saturating_add(RocksDbWeight::get().writes(21_u64))
 	}
@@ -1421,14 +1505,18 @@ impl WeightInfo for () {
 	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Lending::LongLiftTotal` (r:1 w:1)
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::PalSwapInitialized` (r:1 w:0)
-	/// Proof: `Swap::PalSwapInitialized` (`max_values`: None, `max_size`: Some(11), added: 2486, mode: `MaxEncodedLen`)
-	/// Storage: `Swap::FeeRate` (r:1 w:0)
-	/// Proof: `Swap::FeeRate` (`max_values`: None, `max_size`: Some(12), added: 2487, mode: `MaxEncodedLen`)
 	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
 	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::SubnetAlphaOut` (r:1 w:1)
+	/// Proof: `SubtensorModule::SubnetAlphaOut` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Swap::BalancerAlphaReservoir` (r:1 w:0)
+	/// Proof: `Swap::BalancerAlphaReservoir` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::SubnetAlphaOutEmission` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetAlphaOutEmission` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::ShortParamsStore` (r:1 w:0)
+	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `Swap::FeeRate` (r:1 w:0)
+	/// Proof: `Swap::FeeRate` (`max_values`: None, `max_size`: Some(12), added: 2487, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::AlphaV2` (r:2 w:1)
 	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::AlphaSharePoolEpoch` (r:1 w:1)
@@ -1461,27 +1549,27 @@ impl WeightInfo for () {
 	/// Proof: `SubtensorModule::AutoStakeDestination` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::TotalStake` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalStake` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetAlphaOut` (r:1 w:1)
-	/// Proof: `SubtensorModule::SubnetAlphaOut` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `System::Account` (r:2 w:2)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::DebtIndexes` (r:1 w:1)
+	/// Storage: `Lending::DebtIndexes` (r:1 w:0)
 	/// Proof: `Lending::DebtIndexes` (`max_values`: None, `max_size`: Some(134), added: 2609, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::NextDue` (r:1 w:1)
 	/// Proof: `Lending::NextDue` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::TotalPositions` (r:1 w:1)
 	/// Proof: `Lending::TotalPositions` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::LongCollateralTotal` (r:1 w:1)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:0 w:1)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:0 w:1)
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	fn open_long() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2897`
-		//  Estimated: `8837`
-		// Minimum execution time: 428_526_000 picoseconds.
-		Weight::from_parts(441_515_000, 8837)
-			.saturating_add(RocksDbWeight::get().reads(40_u64))
+		//  Measured:  `3353`
+		//  Estimated: `9293`
+		// Minimum execution time: 515_093_000 picoseconds.
+		Weight::from_parts(533_357_000, 9293)
+			.saturating_add(RocksDbWeight::get().reads(42_u64))
 			.saturating_add(RocksDbWeight::get().writes(21_u64))
 	}
 	/// Storage: `SubtensorModule::SubnetState` (r:1 w:0)
@@ -1532,6 +1620,8 @@ impl WeightInfo for () {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:1 w:1)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::Owner` (r:1 w:1)
 	/// Proof: `SubtensorModule::Owner` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `HashedAccounts::Accounts` (r:1 w:0)
@@ -1576,12 +1666,12 @@ impl WeightInfo for () {
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	fn close_long() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `3314`
+		//  Measured:  `3342`
 		//  Estimated: `9925`
-		// Minimum execution time: 707_807_000 picoseconds.
-		Weight::from_parts(724_672_000, 9925)
-			.saturating_add(RocksDbWeight::get().reads(44_u64))
-			.saturating_add(RocksDbWeight::get().writes(26_u64))
+		// Minimum execution time: 705_908_000 picoseconds.
+		Weight::from_parts(729_350_000, 9925)
+			.saturating_add(RocksDbWeight::get().reads(45_u64))
+			.saturating_add(RocksDbWeight::get().writes(27_u64))
 	}
 	/// Storage: `Lending::IsLongingEnabled` (r:0 w:1)
 	/// Proof: `Lending::IsLongingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
@@ -1589,8 +1679,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 5_335_000 picoseconds.
-		Weight::from_parts(5_750_000, 0)
+		// Minimum execution time: 5_568_000 picoseconds.
+		Weight::from_parts(5_774_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Lending::LongParamsStore` (r:1 w:1)
@@ -1599,8 +1689,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `234`
 		//  Estimated: `1497`
-		// Minimum execution time: 10_223_000 picoseconds.
-		Weight::from_parts(11_164_000, 1497)
+		// Minimum execution time: 10_411_000 picoseconds.
+		Weight::from_parts(10_949_000, 1497)
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
@@ -1610,8 +1700,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 5_193_000 picoseconds.
-		Weight::from_parts(5_816_000, 0)
+		// Minimum execution time: 5_253_000 picoseconds.
+		Weight::from_parts(5_549_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:1)
@@ -1620,8 +1710,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `198`
 		//  Estimated: `1497`
-		// Minimum execution time: 9_706_000 picoseconds.
-		Weight::from_parts(10_084_000, 1497)
+		// Minimum execution time: 9_256_000 picoseconds.
+		Weight::from_parts(10_033_000, 1497)
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
@@ -1633,19 +1723,19 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `280`
 		//  Estimated: `1513`
-		// Minimum execution time: 11_856_000 picoseconds.
-		Weight::from_parts(12_850_000, 1513)
+		// Minimum execution time: 11_782_000 picoseconds.
+		Weight::from_parts(12_360_000, 1513)
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 	/// Storage: `Lending::WorkBudgetsStore` (r:0 w:1)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	fn set_work_budgets() -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 2_835_000 picoseconds.
-		Weight::from_parts(3_040_000, 0)
+		// Minimum execution time: 2_841_000 picoseconds.
+		Weight::from_parts(3_083_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Lending::PendingLendingParams` (r:1 w:0)
@@ -1681,7 +1771,7 @@ impl WeightInfo for () {
 	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
 	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:0)
 	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:2 w:0)
@@ -1692,10 +1782,10 @@ impl WeightInfo for () {
 	/// Proof: `Lending::NextDue` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	fn on_initialize_idle() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2077`
-		//  Estimated: `8017`
-		// Minimum execution time: 105_344_000 picoseconds.
-		Weight::from_parts(108_480_000, 8017)
+		//  Measured:  `2073`
+		//  Estimated: `8013`
+		// Minimum execution time: 102_429_000 picoseconds.
+		Weight::from_parts(104_905_000, 8013)
 			.saturating_add(RocksDbWeight::get().reads(24_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
@@ -1707,8 +1797,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `299`
 		//  Estimated: `1517`
-		// Minimum execution time: 11_128_000 picoseconds.
-		Weight::from_parts(11_918_000, 1517)
+		// Minimum execution time: 10_608_000 picoseconds.
+		Weight::from_parts(11_532_000, 1517)
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
@@ -1747,10 +1837,10 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `1791 + n * (275 ±0)`
 		//  Estimated: `5211 + n * (2751 ±0)`
-		// Minimum execution time: 80_609_000 picoseconds.
-		Weight::from_parts(124_360_633, 5211)
-			// Standard Error: 59_134
-			.saturating_add(Weight::from_parts(31_119_659, 0).saturating_mul(n.into()))
+		// Minimum execution time: 78_163_000 picoseconds.
+		Weight::from_parts(115_294_694, 5211)
+			// Standard Error: 44_060
+			.saturating_add(Weight::from_parts(30_617_774, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(4_u64))
 			.saturating_add(RocksDbWeight::get().reads((13_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes((1_u64).saturating_mul(n.into())))
@@ -1761,7 +1851,7 @@ impl WeightInfo for () {
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:64 w:64)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Positions` (r:64 w:64)
@@ -1833,12 +1923,12 @@ impl WeightInfo for () {
 	/// The range of component `n` is `[1, 64]`.
 	fn charge_due(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1693 + n * (951 ±0)`
-		//  Estimated: `5222 + n * (5158 ±0)`
-		// Minimum execution time: 663_879_000 picoseconds.
-		Weight::from_parts(174_734_165, 5222)
-			// Standard Error: 817_934
-			.saturating_add(Weight::from_parts(587_853_605, 0).saturating_mul(n.into()))
+		//  Measured:  `1689 + n * (951 ±0)`
+		//  Estimated: `5218 + n * (5158 ±0)`
+		// Minimum execution time: 660_866_000 picoseconds.
+		Weight::from_parts(664_073_000, 5218)
+			// Standard Error: 580_581
+			.saturating_add(Weight::from_parts(570_347_776, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(11_u64))
 			.saturating_add(RocksDbWeight::get().reads((28_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes(5_u64))
@@ -1850,7 +1940,7 @@ impl WeightInfo for () {
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:64 w:128)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LongPositions` (r:64 w:64)
@@ -1899,29 +1989,31 @@ impl WeightInfo for () {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:64 w:64)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::TotalPositions` (r:1 w:0)
 	/// Proof: `Lending::TotalPositions` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// The range of component `n` is `[1, 64]`.
 	fn charge_due_longs(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1842 + n * (672 ±0)`
-		//  Estimated: `5356 + n * (3147 ±0)`
-		// Minimum execution time: 579_523_000 picoseconds.
-		Weight::from_parts(54_184_505, 5356)
-			// Standard Error: 521_493
-			.saturating_add(Weight::from_parts(497_571_913, 0).saturating_mul(n.into()))
+		//  Measured:  `1864 + n * (685 ±0)`
+		//  Estimated: `5376 + n * (3159 ±0)`
+		// Minimum execution time: 582_719_000 picoseconds.
+		Weight::from_parts(83_959_488, 5376)
+			// Standard Error: 468_333
+			.saturating_add(Weight::from_parts(498_670_272, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(11_u64))
-			.saturating_add(RocksDbWeight::get().reads((20_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().reads((21_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes(4_u64))
-			.saturating_add(RocksDbWeight::get().writes((8_u64).saturating_mul(n.into())))
-			.saturating_add(Weight::from_parts(0, 3147).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().writes((9_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 3159).saturating_mul(n.into()))
 	}
 	/// Storage: `Lending::NextDue` (r:1 w:1)
 	/// Proof: `Lending::NextDue` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:64 w:64)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LongPositions` (r:64 w:64)
@@ -1970,6 +2062,8 @@ impl WeightInfo for () {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:64 w:64)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::HolderPositions` (r:64 w:64)
 	/// Proof: `Lending::HolderPositions` (`max_values`: None, `max_size`: Some(145), added: 2620, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::TotalPositions` (r:1 w:1)
@@ -1983,17 +2077,17 @@ impl WeightInfo for () {
 	/// The range of component `n` is `[1, 64]`.
 	fn default_due_longs(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1824 + n * (743 ±0)`
-		//  Estimated: `5331 + n * (3217 ±0)`
-		// Minimum execution time: 424_841_000 picoseconds.
-		Weight::from_parts(160_206_468, 5331)
-			// Standard Error: 458_382
-			.saturating_add(Weight::from_parts(339_678_408, 0).saturating_mul(n.into()))
+		//  Measured:  `1846 + n * (755 ±0)`
+		//  Estimated: `5350 + n * (3230 ±0)`
+		// Minimum execution time: 430_960_000 picoseconds.
+		Weight::from_parts(120_461_476, 5350)
+			// Standard Error: 208_694
+			.saturating_add(Weight::from_parts(342_897_211, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(11_u64))
-			.saturating_add(RocksDbWeight::get().reads((23_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().reads((24_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes(5_u64))
-			.saturating_add(RocksDbWeight::get().writes((11_u64).saturating_mul(n.into())))
-			.saturating_add(Weight::from_parts(0, 3217).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().writes((12_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 3230).saturating_mul(n.into()))
 	}
 	/// Storage: `SubtensorModule::SubnetAlphaIn` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -2012,10 +2106,10 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `881`
 		//  Estimated: `4346`
-		// Minimum execution time: 89_169_000 picoseconds.
-		Weight::from_parts(31_061_971, 4346)
-			// Standard Error: 18_708
-			.saturating_add(Weight::from_parts(63_244_995, 0).saturating_mul(p.into()))
+		// Minimum execution time: 89_481_000 picoseconds.
+		Weight::from_parts(30_663_478, 4346)
+			// Standard Error: 19_244
+			.saturating_add(Weight::from_parts(62_885_934, 0).saturating_mul(p.into()))
 			.saturating_add(RocksDbWeight::get().reads(6_u64))
 	}
 	/// Storage: `Lending::NextDue` (r:1 w:1)
@@ -2023,7 +2117,7 @@ impl WeightInfo for () {
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:64 w:0)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::TotalPositions` (r:1 w:0)
@@ -2031,19 +2125,19 @@ impl WeightInfo for () {
 	/// The range of component `b` is `[1, 64]`.
 	fn collect_due_buckets(b: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `545`
+		//  Measured:  `541`
 		//  Estimated: `1513 + b * (2538 ±0)`
-		// Minimum execution time: 22_358_000 picoseconds.
-		Weight::from_parts(22_526_152, 1513)
-			// Standard Error: 3_421
-			.saturating_add(Weight::from_parts(3_204_704, 0).saturating_mul(b.into()))
+		// Minimum execution time: 22_413_000 picoseconds.
+		Weight::from_parts(23_231_472, 1513)
+			// Standard Error: 4_636
+			.saturating_add(Weight::from_parts(3_175_018, 0).saturating_mul(b.into()))
 			.saturating_add(RocksDbWeight::get().reads(4_u64))
 			.saturating_add(RocksDbWeight::get().reads((1_u64).saturating_mul(b.into())))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 			.saturating_add(Weight::from_parts(0, 2538).saturating_mul(b.into()))
 	}
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:0)
 	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:16 w:16)
@@ -2119,12 +2213,12 @@ impl WeightInfo for () {
 	/// The range of component `n` is `[1, 16]`.
 	fn expire_shorts(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1982 + n * (1000 ±0)`
-		//  Estimated: `6286 + n * (7737 ±0)`
-		// Minimum execution time: 691_559_000 picoseconds.
-		Weight::from_parts(106_335_233, 6286)
-			// Standard Error: 862_425
-			.saturating_add(Weight::from_parts(609_807_163, 0).saturating_mul(n.into()))
+		//  Measured:  `1978 + n * (1000 ±0)`
+		//  Estimated: `6286 + n * (7737 ±6)`
+		// Minimum execution time: 684_665_000 picoseconds.
+		Weight::from_parts(119_893_694, 6286)
+			// Standard Error: 318_419
+			.saturating_add(Weight::from_parts(600_181_676, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(13_u64))
 			.saturating_add(RocksDbWeight::get().reads((28_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes(4_u64))
@@ -2132,7 +2226,7 @@ impl WeightInfo for () {
 			.saturating_add(Weight::from_parts(0, 7737).saturating_mul(n.into()))
 	}
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:0)
 	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:17 w:16)
@@ -2187,6 +2281,8 @@ impl WeightInfo for () {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:16 w:16)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::Owner` (r:1 w:1)
 	/// Proof: `SubtensorModule::Owner` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `HashedAccounts::Accounts` (r:1 w:0)
@@ -2230,35 +2326,31 @@ impl WeightInfo for () {
 	/// The range of component `n` is `[1, 16]`.
 	fn expire_longs(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2621 + n * (733 ±0)`
-		//  Estimated: `9925 + n * (3207 ±0)`
-		// Minimum execution time: 966_527_000 picoseconds.
-		Weight::from_parts(142_578_145, 9925)
-			// Standard Error: 1_420_771
-			.saturating_add(Weight::from_parts(804_009_074, 0).saturating_mul(n.into()))
+		//  Measured:  `2640 + n * (745 ±0)`
+		//  Estimated: `9925 + n * (3219 ±0)`
+		// Minimum execution time: 916_479_000 picoseconds.
+		Weight::from_parts(137_419_834, 9925)
+			// Standard Error: 229_254
+			.saturating_add(Weight::from_parts(800_364_206, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(20_u64))
-			.saturating_add(RocksDbWeight::get().reads((29_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().reads((30_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
-			.saturating_add(RocksDbWeight::get().writes((19_u64).saturating_mul(n.into())))
-			.saturating_add(Weight::from_parts(0, 3207).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().writes((20_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 3219).saturating_mul(n.into()))
 	}
-	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::Positions` (r:129 w:128)
+	/// Proof: `Lending::Positions` (`max_values`: None, `max_size`: Some(202), added: 2677, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::LongPositions` (r:1 w:0)
+	/// Proof: `Lending::LongPositions` (`max_values`: None, `max_size`: Some(162), added: 2637, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::DissolvingSubnets` (r:1 w:1)
-	/// Proof: `Lending::DissolvingSubnets` (`max_values`: None, `max_size`: Some(167), added: 2642, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::DebtIndexes` (r:1 w:1)
 	/// Proof: `Lending::DebtIndexes` (`max_values`: None, `max_size`: Some(134), added: 2609, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::SubnetMovingPrice` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetMovingPrice` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Lending::Positions` (r:129 w:128)
-	/// Proof: `Lending::Positions` (`max_values`: None, `max_size`: Some(202), added: 2677, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::LongPositions` (r:1 w:0)
-	/// Proof: `Lending::LongPositions` (`max_values`: None, `max_size`: Some(162), added: 2637, mode: `MaxEncodedLen`)
-	/// Storage: `System::Account` (r:257 w:257)
+	/// Storage: `System::Account` (r:259 w:259)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
@@ -2282,53 +2374,87 @@ impl WeightInfo for () {
 	/// Proof: `Lending::SyntheticOutstanding` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortProceedsTotal` (r:1 w:1)
 	/// Proof: `Lending::ShortProceedsTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::LongLiftTotal` (r:1 w:0)
+	/// Storage: `Lending::LongLiftTotal` (r:1 w:1)
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::TotalHotkeyAlpha` (r:3 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeyAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaV2` (r:4 w:0)
+	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaSharePoolEpoch` (r:2 w:0)
+	/// Proof: `SubtensorModule::AlphaSharePoolEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaShareEpoch` (r:1 w:0)
+	/// Proof: `SubtensorModule::AlphaShareEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TotalHotkeySharesV2` (r:2 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeySharesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetProtocolAlpha` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetProtocolAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworkRegisteredAt` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworkRegisteredAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TaoInRefundDeploymentBlock` (r:1 w:0)
+	/// Proof: `SubtensorModule::TaoInRefundDeploymentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `LimitOrders::ApprovedOrders` (r:0 w:128)
 	/// Proof: `LimitOrders::ApprovedOrders` (`max_values`: None, `max_size`: Some(1034), added: 3509, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:0 w:128)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ResidualAlpha` (r:0 w:1)
+	/// Proof: `Lending::ResidualAlpha` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::LongCollateralTotal` (r:0 w:1)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:0 w:128)
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	/// The range of component `n` is `[1, 128]`.
 	fn settle_on_dissolution(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1546 + n * (486 ±0)`
-		//  Estimated: `5043 + n * (5158 ±0)`
-		// Minimum execution time: 192_350_000 picoseconds.
-		Weight::from_parts(38_045_294, 5043)
-			// Standard Error: 109_637
-			.saturating_add(Weight::from_parts(106_057_207, 0).saturating_mul(n.into()))
-			.saturating_add(RocksDbWeight::get().reads(20_u64))
+		//  Measured:  `2557 + n * (486 ±0)`
+		//  Estimated: `13479 + n * (5158 ±0)`
+		// Minimum execution time: 372_576_000 picoseconds.
+		Weight::from_parts(214_334_058, 13479)
+			// Standard Error: 113_039
+			.saturating_add(Weight::from_parts(105_513_653, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(35_u64))
 			.saturating_add(RocksDbWeight::get().reads((4_u64).saturating_mul(n.into())))
-			.saturating_add(RocksDbWeight::get().writes(7_u64))
+			.saturating_add(RocksDbWeight::get().writes(11_u64))
 			.saturating_add(RocksDbWeight::get().writes((7_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 5158).saturating_mul(n.into()))
 	}
-	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::Positions` (r:1 w:0)
+	/// Proof: `Lending::Positions` (`max_values`: None, `max_size`: Some(202), added: 2677, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::LongPositions` (r:129 w:128)
+	/// Proof: `Lending::LongPositions` (`max_values`: None, `max_size`: Some(162), added: 2637, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(28), added: 523, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::DissolvingSubnets` (r:1 w:1)
-	/// Proof: `Lending::DissolvingSubnets` (`max_values`: None, `max_size`: Some(167), added: 2642, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::DebtIndexes` (r:1 w:1)
 	/// Proof: `Lending::DebtIndexes` (`max_values`: None, `max_size`: Some(134), added: 2609, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::SubnetMovingPrice` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetMovingPrice` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Lending::Positions` (r:1 w:0)
-	/// Proof: `Lending::Positions` (`max_values`: None, `max_size`: Some(202), added: 2677, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::LongPositions` (r:129 w:128)
-	/// Proof: `Lending::LongPositions` (`max_values`: None, `max_size`: Some(162), added: 2637, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::TotalHotkeyAlpha` (r:3 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeyAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaV2` (r:4 w:0)
+	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaSharePoolEpoch` (r:2 w:0)
+	/// Proof: `SubtensorModule::AlphaSharePoolEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaShareEpoch` (r:1 w:0)
+	/// Proof: `SubtensorModule::AlphaShareEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TotalHotkeySharesV2` (r:2 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeySharesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetProtocolAlpha` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetProtocolAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworkRegisteredAt` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworkRegisteredAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TaoInRefundDeploymentBlock` (r:1 w:0)
+	/// Proof: `SubtensorModule::TaoInRefundDeploymentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:1)
+	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Lending::LongCollateralTotal` (r:1 w:1)
+	/// Proof: `Lending::LongCollateralTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::SubnetAlphaIn` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Swap::PalSwapInitialized` (r:1 w:0)
 	/// Proof: `Swap::PalSwapInitialized` (`max_values`: None, `max_size`: Some(11), added: 2486, mode: `MaxEncodedLen`)
 	/// Storage: `Swap::FeeRate` (r:1 w:0)
 	/// Proof: `Swap::FeeRate` (`max_values`: None, `max_size`: Some(12), added: 2487, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:1)
-	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
 	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::SubnetAlphaOut` (r:1 w:0)
@@ -2337,7 +2463,7 @@ impl WeightInfo for () {
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::DissolveCleanupQueue` (r:1 w:0)
 	/// Proof: `SubtensorModule::DissolveCleanupQueue` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `System::Account` (r:129 w:129)
+	/// Storage: `System::Account` (r:131 w:131)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
 	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
@@ -2347,26 +2473,67 @@ impl WeightInfo for () {
 	/// Proof: `Lending::TotalPositions` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::LongLiftTotal` (r:1 w:1)
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::SyntheticOutstanding` (r:1 w:0)
+	/// Storage: `Lending::SyntheticOutstanding` (r:1 w:1)
 	/// Proof: `Lending::SyntheticOutstanding` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Due` (r:0 w:128)
 	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ShortProceedsTotal` (r:0 w:1)
+	/// Proof: `Lending::ShortProceedsTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ResidualAlpha` (r:0 w:1)
+	/// Proof: `Lending::ResidualAlpha` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Expiries` (r:0 w:128)
 	/// Proof: `Lending::Expiries` (`max_values`: None, `max_size`: Some(59), added: 2534, mode: `MaxEncodedLen`)
 	/// The range of component `n` is `[1, 128]`.
 	fn settle_longs_on_dissolution(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1627 + n * (333 ±0)`
-		//  Estimated: `5110 + n * (2637 ±0)`
-		// Minimum execution time: 235_646_000 picoseconds.
-		Weight::from_parts(136_966_740, 5110)
-			// Standard Error: 124_920
-			.saturating_add(Weight::from_parts(138_874_409, 0).saturating_mul(n.into()))
-			.saturating_add(RocksDbWeight::get().reads(21_u64))
+		//  Measured:  `2707 + n * (333 ±0)`
+		//  Estimated: `13615 + n * (2637 ±0)`
+		// Minimum execution time: 413_404_000 picoseconds.
+		Weight::from_parts(299_463_381, 13615)
+			// Standard Error: 93_251
+			.saturating_add(Weight::from_parts(140_679_240, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(37_u64))
 			.saturating_add(RocksDbWeight::get().reads((3_u64).saturating_mul(n.into())))
-			.saturating_add(RocksDbWeight::get().writes(7_u64))
+			.saturating_add(RocksDbWeight::get().writes(12_u64))
 			.saturating_add(RocksDbWeight::get().writes((5_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 2637).saturating_mul(n.into()))
+	}
+	/// Storage: `SubtensorModule::TotalHotkeyAlpha` (r:3 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeyAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaV2` (r:1002 w:0)
+	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaSharePoolEpoch` (r:2 w:0)
+	/// Proof: `SubtensorModule::AlphaSharePoolEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::AlphaShareEpoch` (r:999 w:0)
+	/// Proof: `SubtensorModule::AlphaShareEpoch` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TotalHotkeySharesV2` (r:2 w:0)
+	/// Proof: `SubtensorModule::TotalHotkeySharesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::SubnetProtocolAlpha` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetProtocolAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworkRegisteredAt` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworkRegisteredAt` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::TaoInRefundDeploymentBlock` (r:1 w:0)
+	/// Proof: `SubtensorModule::TaoInRefundDeploymentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
+	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `System::Account` (r:1001 w:1001)
+	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
+	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:0)
+	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// The range of component `n` is `[1, 1000]`.
+	fn pay_stakers_on_dissolution(n: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `1898 + n * (144 ±0)`
+		//  Estimated: `10298 + n * (2619 ±0)`
+		// Minimum execution time: 192_752_000 picoseconds.
+		Weight::from_parts(195_029_000, 10298)
+			// Standard Error: 20_607
+			.saturating_add(Weight::from_parts(59_576_599, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(17_u64))
+			.saturating_add(RocksDbWeight::get().reads((3_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
+			.saturating_add(RocksDbWeight::get().writes((1_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 2619).saturating_mul(n.into()))
 	}
 	/// Storage: `Lending::HolderPositions` (r:2 w:2)
 	/// Proof: `Lending::HolderPositions` (`max_values`: None, `max_size`: Some(145), added: 2620, mode: `MaxEncodedLen`)
@@ -2383,12 +2550,12 @@ impl WeightInfo for () {
 	/// The range of component `n` is `[1, 32]`.
 	fn rekey_positions(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `456 + n * (417 ±0)`
+		//  Measured:  `452 + n * (417 ±0)`
 		//  Estimated: `6230 + n * (5158 ±0)`
-		// Minimum execution time: 91_716_000 picoseconds.
-		Weight::from_parts(33_546_332, 6230)
-			// Standard Error: 87_549
-			.saturating_add(Weight::from_parts(65_428_234, 0).saturating_mul(n.into()))
+		// Minimum execution time: 91_372_000 picoseconds.
+		Weight::from_parts(33_751_642, 6230)
+			// Standard Error: 25_635
+			.saturating_add(Weight::from_parts(64_499_941, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 			.saturating_add(RocksDbWeight::get().reads((5_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
@@ -2406,12 +2573,12 @@ impl WeightInfo for () {
 	/// The range of component `n` is `[1, 32]`.
 	fn rekey_long_positions(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `440 + n * (283 ±0)`
+		//  Measured:  `436 + n * (283 ±0)`
 		//  Estimated: `6230 + n * (2637 ±0)`
-		// Minimum execution time: 38_341_000 picoseconds.
-		Weight::from_parts(27_470_483, 6230)
-			// Standard Error: 18_059
-			.saturating_add(Weight::from_parts(19_436_568, 0).saturating_mul(n.into()))
+		// Minimum execution time: 37_927_000 picoseconds.
+		Weight::from_parts(26_907_407, 6230)
+			// Standard Error: 17_347
+			.saturating_add(Weight::from_parts(19_224_819, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 			.saturating_add(RocksDbWeight::get().reads((3_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
@@ -2424,8 +2591,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `606`
 		//  Estimated: `6230`
-		// Minimum execution time: 13_541_000 picoseconds.
-		Weight::from_parts(15_030_000, 6230)
+		// Minimum execution time: 14_185_000 picoseconds.
+		Weight::from_parts(15_186_000, 6230)
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 	}
 }

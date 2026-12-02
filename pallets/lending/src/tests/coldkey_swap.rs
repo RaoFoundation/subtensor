@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_noop, assert_ok, weights::WeightMeter};
+use frame_support::{assert_noop, assert_ok};
 use pallet_subtensor::LendingInterface;
 use sp_core::U256;
 
@@ -327,7 +327,7 @@ fn a_swap_with_nothing_to_move_does_nothing() {
 }
 
 #[test]
-fn a_short_moved_during_a_dissolution_is_settled_once_under_the_new_key() {
+fn a_short_moved_before_the_settlement_is_settled_once_under_the_new_key() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         uncap(netuid);
@@ -341,32 +341,14 @@ fn a_short_moved_during_a_dissolution_is_settled_once_under_the_new_key() {
                 0
             ));
         }
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            crate::params::WorkBudgets {
-                settlement_batch_size: 2,
-                ..crate::WorkBudgetsStore::<Test>::get()
-            }
-        ));
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
-        let mut meter = WeightMeter::new();
-        assert!(!Lending::settle_at_dissolution(netuid, &mut meter));
-        // Between two steps, every short that is still open changes hands.
-        let open: Vec<U256> = holders
-            .iter()
-            .copied()
-            .filter(|who| position(*who, netuid).is_some())
-            .collect();
-        assert_eq!(open.len(), 4);
-        for (index, who) in open.iter().enumerate() {
+        // Between the flag and the settlement, four of the shorts change hands.
+        for (index, who) in holders.iter().take(4).enumerate() {
             swap(who, &U256::from(88_000 + index as u64));
         }
-        let mut steps = 0;
-        while !Lending::settle_at_dissolution(netuid, &mut meter) {
-            steps += 1;
-            assert!(steps < 10);
-        }
+        let done = settle_now(netuid);
+        assert_eq!(done.shorts, 6);
         // Six settlements: two under the old keys, four under the new, none twice.
         let settled: Vec<U256> = lending_events()
             .into_iter()

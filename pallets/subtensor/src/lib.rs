@@ -3103,23 +3103,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type CurrentDissolveCleanupStatus<T> = StorageValue<_, DissolveCleanupStatus, OptionQuery>;
 
-    /// MAP ( netuid ) --> (paid, walked) | Progress of paying a dissolving subnet's lending
-    /// settlement to its stakers, over the chunks of `destroy_alpha_in_out_stakes_settle_stakes`:
-    /// the TAO paid so far, in rao, and the staker alpha value walked so far. The owner refund
-    /// takes the entry and keeps the settlement TAO that was not paid out of its own reach.
-    #[pallet::storage]
-    pub type DissolutionSettlementProgress<T> =
-        StorageMap<_, Identity, NetUid, (u64, u128), ValueQuery>;
-
-    /// DMAP ( netuid, coldkey ) --> owed | The share of a dissolving subnet's lending settlement
-    /// that a staker is still owed, in rao. An entry exists only while the share waits for
-    /// weight: the chunk of `destroy_alpha_in_out_stakes_settle_stakes` that walked the staker
-    /// had not reserved a transfer for it. `destroy_alpha_in_out_stakes` pays every entry,
-    /// within its weight, before the owner refund.
-    #[pallet::storage]
-    pub type DissolutionSettlementOwed<T: Config> =
-        StorageDoubleMap<_, Identity, NetUid, Blake2_128Concat, T::AccountId, u64, ValueQuery>;
-
     /// ITEM ( network_registration_queue ) Network registrations waiting to be executed.
     #[pallet::storage]
     pub type NetworkRegistrationQueue<T> =

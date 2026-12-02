@@ -42,7 +42,7 @@
 //!
 //! A position of a subnet being dissolved has no scheduled charge and no default: its entry
 //! is dropped when it comes due and the dissolution settles the position, with its interest.
-//! The subnet's index keeps stepping until the first step of that settlement, which takes it.
+//! The subnet's index keeps stepping until that settlement, which takes it.
 
 use alloc::vec::Vec;
 use frame_support::weights::Weight;

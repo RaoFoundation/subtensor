@@ -27,8 +27,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore, WorkBudgetsStore,
-    math::{long_cover, short_cover, value_floor, within_share},
+    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
+    math::{short_cover, value_floor, within_share},
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
 
@@ -94,8 +94,10 @@ fn run(seed: u64, steps: u32) -> Seen {
                     }
                     let room = Lending::market_view(netuid).unwrap().long_cap_room;
                     let staked = stake(who, netuid);
-                    let covered = u128::from(sale(netuid, staked)) * 10_000
-                        / u128::from(LongParamsStore::<Test>::get().cover_bps);
+                    // About the lift the stake covers: the dump cover is about twice the
+                    // lifted share of all the alpha there is.
+                    let covered = u128::from(pool_tao(netuid)) * u128::from(staked)
+                        / (2 * u128::from(alpha_issuance(netuid)).max(1));
                     let lift = (room / 100 * rng.range(1, 110))
                         .min(covered as u64 / 100 * rng.range(20, 105))
                         .max(RAO);
@@ -123,9 +125,10 @@ fn run(seed: u64, steps: u32) -> Seen {
                         assert!(!had);
                         let quote = quote.expect("an open that worked was quotable");
                         let params = LongParamsStore::<Test>::get();
-                        // Invariant 3 of the longs: the sale value on the pool after the lift.
+                        // Invariant 3 of the longs: the collateral and the lifted alpha
+                        // reach the dump cover of the lift.
                         assert!(
-                            quote.sale_value >= long_cover(lift, params.cover_bps).unwrap(),
+                            collateral + quote.lifted_alpha >= quote.required_alpha,
                             "seed {seed}"
                         );
                         // Invariant 4 of the longs.
@@ -152,7 +155,11 @@ fn run(seed: u64, steps: u32) -> Seen {
                 117..=121 => {
                     crate::LongPositions::<Test>::mutate(netuid, who, |pos| {
                         if let Some(pos) = pos {
-                            pos.collateral = pos.collateral.min(rng.range(1, 5_000));
+                            let left = pos.collateral.min(rng.range(1, 5_000));
+                            crate::LongCollateralTotal::<Test>::mutate(netuid, |total| {
+                                *total -= pos.collateral - left;
+                            });
+                            pos.collateral = left;
                         }
                     });
                 }
@@ -191,7 +198,7 @@ fn run(seed: u64, steps: u32) -> Seen {
                     assert_ok!(Lending::set_long_params(
                         RuntimeOrigin::root(),
                         LongParams {
-                            cover_bps: rng.range(10_000, 60_000) as u32,
+                            dump_cover_bps: rng.range(0, 30_000) as u32,
                             max_long_share_bps: rng.range(50, 3_000) as u32,
                             max_long_duration_blocks: rng.range(7_200, 40_000) as u32,
                         }
@@ -281,7 +288,6 @@ fn run(seed: u64, steps: u32) -> Seen {
                         WorkBudgets {
                             max_charges_per_block: rng.range(1, 8) as u32,
                             max_expiries_per_block: rng.range(1, 4) as u32,
-                            ..WorkBudgetsStore::<Test>::get()
                         }
                     ));
                     let mut lending = LendingParamsStore::<Test>::get();

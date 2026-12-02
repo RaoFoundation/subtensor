@@ -15,12 +15,12 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore,
+    DebtIndexes, Due, Expiries, HolderPositions, LendingParamsStore, LongCollateralTotal,
     LongLiftTotal, LongParamsStore, LongPositions, NextDue, PendingLendingParams, Positions,
     ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     math::{ACCRUAL_DEN, RATE_DEN},
     params::{LendingParams, ShortParams, WorkBudgets},
-    types::{DebtIndex, Settlement},
+    types::DebtIndex,
 };
 
 /// Runs `corrupt` on a chain with two open shorts and returns what try-state says.
@@ -148,7 +148,7 @@ fn the_debt_index_belongs_to_a_subnet_with_open_shorts_and_is_never_behind_a_pos
     // A subnet with open shorts and no sums to accrue to.
     fails_with(
         DebtIndexes::<Test>::remove,
-        "a subnet with open positions has no debt sums, or two",
+        "a subnet with open positions has no debt index",
     );
     // An index of a subnet with no short.
     fails_with(
@@ -257,62 +257,40 @@ fn the_holder_lists_and_the_count() {
 }
 
 #[test]
-fn invariant_11_the_settlement_record() {
-    // The first settlement step takes the subnet's debt index into its record.
-    let start = |netuid: NetUid, done: bool| {
-        let index = DebtIndexes::<Test>::take(netuid).unwrap();
-        DissolvingSubnets::<Test>::insert(
-            netuid,
-            Settlement {
-                price: Default::default(),
-                at: 1u64,
-                sums: index.sums,
-                rates: index.rates,
-                settled_tao: 0,
-                pot_taken: 0,
-                done,
-            },
-        );
-    };
-    fails_with(
-        |netuid| start(netuid, false),
-        "11: settlement record of a subnet that is not being dissolved",
-    );
-    fails_with(
-        |netuid| {
-            assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-            start(netuid, true);
-        },
-        "11: a short is left after the settlement",
-    );
-    // A record next to an index that still steps is a subnet with two sets of sums.
-    fails_with(
-        |netuid| {
-            assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-            let sums = debt_sums(netuid);
-            DissolvingSubnets::<Test>::insert(
-                netuid,
-                Settlement {
-                    price: Default::default(),
-                    at: 1u64,
-                    sums,
-                    rates: Default::default(),
-                    settled_tao: 0,
-                    pot_taken: 0,
-                    done: false,
-                },
-            );
-        },
-        "debt index of a subnet whose settlement has started",
-    );
-    // While the settlement runs, open shorts of the subnet are as they should be.
+fn invariant_11_the_positions_of_a_flagged_subnet_wait_for_the_one_settlement() {
+    // Between the flag and the settlement the positions are open, with their debt index,
+    // as before.
     assert_eq!(
         broken(|netuid| {
             assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-            start(netuid, false);
         }),
         Ok(())
     );
+    // The settlement is whole: after it the subnet has no position, no book and no debt
+    // index, and nothing that records a settlement.
+    assert_eq!(
+        broken(|netuid| {
+            assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+            let done = settle_now(netuid);
+            assert_eq!(done.shorts, 2);
+            assert!(!has_lending_records(netuid));
+        }),
+        Ok(())
+    );
+    // A book that outlives the settlement is caught.
+    for tamper in [
+        (|netuid| SyntheticOutstanding::<Test>::insert(netuid, 5)) as fn(NetUid),
+        |netuid| ShortProceedsTotal::<Test>::insert(netuid, 5),
+    ] {
+        assert!(
+            broken(|netuid| {
+                assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+                settle_now(netuid);
+                tamper(netuid);
+            })
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -338,7 +316,7 @@ fn invariant_13_the_parameters() {
     fails_with(
         |_| {
             WorkBudgetsStore::<Test>::put(WorkBudgets {
-                settlement_batch_size: 0,
+                max_expiries_per_block: 0,
                 ..WorkBudgets::default()
             });
         },
@@ -419,7 +397,10 @@ fn long_invariant_1_the_lift_total() {
 fn long_invariant_2_the_alpha_of_the_longs_is_outside_the_pool() {
     // The alpha the longs hold cannot be more than the alpha outside the pool.
     long_fails_with(
-        |netuid| corrupt_long(netuid, |pos| pos.collateral = u64::MAX / 2),
+        |netuid| {
+            corrupt_long(netuid, |pos| pos.collateral = u64::MAX / 2);
+            LongCollateralTotal::<Test>::insert(netuid, u64::MAX / 2 + LONG_COLLATERAL);
+        },
         "L2: the longs hold more alpha than is outside the pool",
     );
     long_fails_with(
@@ -463,7 +444,7 @@ fn the_debt_index_of_a_subnet_with_longs_only() {
         assert_eq!(
             Lending::do_try_state(),
             Err(TryRuntimeError::Other(
-                "a subnet with open positions has no debt sums, or two"
+                "a subnet with open positions has no debt index"
             ))
         );
     });
@@ -528,52 +509,58 @@ fn long_invariant_9_the_schedule_and_the_expiry_index_by_side() {
 }
 
 #[test]
-fn long_invariant_10_no_long_is_left_after_the_settlement() {
-    let record = |netuid: NetUid, done: bool| {
-        let index = DebtIndexes::<Test>::take(netuid).unwrap();
-        DissolvingSubnets::<Test>::insert(
-            netuid,
-            Settlement {
-                price: Default::default(),
-                at: 1u64,
-                sums: index.sums,
-                rates: index.rates,
-                settled_tao: 0,
-                pot_taken: 0,
-                done,
-            },
-        );
-    };
-    // A settlement that says it is done while a long is still stored.
+fn long_invariant_10_no_long_and_no_book_is_left_after_the_settlement() {
+    // A flagged subnet's long is open until the settlement, and gone after it.
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         open_standard_long(alice(), netuid);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        record(netuid, true);
-        assert_eq!(
-            Lending::do_try_state(),
-            Err(TryRuntimeError::Other(
-                "L10: a long is left after the settlement"
-            ))
-        );
-    });
-    // A lift total that outlives its longs.
-    new_test_ext().execute_with(|| {
-        let netuid = long_subnet();
-        open_standard_long(alice(), netuid);
-        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        assert!(settle_step(netuid));
         assert_ok!(Lending::do_try_state());
-        LongLiftTotal::<Test>::insert(netuid, 5);
-        assert!(Lending::do_try_state().is_err());
+        assert_eq!(settle_now(netuid).longs, 1);
+        assert!(!has_lending_records(netuid));
+        assert_ok!(Lending::do_try_state());
     });
+    // A book of the longs that outlives them.
+    for tamper in [
+        (|netuid| LongLiftTotal::<Test>::insert(netuid, 5)) as fn(NetUid),
+        |netuid| LongCollateralTotal::<Test>::insert(netuid, 5),
+    ] {
+        new_test_ext().execute_with(|| {
+            let netuid = long_subnet();
+            open_standard_long(alice(), netuid);
+            assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+            settle_now(netuid);
+            assert_ok!(Lending::do_try_state());
+            tamper(netuid);
+            assert!(Lending::do_try_state().is_err());
+        });
+    }
+}
+
+#[test]
+fn long_invariant_14_the_collateral_total() {
+    let message = "L14: LongCollateralTotal is not the sum of the longs' collateral";
+    long_fails_with(
+        |netuid| LongCollateralTotal::<Test>::mutate(netuid, |total| *total += 1),
+        message,
+    );
+    long_fails_with(LongCollateralTotal::<Test>::remove, message);
+    // A total of a subnet with no long.
+    long_fails_with(
+        |_| LongCollateralTotal::<Test>::insert(NetUid::from(40), 1),
+        message,
+    );
+    long_fails_with(
+        |netuid| corrupt_long(netuid, |pos| pos.collateral -= 1),
+        message,
+    );
 }
 
 #[test]
 fn long_invariant_11_the_long_parameters() {
     long_fails_with(
         |_| {
-            LongParamsStore::<Test>::mutate(|params| params.cover_bps = 9_999);
+            LongParamsStore::<Test>::mutate(|params| params.dump_cover_bps = 100_001);
         },
         "L11: LongParams out of bounds",
     );

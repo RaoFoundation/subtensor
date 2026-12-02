@@ -1,5 +1,5 @@
 //! Stored types: the side of a position, a short and a long with their interest accruals,
-//! the debt index of a subnet and the settlement record of a dissolving subnet.
+//! and the debt index of a subnet.
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
@@ -282,43 +282,4 @@ impl<BlockNumber> DebtIndex<BlockNumber> {
             at,
         }
     }
-}
-
-/// The settlement of a dissolving subnet's positions, kept from its first step until the
-/// subnet's lending records are dropped.
-#[freeze_struct("3716acda4478ebbc")]
-#[derive(
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Debug,
-    Encode,
-    Decode,
-    DecodeWithMemTracking,
-    MaxEncodedLen,
-    TypeInfo,
-)]
-pub struct Settlement<BlockNumber> {
-    /// `S_dereg`: the subnet's moving price (`SubnetMovingPrice`, the price the
-    /// deregistration ranking reads), read once at the first step. Every short of the subnet
-    /// owes `q * S_dereg`, and the collateral of every long is worth `A * S_dereg`.
-    pub price: Price,
-    /// The block of the first step.
-    pub at: BlockNumber,
-    /// The subnet's debt sums at the first step. Every short's interest is accrued to them,
-    /// whichever step reaches the short.
-    pub sums: DebtSums,
-    /// The subnet's rate sums at the first step. Every long's interest is accrued to them.
-    pub rates: RateSums,
-    /// TAO on the subnet account that is set apart for its stakers, in rao: what the settled
-    /// shorts paid onto it, and what the settled longs owed out of the value of their
-    /// collateral.
-    pub settled_tao: u64,
-    /// TAO the settled longs took out of the subnet's pot, in rao: the value of their
-    /// collateral, of which the part they owed is in `settled_tao` and the rest went to
-    /// their holders. `SubnetTAO` is lowered by it when the settlement is done.
-    pub pot_taken: u64,
-    /// Whether every position of the subnet is settled.
-    pub done: bool,
 }

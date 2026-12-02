@@ -10,7 +10,7 @@
 
 use frame_support::{assert_noop, assert_ok};
 use pallet_subtensor::{
-    FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetTAO,
+    FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaOutEmission, SubnetTAO,
     SubtokenEnabled, TotalStake,
 };
 use sp_core::U256;
@@ -21,7 +21,7 @@ use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Due, Error, Event, Expiries, HolderPositions, IsLongingEnabled, IsShortingEnabled,
     LendingParamsStore, LongParamsStore, NextDue, TotalPositions,
-    math::{RateSums, lifted_alpha, long_cover, value_floor, within_share},
+    math::{RateSums, lifted_alpha, within_share},
     params::{LendingParams, LongParams},
     types::{DebtIndex, LongAccrual, LongPosition},
 };
@@ -48,8 +48,7 @@ fn an_open_lifts_the_pool_pays_the_holder_and_records_the_long() {
         let quote = Lending::quote_open_long(netuid, LIFT, LONG_COLLATERAL).unwrap();
         // 100 TAO of a pool of 50,000 TAO and 500,000 alpha take 1,000 alpha with them.
         assert_eq!(quote.lifted_alpha, 1_000 * RAO);
-        assert_eq!(quote.cover, 4 * LIFT);
-        assert!(quote.sale_value >= quote.cover);
+        assert!(LONG_COLLATERAL + quote.lifted_alpha >= quote.required_alpha);
 
         System::reset_events();
         open_standard_long(alice(), netuid);
@@ -392,7 +391,7 @@ fn the_lift_cap_follows_its_parameter_and_never_closes_an_open_long() {
         // At 50% the most is a third of the pool. The cover is not the subject here.
         set_long_params(|params| {
             params.max_long_share_bps = 5_000;
-            params.cover_bps = 10_000;
+            params.dump_cover_bps = 0;
         });
         let most = POOL_TAO / 3;
         let collateral = 400_000 * RAO;
@@ -415,21 +414,38 @@ fn the_lift_cap_follows_its_parameter_and_never_closes_an_open_long() {
     });
 }
 
+/// Whether the chain's amount is the model's, to one part in a hundred million.
+fn close_to_model(amount: u64, model: f64) -> bool {
+    (amount as f64 - model).abs() <= model * 1e-8
+}
+
 #[test]
-fn check_8_the_cover_is_the_sale_value_of_the_collateral_and_is_exact_at_its_boundary() {
+fn check_8_the_cover_counts_alpha_and_is_exact_at_its_boundary() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        let cover = long_cover(LIFT, 40_000).unwrap();
-        assert_eq!(cover, 4 * LIFT);
-        // The least collateral whose sale pays the cover on the pool the lift leaves.
-        let least = least_collateral_for(netuid, LIFT, cover);
-        assert!(sale_after_lift(netuid, LIFT, least) >= cover);
-        assert!(sale_after_lift(netuid, LIFT, least - 1) < cover);
+        let least = least_collateral_for(netuid, LIFT);
+        let required = required_alpha(netuid, LIFT, least);
+        // The amount of the spec. 1,900,000 alpha exist, and the shorts can add 1%. The
+        // lift takes 0.2% of the pool, so the pool is whole again with
+        // `1,919,000 * (2 * 0.002 - 0.002^2)`, about 7,668 alpha. The headroom is the alpha
+        // that pays 3.84 TAO of interest on the pool after the dump: about 561 alpha.
+        assert!(close_to_model(
+            required,
+            model_required_alpha(netuid, LIFT, least, 0.5)
+        ));
+        assert!(
+            required > 8_220 * RAO && required < 8_240 * RAO,
+            "{required}"
+        );
+        // The collateral and the lifted alpha count together.
+        let lifted = 1_000 * RAO;
+        assert!(least + lifted >= required);
+        assert!(least - 1 + lifted < required_alpha(netuid, LIFT, least - 1));
         assert_noop!(
             open_long(alice(), netuid, LIFT, least - 1),
             Error::<Test>::CoverageNotMet
         );
-        // No collateral covers nothing.
+        // No collateral covers nothing: the lifted alpha alone is not enough.
         assert_noop!(
             open_long(alice(), netuid, LIFT, 0),
             Error::<Test>::CoverageNotMet
@@ -439,100 +455,174 @@ fn check_8_the_cover_is_the_sale_value_of_the_collateral_and_is_exact_at_its_bou
     });
 }
 
+// The cover is the alpha count of the spec at every size, on a constant-product pool and
+// on weighted pools: the pool's own alpha weight is in the exponent.
 #[test]
-fn the_cover_is_what_a_sale_would_pay_and_not_the_collateral_at_spot() {
-    new_test_ext().execute_with(|| {
-        let netuid = long_subnet();
-        // Collateral that is worth four times the lift at the spot price.
-        let at_spot = 4_001 * RAO;
-        assert!(value_floor(at_spot, spot(netuid)) >= 4 * LIFT);
-        // Its sale pays less: the price impact and the fee of the sale.
-        assert!(sale(netuid, at_spot) < 4 * LIFT);
-        assert_noop!(
-            open_long(alice(), netuid, LIFT, at_spot),
-            Error::<Test>::CoverageNotMet
-        );
-        // A pile of alpha on a thin pool: worth a hundred times the lift at spot, and no
-        // sale of it could ever pay four times the lift, because the pool holds less.
-        let thin = another_subnet(1);
-        SubnetTAO::<Test>::insert(thin, TaoBalance::from(1_000 * RAO));
-        SubnetAlphaIn::<Test>::insert(thin, AlphaBalance::from(10_000 * RAO));
-        uncap_longs();
-        give_stake(alice(), long_hotkey(), thin, 400_000 * RAO);
-        let lift = 300 * RAO;
-        let pile = 310_000 * RAO;
-        assert!(value_floor(pile, spot(thin)) >= 100 * lift);
-        assert!(sale(thin, pile) < 1_000 * RAO);
-        assert_noop!(
-            open_long(alice(), thin, lift, pile),
-            Error::<Test>::CoverageNotMet
-        );
-    });
+fn the_cover_is_the_alpha_count_of_the_spec_on_every_pool() {
+    for (weight, alpha_weight) in [(50, 0.5), (60, 0.4), (40, 0.6)] {
+        new_test_ext().execute_with(|| {
+            let netuid = long_subnet_weighted(weight);
+            uncap_longs();
+            let mut last = 0;
+            for lift in [10 * RAO, LIFT, 1_000 * RAO, 5_000 * RAO] {
+                for collateral in [0, LONG_COLLATERAL, 300_000 * RAO] {
+                    let required = required_alpha(netuid, lift, collateral);
+                    let model = model_required_alpha(netuid, lift, collateral, alpha_weight);
+                    assert!(
+                        close_to_model(required, model),
+                        "weight {weight}, lift {lift}, collateral {collateral}: {required} \
+                         against {model}"
+                    );
+                }
+                // A larger lift needs more alpha.
+                let required = required_alpha(netuid, lift, LONG_COLLATERAL);
+                assert!(required > last);
+                last = required;
+            }
+        });
+    }
+    // The less the pool weighs its alpha, the more alpha makes it whole.
+    let required = |weight: u64| {
+        let mut out = 0;
+        new_test_ext().execute_with(|| {
+            let netuid = long_subnet_weighted(weight);
+            out = required_alpha(netuid, LIFT, LONG_COLLATERAL);
+        });
+        out
+    };
+    assert!(required(60) > required(50) && required(50) > required(40));
 }
 
-// Decided by Jacob on 2026-12-02 14:12 UTC: the cover values the collateral on the pool
-// after the lift, with the lifted TAO and alpha already out. Collateral whose sale covers
-// the lift on the pool before the lift, and not on the thinner pool after it, does not
-// open.
 #[test]
-fn a_cover_that_passes_before_the_lift_and_fails_after_it_does_not_open() {
+fn the_cover_counts_all_the_alpha_that_can_reach_the_pool() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        uncap_longs();
-        // A large lift, so the pool before it and the pool after it differ visibly.
-        let lift = 5_000 * RAO;
-        let cover = 4 * lift;
-        // The least collateral that covers the lift on the pool as it is now, before the
-        // lift.
-        let before_lift = least_alpha_for(netuid, 450_000 * RAO, cover);
-        assert!(sale(netuid, before_lift) >= cover);
-        // On the pool the lift leaves, the same collateral sells for less than the cover.
-        let after = sale_after_lift(netuid, lift, before_lift);
-        assert!(after < cover);
+        let required = || required_alpha(netuid, LIFT, LONG_COLLATERAL);
+        let model = || model_required_alpha(netuid, LIFT, LONG_COLLATERAL, 0.5);
+        let base = required();
+        // Alpha staked on any hotkey can be sold into the pool: it counts.
+        give_stake(dave(), U256::from(4_242), netuid, 1_000_000 * RAO);
+        let more_stake = required();
+        assert!(more_stake > base * 3 / 2);
+        assert!(close_to_model(more_stake, model()));
+        // The alpha the chain emits outside the pool while the long can be open counts:
+        // one alpha a block for 50,400 blocks.
+        SubnetAlphaOutEmission::<Test>::insert(netuid, AlphaBalance::from(RAO));
+        let with_emission = required();
+        assert!(with_emission > more_stake);
+        assert!(close_to_model(with_emission, model()));
+        // The alpha the shorts can mint under their cap counts: at a cap of 20% the supply
+        // can grow by a fifth.
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            crate::params::ShortParams {
+                max_short_share_bps: 2_000,
+                ..crate::ShortParamsStore::<Test>::get()
+            }
+        ));
+        let with_shorts = required();
+        assert!(with_shorts > with_emission * 115 / 100);
+        assert!(close_to_model(with_shorts, model()));
+        // The protocol's alpha is bought out of the pool, so it is already in the alpha
+        // outside the pool: its own counter is not added again.
+        pallet_subtensor::SubnetProtocolAlpha::<Test>::insert(
+            netuid,
+            AlphaBalance::from(123_456 * RAO),
+        );
+        assert_eq!(required(), with_shorts);
+        // A long that is open does not change the supply: its lift moved alpha from the
+        // pool to the alpha outside it.
+        let issued = alpha_issuance(netuid);
         give_stake(alice(), long_hotkey(), netuid, 400_000 * RAO);
-        assert_noop!(
-            open_long(alice(), netuid, lift, before_lift),
-            Error::<Test>::CoverageNotMet
-        );
-        // The quote reports the sale value the open reads: the one after the lift.
-        let quote = Lending::quote_open_long(netuid, lift, before_lift).unwrap();
-        assert_eq!((quote.sale_value, quote.cover), (after, cover));
-        // The least collateral that covers the lift on the pool after the lift is more,
-        // and it opens.
-        let after_lift = least_collateral_for(netuid, lift, cover);
-        assert!(after_lift > before_lift);
-        assert_noop!(
-            open_long(alice(), netuid, lift, after_lift - 1),
-            Error::<Test>::CoverageNotMet
-        );
-        assert_ok!(open_long(alice(), netuid, lift, after_lift));
-        // Invariant 3: on the pool the open left, the collateral sells for the cover.
-        assert!(sale(netuid, after_lift) >= cover);
-        assert_invariants();
+        assert_ok!(open_long(alice(), netuid, LIFT, 400_000 * RAO));
+        assert_eq!(alpha_issuance(netuid), issued + 400_000 * RAO);
     });
 }
 
 #[test]
-fn the_cover_follows_its_parameter() {
+fn the_cover_follows_its_parameter_and_zero_turns_it_off() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        set_long_params(|params| params.cover_bps = 10_000);
-        let least = least_collateral_for(netuid, LIFT, LIFT);
+        let at_one = required_alpha(netuid, LIFT, LONG_COLLATERAL);
+        set_long_params(|params| params.dump_cover_bps = 20_000);
+        let at_two = required_alpha(netuid, LIFT, LONG_COLLATERAL);
+        assert!(close_to_model(
+            at_two,
+            model_required_alpha(netuid, LIFT, LONG_COLLATERAL, 0.5)
+        ));
+        // The parameter scales the dump cover and leaves the headroom as it is: the second
+        // 10,000 bps add the dump cover once more, about 7,668 alpha.
+        let dump = at_two - at_one;
+        assert!(dump > 7_660 * RAO && dump < 7_680 * RAO, "{dump}");
+        let least = least_collateral_for(netuid, LIFT);
+        assert!(least > LONG_COLLATERAL);
         assert_noop!(
             open_long(alice(), netuid, LIFT, least - 1),
             Error::<Test>::CoverageNotMet
         );
         assert_ok!(open_long(alice(), netuid, LIFT, least));
-        // The cover of the shorts is its own parameter.
-        set_long_params(|params| params.cover_bps = 100_000);
-        let least = least_collateral_for(netuid, LIFT, 10 * LIFT);
-        assert_noop!(
-            open_long(bob(), netuid, LIFT, least - 1),
-            Error::<Test>::CoverageNotMet
-        );
-        assert_ok!(open_long(bob(), netuid, LIFT, least));
+
+        // Zero turns the whole check off, the headroom with it: any collateral opens.
+        set_long_params(|params| params.dump_cover_bps = 0);
+        assert_eq!(required_alpha(netuid, LIFT, RAO), 0);
+        assert_eq!(least_collateral_for(netuid, LIFT), 0);
+        assert_ok!(open_long(bob(), netuid, LIFT, RAO));
+        // The cover of the shorts is its own parameter: a short opens as before.
         open_standard(carol(), netuid);
         assert_invariants();
+    });
+}
+
+#[test]
+fn the_interest_headroom_follows_the_rate_cap_and_the_longest_life() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        let required = || required_alpha(netuid, LIFT, LONG_COLLATERAL);
+        let model = || model_required_alpha(netuid, LIFT, LONG_COLLATERAL, 0.5);
+        let base = required();
+        // Twice the rate cap: twice the interest the long can owe, and about twice the
+        // headroom, 561 alpha more.
+        LendingParamsStore::<Test>::mutate(|params| params.rate_cap_bps = 40_000);
+        let capped_higher = required();
+        assert!(close_to_model(capped_higher, model()));
+        let more = capped_higher - base;
+        assert!(more > 555 * RAO && more < 570 * RAO, "{more}");
+        // Twice the longest life: twice the interest again.
+        set_long_params(|params| params.max_long_duration_blocks = 100_800);
+        let longer = required();
+        assert!(close_to_model(longer, model()));
+        assert!(longer - capped_higher > 1_100 * RAO);
+        // The headroom is sized on the pool that holds all the alpha but this long's: a
+        // long with more collateral leaves less alpha to dump, and needs less headroom.
+        assert!(
+            required_alpha(netuid, LIFT, 500_000 * RAO)
+                < required_alpha(netuid, LIFT, LONG_COLLATERAL)
+        );
+    });
+}
+
+#[test]
+fn a_lift_whose_interest_the_dumped_pool_could_not_pay_has_no_cover() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        uncap_longs();
+        // A hundred million alpha outside a pool of 500,000: after a dump of it the pool
+        // holds about 155 TAO, and a lift of 10,000 TAO can owe 384 TAO of interest.
+        give_stake(dave(), U256::from(4_242), netuid, 100_000_000 * RAO);
+        let lift = 10_000 * RAO;
+        let quote = Lending::quote_open_long(netuid, lift, START_STAKE).unwrap();
+        assert_eq!(quote.required_alpha, u64::MAX);
+        assert_noop!(
+            open_long(alice(), netuid, lift, START_STAKE),
+            Error::<Test>::CoverageNotMet
+        );
+        // A small lift on the same pool has a cover, and it is large.
+        let small = required_alpha(netuid, 10 * RAO, START_STAKE);
+        assert!(small > 40_000 * RAO && small < u64::MAX);
+        assert!(close_to_model(
+            small,
+            model_required_alpha(netuid, 10 * RAO, START_STAKE, 0.5)
+        ));
     });
 }
 

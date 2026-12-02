@@ -39,7 +39,7 @@ fn the_launch_parameters_are_the_spec_defaults() {
         assert_eq!(
             LongParamsStore::<Test>::get(),
             LongParams {
-                cover_bps: 40_000,
+                dump_cover_bps: 10_000,
                 max_long_share_bps: 100,
                 max_long_duration_blocks: 50_400,
             }
@@ -60,7 +60,6 @@ fn the_launch_parameters_are_the_spec_defaults() {
             WorkBudgets {
                 max_charges_per_block: 32,
                 max_expiries_per_block: 16,
-                settlement_batch_size: 64,
             }
         );
         assert!(PendingLendingParams::<Test>::get().is_none());
@@ -121,7 +120,6 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
         let budgets = WorkBudgets {
             max_charges_per_block: 3,
             max_expiries_per_block: 2,
-            settlement_batch_size: 1,
         };
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
@@ -140,7 +138,7 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
             true
         ));
         let long = LongParams {
-            cover_bps: 30_000,
+            dump_cover_bps: 30_000,
             max_long_share_bps: 2_500,
             max_long_duration_blocks: 9_000,
         };
@@ -282,7 +280,7 @@ fn set_long_params_applies_at_once_and_emits_its_event() {
         let old = LongParamsStore::<Test>::get();
         let short = ShortParamsStore::<Test>::get();
         let new = LongParams {
-            cover_bps: 20_000,
+            dump_cover_bps: 20_000,
             max_long_share_bps: 5_000,
             max_long_duration_blocks: 100_000,
         };
@@ -306,19 +304,21 @@ fn set_long_params_applies_at_once_and_emits_its_event() {
 fn set_long_params_refuses_every_field_outside_its_bounds() {
     new_test_ext().execute_with(|| {
         let base = LongParams::default();
+        // The dump cover starts at zero, which turns the check off: it has no lower bound.
         let bounds: [(fn(&mut LongParams, u32), u32, u32); 3] = [
-            (|p, v| p.cover_bps = v, 10_000, 100_000),
+            (|p, v| p.dump_cover_bps = v, 0, 100_000),
             (|p, v| p.max_long_share_bps = v, 1, 10_000),
             (|p, v| p.max_long_duration_blocks = v, 7_200, 2_628_000),
         ];
         for (set, min, max) in bounds {
             for (value, ok) in [
-                (min, true),
-                (max, true),
-                (min - 1, false),
-                (max + 1, false),
-                (u32::MAX, false),
+                (Some(min), true),
+                (Some(max), true),
+                (min.checked_sub(1), false),
+                (Some(max + 1), false),
+                (Some(u32::MAX), false),
             ] {
+                let Some(value) = value else { continue };
                 let mut params = base.clone();
                 set(&mut params, value);
                 if ok {
@@ -742,7 +742,6 @@ fn work_budgets_are_clamped_to_their_hard_maxima() {
         let within = WorkBudgets {
             max_charges_per_block: 7,
             max_expiries_per_block: 5,
-            settlement_batch_size: 3,
         };
         System::reset_events();
         assert_ok!(Lending::set_work_budgets(
@@ -758,7 +757,6 @@ fn work_budgets_are_clamped_to_their_hard_maxima() {
         let at_max = WorkBudgets {
             max_charges_per_block: MAX_CHARGES_LIMIT,
             max_expiries_per_block: MAX_EXPIRIES_LIMIT,
-            settlement_batch_size: MAX_SETTLEMENT_LIMIT,
         };
         assert_ok!(Lending::set_work_budgets(
             RuntimeOrigin::root(),
@@ -772,7 +770,6 @@ fn work_budgets_are_clamped_to_their_hard_maxima() {
             WorkBudgets {
                 max_charges_per_block: MAX_CHARGES_LIMIT + 1,
                 max_expiries_per_block: u32::MAX,
-                settlement_batch_size: MAX_SETTLEMENT_LIMIT * 10,
             }
         ));
         assert_eq!(WorkBudgetsStore::<Test>::get(), at_max);
@@ -783,7 +780,6 @@ fn work_budgets_are_clamped_to_their_hard_maxima() {
         WorkBudgetsStore::<Test>::put(WorkBudgets {
             max_charges_per_block: u32::MAX,
             max_expiries_per_block: u32::MAX,
-            settlement_batch_size: u32::MAX,
         });
         assert_eq!(Lending::work_budgets(), at_max);
         assert_invariants();
@@ -801,10 +797,6 @@ fn a_work_budget_of_zero_is_refused() {
             },
             WorkBudgets {
                 max_expiries_per_block: 0,
-                ..base.clone()
-            },
-            WorkBudgets {
-                settlement_batch_size: 0,
                 ..base.clone()
             },
         ] {

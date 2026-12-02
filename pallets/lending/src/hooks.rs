@@ -1,13 +1,13 @@
 //! What `pallet_subtensor` asks of lending (`pallet_subtensor::LendingInterface`): the re-key
 //! of positions at a coldkey swap and the settlement of a dissolved subnet's positions.
 
-use frame_support::{pallet_prelude::Weight, traits::Get, weights::WeightMeter};
+use frame_support::{pallet_prelude::Weight, traits::Get};
 use pallet_subtensor::LendingInterface;
-use subtensor_runtime_common::{NetUid, TaoBalance};
+use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, DissolvingSubnets, Due, Event, Expiries, HolderPositions, LongPositions, Pallet,
-    Positions, WeightInfo, types::Side,
+    Config, Due, Event, Expiries, HolderPositions, LongPositions, Pallet, Positions, WeightInfo,
+    types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -113,20 +113,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             .saturating_add(Self::rekey_weight(T::MaxPositionsPerHolder::get()))
     }
 
-    fn on_dissolve(netuid: NetUid, meter: &mut WeightMeter) -> bool {
-        Self::settle_at_dissolution(netuid, meter)
-    }
-
-    fn dissolution_settled_tao(netuid: NetUid) -> TaoBalance {
-        TaoBalance::from(DissolvingSubnets::<T>::get(netuid).map_or(0, |record| record.settled_tao))
-    }
-
-    /// One read: the settlement record of the subnet.
-    fn dissolution_settled_tao_weight() -> Weight {
-        T::DbWeight::get().reads(1)
-    }
-
-    fn on_dissolve_done(netuid: NetUid) {
-        Self::drop_subnet_records(netuid);
+    fn on_dissolve(netuid: NetUid) -> Weight {
+        Self::settle_at_dissolution(netuid)
     }
 }

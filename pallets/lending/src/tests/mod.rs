@@ -11,6 +11,7 @@ mod fuzz;
 mod interest;
 mod long_attacks;
 mod long_close;
+mod long_cover;
 mod long_default;
 mod long_dissolution;
 mod long_interest;

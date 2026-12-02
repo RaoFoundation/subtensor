@@ -94,7 +94,7 @@ pub mod pallet {
         math::Price,
         migrations,
         params::{LendingParams, LongParams, ShortParams, WorkBudgets},
-        types::{DebtIndex, LongPosition, Position, Settlement, Side},
+        types::{DebtIndex, LongPosition, Position, Side},
     };
 
     /// Storage layout version.
@@ -129,10 +129,6 @@ pub mod pallet {
         /// Hard maximum of `WorkBudgets::max_expiries_per_block`. Set from the benchmarks.
         #[pallet::constant]
         type MaxExpiriesPerBlockLimit: Get<u32>;
-
-        /// Hard maximum of `WorkBudgets::settlement_batch_size`. Set from the benchmarks.
-        #[pallet::constant]
-        type MaxSettlementBatchLimit: Get<u32>;
 
         /// Builds the state the benchmarks need and that only the runtime can reach.
         #[cfg(feature = "runtime-benchmarks")]
@@ -238,11 +234,17 @@ pub mod pallet {
     #[pallet::storage]
     pub type LongLiftTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
+    /// The alpha locked as collateral in the open longs of a subnet, in rao: the sum of
+    /// their stored `A`. A dissolution splits the subnet's pot over this alpha with the
+    /// stakers' alpha: collateral is on no stake, so the cleanup's own count misses it.
+    #[pallet::storage]
+    pub type LongCollateralTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
     /// The debt index of every subnet with open positions: the running sums interest accrues
     /// on (`math::DebtSums` for its shorts, `math::RateSums` for its longs). `on_initialize`
     /// adds one block to each every block. A subnet gets its entry with its first position
-    /// and loses it with its last, or at the first step of its dissolution settlement, which
-    /// keeps the sums in the settlement record.
+    /// and loses it with its last, or at its dissolution settlement, which settles every
+    /// position of the subnet at once.
     #[pallet::storage]
     pub type DebtIndexes<T: Config> =
         StorageMap<_, Identity, NetUid, DebtIndex<BlockNumberFor<T>>, OptionQuery>;
@@ -280,13 +282,6 @@ pub mod pallet {
         (),
         OptionQuery,
     >;
-
-    /// The settlement record of each subnet whose positions the dissolution is settling or
-    /// has settled, from the first settlement step until the subnet's lending records are
-    /// dropped.
-    #[pallet::storage]
-    pub type DissolvingSubnets<T> =
-        StorageMap<_, Identity, NetUid, Settlement<BlockNumberFor<T>>, OptionQuery>;
 
     #[pallet::event]
     #[pallet::generate_deposit(pub(crate) fn deposit_event)]
@@ -356,8 +351,8 @@ pub mod pallet {
             residual_alpha: u64,
         },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
-        /// the subnet's moving price at the first settlement step. `paid` went to the
-        /// subnet's stakers and `refund` back to the holder.
+        /// the subnet's moving price at the settlement. `paid` went to the subnet's stakers
+        /// and `refund` back to the holder.
         ShortSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
@@ -437,10 +432,10 @@ pub mod pallet {
             unpaid_interest: u64,
             tao_burned: u64,
         },
-        /// A long was settled when its subnet was dissolved: its collateral was valued at
-        /// `price`, the subnet's moving price at the first settlement step, and paid out of
-        /// the subnet's pot. `paid` stayed with the subnet's stakers and `refund` went to
-        /// the holder.
+        /// A long was settled when its subnet was dissolved: its collateral got the share of
+        /// the subnet's pot that the same alpha gets as stake. `price` is the TAO one alpha
+        /// got in that split. Of the share, `paid` (the long's debt) went to the subnet's
+        /// stakers and `refund` went to the holder.
         LongSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
@@ -480,8 +475,10 @@ pub mod pallet {
         /// `max_short_share_bps` of its live pool TAO.
         ShortInterestCapExceeded,
         /// The cover is not met. A short: the collateral and proceeds are below
-        /// `M * max(P, q * spot)`, with the spot price read before its sale. A long: the sale
-        /// value of the collateral, measured on the pool after the lift, is below `M * L`.
+        /// `M * max(P, q * spot)`, with the spot price read before its sale. A long: the
+        /// collateral and the lifted alpha together are below the dump cover of the lift,
+        /// the alpha count that makes the pool whole after a dump of all the alpha there
+        /// can be, plus the alpha that pays the most interest the long can owe.
         CoverageNotMet,
         /// The caller cannot pay the TAO (a short's collateral, or the lifted TAO the close
         /// of a long repays) and keep its account alive.

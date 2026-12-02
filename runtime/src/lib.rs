@@ -1543,20 +1543,17 @@ parameter_types! {
     /// side per subnet. It bounds the re-key of a coldkey swap.
     pub const LendingMaxPositionsPerHolder: u32 = 32;
     /// Hard maximum of scheduled interest charges per block, whatever root sets. Shorts and
-    /// longs share it. By the measured weights, 64 charges take about 196 ms at the worst:
+    /// longs share it. By the measured weights, 64 charges take about 204 ms at the worst:
     /// each one on a subnet of its own, a short that defaults or a long with its search at
     /// its limit.
     pub const LendingMaxChargesPerBlockLimit: u32 = 64;
     /// Hard maximum of expiries per block, whatever root sets. Shorts and longs share it. By
-    /// the measured weights, 16 expiries take about 89 ms at the worst: each one a long on a
+    /// the measured weights, 16 expiries take about 90 ms at the worst: each one a long on a
     /// subnet of its own, with both of its searches at their limits (16 shorts take about
     /// 49 ms). With the charges above and the step of the debt indexes (about 59 ms when
     /// each of 128 subnets has open positions), the block hook of lending stays below a
     /// tenth of the block (`runtime/tests/lending.rs`).
     pub const LendingMaxExpiriesPerBlockLimit: u32 = 16;
-    /// Hard maximum of positions settled per step of a dissolution, whatever root sets. By
-    /// the measured weights, a step of 128 takes about 117 ms of the idle weight it is given.
-    pub const LendingMaxSettlementBatchLimit: u32 = 128;
 }
 
 impl pallet_lending::Config for Runtime {
@@ -1565,7 +1562,6 @@ impl pallet_lending::Config for Runtime {
     type MaxPositionsPerHolder = LendingMaxPositionsPerHolder;
     type MaxChargesPerBlockLimit = LendingMaxChargesPerBlockLimit;
     type MaxExpiriesPerBlockLimit = LendingMaxExpiriesPerBlockLimit;
-    type MaxSettlementBatchLimit = LendingMaxSettlementBatchLimit;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = LendingBenchmarkHelper;
 }
