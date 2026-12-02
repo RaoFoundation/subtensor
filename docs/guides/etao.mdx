@@ -46,7 +46,7 @@ miners, root stakers and integrators should expect.
   pre-upgrade block.
 - **Deprecated:** `sudo_set_subnet_owner_cut` and `sudo_set_owner_cut_enabled`
   now return `Deprecated`; the owner slot replaces both.
-- **Surfaces:** runtime API `get_subnet_emission_weights`, event
+- **Surfaces:** runtime API `get_subnet_emission_weights_v2`, event
   `SubnetEmissionWeightsSet`, three hyperparameters (`owner_emission`,
   `validator_emission`, `miner_emission`), EVM
   `setSubnetEmissionWeights` / `getSubnetEmissionWeights`, the
@@ -287,19 +287,26 @@ legacy views but are no longer written.
 | `SubnetCreatedViaLease` | `netuid → bool` | marks lease-created subnets (owner floor 18%) |
 | `SubnetOwnerCutAccrued` | `netuid → alpha` | owner cut paid out so far; deducted from the lock refund on dissolution |
 
-**Event:** `SubtensorModule.SubnetEmissionWeightsSet { netuid, weights }`
-carries the full post-merge five-slot vector.
+**Events:** `SubtensorModule.SubnetEmissionWeightsSet { netuid, weights }`
+carries the full post-merge five-slot vector, and
+`SubnetGammaEmissionSet { netuid, shares }` the gamma shares when a
+`sudo_set_subnet_emission_weights_v2` call sets the split.
 
 **Rate limit:** `TransactionType::OwnerHyperparamUpdate(Hyperparameter::EmissionWeights)`
 keyed by subnet in `LastRateLimitedBlock`; storage value
 `SubnetEmissionWeightsRateLimit`, 360 blocks by default (a constant of 50,400
 before runtime 494).
 
-**Runtime API / RPC:** `SubnetInfoRuntimeApi.get_subnet_emission_weights(netuid)
-→ Option<SubnetEmissionWeightsInfo { netuid, weights, burn, recycle, owner,
-validator, miner, root_baseline_share, root_share, created_via_lease }>` (API
-version 3). `root_baseline_share` is `r` and `root_share` is `min(V, r)`, both
-in `u64::MAX` parts at the queried block.
+**Runtime API / RPC:** `SubnetInfoRuntimeApi.get_subnet_emission_weights_v2(netuid)
+→ Option<SubnetEmissionWeightsInfoV2 { netuid, weights, burn, recycle, owner,
+validator, miner, root_baseline_share, root_share, created_via_lease,
+gamma_shares }>` (API version 4, from runtime 498). `root_baseline_share` is
+`r` and `root_share` is `min(V, r)`, both in `u64::MAX` parts at the queried
+block, and `gamma_shares` is the subnet's gamma shares as `(netuid, share)` by
+target subnet. For the root subnet, which has no split, it gives the default
+vector and no shares. `get_subnet_emission_weights` (API version 3) returns
+the same without `gamma_shares` and is deprecated; the
+`subnetInfo_getSubnetEmissionWeights` RPC serves it.
 `get_subnet_hyperparams_v3` also reports `owner_emission`,
 `validator_emission` and `miner_emission` as `u64` parts.
 
@@ -316,10 +323,12 @@ with the chain error name.
 
 **Python SDK:**
 
-- read `subnet_emission_weights(netuid)` → vector, shares, the global TAO
-  weight, root's baseline share and the share actually paid, what alpha
-  validators keep after root, whether root's cut is capped, the live
-  validator floor, lease flag, rate-limit state;
+- read `subnet_emission_weights(netuid)` → vector, shares, the gamma shares
+  by target subnet and their sum, the subnets root whitelisted for gamma
+  emission, the global TAO weight, root's baseline share and the share
+  actually paid, what alpha validators keep after root, whether root's cut is
+  capped, the live validator floor, whether a lease created the subnet and
+  whether it is leased now, rate-limit state;
 - intent `SetSubnetEmissionWeights(netuid, slots, values, renormalize=False)`
   → sparse set with an optional proportional renormalisation of the untouched
   slots; its plan lists every rule the chain would reject and a structured
@@ -411,6 +420,10 @@ the full split instead:
 btcli subnets emission set --netuid 4 --owner 18% --validator 20% --miner 62% --dry-run
 ```
 
+`set` keeps the subnet's gamma shares, so the five slots sum to one less
+them. On a subnet with a 5% gamma share this split is refused: give miners
+57%, or add `--no-gamma` to remove the shares.
+
 **3. Submit.** Drop `--dry-run`; the review card shows each moving slot,
 root's share before and after, what alpha validators keep, and the block from
 which the next owner change is allowed. Confirm to sign (`--yes` skips the prompt).
@@ -487,9 +500,10 @@ own the subnet is stopped the same way, naming both the signer and the owner,
 before anything reaches the chain.
 
 **Agents and scripts:** `btcli --json subnets emission show --netuid 4`
-returns `{netuid, block, weights, shares, global_tao_weight, root_share,
-baseline_root_share, validator_share_after_root, root_capped, root_tao,
-alpha_issuance, min_validator, created_via_lease, limits, rate_limit}`;
+returns `{netuid, block, weights, shares, gamma_share, gamma_shares,
+gamma_targets, global_tao_weight, root_share, baseline_root_share,
+validator_share_after_root, root_capped, root_tao, alpha_issuance,
+min_validator, created_via_lease, leased, limits, rate_limit}`;
 `--json --dry-run` on any write returns the plan with `ok`, `violations`,
 `args` and `preview{before, after, changed, root, rate_limit, limits}`.
 
@@ -528,15 +542,15 @@ owner slot below 18%. Every `btcli` write validates locally and shows the
 exact floor, so test with `--dry-run` first. The owner cut's auto-lock
 setting is unaffected.
 
-**Integrators and explorers.** Read the vector with the
-`get_subnet_emission_weights` runtime API or the `subnet_emission_weights`
+**Integrators and explorers.** Read the vector and the gamma shares with the
+`get_subnet_emission_weights_v2` runtime API or the `subnet_emission_weights`
 SDK read; the three hyperparameters are also in `get_subnet_hyperparams_v3`.
 Treat `SubnetOwnerCut` / `OwnerCutEnabled` as legacy views. There is no
 per-subnet TAO weight: consensus and pool side both use the global
 `TaoWeight`, and root's per-subnet payout is `min(V, r) × alpha_out` with
 `r` from the formula above (the runtime API returns both numbers). Expect
-`SubnetEmissionWeightsSet` events; the two deprecated extrinsics now fail
-with `Deprecated`.
+`SubnetEmissionWeightsSet` and `SubnetGammaEmissionSet` events; the two
+deprecated extrinsics now fail with `Deprecated`.
 
 ## Release details
 

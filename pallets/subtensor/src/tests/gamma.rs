@@ -11,6 +11,7 @@ use subtensor_runtime_common::{AlphaBalance, GammaBalance, NetUid, TaoBalance};
 use subtensor_swap_interface::SwapHandler;
 
 use super::mock::*;
+use crate::rpc_info::subnet_info::SubnetEmissionWeightsInfoV2;
 use crate::*;
 
 pub(super) const TAO: u64 = 1_000_000_000;
@@ -2069,18 +2070,39 @@ fn gamma_emission_minted() -> Option<(AlphaBalance, GammaBalance)> {
 #[test]
 fn emission_split_v2_sets_gamma_shares_and_refuses_bad_splits() {
     new_test_ext(1).execute_with(|| {
+        assert_eq!(
+            SubtensorModule::get_subnet_emission_weights_info_v2(NetUid::from(42)),
+            None
+        );
         let (source, target) = gamma_emission_subnets();
+        assert!(
+            SubtensorModule::get_subnet_emission_weights_info_v2(source)
+                .unwrap()
+                .gamma_shares
+                .is_empty()
+        );
         let share = MAX_GAMMA_EMISSION;
         assert_ok!(set_split(source, split_with_gamma(target, share)));
         assert_eq!(
             SubnetGammaEmission::<Test>::get(source).into_inner(),
             vec![(target, share)]
         );
+        let info = SubtensorModule::get_subnet_emission_weights_info(source).unwrap();
         assert_eq!(
-            SubtensorModule::get_subnet_emission_weights_info_v2(source)
-                .unwrap()
-                .gamma_shares,
-            vec![(target.into(), share.into())]
+            SubtensorModule::get_subnet_emission_weights_info_v2(source),
+            Some(SubnetEmissionWeightsInfoV2 {
+                netuid: info.netuid,
+                weights: info.weights,
+                burn: info.burn,
+                recycle: info.recycle,
+                owner: info.owner,
+                validator: info.validator,
+                miner: info.miner,
+                root_baseline_share: info.root_baseline_share,
+                root_share: info.root_share,
+                created_via_lease: info.created_via_lease,
+                gamma_shares: vec![(target.into(), share.into())],
+            })
         );
         let miner = SubtensorModule::get_subnet_miner_emission_cut(source);
         assert_eq!(

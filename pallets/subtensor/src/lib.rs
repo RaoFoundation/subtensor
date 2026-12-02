@@ -2603,7 +2603,7 @@ pub mod pallet {
     }
 
     /// MAP ( netuid ) --> `[burn, recycle, owner, validator, miner]` in `u64::MAX` parts,
-    /// summing to exactly one. See `subnets::emission_weights`.
+    /// summing to one less the subnet's gamma shares. See `subnets::emission_weights`.
     #[pallet::storage]
     pub type SubnetEmissionWeights<T: Config> = StorageMap<
         _,
