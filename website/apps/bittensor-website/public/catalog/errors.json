@@ -357,8 +357,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 472,
-          "url": "/code/pallets/lending/src/lib.rs#L472",
+          "line": 467,
+          "url": "/code/pallets/lending/src/lib.rs#L467",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -789,8 +789,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 478,
-          "url": "/code/pallets/lending/src/lib.rs#L478",
+          "line": 473,
+          "url": "/code/pallets/lending/src/lib.rs#L473",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1221,8 +1221,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 491,
-          "url": "/code/pallets/lending/src/lib.rs#L491",
+          "line": 488,
+          "url": "/code/pallets/lending/src/lib.rs#L488",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1733,7 +1733,7 @@
     },
     "CoverageNotMet": {
       "code": "insufficient_balance",
-      "description": "The cover of the open is not met. For a short, the collateral plus the sale proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price, read before the short's own sale; the `quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, the alpha collateral would sell for less than `cover_bps` (4 times by default) of `lifted_tao` on the pool after the lift; the `quote_open_long` runtime API gives `sale_value` and `cover`. Pass more collateral or open a smaller position.",
+      "description": "The cover of the open is not met. For a short, the collateral plus the sale proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price, read before the short's own sale; the `quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that makes the pool whole if the lifted TAO never comes back and all the subnet's alpha is sold into the pool, plus the alpha that pays the most interest the long can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the two sides as `lifted_alpha` and `required_alpha`: the open needs `collateral_alpha + lifted_alpha >= required_alpha`. Pass more collateral or lift less TAO.",
       "docs_url": "/docs/errors/chain/CoverageNotMet",
       "markdown_url": "/llms.mdx/docs/errors/chain/CoverageNotMet/content.md",
       "pallets": [
@@ -1743,8 +1743,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 485,
-          "url": "/code/pallets/lending/src/lib.rs#L485",
+          "line": 482,
+          "url": "/code/pallets/lending/src/lib.rs#L482",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -2020,8 +2020,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 459,
-          "url": "/code/pallets/lending/src/lib.rs#L459",
+          "line": 454,
+          "url": "/code/pallets/lending/src/lib.rs#L454",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3018,8 +3018,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 488,
-          "url": "/code/pallets/lending/src/lib.rs#L488",
+          "line": 485,
+          "url": "/code/pallets/lending/src/lib.rs#L485",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3098,8 +3098,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 503,
-          "url": "/code/pallets/lending/src/lib.rs#L503",
+          "line": 500,
+          "url": "/code/pallets/lending/src/lib.rs#L500",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3152,8 +3152,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 470,
-          "url": "/code/pallets/lending/src/lib.rs#L470",
+          "line": 465,
+          "url": "/code/pallets/lending/src/lib.rs#L465",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3521,8 +3521,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 493,
-          "url": "/code/pallets/lending/src/lib.rs#L493",
+          "line": 490,
+          "url": "/code/pallets/lending/src/lib.rs#L490",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4124,8 +4124,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 500,
-          "url": "/code/pallets/lending/src/lib.rs#L500",
+          "line": 497,
+          "url": "/code/pallets/lending/src/lib.rs#L497",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4142,8 +4142,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 497,
-          "url": "/code/pallets/lending/src/lib.rs#L497",
+          "line": 494,
+          "url": "/code/pallets/lending/src/lib.rs#L494",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4761,8 +4761,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 468,
-          "url": "/code/pallets/lending/src/lib.rs#L468",
+          "line": 463,
+          "url": "/code/pallets/lending/src/lib.rs#L463",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5463,8 +5463,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 495,
-          "url": "/code/pallets/lending/src/lib.rs#L495",
+          "line": 492,
+          "url": "/code/pallets/lending/src/lib.rs#L492",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5607,8 +5607,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 464,
-          "url": "/code/pallets/lending/src/lib.rs#L464",
+          "line": 459,
+          "url": "/code/pallets/lending/src/lib.rs#L459",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6201,8 +6201,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 481,
-          "url": "/code/pallets/lending/src/lib.rs#L481",
+          "line": 476,
+          "url": "/code/pallets/lending/src/lib.rs#L476",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6219,8 +6219,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 456,
-          "url": "/code/pallets/lending/src/lib.rs#L456",
+          "line": 451,
+          "url": "/code/pallets/lending/src/lib.rs#L451",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6246,8 +6246,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 475,
-          "url": "/code/pallets/lending/src/lib.rs#L475",
+          "line": 470,
+          "url": "/code/pallets/lending/src/lib.rs#L470",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6516,8 +6516,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 462,
-          "url": "/code/pallets/lending/src/lib.rs#L462",
+          "line": 457,
+          "url": "/code/pallets/lending/src/lib.rs#L457",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6912,8 +6912,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 466,
-          "url": "/code/pallets/lending/src/lib.rs#L466",
+          "line": 461,
+          "url": "/code/pallets/lending/src/lib.rs#L461",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]

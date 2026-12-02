@@ -201,4 +201,3 @@ class Lending:
     MaxPositionsPerHolder = Item('Lending', 'MaxPositionsPerHolder')
     MaxChargesPerBlockLimit = Item('Lending', 'MaxChargesPerBlockLimit')
     MaxExpiriesPerBlockLimit = Item('Lending', 'MaxExpiriesPerBlockLimit')
-    MaxSettlementBatchLimit = Item('Lending', 'MaxSettlementBatchLimit')
