@@ -207,6 +207,12 @@ pub type RootEarned = StorageMap<
 #[storage_alias]
 pub type RootStakeLoss = StorageValue<MockStaking, u32, frame_support::pallet_prelude::ValueQuery>;
 
+/// The rao that an unstake on root frees less than it was asked for, and leaves staked: as
+/// when the staking pallet's share arithmetic rounds a position down.
+#[frame_support::storage_alias]
+pub type RootUnstakeRounding =
+    StorageValue<MockStaking, u64, frame_support::pallet_prelude::ValueQuery>;
+
 /// The payments the mock staking saw: payer, chain and nonce.
 #[storage_alias]
 pub type Payments = StorageValue<
@@ -417,6 +423,9 @@ impl RailsStaking<AccountId> for MockStaking {
         if u64::from(tao) < MIN_ROOT_STAKE && left != 0 {
             return Err(TOO_LITTLE);
         }
+        // Rounding frees a little less than was asked for, and leaves it staked.
+        let short = RootUnstakeRounding::get().min(u64::from(tao));
+        let (tao, left) = (TaoBalance::from(u64::from(tao) - short), left + short);
         // A nomination that would be too small leaves with what was asked for.
         let (paid, left) = if left < MIN_ROOT_NOMINATION {
             ((u64::from(tao) + left).into(), 0)
@@ -509,6 +518,14 @@ pub fn swap_root_hotkey(basket: u16, from: AccountId, to: AccountId) {
     let vault = Rails::basket_account(basket);
     let stake = RootStaked::take((vault.clone(), from));
     RootStaked::mutate((vault, to), |staked| *staked += stake);
+}
+
+/// The staking pallet's rounding: the position of `basket` at `validator` reads `rao`
+/// lower. The TAO stays in the pool: it is other stakers' now.
+pub fn round_root_stake_down(basket: u16, validator: AccountId, rao: u64) {
+    RootStaked::mutate((Rails::basket_account(basket), validator), |staked| {
+        *staked -= rao
+    });
 }
 
 /// Someone transfers `tao` of stake on root at `validator` to the account of `basket`.

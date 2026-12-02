@@ -592,11 +592,16 @@ reported, and tells the vault to release only what it burned. Checked end to end
   is worth no more at the block of a harvest than before it. What is locked is never
   more than the basket holds (`basket_locked`, `do_try_state`). Test
   `what_the_stake_earns_enters_the_index_over_one_basket_period`.
-- **I63.** A basket whose validators hold less than the hub left there (`booked`)
-  takes no order, harvest or rebalance (`sound_holdings`, error `BasketImpaired`).
-  It trades again when the list that is in force names validators that hold at least
-  that much. Test
-  `a_basket_whose_stake_moved_takes_no_order_until_its_weights_follow`.
+- **I63.** A basket whose validators hold less than the hub left there (`booked`), by
+  more than one part in 10,000 (`BASKET_STAKE_TOLERANCE`), takes no order, harvest or
+  rebalance (`sound_holdings`, error `BasketImpaired`). It trades again when the list
+  that is in force names validators that hold that much. The tolerance is for the
+  staking pallet's rounding: it keeps the stake at a validator in shares, so a
+  position can read a few rao lower after other accounts staked or unstaked there,
+  and an unstake can free a rao less than it was asked for. A sale is then paid that
+  much less, and a shortfall above the tolerance fails the sale. Tests
+  `a_basket_whose_stake_moved_takes_no_order_until_its_weights_follow` and
+  `the_rounding_of_the_staking_pallet_does_not_stop_a_basket`.
 - **I64.** A basket's list has one to eight validators, each once, with weights that
   add up to one and are each within the validator's largest share
   (`ensure_well_formed_weights`, `do_try_state`). Root's new list keeps every
@@ -908,7 +913,9 @@ reported, and tells the vault to release only what it burned. Checked end to end
     unstakes, before that value is set.
 51. **A validator that swaps its hotkey stops its baskets.** See I63. The basket takes
     no order for at least the 48 hours of the weight delay. The validators of a
-    basket are few and root chooses them.
+    basket are few and root chooses them. A validator at which the basket has less
+    than one part in 10,000 of its stake can swap without stopping the basket: the
+    shares are then priced that much too low until root lists the new hotkey.
 52. **The caps of a validator do not force stake out.** What the stake earns, and a
     gift of stake, can take a validator above its caps. A rebalance moves stake only
     toward the weights. A validator that is no longer registered on root keeps the
@@ -940,7 +947,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | --- | --- | --- |
 | tUSD: 18 unit tests, benchmarks as tests | `pallets/tusd/src/tests.rs` | `cargo test -p pallet-tusd --all-features` |
 | Pool: 34 unit tests, benchmarks as tests | `pallets/canonical-pool/src/tests.rs` | `cargo test -p pallet-canonical-pool --all-features` |
-| Hub: 71 unit tests of orders, queues and vaults, 25 of the limits and of credits in one step, 21 of the baskets, and 36 benchmarks as tests | `pallets/rails/src/{tests,tests_limits,tests_baskets,benchmarking}.rs` | `cargo test -p pallet-rails --all-features` |
+| Hub: 71 unit tests of orders, queues and vaults, 25 of the limits and of credits in one step, 22 of the baskets, and 36 benchmarks as tests | `pallets/rails/src/{tests,tests_limits,tests_baskets,benchmarking}.rs` | `cargo test -p pallet-rails --all-features` |
 | Index hotkey: 29 tests on the real pallet, 6 tests of the measurement of the lists of parents, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey longest_parent refresh_index index_refresh_scan` |
 | Credits for a bridged payer, and the two events of a spend: 9 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
 | Staking for the hub, with a real dissolution, and staking, unstaking and claiming on root: 12 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |

@@ -835,6 +835,12 @@ validators hold less, the basket takes no order, harvest or rebalance
 stake, the weights wait out their delay, and a rebalance puts them in force. Then the
 basket trades again, and a share is worth what it was.
 
+The staking pallet keeps the stake at a validator in shares, so a position can read a
+few rao lower after other accounts staked or unstaked there. That must not stop a
+basket. So the check allows a shortfall of one part in 10,000 of what the hub left
+staked. Rounding moves single rao, and a hotkey swap moves all that the basket has at
+the validator.
+
 **Weights and caps.** Each validator has a weight, and two caps: the largest part of
 the basket's stake that may be there, and the most TAO. The caps bound what a purchase
 or a rebalance puts at a validator. They never force stake out. A purchase that the

@@ -49,12 +49,15 @@
 //! A sale pays from what is idle first. A rebalance stakes what is idle. A gift of stake
 //! or of TAO to the basket's account raises the index: it is a gift to the holders.
 //!
-//! Stake on root does not move by itself, so the stake at the validators is never less
-//! than what the hub left there ([`Basket::booked`]). If it is, something outside moved
-//! it: a validator that swaps its hotkey takes the stake to the new hotkey. The shares
-//! would then be priced without that stake, so the basket takes no order, harvest or
-//! rebalance ([`Error::BasketImpaired`]) until the admin's weights list the hotkey that
-//! holds the stake and a rebalance puts them in force.
+//! Stake on root does not move by itself. So the stake at the validators is what the hub
+//! left there ([`Basket::booked`]), less what the staking pallet's rounding took: that
+//! pallet keeps the stake at a validator in shares, and a position can read a few rao
+//! lower after other accounts staked or unstaked there. If the validators hold less
+//! than that, by more than [`BASKET_STAKE_TOLERANCE`], something outside moved the
+//! stake: a validator that swaps its hotkey takes it to the new hotkey. The shares would
+//! then be priced without that stake, so the basket takes no order, harvest or rebalance
+//! ([`Error::BasketImpaired`]) until the admin's weights list the hotkey that holds the
+//! stake and a rebalance puts them in force.
 //!
 //! ## Weights, caps and the rebalance
 //!
@@ -91,6 +94,12 @@ use crate::{
 
 /// The most that a rebalance may lose of what it moves.
 pub const BASKET_MAX_SLIPPAGE: Permill = Permill::from_parts(5_000);
+
+/// How far the staking pallet's rounding may take a basket below what the hub counted,
+/// as a part of that count, before the basket stops: one part in 10,000. Rounding moves
+/// single rao. A validator that takes the stake away takes all that the basket has
+/// there, which is more unless the basket has almost nothing there.
+pub const BASKET_STAKE_TOLERANCE: Permill = Permill::from_parts(100);
 
 /// One validator of a basket as a plan sees it: what is staked there, and its terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,15 +328,19 @@ impl<T: Config> Pallet<T> {
     }
 
     /// What `basket` holds now, if its validators have the stake that the hub left at
-    /// them. If they have less, something outside moved it, and the shares must not be
-    /// priced without it.
+    /// them, to within what rounding takes. If they have less, something outside moved
+    /// it, and the shares must not be priced without it.
     fn sound_holdings(
         vault: &T::AccountId,
         basket: &Basket<T::AccountId>,
     ) -> Result<Holdings, DispatchError> {
         let holdings = Self::basket_holdings(vault, basket);
+        let booked = basket.booked.to_u64();
         ensure!(
-            holdings.staked >= basket.booked.to_u64(),
+            holdings
+                .staked
+                .saturating_add(BASKET_STAKE_TOLERANCE.mul_ceil(booked))
+                >= booked,
             Error::<T>::BasketImpaired
         );
         Ok(holdings)
@@ -555,16 +568,22 @@ impl<T: Config> Pallet<T> {
                 }
             }
         }
-        // The sale is paid exactly what its shares are worth. What the validators gave
-        // beyond that stays with the basket.
+        // The sale is paid what its shares are worth, and no more: what the validators
+        // gave beyond that stays with the basket. If rounding made an unstake free a rao
+        // less than it was asked for, the sale is paid that much less. A larger
+        // shortfall is not rounding.
         let after = Self::basket_holdings(&vault, &record);
-        ensure!(after.idle >= tao, Error::<T>::BasketImpaired);
-        Self::transfer_tao(&vault, &Self::hub_account(), tao.into())?;
+        let paid = tao.min(after.idle);
+        ensure!(
+            paid.saturating_add(BASKET_STAKE_TOLERANCE.mul_ceil(tao)) >= tao,
+            Error::<T>::BasketImpaired
+        );
+        Self::transfer_tao(&vault, &Self::hub_account(), paid.into())?;
         record.shares = record.shares.saturating_sub(shares);
         record.booked = after.staked.into();
         Baskets::<T>::insert(basket, record);
         BasketSupply::<T>::insert(basket, bridge, supply);
-        Ok(tao.into())
+        Ok(paid.into())
     }
 
     /// Rebalances `basket`: puts the weights in force that have waited out their delay,

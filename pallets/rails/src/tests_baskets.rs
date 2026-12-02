@@ -19,7 +19,7 @@ use crate::{
     BasketSupply, Baskets, Constituent, Constituents, Destination, Error, Event, Message,
     NativeAsset, Outcome, PendingBasketWeights, Receipts, SpokeAsset, TokenInfo, TokenName,
     TokenSymbol, Tokens,
-    baskets::{Slot, plan_purchase, plan_rebalance, plan_redemption},
+    baskets::{BASKET_STAKE_TOLERANCE, Slot, plan_purchase, plan_rebalance, plan_redemption},
     mock::*,
     router::{RATE_SCALE, rate},
     tests::{
@@ -683,6 +683,49 @@ fn a_gift_to_the_basket_raises_what_a_share_is_worth() {
         let paid = sell(bought, Destination::NativeTao { to: BOB });
         assert!(paid <= 11 * TAO && paid > 11 * TAO - 100, "{paid}");
         assert_invariants();
+    });
+}
+
+/// The staking pallet keeps the stake at a validator in shares. A position can read a few
+/// rao lower after other accounts staked or unstaked there, and an unstake can free a rao
+/// less than it was asked for. Neither stops a basket.
+#[test]
+fn the_rounding_of_the_staking_pallet_does_not_stop_a_basket() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let minted = buy(100 * TAO);
+        flush();
+
+        // Three rao less at the first validator: the shares are worth that much less,
+        // and the basket trades on.
+        round_root_stake_down(BETA, V1, 3);
+        assert_eq!(rate_now(), rate(100 * TAO - 3, minted));
+        assert!(buy(10 * TAO) >= 10 * TAO);
+        flush();
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap().booked, staked().into());
+
+        // Each unstake frees one rao less than it was asked for. A sale unstakes at four
+        // validators: it is paid four rao less than its shares are worth, and those rao
+        // stay staked for the others.
+        RootUnstakeRounding::put(1);
+        let worth = (u128::from(minted / 2) * rate_now() / RATE_SCALE) as u64;
+        let before = staked();
+        let paid = sell(minted / 2, Destination::NativeTao { to: BOB });
+        assert!(paid < worth && worth - paid <= 5, "{paid} {worth}");
+        assert_eq!(staked() + idle(), before - paid);
+        RootUnstakeRounding::kill();
+
+        // One part in 10,000 is the most that rounding may take between two steps of the
+        // hub. More than that is not rounding: the basket stops.
+        let most = BASKET_STAKE_TOLERANCE.mul_ceil(staked());
+        round_root_stake_down(BETA, V1, most);
+        assert!(buy(10 * TAO) > 0);
+        flush();
+        round_root_stake_down(BETA, V1, BASKET_STAKE_TOLERANCE.mul_ceil(staked()) + 1);
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 400 * UNIT, to_basket()),
+            Error::<Test>::BasketImpaired.into()
+        );
     });
 }
 
