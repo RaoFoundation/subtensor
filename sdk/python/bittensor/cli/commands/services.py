@@ -127,6 +127,7 @@ def list_services(
             ],
             right_align={0, 2, 3},
             footer=None if broken and every else footer,
+            link_urls=False,
         )
         if broken and not usable and not every:
             out.message(footer)
@@ -136,6 +137,7 @@ def list_services(
                 ["netuid", "published at", "why"],
                 [[row["netuid"], _host(row["url"]), _why(row)] for row in broken],
                 right_align={0},
+                link_urls=False,
             )
         for row in usable + (broken if every else []):
             if row["publisher"] == "validator":
@@ -291,6 +293,7 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
             }
         )
         | ({"pay": pay} if pay else {}),
+        link_urls=False,
     )
     for title, ops in _groups(service):
         typer.echo()
@@ -299,6 +302,7 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
             ["operation", "auth", "summary"],
             # By its tool name, which `call` takes too and is never long.
             [[op.tool_name, op.auth, _short(op.summary)] for op in ops],
+            link_urls=False,
         )
     if service.skipped:
         typer.echo()
@@ -312,7 +316,7 @@ def _show_skipped(output, skipped: tuple[services.Skipped, ...]) -> None:
             [_short(f"{s.method} {s.path}" + (f" ({s.id})" if s.id else "")), _short(s.reason, 100)]
             for s in skipped
         ]
-        output.columns("not offered", ["operation", "why"], rows)
+        output.columns("not offered", ["operation", "why"], rows, link_urls=False)
         return
     reasons: dict[str, list[services.Skipped]] = {}
     for skip in skipped:
@@ -325,6 +329,7 @@ def _show_skipped(output, skipped: tuple[services.Skipped, ...]) -> None:
             for reason, group in reasons.items()
         ],
         right_align={0},
+        link_urls=False,
     )
     output.message("`--json` lists each of them")
 
@@ -575,7 +580,7 @@ def call(
             "netuid": service.netuid,
             "service_hotkey": service.hotkey,
         }
-        app_ctx.output.detail("dry run", _shown(preview), preview)
+        app_ctx.output.detail("dry run", _shown(preview), preview, link_urls=False)
         return
     staged = None
     cleanup = None
@@ -855,7 +860,7 @@ def _usage(app_ctx: AppContext, text: str, *, help: Optional[str] = None) -> NoR
 def _address(app_ctx: AppContext, param: str, value: str) -> str:
     """The address a flag names, one it cannot resolve an input error."""
     try:
-        return app_ctx.resolve_address_ref(param, value).address
+        return app_ctx.resolve_address_ref(param, value).account
     except Exception as error:
         _usage(app_ctx, f"cannot resolve {address_cli_name(param)} {value!r}: {error}")
 
@@ -1023,7 +1028,11 @@ def _parse(text: str, schema: Any) -> Any:
     value = _loads(text)
     if "string" in types:
         kind = _json_type(value)
-        if kind != "string" and value is not _NOT_JSON and kind in types:
+        if (
+            kind != "string"
+            and value is not _NOT_JSON
+            and (kind in types or (kind == "integer" and "number" in types))
+        ):
             return value
         return text
     return text if value is _NOT_JSON else value
@@ -1130,10 +1139,16 @@ def _help(app_ctx: AppContext, service: services.Service, op: services.Operation
                 app_ctx, service, "call", op.command, "--inputs", _line(_example(op))
             ),
         },
+        link_urls=False,
     )
     if rows:
         typer.echo()
-        output.columns("inputs", ["input", "value", "required", "default", "description"], rows)
+        output.columns(
+            "inputs",
+            ["input", "value", "required", "default", "description"],
+            rows,
+            link_urls=False,
+        )
 
 
 def _example(op: services.Operation) -> str:
@@ -1210,6 +1225,7 @@ def _show_response(
             "response",
             {"out": str(out), "bytes": size, "content type": _line(response.content_type)},
             {**about, "bytes": size, "out": str(out)},
+            link_urls=False,
         )
     elif parsed is not _NOT_JSON:
         if output.json_mode:
@@ -1322,11 +1338,11 @@ def _is_text(response: services.Response) -> bool:
 def _render(output: Output, title: str, value: Any) -> None:
     """Show flat records with the standard CLI views and structured values as YAML."""
     if isinstance(value, dict) and value and _flat_record(value):
-        output.detail(title, {key: _cell(item) for key, item in value.items()})
+        output.detail(title, {key: _cell(item) for key, item in value.items()}, link_urls=False)
         return
     if isinstance(value, list):
         if not value:
-            output.columns(title, [], [])
+            output.columns(title, [], [], link_urls=False)
             return
         first = value[0]
         if (
@@ -1340,7 +1356,7 @@ def _render(output: Output, title: str, value: Any) -> None:
             columns = [str(key) for key in first]
             rows = [[_cell(row[key]) for key in columns] for row in value]
             if all(len(cell) <= MAX_CELL for row in (columns, *rows) for cell in row):
-                output.columns(title, columns, rows)
+                output.columns(title, columns, rows, link_urls=False)
                 return
     typer.echo(_yaml(value) if isinstance(value, (dict, list)) else _plain(_cell(value)))
 

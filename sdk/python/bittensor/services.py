@@ -102,6 +102,8 @@ MAX_YAML_BYTES = 4 << 20
 # The YAML events and values, after aliases are expanded, of a service's specs in all:
 # a million take the memory the largest JSON spec does.
 MAX_YAML_NODES = 1_000_000
+MAX_YAML_DEPTH = 128
+MAX_NAME_LENGTH = 200
 MAX_SPECS = 8
 # A response held in memory; one written to a file as it arrives has no limit.
 MAX_RESPONSE_BYTES = 64 << 20
@@ -297,6 +299,14 @@ class Operation:
         read through replaced by their targets under one work budget."""
         budget = [RESOLVE_BUDGET]
         return {item.name: _resolve(self.spec, item.schema, budget) for item in self.inputs}
+
+    @functools.cached_property
+    def _body_schema(self) -> Any:
+        if self.body_input is None:
+            return {}
+        if self.body_input.name in self._schemas:
+            return self._schemas[self.body_input.name]
+        return _resolve(self.spec, self.body_input.schema, [RESOLVE_BUDGET])
 
     @property
     def tool_name(self) -> str:
@@ -576,6 +586,8 @@ class Service(ServiceDocument):
                         child = "schemas" if isinstance(value, list) else "schema"
                 out[key] = copy(value, refs, child, depth + 1)
             if mode == "schema":
+                if "contentMediaType" in node and "contentEncoding" not in node:
+                    out["contentEncoding"] = "base64"
                 properties = node.get("properties")
                 hidden = {
                     name
@@ -838,20 +850,54 @@ async def _on_local_chain(client) -> bool:
     return await substrate.chain_type() == "Local"
 
 
+def _plain_str(text: str) -> str:
+    if text.isprintable() or text.replace("\n", "").replace("\t", "").isprintable():
+        return text
+    return "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch)[0] != "C")
+
+
 def _plain(value: Any) -> Any:
     """``value`` with control and format characters removed from every string value. A
     spec's text reaches people and agents, and these hide or reorder what they read:
     bidi overrides, zero-width characters, the invisible tag characters. Keys stay as
     they are, so distinct fields stay distinct."""
     if isinstance(value, str):
-        if value.isprintable() or value.replace("\n", "").replace("\t", "").isprintable():
-            return value
-        return "".join(ch for ch in value if ch in "\n\t" or unicodedata.category(ch)[0] != "C")
-    if isinstance(value, dict):
-        return {key: _plain(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_plain(item) for item in value]
-    return value
+        return _plain_str(value)
+    if not isinstance(value, (dict, list)):
+        return value
+    root: Any = {} if isinstance(value, dict) else []
+    stack: list[tuple[Any, Any]] = [(value, root)]
+    while stack:
+        src, dst = stack.pop()
+        if isinstance(src, dict):
+            for key, item in src.items():
+                if isinstance(item, str):
+                    dst[key] = _plain_str(item)
+                elif isinstance(item, dict):
+                    child: Any = {}
+                    dst[key] = child
+                    stack.append((item, child))
+                elif isinstance(item, list):
+                    child = []
+                    dst[key] = child
+                    stack.append((item, child))
+                else:
+                    dst[key] = item
+        else:
+            for item in src:
+                if isinstance(item, str):
+                    dst.append(_plain_str(item))
+                elif isinstance(item, dict):
+                    child = {}
+                    dst.append(child)
+                    stack.append((item, child))
+                elif isinstance(item, list):
+                    child = []
+                    dst.append(child)
+                    stack.append((item, child))
+                else:
+                    dst.append(item)
+    return root
 
 
 def _fetch_service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool) -> Service:
@@ -928,7 +974,7 @@ def _document(
         netuid=netuid,
         hotkey=hotkey,
         url=url,
-        name=_text(document.get("name")) or url,
+        name=(_text(document.get("name"))[:MAX_NAME_LENGTH] or url[:MAX_NAME_LENGTH]),
         description=_text(document.get("description")),
         balance_url=balance,
         document_url=document_url,
@@ -1358,6 +1404,11 @@ def _media(content: Mapping[str, Any]) -> tuple[str, str, str]:
     """Which of a body's media types to send, the Content-Type it goes as, and its kind:
     JSON first, then a form, then multipart, else the first as bytes or text."""
     kinds = [key for key in content if isinstance(key, str)]
+    defaults = {
+        "json": _JSON,
+        "form": "application/x-www-form-urlencoded",
+        "multipart": "multipart/form-data",
+    }
     for kind, fits in (
         ("json", _is_json),
         ("form", lambda t: _base_type(t) == "application/x-www-form-urlencoded"),
@@ -1366,7 +1417,7 @@ def _media(content: Mapping[str, Any]) -> tuple[str, str, str]:
         for key in kinds:
             if fits(key):
                 sent = _base_type(key) if kind == "multipart" else key.strip()
-                return key, sent if _header_safe(sent) else _JSON, kind
+                return key, sent if _header_safe(sent) else defaults[kind], kind
     key = kinds[0] if kinds else next(iter(content))
     sent = str(key).strip()
     if "*" in sent or "/" not in sent or not _header_safe(sent):
@@ -1524,6 +1575,30 @@ def _request(op: Operation, inputs: Mapping[str, Any], body: Any = _NOT_GIVEN):
         raise ServiceError(
             f"{op.id} cannot take a separate body with these inputs", code="invalid_argument"
         )
+    if raw and op.body_input is not None and op.body_kind != "raw" and not op.body_input.binary:
+        body_schema = op._body_schema
+        if not _fits(body_schema, body):
+            raise ServiceError(
+                f"{op.id} takes {op.body_input.name!r} as {_placeholder(body_schema)}",
+                code="invalid_argument",
+            )
+        if isinstance(body, Mapping):
+            for name, value in body.items():
+                item = known.get(name)
+                if item is None or item.location != "field" or item.binary:
+                    continue
+                schema = op._schemas[name]
+                if not _fits(schema, value):
+                    raise ServiceError(
+                        f"{op.id} takes {name!r} as {_placeholder(schema)}",
+                        code="invalid_argument",
+                    )
+        elif any(i.location == "field" for i in op.inputs) and not (
+            body is None and _nullable(body_schema)
+        ):
+            raise ServiceError(
+                f"{op.id} takes {op.body_input.name!r} as OBJECT", code="invalid_argument"
+            )
     body_required = op.body_input is not None and op.body_input.required
     with_body = body_required or bool(body_inputs.intersection(inputs))
     required = [
@@ -1591,15 +1666,17 @@ def _request(op: Operation, inputs: Mapping[str, Any], body: Any = _NOT_GIVEN):
     return op.method, url, target, headers, data
 
 
-def _fits(schema: Any, value: Any) -> bool:
+def _fits(schema: Any, value: Any, _depth: int = 0) -> bool:
     """Whether ``value`` is of a type and a choice ``schema`` allows, and each item of
     an array is. What JSON has no type for is not checked."""
+    if _depth > RESOLVE_DEPTH:
+        return True
     if value is None and _nullable(schema):
         return True
     types = _types(schema)
     if types == {"array"} and isinstance(value, (list, tuple)):
         items = _items(schema)
-        return all(_fits(items, each) for each in value)
+        return all(_fits(items, each, _depth + 1) for each in value)
     kind = _json_type(value)
     if kind is None:
         return True
@@ -1613,16 +1690,16 @@ def _fits(schema: Any, value: Any) -> bool:
     )
 
 
-def _types(schema: Any) -> set[str]:
+def _types(schema: Any, _depth: int = 0) -> set[str]:
     """The JSON types a schema allows, without null."""
-    if not isinstance(schema, dict):
+    if not isinstance(schema, dict) or _depth > RESOLVE_DEPTH:
         return set()
     kind = schema.get("type")
     kinds = kind if isinstance(kind, list) else [kind]
     types = {t for t in kinds if isinstance(t, str)}
     for key in ("anyOf", "oneOf", "allOf"):
         for sub in _list(schema.get(key)):
-            types |= _types(sub)
+            types |= _types(sub, _depth + 1)
     if not types and isinstance(schema.get("enum"), list):
         types = {_json_type(v) for v in schema["enum"]}
     if not types and "const" in schema:
@@ -1650,10 +1727,10 @@ def _json_type(value: Any) -> Optional[str]:
     return None
 
 
-def _items(schema: Any) -> Any:
+def _items(schema: Any, _depth: int = 0) -> Any:
     """What the items of an array input are: its ``items``, or those of its one choice
     that is an array, as FastAPI writes a list that may be null."""
-    if not isinstance(schema, dict):
+    if not isinstance(schema, dict) or _depth > RESOLVE_DEPTH:
         return {}
     if "items" in schema:
         return schema["items"] or {}
@@ -1661,13 +1738,13 @@ def _items(schema: Any) -> Any:
         sub
         for key in ("anyOf", "oneOf", "allOf")
         for sub in _list(schema.get(key))
-        if _types(sub) == {"array"}
+        if _types(sub, _depth + 1) == {"array"}
     ]
-    return _items(arrays[0]) if len(arrays) == 1 else {}
+    return _items(arrays[0], _depth + 1) if len(arrays) == 1 else {}
 
 
-def _nullable(schema: Any) -> bool:
-    if not isinstance(schema, dict):
+def _nullable(schema: Any, _depth: int = 0) -> bool:
+    if not isinstance(schema, dict) or _depth > RESOLVE_DEPTH:
         return False
     kind = schema.get("type")
     return (
@@ -1675,34 +1752,38 @@ def _nullable(schema: Any) -> bool:
         or kind == "null"
         or (isinstance(kind, list) and "null" in kind)
         or any(
-            _nullable(sub) for key in ("anyOf", "oneOf", "allOf") for sub in _list(schema.get(key))
+            _nullable(sub, _depth + 1)
+            for key in ("anyOf", "oneOf", "allOf")
+            for sub in _list(schema.get(key))
         )
     )
 
 
-def _enum(schema: Any) -> list:
-    if not isinstance(schema, dict):
+def _enum(schema: Any, _depth: int = 0) -> list:
+    if not isinstance(schema, dict) or _depth > RESOLVE_DEPTH:
         return []
     values = list(schema["enum"]) if isinstance(schema.get("enum"), list) else []
     if "const" in schema:
         values.append(schema["const"])
     for sub in _list(schema.get("allOf")):
-        values.extend(_enum(sub))
+        values.extend(_enum(sub, _depth + 1))
     for key in ("anyOf", "oneOf"):
         branches = [sub for sub in _list(schema.get(key)) if _get(sub, "type") != "null"]
         if branches:
-            choices = [_enum(sub) for sub in branches]
+            choices = [_enum(sub, _depth + 1) for sub in branches]
             if not all(choices):
                 return values
             values.extend(value for branch in choices for value in branch)
     return [v for v in values if v is not None]
 
 
-def _placeholder(schema: Any) -> str:
+def _placeholder(schema: Any, _depth: int = 0) -> str:
     """How an input's value is written: its choices, TEXT, or JSON of its type."""
+    if _depth > RESOLVE_DEPTH:
+        return "JSON"
     types = _types(schema)
     if types == {"array"}:
-        return _placeholder(_items(schema)) + "…"
+        return _placeholder(_items(schema), _depth + 1) + "…"
     choices = _enum(schema)
     if choices:
         return "|".join(_line(v if isinstance(v, str) else _json_text(v)) for v in choices)
@@ -1996,7 +2077,9 @@ def _resolve(spec: _Spec, node: Any, budget: list) -> Any:
     def walk(node: Any, depth: int, seen: frozenset) -> Any:
         # A list or an object is charged for all it holds before it is copied.
         budget[0] -= _node_cost(node) + (len(node) if isinstance(node, (dict, list)) else 0)
-        if budget[0] < 0 or depth > RESOLVE_DEPTH:
+        if depth > RESOLVE_DEPTH:
+            return {}
+        if budget[0] < 0:
             return node
         if isinstance(node, dict):
             ref = node.get("$ref")
@@ -2440,7 +2523,9 @@ def _json_object(
         )
     try:
         value = response.json()
-    except (ValueError, RecursionError):
+    except RecursionError:
+        raise ServiceError(f"{what} at {url} is nested too deeply", code="limit_exceeded") from None
+    except ValueError:
         if yaml_nodes is None:
             raise ServiceError(f"{what} at {url} is not JSON") from None
         if len(response.content) > MAX_YAML_BYTES:
@@ -2480,6 +2565,10 @@ def _yaml(text: str, url: str, what: str, nodes: list[int]) -> Any:
                     f"the OpenAPI specs at {url} have too many entries", code="limit_exceeded"
                 )
             if isinstance(event, yaml.CollectionStartEvent):
+                if len(containers) >= MAX_YAML_DEPTH:
+                    raise ServiceError(
+                        f"{what} at {url} is nested too deeply", code="limit_exceeded"
+                    )
                 if event.anchor is not None:
                     anchors.pop(event.anchor, None)
                 containers.append((event.anchor, 1))

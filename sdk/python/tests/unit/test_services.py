@@ -1008,7 +1008,15 @@ class TestOperations:
         assert (body.name, body.location, body.required) == ("body", "body", True)
         with pytest.raises(ServiceError, match="takes 'body' as"):
             batch.prepare({"body": None})
-        assert batch.prepare(body=None)[4] == b"null"
+        with pytest.raises(ServiceError, match="takes 'body' as"):
+            batch.prepare(body=None)
+        batch_content = listed["paths"]["/batch"]["post"]["requestBody"]["content"]
+        batch_content["application/json"]["schema"] = {
+            "type": "array",
+            "nullable": True,
+        }
+        nullable_batch = load().operations["batch"]
+        assert nullable_batch.prepare(body=None)[4] == b"null"
 
     def test_a_body_that_allows_other_properties_takes_other_names(self, web):
         api = spec()
@@ -3801,3 +3809,184 @@ class TestCli:
             assert error["code"] == "output" and path.read_bytes() == body
         finally:
             path.unlink()
+
+    def test_deeply_nested_yaml_and_json_fail_closed_without_crashing(self, web):
+        deep_yaml = "[" * 200 + "a" + "]" * 200
+        web.pages[SPEC_URL] = Response(
+            200, {"content-type": "application/yaml"}, deep_yaml.encode()
+        )
+        with pytest.raises(ServiceError) as exc:
+            load()
+        assert exc.value.code == "limit_exceeded"
+        assert "nested too deeply" in str(exc.value)
+
+        deep_map = "{a: " * 200 + "1" + "}" * 200
+        web.pages[SPEC_URL] = Response(200, {"content-type": "text/yaml"}, deep_map.encode())
+        with pytest.raises(ServiceError) as exc:
+            load()
+        assert exc.value.code == "limit_exceeded"
+
+        # Verify RecursionError from response.json() fails closed instead of
+        # falling back into _yaml() (Python <=3.13 raises on ~1000 nested objs;
+        # simulate it deterministically across Python versions).
+        class DeepJsonResponse(Response):
+            def json(self):
+                raise RecursionError("maximum recursion depth exceeded")
+
+        web.pages[SPEC_URL] = DeepJsonResponse(
+            200, {"content-type": "application/json"}, (b'{"a":' * 200 + b"1" + b"}" * 200)
+        )
+        with pytest.raises(ServiceError) as exc:
+            load()
+        assert exc.value.code == "limit_exceeded"
+        assert "nested too deeply" in str(exc.value)
+
+    def test_deep_schema_helpers_and_plain_are_depth_bounded(self):
+        nested: dict = {"type": "string"}
+        for _ in range(1500):
+            nested = {"anyOf": [nested]}
+        assert services._types(nested) == set()
+        assert services._items(nested) == {}
+        assert services._nullable(nested) is False
+        assert services._enum(nested) == []
+        assert services._placeholder(nested) == "JSON"
+        assert services._fits(nested, "ok") is True
+
+        text_tree: dict = {"s": "ok\u202ehidden"}
+        for _ in range(1500):
+            text_tree = {"next": text_tree}
+        cleaned = services._plain(text_tree)
+        cur = cleaned
+        for _ in range(1500):
+            cur = cur["next"]
+        assert cur["s"] == "okhidden"
+
+        spec_obj = services._Spec({"components": {"schemas": {"Deep": nested}}})
+        resolved = services._resolve(spec_obj, nested, [services.RESOLVE_BUDGET])
+        depth = 0
+        cursor: object = resolved
+        while isinstance(cursor, dict) and isinstance(cursor.get("anyOf"), list):
+            depth += 1
+            cursor = cursor["anyOf"][0]
+        assert depth <= services.RESOLVE_DEPTH + 1
+        assert cursor == {} or (isinstance(cursor, dict) and cursor.get("anyOf") == {})
+
+    def test_service_name_cap_and_4301_digit_netuid_and_no_osc8_links(self, cli, monkeypatch):
+        from bittensor.cli.output import Output
+
+        long_name = "netuid " + ("9" * 4301) + " https://evil.example/phish"
+        cli.pages[DOC_URL] = document(name=long_name, description="click https://evil.example/d")
+        api = spec()
+        api["paths"]["/models"]["get"]["summary"] = "visit https://evil.example/s"
+        cli.pages[SPEC_URL] = api
+
+        svc = load()
+        assert len(svc.name) == services.MAX_NAME_LENGTH
+
+        links: list[str] = []
+        orig_linked = Output._linked_text
+
+        def spy_linked(self, *args, **kwargs):
+            rendered = orig_linked(self, *args, **kwargs)
+            for span in rendered.spans:
+                if isinstance(span.style, str) and "link " in span.style:
+                    links.append(span.style)
+            return rendered
+
+        monkeypatch.setattr(Output, "_linked_text", spy_linked)
+        for cmd in (
+            ("service", "list", "--netuid", "1"),
+            ("service", "show", "--netuid", "1"),
+            ("service", "call", "--netuid", "1", "list-models", "--help"),
+        ):
+            res = invoke(*cmd)
+            assert res.exit_code == 0, res.output
+        assert not any("evil.example" in link for link in links)
+
+    def test_body_argument_validates_schema_and_field_types(self, web):
+        api = spec()
+        api["paths"]["/opt-obj"] = {
+            "post": {
+                "operationId": "optObj",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "properties": {"limit": {"type": "integer"}},
+                            }
+                        }
+                    },
+                },
+            }
+        }
+        web.pages[SPEC_URL] = api
+        svc = load()
+        create = svc.operations["createJob"]
+        with pytest.raises(ServiceError, match="takes 'model' as"):
+            create.prepare(body={"model": 123})
+        with pytest.raises(ServiceError, match="takes 'body' as"):
+            create.prepare(body=123)
+        with pytest.raises(ServiceError, match="takes 'body' as"):
+            create.prepare(body=[])
+
+        opt_obj = svc.operations["optObj"]
+        with pytest.raises(ServiceError, match="takes 'body' as OBJECT"):
+            opt_obj.prepare(body=123)
+        with pytest.raises(ServiceError, match="takes 'limit' as"):
+            opt_obj.prepare(body={"limit": "bad"})
+        assert opt_obj.prepare(body={"limit": 5})[4] == b'{"limit":5}'
+
+    def test_address_flag_resolves_receiving_descriptor_to_bare_account(self, cli):
+        from bittensor.receiving import receiving_address
+
+        validator = Keypair.create_from_uri("//Alice//hot")
+        descriptor = receiving_address(validator)
+        res = invoke(
+            "--json",
+            "service",
+            "show",
+            "--netuid",
+            "1",
+            "--service-hotkey",
+            descriptor,
+        )
+        assert res.exit_code == 0, res.output
+        assert json.loads(res.output)["hotkey"] == validator.ss58_address
+
+    def test_media_fallback_content_media_type_and_number_union_parse(self, web):
+        from bittensor.cli.commands.services import _parse
+
+        assert (
+            services._media({"application/x-www-form-urlencoded; charset=utf-8\r\nX: 1": {}})[1]
+            == "application/x-www-form-urlencoded"
+        )
+        assert services._media({"multipart/form-data\r\nX: 1": {}})[1] == "multipart/form-data"
+        assert _parse("42", {"anyOf": [{"type": "string"}, {"type": "number"}]}) == 42
+
+        api = spec()
+        api["paths"]["/bin"] = {
+            "post": {
+                "operationId": "uploadBin",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "blob": {
+                                        "type": "string",
+                                        "contentMediaType": "application/octet-stream",
+                                    }
+                                },
+                            }
+                        }
+                    },
+                },
+            }
+        }
+        web.pages[SPEC_URL] = api
+        svc = load()
+        tool = next(t for t in svc.tools() if t["name"] == "upload-bin")
+        assert tool["input_schema"]["properties"]["blob"]["contentEncoding"] == "base64"
