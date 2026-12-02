@@ -141,6 +141,14 @@ class RailsApi:
     alpha_rate = Method('RailsApi', 'alpha_rate')
     message_account = Method('RailsApi', 'message_account')
     message_budget = Method('RailsApi', 'message_budget')
+    bridge_limits = Method('RailsApi', 'bridge_limits')
+    bridge_limit_available = Method('RailsApi', 'bridge_limit_available')
+    chain_escrow = Method('RailsApi', 'chain_escrow')
+    bridge_escrow = Method('RailsApi', 'bridge_escrow')
+    basket_rate = Method('RailsApi', 'basket_rate')
+    basket_stakes = Method('RailsApi', 'basket_stakes')
+    basket_idle = Method('RailsApi', 'basket_idle')
+    basket_limit_available = Method('RailsApi', 'basket_limit_available')
 
 class SessionKeys:
     generate_session_keys = Method('SessionKeys', 'generate_session_keys')

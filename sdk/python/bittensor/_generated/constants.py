@@ -210,3 +210,6 @@ class Rails:
     MaxOutbox = Item('Rails', 'MaxOutbox')
     StaleAfter = Item('Rails', 'StaleAfter')
     ReceiptsKept = Item('Rails', 'ReceiptsKept')
+    LimitPeriod = Item('Rails', 'LimitPeriod')
+    BasketPeriod = Item('Rails', 'BasketPeriod')
+    BasketWeightDelay = Item('Rails', 'BasketWeightDelay')

@@ -23,7 +23,9 @@ BTreeSet = Any
 BasketTradePriceReference = Any
 BeaconConfigurationPayload = Any
 BoundedVec = Any
+BridgeRecipient = Any
 BridgeRoute = Any
+ChainLimits = Any
 CommitmentInfo = Any
 ConsensusMode = Any
 DerivedDescriptor = Any
@@ -42,6 +44,7 @@ NativeAsset = Any
 NetUid = Any
 Order = Any
 OriginCaller = Any
+OriginChain = Any
 PerU16 = Any
 Percent = Any
 Permill = Any
@@ -2069,6 +2072,11 @@ class Rails:
         return Call('Rails', 'ack_outbound', {'bridge': bridge, 'nonce': nonce, 'paid': paid})
 
     @staticmethod
+    def bridge_lock_gamma(hotkey: 'AccountId32', netuid: 'NetUid', dest_chain: 'OriginChain', recipient: 'BridgeRecipient', amount: 'GammaBalance') -> Call:
+        "Reserved for lock-and-mint, which is not in this version: always fails.  It will move `amount` of the signer's gamma at `hotkey` on `netuid` into the escrow of `dest_chain` ([`BridgeEscrow`]) and have the wrapped gamma minted to `recipient` there. The call keeps its index and its arguments until then, so that it can be switched on without a change that breaks callers."
+        return Call('Rails', 'bridge_lock_gamma', {'hotkey': hotkey, 'netuid': netuid, 'dest_chain': dest_chain, 'recipient': recipient, 'amount': amount})
+
+    @staticmethod
     def bridge_out(bridge: 'u32', source: 'NativeAsset', amount: 'u64', destination: 'Destination', min_out: 'u64') -> Call:
         "Pays `amount` of the signer's TAO or tUSD for `destination`, delivered on the spoke of `bridge`: the stablecoin, canonical TAO or an alpha token. Fails as a whole if it would deliver less than `min_out`. The signer also pays the bridge's [`MessageReserve`] in TAO into the bridge's account, for the message.  The weight is that of the heavier of two routes: a swap and a burn at the bridge, or a swap and a stake. Every other route does a part of one of them."
         return Call('Rails', 'bridge_out', {'bridge': bridge, 'source': source, 'amount': amount, 'destination': destination, 'min_out': min_out})
@@ -2094,9 +2102,24 @@ class Rails:
         return Call('Rails', 'grant_slots', {'bridge': bridge})
 
     @staticmethod
+    def harvest_basket(basket: 'u16', validator: 'AccountId32') -> Call:
+        "Claims what the stake of `basket` has earned at `validator`: its part of the validator's basket of subnet alpha is sold for TAO and staked at the validator. Anyone may call this, and pays for the claim's weight. What it stakes enters the basket's index evenly over one basket period."
+        return Call('Rails', 'harvest_basket', {'basket': basket, 'validator': validator})
+
+    @staticmethod
+    def list_basket(basket: 'u16', bridge: 'u32', address: 'H160') -> Call:
+        "Lists the token of `basket` on the spoke of `bridge`: enters it in the registry at `address`, under the basket's name, and tells the spoke to create it. The portal creates the token at its own address for the basket (`Portal.basketTokenAddress`). If `address` is another, the portal reports the difference and [`Pallet::register_token`] corrects the registry. Only the admin."
+        return Call('Rails', 'list_basket', {'basket': basket, 'bridge': bridge, 'address': address})
+
+    @staticmethod
     def list_market(netuid: 'NetUid', bridge: 'u32', address: 'H160') -> Call:
         'Lists the alpha token of `netuid` on the spoke of `bridge`: enters it in the registry at `address`, under the name the subnet published on chain, and tells the spoke to create it. The portal creates the token at its own address for the subnet (`Portal.alphaTokenAddress`). If `address` is another, the portal reports the difference and [`Pallet::register_token`] corrects the registry.'
         return Call('Rails', 'list_market', {'netuid': netuid, 'bridge': bridge, 'address': address})
+
+    @staticmethod
+    def open_basket(basket: 'u16', name: 'BoundedVec', symbol: 'BoundedVec', cap: 'TaoBalance', validators: 'BoundedVec') -> Call:
+        'Opens the validator basket `basket`: TAO staked on root at `validators`, by their weights and within their caps, and a token of `name` and `symbol` whose shares divide it. The basket may hold up to `cap` TAO. Only the admin.'
+        return Call('Rails', 'open_basket', {'basket': basket, 'name': name, 'symbol': symbol, 'cap': cap, 'validators': validators})
 
     @staticmethod
     def open_market(netuid: 'NetUid', cap: 'AlphaBalance') -> Call:
@@ -2104,9 +2127,39 @@ class Rails:
         return Call('Rails', 'open_market', {'netuid': netuid, 'cap': cap})
 
     @staticmethod
+    def rebalance_basket(basket: 'u16') -> Call:
+        'Rebalances `basket`: puts the weights in force that have waited out their delay, and moves stake from the validators above their targets to those below. Anyone may call this, once in a basket period. Fails as a whole if it would lose more of what it moves than the limit.'
+        return Call('Rails', 'rebalance_basket', {'basket': basket})
+
+    @staticmethod
     def register_token(bridge: 'u32', asset: 'SpokeAsset', address: 'H160') -> Call:
         'Enters in the registry the contract that stands for the stablecoin or for canonical TAO on the spoke of `bridge`, or corrects the address of an alpha token. An alpha token enters through [`Pallet::list_market`], which also has the spoke create it; this call only changes the address the registry shows for it.'
         return Call('Rails', 'register_token', {'bridge': bridge, 'asset': asset, 'address': address})
+
+    @staticmethod
+    def send_bridge_limits(bridge: 'u32', netuid: 'Any') -> Call:
+        "Sends the portal of `bridge` the limits of its chain as they are now: the chain's limits, or with `netuid` the hourly rate of that subnet. Anyone may call this. As for a message of the order limit ([`Pallet::grant_slots`]), the signer pays the bridge's [`MessageCeiling`] in TAO into the bridge's account, so the message never costs the account more than it brought.  This is for a portal that does not have the hub's limits: a new portal, or one whose message was not queued or did not arrive. The message says the version of the limits as it is now, so a portal that has them already changes nothing."
+        return Call('Rails', 'send_bridge_limits', {'bridge': bridge, 'netuid': netuid})
+
+    @staticmethod
+    def set_basket_cap(basket: 'u16', cap: 'TaoBalance') -> Call:
+        'Sets the most TAO that `basket` may hold after a purchase. Only the admin.'
+        return Call('Rails', 'set_basket_cap', {'basket': basket, 'cap': cap})
+
+    @staticmethod
+    def set_basket_weights(basket: 'u16', validators: 'BoundedVec') -> Call:
+        'Sets the validators of `basket`, with their weights and caps. They come into force at the first rebalance that is at least [`Config::BasketWeightDelay`] blocks from now, and replace what the admin set before and is not in force yet. Every validator that the basket has now must be in the list: give it a weight of zero to have a rebalance move its stake to the others. Only the admin.'
+        return Call('Rails', 'set_basket_weights', {'basket': basket, 'validators': validators})
+
+    @staticmethod
+    def set_bridge_limits(chain: 'OriginChain', limits: 'ChainLimits') -> Call:
+        "Sets the limits on what the bridges of `chain` carry, in dollars with 9 decimals: the escrow cap, the limit of one message, and the hourly rates of the chain and of each subnet ([`ChainLimits`]). Only the admin.  The limits hold on the hub from this block: a lower limit at once, and a window keeps what it has admitted. The hub also queues a message that takes the limits to every portal of the chain, so that each portal can refuse a deposit before it takes the funds. Where a portal's queue or account has no room for that message, the call does not fail: the limits must hold on the hub whatever the state of a queue. It reports the bridge ([`Event::BridgeLimitsNotSent`]), and anyone can have the limits sent later ([`Pallet::send_bridge_limits`])."
+        return Call('Rails', 'set_bridge_limits', {'chain': chain, 'limits': limits})
+
+    @staticmethod
+    def set_bridge_netuid_limit(chain: 'OriginChain', netuid: 'NetUid', hourly: 'Any') -> Call:
+        "Gives the subnet at `netuid` an hourly rate of its own on `chain`, for each direction, or with `None` the rate that the chain's limits give every subnet. Only the admin. As [`Pallet::set_bridge_limits`], it holds on the hub at once and goes to every portal of the chain in a message."
+        return Call('Rails', 'set_bridge_netuid_limit', {'chain': chain, 'netuid': netuid, 'hourly': hourly})
 
     @staticmethod
     def set_gateway(gateway: 'Any') -> Call:

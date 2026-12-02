@@ -19,6 +19,7 @@ The exact chain error names (from the extrinsic receipt) that classify to `not_f
 
 | Chain error | Description |
 | --- | --- |
+| [`BasketUnknown`](/docs/errors/chain/BasketUnknown) | No validator basket has this id. `btcli bridge baskets` lists the baskets, or read `Rails.Baskets`. |
 | [`BridgeUnknown`](/docs/errors/chain/BridgeUnknown) | No bridge has this id. List the bridges with `btcli bridge tokens` or read `Tusd.Bridges`. |
 | [`CallUnavailable`](/docs/errors/chain/CallUnavailable) | During `finalize` the crowdloan's stored call could not be fetched from preimage storage, so nothing was dispatched. Check that the preimage referenced by the `call` field of the `Crowdloans` entry still exists in the preimage pallet. |
 | [`CodeInfoNotFound`](/docs/errors/chain/CodeInfoNotFound) | No `CodeInfoOf` entry exists for the supplied code hash, so its owner and deposit metadata cannot be read. Verify the code hash argument and that the code was uploaded and not since removed. |
