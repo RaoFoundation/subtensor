@@ -1,12 +1,16 @@
-"""`btcli stake remove --all`: exit every stake position of the local wallets.
+"""`btcli stake remove --all`: bulk sweep across local wallets or all positions.
 
 `stake remove` is the generated ``remove_stake`` command (the same one as
-`tx remove-stake`). Given `--all` with no `--hotkey` and no `--netuid`, it
-sweeps instead: every wallet on disk, or the one `-w` names, minus any
-`--exclude`d wallet. Each wallet's positions exit together in one atomic
-transaction signed by that wallet's own coldkey (the `stake unstake-all
---all-hotkeys` pattern), built from the same ``remove_stake`` intent, so
-slippage protection (5% by default) and the MEV shield apply to every exit.
+`tx remove-stake`). Without an explicit bulk-scope flag it keeps the exact
+single-position behaviour (prompting or refusing missing `--hotkey`/`--netuid`).
+
+Passing `--all --all-positions -w NAME` sweeps every eligible position of that
+wallet across all subnets and hotkeys; passing `--all --all-wallets` sweeps
+every local wallet on disk, minus any `--exclude`d wallet. Each wallet's
+positions exit together in one atomic transaction signed by that wallet's own
+coldkey (the `stake unstake-all --all-hotkeys` pattern), built from the same
+``remove_stake`` intent, so slippage protection (5% by default) and the MEV
+shield apply to every exit.
 
 Positions are read live first, and each exit unstakes ``all`` of what the
 chain holds at build time, so a re-run only touches what is still staked.
@@ -54,13 +58,15 @@ SMALL_MIN_VALUE_TAO = 0.0001
 _INTENT_FIELDS = {f.name for f in fields(RemoveStake)}
 
 _SWEEP_HELP = (
-    "\n\nWith `--all` and no `--hotkey` or `--netuid`, unstakes every position of "
-    "every local wallet (or of the wallet `-w` names): each wallet's positions "
-    f"exit in one atomic transaction its own coldkey signs. Positions worth under "
+    "\n\nFor bulk exits across all subnets and hotkeys, combine `--all` with an "
+    "explicit scope flag: `--all-positions -w NAME` sweeps one wallet, or "
+    "`--all-wallets` sweeps every local wallet on disk. Each wallet's positions "
+    "exit in one atomic transaction its own coldkey signs. Positions worth under "
     f"τ{DEFAULT_MIN_VALUE_TAO} stay put unless `--include-small` is given (it "
     f"keeps only those under τ{SMALL_MIN_VALUE_TAO}, about one fee); `--exclude` "
-    "leaves named wallets untouched, and positions that cannot leave in full (locked "
-    "stake, miner collateral) stay put. A re-run only touches what is still staked."
+    "leaves named wallets untouched with `--all-wallets`, and positions that cannot "
+    "leave in full (locked stake, miner collateral) stay put. A re-run only touches "
+    "what is still staked."
 )
 
 
@@ -100,12 +106,70 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}{'' if number == 1 else 's'}"
 
 
-def _excluded_names(values: Optional[list[str]]) -> list[str]:
-    """``--exclude a,b --exclude c`` -> ``["a", "b", "c"]``."""
-    return [name.strip() for value in values or [] for name in value.split(",") if name.strip()]
+def _parse_exclude(values: Optional[list[str]]) -> list[str]:
+    """Parse ``--exclude a,b --exclude c``; reject empty or blank tokens."""
+    if values is None:
+        return []
+    names: list[str] = []
+    for value in values:
+        parts = [part.strip() for part in value.split(",")]
+        if not value.strip() or any(not part for part in parts):
+            raise ValueError(
+                "`--exclude` requires a non-empty wallet name (no empty or blank entries)"
+            )
+        names.extend(parts)
+    return names
+
+
+def _wallet_flag_given(ctx: typer.Context, subcommand_wallet: Optional[str]) -> bool:
+    """Whether `-w` / `--wallet` was passed explicitly on the command line."""
+    if subcommand_wallet is not None:
+        return True
+    source = ctx.find_root().get_parameter_source("wallet_name")
+    return source is not None and source.name == "COMMANDLINE"
 
 
 # -- scope and usage checks (nothing is read from the chain yet) --------------
+
+
+def _check_sweep_flags(
+    app_ctx: AppContext,
+    options: dict[str, Any],
+    *,
+    all_positions: bool,
+    all_wallets: bool,
+    wallet_flag_given: bool,
+    exclude_raw: Optional[list[str]],
+) -> None:
+    """Validate explicit bulk-scope flags before parsing or reading anything."""
+    out = app_ctx.output
+    if not options.get("all_amount"):
+        scope_flag = "`--all-wallets`" if all_wallets else "`--all-positions`"
+        out.error(
+            f"{scope_flag} requires `--all`",
+            help=f"pass `--all` alongside {scope_flag} to confirm full-position exits",
+        )
+        raise typer.Exit(2)
+    if options.get("hotkey_ss58") is not None or options.get("netuid") is not None:
+        out.error(
+            "`--all-positions` and `--all-wallets` cannot be combined with `--hotkey` or `--netuid`"
+        )
+        raise typer.Exit(2)
+    if all_wallets:
+        if wallet_flag_given:
+            out.error("pass `-w` with `--all-positions`, or `--all-wallets` without `-w`")
+            raise typer.Exit(2)
+    else:
+        if exclude_raw is not None:
+            out.error("`--exclude` only applies with `--all-wallets`")
+            raise typer.Exit(2)
+        if all_positions and not app_ctx.wallet_given:
+            out.error(
+                "`--all-positions` requires a wallet (`-w NAME` or `BT_WALLET`)",
+                help="pass `-w NAME` to sweep one wallet, or `--all-wallets` to sweep "
+                "every local wallet on disk",
+            )
+            raise typer.Exit(2)
 
 
 def _check_usage(app_ctx: AppContext, options: dict[str, Any]) -> None:
@@ -137,7 +201,7 @@ def _check_usage(app_ctx: AppContext, options: dict[str, Any]) -> None:
         raise typer.Exit(2) from error
 
 
-def _wallet_scope(app_ctx: AppContext, exclude: list[str]) -> _Scope:
+def _wallet_scope(app_ctx: AppContext, exclude: list[str], *, all_wallets: bool) -> _Scope:
     """The wallets to sweep, to leave out, and to only preview.
 
     Exclusion matches by coldkey, so another wallet directory holding the same
@@ -157,7 +221,7 @@ def _wallet_scope(app_ctx: AppContext, exclude: list[str]) -> _Scope:
     def can_sign(name: str) -> bool:
         return _has_coldkey_secret(app_ctx, name)
 
-    if app_ctx.wallet_given:
+    if not all_wallets:
         scope = [_named_wallet(app_ctx, by_name)]
     else:
         holders: dict[str, list[str]] = {}
@@ -198,7 +262,9 @@ def _named_wallet(app_ctx: AppContext, by_name: dict[str, str]) -> tuple[str, st
     return name, by_name[name]
 
 
-def _refuse_multisig_names(app_ctx: AppContext, swept: list[tuple[str, str]]) -> None:
+def _refuse_multisig_names(
+    app_ctx: AppContext, swept: list[tuple[str, str]], *, all_wallets: bool
+) -> None:
     """Refuse a wallet whose name is also a saved multisig's.
 
     ``submit`` reads such a name as the multisig, so the exits planned for the
@@ -212,7 +278,7 @@ def _refuse_multisig_names(app_ctx: AppContext, swept: list[tuple[str, str]]) ->
         f"wallet name is also a saved multisig's: {', '.join(map(repr, taken))}",
         note="signing under that name would act on the multisig's stake, not the wallet's",
         help="rename the wallet or the multisig (`btcli multisig list`)"
-        + ("" if app_ctx.wallet_given else leave_out),
+        + (leave_out if all_wallets else ""),
     )
     raise typer.Exit(2)
 
@@ -342,7 +408,9 @@ def _explain_left_alone(out: Output, plan: _Plan, minimum: float, include_small:
         )
 
 
-def _show_plan(app_ctx: AppContext, exits: list[_Position], minimum: float) -> None:
+def _show_plan(
+    app_ctx: AppContext, exits: list[_Position], minimum: float, *, all_wallets: bool
+) -> None:
     out = app_ctx.output
     names = local_address_names(app_ctx.wallet_path)
     rows = []
@@ -361,8 +429,11 @@ def _show_plan(app_ctx: AppContext, exits: list[_Position], minimum: float) -> N
         )
     total = sum(position.value.amount for position in exits)
     n_wallets = len({position.wallet for position in exits})
+    title = (
+        "stake remove --all --all-wallets" if all_wallets else "stake remove --all --all-positions"
+    )
     out.columns(
-        "stake remove --all",
+        title,
         ["wallet", "netuid", "hotkey", "stake (α)", "value (τ)", ""],
         rows,
         right_align={3, 4},
@@ -399,23 +470,19 @@ def _note_shared_price_limits(out: Output, exits: list[_Position], options: dict
     out.message(f"[dim]note: {where}: {risk}[/dim]")
 
 
-def _warn_scope(app_ctx: AppContext, scope: _Scope) -> None:
-    """Say in bold red how far the sweep reaches, before anything is confirmed.
-
-    A sweep always spans every subnet: with a `--netuid`, `--all` means one
-    position instead.
-    """
+def _warn_scope(app_ctx: AppContext, scope: _Scope, *, all_wallets: bool) -> None:
+    """Say in bold red how far the sweep reaches, before anything is confirmed."""
     out = app_ctx.output
     fate = "would be unstaked" if app_ctx.dry_run else "will be unstaked"
     out.message("")
-    if not app_ctx.wallet_given:
+    if all_wallets:
         count = _count(len(scope.swept), "wallet")
         left_out = ", ".join(name for name, _ in scope.excluded)
         out.alert(
-            f"WARNING: ALL WALLETS: no wallet was named (-w), so every wallet on disk "
+            f"WARNING: ALL WALLETS: --all-wallets was set, so every wallet on disk "
             f"{fate} ({count}{f', not {left_out}' if left_out else ''})"
         )
-    out.alert(f"WARNING: ALL SUBNETS: no --netuid was given, so positions on every subnet {fate}")
+    out.alert(f"WARNING: ALL SUBNETS: positions on every subnet {fate}")
     out.message("")
 
 
@@ -507,7 +574,9 @@ def _submit_exits(
     return _DONE, None
 
 
-def _report(out: Output, outcome: dict[str, list[str]], dry_run: bool) -> None:
+def _report(
+    out: Output, outcome: dict[str, list[str]], dry_run: bool, *, rerun_command: str
+) -> None:
     done, unsent, failed = (", ".join(outcome[state]) for state in (_DONE, _UNSENT, _FAILED))
     if done:
         out.message(f"{'previewed' if dry_run else 'unstaked'}: {done}")
@@ -518,27 +587,32 @@ def _report(out: Output, outcome: dict[str, list[str]], dry_run: bool) -> None:
     if failed:
         out.message(
             f"failed: {failed}. Check `btcli stake list --all` before retrying "
-            "(a failed submission can still land); re-running "
-            "`btcli stake remove --all` only touches what is still staked. A position "
-            "that keeps failing can exit alone: `btcli stake remove --hotkey H --netuid N --all`."
+            f"(a failed submission can still land); re-running `{rerun_command}` only "
+            "touches what is still staked. A position that keeps failing can exit alone: "
+            "`btcli stake remove --hotkey H --netuid N --all`."
         )
 
 
 def sweep(
-    ctx: typer.Context, options: dict[str, Any], exclude: list[str], include_small: bool
+    ctx: typer.Context,
+    options: dict[str, Any],
+    exclude: list[str],
+    include_small: bool,
+    *,
+    all_wallets: bool,
 ) -> None:
     """Unstake every position of the swept wallets, one transaction per wallet."""
     app_ctx: AppContext = ctx_of(ctx)
     out = app_ctx.output
     _check_usage(app_ctx, options)
-    scope = _wallet_scope(app_ctx, exclude)
+    scope = _wallet_scope(app_ctx, exclude, all_wallets=all_wallets)
     if out.json_mode and len(scope.swept) > 1:
         out.error(
             "`--json` covers one wallet at a time here",
-            help="pass `-w NAME` (one JSON receipt per run)",
+            help="pass `--all-positions -w NAME` (one JSON receipt per run)",
         )
         raise typer.Exit(2)
-    _refuse_multisig_names(app_ctx, scope.swept)
+    _refuse_multisig_names(app_ctx, scope.swept, all_wallets=all_wallets)
     _require_confirmable(app_ctx)
 
     minimum = SMALL_MIN_VALUE_TAO if include_small else DEFAULT_MIN_VALUE_TAO
@@ -556,10 +630,15 @@ def sweep(
             )
         return
     if not out.json_mode:
-        _show_plan(app_ctx, plan.exits, minimum)
+        _show_plan(app_ctx, plan.exits, minimum, all_wallets=all_wallets)
     _note_shared_price_limits(out, plan.exits, options)
-    _warn_scope(app_ctx, scope)
+    _warn_scope(app_ctx, scope, all_wallets=all_wallets)
 
+    rerun_command = (
+        "btcli stake remove --all --all-wallets"
+        if all_wallets
+        else f"btcli stake remove --all --all-positions -w {app_ctx.wallet_name}"
+    )
     groups = [list(group) for _, group in groupby(plan.exits, key=lambda p: p.wallet)]
     outcome: dict[str, list[str]] = {_DONE: [], _UNSENT: [], _FAILED: []}
     for index, exits in enumerate(groups):
@@ -567,39 +646,53 @@ def sweep(
         outcome[state].append(exits[0].wallet)
         if stop is not None:
             outcome[_UNSENT].extend(rest[0].wallet for rest in groups[index + 1 :])
-            _report(out, outcome, app_ctx.dry_run)
+            _report(out, outcome, app_ctx.dry_run, rerun_command=rerun_command)
             raise stop
-    _report(out, outcome, app_ctx.dry_run)
+    _report(out, outcome, app_ctx.dry_run, rerun_command=rerun_command)
     if outcome[_UNSENT] or outcome[_FAILED]:
         raise typer.Exit(1)
 
 
 def stake_remove_command():
-    """`stake remove`: the generated ``remove_stake`` command, plus the sweep.
+    """`stake remove`: the generated ``remove_stake`` command, plus bulk sweep.
 
-    The single-position form is untouched — it calls the generated command —
-    so it stays in sync with `tx remove-stake`.
+    Without `--all-positions` or `--all-wallets`, the single-position form is
+    untouched — it calls the generated command — so missing-selector handling
+    and flags stay in sync with `tx remove-stake`.
     """
     single = intent_command("remove_stake")
     base = inspect.signature(single)
 
     def command(ctx: typer.Context, **kwargs: Any) -> None:
-        exclude = _excluded_names(kwargs.pop("exclude", None))
+        all_positions = bool(kwargs.pop("all_positions", False))
+        all_wallets = bool(kwargs.pop("all_wallets", False))
+        exclude_raw = kwargs.pop("exclude", None)
         include_small = bool(kwargs.pop("include_small", False))
-        if (
-            kwargs.get("all_amount")
-            and kwargs.get("hotkey_ss58") is None
-            and kwargs.get("netuid") is None
-        ):
+        wallet_flag_given = _wallet_flag_given(ctx, kwargs.get("wallet"))
+        if all_positions or all_wallets:
             g.apply(ctx, kwargs, skip=_INTENT_FIELDS)
-            sweep(ctx, kwargs, exclude, include_small)
+            app_ctx = ctx_of(ctx)
+            _check_sweep_flags(
+                app_ctx,
+                kwargs,
+                all_positions=all_positions,
+                all_wallets=all_wallets,
+                wallet_flag_given=wallet_flag_given,
+                exclude_raw=exclude_raw,
+            )
+            try:
+                exclude = _parse_exclude(exclude_raw)
+            except ValueError as error:
+                app_ctx.output.error(str(error))
+                raise typer.Exit(2) from error
+            sweep(ctx, kwargs, exclude, include_small, all_wallets=all_wallets)
             return
-        if exclude or include_small:
+        if exclude_raw is not None or include_small:
             # Applied first so a trailing `--json` also shapes this error.
             g.apply(ctx, kwargs, skip=_INTENT_FIELDS)
             ctx_of(ctx).output.error(
-                "`--exclude` and `--include-small` only apply to `stake remove --all` "
-                "without `--hotkey` or `--netuid`"
+                "`--exclude` and `--include-small` only apply to a bulk sweep "
+                "(`--all --all-positions` or `--all --all-wallets`)"
             )
             raise typer.Exit(2)
         single(ctx, **kwargs)
@@ -611,20 +704,42 @@ def stake_remove_command():
                 default=typer.Option(
                     False,
                     "--all",
-                    help="Unstake the entire position. Without --hotkey and --netuid: "
-                    "every position of every local wallet (see --exclude, --include-small).",
+                    help="Unstake the entire position. Combine with --all-positions (-w NAME) "
+                    "or --all-wallets to sweep across subnets (see --exclude, --include-small).",
                 )
             )
             params.append(param)
             params.extend(
                 [
                     inspect.Parameter(
+                        "all_positions",
+                        inspect.Parameter.KEYWORD_ONLY,
+                        default=typer.Option(
+                            False,
+                            "--all-positions",
+                            help="With --all and -w NAME: unstake every eligible position of "
+                            "that wallet across all subnets and hotkeys.",
+                        ),
+                        annotation=bool,
+                    ),
+                    inspect.Parameter(
+                        "all_wallets",
+                        inspect.Parameter.KEYWORD_ONLY,
+                        default=typer.Option(
+                            False,
+                            "--all-wallets",
+                            help="With --all: unstake every eligible position of every local "
+                            "wallet on disk across all subnets and hotkeys.",
+                        ),
+                        annotation=bool,
+                    ),
+                    inspect.Parameter(
                         "exclude",
                         inspect.Parameter.KEYWORD_ONLY,
                         default=typer.Option(
                             None,
                             "--exclude",
-                            help="With --all: wallets whose stake stays put "
+                            help="With --all --all-wallets: wallets whose stake stays put "
                             "(comma-separated or repeated).",
                         ),
                         annotation=Optional[list[str]],
@@ -635,9 +750,9 @@ def stake_remove_command():
                         default=typer.Option(
                             False,
                             "--include-small",
-                            help=f"With --all: also unstake positions worth under "
-                            f"τ{DEFAULT_MIN_VALUE_TAO} (down to about one fee, "
-                            f"τ{SMALL_MIN_VALUE_TAO}).",
+                            help=f"With --all --all-positions / --all-wallets: also unstake "
+                            f"positions worth under τ{DEFAULT_MIN_VALUE_TAO} (down to about one "
+                            f"fee, τ{SMALL_MIN_VALUE_TAO}).",
                         ),
                         annotation=bool,
                     ),
@@ -648,6 +763,8 @@ def stake_remove_command():
     cast(Any, command).__signature__ = base.replace(parameters=params)
     command.__annotations__ = {
         **single.__annotations__,
+        "all_positions": bool,
+        "all_wallets": bool,
         "exclude": Optional[list[str]],
         "include_small": bool,
     }

@@ -69,17 +69,21 @@ the remaining stake after the batch. A Staking proxy cannot wrap the required
 `Utility.batch_all` call on the current runtime; use a direct signer or a broader
 proxy type such as NonTransfer, or invoke the single-hotkey form separately.
 
-To exit every position of every wallet on disk with slippage protection kept
-on, run `btcli stake remove --all` without `--hotkey` or `--netuid`. A red
-warning names the scope first: all wallets unless `-w` names one, and always
-all subnets. Each wallet's positions then exit in one atomic transaction signed
-by that wallet's own coldkey and confirmed separately, built from the same
+To exit every position across all subnets and hotkeys with slippage protection
+kept on, combine `btcli stake remove --all` with an explicit bulk-scope flag:
+`--all-positions -w my_coldkey` sweeps one named wallet, or `--all-wallets`
+sweeps every local wallet on disk. Without `--all-positions` or `--all-wallets`,
+`btcli stake remove --all` stays a single-position command and still requires
+`--hotkey` / `--netuid`. A red warning names the scope first: all wallets when
+`--all-wallets` is set, and always all subnets. Each wallet's positions then
+exit in one atomic transaction signed by that wallet's own coldkey and
+confirmed separately, built from the same
 [`remove-stake`](/docs/tx/remove-stake) call (5% slippage protection and the MEV
 shield by default). Positions worth under τ0.05 stay put unless you pass
 `--include-small`, which only leaves those under about one fee (τ0.0001);
-`--exclude` keeps the named wallets' stake untouched, and `-w` sweeps a single
-wallet. Proxies, multisig signatories and external signers are refused, as is a
-wallet whose name is also a saved multisig's.
+`--exclude` keeps the named wallets' stake untouched with `--all-wallets`.
+Proxies, multisig signatories and external signers are refused, as is a wallet
+whose name is also a saved multisig's.
 
 Stake that cannot leave in full (conviction locks, miner collateral, a
 dissolving subnet) stays put so that it does not hold back the rest of its
@@ -94,9 +98,9 @@ each transaction rather than the whole sweep: the next wallet starts from the
 price the last one left.
 
 ```bash
-btcli stake remove --all --dry-run                   # preview every wallet's exits
-btcli stake remove --all --exclude cold_a,cold_b     # keep two wallets staked
-btcli stake remove --all --include-small -w my_coldkey
+btcli stake remove --all --all-wallets --dry-run                   # preview every wallet's exits
+btcli stake remove --all --all-wallets --exclude cold_a,cold_b     # keep two wallets staked
+btcli stake remove --all --all-positions --include-small -w my_coldkey
 ```
 
 ```python
