@@ -1,6 +1,6 @@
 ---
 title: Canonical rails
-description: Move value between Bittensor and other chains. A stablecoin on Base becomes tUSD, TAO, a subnet's alpha token or service credits, and tokens sell back for the stablecoin.
+description: Move value between Bittensor and other chains. A stablecoin on Base becomes tUSD, TAO, a subnet's alpha token, a validator basket or service credits, and tokens sell back for the stablecoin.
 ---
 
 The canonical rails connect a stablecoin on another chain to Bittensor. Every dollar
@@ -8,6 +8,8 @@ takes one route:
 
 ```text
 USDC  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits
+                       ^
+                       +---->  validator basket (TAO staked on root)
 ```
 
 - **tUSD** is the dollar on Bittensor. One tUSD exists for each dollar of stablecoin
@@ -17,6 +19,9 @@ USDC  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits
 - A **bridge** is one approved portal on another chain. Base is bridge `8453`.
 - **Canonical TAO** and each subnet's **alpha token** are tokens on the other chain.
   An alpha token does not rebase. One token is worth more alpha as its stake earns.
+- A **validator basket** is a token on the other chain for TAO that is staked at a
+  weighted set of root validators. It does not rebase either. One token is worth more
+  TAO as the stake earns. See [validator baskets](#validator-baskets).
 - **Credits** are [gamma](/docs/guides/gamma), spent at a [service](/docs/guides/services)
   for the payer when they are bought. The payer is an address on the chain that it
   paid on: a wallet with a key, or a contract wallet.
@@ -58,11 +63,12 @@ These commands sign with the wallet's EVM key (`btcli evm key new`). The key hol
 the stablecoin and pays the gas of its own transactions on the other chain. It pays
 nothing else: the protocol pays to carry an order and its answer between the chains.
 
-Buy a subnet's alpha token, canonical TAO, or credits:
+Buy a subnet's alpha token, canonical TAO, a validator basket, or credits:
 
 ```bash
 btcli bridge deposit --amount 100 --receive alpha --netuid 64
 btcli bridge deposit --amount 100 --receive tao
+btcli bridge deposit --amount 100 --receive basket --basket 1
 btcli bridge deposit --amount 25 --receive credits --netuid 51 --service SERVICE_HOTKEY
 ```
 
@@ -91,6 +97,7 @@ Sell a token for the stablecoin:
 ```bash
 btcli bridge sell --token alpha --netuid 64 --amount 1.5
 btcli bridge sell --token tao --amount 0.25
+btcli bridge sell --token basket --basket 1 --amount 0.25
 ```
 
 The vault releases a limited amount of the stablecoin in a period of time. A large
@@ -108,6 +115,54 @@ Receive on Bittensor in place of a token:
 btcli bridge deposit --amount 100 --receive tusd --account MY_COLDKEY
 btcli bridge deposit --amount 100 --receive native-tao --account MY_COLDKEY
 ```
+
+## Validator baskets
+
+A validator basket is the product for a holder who wants what a root staker earns,
+without an account on Bittensor.
+
+**Root** is the network of the validators that are paid a part of every subnet's
+emission. An account that stakes TAO at a root validator keeps its TAO one for one,
+and earns a part of that validator's fund of subnet alpha. See
+[root reborn](/docs/guides/root-reborn).
+
+A basket stakes TAO at up to eight root validators. Each validator has a **weight**: the
+part of the basket's stake that should be there. The basket's account has no key and
+takes no fee.
+
+```bash
+btcli bridge baskets    # each basket: its validators, weights, stake, and what a token is worth
+```
+
+- **Buy.** A deposit with `--receive basket` buys TAO in the pool and stakes it. The
+  stake goes first to the validator that is furthest below its weight. You receive the
+  basket's token on the other chain.
+- **Earn.** The number of tokens stands still. What the stake earns is claimed for the
+  basket and staked (`Rails.harvest_basket`: anyone can send it). It then counts for
+  the tokens evenly over one day, so that nobody can buy just before a claim and take
+  a part of what the earlier holders earned.
+- **Sell.** `btcli bridge sell --token basket` burns the tokens. Bittensor unstakes
+  their part from every validator in proportion and pays TAO, tUSD or the stablecoin.
+  `--rate-tolerance` sets the least that you accept: below it, the tokens return.
+  ```bash
+  btcli bridge sell --token basket --basket 1 --amount 0.25                      # the stablecoin
+  btcli bridge sell --token basket --basket 1 --amount 0.25 --receive tao        # canonical TAO
+  btcli bridge sell --token basket --basket 1 --amount 0.25 --receive native-tao --account MY_COLDKEY
+  btcli bridge sell --token basket --basket 1 --amount 0.25 --receive tusd --account MY_COLDKEY
+  ```
+- **Weights.** Bittensor's root sets the validators and their weights
+  (`Rails.set_basket_weights`). New weights wait 48 hours. Then a rebalance puts them
+  in force.
+- **Rebalance.** Anyone can rebalance a basket, once a day (`Rails.rebalance_basket`).
+  It moves stake from the validators above their weight to those below. It fails as a
+  whole if it would lose more than 0.5% of what it moves.
+- **Caps.** Each validator has two caps: the largest part of the basket, and the most
+  TAO. A purchase that the caps leave no room for is refunded. The basket has a cap in
+  TAO, and each chain has [limits](#limits) for a basket.
+
+A validator can move its stake to a new hotkey. The basket then does not count the
+stake that moved, so it takes no order until root lists the new hotkey. Nothing is
+lost, and a share is worth the same afterwards.
 
 ## From Bittensor
 
@@ -161,6 +216,7 @@ and Bittensor's root raises them later (`Rails.set_bridge_limits`).
 ```bash
 btcli bridge limits --bridge 8453              # the limits of Base, and what is left now
 btcli bridge limits --bridge 8453 --netuid 51  # with the hourly rate of subnet 51
+btcli bridge limits --bridge 8453 --basket 1   # with what the windows of basket 1 admit now
 ```
 
 | Limit | First value | What it bounds |
@@ -169,6 +225,8 @@ btcli bridge limits --bridge 8453 --netuid 51  # with the hourly rate of subnet 
 | Most of one message | 2,000 dollars | One deposit, one sale, one payment from Bittensor. |
 | Hourly rate of the chain | 5,000 dollars | All messages of the chain's bridges, for each direction. |
 | Hourly rate of a subnet | 2,000 dollars | The messages that buy or sell the subnet's token or credits, for each direction. |
+| Hourly rate of a basket | 2,000 dollars | The messages that buy or sell one validator basket, for each direction. |
+| Cap of a basket | 25,000 dollars | What the tokens of one validator basket on the chain are worth. A purchase above it is refunded. |
 | Escrow cap | 50,000 dollars | The stablecoin that the chain's contracts hold for Bittensor. |
 
 An hourly rate is a window: what a message uses of it comes back evenly over one
@@ -180,7 +238,8 @@ fit is refunded in full. A payment from Bittensor that does not fit fails, and n
 moves. The contract on the other chain keeps a copy of the limits and refuses a
 deposit that does not fit before it takes the stablecoin. The contract also has a
 ceiling of its own that only its owner can move: no message from Bittensor raises a
-limit above it.
+limit above it. The contract cannot value a basket's tokens, so only Bittensor
+applies the cap of a basket.
 
 ## Order slots
 

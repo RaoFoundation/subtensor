@@ -31,7 +31,8 @@ app = typer.Typer(
     help=(
         "The canonical rails: move value between Bittensor and other chains."
         "\n\nA stablecoin deposited on another chain becomes tUSD, TAO, a subnet's alpha "
-        "token or service credits. Tokens sell back for the stablecoin."
+        "token, a validator basket or service credits. Tokens sell back for the "
+        "stablecoin."
         f"\n\nGuide: {guide_docs_url('rails')}"
     ),
 )
@@ -46,10 +47,11 @@ MANIFEST_OPTION = typer.Option(
     help="A JSON file that lists spokes, as the local rig writes one.",
 )
 RECEIVE_HELP = (
-    "What the order buys: tao (canonical TAO), alpha (a subnet's alpha token), credits "
-    "(service credits), tusd or native-tao (at an account on Bittensor), or stable (the "
-    "stablecoin, when selling a token)."
+    "What the order buys: tao (canonical TAO), alpha (a subnet's alpha token), basket (the "
+    "token of a validator basket), credits (service credits), tusd or native-tao (at an "
+    "account on Bittensor), or stable (the stablecoin, when selling a token)."
 )
+BASKET_HELP = "Id of the validator basket, with --receive basket."
 TOLERANCE_HELP = (
     "Maximum fall of what you receive below the current quote, as a fraction (0.05 = 5%)."
 )
@@ -140,6 +142,7 @@ def _destination(
     service: Optional[str],
     beneficiary: Optional[str],
     account: Optional[str],
+    basket: Optional[int] = None,
 ) -> rails.Destination:
     kind = receive.strip().lower()
     try:
@@ -151,6 +154,10 @@ def _destination(
             if netuid is None:
                 raise ValueError("--receive alpha needs --netuid")
             return rails.to_alpha(netuid, to or own_address)
+        if kind == "basket":
+            if basket is None:
+                raise ValueError("--receive basket needs --basket")
+            return rails.to_basket(basket, to or own_address)
         if kind == "credits":
             if netuid is None or service is None:
                 raise ValueError("--receive credits needs --netuid and --service")
@@ -164,7 +171,8 @@ def _destination(
         app_ctx.output.error(str(error))
         raise typer.Exit(2)
     app_ctx.output.error(
-        f"unknown --receive {receive!r}: one of tao, alpha, credits, tusd, native-tao, stable"
+        f"unknown --receive {receive!r}: one of tao, alpha, basket, credits, tusd, "
+        "native-tao, stable"
     )
     raise typer.Exit(2)
 
@@ -212,6 +220,7 @@ def deposit(
     amount: str = typer.Option(..., "--amount", help="How much of the stablecoin to deposit."),
     receive: str = typer.Option(..., "--receive", help=RECEIVE_HELP),
     netuid: Optional[int] = typer.Option(None, "--netuid", help="Subnet of the token or credits."),
+    basket: Optional[int] = typer.Option(None, "--basket", help=BASKET_HELP),
     to: Optional[str] = typer.Option(
         None, "--to", help="0x address that receives a token. Defaults to the EVM key's own."
     ),
@@ -247,6 +256,9 @@ def deposit(
     transaction: the protocol pays to carry the order and its answer. A deposit
     must fit the limits of the chain (`btcli bridge limits`).
 
+    With `--receive basket`, the TAO is staked on root at the validators of the
+    basket, and the token of the basket is minted (`btcli bridge baskets`).
+
     Credits are for an address on the spoke's chain: `--beneficiary`, or the
     EVM key's own. The service credits that address on that chain.
     """
@@ -264,6 +276,7 @@ def deposit(
         service=service,
         beneficiary=beneficiary,
         account=account,
+        basket=basket,
     )
     _require_order_slot(app_ctx, rpc, spoke)
     _require_deposit_fits(app_ctx, rpc, spoke, units, destination)
@@ -307,12 +320,22 @@ def deposit(
 @evm_key_signed
 def sell(
     ctx: typer.Context,
-    token: str = typer.Option(..., "--token", help="What is sold: tao, or alpha with --netuid."),
+    token: str = typer.Option(
+        ...,
+        "--token",
+        help="What is sold: tao, alpha with --netuid, or basket with --basket.",
+    ),
     amount: str = typer.Option(..., "--amount", help="How many tokens to sell."),
     netuid: Optional[int] = typer.Option(None, "--netuid", help="Subnet of the alpha token sold."),
+    basket: Optional[int] = typer.Option(
+        None, "--basket", help="Id of the validator basket whose token is sold."
+    ),
     receive: str = typer.Option("stable", "--receive", help=RECEIVE_HELP),
     receive_netuid: Optional[int] = typer.Option(
         None, "--receive-netuid", help="Subnet of the token or credits bought."
+    ),
+    receive_basket: Optional[int] = typer.Option(
+        None, "--receive-basket", help="Id of the validator basket bought."
     ),
     to: Optional[str] = typer.Option(
         None, "--to", help="0x address that receives. Defaults to the EVM key's own."
@@ -336,30 +359,37 @@ def sell(
     spoke_name: Optional[str] = SPOKE_OPTION,
     manifest: Optional[str] = MANIFEST_OPTION,
 ):
-    """Sell canonical TAO or an alpha token on another chain.
+    """Sell canonical TAO, an alpha token or a basket token on another chain.
 
     Burns the tokens and sends an order to the hub on Bittensor, which pays
     the stablecoin from the spoke's vault by default. If the hub cannot settle
     the order within its minimum and deadline, the tokens are minted back.
+
+    A basket token sells for the stablecoin, for canonical TAO, or for TAO or
+    tUSD at an account on Bittensor (`--receive`).
     """
     app_ctx = ctx_of(ctx)
     spoke = _spoke(app_ctx, spoke_name, manifest)
     rpc = evm_rpc.EvmRpc(spoke.rpc_url)
     owner = _key_info(app_ctx, key).address
     kind = token.strip().lower()
-    if kind == "tao" and netuid is None:
-        source, lookup = "Tao", rails.encode_tao_token()
-    elif kind == "alpha" and netuid is not None:
+    if kind == "tao" and netuid is None and basket is None:
+        source, lookup, what = "Tao", rails.encode_tao_token(), "canonical TAO has no token"
+    elif kind == "alpha" and netuid is not None and basket is None:
         source, lookup = {"Alpha": netuid}, rails.encode_alpha_token(netuid)
+        what = f"netuid {netuid} has no alpha token"
+    elif kind == "basket" and basket is not None and netuid is None:
+        source, lookup = {"Basket": basket}, rails.encode_basket_token(basket)
+        what = f"basket {basket} has no token"
     else:
-        app_ctx.output.error("--token is tao, or alpha with --netuid")
+        app_ctx.output.error("--token is tao, alpha with --netuid, or basket with --basket")
         raise typer.Exit(2)
     contract = _run_evm(
         app_ctx,
         lambda: rails.decode_address(rpc.eth_call({"to": spoke.portal, "data": lookup})),
     )
     if int(contract, 16) == 0:
-        app_ctx.output.error(f"netuid {netuid} has no alpha token on {spoke.name}")
+        app_ctx.output.error(f"{what} on {spoke.name}")
         raise typer.Exit(1)
     units = _units(app_ctx, amount, rails.HUB_DECIMALS, "--amount")
     destination = _destination(
@@ -371,6 +401,7 @@ def sell(
         service=service,
         beneficiary=beneficiary,
         account=account,
+        basket=receive_basket,
     )
     _require_order_slot(app_ctx, rpc, spoke)
     quote = _quote(app_ctx, spoke.bridge, source, units, destination)
@@ -437,6 +468,7 @@ def status(
     paid = "; ".join(
         f"{tusd_from_units(a['amount'])} of {a['asset']}"
         + (f" {a['netuid']}" if a["netuid"] is not None else "")
+        + (f" {a['basket']}" if a["basket"] is not None else "")
         + f" to {a['to']}"
         + (" (refund)" if a["refund"] else "")
         + (
@@ -460,6 +492,68 @@ def status(
     )
 
 
+def _asset_label(record: dict) -> str:
+    """An asset of the registry as text: `tao`, `alpha 64`, `basket 1`."""
+    if record["netuid"] is not None:
+        return f"alpha {record['netuid']}"
+    if record.get("basket") is not None:
+        return f"basket {record['basket']}"
+    return record["asset"]
+
+
+@app.command(
+    "baskets",
+    help="List the validator baskets: their validators, weights and stake, and what one "
+    f"token is worth.\n\nDocs: {query_docs_url('rails_baskets')}",
+)
+@with_globals
+def baskets(ctx: typer.Context):
+    app_ctx: AppContext = ctx_of(ctx)
+
+    async def _op(client):
+        return await client.read("rails_baskets")
+
+    records = app_ctx.run(_op)
+    rows = [
+        [
+            r["basket"],
+            r["symbol"],
+            r["name"],
+            "" if r["rate"] is None else f"{r['rate']:.6f}",
+            r["staked"],
+            r["idle"],
+            r["cap"],
+            ", ".join(
+                f"{v['validator'][:8]}… {v['weight']:.0%} ({v['staked']})" for v in r["validators"]
+            ),
+            ("stopped: its stake moved" if r["impaired"] else "")
+            + (
+                f" new weights from block {r['pending']['effective_at']}"
+                if r["pending"] is not None
+                else ""
+            ),
+        ]
+        for r in records
+    ]
+    app_ctx.output.columns(
+        "validator baskets",
+        [
+            "basket",
+            "symbol",
+            "name",
+            "TAO per token",
+            "staked",
+            "idle",
+            "cap",
+            "validators: weight (staked)",
+            "state",
+        ],
+        rows,
+        records,
+        right_align={0, 3, 4, 5, 6},
+    )
+
+
 @app.command(
     "tokens",
     help="List the canonical tokens: which contract on which chain stands for which asset.\n\n"
@@ -476,7 +570,7 @@ def tokens(ctx: typer.Context):
     rows = [
         [
             r["bridge"],
-            r["asset"] if r["netuid"] is None else f"alpha {r['netuid']}",
+            _asset_label(r),
             r["symbol"],
             r["name"],
             "" if r["rate"] is None else f"{r['rate']:.6f}",
@@ -487,7 +581,7 @@ def tokens(ctx: typer.Context):
     ]
     app_ctx.output.columns(
         "canonical tokens",
-        ["bridge", "asset", "symbol", "name", "alpha per token", "supply", "address"],
+        ["bridge", "asset", "symbol", "name", "worth of one token", "supply", "address"],
         rows,
         records,
         right_align={0, 4, 5},
@@ -562,11 +656,14 @@ def limits(
     netuid: Optional[int] = typer.Option(
         None, "--netuid", help="Also show the hourly rate of this subnet on the chain."
     ),
+    basket: Optional[int] = typer.Option(
+        None, "--basket", help="Also show what the windows of this validator basket admit now."
+    ),
 ):
     app_ctx: AppContext = ctx_of(ctx)
 
     async def _op(client):
-        return await client.read("bridge_limits", bridge=bridge, netuid=netuid)
+        return await client.read("bridge_limits", bridge=bridge, netuid=netuid, basket=basket)
 
     record = app_ctx.run(_op)
     fields = {
@@ -577,8 +674,14 @@ def limits(
         "chain, each hour and way": f"${record['chain_hourly']}",
         "room now, in / out": f"${record['room_in']} / ${record['room_out']}",
         "each subnet, each hour and way": f"${record['netuid_hourly']}",
+        "each basket, each hour and way": f"${record['basket_hourly']}",
+        "most of one basket on the chain": f"${record['basket_cap']}",
         "escrow / cap": f"${record['escrow']} / ${record['escrow_cap']}",
     }
+    if basket is not None:
+        fields[f"basket {basket} room now, in / out"] = (
+            f"${record['basket_room_in']} / ${record['basket_room_out']}"
+        )
     if netuid is not None:
         own = " (its own)" if record["subnet_has_own_rate"] else ""
         fields[f"subnet {netuid}, each hour and way"] = f"${record['subnet_hourly']}{own}"

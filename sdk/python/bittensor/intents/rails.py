@@ -35,6 +35,7 @@ TUSD = "tusd"
 # What a payment through a bridge can deliver on its spoke.
 STABLE = "stable"
 ALPHA = "alpha"
+BASKET = "basket"
 
 
 def _asset(value: str, label: str, allowed: tuple[str, ...]) -> str:
@@ -343,9 +344,11 @@ class BridgeOut(Intent):
     Pays ``amount`` of ``pay_with`` (``tusd`` or ``tao``) and has the bridge
     deliver ``receive`` to ``to_address`` on its chain: ``stable`` (the
     stablecoin the bridge locked, one for one against tUSD), ``tao``
-    (canonical TAO, one for one against TAO the hub reserves) or ``alpha`` (the
+    (canonical TAO, one for one against TAO the hub reserves), ``alpha`` (the
     alpha token of ``netuid``, a share of the stake the hub holds at the
-    subnet's index hotkey). TAO and tUSD trade through the canonical pool on
+    subnet's index hotkey) or ``basket`` (the token of the validator basket
+    ``basket``, a share of TAO staked on root at the basket's validators). TAO
+    and tUSD trade through the canonical pool on
     the way when the route needs it. The payment settles in this extrinsic or
     fails as a whole; the asset arrives on the other chain once the bridge has
     relayed the hub's message, usually within a minute. A bridge releases only
@@ -366,10 +369,13 @@ class BridgeOut(Intent):
     bridge: int = field(metadata={"help": "Id of the bridge: 8453 is Base."})
     pay_with: str = field(metadata={"help": "The asset paid: tusd or tao."})
     amount: Money = field(metadata={"help": "How much of it."})
-    receive: str = field(metadata={"help": "What is delivered: stable, tao or alpha."})
+    receive: str = field(metadata={"help": "What is delivered: stable, tao, alpha or basket."})
     to_address: str = field(metadata={"help": "0x address on the bridge's chain that receives it."})
     netuid: Optional[int] = field(
         default=None, metadata={"help": "Subnet of the alpha token, with --receive alpha."}
+    )
+    basket: Optional[int] = field(
+        default=None, metadata={"help": "Id of the validator basket, with --receive basket."}
     )
     rate_tolerance: float = field(
         default=DEFAULT_RATE_TOLERANCE, metadata={"help": RATE_TOLERANCE_HELP}
@@ -379,13 +385,15 @@ class BridgeOut(Intent):
 
     def __post_init__(self):
         self.pay_with = _asset(self.pay_with, "pay_with", (TUSD, TAO))
-        self.receive = _asset(self.receive, "receive", (STABLE, TAO, ALPHA))
+        self.receive = _asset(self.receive, "receive", (STABLE, TAO, ALPHA, BASKET))
         if self.pay_with == TAO:
             self.amount = _positive_tao(self.amount, self.op)
         else:
             self.amount = _positive_tusd(self.amount, self.op)
         if (self.receive == ALPHA) != (self.netuid is not None):
             raise BittensorError("bridge_out: give netuid with receive=alpha, and only then")
+        if (self.receive == BASKET) != (self.basket is not None):
+            raise BittensorError("bridge_out: give basket with receive=basket, and only then")
         address = str(self.to_address).strip()
         if not (address.startswith("0x") and len(address) == 42):
             raise BittensorError(f"to_address is a 0x address of 20 bytes; got {address!r}.")
@@ -409,6 +417,8 @@ class BridgeOut(Intent):
             return {"Stable": {"to": self.to_address}}
         if self.receive == TAO:
             return {"Tao": {"to": self.to_address}}
+        if self.receive == BASKET:
+            return {"Basket": {"basket": self.basket, "to": self.to_address}}
         return {"Alpha": {"netuid": self.netuid, "to": self.to_address}}
 
     async def _quote(self, substrate, payer: str) -> int:
@@ -425,6 +435,8 @@ class BridgeOut(Intent):
             return f"{tusd_from_units(units)} of the stablecoin"
         if self.receive == TAO:
             return f"{Balance.from_rao(units)} of canonical TAO"
+        if self.receive == BASKET:
+            return f"{tusd_from_units(units)} of the token of basket {self.basket}"
         return f"{tusd_from_units(units)} of the netuid {self.netuid} alpha token"
 
     async def build(self, substrate, wallet: Any):
@@ -476,6 +488,7 @@ class BridgeOut(Intent):
             STABLE: "the stablecoin",
             TAO: "canonical TAO",
             ALPHA: f"the netuid {self.netuid} alpha token",
+            BASKET: f"the token of validator basket {self.basket}",
         }[self.receive]
         return (
             f"pay {paid} for {bought} at {self.to_address} through bridge {self.bridge}"

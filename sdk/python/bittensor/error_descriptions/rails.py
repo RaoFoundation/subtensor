@@ -244,7 +244,7 @@ DESCRIPTIONS: dict[str, str] = {
         "Wrapped gamma (gamma locked on Bittensor and minted on another chain) is not in this "
         "version. `Rails.bridge_lock_gamma` keeps its call index for a later version and "
         "always fails. To pay a service from another chain, deposit the stablecoin for "
-        "credits: `btcli bridge deposit --to credits`."
+        "credits: `btcli bridge deposit --receive credits`."
     ),
     "BelowMinimumDeposit": (
         "The deposit locks less of the stablecoin than the chain's least for one deposit "
@@ -252,5 +252,55 @@ DESCRIPTIONS: dict[str, str] = {
         "answer, so a deposit must be worth carrying. The portal refuses such a deposit before "
         "it takes the funds; the hub refunds one that arrives all the same. `btcli bridge "
         "limits` shows the least."
+    ),
+    "BasketUnknown": (
+        "No validator basket has this id. `btcli bridge baskets` lists the baskets, or read "
+        "`Rails.Baskets`."
+    ),
+    "BasketExists": (
+        "A validator basket with this id exists already, or its token is listed on that "
+        "bridge already. A basket is opened once, and its token is listed once on each bridge."
+    ),
+    "InvalidBasketWeights": (
+        "The validators of a basket are one to eight, each once. Their weights add up to "
+        "exactly one, and each weight is within that validator's largest share. The list keeps "
+        "every validator that the basket has now: give a validator that leaves the weight "
+        "zero, and a rebalance moves its stake out and drops it."
+    ),
+    "NotARootValidator": (
+        "A validator that has a weight in the basket is not registered on the root network. "
+        "A basket stakes TAO on root: check the hotkey with `btcli root list`."
+    ),
+    "BasketFull": (
+        "The caps of the basket's validators leave no room for this purchase: each validator "
+        "has a largest share of the basket and a most TAO. The order is refunded. Buy less, or "
+        "wait until root raises the caps (`Rails.set_basket_weights`). `btcli bridge baskets` "
+        "shows what each validator holds."
+    ),
+    "BasketCapExceeded": (
+        "The purchase would take the basket above its cap in TAO (`Rails.set_basket_cap`), or "
+        "the tokens of the basket on this chain above the chain's cap for one basket "
+        "(`basket_cap` in `Rails.BridgeLimits`). The order is refunded. Buy less, or buy later."
+    ),
+    "RebalanceTooSoon": (
+        "The basket was rebalanced, or opened, less than one basket period ago "
+        "(`Rails.BasketPeriod`, one day). Anyone can rebalance it after that."
+    ),
+    "RebalanceSlippage": (
+        "The rebalance would lose more than 0.5% of what it moves, so it changed nothing. A "
+        "move of stake on root loses nothing: look at what changed in root staking before "
+        "you try again."
+    ),
+    "NotABasketValidator": (
+        "The account is not one of the basket's validators, so nothing is claimed there for "
+        "the basket. `btcli bridge baskets` lists the validators of each basket."
+    ),
+    "BasketImpaired": (
+        "The validators of the basket hold less stake for it than the hub left there. "
+        "Something outside the hub moved the stake: a validator that swaps its hotkey takes "
+        "the stake to the new hotkey. The basket takes no order, harvest or rebalance until "
+        "root lists the hotkey that holds the stake (`Rails.set_basket_weights`) and a "
+        "rebalance puts that list in force. Orders are refunded in the meantime, and nothing "
+        "is lost."
     ),
 }

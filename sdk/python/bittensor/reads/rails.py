@@ -42,11 +42,31 @@ def _carried_limit(message) -> Optional[int]:
 
 
 def _asset(asset) -> tuple[str, Optional[int]]:
-    """A registry asset as its kind and, for an alpha token, its netuid."""
+    """A registry asset as its kind and, for an alpha token or a basket token, the
+    netuid or the basket's id."""
     if isinstance(asset, dict):
         (kind, value), *_ = asset.items()
         return kind.lower(), None if value is None else int(value)
     return str(asset).lower(), None
+
+
+def _permill(value) -> float:
+    """Parts per million as a fraction."""
+    return int(value) / 1_000_000
+
+
+def _constituents(validators, stakes: dict[str, int]) -> list[dict]:
+    """The validators of a basket's list, with what the basket has staked at each."""
+    return [
+        {
+            "validator": str(v["validator"]),
+            "weight": _permill(v["weight"]),
+            "max_share": _permill(v["max_share"]),
+            "max_stake": tusd_from_units(v["max_stake"]),
+            "staked": tusd_from_units(stakes.get(str(v["validator"]), 0)),
+        }
+        for v in validators
+    ]
 
 
 @read(
@@ -254,35 +274,109 @@ async def bridges(view) -> list[dict]:
 async def rails_tokens(view) -> list[dict]:
     """The registry of canonical tokens: which contract on which chain stands for which asset.
 
-    One row per bridge and asset. `asset` is `stable`, `tao` or `alpha`, with
-    the subnet of an alpha token in `netuid`. For an alpha token, `rate` is
-    the alpha that one token is worth now, and `supply` the tokens outstanding
-    on that bridge's chain; a token never rebases, its rate grows. `rate` is
-    None once the subnet was dissolved and the token only redeems TAO.
+    One row per bridge and asset. `asset` is `stable`, `tao`, `alpha` or
+    `basket`, with the subnet of an alpha token in `netuid` and the id of a
+    validator basket in `basket`. For an alpha token, `rate` is the alpha that
+    one token is worth now; for a basket token, the TAO. `supply` is the tokens
+    outstanding on that bridge's chain. A token never rebases: its rate grows.
+    `rate` is None once the subnet was dissolved and the token only redeems
+    TAO.
     """
     view = await view.at()
     rows = await view.query_map(st.Rails.Tokens)
     records = []
     for key, token in rows:
         bridge_id, asset = int(key[0]), key[1]
-        kind, netuid = _asset(asset)
+        kind, number = _asset(asset)
         record = {
             "bridge": bridge_id,
             "asset": kind,
-            "netuid": netuid,
+            "netuid": number if kind == "alpha" else None,
+            "basket": number if kind == "basket" else None,
             "symbol": utf8_text(token["symbol"]),
             "name": utf8_text(token["name"]),
             "address": str(token["address"]),
             "rate": None,
             "supply": None,
         }
-        if netuid is not None:
-            rate = await view.runtime(api.RailsApi.alpha_rate, [netuid])
-            supply = await view.query(st.Rails.AlphaSupply, [netuid, bridge_id])
-            record["rate"] = None if rate is None else int(rate) / _RATE_SCALE
-            record["supply"] = tusd_from_units(supply or 0)
+        if kind == "alpha":
+            rate = await view.runtime(api.RailsApi.alpha_rate, [number])
+            supply = await view.query(st.Rails.AlphaSupply, [number, bridge_id])
+        elif kind == "basket":
+            rate = await view.runtime(api.RailsApi.basket_rate, [number])
+            supply = await view.query(st.Rails.BasketSupply, [number, bridge_id])
+        else:
+            records.append(record)
+            continue
+        record["rate"] = None if rate is None else int(rate) / _RATE_SCALE
+        record["supply"] = tusd_from_units(supply or 0)
         records.append(record)
-    return sorted(records, key=lambda r: (r["bridge"], r["asset"], r["netuid"] or 0))
+    return sorted(
+        records,
+        key=lambda r: (r["bridge"], r["asset"], r["netuid"] or 0, r["basket"] or 0),
+    )
+
+
+@read("rails_baskets", {}, category="Canonical rails")
+async def rails_baskets(view) -> list[dict]:
+    """The validator baskets: TAO staked on root at a weighted set of validators.
+
+    One row per basket. A basket's token on another chain is one share of it.
+    `rate` is the TAO that one share is worth now: it grows as the stake earns,
+    and the number of shares stands still. `staked` is the TAO at the
+    validators, `idle` the TAO in the basket's account that is not staked (a
+    sale is paid from it first, and a rebalance stakes it), and `locked` the
+    part of the last harvests that the shares do not divide yet: it enters
+    over one basket period. `cap` is the most TAO that the basket may hold
+    after a purchase.
+
+    `validators` lists each validator with its `weight` (the part of the
+    basket's stake that should be there), its two caps (`max_share`, the
+    largest part, and `max_stake`, the most TAO) and what is `staked` there
+    now. `pending` is the list that root has set and that is not in force yet,
+    with the block from which a rebalance puts it in force. `impaired` is true
+    if the validators hold less than the hub left there: the basket takes no
+    order until root lists the validators that hold the stake.
+
+    Amounts are exact decimal strings in TAO. Weights and shares are fractions
+    of one.
+    """
+    view = await view.at()
+    rows = await view.query_map(st.Rails.Baskets)
+    records = []
+    for key, basket in rows:
+        basket_id = int(key[0] if isinstance(key, (list, tuple)) else key)
+        stakes = dict(
+            (str(validator), int(stake))
+            for validator, stake in await view.runtime(api.RailsApi.basket_stakes, [basket_id])
+        )
+        rate = await view.runtime(api.RailsApi.basket_rate, [basket_id])
+        idle = await view.runtime(api.RailsApi.basket_idle, [basket_id])
+        pending = await view.query(st.Rails.PendingBasketWeights, [basket_id])
+        staked = sum(stakes.values())
+        records.append(
+            {
+                "basket": basket_id,
+                "name": utf8_text(basket["name"]),
+                "symbol": utf8_text(basket["symbol"]),
+                "rate": None if rate is None else int(rate) / _RATE_SCALE,
+                "shares": tusd_from_units(basket["shares"]),
+                "staked": tusd_from_units(staked),
+                "idle": tusd_from_units(idle or 0),
+                "locked": tusd_from_units(basket["locked"]),
+                "cap": tusd_from_units(basket["cap"]),
+                "rebalanced_at": int(basket["rebalanced_at"]),
+                "impaired": staked < int(basket["booked"]),
+                "validators": _constituents(basket["validators"], stakes),
+                "pending": None
+                if pending is None
+                else {
+                    "effective_at": int(pending["effective_at"]),
+                    "validators": _constituents(pending["validators"], stakes),
+                },
+            }
+        )
+    return sorted(records, key=lambda record: record["basket"])
 
 
 @read(
@@ -385,14 +479,17 @@ def _chain_name(origin) -> str:
 
 @read(
     "bridge_limits",
-    {"bridge": "integer", "netuid": "integer"},
+    {"bridge": "integer", "netuid": "integer", "basket": "integer"},
     category="Canonical rails",
     param_docs={
         "bridge": "Id of a bridge of the chain.",
         "netuid": "Subnet whose hourly rate to show with the chain's. Optional.",
+        "basket": "Validator basket whose windows to show with the chain's. Optional.",
     },
 )
-async def bridge_limits(view, bridge: int, netuid: Optional[int] = None) -> dict:
+async def bridge_limits(
+    view, bridge: int, netuid: Optional[int] = None, basket: Optional[int] = None
+) -> dict:
     """The limits on what the bridges of one chain carry, in dollars, and what is left.
 
     The limits belong to the chain of `bridge` and are shared by every bridge
@@ -405,10 +502,13 @@ async def bridge_limits(view, bridge: int, netuid: Optional[int] = None) -> dict
     least and `per_message` the most that one deposit locks; `per_message`
     also bounds every other message. `chain_hourly` is the hourly rate of the
     chain and `netuid_hourly` that of each subnet, for each direction.
-    `room_in` and `room_out` are what the chain's windows admit now: a window
-    gives back what it admitted evenly over one hour. With `netuid`, the
-    record also has the subnet's rate (`subnet_hourly`, its own or the one of
-    every subnet) and what its windows admit now.
+    `basket_hourly` is the hourly rate of each validator basket, and
+    `basket_cap` the most that the tokens of one basket on the chain may be
+    worth. `room_in` and `room_out` are what the chain's windows admit now: a
+    window gives back what it admitted evenly over one hour. With `netuid`,
+    the record also has the subnet's rate (`subnet_hourly`, its own or the one
+    of every subnet) and what its windows admit now. With `basket`, it has
+    what the windows of that basket admit now.
 
     Amounts are exact decimal strings in dollars. The hub counts the
     stablecoin and tUSD at their face, and TAO at the higher of the pool's
@@ -437,9 +537,26 @@ async def bridge_limits(view, bridge: int, netuid: Optional[int] = None) -> dict
         "per_message": tusd_from_units(limits["per_message"]),
         "chain_hourly": tusd_from_units(limits["chain_hourly"]),
         "netuid_hourly": tusd_from_units(limits["netuid_hourly"]),
+        "basket_hourly": tusd_from_units(limits["basket_hourly"]),
+        "basket_cap": tusd_from_units(limits["basket_cap"]),
         "room_in": await room(None, "Inbound"),
         "room_out": await room(None, "Outbound"),
     }
+    if basket is not None:
+
+        async def basket_room(direction: str) -> str:
+            available = await view.runtime(
+                api.RailsApi.basket_limit_available, [chain, basket, direction]
+            )
+            return tusd_from_units(available or 0)
+
+        result.update(
+            {
+                "basket": basket,
+                "basket_room_in": await basket_room("Inbound"),
+                "basket_room_out": await basket_room("Outbound"),
+            }
+        )
     if netuid is not None:
         own = await view.query(st.Rails.NetuidLimits, [chain, netuid])
         result.update(

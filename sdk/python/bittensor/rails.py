@@ -21,7 +21,10 @@ from eth_utils import keccak, to_checksum_address
 from .evm.addresses import is_h160, ss58_to_pubkey
 
 # What an order asks for, as the contracts number it (`Wire.sol`).
-TO_STABLE, TO_TAO, TO_ALPHA, TO_CREDITS, TO_NATIVE_TUSD, TO_NATIVE_TAO = range(6)
+TO_STABLE, TO_TAO, TO_ALPHA, TO_CREDITS, TO_NATIVE_TUSD, TO_NATIVE_TAO, TO_BASKET = range(7)
+
+# The assets of a spoke, as the contracts number them, by the names a record uses.
+_ASSETS = ("stable", "tao", "alpha", "basket")
 
 # Units: the hub and the canonical tokens count in 9 decimals.
 HUB_DECIMALS = 9
@@ -182,6 +185,13 @@ def to_credits(netuid: int, service_ss58: str, beneficiary: str) -> Destination:
     )
 
 
+def to_basket(basket: int, to: str) -> Destination:
+    """The token of the validator basket ``basket``, minted to ``to`` on the spoke."""
+    return Destination(
+        TO_BASKET, basket, _padded(to), _ZERO_ADDRESS, {"Basket": {"basket": basket, "to": to}}
+    )
+
+
 def to_native_tusd(account_ss58: str) -> Destination:
     return Destination(
         TO_NATIVE_TUSD,
@@ -302,6 +312,10 @@ def encode_alpha_token(netuid: int) -> str:
     return _call("alphaTokens(uint16)", ["uint16"], [netuid])
 
 
+def encode_basket_token(basket: int) -> str:
+    return _call("basketTokens(uint16)", ["uint16"], [basket])
+
+
 def decode_uint(result: str) -> int:
     return int(result, 16) if result not in ("0x", "") else 0
 
@@ -341,8 +355,11 @@ def decode_credited(log: dict) -> dict:
     return {
         "nonce": int(log["topics"][1], 16),
         "to": decode_address(log["topics"][2]),
-        "asset": ("stable", "tao", "alpha")[asset],
+        "asset": _ASSETS[asset] if asset < len(_ASSETS) else f"asset {asset}",
+        # The subnet of an alpha token. For a basket token the same field of the log
+        # carries the basket's id.
         "netuid": netuid if asset == 2 else None,
+        "basket": netuid if asset == 3 else None,
         "amount": amount,
         "answers_order": answers_order,
         "order": int(log["topics"][3], 16),

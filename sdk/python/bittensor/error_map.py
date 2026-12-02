@@ -597,6 +597,16 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "TooManyPortals": _C.LIMIT_EXCEEDED,
     "LockAndMintDisabled": _C.DISABLED,
     "BelowMinimumDeposit": _C.INVALID_ARGUMENT,
+    "BasketUnknown": _C.NOT_FOUND,
+    "BasketExists": _C.ALREADY_EXISTS,
+    "InvalidBasketWeights": _C.INVALID_ARGUMENT,
+    "NotARootValidator": _C.NOT_REGISTERED,
+    "BasketFull": _C.LIMIT_EXCEEDED,
+    "BasketCapExceeded": _C.LIMIT_EXCEEDED,
+    "RebalanceTooSoon": _C.TOO_EARLY,
+    "RebalanceSlippage": _C.LIMIT_EXCEEDED,
+    "NotABasketValidator": _C.INVALID_ARGUMENT,
+    "BasketImpaired": _C.DISABLED,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

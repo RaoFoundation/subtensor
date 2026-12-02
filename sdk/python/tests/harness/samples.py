@@ -331,10 +331,13 @@ READ_SAMPLES: dict[str, dict] = {
     "quote_pool_swap": {"sell": "tao", "amount": 1.0},
     "bridges": {},
     "rails_tokens": {},
+    "rails_baskets": {},
     "bridge_order": {"bridge": 8453, "nonce": 0},
+    "bridge_limits": {"bridge": 8453, "netuid": 1, "basket": 1},
     "credits_spent": {
         "netuid": 1,
         "service_hotkey_ss58": BOB_HOT,
+        "chain_id": 8453,
         "payer_address": "0x" + "ab" * 20,
     },
     "tao_usd_price": {},
