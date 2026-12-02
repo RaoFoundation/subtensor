@@ -35,6 +35,7 @@ GammaBalance = Any
 H160 = Any
 H256 = Any
 LendingParams = Any
+LongParams = Any
 MechId = Any
 MultiAddress = Any
 NetUid = Any
@@ -1987,9 +1988,9 @@ class Lending:
     """Call builders for the Lending pallet."""
 
     @staticmethod
-    def add_collateral(netuid: 'NetUid', amount: 'u64') -> Call:
-        "Adds `amount` to the collateral of the caller's short on `netuid`. The accrued interest is settled first. Collateral is never withdrawn."
-        return Call('Lending', 'add_collateral', {'netuid': netuid, 'amount': amount})
+    def close_long(netuid: 'NetUid') -> Call:
+        "Closes the caller's whole long on `netuid`: settles the accrued interest from the collateral, takes the lifted TAO from the caller, puts it and the lifted alpha back into the pool and returns what is left of the collateral to the caller's stake."
+        return Call('Lending', 'close_long', {'netuid': netuid})
 
     @staticmethod
     def close_short(netuid: 'NetUid', max_tao_in: 'u64') -> Call:
@@ -1997,19 +1998,34 @@ class Lending:
         return Call('Lending', 'close_short', {'netuid': netuid, 'max_tao_in': max_tao_in})
 
     @staticmethod
+    def open_long(netuid: 'NetUid', lifted_tao: 'u64', collateral_alpha: 'u64', hotkey: 'AccountId32') -> Call:
+        "Opens a long on `netuid`: locks `collateral_alpha` of the caller's stake on `hotkey`, lifts `lifted_tao` and the matching alpha out of the pool and pays the TAO to the caller. The collateral is fixed here: it is never topped up."
+        return Call('Lending', 'open_long', {'netuid': netuid, 'lifted_tao': lifted_tao, 'collateral_alpha': collateral_alpha, 'hotkey': hotkey})
+
+    @staticmethod
     def open_short(netuid: 'NetUid', q: 'u64', collateral: 'u64', min_tao_out: 'u64') -> Call:
         "Opens a short on `netuid`: mints `q` alpha, sells it into the pool for at least `min_tao_out` and locks the proceeds with `collateral` in the position's custody."
         return Call('Lending', 'open_short', {'netuid': netuid, 'q': q, 'collateral': collateral, 'min_tao_out': min_tao_out})
 
     @staticmethod
+    def set_is_longing_enabled(enabled: 'bool') -> Call:
+        'Turns longing on or off: the one switch of `open_long`. Open longs keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_longing_enabled', {'enabled': enabled})
+
+    @staticmethod
     def set_is_shorting_enabled(enabled: 'bool') -> Call:
-        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, taking collateral, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
         return Call('Lending', 'set_is_shorting_enabled', {'enabled': enabled})
 
     @staticmethod
     def set_lending_params(params: 'LendingParams') -> Call:
         'Replaces `LendingParams`. A call that tightens the live group (a higher `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, or a shorter `rate_delay_blocks`) is live only after the `rate_delay_blocks` in force at the call, and emits `LendingParamsScheduled`; any other call is live at once.'
         return Call('Lending', 'set_lending_params', {'params': params})
+
+    @staticmethod
+    def set_long_params(params: 'LongParams') -> Call:
+        'Replaces `LongParams` at once.'
+        return Call('Lending', 'set_long_params', {'params': params})
 
     @staticmethod
     def set_short_params(params: 'ShortParams') -> Call:

@@ -117,6 +117,11 @@ class LendingRuntimeApi:
     positions_of = Method('LendingRuntimeApi', 'positions_of')
     quote_open_short = Method('LendingRuntimeApi', 'quote_open_short')
     quote_close_short = Method('LendingRuntimeApi', 'quote_close_short')
+    long_params = Method('LendingRuntimeApi', 'long_params')
+    long_position = Method('LendingRuntimeApi', 'long_position')
+    longs_of = Method('LendingRuntimeApi', 'longs_of')
+    quote_open_long = Method('LendingRuntimeApi', 'quote_open_long')
+    quote_close_long = Method('LendingRuntimeApi', 'quote_close_long')
 
 class Metadata:
     metadata = Method('Metadata', 'metadata')
