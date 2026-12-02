@@ -821,7 +821,16 @@ impl<T: Config> Pallet<T> {
                 }
 
                 DissolveCleanupPhase::SubnetRootDividendsRootClaimed => {
-                    let done = Self::clean_up_root_claimed_for_subnet(netuid, weight_meter);
+                    // The lending hook runs here, before the first step of the pot
+                    // distribution: it settles the subnet's shorts at the frozen slow price,
+                    // one batch per step, and takes their weight from the meter. It reports
+                    // `false` until every short is settled, so the phase stays here (the
+                    // claimed watermarks are already cleared, and clearing them again is a
+                    // no-op) and the next cleanup step calls it again. The pot is not
+                    // distributed before it is done: what the shorts paid is the stakers'
+                    // (see `destroy_alpha_in_out_stakes_settle_stakes`).
+                    let done = Self::clean_up_root_claimed_for_subnet(netuid, weight_meter)
+                        && T::Lending::on_dissolve(netuid, weight_meter);
 
                     if done {
                         status.set_phase(DissolveCleanupPhase::AlphaInOutStakesGetTotalAlphaValue);

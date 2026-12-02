@@ -50,6 +50,7 @@ use macros::{config, dispatches, errors, events, genesis, hooks};
 
 pub use extensions::*;
 pub use guards::*;
+pub use staking::lending::LendingInterface;
 pub use subnets::emission_weights::{
     EMISSION_WEIGHT_ONE, EMISSION_WEIGHT_SLOTS, EMISSION_WEIGHTS_VIEW_READS, EmissionIndex,
     EmissionSlot, EmissionSplit, EmissionWeights, EmissionWeightsVec, EmissionWeightsView,
@@ -3127,6 +3128,14 @@ pub mod pallet {
     /// ITEM ( current_dissolve_cleanup_status ) dissolve status for the network
     #[pallet::storage]
     pub type CurrentDissolveCleanupStatus<T> = StorageValue<_, DissolveCleanupStatus, OptionQuery>;
+
+    /// MAP ( netuid ) --> (paid, walked) | Progress of paying a dissolving subnet's lending
+    /// settlement to its stakers, over the chunks of `destroy_alpha_in_out_stakes_settle_stakes`:
+    /// the TAO paid so far, in rao, and the staker alpha value walked so far. The owner refund
+    /// takes the entry and keeps the settlement TAO that was not paid out of its own reach.
+    #[pallet::storage]
+    pub type DissolutionSettlementProgress<T> =
+        StorageMap<_, Identity, NetUid, (u64, u128), ValueQuery>;
 
     /// ITEM ( network_registration_queue ) Network registrations waiting to be executed.
     #[pallet::storage]
