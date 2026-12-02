@@ -201,13 +201,17 @@ Holders should close their own short a few blocks before its expiry, with their 
 
 ## 10. Deregistration settlement
 
-When a subnet is dissolved, every open position on it is settled **in one call, in one block** (update 9 of section 17). The cleanup of the subnet calls it once, before it counts the subnet's alpha and before it pays any of the pot. The call settles every short, settles every long (`SPEC-longs.md` section 10), pays every staker what the positions owed the stakers, and drops the subnet's lending records. There is no batch, no cursor, no record of progress and no share that waits for a later block.
+When a subnet is dissolved, every open position on it is settled **in one call, in one block** (updates 9 and 11 of section 17). The call settles every short and every long (`SPEC-longs.md` section 10) and drops the subnet's lending records. There is no batch, no cursor, no record of progress and no share that waits for a later block.
+
+The call walks no staker and pays no staker. **What the positions owe goes into the subnet's pot** (`SubnetTAO`). The cleanup's own staker walk is mainnet's and is not changed. It then pays the pot as it does today.
+
+The cleanup calls lending once, when it has counted the subnet's alpha and before it pays any of the pot.
 
 For the shorts:
 
 * `S_dereg` is the subnet's `SubnetMovingPrice`, the price that `get_network_to_prune` ranks on. It is read **once**, in the settlement call, and every short of the subnet is settled at it. It is not the spot price.
 * Each short owes `q × S_dereg`.
-  * `min(q × S_dereg, custody)` is paid to the subnet's stakers.
+  * `min(q × S_dereg, custody)` is paid onto the subnet account and into the pot.
   * The rest of custody (`C + P` after interest, minus what was paid) goes to the holder.
 * There is no floor and no burned excess.
 * The short's `q` leaves `SyntheticOutstanding` and `ShortProceedsTotal` falls by `P`.
@@ -216,15 +220,13 @@ For the shorts:
   * There is no retry queue and no forced-settlement call.
   * Tests cover edge balances: custody 0, custody below the existential deposit, custody exactly equal to what is owed, owed above custody, a holder account that does not exist, and a fresh pot account.
 
-**Payout to the stakers.** The call pays the stakers itself, in the same block:
+**The pot after the call.** The cleanup splits the pot, with the shorts' payments in it, by its existing rules:
 
-* It lists the subnet's stakers with the alpha value the cleanup counts for each, and pays each staking coldkey its share of what the positions owed, by that value. The pool's own alpha and the protocol's get none of it.
-* The shares are the steps of `⌊owed × walked / staked⌋` over the stakers, so they add up to exactly what is owed.
-* A share that cannot be credited (below the existential deposit, to an account that does not exist) is burned, as the chain burns any such dust.
-* The payment never takes the TAO that backs the pot. A subnet with no staker pays nobody: that TAO stays on the subnet account and is recycled with it.
-* The pot itself is paid afterwards by the existing dissolution rules, which are not changed: stakers-only shares, the owner refund equal to that of the same subnet with no lending, and `dissolution_protocol_alpha_value` and the holder payouts unchanged.
+* Every staker gets its share by its alpha over all the alpha the cleanup counts.
+* The alpha that is no stake takes its usual share: the protocol's alpha, and on a newer subnet the pool's own alpha. Mainnet's cleanup recycles that share. So the stakers get a part of what the shorts paid, by their part of the counted alpha, and not all of it.
+* For a legacy subnet, mainnet's cleanup refunds the owner's lock by a rule that reads the pot: the owner can get what the stakers did not get of the pot, up to what the subnet account holds beyond the pot. A larger pot can raise a refund that was below that, and never above it.
 
-**Weight.** The call is not split over blocks, so the block limit does not bound its weight. Its weight is measured: a line in the shorts, a line in the longs and a line in the stake rows of the subnet, plus one read for every other row of the stake tables that the staker walk reads. The cleanup charges all of it to the block that runs the call, whatever room that block has left. With mainnet's stake tables of 2026-12-02 the walk reads about 300,000 such rows for any subnet, because the validators' hotkeys have alpha on every subnet. By the measured weights the call then weighs about 7 to 12 s for a subnet with positions: more than the block limit of 4 s. That is accepted (update 9). A subnet with no position costs a few reads and writes.
+**Weight.** The call is one step. Its weight is measured: a line in the shorts and a line in the longs of the subnet. It does not grow with the stakers. By the measured weights it is about 44 ms for 50 positions. The caps and the minimum size bound the positions of a subnet: at launch settings each side holds at most 1% of the pool TAO, in positions of at least 10 TAO. The largest pool of mainnet (subnet 64, 188,917 TAO on 2026-12-02) can then hold 188 shorts and 188 longs: about 309 ms, 8% of a block. If sudo raises the caps or lowers the minimum size, a full subnet weighs more in proportion: at caps of 20% the same pool can hold about 3,150 positions on each side, about 5.1 s. The cleanup charges all of it to the block that runs the call. A subnet with no position costs a few reads and writes.
 
 Event: `ShortSettledOnDissolution { who, netuid, price, paid, refund }`.
 
@@ -297,7 +299,7 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 
 No storage records a deregistration settlement: it is whole in one call.
 
-pallet-subtensor: no price storage and no settlement storage. The dissolution cleanup calls one lending hook, once (section 10). A read-only helper lists a subnet's stakers with the alpha value the cleanup counts for each.
+pallet-subtensor: no price storage and no settlement storage. The dissolution cleanup calls one lending hook, once, with the alpha it has counted for the subnet (section 10).
 
 ## 14. Invariants
 
@@ -314,7 +316,7 @@ Each of these is checked in try-state and in tests.
 9. `apr ≤ base ≤ rate ≤ cap` at every accrual.
 10. No open short is older than `max_short_duration_blocks` plus the expiry backlog. The backlog is bounded by the per-block budget.
 11. A dissolution settles each of its shorts exactly once, in the one settlement call of the subnet, at `S_dereg`, with `paid + refund = custody`, and never fails. After the call the subnet has no position, no lending book and no record of the settlement.
-12. The owner refund and every holder payout of a dissolved subnet equal those of the same subnet with no lending. Stakers also receive the shorts' payments, all of them, in the block of the settlement.
+12. What the shorts pay goes into the subnet's pot, and the cleanup splits the pot by its own rules, which lending does not change. Every staker gets what it gets with no lending, plus its share of the shorts' payments by its alpha over all the alpha the cleanup counts.
 13. Parameters are within bounds, live and pending. A tightening is never applied before its block.
 14. Deregistration ranking is identical to mainnet's.
 
@@ -340,6 +342,7 @@ These updates are applied in the sections above.
 5. **Cap.** No new rule. The cap is shared by every short on a subnet, and 1% is the size of the experiment at launch (section 5).
 6. **Deregistration ranking and emission.** Unchanged from `main`, with a diff of zero.
 7. **No top-ups (2026-12-02 14:14 UTC).** `add_collateral` and its event `CollateralAdded` are removed. Collateral is fixed at open. Interest is still charged from `C` and burned (sections 4, 6 and 7).
-8. **Longs (2026-12-02 12:58 UTC).** Longs are added to the same pallet and the same runtime upgrade, behind their own sudo switch `IsLongingEnabled`, which starts off. `SPEC-longs.md` specifies them. Nothing in the rules of a short changes. Shorts and longs share the per-holder position limit, the work budgets, the interest and expiry indexes, the debt index of a subnet (it also carries the rate sums of the longs) and the deregistration settlement call. Invariant 12 is stated for a subnet with no open longs. The collateral of a long is ordinary alpha in the split of the pot: it gets the share staked alpha gets, and the long's debt is deducted from that share and paid to the stakers (`SPEC-longs.md` section 10).
-9. **One settlement, in one block (2026-12-02).** Lending's part of a dissolution is atomic. One call settles every short and every long and pays every staker share, in the block the cleanup reaches it. There is no batch (`settlement_batch_size` and its hard maximum are removed), no share that waits and no progress record. The full measured weight is charged, a line in the positions and in the stakers. Mainnet's own cleanup loop is not rewritten (section 10).
+8. **Longs (2026-12-02 12:58 UTC).** Longs are added to the same pallet and the same runtime upgrade, behind their own sudo switch `IsLongingEnabled`, which starts off. `SPEC-longs.md` specifies them. Nothing in the rules of a short changes. Shorts and longs share the per-holder position limit, the work budgets, the interest and expiry indexes, the debt index of a subnet (it also carries the rate sums of the longs) and the deregistration settlement call. Invariant 12 is stated for a subnet with no open longs. The collateral of a long is ordinary alpha in the split of the pot: it gets the share staked alpha gets, and the long's debt is deducted from that share and stays in the pot (`SPEC-longs.md` section 10; update 11).
+9. **One settlement, in one block (2026-12-02).** Lending's part of a dissolution is atomic. One call settles every short and every long, in the block the cleanup reaches it. There is no batch (`settlement_batch_size` and its hard maximum are removed), no share that waits and no progress record. The full measured weight is charged. Mainnet's own cleanup loop is not rewritten (section 10).
 10. **Dust interest of a long (2026-12-02).** The fee alpha of an interest sale that cannot be settled for the block author goes into the pool, and the sale stands (`SPEC-longs.md` section 7). Shorts are not affected.
+11. **What the positions owe goes into the pot (2026-12-02).** The settlement call walks no staker and pays no staker. What the shorts pay goes into the subnet's pot, and mainnet's existing staker walk pays the pot as it does today; the alpha that is no stake takes its usual share. This replaces the rule that the shorts' payments go to the stakers alone, and the rule that the owner refund equals that of the same subnet with no lending (section 10, invariant 12). The reason is weight: to find the stakers of one subnet the chain reads about 300,000 stake rows on mainnet, which is more than a block.
