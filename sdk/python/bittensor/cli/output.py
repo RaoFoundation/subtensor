@@ -121,14 +121,24 @@ _NETUID_REF_RE = re.compile(r"\b(?:netuid|subnet)\s+(?P<id>\d+)(?:\s+\((?P<name>
 # is idempotent and never nests parens.
 _NETUID_BARE_RE = re.compile(r"\b(netuid|subnet)\s+(\d+)\b(?!\s*[()])")
 
+# A formatted non-TAO balance string ("1,234.567890123ז", "1.000000000α₃₁"):
+# captures the trailing currency unit so renderers can strip it even if the
+# renderer's cached token symbol lags the chain.
+_BALANCE_SUFFIX_RE = re.compile(r"^[+-]?\d[\d,]*(?:\.\d+)?([^\d,.\s].*)$")
+
 
 def _bidi_isolate(symbol: str) -> str:
     """Wrap a token symbol in bidi isolates when it contains a right-to-left
     character (Hebrew/Arabic subnet symbols like ת or ش), so terminals with
     bidi support cannot reorder the digits and columns that follow it on the
-    line. The isolate marks are zero-width and invisible everywhere else."""
+    line. Some bidi terminals ignore isolates; the left-to-right mark after
+    them restores a left-to-right context for what follows in those. The
+    marks are zero-width and invisible everywhere else. Views that align
+    amounts after a symbol should still print the symbol last on the line
+    (``stake_table``, ``stake_list``, ``subnet_list``): a terminal may drop
+    zero-width marks."""
     if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in symbol):
-        return f"\u2068{symbol}\u2069"
+        return f"\u2068{symbol}\u2069\u200e"
     return symbol
 
 
@@ -374,6 +384,20 @@ class Output:
     def unit(self, netuid: int) -> str:
         """Currency symbol for a netuid: ``τ``, the chain symbol, or ``α`` + netuid."""
         return self.balance(0, netuid).unit
+
+    def _amount_unit(self, value: Any, netuid: int) -> str:
+        """Unit carried by a Balance or pre-formatted balance string, falling
+        back to the renderer's cached symbol for ``netuid``."""
+        if isinstance(value, Balance):
+            return value.unit
+        text = str(value)
+        cached = self.unit(netuid)
+        if cached and (text.startswith(cached) or text.endswith(cached)):
+            return cached
+        match = _BALANCE_SUFFIX_RE.match(text)
+        if match:
+            return match.group(1)
+        return cached
 
     def subnet_text(self, netuid: Any, *, symbol: bool = True) -> Text:
         """Canonical netuid rendering: ``4 (Targon) γ``, hyperlinked to the
@@ -1513,26 +1537,41 @@ class Output:
             self._out.print("  [dim]none[/dim]")
             self._print_root_yield(root_yield)
             return
+
+        def _bare_stake(value: Any, netuid: int) -> str:
+            unit = self._amount_unit(value, netuid)
+            return str(value).removeprefix(unit).removesuffix(unit)
+
+        group_stakes = [_bare_stake(g["stake"], g["netuid"]) for g in groups]
+        pos_stakes = [
+            [_bare_stake(p["stake"], g["netuid"]) for p in g.get("positions", [])] for g in groups
+        ]
         width = max(
-            [len(str(g["stake"])) for g in groups]
-            + [len(str(p["stake"])) for g in groups for p in g.get("positions", [])]
+            [cell_len(s) for s in group_stakes]
+            + [cell_len(s) for stakes in pos_stakes for s in stakes]
         )
         self._out.print()
         root_label = (
             f"[dim italic]{escape(note.rstrip(')'))}[/dim italic]" if note else "[dim]stake[/dim]"
         )
         root = Tree(root_label, guide_style="bright_black")
-        for group in groups:
+        for group, group_stake, position_stakes in zip(groups, group_stakes, pos_stakes):
+            unit = self._amount_unit(group["stake"], group["netuid"])
             label = Text(overflow="ignore", no_wrap=True)
             if group.get("wallet"):
                 label.append(str(group["wallet"]), style=STYLE_NAME)
                 label.append("  ")
             label.append("netuid ", style=STYLE_KEY)
-            label.append_text(self.subnet_text(group["netuid"]))
+            label.append_text(self.subnet_text(group["netuid"], symbol=False))
+            # The header carries the isolated subnet symbol; amounts below
+            # print bare so a trailing RTL symbol (ז, ش) cannot merge with an
+            # unnamed SS58 hotkey's leading "5" even in modern Unicode 6.3+
+            # bidi terminals.
+            label.append(f" {_bidi_isolate(unit)}", style="dim")
             if group.get("note"):
                 label.append(f"  {group['note']}", style="dim italic")
             label.append("\n")
-            label.append(str(group["stake"]).rjust(width))
+            label.append(group_stake.rjust(width))
             label.append("  ")
             label.append(str(group["value"]))
             if group.get("availability_note"):
@@ -1541,9 +1580,9 @@ class Output:
                 label.append("\n")
                 label.append(str(group["availability_note"]), style="dim italic")
             branch = root.add(label)
-            for position in group.get("positions", []):
+            for position, pos_stake in zip(group.get("positions", []), position_stakes):
                 leaf = Text(overflow="ignore", no_wrap=True)
-                leaf.append(str(position["stake"]).rjust(width), style="dim")
+                leaf.append(pos_stake.rjust(width), style="dim")
                 leaf.append("  ")
                 if position.get("named"):
                     label_style = STYLE_NAME
@@ -1581,8 +1620,12 @@ class Output:
     ) -> None:
         """Flat stake view (root-list style): one row per validator position —
         netuid (with subnet name), stake, locked, spot value, validator name,
-        hotkey — sorted by value, largest first, so small delegate crumbs sink
-        to the bottom.
+        hotkey, then the subnet's token symbol — sorted by value, largest
+        first, so small delegate crumbs sink to the bottom.
+
+        The symbol prints last on the row: a right-to-left symbol (ז, ى) in
+        front of the amounts lets a bidi terminal that ignores isolates show
+        them reordered, so stake and value appear swapped.
 
         Locked mass is a subnet-level figure (see
         ``annotate_stake_groups_with_locks``): it prints once per subnet, on
@@ -1625,8 +1668,8 @@ class Output:
             return Text(label, style=f"dim link {url}" if url else "dim")
 
         def _bare_amount(text: str, unit: str) -> Text:
-            """Amount without its currency symbol: the netuid column already
-            shows the unit, and trailing RTL symbols (ת, ش) would trigger
+            """Amount without its currency symbol: the row's last cell shows
+            the unit, and RTL symbols (ת, ش) next to the amounts would trigger
             terminal bidi reordering that wrecks the column alignment."""
             return Text(text.removeprefix(unit).removesuffix(unit))
 
@@ -1654,11 +1697,16 @@ class Output:
                     False,
                 )
             )
-        columns.append(("netuid", [self.subnet_text(g["netuid"]) for g, _, _ in rows], False))
+        columns.append(
+            ("netuid", [self.subnet_text(g["netuid"], symbol=False) for g, _, _ in rows], False)
+        )
         columns.append(
             (
                 "stake (α)",
-                [_bare_amount(str(p["stake"]), self.unit(g["netuid"])) for g, p, _ in rows],
+                [
+                    _bare_amount(str(p["stake"]), self._amount_unit(p["stake"], g["netuid"]))
+                    for g, p, _ in rows
+                ],
                 True,
             )
         )
@@ -1667,7 +1715,9 @@ class Output:
                 (
                     "locked (α)",
                     [
-                        _bare_amount(str(locked), self.unit(g["netuid"])) if locked else Text("")
+                        _bare_amount(str(locked), self._amount_unit(locked, g["netuid"]))
+                        if locked
+                        else Text("")
                         for g, _, locked in rows
                     ],
                     True,
@@ -1702,6 +1752,12 @@ class Output:
                     line.append_text(cell)
                     line.append(pad)
                 line.append("  ")
+            # Last on the line, so nothing after it can be reordered.
+            group, position, _ = rows[index]
+            line.append(
+                _bidi_isolate(self._amount_unit(position["stake"], group["netuid"])),
+                style="dim",
+            )
             line.rstrip()
             self._out.print(line, soft_wrap=True)
 
