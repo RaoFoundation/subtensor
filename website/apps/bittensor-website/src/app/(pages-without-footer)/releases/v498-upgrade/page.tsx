@@ -34,19 +34,32 @@ export default function Page() {
             <code>transfer_gamma</code> sends an exact amount from a balance or deposit to another
             coldkey&apos;s balance or deposit. <code>deposit_gamma</code> can name the daily spend
             cap of a deposit it opens, as <code>mint_gamma</code> does. Another coldkey can open a
-            deposit for a coldkey only while it holds fewer than 32 across subnets and has no
-            coldkey swap underway. A coldkey swap now moves gamma balances too and is refused, at
-            announcement with <code>announce_coldkey_swap_v2</code>, when the two coldkeys would
-            hold more than 64 deposits on one subnet.
+            deposit for a coldkey only at a hotkey no other coldkey owns, and only while it holds
+            fewer than 32 across subnets and has no coldkey swap underway. A{' '}
+            <code>Transfer</code> proxy can send gamma with <code>transfer_gamma</code>. A coldkey
+            swap now moves gamma balances too and is refused, at announcement with{' '}
+            <code>announce_coldkey_swap_v2</code>, when the two coldkeys would hold more than 64
+            deposits on one subnet; a gamma balance at its destination counts as funds, as TAO
+            does.
+          </p>
+          <p>
+            A <code>move_gamma</code> from a capped deposit into one with a looser daily spend
+            cap, or with none, now fails with{' '}
+            <code>GammaDepositDailySpendCapMismatch</code>, and a hotkey swap gives such a deposit
+            the moved deposit&apos;s cap. <code>withdraw_gamma</code> takes gamma out from under a
+            cap.
           </p>
           <p>
             SDK users run them with <code>btcli gamma deposit</code>,{' '}
             <code>btcli gamma withdraw</code> and <code>btcli gamma transfer</code>.
           </p>
           <p>
-            Minting is unchanged. The release adds the <code>GammaBalances</code>{' '}
-            storage item and moves <code>GammaRuntimeApi</code> to version 3 with{' '}
-            <code>get_gamma_balances</code>. It has no storage migrations or parameter changes.
+            Minting is unchanged. The release adds the <code>GammaBalances</code> storage item,
+            the <code>GammaDeposited</code>, <code>GammaWithdrawn</code> and{' '}
+            <code>GammaTransferred</code> events, and moves <code>GammaRuntimeApi</code> to version
+            3 with <code>get_gamma_balances</code>. A hotkey swap can emit{' '}
+            <code>GammaDepositDailySpendCapSet</code> for a deposit it tightens. It has no storage
+            migrations or parameter changes.
           </p>
           <p>
             V498 raises the runtime spec version from <strong>497</strong> to <strong>498</strong>.

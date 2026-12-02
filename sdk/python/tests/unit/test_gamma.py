@@ -556,19 +556,53 @@ class TestDepositPreviews:
         assert bool(await intent.warnings(sub, SIGNER)) is closes
 
     @pytest.mark.parametrize(
-        ("destination", "warned"),
-        [(None, []), (_deposit(), []),
-         (_deposit(daily_spend_cap=RAO), ["daily spend cap, 1 gamma, instead of none"])],
-        ids=["new", "same-terms", "other-cap"],
+        ("origin", "destination", "warned"),
+        [(None, None, []), (None, _deposit(), []),
+         (None, _deposit(daily_spend_cap=RAO), ["daily spend cap, 1 gamma, instead of none"]),
+         (2 * RAO, _deposit(daily_spend_cap=RAO), ["cap, 1 gamma, instead of 2 gamma"])],
+        ids=["new", "same-terms", "a-cap", "tighter-cap"],
     )  # fmt: skip
     @pytest.mark.asyncio
-    async def test_move_warns_when_the_destination_has_other_terms(self, destination, warned):
+    async def test_move_warns_when_the_destination_has_a_tighter_cap(
+        self, origin, destination, warned
+    ):
         sub = FakeSubstrate()
-        sub.seed("SubtensorModule", "GammaDeposits", [1, ALICE_HOT], _deposit(balance=2 * RAO))
+        sub.seed(
+            "SubtensorModule",
+            "GammaDeposits",
+            [1, ALICE_HOT],
+            _deposit(balance=2 * RAO, daily_spend_cap=origin),
+        )
         sub.seed("SubtensorModule", "GammaDeposits", [1, BOB_HOT], destination)
         warnings = await build("move_gamma", {**MOVE, "amount_gamma": 1}).warnings(sub, SIGNER)
         assert len(warnings) == len(warned)
         assert all(text in warning for text, warning in zip(warned, warnings))
+
+    @pytest.mark.parametrize(
+        ("origin", "destination", "blocked"),
+        [(RAO, None, "has no daily spend cap, looser than the origin's 1 gamma"),
+         (RAO, 2 * RAO, "a daily spend cap of 2 gamma, looser than the origin's 1 gamma"),
+         (0, RAO, "a daily spend cap of 1 gamma, looser than the origin's 0 gamma"),
+         (RAO, RAO, None), (RAO, 0, None), (None, None, None), (None, RAO, None)],
+        ids=["no-cap", "looser", "from-paused", "same", "tighter", "no-caps", "from-no-cap"],
+    )  # fmt: skip
+    @pytest.mark.asyncio
+    async def test_move_puts_gamma_under_no_looser_cap(self, origin, destination, blocked):
+        sub = FakeSubstrate()
+        sub.seed(
+            "SubtensorModule",
+            "GammaDeposits",
+            [1, ALICE_HOT],
+            _deposit(balance=2 * RAO, daily_spend_cap=origin),
+        )
+        sub.seed(
+            "SubtensorModule", "GammaDeposits", [1, BOB_HOT], _deposit(daily_spend_cap=destination)
+        )
+        intent = build("move_gamma", {**MOVE, "amount_gamma": 1})
+        blocks = await intent.blocks(sub, SIGNER)
+        assert [blocked in block for block in blocks] == ([True] if blocked else [])
+        if blocked:
+            assert await intent.warnings(sub, SIGNER) == []
 
     @pytest.mark.parametrize(
         ("listed", "balance", "spendable", "amount", "blocked"),
@@ -660,7 +694,7 @@ class TestDepositPreviews:
          ({"destination_hotkey_ss58": ALICE}, True),
          ({"dest_coldkey_ss58": SIGNER}, True)],
         ids=["balance", "short", "own-deposit", "foreign-deposit", "receivers-deposit",
-             "not-receivers-deposit", "opens-deposit", "hotkey-owned-by-another", "same"],
+             "not-receivers-deposit", "opens-deposit", "hotkey-owned-by-another", "own-coldkey"],
     )  # fmt: skip
     @pytest.mark.asyncio
     async def test_transfer_sends_from_own_and_to_the_receivers(self, args, blocked):
@@ -682,6 +716,7 @@ class TestDepositPreviews:
         source = DEPOSIT if op == "withdraw_gamma" else {**TRANSFER, "origin_hotkey_ss58": BOB_HOT}
         warnings = await build(op, {**source, "amount_gamma": amount}).warnings(sub, SIGNER)
         assert ("closes it and drops its daily spend cap" in " ".join(warnings)) is (amount == 1)
+        assert not await build(op, {**source, "amount_gamma": 1}).warnings(sub, BOB)
 
     @pytest.mark.parametrize(
         ("op", "amount"),

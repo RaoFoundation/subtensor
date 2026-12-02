@@ -4215,6 +4215,15 @@ mod pallet_benchmarks {
             1_000_000_000,
             None,
         );
+        // The destination's swap reservation has run out, so the call clears it.
+        let announcer: T::AccountId = account("gamma_announcer", 0, 1);
+        let hash: T::Hash = <T as frame_system::Config>::Hashing::hash_of(&destination);
+        ColdkeySwapAnnouncements::<T>::insert(&announcer, (BlockNumberFor::<T>::zero(), hash));
+        ColdkeySwapDestinationReservations::<T>::insert(&destination, &announcer);
+        ColdkeySwapReservedDestination::<T>::insert(&announcer, &destination);
+        frame_system::Pallet::<T>::set_block_number(
+            ColdkeySwapReannouncementDelay::<T>::get() + 1u32.into(),
+        );
         let to: T::AccountId = account("gamma_to", 0, 1);
         let amount = GammaBalance::from(1_000_000_000_u64);
 
@@ -4233,6 +4242,9 @@ mod pallet_benchmarks {
             GammaDeposits::<T>::get(netuid, &to).map(|deposit| deposit.balance),
             Some(amount)
         );
+        assert!(!ColdkeySwapDestinationReservations::<T>::contains_key(
+            &destination
+        ));
     }
 
     #[benchmark]

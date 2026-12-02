@@ -487,7 +487,7 @@ fn test_swap_coldkey_bounded_and_priced_per_position() {
                     registration_queue_scan: 0,
                     gamma_deposits: 0,
                     destination_gamma_deposits: 0,
-                    destination_has_gamma_balance: false,
+                    destination_has_funds: false,
                     destination_has_non_balance_policy_protection: false,
                     destination_rejects_unsolicited_policy_import: false,
                 }
