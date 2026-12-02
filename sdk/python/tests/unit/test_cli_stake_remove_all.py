@@ -850,8 +850,11 @@ def test_locked_stake_stays_put_and_the_rest_of_the_wallet_exits(
     ]
     # The lock is cold_b's: another wallet on the same subnet still exits.
     assert exits_by_wallet(submits)["cold_c"] == [(hotkey(wallet_dir, "cold_c"), 80)]
-    assert "leaving 1 position(s) alone that cannot leave in full: cold_b on subnet 80" in plain(
-        result.output
+    output = plain(result.output)
+    assert "leaving 1 position(s) alone that cannot leave in full: cold_b on subnet 80" in output
+    assert (
+        "btcli stake remove --proxy-for self -w WALLET --hotkey H --netuid N --amount-alpha A"
+        in output
     )
 
 
@@ -1033,7 +1036,9 @@ def test_a_failed_wallet_does_not_stop_the_others(fake, positions, submits):
     assert "unstaked: cold_c" in output
     assert "failed: cold_b. Check `btcli stake list --all` before retrying" in output
     assert "your original arguments (including any `--exclude` flags)" in output
-    assert "btcli stake remove -w FAILED_WALLET --hotkey H --netuid N --all" in output
+    assert "btcli stake remove --proxy-for self -w FAILED_WALLET --hotkey H --netuid N --all" in (
+        output
+    )
     assert "re-running `btcli stake remove --all --all-wallets`" not in output
     assert "a failed submission can still land" in output
 
