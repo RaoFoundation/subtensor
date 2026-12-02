@@ -822,20 +822,32 @@ fn ready_to_pay_stakers(forget_lending: bool) -> (NetUid, [U256; 3], DissolveCle
     (netuid, stakers, status)
 }
 
-/// The weight the cleanup reserves for one payout transfer.
-fn payout_transfer_weight() -> Weight {
-    <Test as frame_system::Config>::DbWeight::get().reads_writes(11, 3)
+/// The TAO transfers `who` received in the events of this block, in rao.
+fn transfers_to(who: &U256) -> Vec<u64> {
+    System::events()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            RuntimeEvent::Balances(pallet_balances::Event::Transfer { to, amount, .. })
+                if to == *who =>
+            {
+                Some(amount.to_u64())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
-// The chunk that pays the stakers takes the weight of the shorts' payments from its meter
-// before it accepts a staker: one more transfer per coldkey, and the progress entry. The
-// lookup of the settled total is charged in both cases.
+// The shorts' payments add no transfer to the chunk that pays the stakers: each coldkey gets
+// its pot share and its share of the payments in the one transfer the walk reserves for it.
+// The chunk takes from its meter what the payments do add, the progress entry, before it
+// accepts a staker. The lookup of the settled total is charged in both cases.
 #[test]
-fn the_payout_of_the_shorts_payments_is_budgeted_with_the_pot_payout() {
-    let consumed = |forget_lending: bool| {
-        let mut consumed = Weight::zero();
+fn the_shorts_payments_ride_on_the_pot_transfer_of_each_coldkey() {
+    let run = |forget_lending: bool| {
+        let mut out = (Weight::zero(), Vec::new());
         new_test_ext().execute_with(|| {
-            let (netuid, _, mut status) = ready_to_pay_stakers(forget_lending);
+            let (netuid, stakers, mut status) = ready_to_pay_stakers(forget_lending);
+            System::reset_events();
             let mut meter = WeightMeter::new();
             let (done, _) = SubtensorModule::destroy_alpha_in_out_stakes_settle_stakes(
                 netuid,
@@ -844,17 +856,22 @@ fn the_payout_of_the_shorts_payments_is_budgeted_with_the_pot_payout() {
                 &mut status,
             );
             assert!(done);
-            consumed = meter.consumed();
+            out = (
+                meter.consumed(),
+                stakers.iter().map(transfers_to).collect::<Vec<_>>(),
+            );
         });
-        consumed
+        out
     };
     let db = <Test as frame_system::Config>::DbWeight::get();
-    let with_lending = consumed(false);
-    let without = consumed(true);
-    assert_eq!(
-        with_lending,
-        without + payout_transfer_weight() * 3 + db.reads_writes(1, 1)
-    );
+    let (with_lending, paid_with) = run(false);
+    let (without, paid_without) = run(true);
+    assert_eq!(with_lending, without + db.reads_writes(1, 1));
+    for (with, without) in paid_with.iter().zip(&paid_without) {
+        // One transfer per coldkey in both cases, and a larger one with the payments.
+        assert_eq!((with.len(), without.len()), (1, 1));
+        assert!(with[0] > without[0]);
+    }
 }
 
 // A meter that cannot take the lookup of the settled total, or the progress entry, pays
@@ -882,14 +899,14 @@ fn a_chunk_that_cannot_budget_the_settlement_payout_does_nothing() {
     });
 }
 
-// With a meter that fits the walk and one transfer per coldkey, but not the second transfer
-// of the shorts' payments, the chunk stops early and the next chunks pay the rest: each
-// staker is paid as with an unlimited meter, exactly once.
+// With a meter that does not fit the whole walk, the chunk stops early and the next chunks
+// pay the rest: each staker is paid as with an unlimited meter, exactly once.
 #[test]
 fn a_tight_meter_spreads_the_settlement_payout_over_chunks() {
     let payouts = |limit: Option<Weight>| {
         let mut paid = Vec::new();
         let mut chunks = 0u32;
+        let mut largest = Weight::zero();
         new_test_ext().execute_with(|| {
             let (netuid, stakers, mut status) = ready_to_pay_stakers(false);
             let before: Vec<u64> = stakers.iter().map(balance).collect();
@@ -904,6 +921,7 @@ fn a_tight_meter_spreads_the_settlement_payout_over_chunks() {
                     cursor,
                     &mut status,
                 );
+                largest = largest.max(meter.consumed());
                 if done {
                     break;
                 }
@@ -918,16 +936,57 @@ fn a_tight_meter_spreads_the_settlement_payout_over_chunks() {
             let (paid_out, _) = DissolutionSettlementProgress::<Test>::get(netuid);
             assert!(settled > 0 && paid_out <= settled && settled - paid_out <= 3);
         });
-        (paid, chunks)
+        (paid, chunks, largest)
     };
-    let (unlimited, one_chunk) = payouts(None);
+    let (unlimited, one_chunk, whole) = payouts(None);
     assert_eq!(one_chunk, 1);
-    // Room for the overheads, the walk and four transfers: two coldkeys with both payouts.
-    let db = <Test as frame_system::Config>::DbWeight::get();
-    let tight = db.reads_writes(40, 8) + payout_transfer_weight() * 4;
-    let (chunked, chunks) = payouts(Some(tight));
+    // Six tenths of what the whole walk takes: not enough for the three stakers.
+    let tight = Weight::from_parts(whole.ref_time() * 6 / 10, u64::MAX);
+    let (chunked, chunks, largest) = payouts(Some(tight));
     assert!(chunks > 1, "{chunks}");
+    assert!(largest.all_lte(tight));
     assert_eq!(chunked, unlimited);
+}
+
+// A pot share below the existential deposit cannot be credited to an account that does not
+// exist: with no lending, such a staker gets nothing from the pot. With a short on the subnet
+// it gets its share of the short's payment and, as before, nothing from the pot: the pot
+// share does not ride on the larger transfer.
+#[test]
+fn a_pot_share_that_cannot_land_alone_is_not_carried_by_the_settlement_share() {
+    let run = |forget_lending: bool| {
+        let mut out = (Vec::new(), 0u64);
+        new_test_ext().execute_with(|| {
+            let (netuid, stakers, mut status) = ready_to_pay_stakers(forget_lending);
+            // A pot of 900 rao: every pot share is below the existential deposit.
+            pallet_subtensor::SubnetTAO::<Test>::insert(netuid, TaoBalance::from(900));
+            // The stakers' accounts do not exist.
+            for who in &stakers {
+                assert_ok!(SubtensorModule::transfer_tao(
+                    who,
+                    &U256::from(99_999),
+                    TaoBalance::from(balance(who))
+                ));
+                assert_eq!(balance(who), 0);
+            }
+            let (done, _) = SubtensorModule::destroy_alpha_in_out_stakes_settle_stakes(
+                netuid,
+                &mut WeightMeter::new(),
+                None,
+                &mut status,
+            );
+            assert!(done);
+            let (paid_out, _) = DissolutionSettlementProgress::<Test>::get(netuid);
+            out = (stakers.iter().map(balance).collect(), paid_out);
+        });
+        out
+    };
+    let (without, nothing_paid) = run(true);
+    assert_eq!((without, nothing_paid), (vec![0, 0, 0], 0));
+    let (with, paid_out) = run(false);
+    // Each staker holds its share of the short's payment, and none of the 900 rao of the pot.
+    assert!(with.iter().all(|got| *got > EXISTENTIAL_DEPOSIT));
+    assert_eq!(with.iter().sum::<u64>(), paid_out);
 }
 
 #[test]
