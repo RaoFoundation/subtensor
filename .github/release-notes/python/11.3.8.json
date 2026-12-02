@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.8"},
+    {"name": "bittensor-core", "version": "0.1.15"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v498-upgrade/page.tsx",
+  "public_path": "/releases/v498-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.8 adds the top-level btcli overview command listing per-UID stake, incentive, emission, dividends, validator permit, and last-update age across local and owned hotkeys at a single pinned block, with --all, --netuid, and --json support. It also fixes bidirectional terminal reordering caused by right-to-left subnet token symbols across stake, conviction, and metagraph views, preserves subnet 90's Ogham symbol, and normalizes untrusted subnet names to single-line terminal text. Bittensor-core 0.1.15 is a version-only companion release for the paired Python release train."
+}

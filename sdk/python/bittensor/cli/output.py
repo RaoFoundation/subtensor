@@ -144,6 +144,28 @@ def _bidi_isolate(symbol: str) -> str:
     return symbol
 
 
+# Bidi format controls (LRE/RLE/PDF/LRO/RLO/LRI/RLI/FSI/PDI/LRM/RLM/ALM) that
+# untrusted on-chain names must not inject into terminal output.
+_BIDI_CONTROLS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
+def _single_line_text(text: str, *, escape_bidi: bool = True) -> str:
+    """Normalize text to a single terminal line: escape line breaks, C0/C1
+    control characters, and (by default) bidi format overrides while preserving
+    ordinary printable Unicode text."""
+    out: list[str] = []
+    changed = False
+    for ch in text:
+        if unicodedata.category(ch) in ("Cc", "Zl", "Zp") or (escape_bidi and ch in _BIDI_CONTROLS):
+            out.append(ch.encode("unicode_escape").decode("ascii"))
+            changed = True
+        else:
+            out.append(ch)
+    return "".join(out) if changed else text
+
+
 def _isolate_balance_unit(text: str) -> str:
     """Wrap a formatted balance string containing an RTL currency unit in
     left-to-right marks (``\\u200e...\\u200e``) so bidi terminals cannot flip
@@ -425,7 +447,10 @@ class Output:
         name = self.subnet_names.get(netuid)
         if name:
             name_style = "dim italic"
-            out.append(f" ({name})", style=f"{name_style} link {url}" if url else name_style)
+            out.append(
+                f" ({_single_line_text(name)})",
+                style=f"{name_style} link {url}" if url else name_style,
+            )
         if symbol:
             out.append(f" {_bidi_isolate(self.unit(netuid))}", style="dim")
         return out
@@ -1217,34 +1242,34 @@ class Output:
             self._out.print("  [dim]none[/dim]")
             return
         right_align = right_align or set()
-        cells = [[str(cell) for cell in row] for row in rows]
+        cells = [[_single_line_text(str(cell), escape_bidi=False) for cell in row] for row in rows]
         widths = [
-            max(len(columns[i]), max(len(row[i]) for row in cells)) for i in range(len(columns))
+            max(cell_len(columns[i]), max(cell_len(row[i]) for row in cells))
+            for i in range(len(columns))
         ]
         self._out.print()
         header = Text("  ", overflow="ignore", no_wrap=True)
         for i, name in enumerate(columns):
-            header.append(
-                name.rjust(widths[i]) if i in right_align else name.ljust(widths[i]),
-                style=STYLE_KEY,
-            )
+            pad = " " * (widths[i] - cell_len(name))
+            header.append(f"{pad}{name}" if i in right_align else f"{name}{pad}", style=STYLE_KEY)
             header.append("  ")
         self._out.print(header, soft_wrap=True)
         for row in cells:
             line = Text("  ", overflow="ignore", no_wrap=True)
             for i, cell in enumerate(row):
-                padded = cell.rjust(widths[i]) if i in right_align else cell.ljust(widths[i])
+                pad = " " * (widths[i] - cell_len(cell))
+                padded = f"{pad}{cell}" if i in right_align else f"{cell}{pad}"
                 style = _value_style(columns[i], cell)
                 name_url = self._row_name_url(columns, row, i)
                 if name_url:
                     # Link the visible name only, not the alignment padding.
                     link_style = f"{style} link {name_url}" if style else f"link {name_url}"
                     if i in right_align:
-                        line.append(padded[: len(padded) - len(cell)], style=style)
+                        line.append(pad, style=style)
                         line.append(cell, style=link_style)
                     else:
                         line.append(cell, style=link_style)
-                        line.append(padded[len(cell) :], style=style)
+                        line.append(pad, style=style)
                 else:
                     line.append_text(
                         self._linked_text(padded, style, _address_kind_for_key(columns[i]))
