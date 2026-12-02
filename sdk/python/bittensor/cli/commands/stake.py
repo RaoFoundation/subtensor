@@ -34,6 +34,7 @@ from ..helpers import (
 from ..prompt import fill_missing, interactive
 from ..stake_exit import mount_stake_exit_commands
 from ..stake_picker import stake_source_spec
+from ..stake_sweep import stake_remove_command
 from ..tx import intent_command
 
 app = typer.Typer(
@@ -50,9 +51,11 @@ _NETUID_HELP = "Numeric identifier of the subnet the command operates on."
 
 # The btcli-familiar verbs, mounted here as aliases of the generated intent
 # commands (`tx add-stake` etc.) so both spellings stay in sync for free.
+# `remove` wraps its generated command to add the multi-wallet `--all` sweep
+# (stake_sweep.py); its single-position form is the generated command itself.
+app.command("remove", rich_help_panel=PANEL_MOVE)(stake_remove_command())
 for _alias, _op in (
     ("add", "add_stake"),
-    ("remove", "remove_stake"),
     ("move", "move_stake"),
     ("move-swap", "move_swap_stake"),
     ("transfer", "transfer_stake"),
