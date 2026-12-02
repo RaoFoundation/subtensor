@@ -406,8 +406,8 @@ def _explain_left_alone(out: Output, plan: _Plan, minimum: float, include_small:
         out.message(
             f"leaving {len(plan.locked)} position(s) alone that cannot leave in full: {where} "
             "(conviction lock, miner collateral or a dissolving subnet). "
-            "`btcli query stake-availability` shows the free part; unstake it with "
-            "`btcli stake remove --hotkey H --netuid N --amount-alpha A`"
+            "`btcli query stake-availability -w WALLET --netuid N` shows the free part; "
+            "unstake it with `btcli stake remove -w WALLET --hotkey H --netuid N --amount-alpha A`"
         )
 
 
@@ -591,7 +591,7 @@ def _report(out: Output, outcome: dict[str, list[str]], dry_run: bool) -> None:
             "(a failed submission can still land); re-running the same command with "
             "your original arguments (including any `--exclude` flags) only touches "
             "what is still staked. A position that keeps failing can exit alone: "
-            "`btcli stake remove --hotkey H --netuid N --all`."
+            "`btcli stake remove -w FAILED_WALLET --hotkey H --netuid N --all`."
         )
 
 

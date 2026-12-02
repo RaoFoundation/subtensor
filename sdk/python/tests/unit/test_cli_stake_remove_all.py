@@ -1033,6 +1033,7 @@ def test_a_failed_wallet_does_not_stop_the_others(fake, positions, submits):
     assert "unstaked: cold_c" in output
     assert "failed: cold_b. Check `btcli stake list --all` before retrying" in output
     assert "your original arguments (including any `--exclude` flags)" in output
+    assert "btcli stake remove -w FAILED_WALLET --hotkey H --netuid N --all" in output
     assert "re-running `btcli stake remove --all --all-wallets`" not in output
     assert "a failed submission can still land" in output
 
