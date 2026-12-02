@@ -69,7 +69,8 @@ export default function Page() {
             </li>
             <li>
               <strong>Deregistration.</strong> When the subnet is dissolved, each short pays the
-              value of its debt to the stakers of the subnet and gets the rest back.
+              value of its debt at the moving price of the subnet to the stakers of the subnet and
+              gets the rest back.
             </li>
           </ul>
           <p>
@@ -79,17 +80,18 @@ export default function Page() {
           </p>
         </section>
 
-        <section className={styles.section} id='slow-price'>
-          <h2 className={styles.subtitle}>The slow price</h2>
+        <section className={styles.section} id='prices'>
+          <h2 className={styles.subtitle}>Prices</h2>
           <p>
-            Each subnet has a new stored value, <code>SubnetSlowPrice</code>. It is a moving average
-            of the pool price with a time constant of seven days. A migration sets it for each live
-            subnet from the moving price of that subnet. Only lending reads the slow price. Emission
-            and the choice of the subnet to deregister do not change.
+            The release adds no price average. Inside lending, the price is the spot price of the
+            subnet pool. The size and the cover of a new short use the price before the sale of the
+            short. Interest is counted for each block at the price of that block, so a price move
+            that lasts one block changes the interest of one block.
           </p>
           <p>
-            Root can set the time constant with <code>sudo_set_slow_price_time_constant</code>, from
-            one day to 90 days.
+            A dissolution settles the shorts at the moving price of the subnet, the same price that
+            ranks subnets for deregistration. Emission and the choice of the subnet to deregister do
+            not change.
           </p>
         </section>
 
@@ -98,8 +100,8 @@ export default function Page() {
           <ul>
             <li>
               New calls: <code>Lending.open_short</code>, <code>Lending.add_collateral</code>,{' '}
-              <code>Lending.close_short</code>, four root calls of the <code>Lending</code> pallet,
-              and <code>AdminUtils.sudo_set_slow_price_time_constant</code>.
+              <code>Lending.close_short</code>, and four root calls of the <code>Lending</code>{' '}
+              pallet.
             </li>
             <li>
               New runtime API: <code>LendingRuntimeApi</code>, with the parameters, the market of a

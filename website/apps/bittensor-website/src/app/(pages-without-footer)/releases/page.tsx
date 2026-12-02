@@ -27,8 +27,8 @@ const releases: Release[] = [
     date: 'Proposed',
     title: 'Shorts-Only Lending',
     summary:
-      'Adds the Lending pallet for synthetic shorts of subnet alpha, off until root enables it, ' +
-      'and the slow price that it reads. Python SDK 11.3.9 ships the bindings for spec 501.',
+      'Adds the Lending pallet for synthetic shorts of subnet alpha, off until root enables it. ' +
+      'It adds no price average. Python SDK 11.3.9 ships the bindings for spec 501.',
     href: '/releases/v501-upgrade',
   },
   {
