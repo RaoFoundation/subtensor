@@ -662,10 +662,10 @@ function QuoteBox({
             {minimum} {trade.receiveUnit}
           </Row>
           <Row label='Route'>{trade.route}</Row>
-          <Row label='Bridge fee'>None: the protocol pays to carry the order.</Row>
+          <Row label='Bridge fee'>None</Row>
           <p className={styles.note}>
-            If the price moves past the minimum, the order is undone and you get back exactly what
-            you paid.
+            The protocol pays to carry the order. If the price moves past the minimum, the order is
+            undone and you get back exactly what you paid.
           </p>
         </div>
       );
