@@ -2,7 +2,9 @@
 //!
 //! Gamma is held in [`GammaDeposits`], one per `(netuid, hotkey)`, owned by a coldkey and
 //! spent by its hotkey at services listed on the subnet; [`GammaSpent`] totals what each hotkey
-//! has spent at each service. [`ColdkeyGammaHotkeys`] indexes a coldkey's deposits per subnet so
+//! has spent at each service, and [`GammaSpentByPayer`] totals the same by payer, together with
+//! what the payers of other chains spent through a bridge. [`ColdkeyGammaHotkeys`] indexes a
+//! coldkey's deposits per subnet so
 //! coldkey swaps move them in a bounded walk. [`GammaBalances`] holds a coldkey's gamma on no
 //! hotkey: it is sent between coldkeys and deposited at a hotkey to be spent.
 
@@ -12,7 +14,7 @@ use sp_runtime::ArithmeticError;
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance,
-    rails::{BridgedPayment, SpenderKind},
+    rails::{BridgedPayment, OriginChain, Payer, SpenderKind},
 };
 use subtensor_swap_interface::SwapHandler;
 
@@ -587,6 +589,11 @@ impl<T: Config> Pallet<T> {
 
     /// Burns `amount` from the signer's deposit on `netuid` and adds it to what the signer has
     /// spent at `service`.
+    ///
+    /// The spend is on record twice, in both forms that a service may read: by hotkey
+    /// ([`GammaSpent`], the event `GammaSpent`) and by payer ([`GammaSpentByPayer`], the
+    /// event `GammaSpentV2`), where the payer is the hotkey. A service reads one of the
+    /// two for a hotkey, never both.
     pub fn do_spend_gamma(
         origin: OriginFor<T>,
         service: T::AccountId,
@@ -598,6 +605,19 @@ impl<T: Config> Pallet<T> {
         GammaDeposits::<T>::insert(netuid, &hotkey, deposit);
         GammaSpent::<T>::mutate((netuid, &service, &hotkey), |spent| {
             *spent = spent.saturating_add(amount)
+        });
+        let payer = Payer::Ss58(hotkey.clone());
+        GammaSpentByPayer::<T>::mutate((netuid, &service, &payer), |spent| {
+            *spent = spent.saturating_add(amount)
+        });
+        Self::deposit_event(Event::GammaSpentV2 {
+            netuid,
+            service: service.clone(),
+            payer,
+            origin_chain: OriginChain::Bittensor,
+            spender_kind: SpenderKind::Hotkey,
+            amount,
+            origin_nonce: None,
         });
         Self::deposit_event(Event::GammaSpent {
             netuid,

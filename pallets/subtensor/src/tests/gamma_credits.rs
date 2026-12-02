@@ -7,7 +7,7 @@ use subtensor_runtime_common::{
     rails::{BridgedPayment, OriginChain, Payer, SpenderKind},
 };
 
-use super::gamma::{GAMMA, TAO, gamma_subnet};
+use super::gamma::{GAMMA, TAO, gamma_subnet, mint, spend as spend_gamma};
 use super::mock::*;
 use crate::*;
 
@@ -15,13 +15,26 @@ use crate::*;
 const FUNDER: u64 = 8_000;
 /// The service that `gamma_subnet` lists.
 const SERVICE: u64 = 7_000;
-/// Base.
-const CHAIN: OriginChain = OriginChain::Evm(8453);
+/// A coldkey and a hotkey of its own, with a deposit of gamma once it mints.
+const COLDKEY: u64 = 3;
+const HOTKEY: u64 = 4;
+/// Base, and its EIP-155 chain id.
+const BASE: u64 = 8453;
+const CHAIN: OriginChain = OriginChain::Evm(BASE);
 /// 400 dollars per TAO, as `gamma_subnet` feeds.
 const PRICE: u64 = 400 * GAMMA;
 
+/// The address of `byte` on the chain `chain_id`.
+fn payer_on(chain_id: u64, byte: u8) -> Payer<U256> {
+    Payer::Evm {
+        chain_id,
+        address: H160::repeat_byte(byte),
+    }
+}
+
+/// The address of `byte` on Base.
 fn payer(byte: u8) -> Payer<U256> {
-    Payer::Evm(H160::repeat_byte(byte))
+    payer_on(BASE, byte)
 }
 
 fn payment(byte: u8, origin_nonce: u64) -> BridgedPayment<U256> {
@@ -32,8 +45,12 @@ fn payment(byte: u8, origin_nonce: u64) -> BridgedPayment<U256> {
     }
 }
 
+fn spent_by(netuid: NetUid, service: u64, payer: Payer<U256>) -> GammaBalance {
+    GammaSpentByPayer::<Test>::get((netuid, U256::from(service), payer))
+}
+
 fn spent(netuid: NetUid, service: u64, byte: u8) -> GammaBalance {
-    GammaSpentByPayer::<Test>::get((netuid, U256::from(service), payer(byte)))
+    spent_by(netuid, service, payer(byte))
 }
 
 /// Spends `tao` from a freshly funded `FUNDER` at `SERVICE` for the payer `byte`.
@@ -86,8 +103,10 @@ fn spending_tao_at_a_service_burns_alpha_and_credits_the_payer() {
         // The payer's total at the service grew by it; the hotkey map is untouched.
         assert_eq!(spent(netuid, SERVICE, 1), gamma);
         assert_eq!(GammaSpent::<Test>::iter_prefix((netuid,)).count(), 0);
-        System::assert_has_event(
-            Event::GammaSpentV2 {
+        // A payer of another chain has the payer form of the event alone: no hotkey spent.
+        assert_eq!(
+            spend_events(),
+            vec![Event::GammaSpentV2 {
                 netuid,
                 service: U256::from(SERVICE),
                 payer: payer(1),
@@ -95,9 +114,81 @@ fn spending_tao_at_a_service_burns_alpha_and_credits_the_payer() {
                 spender_kind: SpenderKind::Bridge { chain: CHAIN },
                 amount: gamma,
                 origin_nonce: Some(7),
-            }
-            .into(),
+            }]
         );
+    });
+}
+
+/// The events of spends, in both forms, in the order they were emitted.
+fn spend_events() -> Vec<Event<Test>> {
+    System::events()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            RuntimeEvent::SubtensorModule(
+                event @ (Event::GammaSpent { .. } | Event::GammaSpentV2 { .. }),
+            ) => Some(event),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A hotkey's own spend is on record in both forms: by hotkey, as it was before payers of
+/// other chains, and by payer, with the hotkey as the payer.
+#[test]
+fn a_hotkeys_spend_is_on_record_by_hotkey_and_by_payer() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let (hotkey, service) = (U256::from(HOTKEY), U256::from(SERVICE));
+        mint(netuid, COLDKEY, HOTKEY, TAO);
+        System::reset_events();
+
+        for _ in 0..2 {
+            assert_ok!(spend_gamma(netuid, HOTKEY, GAMMA));
+        }
+
+        // Both totals hold what the hotkey spent.
+        let total = GammaBalance::from(2 * GAMMA);
+        assert_eq!(GammaSpent::<Test>::get((netuid, service, hotkey)), total);
+        assert_eq!(spent_by(netuid, SERVICE, Payer::Ss58(hotkey)), total);
+        // Each spend emits both events: the payer form, then the hotkey form.
+        let by_payer = Event::GammaSpentV2 {
+            netuid,
+            service,
+            payer: Payer::Ss58(hotkey),
+            origin_chain: OriginChain::Bittensor,
+            spender_kind: SpenderKind::Hotkey,
+            amount: GAMMA.into(),
+            origin_nonce: None,
+        };
+        let by_hotkey = Event::GammaSpent {
+            netuid,
+            hotkey,
+            service,
+            amount: GAMMA.into(),
+        };
+        assert_eq!(
+            spend_events(),
+            vec![by_payer.clone(), by_hotkey.clone(), by_payer, by_hotkey]
+        );
+    });
+}
+
+/// A spend that fails leaves neither total and no event.
+#[test]
+fn a_hotkeys_spend_that_fails_is_on_record_nowhere() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        System::reset_events();
+
+        // The hotkey has no deposit.
+        assert_noop!(
+            spend_gamma(netuid, HOTKEY, GAMMA),
+            Error::<Test>::GammaDepositDoesNotExist
+        );
+
+        assert_eq!(GammaSpent::<Test>::iter_prefix((netuid,)).count(), 0);
+        assert_eq!(GammaSpentByPayer::<Test>::iter_prefix((netuid,)).count(), 0);
+        assert!(spend_events().is_empty());
     });
 }
 
@@ -196,7 +287,8 @@ fn totals_grow_per_payer_and_service() {
         assert_eq!(spent(netuid, SERVICE, 1), first + second);
         assert_eq!(spent(netuid, SERVICE, 2), other);
         assert_eq!(spent(netuid, SERVICE + 1, 1), GammaBalance::from(0));
-        // The same address on another chain is the same payer.
+        // The same address on another chain is another payer: a contract wallet there may
+        // be someone else's.
         add_balance_to_coldkey_account(&U256::from(FUNDER), TaoBalance::from(5 * TAO));
         let (_, _, ethereum) = SubtensorModule::do_spend_tao_at_service(
             &U256::from(FUNDER),
@@ -205,13 +297,19 @@ fn totals_grow_per_payer_and_service() {
             (5 * TAO).into(),
             u64::MAX,
             BridgedPayment {
-                payer: payer(1),
+                payer: payer_on(1, 1),
                 origin_chain: OriginChain::Evm(1),
                 origin_nonce: 0,
             },
         )
         .unwrap();
-        assert_eq!(spent(netuid, SERVICE, 1), first + second + ethereum);
+        assert_eq!(spent(netuid, SERVICE, 1), first + second);
+        assert_eq!(spent_by(netuid, SERVICE, payer_on(1, 1)), ethereum);
+        // And a hotkey is a payer of its own, whatever its bytes.
+        assert_eq!(
+            spent_by(netuid, SERVICE, Payer::Ss58(U256::from(1))),
+            GammaBalance::from(0)
+        );
     });
 }
 

@@ -218,7 +218,10 @@ fn a_dissolved_subnet_pays_the_vaults_stake_to_the_vault_in_tao() {
 fn a_spend_for_a_bridged_payer_goes_through_the_credits_path() {
     new_test_ext(1).execute_with(|| {
         let netuid = gamma_subnet();
-        let payer = Payer::Evm(H160::repeat_byte(0xAB));
+        let payer = Payer::Evm {
+            chain_id: 8453,
+            address: H160::repeat_byte(0xAB),
+        };
         fund_vault(5 * TAO);
 
         let (alpha, gamma) = <Staking as RailsStaking<U256>>::spend_at_service(

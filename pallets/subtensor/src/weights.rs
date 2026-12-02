@@ -39,7 +39,7 @@ pub trait WeightInfo {
     // Reference CI replaces these fallback aliases before release.
     fn pow_register() -> Weight { Self::register() }
     fn check_pow_registration() -> Weight { Self::register() }
-    fn spend_gamma() -> Weight { Self::move_gamma() }
+    fn spend_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(1, 1)) }
     fn deposit_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads(1)) }
     fn withdraw_gamma() -> Weight { Self::move_gamma() }
     fn transfer_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(10, 3)) }

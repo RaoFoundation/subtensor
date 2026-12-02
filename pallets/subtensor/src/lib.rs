@@ -4267,7 +4267,8 @@ pub mod pallet {
     >;
 
     /// NMAP ( netuid, service, hotkey ) --> gamma | The gamma the hotkey has spent at the
-    /// service on the subnet.
+    /// service on the subnet. [`GammaSpentByPayer`] holds the same total under the hotkey
+    /// as a payer.
     #[pallet::storage]
     pub type GammaSpent<T: Config> = StorageNMap<
         _,
@@ -4293,8 +4294,10 @@ pub mod pallet {
     >;
 
     /// NMAP ( netuid, service, payer ) --> gamma | The gamma a payer has spent at the service
-    /// on the subnet through a bridge. The payer is the identity that paid on its own chain;
-    /// the service credits it by the growth of this total.
+    /// on the subnet. The payer is a hotkey that spent from its deposit, or the identity
+    /// that paid on another chain through a bridge: that chain and the address there, never
+    /// the address alone. The service credits a payer by the growth of this total. What a
+    /// hotkey spends is also in [`GammaSpent`], with the same total.
     #[pallet::storage]
     pub type GammaSpentByPayer<T: Config> = StorageNMap<
         _,

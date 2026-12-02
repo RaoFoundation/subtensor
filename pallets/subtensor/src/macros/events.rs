@@ -1003,7 +1003,8 @@ mod events {
             /// The new cap; `None` is no cap.
             daily_spend_cap: Option<GammaBalance>,
         },
-        /// A hotkey spent gamma from its deposit at a service; the gamma is burned.
+        /// A hotkey spent gamma from its deposit at a service; the gamma is burned. Every
+        /// such spend also emits `GammaSpentV2`, which names the hotkey as the payer.
         GammaSpent {
             /// Subnet of the deposit and the service.
             netuid: NetUid,
@@ -1126,14 +1127,17 @@ mod events {
             /// Gamma sent.
             amount: GammaBalance,
         },
-        /// A payer spent gamma at a service through a bridge; the gamma is burned. The
-        /// service credits the payer by the growth of `GammaSpentByPayer`, not by this event.
+        /// A payer spent gamma at a service; the gamma is burned. The payer is a hotkey
+        /// that spent from its deposit, which also emits `GammaSpent`, or an identity of
+        /// another chain that paid through a bridge, which emits this event alone. The
+        /// service credits the payer by the growth of `GammaSpentByPayer`, not by this
+        /// event.
         GammaSpentV2 {
             /// Subnet of the service.
             netuid: NetUid,
             /// Hotkey of the service.
             service: T::AccountId,
-            /// The identity that paid on its own chain.
+            /// Who paid: a hotkey, or a chain and the address that paid there.
             payer: Payer<T::AccountId>,
             /// The chain the payment was authorized on.
             origin_chain: OriginChain,
@@ -1141,7 +1145,8 @@ mod events {
             spender_kind: SpenderKind,
             /// Gamma spent.
             amount: GammaBalance,
-            /// The bridge's sequence number of the payment on its origin chain.
+            /// The bridge's sequence number of the payment on its origin chain. `None`
+            /// for a hotkey's own spend.
             origin_nonce: Option<u64>,
         },
     }
