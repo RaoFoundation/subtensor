@@ -899,6 +899,57 @@ def test_miner_collateral_pins_its_own_hotkey(fake, positions, submits, wallet_d
     assert exits_by_wallet(submits)["cold_b"] == [(BOB_HOT, 5)]
 
 
+def test_root_unlock_hold_keeps_immature_root_and_exits_other_positions(
+    fake, positions, submits, wallet_dir
+):
+    """A root position still inside RootStakeUnlockInterval stays put even when
+    available == total, so it does not roll back unrelated exits in the batch."""
+    cold_b = coldkey(wallet_dir, "cold_b")
+    positions[cold_b] = [
+        (hotkey(wallet_dir, "cold_b"), 5, 30.0),  # eligible non-root
+        (ALICE_HOT, 0, 0.5),  # immature root: block 100 - 70 = 30 < 50
+        (BOB_HOT, 0, 0.25),  # aged root: block 100 - 20 = 80 >= 50
+    ]
+    lock_stake(fake, positions, {})  # available == total on every subnet
+    fake.seed("SubtensorModule", "RootStakeUnlockInterval", [], 50)
+    fake.seed("SubtensorModule", "LastColdkeyHotkeyStakeBlock", [cold_b, ALICE_HOT], 70)
+    fake.seed("SubtensorModule", "LastColdkeyHotkeyStakeBlock", [cold_b, BOB_HOT], 20)
+
+    result = invoke("--yes", "stake", "remove", "--all", "--all-positions", "-w", "cold_b")
+
+    assert result.exit_code == 0, result.output
+    assert exits_by_wallet(submits)["cold_b"] == [
+        (hotkey(wallet_dir, "cold_b"), 5),
+        (BOB_HOT, 0),
+    ]
+    output = plain(result.output)
+    assert "leaving 1 position(s) alone that cannot leave in full: cold_b on subnet 0" in output
+    assert "root unlock hold" in output
+
+
+def test_root_unlock_hold_leaves_root_out_when_claiming(fake, positions, submits, wallet_dir):
+    """With --claim and a nonzero RootStakeUnlockInterval, claiming refreshes the
+    hold so root exits cannot run atomically; non-root positions still exit."""
+    cold_b = coldkey(wallet_dir, "cold_b")
+    positions[cold_b] = [
+        (hotkey(wallet_dir, "cold_b"), 5, 30.0),
+        (BOB_HOT, 0, 0.5),  # aged root, but --claim would refresh the hold
+    ]
+    lock_stake(fake, positions, {})
+    fake.seed("SubtensorModule", "RootStakeUnlockInterval", [], 50)
+    fake.seed("SubtensorModule", "LastColdkeyHotkeyStakeBlock", [cold_b, BOB_HOT], 0)
+
+    result = invoke(
+        "--yes", "stake", "remove", "--all", "--all-positions", "-w", "cold_b", "--claim"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert exits_by_wallet(submits)["cold_b"] == [(hotkey(wallet_dir, "cold_b"), 5)]
+    assert "leaving 1 position(s) alone that cannot leave in full: cold_b on subnet 0" in plain(
+        result.output
+    )
+
+
 def test_a_dissolving_subnet_releases_nothing(fake, positions, submits, wallet_dir):
     cold_c = coldkey(wallet_dir, "cold_c")
     fake.seed_runtime(

@@ -302,7 +302,9 @@ def _require_confirmable(app_ctx: AppContext) -> None:
 # -- the plan -----------------------------------------------------------------
 
 
-async def _read_plan(client: Client, scope: _Scope, minimum: float) -> _Plan:
+async def _read_plan(
+    client: Client, scope: _Scope, minimum: float, *, claim: bool = False
+) -> _Plan:
     """Sort every live position into exits and what stays put, at one block."""
     wallets = [*scope.swept, *scope.excluded, *scope.watch_only]
     _, valuations = await fetch_coldkey_balances_and_valuations(client, wallets)
@@ -325,7 +327,10 @@ async def _read_plan(client: Client, scope: _Scope, minimum: float) -> _Plan:
     swept = sorted(held(scope.swept), key=lambda position: (position.wallet, -position.value.rao))
     block = next(iter(valuations.values())).block
     exits, locked = await _split_locked(
-        client, block, [position for position in swept if position.value.tao >= minimum]
+        client,
+        block,
+        [position for position in swept if position.value.tao >= minimum],
+        claim=claim,
     )
     return _Plan(
         exits=exits,
@@ -337,14 +342,16 @@ async def _read_plan(client: Client, scope: _Scope, minimum: float) -> _Plan:
 
 
 async def _split_locked(
-    client: Client, block: int, wanted: list[_Position]
+    client: Client, block: int, wanted: list[_Position], *, claim: bool = False
 ) -> tuple[list[_Position], list[_Position]]:
     """``(exits, locked)``: the positions that can leave in full, and the rest.
 
     A conviction lock or miner collateral pins part of a coldkey's stake on a
-    subnet, and a dissolving subnet releases none of it. Locks count against
-    the coldkey's total there, so the largest positions leave for as long as
-    what remains still covers the lock; collateral also pins its own hotkey.
+    subnet, a root unlock hold pins recently updated root (netuid 0) positions
+    (and prevents atomic ``--claim`` + unstake), and a dissolving subnet
+    releases nothing. Locks count against the coldkey's total there, so the
+    largest positions leave for as long as what remains still covers the lock;
+    collateral and root holds pin their own hotkey.
     """
     if not wanted:
         return [], []
@@ -364,7 +371,23 @@ async def _split_locked(
             for coldkey in coldkeys
         )
     )
-    stays: list[_Position] = []
+    stays: set[_Position] = set()
+    root_positions = [position for position in wanted if position.netuid == 0]
+    if root_positions:
+        interval = int(await view.query(st.SubtensorModule.RootStakeUnlockInterval) or 0)
+        if interval > 0:
+            if claim:
+                # claim_root_with_hotkey refreshes LastColdkeyHotkeyStakeBlock,
+                # so claim-then-unstake cannot run atomically while the hold is active.
+                stays.update(root_positions)
+            else:
+                stamps = await view.query_batch(
+                    st.SubtensorModule.LastColdkeyHotkeyStakeBlock,
+                    [[accounts[position.coldkey], position.hotkey] for position in root_positions],
+                )
+                for position, stamp in zip(root_positions, stamps):
+                    if max(block - int(stamp or 0), 0) < interval:
+                        stays.add(position)
     for coldkey, availability in zip(coldkeys, rows):
         for row in availability:
             free = row["available"].rao
@@ -372,19 +395,24 @@ async def _split_locked(
                 continue
             group = by_subnet[coldkey, row["netuid"]]
             if free <= 0:
-                stays.extend(group)
+                stays.update(group)
                 continue
             bonds = await view.query_batch(
                 st.SubtensorModule.MinerCollateral,
                 [[position.netuid, position.hotkey, accounts[coldkey]] for position in group],
             )
             for position, bond in zip(group, bonds):
+                if position in stays:
+                    continue
                 bonded = int((bond or {}).get("locked") or 0) > 0
                 if bonded or position.stake.rao > free:
-                    stays.append(position)
+                    stays.add(position)
                 else:
                     free -= position.stake.rao
-    return [position for position in wanted if position not in stays], stays
+    return (
+        [position for position in wanted if position not in stays],
+        [position for position in wanted if position in stays],
+    )
 
 
 # -- what the user sees before confirming -------------------------------------
@@ -405,7 +433,7 @@ def _explain_left_alone(out: Output, plan: _Plan, minimum: float, include_small:
         where = ", ".join(dict.fromkeys(places))
         out.message(
             f"leaving {len(plan.locked)} position(s) alone that cannot leave in full: {where} "
-            "(conviction lock, miner collateral or a dissolving subnet). "
+            "(conviction lock, miner collateral, root unlock hold or a dissolving subnet). "
             "`btcli query stake-availability -w WALLET --netuid N` shows the free part; "
             "unstake it with "
             "`btcli stake remove --proxy-for self -w WALLET --hotkey H --netuid N --amount-alpha A`"
@@ -619,7 +647,9 @@ def sweep(
     _require_confirmable(app_ctx)
 
     minimum = SMALL_MIN_VALUE_TAO if include_small else DEFAULT_MIN_VALUE_TAO
-    plan = app_ctx.run(lambda client: _read_plan(client, scope, minimum))
+    plan = app_ctx.run(
+        lambda client: _read_plan(client, scope, minimum, claim=bool(options.get("claim")))
+    )
     _explain_left_alone(out, plan, minimum, include_small)
     if not plan.exits:
         out.message(f"nothing to unstake worth τ{minimum} or more")

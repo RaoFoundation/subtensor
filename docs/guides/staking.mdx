@@ -85,9 +85,9 @@ shield by default). Positions worth under τ0.05 stay put unless you pass
 Proxies, multisig signatories and external signers are refused, as is a wallet
 whose name is also a saved multisig's.
 
-Stake that cannot leave in full (conviction locks, miner collateral, a
-dissolving subnet) stays put so that it does not hold back the rest of its
-wallet. If any other position of a wallet cannot exit (for example
+Stake that cannot leave in full (conviction locks, miner collateral, a root
+unlock hold, or a dissolving subnet) stays put so that it does not hold back
+the rest of its wallet. If any other position of a wallet cannot exit (for example
 `SlippageTooHigh` on a thin pool), none of that wallet's do: check
 `btcli stake list --all`, then re-run (it only touches what is still staked) or
 exit that position on its own. Several hotkeys leaving the same subnet share one
