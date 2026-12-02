@@ -30,6 +30,7 @@ from itertools import groupby
 from typing import Any, Optional, cast
 
 import typer
+from rich.text import Text
 
 from .. import config as cfg
 from .. import wallets as wallet_store
@@ -206,11 +207,17 @@ def _check_usage(app_ctx: AppContext, options: dict[str, Any]) -> None:
         raise typer.Exit(2) from error
 
 
+def _canonical_coldkey_key(app_ctx: AppContext, coldkey: str) -> bytes:
+    """Canonical 32-byte public key for a coldkey regardless of SS58 prefix or receiving format."""
+    return bytes(ss58_decode(app_ctx.identity_address(coldkey)))
+
+
 def _wallet_scope(app_ctx: AppContext, exclude: list[str], *, all_wallets: bool) -> _Scope:
     """The wallets to sweep, to leave out, and to only preview.
 
-    Exclusion matches by coldkey, so another wallet directory holding the same
-    key cannot slip through under a different name. A coldkey held by several
+    Exclusion matches by canonical 32-byte coldkey public key, so another wallet
+    directory holding the same key under a different name, SS58 prefix, or
+    receiving-address encoding cannot slip through. A coldkey held by several
     directories is swept once, through one that can sign for it.
     """
     local = list_coldkeys(app_ctx.wallet_path)
@@ -229,22 +236,31 @@ def _wallet_scope(app_ctx: AppContext, exclude: list[str], *, all_wallets: bool)
     if not all_wallets:
         scope = [_named_wallet(app_ctx, by_name)]
     else:
-        holders: dict[str, list[str]] = {}
+        holders: dict[bytes, list[tuple[str, str]]] = {}
         for name, coldkey in local:
-            holders.setdefault(coldkey, []).append(name)
+            holders.setdefault(_canonical_coldkey_key(app_ctx, coldkey), []).append((name, coldkey))
         scope = [
-            (next(filter(can_sign, names), names[0]), coldkey) for coldkey, names in holders.items()
+            next(((n, ck) for n, ck in entries if can_sign(n)), entries[0])
+            for entries in holders.values()
         ]
     if not scope:
         app_ctx.output.error(f"no wallets found in {app_ctx.wallet_path}")
         raise typer.Exit(1)
-    excluded_keys = {by_name[name] for name in exclude}
-    kept_in = [wallet for wallet in scope if wallet[1] not in excluded_keys]
+    excluded_keys = {_canonical_coldkey_key(app_ctx, by_name[name]) for name in exclude}
+    kept_in = [
+        wallet
+        for wallet in scope
+        if _canonical_coldkey_key(app_ctx, wallet[1]) not in excluded_keys
+    ]
     # A dry run signs nothing, so a watch-only wallet can still be previewed.
     signable = [wallet for wallet in kept_in if app_ctx.dry_run or can_sign(wallet[0])]
     return _Scope(
         swept=signable,
-        excluded=[wallet for wallet in scope if wallet[1] in excluded_keys],
+        excluded=[
+            wallet
+            for wallet in scope
+            if _canonical_coldkey_key(app_ctx, wallet[1]) in excluded_keys
+        ],
         watch_only=[wallet for wallet in kept_in if wallet not in signable],
     )
 
@@ -374,6 +390,18 @@ async def _split_locked(
         )
     )
     stays: set[_Position] = set()
+    non_root_netuids = list(dict.fromkeys(netuid for _, netuid in by_subnet if netuid != 0))
+    if non_root_netuids:
+        subtoken_flags = await view.query_batch(
+            st.SubtensorModule.SubtokenEnabled, [[netuid] for netuid in non_root_netuids]
+        )
+        disabled_netuids = {
+            netuid for netuid, enabled in zip(non_root_netuids, subtoken_flags) if enabled is False
+        }
+        if disabled_netuids:
+            for (_, netuid), group in by_subnet.items():
+                if netuid in disabled_netuids:
+                    stays.update(group)
     root_positions = [position for position in wanted if position.netuid == 0]
     if root_positions:
         interval = int(await view.query(st.SubtensorModule.RootStakeUnlockInterval) or 0)
@@ -391,13 +419,16 @@ async def _split_locked(
                     if max(block - int(stamp or 0), 0) < interval:
                         stays.add(position)
     for coldkey, availability in zip(coldkeys, rows):
+        seen_netuids: set[int] = set()
         for row in availability:
+            netuid = row["netuid"]
+            seen_netuids.add(netuid)
             free = row["available"].rao
-            if free >= row["total"].rao:
-                continue
-            group = by_subnet[coldkey, row["netuid"]]
+            group = by_subnet[coldkey, netuid]
             if free <= 0:
                 stays.update(group)
+                continue
+            if row["total"].rao > 0 and free >= row["total"].rao:
                 continue
             bonds = await view.query_batch(
                 st.SubtensorModule.MinerCollateral,
@@ -411,6 +442,9 @@ async def _split_locked(
                     stays.add(position)
                 else:
                     free -= position.stake.rao
+        for owner, netuid in by_subnet:
+            if owner == coldkey and netuid not in seen_netuids:
+                stays.update(by_subnet[owner, netuid])
     return (
         [position for position in wanted if position not in stays],
         [position for position in wanted if position in stays],
@@ -452,13 +486,13 @@ def _show_plan(
         rows.append(
             [
                 position.wallet,
-                out.subnet_text(position.netuid, symbol=False).plain,
+                out.subnet_text(position.netuid, symbol=False),
                 names.get(position.hotkey) or f"{position.hotkey[:8]}…",
                 f"{position.stake.amount:,.9f}",
                 f"{position.value.amount:,.9f}",
                 # Last on the row: a right-to-left symbol (ת, ש) before the
                 # amounts lets a bidi terminal reorder them.
-                _bidi_isolate(out.unit(position.netuid)),
+                Text(_bidi_isolate(out.unit(position.netuid)), style="dim"),
             ]
         )
     total = sum(position.value.amount for position in exits)
@@ -544,7 +578,7 @@ async def _extrinsic_weight_block(
     *,
     wallet: str,
     positions: int,
-) -> Optional[str]:
+) -> tuple[Optional[str], Optional[str]]:
     """Refuse an atomic sweep batch whose total weight exceeds ``System.BlockWeights``.
 
     Mirrors ``frame_system::CheckWeight::check_extrinsic_weight``: compares
@@ -553,18 +587,18 @@ async def _extrinsic_weight_block(
     confirmation or MEV-shield carrier submission.
     """
     if call is None:
-        return None
+        return None, None
     try:
         block_weights = await substrate.constant("System", "BlockWeights")
         per_class = block_weights.get("per_class") if isinstance(block_weights, dict) else None
         normal = per_class.get("normal") if isinstance(per_class, dict) else None
         max_extrinsic = normal.get("max_extrinsic") if isinstance(normal, dict) else None
         if not isinstance(max_extrinsic, dict):
-            return None
+            return None, None
         max_ref = max_extrinsic.get("ref_time")
         max_proof = max_extrinsic.get("proof_size")
         if max_ref is None and max_proof is None:
-            return None
+            return None, None
         keypair = getattr(substrate, "signer", None) or _WeightAddressView(fee_payer)
         weight = await substrate.estimate_weight(call, keypair)
         ref_time = int(weight.get("ref_time", 0))
@@ -574,10 +608,10 @@ async def _extrinsic_weight_block(
             exceeded.append(f"ref_time {ref_time:,} > max {int(max_ref):,}")
         if max_proof is not None and proof_size > int(max_proof):
             exceeded.append(f"proof_size {proof_size:,} > max {int(max_proof):,}")
-    except Exception:
-        return None
+    except Exception as error:
+        return None, f"could not verify per-extrinsic weight limit: {error}"
     if not exceeded:
-        return None
+        return None, None
     detail = ", ".join(exceeded)
     lead = (
         f"wallet {wallet!r} has {_count(positions, 'position')} whose combined transaction weight"
@@ -589,7 +623,7 @@ async def _extrinsic_weight_block(
         "unstake some positions individually first with "
         "`btcli stake remove --proxy-for self -w WALLET --hotkey H --netuid N --all`, "
         "then re-run"
-    )
+    ), None
 
 
 class _StakeSweepBatch(_StakeExitBatch):
@@ -603,7 +637,7 @@ class _StakeSweepBatch(_StakeExitBatch):
         self, substrate, dispatch_origin: str, fee_payer: str, *, call=None
     ) -> IntentPreflight:
         preview = await super().preflight(substrate, dispatch_origin, fee_payer, call=call)
-        block = await _extrinsic_weight_block(
+        block, warning = await _extrinsic_weight_block(
             substrate,
             call,
             fee_payer,
@@ -612,6 +646,8 @@ class _StakeSweepBatch(_StakeExitBatch):
         )
         if block is not None:
             preview.blocks.append(block)
+        if warning is not None:
+            preview.warnings.append(warning)
         return preview
 
 

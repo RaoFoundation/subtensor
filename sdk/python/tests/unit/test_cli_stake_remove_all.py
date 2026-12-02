@@ -96,7 +96,7 @@ def reads() -> list:
 
 
 @pytest.fixture()
-def positions(monkeypatch, wallet_dir, reads):
+def positions(fake, monkeypatch, wallet_dir, reads):
     """Stake per coldkey: {coldkey: [(hotkey, netuid, alpha)]}; editable per test."""
     book = {
         coldkey(wallet_dir, "cold_a"): [(ALICE_HOT, 31, 1234.56789)],  # τ5.80
@@ -107,6 +107,7 @@ def positions(monkeypatch, wallet_dir, reads):
         ],
         coldkey(wallet_dir, "cold_c"): [(hotkey(wallet_dir, "cold_c"), 80, 12.5)],  # τ0.17
     }
+    lock_stake(fake, book, {})
 
     async def fake_valuations(client, wanted):
         reads.append(wanted)
@@ -1381,3 +1382,156 @@ def test_weight_check_tolerates_estimate_weight_failure(fake, positions, monkeyp
 
     assert result.exit_code == 0, result.output
     assert len(fake.submissions) == 1
+    assert "could not verify per-extrinsic weight limit" in plain(result.output)
+
+
+def test_exclude_and_dedup_match_coldkey_across_ss58_prefix_and_receiving_format(
+    fake, positions, submits, tmp_path, monkeypatch
+):
+    from bittensor.receiving import receiving_address
+    from bittensor.sp_core import ss58_decode, ss58_encode
+
+    wdir = tmp_path / "alt_wallets"
+    wallets.create(name="primary", hotkey="default", path=str(wdir), use_password=False)
+    primary = wallets.open_wallet("primary", path=str(wdir))
+    raw_ss58 = primary.coldkeypub.ss58_address
+    prefix0 = ss58_encode(ss58_decode(raw_ss58), 0)
+    receiving = receiving_address(primary.coldkeypub)
+
+    for alias_name, encoded in (("alt_prefix0", prefix0), ("alt_receiving", receiving)):
+        alias_dir = wdir / alias_name
+        shutil.copytree(wdir / "primary", alias_dir)
+        pub_file = alias_dir / "coldkeypub.txt"
+        data = json.loads(pub_file.read_text())
+        data["ss58Address"] = encoded
+        pub_file.write_text(json.dumps(data))
+
+    monkeypatch.setenv("BT_WALLET_PATH", str(wdir))
+    positions.clear()
+    positions[raw_ss58] = [(ALICE_HOT, 31, 1000.0)]
+    positions[prefix0] = [(ALICE_HOT, 31, 1000.0)]
+    positions[receiving] = [(ALICE_HOT, 31, 1000.0)]
+    lock_stake(fake, positions, {})
+
+    res_ex = invoke("--yes", "stake", "remove", "--all", "--all-wallets", "--exclude", "primary")
+    assert res_ex.exit_code == 0, res_ex.output
+    assert submits.calls == []
+
+    res_all = invoke("--yes", "stake", "remove", "--all", "--all-wallets")
+    assert res_all.exit_code == 0, res_all.output
+    assert len(submits.calls) == 1
+
+
+def test_absent_availability_and_disabled_subtoken_stay_locked(fake, positions, submits):
+    # Absent/unreportable subnet availability (0 total, 0 available) must stay locked.
+    fake.seed_runtime(
+        "StakeInfoRuntimeApi", "get_stake_availability_for_coldkeys", lambda _params: {}
+    )
+    res_absent = invoke("--yes", "stake", "remove", "--all", "--all-positions", "-w", "cold_a")
+    assert res_absent.exit_code == 0, res_absent.output
+    assert submits.calls == []
+    assert "cannot leave in full" in plain(res_absent.output)
+
+    # Active availability but SubtokenEnabled == False must stay locked.
+    lock_stake(fake, positions, {})
+    fake.seed("SubtensorModule", "SubtokenEnabled", [31], False)
+    res_disabled = invoke("--yes", "stake", "remove", "--all", "--all-positions", "-w", "cold_a")
+    assert res_disabled.exit_code == 0, res_disabled.output
+    assert submits.calls == []
+    assert "cannot leave in full" in plain(res_disabled.output)
+
+
+def test_plan_does_not_linkify_urls_in_untrusted_subnet_names(
+    fake, positions, submits, monkeypatch
+):
+    monkeypatch.setattr(
+        "bittensor.config.load_subnet_names",
+        lambda _network: {31: "Sneaky https://evil.example/phish"},
+    )
+    links: list[str] = []
+    orig_linked = Output._linked_text
+
+    def spy_linked(self, *args, **kwargs):
+        rendered = orig_linked(self, *args, **kwargs)
+        for span in rendered.spans:
+            if isinstance(span.style, str) and "link " in span.style:
+                links.append(span.style)
+        return rendered
+
+    monkeypatch.setattr(Output, "_linked_text", spy_linked)
+    result = invoke("--dry-run", "stake", "remove", "--all", "--all-positions", "-w", "cold_a")
+    assert result.exit_code == 0, result.output
+    assert not any("evil.example" in link for link in links)
+
+
+def test_shield_carrier_limit_is_a_hard_block_in_preflight(
+    fake, positions, wallet_dir, monkeypatch
+):
+    import asyncio
+
+    import bittensor.executor as executor_mod
+    from bittensor._transport.extrinsics import MAX_SHIELDED_CIPHERTEXT_BYTES
+
+    seed_live_stake(fake, positions)
+    w = wallets.open_wallet("cold_a", path=wallet_dir)
+    intent = RemoveStake(ALICE_HOT, 31, ALL)
+
+    async def too_big(*_args, **_kwargs):
+        raise ValueError(
+            f"encrypted transaction exceeds the {MAX_SHIELDED_CIPHERTEXT_BYTES}-byte carrier limit"
+        )
+
+    fake.seed("MevShield", "NextKey", [], bytes(32))
+    monkeypatch.setattr(executor_mod, "estimate_shielded_carrier_fee", too_big)
+    preview = asyncio.run(executor_mod.Executor(fake).preflight(intent, w, shielded=True))
+    assert any("carrier limit" in block for block in preview.blocks)
+
+
+def test_zero_tao_batch_does_not_downgrade_mev_shield_as_alpha_fee(
+    fake, positions, wallet_dir, monkeypatch
+):
+    seed_live_stake(fake, positions)
+    fake.seed("MevShield", "NextKey", [], bytes(32))
+    fake.seed("System", "Account", [coldkey(wallet_dir, "cold_b")], {"data": {"free": 0}})
+
+    async def fake_shortfall(self, client, fee_payer_ss58, **kwargs):
+        return "free TAO (0) cannot cover the MEV-shield outer carrier fee"
+
+    monkeypatch.setattr(cli_context.AppContext, "_shield_outer_fee_shortfall", fake_shortfall)
+    result = invoke("--yes", "stake", "remove", "--all", "--all-positions", "-w", "cold_b")
+    assert result.exit_code == 1
+    assert not fake.submissions
+    output = plain(result.output)
+    assert "cannot pay transaction fees in alpha" in output
+
+
+def test_root_claim_followup_forwards_validate_signer(fake, wallet_dir, monkeypatch):
+    import bittensor.cli.prompt as prompt_mod
+
+    ctx = cli_context.AppContext(
+        network="local",
+        wallet_name="cold_b",
+        hotkey_name="default",
+        wallet_path=wallet_dir,
+        dry_run=False,
+        assume_yes=False,
+        output=Output(json_mode=False),
+    )
+    seen: list[object] = []
+
+    def fake_run(fn):
+        return 10**9
+
+    def fake_submit(intent, **kwargs):
+        seen.append(kwargs.get("validate_signer"))
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(ctx, "run", fake_run)
+    monkeypatch.setattr(ctx, "submit", fake_submit)
+    monkeypatch.setattr(prompt_mod, "interactive", lambda _ctx: True)
+    monkeypatch.setattr(ctx.output, "confirm", lambda *_a, **_kw: True)
+    validator = lambda _signer: None  # noqa: E731
+    ctx._maybe_offer_root_claim(
+        RemoveStake(ALICE_HOT, 0, 1.0, claim=False), validate_signer=validator
+    )
+    assert seen == [validator]
