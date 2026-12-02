@@ -3,7 +3,6 @@ use core::marker::PhantomData;
 use frame_support::BoundedVec;
 use frame_support::dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo};
 use frame_support::traits::{ConstU32, IsSubType};
-use frame_support::weights::Weight;
 use frame_system::RawOrigin;
 use pallet_evm::{
     AddressMapping, ExitError, GasWeightMapping, PrecompileFailure, PrecompileHandle,
@@ -70,11 +69,9 @@ where
         min_amount_out: u64,
         has_daily_spend_cap: bool,
         daily_spend_cap: u64,
-    ) -> EvmResult<u64> {
-        dispatch_credit::<R>(
+    ) -> EvmResult<()> {
+        dispatch::<R>(
             handle,
-            netuid,
-            Some(hotkey.0.into()),
             pallet_subtensor::Call::<R>::mint_gamma {
                 hotkey: hotkey.0.into(),
                 netuid: netuid.into(),
@@ -96,11 +93,9 @@ where
         min_amount_out: u64,
         has_daily_spend_cap: bool,
         daily_spend_cap: u64,
-    ) -> EvmResult<u64> {
-        dispatch_credit::<R>(
+    ) -> EvmResult<()> {
+        dispatch::<R>(
             handle,
-            netuid,
-            Some(destination_hotkey.0.into()),
             pallet_subtensor::Call::<R>::mint_gamma_with_stake {
                 origin_hotkey: origin_hotkey.0.into(),
                 destination_hotkey: destination_hotkey.0.into(),
@@ -119,11 +114,9 @@ where
         destination_hotkey: H256,
         netuid: u16,
         amount: u64,
-    ) -> EvmResult<u64> {
-        dispatch_credit::<R>(
+    ) -> EvmResult<()> {
+        dispatch::<R>(
             handle,
-            netuid,
-            Some(destination_hotkey.0.into()),
             pallet_subtensor::Call::<R>::move_gamma {
                 origin_hotkey: origin_hotkey.0.into(),
                 destination_hotkey: destination_hotkey.0.into(),
@@ -191,11 +184,9 @@ where
         amount: u64,
         has_daily_spend_cap: bool,
         daily_spend_cap: u64,
-    ) -> EvmResult<u64> {
-        dispatch_credit::<R>(
+    ) -> EvmResult<()> {
+        dispatch::<R>(
             handle,
-            netuid,
-            Some(hotkey.0.into()),
             pallet_subtensor::Call::<R>::deposit_gamma {
                 hotkey: hotkey.0.into(),
                 netuid: netuid.into(),
@@ -211,11 +202,9 @@ where
         hotkey: H256,
         netuid: u16,
         amount: u64,
-    ) -> EvmResult<u64> {
-        dispatch_credit::<R>(
+    ) -> EvmResult<()> {
+        dispatch::<R>(
             handle,
-            netuid,
-            None,
             pallet_subtensor::Call::<R>::withdraw_gamma {
                 hotkey: hotkey.0.into(),
                 netuid: netuid.into(),
@@ -384,10 +373,13 @@ where
         netuid: u16,
         amount: u64,
     ) -> EvmResult<(u64, u64, u64)> {
-        record_weight::<R>(
-            handle,
-            <R as pallet_subtensor::Config>::WeightInfo::mint_gamma(),
-        )?;
+        // The mint's weight, as the simulation runs its swap. The frame's gas first: a call
+        // that cannot pay must not add to the transaction's weight.
+        let weight = <R as pallet_subtensor::Config>::WeightInfo::mint_gamma();
+        handle.record_cost(<R as pallet_evm::Config>::GasWeightMapping::weight_to_gas(
+            weight,
+        ))?;
+        handle.record_external_cost(Some(weight.ref_time()), Some(weight.proof_size()), None)?;
         sim_result(pallet_subtensor::Pallet::<R>::sim_mint_gamma(
             NetUid::from(netuid),
             TaoBalance::from(amount),
@@ -404,10 +396,10 @@ where
         netuid: u16,
         alpha_amount: u64,
     ) -> EvmResult<(u64, u64, u64)> {
-        record_weight::<R>(
-            handle,
-            <R as pallet_subtensor::Config>::WeightInfo::mint_gamma_with_stake(),
-        )?;
+        // NetworksAdded + SubtokenEnabled + GammaEnabled + SubnetGammaEnabled, the alpha price
+        // (SubnetMechanism + SubnetAlphaIn + SubnetTAO + SwapBalancer), SubnetGammaPrice,
+        // System::Number + TaoUsdPrice reads
+        handle.record_db_reads::<R>(11)?;
         sim_result(pallet_subtensor::Pallet::<R>::sim_mint_gamma_with_stake(
             NetUid::from(netuid),
             AlphaBalance::from(alpha_amount),
@@ -432,51 +424,6 @@ where
     handle.try_dispatch_runtime_call::<R, _>(call, RawOrigin::Signed(caller))
 }
 
-/// Dispatches `call` as the caller and returns the gamma it added to the deposit at `hotkey` or,
-/// with none, to the caller's balance on `netuid`.
-fn dispatch_credit<R>(
-    handle: &mut impl PrecompileHandle,
-    netuid: u16,
-    hotkey: Option<R::AccountId>,
-    call: pallet_subtensor::Call<R>,
-) -> EvmResult<u64>
-where
-    R: frame_system::Config
-        + pallet_evm::Config
-        + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config,
-    <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
-        + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
-    <R as frame_system::Config>::RuntimeOrigin: From<RawOrigin<R::AccountId>> + Clone,
-    <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
-{
-    let netuid = NetUid::from(netuid);
-    let caller = handle.caller_account_id::<R>()?;
-    let held = || match &hotkey {
-        Some(hotkey) => pallet_subtensor::GammaDeposits::<R>::get(netuid, hotkey)
-            .map_or(0, |deposit| deposit.balance.to_u64()),
-        None => pallet_subtensor::GammaBalances::<R>::get(netuid, &caller).to_u64(),
-    };
-    handle.record_db_reads::<R>(2)?;
-    let before = held();
-    handle.try_dispatch_runtime_call::<R, _>(call, RawOrigin::Signed(caller.clone()))?;
-    Ok(held().saturating_sub(before))
-}
-
-/// Charges a simulation the weight of the mint it simulates, which does all of its work.
-fn record_weight<R>(handle: &mut impl PrecompileHandle, weight: Weight) -> EvmResult<()>
-where
-    R: pallet_evm::Config,
-{
-    handle.record_external_cost(Some(weight.ref_time()), Some(weight.proof_size()), None)?;
-    handle.record_cost(<R as pallet_evm::Config>::GasWeightMapping::weight_to_gas(
-        weight,
-    ))?;
-    Ok(())
-}
-
 fn sim_result(
     result: Result<(AlphaBalance, TaoBalance, GammaBalance), DispatchError>,
 ) -> EvmResult<(u64, u64, u64)> {
@@ -495,8 +442,7 @@ mod tests {
         AccountId, Runtime, addr_from_index, fund_account, mapped_account, new_test_ext,
         precompiles, selector_u32,
     };
-    use frame_support::BoundedVec;
-    use pallet_evm::GasWeightMapping;
+    use frame_support::weights::Weight;
     use pallet_evm::Runner;
     use precompile_utils::prelude::RuntimeHelper;
     use precompile_utils::solidity::encode_with_selector;
@@ -546,13 +492,6 @@ mod tests {
         precompiles::<GammaPrecompile<Runtime>>()
             .prepare_test(caller, gamma(), input)
             .execute_returns(());
-    }
-
-    /// `caller` makes the call, which returns `amount`.
-    fn returns(caller: H160, input: Vec<u8>, amount: u64) {
-        precompiles::<GammaPrecompile<Runtime>>()
-            .prepare_test(caller, gamma(), input)
-            .execute_returns(amount);
     }
 
     /// The gamma a mint of `amount` TAO gives now.
@@ -616,29 +555,27 @@ mod tests {
             let (api_key, other_key, receiver) = (key(0x61), key(0x62), key(0x63));
             fund_account(&coldkey, 10 * TAO);
 
-            // A mint returns what it credits, and a call taking up to an amount returns what it
-            // moved.
+            // A mint credits what its simulation quotes, and a call taking up to an amount takes
+            // what the source holds.
             let minted = sim_mint(TAO);
             assert!(minted > 0);
-            returns(caller, mint(&api_key, TAO, None), minted);
+            call(caller, mint(&api_key, TAO, None));
             assert_eq!(deposit(&api_key).unwrap().balance.to_u64(), minted);
-            returns(
+            call(
                 caller,
                 encode_with_selector(
                     selector_u32("withdrawGamma(bytes32,uint16,uint64)"),
                     (h256(&api_key), NETUID_U16, u64::MAX),
                 ),
-                minted,
             );
             assert_eq!((deposit(&api_key), balance(&coldkey)), (None, minted));
 
-            returns(
+            call(
                 caller,
                 encode_with_selector(
                     selector_u32("depositGamma(bytes32,uint16,uint64,bool,uint64)"),
                     (h256(&api_key), NETUID_U16, u64::MAX, false, 0_u64),
                 ),
-                minted,
             );
             assert_eq!(balance(&coldkey), 0);
             let opened = deposit(&api_key).expect("deposit opened");
@@ -647,6 +584,18 @@ mod tests {
                 (coldkey.clone(), minted)
             );
             assert_eq!(opened.daily_spend_cap, None);
+
+            // A move between two deposits with no cap, there and back.
+            let moved = |origin: &AccountId, destination: &AccountId, amount: u64| {
+                encode_with_selector(
+                    selector_u32("moveGamma(bytes32,bytes32,uint16,uint64)"),
+                    (h256(origin), h256(destination), NETUID_U16, amount),
+                )
+            };
+            call(caller, moved(&api_key, &other_key, minted / 2));
+            call(caller, moved(&other_key, &api_key, u64::MAX));
+            assert_eq!(deposit(&other_key), None);
+            assert_eq!(deposit(&api_key).unwrap().balance.to_u64(), minted);
 
             call(
                 caller,
@@ -657,24 +606,17 @@ mod tests {
             );
             assert_eq!(cap(&api_key), Some(TAO));
 
-            returns(
-                caller,
-                encode_with_selector(
-                    selector_u32("moveGamma(bytes32,bytes32,uint16,uint64)"),
-                    (h256(&api_key), h256(&other_key), NETUID_U16, minted),
-                ),
-                minted,
-            );
+            call(caller, moved(&api_key, &other_key, minted));
             assert_eq!(deposit(&api_key), None);
             assert_eq!(deposit(&other_key).unwrap().balance.to_u64(), minted);
+            assert_eq!(cap(&other_key), Some(TAO));
 
-            returns(
+            call(
                 caller,
                 encode_with_selector(
                     selector_u32("withdrawGamma(bytes32,uint16,uint64)"),
                     (h256(&other_key), NETUID_U16, minted),
                 ),
-                minted,
             );
             assert_eq!((deposit(&other_key), balance(&coldkey)), (None, minted));
 
@@ -695,34 +637,46 @@ mod tests {
             );
             assert_eq!((balance(&coldkey), balance(&receiver)), (0, minted));
 
-            // A hotkey opens a deposit with the cap given, and a top-up returns only what it adds.
-            let opened = sim_mint(TAO);
-            returns(caller, mint(&api_key, TAO, Some(TAO)), opened);
-            let added = sim_mint(TAO);
-            returns(caller, mint(&api_key, TAO, Some(TAO)), added);
-            let topped = deposit(&api_key).unwrap();
-            assert_eq!(topped.balance.to_u64(), opened + added);
+            // A mint and a deposit open a deposit with the cap given.
+            call(caller, mint(&api_key, TAO, Some(TAO)));
             assert_eq!(cap(&api_key), Some(TAO));
-            returns(
+            call(
                 caller,
                 encode_with_selector(
                     selector_u32("withdrawGamma(bytes32,uint16,uint64)"),
-                    (h256(&api_key), NETUID_U16, topped.balance.to_u64()),
+                    (h256(&api_key), NETUID_U16, u64::MAX),
                 ),
-                topped.balance.to_u64(),
             );
-            assert_eq!(deposit(&api_key), None);
-
-            // A deposit opens with the cap given.
-            returns(
+            call(
                 caller,
                 encode_with_selector(
                     selector_u32("depositGamma(bytes32,uint16,uint64,bool,uint64)"),
-                    (h256(&api_key), NETUID_U16, TAO, true, TAO),
+                    (h256(&api_key), NETUID_U16, TAO, true, 2 * TAO),
                 ),
-                TAO,
             );
-            assert_eq!(cap(&api_key), Some(TAO));
+            assert_eq!(cap(&api_key), Some(2 * TAO));
+
+            // A transfer from a deposit to a deposit it opens for the receiver.
+            call(
+                caller,
+                encode_with_selector(
+                    selector_u32("transferGamma(bytes32,bool,bytes32,bool,bytes32,uint16,uint64)"),
+                    (
+                        h256(&receiver),
+                        true,
+                        h256(&api_key),
+                        true,
+                        h256(&other_key),
+                        NETUID_U16,
+                        TAO,
+                    ),
+                ),
+            );
+            let sent = deposit(&other_key).expect("deposit opened");
+            assert_eq!(
+                (deposit(&api_key), sent.coldkey, sent.balance.to_u64()),
+                (None, receiver, TAO)
+            );
         });
     }
 
@@ -743,7 +697,7 @@ mod tests {
             fund_account(&hotkey, 10 * TAO);
             // The caller mints to a deposit at its own mapped account, then spends as its hotkey.
             let held = sim_mint(TAO);
-            returns(caller, mint(&hotkey, TAO, None), held);
+            call(caller, mint(&hotkey, TAO, None));
 
             call(
                 caller,
@@ -769,6 +723,22 @@ mod tests {
                 )
                 .with_static_call(true)
                 .execute_returns(TAO / 2);
+
+            // A deposit closes only once it is empty.
+            let close = encode_with_selector(
+                selector_u32("closeGammaDeposit(bytes32,uint16)"),
+                (h256(&hotkey), NETUID_U16),
+            );
+            refused(caller, close.clone(), "GammaDepositNotEmpty");
+            call(
+                caller,
+                encode_with_selector(
+                    selector_u32("spendGamma(bytes32,uint16,uint64)"),
+                    (h256(&service), NETUID_U16, held - TAO / 2),
+                ),
+            );
+            call(caller, close);
+            assert_eq!(deposit(&hotkey), None);
         });
     }
 
@@ -798,7 +768,7 @@ mod tests {
             .2
             .to_u64();
 
-            returns(
+            call(
                 caller,
                 encode_with_selector(
                     selector_u32(
@@ -814,10 +784,13 @@ mod tests {
                         0_u64,
                     ),
                 ),
-                credited,
             );
             assert_eq!(stake(&validator, &coldkey, netuid), staked - TAO);
-            assert_eq!(deposit(&api_key).unwrap().coldkey, coldkey);
+            let opened = deposit(&api_key).unwrap();
+            assert_eq!(
+                (opened.coldkey, opened.balance.to_u64()),
+                (coldkey, credited)
+            );
         });
     }
 
@@ -967,12 +940,26 @@ mod tests {
             read(encode_with_selector(selector_u32("getGammaEnabled()"), ())).execute_returns(true);
 
             fund_account(&coldkey, 10 * TAO);
-            returns(caller, mint(&api_key, TAO, Some(TAO)), sim_mint(TAO));
+            call(caller, mint(&api_key, TAO, Some(TAO)));
             let held = deposit(&api_key).unwrap().balance.to_u64();
             read(deposit_view())
                 .expect_cost(RuntimeHelper::<Runtime>::db_read_gas_cost().saturating_mul(2))
                 .execute_returns((true, h256(&coldkey), held, true, TAO, TAO));
             read(hotkeys_view()).execute_returns(vec![h256(&api_key)]);
+
+            pallet_subtensor::GammaBalances::<Runtime>::insert(
+                NetUid::from(NETUID_U16),
+                &coldkey,
+                GammaBalance::from(TAO),
+            );
+            read(encode_with_selector(
+                selector_u32("getGammaBalance(uint16,bytes32)"),
+                (NETUID_U16, h256(&coldkey)),
+            ))
+            .execute_returns(TAO);
+            pallet_subtensor::GammaEnabled::<Runtime>::put(false);
+            read(encode_with_selector(selector_u32("getGammaEnabled()"), ()))
+                .execute_returns(false);
         });
     }
 
@@ -1068,11 +1055,7 @@ mod tests {
                     ),
                 )
                 .with_static_call(true)
-                .expect_cost(
-                    <Runtime as pallet_evm::Config>::GasWeightMapping::weight_to_gas(
-                        <Runtime as pallet_subtensor::Config>::WeightInfo::mint_gamma_with_stake(),
-                    ),
-                )
+                .expect_cost(RuntimeHelper::<Runtime>::db_read_gas_cost().saturating_mul(11))
                 .execute_returns((alpha.to_u64(), value.to_u64(), minted.to_u64()));
 
             pallet_subtensor::SubnetGammaEnabled::<Runtime>::insert(netuid, false);
@@ -1080,6 +1063,49 @@ mod tests {
                 .prepare_test(caller, gamma(), sim(TAO))
                 .with_static_call(true)
                 .execute_error(ExitError::Other("GammaDisabled".into()));
+        });
+    }
+
+    #[test]
+    fn a_sim_short_of_gas_adds_no_weight_to_the_transaction() {
+        new_test_ext().execute_with(|| {
+            gamma_subnet();
+            let caller = addr_from_index(0x600b);
+            let contract = addr_from_index(0x600c);
+            fund_account(&mapped_account(caller), TAO);
+            let weight = <Runtime as pallet_subtensor::Config>::WeightInfo::mint_gamma();
+            let stipend =
+                <Runtime as pallet_evm::Config>::GasWeightMapping::weight_to_gas(weight) / 2;
+            // Copies its calldata and calls the precompile with it on half the gas a sim costs.
+            let code = hex::decode(format!(
+                "3660006000376000600036600061081463{stipend:08x}fa5000"
+            ))
+            .unwrap();
+            pallet_evm::AccountCodes::<Runtime>::insert(contract, code);
+            let result = <Runtime as pallet_evm::Config>::Runner::call(
+                caller,
+                contract,
+                encode_with_selector(
+                    selector_u32("simMintGamma(uint16,uint64)"),
+                    (NETUID_U16, TAO),
+                ),
+                U256::zero(),
+                50_000_000,
+                None,
+                None,
+                None,
+                vec![],
+                vec![],
+                false,
+                false,
+                Some(Weight::from_parts(u64::MAX, 0)),
+                None,
+                <Runtime as pallet_evm::Config>::config(),
+            )
+            .unwrap();
+            assert!(result.exit_reason.is_succeed(), "{:?}", result.exit_reason);
+            let recorded = result.weight_info.and_then(|info| info.ref_time_usage);
+            assert!(recorded.unwrap() < weight.ref_time(), "{recorded:?}");
         });
     }
 }

@@ -1302,14 +1302,15 @@ fn setup_pq_registration_benchmark(account: &AccountId) -> DispatchResult {
 }
 
 /// Registration probes every subnet for a gamma deposit at the account's old
-/// alias backing account and moves its gamma balance on each.
+/// alias backing account and moves its gamma balance on each: root and as many
+/// more as `SubnetLimit` admits.
 #[cfg(feature = "runtime-benchmarks")]
 fn setup_alias_gamma_benchmark(account: &AccountId) -> AccountId {
     use pallet_evm::AddressMapping;
     let alias = sp_core::H160::from(crate::HashedAccounts::evm_alias(account));
     let backing =
         pallet_evm::HashedAddressMapping::<sp_runtime::traits::BlakeTwo256>::into_account_id(alias);
-    for netuid in 0..pallet_subtensor::SubnetLimit::<Runtime>::get() {
+    for netuid in 0..=pallet_subtensor::SubnetLimit::<Runtime>::get() {
         let netuid = subtensor_runtime_common::NetUid::from(netuid);
         pallet_subtensor::NetworksAdded::<Runtime>::insert(netuid, true);
         pallet_subtensor::GammaBalances::<Runtime>::insert(

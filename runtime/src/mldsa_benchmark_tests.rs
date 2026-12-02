@@ -121,7 +121,7 @@ fn protected_child_benchmarks_start_from_valid_maximum_parent_graph() {
             let backing = pallet_evm::HashedAddressMapping::<BlakeTwo256>::into_account_id(
                 H160::from(HashedAccounts::evm_alias(&child)),
             );
-            for netuid in 0..SubnetLimit::<Runtime>::get() {
+            for netuid in 0..=SubnetLimit::<Runtime>::get() {
                 let netuid = NetUid::from(netuid);
                 assert_eq!(
                     (

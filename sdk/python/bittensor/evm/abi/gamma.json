@@ -46,13 +46,7 @@
 			}
 		],
 		"name": "depositGamma",
-		"outputs": [
-			{
-				"internalType": "uint64",
-				"name": "moved",
-				"type": "uint64"
-			}
-		],
+		"outputs": [],
 		"stateMutability": "nonpayable",
 		"type": "function"
 	},
@@ -258,13 +252,7 @@
 			}
 		],
 		"name": "mintGamma",
-		"outputs": [
-			{
-				"internalType": "uint64",
-				"name": "credited",
-				"type": "uint64"
-			}
-		],
+		"outputs": [],
 		"stateMutability": "nonpayable",
 		"type": "function"
 	},
@@ -307,13 +295,7 @@
 			}
 		],
 		"name": "mintGammaWithStake",
-		"outputs": [
-			{
-				"internalType": "uint64",
-				"name": "credited",
-				"type": "uint64"
-			}
-		],
+		"outputs": [],
 		"stateMutability": "nonpayable",
 		"type": "function"
 	},
@@ -341,13 +323,7 @@
 			}
 		],
 		"name": "moveGamma",
-		"outputs": [
-			{
-				"internalType": "uint64",
-				"name": "moved",
-				"type": "uint64"
-			}
-		],
+		"outputs": [],
 		"stateMutability": "nonpayable",
 		"type": "function"
 	},
@@ -555,13 +531,7 @@
 			}
 		],
 		"name": "withdrawGamma",
-		"outputs": [
-			{
-				"internalType": "uint64",
-				"name": "moved",
-				"type": "uint64"
-			}
-		],
+		"outputs": [],
 		"stateMutability": "nonpayable",
 		"type": "function"
 	}

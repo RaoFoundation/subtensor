@@ -327,7 +327,7 @@ def describe_arguments(fn_abi: dict, args: "list[Any]") -> dict[str, str]:
             described[name] = f"{int(value):,} (= {_nine_decimals(value)} gamma)"
             continue
         if abi_type.startswith("uint") and name in _RAO_PARAM_NAMES:
-            described[name] = f"{int(value):,} rao (= {_nine_decimals(value)} TAO/alpha)"
+            described[name] = f"{int(value):,} rao (= {int(value) / 10**9:,.9f} TAO/alpha)"
             continue
         described[name] = str(raw)
     return described

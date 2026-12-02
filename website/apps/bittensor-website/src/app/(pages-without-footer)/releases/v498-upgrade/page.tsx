@@ -61,7 +61,8 @@ export default function Page() {
             <code>setSubnetEmissionWeightsV2</code>, and <code>PrecompileEnum</code> adds{' '}
             <code>Gamma</code>. Registering a hashed account&apos;s EVM alias moves the gamma
             balances of the address&apos;s previous mapped account to the registered account, and
-            is refused while that mapped account owns a gamma deposit.
+            is refused while that mapped account owns a gamma deposit. <code>btcli evm</code> calls
+            now refuse a boolean argument they do not recognise instead of reading it as false.
           </p>
           <p>
             V498 raises the runtime spec version from <strong>497</strong> to <strong>498</strong>.

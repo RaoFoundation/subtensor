@@ -100,7 +100,7 @@ fn legacy_backing_account(address: H160) -> AccountId32 {
 
 /// Check freshness before changing an alias's backing account. The caller must
 /// run this inside the same storage transaction as the permanent alias binding.
-/// Pure TAO and gamma balance donations are swept, so prefunding cannot prevent
+/// Pure TAO and gamma balance donations are swept, so they cannot prevent
 /// registration.
 /// Previously used addresses must instead use a fresh Hashed key.
 pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
@@ -137,8 +137,7 @@ pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
     // Remapping that account would remove its EVM authorization route without
     // moving its assets. Check index presence rather than decoding or walking the
     // hotkey vectors; root-swap claim-only credits have their own index and need a
-    // separate probe, and gamma deposits are indexed per subnet. Gamma balances
-    // are funds like TAO and move with it.
+    // separate probe.
     ensure!(
         !pallet_subtensor::StakingHotkeys::<crate::Runtime>::contains_key(&backing)
             && !pallet_subtensor::OwnedHotkeys::<crate::Runtime>::contains_key(&backing)
@@ -147,11 +146,20 @@ pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
                 &backing,
             )
             .next()
-            .is_none()
-            && !pallet_subtensor::Pallet::<crate::Runtime>::coldkey_has_gamma_deposits(&backing),
+            .is_none(),
         DispatchError::Other("HashedEvmAliasAlreadyUsed")
     );
-    pallet_subtensor::Pallet::<crate::Runtime>::move_gamma_balances(&backing, account)?;
+    // Gamma deposits are indexed per subnet. Gamma balances are funds like TAO and
+    // move with it.
+    for netuid in pallet_subtensor::Pallet::<crate::Runtime>::get_all_subnet_netuids() {
+        ensure!(
+            !pallet_subtensor::ColdkeyGammaHotkeys::<crate::Runtime>::contains_key(
+                netuid, &backing
+            ),
+            DispatchError::Other("HashedEvmAliasAlreadyUsed")
+        );
+        pallet_subtensor::Pallet::<crate::Runtime>::move_gamma_balance(netuid, &backing, account)?;
+    }
     if !state.data.free.is_zero() {
         <crate::Balances as Currency<AccountId32>>::transfer(
             &backing,

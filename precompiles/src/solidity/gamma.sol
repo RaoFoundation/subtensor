@@ -6,12 +6,13 @@ address constant IGAMMA_ADDRESS = 0x0000000000000000000000000000000000000814;
 /// Gamma deposits, balances and spends, each call dispatched as the caller's mapped account.
 /// TAO amounts are in rao, alpha amounts in alpha rao, and gamma amounts in gamma units
 /// (10^9 per US dollar). An optional argument is a `has…` flag and its value; the value is
-/// ignored when the flag is false.
+/// ignored when the flag is false. A deposit opens only at a hotkey no other coldkey owns. A
+/// call the runtime refuses reverts with no return data.
 interface IGamma {
     /// Buys alpha on `netuid` with `amount` rao of the caller's TAO, burns it, and credits its
     /// gamma to the caller's deposit at `hotkey`, which must have `dailySpendCap` when it is
-    /// given, or opens with it, or with no cap when it is not. Fails below `minAmountOut` gamma.
-    /// Returns the gamma credited.
+    /// given, or opens with it, or with no cap when it is not. Fails below `minAmountOut` gamma
+    /// or 0.1 gamma. A cap is 0, which pauses the deposit, or at least 0.1 gamma.
     function mintGamma(
         bytes32 hotkey,
         uint16 netuid,
@@ -19,10 +20,10 @@ interface IGamma {
         uint64 minAmountOut,
         bool hasDailySpendCap,
         uint64 dailySpendCap
-    ) external returns (uint64 credited);
+    ) external;
 
     /// Burns up to `alphaAmount` of the caller's stake on `originHotkey` and credits its gamma
-    /// as `mintGamma` does, to the deposit at `destinationHotkey`. Returns the gamma credited.
+    /// as `mintGamma` does, to the deposit at `destinationHotkey`.
     function mintGammaWithStake(
         bytes32 originHotkey,
         bytes32 destinationHotkey,
@@ -31,22 +32,24 @@ interface IGamma {
         uint64 minAmountOut,
         bool hasDailySpendCap,
         uint64 dailySpendCap
-    ) external returns (uint64 credited);
+    ) external;
 
     /// Moves up to `amount` gamma from the caller's deposit at `originHotkey` to
-    /// `destinationHotkey`: the whole balance, or at least 0.1 gamma leaving at least as much.
-    /// Returns the gamma moved.
+    /// `destinationHotkey`: the whole balance, which closes the deposit, or at least 0.1 gamma
+    /// leaving at least as much. A destination with no deposit opens with the origin's daily
+    /// spend cap, and one with a deposit must have a cap no looser than the origin's.
     function moveGamma(
         bytes32 originHotkey,
         bytes32 destinationHotkey,
         uint16 netuid,
         uint64 amount
-    ) external returns (uint64 moved);
+    ) external;
 
     /// Closes the caller's empty deposit at `hotkey`.
     function closeGammaDeposit(bytes32 hotkey, uint16 netuid) external;
 
-    /// Sets the daily spend cap of the caller's deposit at `hotkey`; no cap removes it.
+    /// Sets the daily spend cap of the caller's deposit at `hotkey`: 0, which pauses it, or at
+    /// least 0.1 gamma; no cap removes it.
     function setGammaDepositDailySpendCap(
         bytes32 hotkey,
         uint16 netuid,
@@ -54,36 +57,37 @@ interface IGamma {
         uint64 dailySpendCap
     ) external;
 
-    /// Spends `amount` of the deposit whose hotkey is the caller at `service`, at least 0.1
-    /// gamma unless it empties the deposit, and adds it to what the caller has spent there.
-    /// Costs gas, unlike the native spend.
+    /// Spends `amount` of the deposit whose hotkey is the caller at `service`, a hotkey with a
+    /// service on `netuid`: at least 0.1 gamma unless it empties the deposit, which stays open,
+    /// and within what the daily spend cap allows now. Adds it to what the caller has spent
+    /// there. Costs gas, unlike the native spend.
     function spendGamma(bytes32 service, uint16 netuid, uint64 amount) external;
 
     /// Moves up to `amount` gamma from the caller's balance to its deposit at `hotkey`, which
     /// must have `dailySpendCap` when it is given, or opens with it, or with no cap when it is
     /// not. The amount is the whole balance, or at least 0.1 gamma leaving at least as much.
-    /// Returns the gamma moved.
     function depositGamma(
         bytes32 hotkey,
         uint16 netuid,
         uint64 amount,
         bool hasDailySpendCap,
         uint64 dailySpendCap
-    ) external returns (uint64 moved);
+    ) external;
 
     /// Moves up to `amount` gamma from the caller's deposit at `hotkey` to its balance: the
-    /// whole deposit, or at least 0.1 gamma leaving at least as much. Returns the gamma moved.
+    /// whole deposit, which closes it, or at least 0.1 gamma leaving at least as much.
     function withdrawGamma(
         bytes32 hotkey,
         uint16 netuid,
         uint64 amount
-    ) external returns (uint64 moved);
+    ) external;
 
     /// Sends exactly `amount` gamma from the caller's balance, or its deposit at
-    /// `originHotkey`, to `destinationColdkey`'s balance, or its deposit at
-    /// `destinationHotkey`: at least 0.1 gamma, leaving none or at least as much. A deposit
-    /// that does not exist opens with no daily spend cap; another coldkey opens one only while
-    /// the receiver holds fewer than 32 across subnets, and not during its coldkey swap.
+    /// `originHotkey`, to another coldkey's balance, or its deposit at `destinationHotkey`: at
+    /// least 0.1 gamma, leaving none, which closes the origin deposit, or at least as much. A
+    /// deposit that does not exist opens with no daily spend cap, only while the receiver holds
+    /// fewer than 32 across subnets, has no coldkey swap announced or disputed, and is not the
+    /// reserved destination of one.
     function transferGamma(
         bytes32 destinationColdkey,
         bool hasOriginHotkey,
