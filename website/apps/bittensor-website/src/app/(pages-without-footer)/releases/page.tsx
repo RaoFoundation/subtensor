@@ -23,15 +23,6 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'v501',
-    date: 'Proposed',
-    title: 'Lending: Shorts and Longs',
-    summary:
-      'Adds the Lending pallet for shorts and longs on subnet alpha, each off until root enables ' +
-      'it. It adds no price average. Python SDK 11.3.9 ships the bindings for spec 501.',
-    href: '/releases/v501-upgrade',
-  },
-  {
     tag: 'v497',
     date: 'Proposed',
     title: 'Runtime and Python SDK',
