@@ -13,7 +13,7 @@ use node_subtensor_runtime::{
     RuntimeGenesisConfig, RuntimeOrigin, SubtensorModule, System, Tusd,
 };
 use pallet_evm::{AddressMapping, PrecompileSet};
-use pallet_rails::{Destination, Message, Order, SpokeAsset};
+use pallet_rails::{Constituent, Destination, Message, Order, SpokeAsset};
 use precompile_utils::{
     prelude::UnboundedBytes, solidity::encode_with_selector, testing::MockHandle,
 };
@@ -214,6 +214,8 @@ fn limits(escrow_cap: u64, per_message: u64, chain_hourly: u64, netuid_hourly: u
         chain_hourly: (chain_hourly * UNIT).into(),
         netuid_hourly: (netuid_hourly * UNIT).into(),
         min_deposit: 0.into(),
+        basket_hourly: (1_000_000 * UNIT).into(),
+        basket_cap: (1_000_000 * UNIT).into(),
     }
 }
 
@@ -686,6 +688,176 @@ fn the_guardian_pauses_every_rail_and_cannot_resume_one() {
     });
 }
 
+/// The basket of the tests below.
+const BASKET: u16 = 1;
+
+/// A validator of the root network.
+fn root_validator(seed: u8) -> AccountId {
+    if !SubtensorModule::if_subnet_exist(NetUid::ROOT) {
+        SubtensorModule::init_new_network(NetUid::ROOT, 1);
+    }
+    pallet_subtensor::SubtokenEnabled::<Runtime>::insert(NetUid::ROOT, true);
+    let hotkey = account(seed);
+    let _ = SubtensorModule::create_account_if_non_existent(&account(0xC0), &hotkey);
+    SubtensorModule::append_neuron(NetUid::ROOT, &hotkey, 1);
+    hotkey
+}
+
+/// Opens [`BASKET`] with `validators` at equal weights and lists its token on Base. Each
+/// validator may hold all of the basket.
+fn open_basket(validators: &[AccountId]) {
+    let weight = Permill::from_rational(1u32, validators.len() as u32);
+    let mut constituents: Vec<_> = validators
+        .iter()
+        .map(|validator| Constituent {
+            validator: validator.clone(),
+            weight,
+            max_share: Permill::one(),
+            max_stake: (1_000_000 * UNIT).into(),
+        })
+        .collect();
+    // Weights add up to one: the first takes what the division left.
+    let rest = Permill::one().deconstruct() - weight.deconstruct() * validators.len() as u32;
+    constituents[0].weight = Permill::from_parts(weight.deconstruct() + rest);
+    assert_ok!(Rails::open_basket(
+        RuntimeOrigin::root(),
+        BASKET,
+        BoundedVec::truncate_from(b"Bittensor Validator Basket".to_vec()),
+        BoundedVec::truncate_from(b"BETA".to_vec()),
+        (1_000_000 * UNIT).into(),
+        BoundedVec::truncate_from(constituents),
+    ));
+    assert_ok!(Rails::list_basket(
+        RuntimeOrigin::root(),
+        BASKET,
+        BASE,
+        H160::repeat_byte(0xBE)
+    ));
+}
+
+fn basket_staked() -> u64 {
+    Rails::basket_stakes(BASKET)
+        .into_iter()
+        .map(|(_, stake)| u64::from(stake))
+        .sum()
+}
+
+/// A validator basket on the production runtime, with the most validators that a basket
+/// has: the stablecoin buys shares, the TAO is staked on root at every validator, and the
+/// shares sell for TAO and for the stablecoin. Each order fits the gas limit.
+#[test]
+fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() {
+    rails_ext().execute_with(|| {
+        let validators: Vec<AccountId> = (0..8).map(|index| root_validator(0xD0 + index)).collect();
+        open_basket(&validators);
+        let vault = Rails::basket_account(BASKET);
+        let to_basket = Destination::Basket {
+            basket: BASKET,
+            to: wallet(),
+        };
+
+        // 4,000 dollars: tUSD, then about 10 TAO in the pool, then stake on root.
+        let (status, shares, gas) = deliver(&order(0, 4_000 * UNIT, to_basket.clone()));
+        assert_eq!(status, 1);
+        assert!(gas < GAS_LIMIT, "{gas}");
+        assert!(shares > 9 * UNIT && shares < 10 * UNIT, "{shares}");
+        // Root has no pool: the first share is one TAO. Staking kept the existential
+        // deposit in the basket's account, once, and nothing else rests there.
+        assert_eq!(basket_staked(), shares);
+        assert_eq!(Rails::basket_rate(BASKET), Some(1_000_000_000_000_000_000));
+        assert_eq!(Balances::free_balance(&vault), EXISTENTIAL_DEPOSIT.into());
+        assert_eq!(u64::from(Rails::basket_idle(BASKET)), 0);
+        // Every validator holds its eighth.
+        for (validator, stake) in Rails::basket_stakes(BASKET) {
+            assert!(
+                u64::from(stake).abs_diff(shares / 8) < 1_000,
+                "{validator:?}"
+            );
+            assert_eq!(
+                u64::from(SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                    &validator,
+                    &vault,
+                    NetUid::ROOT,
+                )),
+                u64::from(stake)
+            );
+        }
+        assert_eq!(
+            pallet_rails::BasketSupply::<Runtime>::get(BASKET, BASE),
+            shares
+        );
+
+        // A quarter of the shares for TAO at an account on Bittensor: one for one.
+        let seller = account(0xB0);
+        let sold = shares / 4;
+        let (status, paid, gas) = deliver(&Order {
+            source: SpokeAsset::Basket(BASKET),
+            ..order(1, sold, Destination::NativeTao { to: seller.clone() })
+        });
+        assert_eq!(status, 1);
+        assert!(gas < GAS_LIMIT, "{gas}");
+        assert!(sold - paid <= 1, "{paid}");
+        assert_eq!(u64::from(Balances::free_balance(&seller)), paid);
+        assert_eq!(
+            basket_staked() + u64::from(Rails::basket_idle(BASKET)),
+            shares - paid
+        );
+
+        // A quarter for the stablecoin: the TAO is sold in the canonical pool.
+        let (status, dollars, gas) = deliver(&Order {
+            source: SpokeAsset::Basket(BASKET),
+            ..order(2, sold, Destination::Stable { to: wallet() })
+        });
+        assert_eq!(status, 1);
+        assert!(gas < GAS_LIMIT, "{gas}");
+        assert!(dollars > 900 * UNIT && dollars < 1_000 * UNIT, "{dollars}");
+
+        // A sale that asks for more than the shares are worth changes nothing, and the
+        // shares return.
+        let before = (
+            basket_staked(),
+            pallet_rails::Baskets::<Runtime>::get(BASKET),
+        );
+        let (status, ..) = deliver(&Order {
+            source: SpokeAsset::Basket(BASKET),
+            min_out: u64::MAX,
+            ..order(3, sold, Destination::Stable { to: wallet() })
+        });
+        assert_eq!(status, 2);
+        assert_eq!(
+            (
+                basket_staked(),
+                pallet_rails::Baskets::<Runtime>::get(BASKET)
+            ),
+            before
+        );
+        assert!(matches!(
+            send_what_waits().last(),
+            Some(Message::Credit {
+                asset: SpokeAsset::Basket(BASKET),
+                refund: true,
+                ..
+            })
+        ));
+
+        // Anyone harvests and rebalances. There is nothing to claim and nothing to move.
+        assert_ok!(Rails::harvest_basket(
+            RuntimeOrigin::signed(seller.clone()),
+            BASKET,
+            validators[0].clone()
+        ));
+        let period = <Runtime as pallet_rails::Config>::BasketPeriod::get();
+        System::set_block_number(System::block_number() + period);
+        assert_ok!(Rails::rebalance_basket(
+            RuntimeOrigin::signed(seller),
+            BASKET
+        ));
+        assert_ok!(Rails::do_try_state());
+        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(Tusd::do_try_state());
+    });
+}
+
 /// The benchmarks of the hub run every route of an order on this runtime, through the
 /// staking pallet. They get their subnets and their service from the staking pallet's
 /// benchmark fixtures. This runs the same routes on those fixtures: if a fixture falls
@@ -752,6 +924,32 @@ fn the_staking_fixtures_of_the_benchmarks_carry_every_route() {
             pallet_rails::AlphaSupply::<Runtime>::get(sold, BASE),
             supply
         );
+
+        // A validator basket at the root validators of the fixtures: bought with the
+        // stablecoin, harvested, rebalanced and sold.
+        let validators: Vec<AccountId> = (0..8)
+            .map(<SubtensorModule as RailsStaking<AccountId>>::benchmark_root_validator)
+            .collect();
+        open_basket(&validators);
+        let basket = Destination::Basket {
+            basket: BASKET,
+            to: wallet(),
+        };
+        let shares = settle(6, SpokeAsset::Stable, 4_000 * UNIT, basket);
+        assert_eq!(basket_staked(), shares);
+        assert_ok!(Rails::harvest_basket(
+            RuntimeOrigin::signed(account(0xB0)),
+            BASKET,
+            validators[7].clone()
+        ));
+        let period = <Runtime as pallet_rails::Config>::BasketPeriod::get();
+        System::set_block_number(System::block_number() + period);
+        assert_ok!(Rails::rebalance_basket(
+            RuntimeOrigin::signed(account(0xB0)),
+            BASKET
+        ));
+        let for_stable = Destination::Stable { to: wallet() };
+        assert!(settle(7, SpokeAsset::Basket(BASKET), shares / 2, for_stable) > 0);
         assert_ok!(Rails::do_try_state());
         assert_ok!(CanonicalPool::do_try_state());
         assert_ok!(Tusd::do_try_state());

@@ -1643,6 +1643,12 @@ parameter_types! {
     pub const RailsReceiptsKept: u64 = 100_000;
     /// The windows of a chain's hourly rates refill over an hour.
     pub const RailsLimitPeriod: u32 = prod_or_fast!(300, 40);
+    /// A day: a validator basket is rebalanced at most once in it, and what a harvest
+    /// stakes enters the basket's index over it.
+    pub const RailsBasketPeriod: u32 = prod_or_fast!(7_200, 60);
+    /// New weights of a validator basket wait 48 hours before a rebalance can put them
+    /// in force.
+    pub const RailsBasketWeightDelay: u32 = prod_or_fast!(14_400, 120);
 }
 
 /// Root, or the guardian account that root named: may pause the rails and nothing else.
@@ -1686,6 +1692,8 @@ impl pallet_rails::Config for Runtime {
     type StaleAfter = RailsStaleAfter;
     type ReceiptsKept = RailsReceiptsKept;
     type LimitPeriod = RailsLimitPeriod;
+    type BasketPeriod = RailsBasketPeriod;
+    type BasketWeightDelay = RailsBasketWeightDelay;
     type WeightInfo = pallet_rails::weights::SubstrateWeight<Runtime>;
 }
 
@@ -3041,6 +3049,28 @@ impl_runtime_apis! {
             chain: subtensor_runtime_common::rails::OriginChain,
         ) -> subtensor_runtime_common::GammaBalance {
             pallet_rails::BridgeEscrow::<Runtime>::get(netuid, chain)
+        }
+
+        fn basket_rate(basket: subtensor_runtime_common::rails::BasketId) -> Option<u128> {
+            Rails::basket_rate(basket)
+        }
+
+        fn basket_stakes(
+            basket: subtensor_runtime_common::rails::BasketId,
+        ) -> Vec<(AccountId, TaoBalance)> {
+            Rails::basket_stakes(basket)
+        }
+
+        fn basket_idle(basket: subtensor_runtime_common::rails::BasketId) -> TaoBalance {
+            Rails::basket_idle(basket)
+        }
+
+        fn basket_limit_available(
+            chain: subtensor_runtime_common::rails::OriginChain,
+            basket: subtensor_runtime_common::rails::BasketId,
+            direction: subtensor_runtime_common::rails::Direction,
+        ) -> TusdBalance {
+            Rails::basket_limit_available(chain, basket, direction)
         }
     }
 

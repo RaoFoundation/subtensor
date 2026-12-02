@@ -883,6 +883,12 @@ call_filter_group!(
         RuntimeCall::Rails(RailsCall::set_bridge_netuid_limit),
         RuntimeCall::Rails(RailsCall::send_bridge_limits),
         RuntimeCall::Rails(RailsCall::bridge_lock_gamma),
+        RuntimeCall::Rails(RailsCall::open_basket),
+        RuntimeCall::Rails(RailsCall::set_basket_weights),
+        RuntimeCall::Rails(RailsCall::set_basket_cap),
+        RuntimeCall::Rails(RailsCall::list_basket),
+        RuntimeCall::Rails(RailsCall::rebalance_basket),
+        RuntimeCall::Rails(RailsCall::harvest_basket),
     ]
 );
 
