@@ -34,6 +34,18 @@ contract WireHarness {
     function decodeOrderLimit(bytes calldata body) external pure returns (uint64, uint64) {
         return Wire.decodeOrderLimit(body);
     }
+
+    function decodeLimits(bytes calldata body) external pure returns (Wire.LimitsUpdate memory) {
+        return Wire.decodeLimits(body);
+    }
+
+    function decodeNetuidLimit(bytes calldata body)
+        external
+        pure
+        returns (Wire.NetuidLimitUpdate memory)
+    {
+        return Wire.decodeNetuidLimit(body);
+    }
 }
 
 /// @notice The vectors of `golden_vectors` in `precompiles/src/rails_wire.rs`: the hub
@@ -80,6 +92,23 @@ contract WireTest is Test {
         hex"4368757465730000000000000000000000000000000000000000000000000000"
         hex"0000000000000000000000000000000000000000000000000000000000000006"
         hex"4348555445530000000000000000000000000000000000000000000000000000";
+
+    /// The limits that every chain starts with on the hub, as version 2.
+    bytes internal constant LIMITS = hex"0000000000000000000000000000000000000000000000000000000000000004"
+        hex"000000000000000000000000000000000000000000000000000000000000000d"
+        hex"0000000000000000000000000000000000000000000000000000000000000002"
+        hex"00000000000000000000000000000000000000000000000000002d79883d2000"
+        hex"000000000000000000000000000000000000000000000000000001d1a94a2000"
+        hex"0000000000000000000000000000000000000000000000000000048c27395000"
+        hex"000000000000000000000000000000000000000000000000000001d1a94a2000"
+        hex"000000000000000000000000000000000000000000000000000000012a05f200";
+
+    bytes internal constant NETUID_LIMIT = hex"0000000000000000000000000000000000000000000000000000000000000005"
+        hex"000000000000000000000000000000000000000000000000000000000000000e"
+        hex"0000000000000000000000000000000000000000000000000000000000000003"
+        hex"0000000000000000000000000000000000000000000000000000000000000040"
+        hex"0000000000000000000000000000000000000000000000000000000000000001"
+        hex"000000000000000000000000000000000000000000000000000000746a528800";
 
     function test_AnOrderEncodesToTheBytesTheHubReads() public pure {
         Wire.Order memory order = Wire.Order({
@@ -130,6 +159,44 @@ contract WireTest is Test {
         (uint64 nonce, uint64 orderLimit) = wire.decodeOrderLimit(ORDER_LIMIT);
         assertEq(nonce, 11);
         assertEq(orderLimit, 64);
+    }
+
+    function test_TheLimitsDecodeFromTheBytesTheHubWrites() public view {
+        assertEq(wire.kind(LIMITS), Wire.KIND_LIMITS);
+        Wire.LimitsUpdate memory update = wire.decodeLimits(LIMITS);
+        assertEq(update.nonce, 13);
+        assertEq(update.version, 2);
+        assertEq(update.limits.escrowCap, 50_000e9);
+        assertEq(update.limits.perMessage, 2_000e9);
+        assertEq(update.limits.chainHourly, 5_000e9);
+        assertEq(update.limits.netuidHourly, 2_000e9);
+        assertEq(update.limits.minDeposit, 5e9);
+        assertEq(LIMITS.length, 256);
+    }
+
+    function test_TheRateOfASubnetDecodesFromTheBytesTheHubWrites() public view {
+        assertEq(wire.kind(NETUID_LIMIT), Wire.KIND_NETUID_LIMIT);
+        Wire.NetuidLimitUpdate memory update = wire.decodeNetuidLimit(NETUID_LIMIT);
+        assertEq(update.nonce, 14);
+        assertEq(update.version, 3);
+        assertEq(update.netuid, 64);
+        assertTrue(update.own);
+        assertEq(update.hourly, 500e9);
+    }
+
+    function test_LimitsThatAreNotWholeDoNotDecode() public {
+        // One word short.
+        bytes memory short = new bytes(LIMITS.length - 32);
+        for (uint256 i = 0; i < short.length; ++i) {
+            short[i] = LIMITS[i];
+        }
+        vm.expectRevert();
+        wire.decodeLimits(short);
+        // A flag that is neither true nor false.
+        bytes memory flag = NETUID_LIMIT;
+        flag[32 * 5 - 1] = 0x02;
+        vm.expectRevert();
+        wire.decodeNetuidLimit(flag);
     }
 
     function test_ATokenRegistrationDecodesFromTheBytesTheHubWrites() public view {

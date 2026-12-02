@@ -6,7 +6,9 @@ import {
 } from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
+import {Gateway} from "../src/Gateway.sol";
 import {Portal} from "../src/Portal.sol";
 import {Wire} from "../src/Wire.sol";
 import {IMailbox} from "../src/interfaces/IMailbox.sol";
@@ -65,7 +67,7 @@ contract GovernanceTest is Fixture {
         timelock.execute(address(portal), 0, upgrade, bytes32(0), bytes32(0));
         vm.stopPrank();
 
-        assertEq(PortalV2(address(portal)).version(), 2);
+        assertEq(PortalV2(payable(address(portal))).version(), 2);
     }
 
     function test_AnUpgradeKeepsTheState() public {
@@ -126,6 +128,8 @@ contract GovernanceTest is Fixture {
             address(portal), abi.encodeCall(portal.setInterchainSecurityModule, (address(0x15)))
         );
         assertEq(portal.interchainSecurityModule(), address(0x15));
+        timelocked(address(portal), abi.encodeCall(portal.setHook, (address(0x16))));
+        assertEq(portal.hook(), address(0x16));
         timelocked(address(portal), abi.encodeCall(portal.setGuardian, (bob)));
         vm.prank(guardian);
         vm.expectRevert(Portal.OnlyGuardianOrOwner.selector);
@@ -134,17 +138,95 @@ contract GovernanceTest is Fixture {
         portal.pause();
     }
 
+    function test_NobodyButTheOwnerConfiguresThePortal() public {
+        Portal.Ceiling memory ceiling = initialCeiling();
+        for (uint256 i = 0; i < 3; ++i) {
+            address caller = [stranger, guardian, multisig][i];
+            bytes memory unauthorized = abi.encodeWithSelector(
+                OwnableUpgradeable.OwnableUnauthorizedAccount.selector, caller
+            );
+            vm.startPrank(caller);
+            vm.expectRevert(unauthorized);
+            portal.setGateway(bytes32(uint256(0x99)));
+            vm.expectRevert(unauthorized);
+            portal.setInterchainSecurityModule(caller);
+            vm.expectRevert(unauthorized);
+            portal.setHook(caller);
+            vm.expectRevert(unauthorized);
+            portal.setGuardian(caller);
+            vm.expectRevert(unauthorized);
+            portal.setCeiling(ceiling);
+            vm.expectRevert(unauthorized);
+            portal.withdrawTransportFunds(payable(caller), 0);
+            vm.expectRevert(unauthorized);
+            portal.unpause();
+            vm.stopPrank();
+        }
+    }
+
+    function test_TheSecurityModuleAndTheHookAreSetFromTheStart() public {
+        Portal born = Portal(
+            payable(address(
+                    new ERC1967Proxy(
+                        address(new Portal()),
+                        abi.encodeCall(
+                            Portal.initialize,
+                            (
+                                address(timelock),
+                                guardian,
+                                IMailbox(address(mailbox)),
+                                address(0x15),
+                                address(0x16),
+                                HUB_DOMAIN,
+                                GATEWAY,
+                                vault,
+                                initialCeiling()
+                            )
+                        )
+                    )
+                ))
+        );
+        assertEq(born.interchainSecurityModule(), address(0x15));
+        assertEq(born.hook(), address(0x16));
+    }
+
     function test_ThePortalIsInitializedOnceAndItsLogicNever() public {
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         portal.initialize(
-            alice, alice, IMailbox(address(mailbox)), 1, bytes32(0), vault, 0, address(0)
+            alice,
+            alice,
+            IMailbox(address(mailbox)),
+            address(0),
+            address(0),
+            1,
+            bytes32(0),
+            vault,
+            initialCeiling()
         );
 
         Portal logic = new Portal();
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         logic.initialize(
-            alice, alice, IMailbox(address(mailbox)), 1, bytes32(0), vault, 0, address(0)
+            alice,
+            alice,
+            IMailbox(address(mailbox)),
+            address(0),
+            address(0),
+            1,
+            bytes32(0),
+            vault,
+            initialCeiling()
         );
+    }
+
+    /// A network refuses a contract whose code is larger than 24,576 bytes (EIP-170). The
+    /// network of these tests does not, so the tests would pass with a portal that
+    /// cannot be deployed.
+    function test_TheCodeOfThePortalAndTheGatewayFitsTheSizeLimit() public {
+        assertLe(address(new Portal()).code.length, 24_576);
+        assertLe(address(new Gateway()).code.length, 24_576);
+        assertLe(address(vault).code.length, 24_576);
+        assertLe(address(tao).code.length, 24_576);
     }
 
     function test_OwnershipMovesInTwoSteps() public {

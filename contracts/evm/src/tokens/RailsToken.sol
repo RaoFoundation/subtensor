@@ -31,7 +31,8 @@ abstract contract RailsToken is ERC20 {
     }
 
     /// @notice Burns `amount` of the caller's tokens and orders `destination` for them from
-    /// the hub. If the hub cannot settle the order, it has the tokens minted back.
+    /// the hub. If the hub cannot settle the order, it has the tokens minted back. The
+    /// caller pays nothing for the transport: the protocol does.
     /// @param minOut The least of the destination asset the caller accepts.
     /// @param deadline Unix seconds after which the hub refunds the order.
     /// @return nonce The order's sequence number at the portal.
@@ -40,8 +41,8 @@ abstract contract RailsToken is ERC20 {
         Wire.Destination calldata destination,
         uint64 minOut,
         uint64 deadline
-    ) external payable returns (uint64 nonce) {
+    ) external returns (uint64 nonce) {
         _burn(msg.sender, amount);
-        return portal.sold{value: msg.value}(msg.sender, amount, destination, minOut, deadline);
+        return portal.sold(msg.sender, amount, destination, minOut, deadline);
     }
 }

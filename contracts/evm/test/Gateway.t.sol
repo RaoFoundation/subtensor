@@ -70,7 +70,10 @@ contract GatewayTest is Test {
             payable(address(
                     new ERC1967Proxy(
                         address(new Gateway()),
-                        abi.encodeCall(Gateway.initialize, (address(timelock), guardian, mailbox))
+                        abi.encodeCall(
+                            Gateway.initialize,
+                            (address(timelock), guardian, mailbox, address(0), address(0))
+                        )
                     )
                 ))
         );
@@ -181,7 +184,7 @@ contract GatewayTest is Test {
         assertEq(gateway.flush(BASE, 1), 1);
 
         assertEq(mailbox.sentCount(), 1);
-        (uint32 destination, bytes32 recipient, bytes memory body,) = mailbox.sent(0);
+        (uint32 destination, bytes32 recipient, bytes memory body,,) = mailbox.sent(0);
         assertEq(destination, BASE);
         assertEq(recipient, PORTAL);
         assertEq(body, answer);
@@ -225,7 +228,7 @@ contract GatewayTest is Test {
         assertEq(gateway.flush(BASE, 10), 2);
         assertEq(mailbox.sentCount(), 6);
         for (uint64 i = 0; i < 6; ++i) {
-            (,, bytes memory body,) = mailbox.sent(i);
+            (,, bytes memory body,,) = mailbox.sent(i);
             assertEq(body, credit(i));
         }
         assertEq(gateway.flush(BASE, 10), 0);
@@ -239,7 +242,7 @@ contract GatewayTest is Test {
 
         // Base's message left. Ethereum's waits for a flush of Ethereum.
         assertEq(mailbox.sentCount(), 1);
-        (uint32 destination,,,) = mailbox.sent(0);
+        (uint32 destination,,,,) = mailbox.sent(0);
         assertEq(destination, BASE);
         assertEq(rails.head(ETHEREUM), 0);
         assertEq(gateway.flush(ETHEREUM, 10), 1);
@@ -340,8 +343,8 @@ contract GatewayTest is Test {
         rails.enqueue(BASE, PORTAL, long);
         rails.enqueue(BASE, PORTAL, credit(1));
         rails.enqueue(BASE, PORTAL, credit(2));
-        uint256 dear = mailbox.quoteDispatch(BASE, PORTAL, long);
-        uint256 cheap = mailbox.quoteDispatch(BASE, PORTAL, credit(1));
+        uint256 dear = mailbox.quoteDispatch(BASE, PORTAL, long, "", address(0));
+        uint256 cheap = mailbox.quoteDispatch(BASE, PORTAL, credit(1), "", address(0));
         assertGt(dear, 0.2 ether);
         assertLt(cheap, 0.2 ether);
 
@@ -353,7 +356,7 @@ contract GatewayTest is Test {
         assertEq(gateway.flush(BASE, 3), 2);
         assertEq(mailbox.sentCount(), 2);
         for (uint64 i = 0; i < 2; ++i) {
-            (,, bytes memory body,) = mailbox.sent(i);
+            (,, bytes memory body,,) = mailbox.sent(i);
             assertEq(body, credit(i + 1));
         }
         (bool pending,,,,,) = rails.nextOutbound(BASE);
@@ -669,6 +672,8 @@ contract GatewayTest is Test {
             vm.expectRevert(unauthorized);
             gateway.setGuardian(caller);
             vm.expectRevert(unauthorized);
+            gateway.setHook(caller);
+            vm.expectRevert(unauthorized);
             gateway.upgradeToAndCall(address(1), "");
             vm.stopPrank();
         }
@@ -676,6 +681,37 @@ contract GatewayTest is Test {
         assertEq(gateway.interchainSecurityModule(), address(0x15));
         timelocked(abi.encodeCall(gateway.setGuardian, (stranger)));
         assertEq(gateway.guardian(), stranger);
+    }
+
+    function test_TheHubsMessagesGoThroughTheHookThatTheOwnerNames() public {
+        rails.enqueue(BASE, PORTAL, credit(0));
+        rails.enqueue(BASE, PORTAL, credit(1));
+        gateway.flush(BASE, 1);
+        (,,,, address hook) = mailbox.sent(0);
+        // None is named: the transport's default.
+        assertEq(hook, address(0));
+
+        address merkleTree = makeAddr("merkle tree hook");
+        timelocked(abi.encodeCall(gateway.setHook, (merkleTree)));
+        gateway.flush(BASE, 1);
+        (,,,, hook) = mailbox.sent(1);
+        assertEq(hook, merkleTree);
+    }
+
+    function test_TheSecurityModuleAndTheHookAreSetFromTheStart() public {
+        Gateway born = Gateway(
+            payable(address(
+                    new ERC1967Proxy(
+                        address(new Gateway()),
+                        abi.encodeCall(
+                            Gateway.initialize,
+                            (address(timelock), guardian, mailbox, address(0x15), address(0x16))
+                        )
+                    )
+                ))
+        );
+        assertEq(born.interchainSecurityModule(), address(0x15));
+        assertEq(born.hook(), address(0x16));
     }
 }
 

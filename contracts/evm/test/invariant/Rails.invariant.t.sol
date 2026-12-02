@@ -159,7 +159,7 @@ contract Handler is Test {
     /// The hub settles the portal's next order, or refunds it.
     function settle(uint256 seed) external {
         if (nextOrder == mailbox.sentCount()) return;
-        (,, bytes memory body,) = mailbox.sent(nextOrder);
+        (,, bytes memory body,,) = mailbox.sent(nextOrder);
         Wire.Order memory order = abi.decode(body, (Wire.Order));
         assertEq(order.nonce, nextOrder, "the portal's orders are in sequence");
         assertLt(order.nonce, orderLimit, "the portal sent an order without a slot");
@@ -345,7 +345,7 @@ contract RailsInvariantTest is Fixture {
         returns (uint256[3] memory ordered, uint256[3] memory answered)
     {
         for (uint256 i = handler.nextOrder(); i < mailbox.sentCount(); ++i) {
-            (,, bytes memory body,) = mailbox.sent(i);
+            (,, bytes memory body,,) = mailbox.sent(i);
             Wire.Order memory order = abi.decode(body, (Wire.Order));
             ordered[order.source] += order.amount;
         }
@@ -415,6 +415,23 @@ contract RailsInvariantTest is Fixture {
         uint256 held = stable.balanceOf(address(vault)) * 1000;
         assertGe(held, owed, "the vault is short");
         assertLe(held - owed, handler.releases() * 999, "the vault holds dollars nobody is owed");
+    }
+
+    /// What the portal counts as in escrow is what the hub counts as locked at it: the
+    /// dollars outstanding, the deposits that the hub has not read, and the dollars that
+    /// the hub told the portal to pay and that have not arrived. Beyond that only what
+    /// releases rounded down.
+    function invariant_TheEscrowIsWhatTheHubCountsAsLockedHere() public view {
+        (uint256[3] memory ordered, uint256[3] memory answered) = _inFlight();
+        uint256 locked = handler.tusdOutstanding() + ordered[0] + answered[0];
+        uint256 escrow = portal.escrowed() * 1000;
+        assertGe(escrow, locked, "the hub counts more than is in escrow");
+        assertLe(escrow - locked, handler.releases() * 999, "the escrow holds what nobody locked");
+    }
+
+    /// The vault holds exactly the escrow and what the portal still owes.
+    function invariant_TheVaultHoldsTheEscrowAndWhatIsOwed() public view {
+        assertEq(stable.balanceOf(address(vault)), portal.escrowed() + portal.totalOwed());
     }
 
     /// The tokens that exist, plus those the hub has ordered minted, are exactly those the

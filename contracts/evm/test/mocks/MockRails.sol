@@ -200,7 +200,7 @@ contract MockRails is IRails {
         return 1e18;
     }
 
-    function creditsOf(uint16, bytes32, address) external pure returns (uint64) {
+    function creditsOf(uint16, bytes32, uint64, address) external pure returns (uint64) {
         return 0;
     }
 }

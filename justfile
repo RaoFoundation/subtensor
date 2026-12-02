@@ -76,4 +76,4 @@ rails-logs:
 
 # Build and test the rails' contracts: unit, fuzz and invariant tests.
 rails-contracts:
-  cd contracts/evm && forge soldeer install && forge build && forge test
+  cd contracts/evm && forge soldeer install && forge build --sizes && forge test

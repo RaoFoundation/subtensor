@@ -13,12 +13,23 @@ import {MockStable} from "../src/mocks/MockStable.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
 import {Fixture} from "./Fixture.sol";
 
-/// @notice A payer that takes the change of a transport fee and counts it.
-contract PayingContract {
-    uint256 public change;
+/// @notice A contract wallet: it does what its owner tells it to, and holds no coin.
+contract ContractWallet {
+    address public immutable owner;
 
-    receive() external payable {
-        change += msg.value;
+    constructor(address owner_) {
+        owner = owner_;
+    }
+
+    function execute(address target, bytes calldata data) external returns (bytes memory result) {
+        require(msg.sender == owner, "ContractWallet: not the owner");
+        bool ok;
+        (ok, result) = target.call(data);
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(result, 32), mload(result))
+            }
+        }
     }
 }
 
@@ -46,7 +57,7 @@ contract PortalTest is Fixture {
     );
     event TokenCreated(uint16 indexed netuid, address token, string name, string symbol);
     event RegistryMismatch(uint16 indexed netuid, address listed, address token);
-    event FeesSwept(address indexed recipient, uint256 amount);
+    event TransportFundsWithdrawn(address indexed to, uint256 amount);
     event StablePaid(address indexed to, uint256 amount, uint256 stillOwed);
 
     // ---------------------------------------------------------------- orders
@@ -62,7 +73,7 @@ contract PortalTest is Fixture {
 
         assertEq(nonce, 0);
         assertEq(portal.nextOrder(), 1);
-        (uint32 destination, bytes32 recipient, bytes memory body,) = mailbox.sent(0);
+        (uint32 destination, bytes32 recipient, bytes memory body,,) = mailbox.sent(0);
         assertEq(destination, HUB_DOMAIN);
         assertEq(recipient, GATEWAY);
         assertEq(
@@ -138,67 +149,116 @@ contract PortalTest is Fixture {
         vm.stopPrank();
     }
 
-    function test_ThePayerPaysTheTransportAndGetsTheChange() public {
+    function test_TheProtocolPaysTheTransportAndThePayerPaysNothing() public {
         mailbox.setFee(0.01 ether);
-        assertEq(portal.orderFee(), 0.01 ether);
-        stable.mint(alice, 100 * USDC);
-        vm.deal(alice, 1 ether);
-        vm.startPrank(alice);
-        stable.approve(address(vault), 100 * USDC);
-
-        vm.expectRevert(abi.encodeWithSelector(Portal.FeeNotPaid.selector, 0.01 ether, 0.009 ether));
-        vault.deposit{value: 0.009 ether}(50 * USDC, toTao(alice), 0, type(uint64).max);
-
-        vault.deposit{value: 0.3 ether}(50 * USDC, toTao(alice), 0, type(uint64).max);
-        vm.stopPrank();
-        assertEq(alice.balance, 0.99 ether);
-        assertEq(address(mailbox).balance, 0.01 ether);
-        assertEq(address(portal).balance, 0);
-        assertEq(address(vault).balance, 0);
-    }
-
-    function test_AnOrderPaysForItsAnswerAndTheFeesGoToTheirRecipient() public {
-        mailbox.setFee(0.01 ether);
-        timelocked(address(portal), abi.encodeCall(portal.setAnswerFee, (0.002 ether, bob)));
-        assertEq(portal.orderFee(), 0.012 ether);
-        stable.mint(alice, 100 * USDC);
-        vm.deal(alice, 1 ether);
-        vm.startPrank(alice);
-        stable.approve(address(vault), 100 * USDC);
-
-        // The transport's fee alone is not enough.
-        vm.expectRevert(abi.encodeWithSelector(Portal.FeeNotPaid.selector, 0.012 ether, 0.01 ether));
-        vault.deposit{value: 0.01 ether}(50 * USDC, toTao(alice), 0, type(uint64).max);
-
-        vault.deposit{value: 0.3 ether}(50 * USDC, toTao(alice), 0, type(uint64).max);
-        vault.deposit{value: 0.012 ether}(50 * USDC, toTao(alice), 0, type(uint64).max);
-        vm.stopPrank();
-
-        // The transport got its fee, the payer the change, and the answer fees wait.
-        assertEq(alice.balance, 1 ether - 2 * 0.012 ether);
-        assertEq(address(mailbox).balance, 0.02 ether);
-        assertEq(address(portal).balance, 0.004 ether);
-
-        // Anyone sends them on, and only to the recipient.
-        vm.expectEmit(address(portal));
-        emit FeesSwept(bob, 0.004 ether);
+        assertEq(portal.transportFee(), 0.01 ether);
+        // The protocol keeps coin at the portal for the transport. Anyone can pay in.
+        vm.deal(stranger, 1 ether);
         vm.prank(stranger);
-        portal.sweepFees();
-        assertEq(bob.balance, 0.004 ether);
-        assertEq(address(portal).balance, 0);
+        (bool paidIn,) = address(portal).call{value: 0.025 ether}("");
+        assertTrue(paidIn);
+
+        // The payer holds the stablecoin and none of the chain's coin.
+        assertEq(alice.balance, 0);
+        deposit(alice, 50 * USDC, toTao(alice));
+        deposit(alice, 50 * USDC, toTao(alice));
+        assertEq(alice.balance, 0);
+        assertEq(address(mailbox).balance, 0.02 ether);
+        assertEq(address(portal).balance, 0.005 ether);
+        assertEq(address(vault).balance, 0);
+
+        // When the portal cannot pay the transport, it takes no order, and the payer
+        // keeps the stablecoin.
+        stable.mint(alice, 50 * USDC);
+        vm.startPrank(alice);
+        stable.approve(address(vault), 50 * USDC);
+        vm.expectRevert(
+            abi.encodeWithSelector(Portal.TransportNotFunded.selector, 0.01 ether, 0.005 ether)
+        );
+        vault.deposit(50 * USDC, toTao(alice), 0, type(uint64).max);
+        vm.stopPrank();
+        assertEq(stable.balanceOf(alice), 50 * USDC);
+        assertEq(portal.nextOrder(), 2);
     }
 
-    function test_AnAnswerFeeNeedsARecipient() public {
-        // No recipient was set: nothing can be swept, and no fee can be set without one.
-        vm.expectRevert(Portal.NoFeeRecipient.selector);
-        portal.sweepFees();
-        vm.prank(address(timelock));
-        vm.expectRevert(Portal.NoFeeRecipient.selector);
-        portal.setAnswerFee(1, address(0));
+    function test_ADepositAndASaleTakeNoCoin() public {
+        credit(Wire.ASSET_TAO, 0, alice, 5 * UNIT, 0);
+        stable.mint(alice, 50 * USDC);
+        vm.deal(alice, 1 ether);
+        vm.startPrank(alice);
+        stable.approve(address(vault), 50 * USDC);
+        (bool took,) = address(vault).call{value: 1}(
+            abi.encodeCall(vault.deposit, (50 * USDC, toTao(alice), 0, type(uint64).max))
+        );
+        assertFalse(took);
+        (took,) = address(tao).call{value: 1}(
+            abi.encodeCall(tao.sell, (uint64(UNIT), toStable(alice), 0, type(uint64).max))
+        );
+        assertFalse(took);
+        vm.stopPrank();
+        assertEq(alice.balance, 1 ether);
+    }
 
+    function test_OnlyTheOwnerTakesBackTheCoinForTheTransport() public {
+        vm.deal(address(portal), 1 ether);
+        for (uint256 i = 0; i < 3; ++i) {
+            address caller = [stranger, guardian, multisig][i];
+            vm.prank(caller);
+            vm.expectRevert();
+            portal.withdrawTransportFunds(payable(caller), 1 ether);
+        }
+        vm.expectEmit(address(portal));
+        emit TransportFundsWithdrawn(bob, 0.4 ether);
+        vm.prank(address(timelock));
+        portal.withdrawTransportFunds(payable(bob), 0.4 ether);
+        assertEq(bob.balance, 0.4 ether);
+        assertEq(address(portal).balance, 0.6 ether);
+    }
+
+    function test_AnOrderGoesThroughTheHookThatTheOwnerNames() public {
+        deposit(alice, 50 * USDC, toTao(alice));
+        (,,,, address hook) = mailbox.sent(0);
+        // None is named: the transport's default.
+        assertEq(hook, address(0));
+
+        address merkleTree = makeAddr("merkle tree hook");
         vm.prank(stranger);
         vm.expectRevert();
-        portal.setAnswerFee(1, stranger);
+        portal.setHook(merkleTree);
+        timelocked(address(portal), abi.encodeCall(portal.setHook, (merkleTree)));
+        deposit(alice, 50 * USDC, toTao(alice));
+        (,,,, hook) = mailbox.sent(1);
+        assertEq(hook, merkleTree);
+    }
+
+    /// A payer need not have a key: a contract wallet deposits, the credit is for the
+    /// wallet, and a refund returns to the wallet.
+    function test_AContractWalletDepositsAndIsRefunded() public {
+        ContractWallet wallet = new ContractWallet(alice);
+        stable.mint(address(wallet), 300 * USDC);
+        Wire.Destination memory credits = toCredits(51, keccak256("service"), address(wallet));
+
+        vm.startPrank(alice, alice);
+        wallet.execute(
+            address(stable), abi.encodeCall(stable.approve, (address(vault), 300 * USDC))
+        );
+        bytes memory result = wallet.execute(
+            address(vault),
+            abi.encodeCall(vault.deposit, (300 * USDC, credits, uint64(290 * UNIT), 1_900_000_000))
+        );
+        vm.stopPrank();
+
+        // The order names the wallet as the payer and as the address the credit is for.
+        uint64 nonce = abi.decode(result, (uint64));
+        Wire.Order memory order = lastOrder();
+        assertEq(order.payer, address(wallet));
+        assertEq(order.beneficiary, address(wallet));
+        assertEq(stable.balanceOf(address(wallet)), 0);
+
+        // The hub could not settle it: the stablecoin returns to the wallet.
+        refundOrder(nonce, address(wallet), uint64(300 * UNIT));
+        assertEq(stable.balanceOf(address(wallet)), 300 * USDC);
+        assertEq(portal.escrowed(), 0);
     }
 
     function test_AnOrderForTheZeroAddressIsRefused() public {
@@ -209,17 +269,6 @@ contract PortalTest is Fixture {
         vault.deposit(100 * USDC, toTao(address(0)), 0, type(uint64).max);
         vm.stopPrank();
         assertEq(stable.balanceOf(alice), 100 * USDC);
-    }
-
-    function test_AContractThatPaysGetsItsChangeToo() public {
-        mailbox.setFee(0.01 ether);
-        PayingContract payer = new PayingContract();
-        vm.deal(address(payer), 1 ether);
-        credit(Wire.ASSET_TAO, 0, address(payer), 5 * UNIT, 0);
-        vm.prank(address(payer));
-        tao.sell{value: 0.05 ether}(uint64(5 * UNIT), toStable(address(payer)), 0, type(uint64).max);
-        assertEq(payer.change(), 0.04 ether);
-        assertEq(address(portal).balance, 0);
     }
 
     // ---------------------------------------------------------------- the hub's answers
@@ -344,8 +393,10 @@ contract PortalTest is Fixture {
     }
 
     function test_AMessageThePortalDoesNotKnowIsRefused() public {
-        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 4));
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(4), uint64(0)));
+        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 7));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(7), uint64(0)));
+        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 0));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(0), uint64(0)));
         vm.expectRevert(abi.encodeWithSelector(Portal.UnknownAsset.selector, 3));
         mailbox.deliver(
             portal, HUB_DOMAIN, GATEWAY, creditBody(0, 3, 0, alice, UNIT, false, 0, false, 0)

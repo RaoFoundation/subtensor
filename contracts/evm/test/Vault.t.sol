@@ -71,22 +71,19 @@ contract ReentrantStable is ERC20 {
 contract RecordingPortal is IPortal {
     address public payer;
     uint256 public amount;
-    uint256 public value;
 
     function deposited(address payer_, uint256 amount_, Wire.Destination calldata, uint64, uint64)
         external
-        payable
         returns (uint64)
     {
         payer = payer_;
         amount = amount_;
-        value = msg.value;
         return 41;
     }
 
     function sold(address, uint64, Wire.Destination calldata, uint64, uint64)
         external
-        payable
+        pure
         returns (uint64)
     {
         return 0;
@@ -131,6 +128,91 @@ contract VaultTest is Fixture {
         vm.expectRevert();
         vault.deposit(100 * USDC, toTao(bob), 0, type(uint64).max);
         assertEq(stable.balanceOf(alice), 100 * USDC);
+    }
+
+    // ---------------------------------------------------------------- permits
+
+    /// The signature of the holder of `key` that lets the vault take `amount` of theirs
+    /// until `deadline` (EIP-2612).
+    function _permit(uint256 key, uint256 amount, uint256 deadline)
+        internal
+        view
+        returns (uint8 v, bytes32 r, bytes32 s)
+    {
+        address holder = vm.addr(key);
+        bytes32 permit = keccak256(
+            abi.encode(
+                keccak256(
+                    "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)"
+                ),
+                holder,
+                address(vault),
+                amount,
+                stable.nonces(holder),
+                deadline
+            )
+        );
+        return
+            vm.sign(key, keccak256(abi.encodePacked("\x19\x01", stable.DOMAIN_SEPARATOR(), permit)));
+    }
+
+    function test_ADepositWithAPermitNeedsNoApprovalFirst() public {
+        (address carol, uint256 key) = makeAddrAndKey("carol");
+        stable.mint(carol, 250 * USDC);
+        uint256 until = vm.getBlockTimestamp() + 1 hours;
+        (uint8 v, bytes32 r, bytes32 s) = _permit(key, 250 * USDC, until);
+
+        // One transaction, and no coin with it.
+        vm.prank(carol);
+        uint64 nonce =
+            vault.depositWithPermit(250 * USDC, toTao(carol), 0, type(uint64).max, until, v, r, s);
+
+        assertEq(nonce, 0);
+        assertEq(stable.balanceOf(address(vault)), 250 * USDC);
+        assertEq(stable.balanceOf(carol), 0);
+        assertEq(stable.allowance(carol, address(vault)), 0);
+        assertEq(lastOrder().payer, carol);
+        assertEq(lastOrder().amount, 250 * UNIT);
+    }
+
+    /// Anyone can see a signed permit and submit it first. The deposit goes on: the
+    /// approval that the permit gave is there.
+    function test_APermitThatSomeoneSubmittedFirstDoesNotStopTheDeposit() public {
+        (address carol, uint256 key) = makeAddrAndKey("carol");
+        stable.mint(carol, 250 * USDC);
+        uint256 until = vm.getBlockTimestamp() + 1 hours;
+        (uint8 v, bytes32 r, bytes32 s) = _permit(key, 250 * USDC, until);
+        vm.prank(stranger);
+        stable.permit(carol, address(vault), 250 * USDC, until, v, r, s);
+
+        vm.prank(carol);
+        vault.depositWithPermit(250 * USDC, toTao(carol), 0, type(uint64).max, until, v, r, s);
+        assertEq(stable.balanceOf(address(vault)), 250 * USDC);
+        assertEq(lastOrder().payer, carol);
+    }
+
+    /// A permit lets the vault take the signer's funds when the signer deposits. Nobody
+    /// else deposits with it.
+    function test_APermitMovesOnlyTheSignersFundsAndOnlyForTheSigner() public {
+        (address carol, uint256 key) = makeAddrAndKey("carol");
+        stable.mint(carol, 250 * USDC);
+        stable.mint(bob, 250 * USDC);
+        uint256 until = vm.getBlockTimestamp() + 1 hours;
+        (uint8 v, bytes32 r, bytes32 s) = _permit(key, 250 * USDC, until);
+
+        // Bob has no approval of his own, and carol's permit is not one.
+        vm.prank(bob);
+        vm.expectRevert();
+        vault.depositWithPermit(250 * USDC, toTao(bob), 0, type(uint64).max, until, v, r, s);
+        assertEq(stable.balanceOf(carol), 250 * USDC);
+        assertEq(stable.balanceOf(bob), 250 * USDC);
+
+        // A permit that has run out, and no approval: nothing is taken.
+        skip(2 hours);
+        vm.prank(carol);
+        vm.expectRevert();
+        vault.depositWithPermit(250 * USDC, toTao(carol), 0, type(uint64).max, until, v, r, s);
+        assertEq(stable.balanceOf(carol), 250 * USDC);
     }
 
     function test_ADepositCountsWhatArrived() public {

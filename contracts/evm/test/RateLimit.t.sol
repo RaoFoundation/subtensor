@@ -18,8 +18,20 @@ contract RateLimitHarness {
         window.consume(amount);
     }
 
+    function consumeUnder(uint128 limit, uint64 period, uint256 amount) external {
+        window.consumeUnder(limit, period, amount);
+    }
+
+    function restore(uint256 amount) external {
+        window.restore(amount);
+    }
+
     function available() external view returns (uint256) {
         return window.availableAt(block.timestamp);
+    }
+
+    function availableUnder(uint128 limit, uint64 period) external view returns (uint256) {
+        return window.availableUnder(limit, period, block.timestamp);
     }
 }
 
@@ -75,6 +87,98 @@ contract RateLimitTest is Test {
         assertEq(limiter.available(), 0);
         skip(10);
         assertEq(limiter.available(), 50);
+    }
+
+    function test_AWindowAboveItsLimitTakesMoreThanAPeriodToEmpty() public {
+        limiter.consume(1_000);
+        limiter.retarget(200, 100);
+        skip(100);
+        // One period gave back 200 of the 1,000.
+        assertEq(limiter.available(), 0);
+        skip(300);
+        assertEq(limiter.available(), 0);
+        skip(50);
+        assertEq(limiter.available(), 100);
+        skip(50);
+        assertEq(limiter.available(), 200);
+    }
+
+    // ---------------------------------------------------------------- terms kept elsewhere
+
+    /// The same numbers as the hub's test of `RateWindow::under_new_terms`
+    /// (`common/src/rails.rs`): the two must agree.
+    function test_NewTermsGiveBackAtTheSlowerRate() public {
+        limiter.consume(800);
+
+        // The terms fell to 500. The window gives back five a second from its last use
+        // on, not ten.
+        assertEq(limiter.availableUnder(500, 100), 0);
+        skip(60);
+        assertEq(limiter.availableUnder(500, 100), 0);
+        skip(40);
+        assertEq(limiter.availableUnder(500, 100), 200);
+    }
+
+    function test_HigherTermsHoldAtOnceAndGiveBackAtTheOldRate() public {
+        limiter.consume(800);
+        skip(10);
+        // 700 are still in use at the old rate; at the new one it would be 300.
+        assertEq(limiter.availableUnder(5_000, 100), 4_300);
+        limiter.consumeUnder(5_000, 100, 4_300);
+        assertEq(limiter.availableUnder(5_000, 100), 0);
+        (uint128 limit, uint128 used,,) = limiter.window();
+        assertEq(limit, 5_000);
+        assertEq(used, 5_000);
+    }
+
+    function test_TheSameTermsChangeNothingAndAnUnusedWindowIsFull() public {
+        limiter.consume(800);
+        skip(30);
+        assertEq(limiter.availableUnder(1_000, 100), limiter.available());
+        RateLimitHarness unused = new RateLimitHarness();
+        assertEq(unused.availableUnder(300, 100), 300);
+        unused.consumeUnder(300, 100, 300);
+        vm.expectRevert(abi.encodeWithSelector(RateLimit.RateLimited.selector, 1, 0));
+        unused.consumeUnder(300, 100, 1);
+    }
+
+    function test_WhatIsGivenBackCanBeUsedAgainAndNoMoreThanWasInUse() public {
+        limiter.consume(900);
+        limiter.restore(400);
+        assertEq(limiter.available(), 500);
+        // More than is in use: the window is full, not above full.
+        limiter.restore(5_000);
+        assertEq(limiter.available(), 1_000);
+        limiter.restore(1);
+        assertEq(limiter.available(), 1_000);
+    }
+
+    /// Under terms that change at any time, no span of one period lets through more than
+    /// the highest limit of the span once over, on top of what the window held.
+    function testFuzz_ChangingTermsNeverAdmitMoreThanTheHighestRate(
+        uint64[8] memory limits,
+        uint256[8] memory amounts,
+        uint16[8] memory waits
+    ) public {
+        uint256 highest;
+        uint256 total;
+        uint256 start = vm.getBlockTimestamp();
+        RateLimitHarness window = new RateLimitHarness();
+        for (uint256 i = 0; i < limits.length; ++i) {
+            uint128 limit = uint128(bound(limits[i], 0, 1e18));
+            if (limit > highest) highest = limit;
+            skip(bound(waits[i], 0, 30));
+            uint256 available = window.availableUnder(limit, 100);
+            assertLe(available, limit);
+            uint256 amount = bound(amounts[i], 0, available);
+            window.consumeUnder(limit, 100, amount);
+            total += amount;
+            uint256 refilled = highest * (vm.getBlockTimestamp() - start) / 100;
+            assertLe(total, highest + refilled + 1);
+            uint256 over = window.availableUnder(limit, 100) + 1;
+            vm.expectRevert(abi.encodeWithSelector(RateLimit.RateLimited.selector, over, over - 1));
+            window.consumeUnder(limit, 100, over);
+        }
     }
 
     /// Whatever the uses and the waits, no span of one period lets more than twice the

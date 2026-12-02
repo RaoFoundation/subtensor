@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Permit.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
@@ -17,6 +18,10 @@ import {IPortal} from "./interfaces/IPortal.sol";
 /// bounds what a faulty or forged release can take before the guardian stops releases.
 /// A payment that is larger than the allowance is not lost and does not wait for the
 /// owner: the portal keeps what is still owed and releases it as the allowance refills.
+///
+/// A payer pays with the stablecoin and nothing else: the protocol pays the transport. A
+/// payer can be any account, a wallet with a key or a contract. It approves the vault, or
+/// signs a permit if the stablecoin takes one (`depositWithPermit`).
 ///
 /// A deposit counts what arrived by the change of the vault's balance. `deposit` and
 /// `release` cannot be entered again while one of them runs, so a stablecoin that calls
@@ -81,10 +86,15 @@ contract Vault is ReentrancyGuard {
 
     /// @notice Locks `amount` of the caller's stablecoin and orders `destination` for it
     /// from the hub. If the hub cannot settle the order, it has the stablecoin released
-    /// back to the caller. `msg.value` pays the transport; what it does not need returns
-    /// to the caller.
+    /// back to the caller. The call takes no coin: the protocol pays the transport.
+    ///
+    /// The portal refuses a deposit that does not fit the limits of this chain, and one
+    /// that it holds no order slot for. Then the whole call reverts and nothing is taken.
     /// @param amount In the stablecoin's units. The caller must have approved it to this
     /// vault.
+    /// @param destination What the caller wants for it: the product (`kind`), the subnet
+    /// (`netuid`), who receives it (`recipient`: for credits, the service's hotkey), and
+    /// for credits the address on this chain that the credit is for (`beneficiary`).
     /// @param minOut The least of the destination asset the caller accepts, with 9 decimals.
     /// @param deadline Unix seconds after which the hub refunds the order.
     /// @return nonce The order's sequence number at the portal.
@@ -93,14 +103,43 @@ contract Vault is ReentrancyGuard {
         Wire.Destination calldata destination,
         uint64 minOut,
         uint64 deadline
-    ) external payable nonReentrant returns (uint64 nonce) {
+    ) external nonReentrant returns (uint64 nonce) {
+        return _deposit(amount, destination, minOut, deadline);
+    }
+
+    /// @notice As `deposit`, with the caller's signed permit for `amount` in place of an
+    /// approval (EIP-2612). For a stablecoin that takes permits, such as USDC.
+    /// @param permitDeadline Unix seconds after which the permit is void.
+    function depositWithPermit(
+        uint256 amount,
+        Wire.Destination calldata destination,
+        uint64 minOut,
+        uint64 deadline,
+        uint256 permitDeadline,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external nonReentrant returns (uint64 nonce) {
+        // Anyone can submit a signed permit first. Then this call of `permit` fails, and
+        // the approval that the permit gave stands: the transfer below decides.
+        try IERC20Permit(address(stable))
+            .permit(msg.sender, address(this), amount, permitDeadline, v, r, s) {}
+            catch {}
+        return _deposit(amount, destination, minOut, deadline);
+    }
+
+    function _deposit(
+        uint256 amount,
+        Wire.Destination calldata destination,
+        uint64 minOut,
+        uint64 deadline
+    ) private returns (uint64 nonce) {
         // Count what arrived, not what was asked for: some stablecoins can take a fee.
         uint256 held = stable.balanceOf(address(this));
         stable.safeTransferFrom(msg.sender, address(this), amount);
         uint256 received = stable.balanceOf(address(this)) - held;
         if (received == 0) revert NothingReceived();
-        nonce =
-            portal.deposited{value: msg.value}(msg.sender, received, destination, minOut, deadline);
+        nonce = portal.deposited(msg.sender, received, destination, minOut, deadline);
         emit Deposited(msg.sender, received, nonce);
     }
 

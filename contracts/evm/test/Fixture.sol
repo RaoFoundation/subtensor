@@ -41,6 +41,10 @@ abstract contract Fixture is Test {
 
     /// The nonce of the hub's next message.
     uint64 internal hubNonce;
+    /// How often the hub's admin has changed the limits of this chain.
+    uint64 internal hubLimitsVersion;
+    /// A limit in dollars that no test reaches by accident.
+    uint64 internal constant WIDE = type(uint64).max;
 
     function setUp() public virtual {
         vm.warp(1_800_000_000);
@@ -57,24 +61,25 @@ abstract contract Fixture is Test {
             stable, IPortal(proxy), address(timelock), guardian, uint128(1_000_000 * USDC), 1 days
         );
         portal = Portal(
-            address(
-                new ERC1967Proxy(
-                    address(implementation),
-                    abi.encodeCall(
-                        Portal.initialize,
-                        (
-                            address(timelock),
-                            guardian,
-                            mailbox,
-                            HUB_DOMAIN,
-                            GATEWAY,
-                            vault,
-                            0,
-                            address(0)
+            payable(address(
+                    new ERC1967Proxy(
+                        address(implementation),
+                        abi.encodeCall(
+                            Portal.initialize,
+                            (
+                                address(timelock),
+                                guardian,
+                                mailbox,
+                                address(0),
+                                address(0),
+                                HUB_DOMAIN,
+                                GATEWAY,
+                                vault,
+                                initialCeiling()
+                            )
                         )
                     )
-                )
-            )
+                ))
         );
         assertEq(address(portal), proxy);
         tao = portal.tao();
@@ -83,11 +88,36 @@ abstract contract Fixture is Test {
         mailbox.deliver(
             portal, HUB_DOMAIN, GATEWAY, orderLimitBody(type(uint64).max, initialOrderLimit())
         );
+        // And, for the tests that are not about the limits, limits that none of them
+        // reaches by accident.
+        if (startsWithWideLimits()) {
+            mailbox.deliver(
+                portal,
+                HUB_DOMAIN,
+                GATEWAY,
+                limitsBody(type(uint64).max - 1, ++hubLimitsVersion, wideLimits())
+            );
+        }
     }
 
     /// The order limit the portal starts with: more orders than a test sends.
     function initialOrderLimit() internal pure virtual returns (uint64) {
         return 1_000_000;
+    }
+
+    /// The hard ceiling the portal is deployed with: above every limit of these tests.
+    function initialCeiling() internal pure virtual returns (Portal.Ceiling memory) {
+        return Portal.Ceiling(WIDE, WIDE, WIDE, WIDE);
+    }
+
+    /// Whether the hub sends wide limits before a test starts. The tests of the limits
+    /// start with the ones that every portal has at first.
+    function startsWithWideLimits() internal pure virtual returns (bool) {
+        return true;
+    }
+
+    function wideLimits() internal pure returns (Wire.Limits memory) {
+        return Wire.Limits(WIDE, WIDE, WIDE, WIDE, 0);
     }
 
     // ---------------------------------------------------------------- destinations
@@ -184,6 +214,52 @@ abstract contract Fixture is Test {
     /// A message of the hub that only brings the order limit `orderLimit`.
     function orderLimitBody(uint64 nonce, uint64 orderLimit) internal pure returns (bytes memory) {
         return abi.encode(Wire.KIND_ORDER_LIMIT, nonce, orderLimit);
+    }
+
+    /// A message of the hub that brings version `version` of the chain's limits.
+    function limitsBody(uint64 nonce, uint64 version, Wire.Limits memory limits)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return abi.encode(Wire.KIND_LIMITS, nonce, version, limits);
+    }
+
+    /// A message of the hub that brings the hourly rate of `netuid`: one of its own, or
+    /// with `own` false the rate that the chain's limits give every subnet.
+    function netuidLimitBody(uint64 nonce, uint64 version, uint16 netuid, bool own, uint64 hourly)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return abi.encode(Wire.KIND_NETUID_LIMIT, nonce, version, netuid, own, hourly);
+    }
+
+    /// The hub's admin sets the limits of this chain, and the message arrives.
+    function setLimits(Wire.Limits memory limits) internal {
+        mailbox.deliver(
+            portal, HUB_DOMAIN, GATEWAY, limitsBody(hubNonce++, ++hubLimitsVersion, limits)
+        );
+    }
+
+    /// The hub's admin sets the hourly rate of `netuid`, and the message arrives.
+    function setNetuidLimit(uint16 netuid, bool own, uint64 hourly) internal {
+        mailbox.deliver(
+            portal,
+            HUB_DOMAIN,
+            GATEWAY,
+            netuidLimitBody(hubNonce++, ++hubLimitsVersion, netuid, own, hourly)
+        );
+    }
+
+    /// The hub refunds the stablecoin deposit `order` of `amount` dollars to `payer`.
+    function refundOrder(uint64 order, address payer, uint64 amount) internal {
+        mailbox.deliver(
+            portal,
+            HUB_DOMAIN,
+            GATEWAY,
+            creditBody(hubNonce++, Wire.ASSET_STABLE, 0, payer, amount, true, order, true, 0)
+        );
     }
 
     /// The hub pays `amount` of an asset to `to`, not in answer to an order.

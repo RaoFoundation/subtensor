@@ -12,6 +12,7 @@ contract MockMailbox is IMailbox {
         bytes32 recipient;
         bytes body;
         uint256 paid;
+        address hook;
     }
 
     uint32 public immutable localDomain;
@@ -59,23 +60,27 @@ contract MockMailbox is IMailbox {
         return sent[sent.length - 1].body;
     }
 
-    function dispatch(uint32 destination, bytes32 recipient, bytes calldata body)
-        external
-        payable
-        returns (bytes32)
-    {
+    function dispatch(
+        uint32 destination,
+        bytes32 recipient,
+        bytes calldata body,
+        bytes calldata,
+        address hook
+    ) external payable returns (bytes32) {
         require(msg.value == _charge(destination, body), "MockMailbox: wrong fee");
         require(!blocked[destination], "MockMailbox: destination blocked");
         require(!refused[keccak256(body)], "MockMailbox: message refused");
-        sent.push(Message(destination, recipient, body, msg.value));
+        sent.push(Message(destination, recipient, body, msg.value, hook));
         return keccak256(abi.encode(sent.length, destination, recipient, body));
     }
 
-    function quoteDispatch(uint32 destination, bytes32, bytes calldata body)
-        external
-        view
-        returns (uint256)
-    {
+    function quoteDispatch(
+        uint32 destination,
+        bytes32,
+        bytes calldata body,
+        bytes calldata,
+        address
+    ) external view returns (uint256) {
         return _charge(destination, body);
     }
 

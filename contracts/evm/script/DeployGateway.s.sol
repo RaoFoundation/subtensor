@@ -15,6 +15,11 @@ import {IMailbox} from "../src/interfaces/IMailbox.sol";
 /// - `MULTISIG`: proposes and executes through the timelock.
 /// - `GUARDIAN`: may pause.
 /// - `TIMELOCK_DELAY`: seconds. Defaults to 48 hours.
+/// - `ISM`: the security module that verifies portals' messages: the rails' own multisig
+///   module of the bridge signers. Leave unset only on a local network: the transport's
+///   default is used.
+/// - `HOOK`: the transport's hook for the hub's messages. Defaults to the transport's
+///   default hook.
 /// - `OUTPUT`: where to write the addresses, under `deployments/`.
 contract DeployGateway is Script {
     function run() external {
@@ -22,6 +27,10 @@ contract DeployGateway is Script {
         address multisig = vm.envAddress("MULTISIG");
         address guardian = vm.envAddress("GUARDIAN");
         uint256 delay = vm.envOr("TIMELOCK_DELAY", uint256(48 hours));
+        address ism = vm.envOr("ISM", address(0));
+        // 964 is Bittensor's EVM.
+        require(ism != address(0) || block.chainid != 964, "set ISM on a public network");
+        address hook = vm.envOr("HOOK", address(0));
 
         vm.startBroadcast();
         address[] memory holders = new address[](1);
@@ -31,7 +40,9 @@ contract DeployGateway is Script {
         address gateway = address(
             new ERC1967Proxy(
                 address(implementation),
-                abi.encodeCall(Gateway.initialize, (address(timelock), guardian, mailbox))
+                abi.encodeCall(
+                    Gateway.initialize, (address(timelock), guardian, mailbox, ism, hook)
+                )
             )
         );
         vm.stopBroadcast();

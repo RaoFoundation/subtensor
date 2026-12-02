@@ -28,6 +28,11 @@ library Wire {
     uint8 internal constant KIND_CREDIT = 1;
     uint8 internal constant KIND_REGISTER_TOKEN = 2;
     uint8 internal constant KIND_ORDER_LIMIT = 3;
+    uint8 internal constant KIND_LIMITS = 4;
+    uint8 internal constant KIND_NETUID_LIMIT = 5;
+    /// @notice Reserved for wrapped gamma (lock-and-mint). The hub sends no such message,
+    /// and a portal refuses one.
+    uint8 internal constant KIND_MINT_GAMMA = 6;
 
     /// @notice What a payer wants for what it pays.
     /// @param kind One of the `TO_` constants.
@@ -88,6 +93,44 @@ library Wire {
         address token;
         string name;
         string symbol;
+    }
+
+    /// @notice The limits on what the portals of this chain carry, in dollars with 9
+    /// decimals. A rate is what a window of one hour admits: what a deposit uses of it is
+    /// given back evenly over the hour.
+    /// @param escrowCap The most of the stablecoin that the chain's portals hold for the hub.
+    /// @param perMessage The most that one message carries.
+    /// @param chainHourly The hourly rate of the chain, for each direction.
+    /// @param netuidHourly The hourly rate of each subnet, for each direction, unless the
+    /// subnet has a rate of its own.
+    /// @param minDeposit The least of the stablecoin that one deposit locks.
+    struct Limits {
+        uint64 escrowCap;
+        uint64 perMessage;
+        uint64 chainHourly;
+        uint64 netuidHourly;
+        uint64 minDeposit;
+    }
+
+    /// @notice The hub tells the portal the limits of its chain.
+    /// @param nonce The hub's sequence number of the message for this portal.
+    /// @param version How often the hub's admin has changed the limits of the chain. It
+    /// only rises, and the portal keeps the limits of the highest version.
+    struct LimitsUpdate {
+        uint64 nonce;
+        uint64 version;
+        Limits limits;
+    }
+
+    /// @notice The hub tells the portal the hourly rate of one subnet.
+    /// @param own Whether the subnet has a rate of its own. If not, it has the rate that
+    /// the chain's limits give every subnet, and `hourly` is zero.
+    struct NetuidLimitUpdate {
+        uint64 nonce;
+        uint64 version;
+        uint16 netuid;
+        bool own;
+        uint64 hourly;
     }
 
     error NotAnAddress(bytes32 recipient);
@@ -151,5 +194,19 @@ library Wire {
         returns (uint64 nonce, uint64 orderLimit)
     {
         (, nonce, orderLimit) = abi.decode(body, (uint8, uint64, uint64));
+    }
+
+    /// @dev Structs of static fields: the kind and the update decode what the hub wrote
+    /// as eight words.
+    function decodeLimits(bytes calldata body) internal pure returns (LimitsUpdate memory update) {
+        (, update) = abi.decode(body, (uint8, LimitsUpdate));
+    }
+
+    function decodeNetuidLimit(bytes calldata body)
+        internal
+        pure
+        returns (NetuidLimitUpdate memory update)
+    {
+        (, update) = abi.decode(body, (uint8, NetuidLimitUpdate));
     }
 }

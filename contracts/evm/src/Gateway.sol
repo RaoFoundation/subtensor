@@ -65,6 +65,10 @@ contract Gateway is
     address public interchainSecurityModule;
     /// @notice May pause, and nothing else.
     address public guardian;
+    /// @notice The transport's hook that the gateway names for the hub's messages: the
+    /// hook that runs after the transport's required one. Zero selects the transport's
+    /// default.
+    address public hook;
 
     /// @notice An order was passed to the hub. `status`: 1 settled, 2 refunded, 3 rejected.
     /// `bridge` is the hub's id of the portal's bridge: the answer to the order waits in
@@ -78,7 +82,9 @@ contract Gateway is
         uint32 bridge
     );
     /// @notice An order bought service credits: `gamma` was spent at `service` on `netuid`
-    /// for `beneficiary`. `origin` and `nonce` name the order.
+    /// for `beneficiary`, an address on the chain of the order's portal. The payer that
+    /// the service credits is that chain and the address together. `origin`, the
+    /// transport's domain of the portal, and `nonce` name the order.
     event CreditsPurchased(
         address indexed beneficiary,
         uint16 indexed netuid,
@@ -101,6 +107,7 @@ contract Gateway is
     event MessageDeferred(uint32 indexed bridge, uint64 indexed nonce, uint256 fee, uint256 limit);
     event InterchainSecurityModuleSet(address module);
     event GuardianSet(address guardian);
+    event HookSet(address hook);
 
     error OnlyMailbox();
     error OnlyGuardianOrOwner();
@@ -126,14 +133,27 @@ contract Gateway is
     }
 
     /// @param owner_ The timelock.
-    function initialize(address owner_, address guardian_, IMailbox mailbox_) external initializer {
+    /// @param interchainSecurityModule_ The security module for portals' messages. Set it
+    /// here, so that the gateway never trusts another one, not for a moment.
+    /// @param hook_ The transport's hook for the hub's messages. See `hook`.
+    function initialize(
+        address owner_,
+        address guardian_,
+        IMailbox mailbox_,
+        address interchainSecurityModule_,
+        address hook_
+    ) external initializer {
         __Ownable_init(owner_);
         __Ownable2Step_init();
         __Pausable_init();
         __UUPSUpgradeable_init();
         mailbox = mailbox_;
+        interchainSecurityModule = interchainSecurityModule_;
+        hook = hook_;
         guardian = guardian_;
         emit GuardianSet(guardian_);
+        emit InterchainSecurityModuleSet(interchainSecurityModule_);
+        emit HookSet(hook_);
     }
 
     /// @notice Accepts TAO, so that a refund from the transport cannot fail. TAO sent here
@@ -246,7 +266,7 @@ contract Gateway is
 
     /// @dev What the transport charges for `message` now, and how much of it the hub pays.
     function _charge(Outbound memory message) private view returns (uint256 fee, uint256 fromHub) {
-        fee = mailbox.quoteDispatch(message.domain, message.recipient, message.body);
+        fee = mailbox.quoteDispatch(message.domain, message.recipient, message.body, "", hook);
         fromHub = fee < message.limit ? fee : message.limit;
     }
 
@@ -256,7 +276,7 @@ contract Gateway is
     function _handOver(Outbound memory message, uint256 fee, uint256 fromHub) private {
         RAILS.ackOutbound(message.bridge, message.nonce, fromHub);
         bytes32 messageId =
-            mailbox.dispatch{value: fee}(message.domain, message.recipient, message.body);
+            mailbox.dispatch{value: fee}(message.domain, message.recipient, message.body, "", hook);
         emit MessageSent(
             message.bridge, message.nonce, message.domain, message.recipient, messageId
         );
@@ -270,6 +290,12 @@ contract Gateway is
     function setGuardian(address guardian_) external onlyOwner {
         guardian = guardian_;
         emit GuardianSet(guardian_);
+    }
+
+    /// @notice Sets the transport's hook for the hub's messages. See `hook`.
+    function setHook(address hook_) external onlyOwner {
+        hook = hook_;
+        emit HookSet(hook_);
     }
 
     /// @notice Stops orders and messages. The guardian or the owner.

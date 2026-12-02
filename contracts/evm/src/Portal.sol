@@ -11,10 +11,10 @@ import {
 } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
-import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {BitMaps} from "@openzeppelin/contracts/utils/structs/BitMaps.sol";
 
+import {RateLimit} from "./RateLimit.sol";
 import {Vault} from "./Vault.sol";
 import {Wire} from "./Wire.sol";
 import {IMailbox} from "./interfaces/IMailbox.sol";
@@ -25,6 +25,7 @@ import {
 import {IPortal} from "./interfaces/IPortal.sol";
 import {AlphaToken} from "./tokens/AlphaToken.sol";
 import {CanonicalTao} from "./tokens/CanonicalTao.sol";
+import {TokenDeployer} from "./tokens/TokenDeployer.sol";
 
 /// @title The portal of the canonical rails on one chain.
 /// @notice It turns what a payer locked in the vault or burned of a canonical token into an
@@ -40,6 +41,23 @@ import {CanonicalTao} from "./tokens/CanonicalTao.sol";
 /// it to pay and the vault has not released yet (`owed`), and anyone can have it paid as
 /// the allowance refills (`claim`).
 ///
+/// The payer pays for nothing but what the order pays with. The protocol pays the
+/// transport: the hub pays for its answers on Bittensor, and this portal pays what the
+/// transport charges for an order from the coin that the protocol keeps here for that
+/// (`receive`). A payer needs none of this chain's coin beyond the gas of its own
+/// transaction. A payer can be any account: a wallet with a key, or a contract.
+///
+/// A deposit of the stablecoin must fit the limits of this chain, in dollars: the least
+/// and the most of one deposit, an hourly rate for the chain and for each subnet, and a
+/// cap on what this portal holds in escrow. The limits are the hub's: the hub's admin sets
+/// them, the hub enforces them on every message, and it sends each portal a copy
+/// (`hubLimits`). The portal applies its copy before the vault takes the funds, so that a
+/// deposit that the hub would refund is not taken at all. It applies no limit above its
+/// own hard ceiling (`ceiling`), which only the owner moves: a forged message of the hub
+/// cannot raise what this portal lets in. The copy counts the stablecoin only. The hub
+/// also counts the canonical tokens in dollars, and what the other portals of the chain
+/// carry: the hub's count is the one that holds.
+///
 /// The portal takes an order only if it holds an order slot. A slot is the hub's promise
 /// to answer one order: the hub has set aside what it needs to send that answer. The hub
 /// says how far the portal's orders may go (`orderLimit`), and the orders below that
@@ -49,6 +67,9 @@ import {CanonicalTao} from "./tokens/CanonicalTao.sol";
 /// chain never takes a payer's funds for an order that the hub could not answer: if the
 /// hub's answers do not arrive, or the hub is not paid for them, the slots run out and
 /// the next payer keeps the funds.
+///
+/// Wrapped gamma (lock-and-mint) is not in this version. Its message kind and the place
+/// of its tokens (`wrappedGamma`) are reserved, and the portal refuses the message.
 ///
 /// Upgradeable (UUPS). The owner upgrades, configures and resumes. The guardian only
 /// pauses.
@@ -62,9 +83,27 @@ contract Portal is
     ISpecifiesInterchainSecurityModule
 {
     using BitMaps for BitMaps.BitMap;
+    using RateLimit for RateLimit.Window;
 
-    /// @notice The salt of canonical TAO. An alpha token's salt is its netuid.
-    bytes32 private constant TAO_SALT = keccak256("TAO");
+    /// @notice The hard ceiling of this portal: the most that it lets each limit of the
+    /// hub be, in dollars with 9 decimals. See `Wire.Limits`.
+    struct Ceiling {
+        uint64 escrowCap;
+        uint64 perMessage;
+        uint64 chainHourly;
+        uint64 netuidHourly;
+    }
+
+    /// @notice The hourly rate of a subnet, where the hub gave it one of its own.
+    /// @param version The version of the hub's limits that set it.
+    struct NetuidLimit {
+        uint64 version;
+        bool own;
+        uint64 hourly;
+    }
+
+    /// @notice The seconds over which a used rate refills: one hour.
+    uint64 public constant LIMIT_PERIOD = 1 hours;
 
     /// @notice The transport.
     IMailbox public mailbox;
@@ -103,20 +142,43 @@ contract Portal is
     /// @notice The sum of `owed`.
     uint256 public totalOwed;
 
-    /// @notice What a payer pays with each order for the hub's answer, in this chain's coin,
-    /// on top of the transport's fee for the order. Every order has an answer, a refund
-    /// too, and the gateway on Bittensor pays the transport for it. This fee makes each
-    /// order pay for its own answer, so that no payer's orders or refunds are sent at the
-    /// cost of what the gateway holds for the others.
-    uint256 public answerFee;
-    /// @notice Who receives the answer fees: the operator that keeps the gateway funded.
-    address public feeRecipient;
-
     /// @notice The order limit: this portal takes the orders whose nonce is below it. The
     /// highest limit that a message of the hub has brought. The hub raises its limit as
     /// far as it has set aside a place in its queue and the transport's charge for the
     /// answers, and never lowers it.
     uint64 public orderLimit;
+
+    /// @notice The transport's hook that this portal names for its orders: the hook that
+    /// runs after the transport's required one. Zero selects the transport's default.
+    address public hook;
+
+    /// @notice The hub's limits for this chain, as the newest message of the hub said
+    /// them. Until the first message they are the limits that every chain starts with on
+    /// the hub. The portal applies them under its ceiling: see `limits`.
+    Wire.Limits public hubLimits;
+    /// @notice The version of the hub's limits that `hubLimits` holds.
+    uint64 public limitsVersion;
+    /// @notice The hard ceiling. Only the owner sets it.
+    Ceiling public ceiling;
+    /// @notice The hourly rate of each subnet that the hub gave a rate of its own.
+    mapping(uint16 netuid => NetuidLimit) public netuidLimits;
+
+    /// @notice The stablecoin in escrow here, in the stablecoin's units: what the vault
+    /// locked for orders, less what the hub told this portal to pay out. The hub never
+    /// has a portal pay out more than was locked at it.
+    uint256 public escrowed;
+    /// @dev What deposits have used of the chain's hourly rate, in dollars.
+    RateLimit.Window private _deposits;
+    /// @dev What deposits that name a subnet have used of its hourly rate, in dollars.
+    mapping(uint16 netuid => RateLimit.Window) private _subnetDeposits;
+    /// @dev For a deposit that names a subnet: the netuid plus one, by the order's nonce.
+    /// If the hub refunds the order, the deposit gives back what it used of that subnet's
+    /// rate.
+    mapping(uint64 order => uint256) private _depositSubnetPlusOne;
+
+    /// @notice Reserved for lock-and-mint: the wrapped gamma token of each subnet.
+    /// Nothing sets it in this version.
+    mapping(uint16 netuid => address) public wrappedGamma;
 
     event OrderSent(
         uint64 indexed nonce,
@@ -151,8 +213,16 @@ contract Portal is
     /// @notice The vault paid `amount` of the stablecoin to `to`. `stillOwed` is what the
     /// vault's allowance did not cover yet.
     event StablePaid(address indexed to, uint256 amount, uint256 stillOwed);
-    event AnswerFeeSet(uint256 fee, address recipient);
-    event FeesSwept(address indexed recipient, uint256 amount);
+    /// @notice The hub's message `nonce` brought version `version` of the chain's limits.
+    event LimitsSet(uint64 indexed nonce, uint64 version, Wire.Limits limits);
+    /// @notice The hub's message `nonce` brought the hourly rate of `netuid`: one of its
+    /// own, or with `own` false the rate that the chain's limits give every subnet.
+    event NetuidLimitSet(
+        uint64 indexed nonce, uint64 version, uint16 indexed netuid, bool own, uint64 hourly
+    );
+    event CeilingSet(Ceiling ceiling);
+    event HookSet(address hook);
+    event TransportFundsWithdrawn(address indexed to, uint256 amount);
     /// @notice The hub's message `nonce` raised the order limit to `orderLimit`.
     event OrderLimitRaised(uint64 indexed nonce, uint64 orderLimit);
 
@@ -168,9 +238,22 @@ contract Portal is
     error TokenExists(uint16 netuid);
     error AmountTooSmall();
     error SameAsset();
-    error FeeNotPaid(uint256 fee, uint256 paid);
     error UnsupportedDecimals(uint8 decimals);
-    error NoFeeRecipient();
+    /// @notice The deposit is less than the least of one deposit. In dollars with 9
+    /// decimals.
+    error DepositTooSmall(uint256 amount, uint256 least);
+    /// @notice The deposit is more than one message carries.
+    error DepositTooLarge(uint256 amount, uint256 most);
+    /// @notice With the deposit this portal would hold more in escrow than the cap.
+    error EscrowCapExceeded(uint256 escrow, uint256 cap);
+    /// @notice The hub told this portal to pay out more of the stablecoin than is in
+    /// escrow here. The hub never does: the message is not the hub's, or the hub is wrong.
+    error NotInEscrow(uint256 amount, uint256 escrowed);
+    /// @notice The transport charges `fee` for the order, and the portal holds `held` to
+    /// pay it with. The protocol has to pay in: see `receive`.
+    error TransportNotFunded(uint256 fee, uint256 held);
+    /// @notice Lock-and-mint is not in this version: the message is reserved.
+    error LockAndMintDisabled();
     /// @notice The portal holds no order slot: its next order is not below the order
     /// limit, so the hub has not promised an answer to it. The hub's messages are on their
     /// way, or its account for them is not paid into. Nothing was taken from the payer.
@@ -182,35 +265,53 @@ contract Portal is
     }
 
     /// @param owner_ The timelock.
+    /// @param interchainSecurityModule_ The security module for the hub's messages. Set
+    /// it here, so that the portal never trusts another one, not for a moment.
+    /// @param hook_ The transport's hook for this portal's orders. See `hook`.
     /// @param vault_ The vault, deployed for this proxy's address.
-    /// @param answerFee_ What each order pays for the hub's answer. See `answerFee`.
-    /// @param feeRecipient_ Who receives the answer fees.
+    /// @param ceiling_ The hard ceiling. See `ceiling`.
     function initialize(
         address owner_,
         address guardian_,
         IMailbox mailbox_,
+        address interchainSecurityModule_,
+        address hook_,
         uint32 hubDomain_,
         bytes32 gateway_,
         Vault vault_,
-        uint256 answerFee_,
-        address feeRecipient_
+        Ceiling calldata ceiling_
     ) external initializer {
         __Ownable_init(owner_);
         __Ownable2Step_init();
         __Pausable_init();
         __UUPSUpgradeable_init();
         mailbox = mailbox_;
+        interchainSecurityModule = interchainSecurityModule_;
+        hook = hook_;
         hubDomain = hubDomain_;
         gateway = gateway_;
         guardian = guardian_;
         vault = vault_;
-        _setAnswerFee(answerFee_, feeRecipient_);
+        // The limits that every chain starts with on the hub (`ChainLimits::PHASE_ONE`):
+        // 50,000 dollars in escrow, 2,000 a message, 5,000 an hour for the chain, 2,000
+        // an hour for a subnet, and deposits of five dollars or more.
+        hubLimits = Wire.Limits({
+            escrowCap: 50_000e9,
+            perMessage: 2_000e9,
+            chainHourly: 5_000e9,
+            netuidHourly: 2_000e9,
+            minDeposit: 5e9
+        });
+        ceiling = ceiling_;
+        emit CeilingSet(ceiling_);
         uint8 decimals = IERC20Metadata(address(vault_.stable())).decimals();
         if (decimals > 9) revert UnsupportedDecimals(decimals);
         stableScale = 10 ** (9 - decimals);
-        tao = new CanonicalTao{salt: TAO_SALT}();
+        tao = TokenDeployer.createTao();
         emit GatewaySet(gateway_);
         emit GuardianSet(guardian_);
+        emit InterchainSecurityModuleSet(interchainSecurityModule_);
+        emit HookSet(hook_);
     }
 
     // ---------------------------------------------------------------- orders to the hub
@@ -222,9 +323,10 @@ contract Portal is
         Wire.Destination calldata destination,
         uint64 minOut,
         uint64 deadline
-    ) external payable whenNotPaused returns (uint64 nonce) {
+    ) external whenNotPaused returns (uint64 nonce) {
         if (msg.sender != address(vault)) revert OnlyVault();
         uint64 amount = SafeCast.toUint64(stableAmount * stableScale);
+        _admit(stableAmount, amount, destination);
         return _send(payer, Wire.ASSET_STABLE, 0, amount, destination, minOut, deadline);
     }
 
@@ -235,7 +337,7 @@ contract Portal is
         Wire.Destination calldata destination,
         uint64 minOut,
         uint64 deadline
-    ) external payable whenNotPaused returns (uint64 nonce) {
+    ) external whenNotPaused returns (uint64 nonce) {
         if (msg.sender == address(tao)) {
             return _send(payer, Wire.ASSET_TAO, 0, amount, destination, minOut, deadline);
         }
@@ -246,18 +348,92 @@ contract Portal is
         return _send(payer, Wire.ASSET_ALPHA, netuid, amount, destination, minOut, deadline);
     }
 
+    /// @dev Counts a deposit of `amount` dollars, which is `stableAmount` of the
+    /// stablecoin, against the limits, or reverts: the whole call does, and the vault
+    /// takes nothing. The deposit's order is the next one that this portal sends.
+    function _admit(uint256 stableAmount, uint64 amount, Wire.Destination calldata destination)
+        private
+    {
+        Wire.Limits memory current = limits();
+        if (amount < current.minDeposit) revert DepositTooSmall(amount, current.minDeposit);
+        if (amount > current.perMessage) revert DepositTooLarge(amount, current.perMessage);
+        uint256 escrow = (escrowed + stableAmount) * stableScale;
+        if (escrow > current.escrowCap) revert EscrowCapExceeded(escrow, current.escrowCap);
+        escrowed += stableAmount;
+        _deposits.consumeUnder(current.chainHourly, LIMIT_PERIOD, amount);
+        if (_namesSubnet(destination.kind)) {
+            _subnetDeposits[destination.netuid].consumeUnder(
+                netuidHourly(destination.netuid), LIMIT_PERIOD, amount
+            );
+            _depositSubnetPlusOne[nextOrder] = uint256(destination.netuid) + 1;
+        }
+    }
+
+    /// @dev Whether an order for `kind` names a subnet: it buys the subnet's token or
+    /// credits at one of its services.
+    function _namesSubnet(uint8 kind) private pure returns (bool) {
+        return kind == Wire.TO_ALPHA || kind == Wire.TO_CREDITS;
+    }
+
+    /// @notice The limits that this portal applies to a deposit now, in dollars with 9
+    /// decimals: the hub's, and no cap above the ceiling's.
+    function limits() public view returns (Wire.Limits memory current) {
+        current = hubLimits;
+        Ceiling memory top = ceiling;
+        if (current.escrowCap > top.escrowCap) current.escrowCap = top.escrowCap;
+        if (current.perMessage > top.perMessage) current.perMessage = top.perMessage;
+        if (current.chainHourly > top.chainHourly) current.chainHourly = top.chainHourly;
+        if (current.netuidHourly > top.netuidHourly) current.netuidHourly = top.netuidHourly;
+    }
+
+    /// @notice The hourly rate that this portal applies to `netuid` now: the subnet's own
+    /// if the hub gave it one, else the one that the chain's limits give every subnet,
+    /// and never above the ceiling's.
+    function netuidHourly(uint16 netuid) public view returns (uint64 hourly) {
+        NetuidLimit memory limit = netuidLimits[netuid];
+        hourly = limit.own ? limit.hourly : hubLimits.netuidHourly;
+        uint64 top = ceiling.netuidHourly;
+        if (hourly > top) hourly = top;
+    }
+
+    /// @notice The least and the most of the stablecoin, in its own units, that a deposit
+    /// for `destination` can lock now. `most` is zero while the portal takes no order:
+    /// it is paused, or it holds no order slot. A deposit between the two can still be
+    /// refunded by the hub, which counts more than this portal sees.
+    function depositBounds(Wire.Destination calldata destination)
+        external
+        view
+        returns (uint256 least, uint256 most)
+    {
+        Wire.Limits memory current = limits();
+        least = (uint256(current.minDeposit) + stableScale - 1) / stableScale;
+        if (paused() || orderSlots() == 0) return (least, 0);
+        most = current.perMessage;
+        uint256 room = _deposits.availableUnder(current.chainHourly, LIMIT_PERIOD, block.timestamp);
+        if (room < most) most = room;
+        if (_namesSubnet(destination.kind)) {
+            room = _subnetDeposits[destination.netuid].availableUnder(
+                netuidHourly(destination.netuid), LIMIT_PERIOD, block.timestamp
+            );
+            if (room < most) most = room;
+        }
+        uint256 escrow = escrowed * stableScale;
+        room = current.escrowCap > escrow ? current.escrowCap - escrow : 0;
+        if (room < most) most = room;
+        most /= stableScale;
+    }
+
     /// @notice How many more orders this portal can take now: the orders below the order
     /// limit that it has not sent. Each order uses one slot.
     function orderSlots() public view returns (uint64) {
         return orderLimit - nextOrder;
     }
 
-    /// @notice What an order costs now, on top of what it pays with: the transport's fee
-    /// to carry it, and the answer fee. A payer sends at least this as `msg.value` with a
-    /// deposit or a sale.
-    function orderFee() external view returns (uint256) {
+    /// @notice What the transport charges for one order now. The portal pays it from
+    /// the coin that it holds; the payer does not.
+    function transportFee() external view returns (uint256) {
         Wire.Order memory order;
-        return mailbox.quoteDispatch(hubDomain, gateway, Wire.encode(order)) + answerFee;
+        return mailbox.quoteDispatch(hubDomain, gateway, Wire.encode(order), "", hook);
     }
 
     function _send(
@@ -299,26 +475,24 @@ contract Portal is
                 deadline: deadline
             })
         );
-        uint256 transport = mailbox.quoteDispatch(hubDomain, gateway, body);
-        // The answer fee stays here until `sweepFees` pays it out.
-        uint256 fee = transport + answerFee;
-        if (msg.value < fee) revert FeeNotPaid(fee, msg.value);
-        bytes32 messageId = mailbox.dispatch{value: transport}(hubDomain, gateway, body);
+        // The protocol pays the transport, from what this portal holds for that.
+        uint256 fee = mailbox.quoteDispatch(hubDomain, gateway, body, "", hook);
+        if (fee > address(this).balance) revert TransportNotFunded(fee, address(this).balance);
+        bytes32 messageId = mailbox.dispatch{value: fee}(hubDomain, gateway, body, "", hook);
         emit OrderSent(
             nonce, payer, source, sourceNetuid, amount, destination, minOut, deadline, messageId
         );
-        // Last, after every effect: the payer may be a contract.
-        if (msg.value > fee) Address.sendValue(payable(payer), msg.value - fee);
     }
 
-    /// @notice Pays the answer fees that orders left here to `feeRecipient`. Anyone may
-    /// call this: the fees can go nowhere else.
-    function sweepFees() external {
-        address recipient = feeRecipient;
-        if (recipient == address(0)) revert NoFeeRecipient();
-        uint256 amount = address(this).balance;
-        emit FeesSwept(recipient, amount);
-        Address.sendValue(payable(recipient), amount);
+    /// @notice Takes the coin that pays the transport for this portal's orders. The
+    /// protocol pays it in; a payer never has to. Anyone may.
+    receive() external payable {}
+
+    /// @notice Sends `amount` of the coin that this portal holds for the transport to
+    /// `to`. Only the owner.
+    function withdrawTransportFunds(address payable to, uint256 amount) external onlyOwner {
+        emit TransportFundsWithdrawn(to, amount);
+        Address.sendValue(to, amount);
     }
 
     // ---------------------------------------------------------------- answers of the hub
@@ -345,9 +519,36 @@ contract Portal is
             (uint64 nonce, uint64 limit) = Wire.decodeOrderLimit(body);
             _markProcessed(nonce);
             _raiseOrderLimit(nonce, limit);
+        } else if (kind == Wire.KIND_LIMITS) {
+            _setLimits(Wire.decodeLimits(body));
+        } else if (kind == Wire.KIND_NETUID_LIMIT) {
+            _setNetuidLimit(Wire.decodeNetuidLimit(body));
+        } else if (kind == Wire.KIND_MINT_GAMMA) {
+            revert LockAndMintDisabled();
         } else {
             revert UnknownMessage(kind);
         }
+    }
+
+    /// @dev The hub's messages arrive in any order, and the version of the hub's limits
+    /// only rises. So the portal keeps the limits of the highest version: a message that
+    /// arrives late, or that says a version again, changes nothing.
+    function _setLimits(Wire.LimitsUpdate memory update) private {
+        _markProcessed(update.nonce);
+        if (update.version <= limitsVersion) return;
+        limitsVersion = update.version;
+        hubLimits = update.limits;
+        emit LimitsSet(update.nonce, update.version, update.limits);
+    }
+
+    /// @dev As `_setLimits`, for the rate of one subnet: each subnet keeps the rate of
+    /// the highest version that named it.
+    function _setNetuidLimit(Wire.NetuidLimitUpdate memory update) private {
+        _markProcessed(update.nonce);
+        if (update.version <= netuidLimits[update.netuid].version) return;
+        netuidLimits[update.netuid] =
+            NetuidLimit({version: update.version, own: update.own, hourly: update.hourly});
+        emit NetuidLimitSet(update.nonce, update.version, update.netuid, update.own, update.hourly);
     }
 
     /// @dev The hub's limit is a total that never falls, and the hub's messages arrive in
@@ -387,6 +588,13 @@ contract Portal is
             // The hub sends whole units of the stablecoin. Were it not to, the part below
             // one unit would stay in the vault.
             uint256 amount = credit.amount / stableScale;
+            if (amount > escrowed) revert NotInEscrow(amount, escrowed);
+            // `Credited`, above, is the event of this change.
+            // forge-lint: disable-next-line(missing-events-arithmetic)
+            escrowed -= amount;
+            // A deposit that the hub refunds counted for nothing on the hub: it gives
+            // back what it used of the hourly rates here.
+            if (credit.answersOrder && credit.refund) _giveBack(credit.order, credit.amount);
             owed[credit.to] += amount;
             totalOwed += amount;
             _pay(credit.to);
@@ -400,6 +608,17 @@ contract Portal is
         } else {
             revert UnknownAsset(credit.asset);
         }
+    }
+
+    /// @dev Gives back the `amount` dollars that the deposit of `order` used of the
+    /// chain's hourly rate, and of the rate of the subnet that it named.
+    function _giveBack(uint64 order, uint64 amount) private {
+        _deposits.restore(amount);
+        uint256 subnetPlusOne = _depositSubnetPlusOne[order];
+        if (subnetPlusOne == 0) return;
+        delete _depositSubnetPlusOne[order];
+        // forge-lint: disable-next-line(unsafe-typecast)
+        _subnetDeposits[uint16(subnetPlusOne - 1)].restore(amount);
     }
 
     /// @notice Pays `to` the stablecoin it is owed, as far as the vault's allowance goes
@@ -432,7 +651,10 @@ contract Portal is
         if (address(alphaTokens[register.netuid]) != address(0)) {
             revert TokenExists(register.netuid);
         }
-        AlphaToken token = new AlphaToken{salt: bytes32(uint256(register.netuid))}();
+        // The library is this portal's own code. It creates the token, and the token's
+        // constructor calls nothing.
+        // forge-lint: disable-next-line(reentrancy-no-eth)
+        AlphaToken token = TokenDeployer.createAlpha(register.netuid);
         alphaTokens[register.netuid] = token;
         _netuidPlusOne[address(token)] = uint256(register.netuid) + 1;
         emit TokenCreated(register.netuid, address(token), register.name, register.symbol);
@@ -446,10 +668,7 @@ contract Portal is
 
     /// @notice The address of the alpha token of `netuid`, whether it exists yet or not.
     function alphaTokenAddress(uint16 netuid) external view returns (address) {
-        return
-            Create2.computeAddress(
-                bytes32(uint256(netuid)), keccak256(type(AlphaToken).creationCode)
-            );
+        return TokenDeployer.alphaTokenAddress(netuid);
     }
 
     // ---------------------------------------------------------------- owner and guardian
@@ -469,17 +688,17 @@ contract Portal is
         emit GuardianSet(guardian_);
     }
 
-    /// @notice Sets what each order pays for the hub's answer, and who receives it. Set
-    /// the fee to at least what the transport charges the gateway for one message.
-    function setAnswerFee(uint256 fee, address recipient) external onlyOwner {
-        _setAnswerFee(fee, recipient);
+    /// @notice Sets the transport's hook for this portal's orders. See `hook`.
+    function setHook(address hook_) external onlyOwner {
+        hook = hook_;
+        emit HookSet(hook_);
     }
 
-    function _setAnswerFee(uint256 fee, address recipient) private {
-        if (fee != 0 && recipient == address(0)) revert NoFeeRecipient();
-        answerFee = fee;
-        feeRecipient = recipient;
-        emit AnswerFeeSet(fee, recipient);
+    /// @notice Sets the hard ceiling: the most that this portal lets each limit of the
+    /// hub be. Only the owner, which is the timelock: a message of the hub cannot move it.
+    function setCeiling(Ceiling calldata ceiling_) external onlyOwner {
+        ceiling = ceiling_;
+        emit CeilingSet(ceiling_);
     }
 
     /// @notice Stops orders and the hub's messages. The guardian or the owner.

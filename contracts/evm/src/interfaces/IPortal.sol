@@ -15,7 +15,7 @@ interface IPortal {
         Wire.Destination calldata destination,
         uint64 minOut,
         uint64 deadline
-    ) external payable returns (uint64 nonce);
+    ) external returns (uint64 nonce);
 
     /// @notice The calling canonical token burned `amount` of `payer`'s. Sends the order to
     /// the hub. Only a canonical token of this portal may call this.
@@ -26,5 +26,5 @@ interface IPortal {
         Wire.Destination calldata destination,
         uint64 minOut,
         uint64 deadline
-    ) external payable returns (uint64 nonce);
+    ) external returns (uint64 nonce);
 }
