@@ -37,11 +37,12 @@ from .._generated import storage as st
 from ..balance import Balance
 from ..client import Client
 from ..intents import RemoveStake
-from ..intents.base import Intent
+from ..intents.base import Intent, IntentPreflight
 from ..intents.staking import DEFAULT_RATE_TOLERANCE
 from ..receiving import account_for_read
 from ..result import BittensorError
 from ..signing import public_view
+from ..sp_core import ss58_decode
 from . import globals as g
 from .context import AppContext, ctx_of
 from .helpers import fetch_coldkey_balances_and_valuations, list_coldkeys, local_address_names
@@ -526,6 +527,94 @@ def _warn_scope(app_ctx: AppContext, scope: _Scope, *, all_wallets: bool) -> Non
 _DONE, _UNSENT, _FAILED = "done", "unsent", "failed"
 
 
+class _WeightAddressView:
+    """Public-only keypair shape for ``estimate_weight`` outside ``_FeePeriodView``."""
+
+    crypto_type = 1  # sr25519
+
+    def __init__(self, address: str) -> None:
+        self.ss58_address = address
+        self.public_key = bytes(ss58_decode(address))
+
+
+async def _extrinsic_weight_block(
+    substrate: Any,
+    call: Any,
+    fee_payer: str,
+    *,
+    wallet: str,
+    positions: int,
+) -> Optional[str]:
+    """Refuse an atomic sweep batch whose total weight exceeds ``System.BlockWeights``.
+
+    Mirrors ``frame_system::CheckWeight::check_extrinsic_weight``: compares
+    ``TransactionPaymentApi_query_info``'s ``total_weight()`` (call plus
+    extension weight) against ``per_class.normal.max_extrinsic`` before
+    confirmation or MEV-shield carrier submission.
+    """
+    if call is None:
+        return None
+    try:
+        block_weights = await substrate.constant("System", "BlockWeights")
+        per_class = block_weights.get("per_class") if isinstance(block_weights, dict) else None
+        normal = per_class.get("normal") if isinstance(per_class, dict) else None
+        max_extrinsic = normal.get("max_extrinsic") if isinstance(normal, dict) else None
+        if not isinstance(max_extrinsic, dict):
+            return None
+        max_ref = max_extrinsic.get("ref_time")
+        max_proof = max_extrinsic.get("proof_size")
+        if max_ref is None and max_proof is None:
+            return None
+        keypair = getattr(substrate, "signer", None) or _WeightAddressView(fee_payer)
+        weight = await substrate.estimate_weight(call, keypair)
+        ref_time = int(weight.get("ref_time", 0))
+        proof_size = int(weight.get("proof_size", 0))
+        exceeded: list[str] = []
+        if max_ref is not None and ref_time > int(max_ref):
+            exceeded.append(f"ref_time {ref_time:,} > max {int(max_ref):,}")
+        if max_proof is not None and proof_size > int(max_proof):
+            exceeded.append(f"proof_size {proof_size:,} > max {int(max_proof):,}")
+    except Exception:
+        return None
+    if not exceeded:
+        return None
+    detail = ", ".join(exceeded)
+    lead = (
+        f"wallet {wallet!r} has {_count(positions, 'position')} whose combined transaction weight"
+        if wallet
+        else f"{_count(positions, 'position')} have a combined transaction weight that"
+    )
+    return (
+        f"{lead} exceeds the chain's per-extrinsic weight limit ({detail}); "
+        "unstake some positions individually first with "
+        "`btcli stake remove --proxy-for self -w WALLET --hotkey H --netuid N --all`, "
+        "then re-run"
+    )
+
+
+class _StakeSweepBatch(_StakeExitBatch):
+    """Atomic bulk sweep batch with a preflight per-extrinsic weight check."""
+
+    def __init__(self, intents: list, wallet_name: str = "") -> None:
+        super().__init__(intents=intents)
+        self._wallet_name = wallet_name
+
+    async def preflight(
+        self, substrate, dispatch_origin: str, fee_payer: str, *, call=None
+    ) -> IntentPreflight:
+        preview = await super().preflight(substrate, dispatch_origin, fee_payer, call=call)
+        block = await _extrinsic_weight_block(
+            substrate,
+            call,
+            fee_payer,
+            wallet=self._wallet_name,
+            positions=len(self._children),
+        )
+        if block is not None:
+            preview.blocks.append(block)
+        return preview
+
+
 def _exit_intent(hotkey: str, netuid: int, options: dict[str, Any]) -> Intent:
     args: dict[str, Any] = {"hotkey_ss58": hotkey, "netuid": netuid, "amount_alpha": "all"}
     for name in ("slippage_protection", "rate_tolerance"):
@@ -604,7 +693,9 @@ def _submit_exits(
         context.submit(
             # Batch flattens a root `--claim` exit's own claim-then-unstake
             # batch, which the runtime would reject as nested.
-            intents[0] if len(intents) == 1 else _StakeExitBatch(intents=intents),
+            intents[0]
+            if len(intents) == 1
+            else _StakeSweepBatch(intents=intents, wallet_name=wallet),
             proxy_for="self",
             summary=f"unstake {_count(len(exits), 'position')} of wallet {wallet}",
             validate_signer=validate_signer,

@@ -1232,3 +1232,152 @@ def test_tx_remove_stake_has_no_sweep_flags():
     text = plain(result.output)
     for flag in ("--all-positions", "--all-wallets", "--exclude", "--include-small"):
         assert flag not in text
+
+
+# -- per-extrinsic weight limit preflight -------------------------------------
+
+
+def seed_block_weights(
+    fake: FakeSubstrate,
+    *,
+    max_ref_time: int = 2_599_891_843_000,
+    max_proof_size: int = 2**64 - 1,
+) -> None:
+    fake.seed_constant(
+        "System",
+        "BlockWeights",
+        {
+            "per_class": {
+                "normal": {
+                    "max_extrinsic": {
+                        "ref_time": max_ref_time,
+                        "proof_size": max_proof_size,
+                    }
+                }
+            }
+        },
+    )
+
+
+def test_overweight_batch_is_refused_before_signing_or_shielding(fake, positions, wallet_dir):
+    """When a wallet's atomic batch exceeds System.BlockWeights max_extrinsic,
+    preflight stops with a specific error before confirmation or MEV-shield
+    carrier submission (zero fee paid, no silent inner-tx drop)."""
+    seed_live_stake(fake, positions)
+    seed_block_weights(fake)
+    fake.weight = {"ref_time": 2_600_209_825_364, "proof_size": 0}
+    fake.mev_key = b"\x01" * 1184
+    fake.seed("System", "Account", [coldkey(wallet_dir, "cold_b")], {"data": {"free": 10**10}})
+
+    result = invoke("--yes", "stake", "remove", "--all", "--all-positions", "-w", "cold_b")
+
+    assert result.exit_code == 1
+    assert not fake.submissions
+    output = plain(result.output)
+    assert (
+        "wallet 'cold_b' has 3 positions whose combined transaction weight exceeds "
+        "the chain's per-extrinsic weight limit" in output
+    )
+    assert "ref_time 2,600,209,825,364 > max 2,599,891,843,000" in output
+    assert "btcli stake remove --proxy-for self -w WALLET --hotkey H --netuid N --all" in output
+    assert "nothing was submitted for: cold_b" in output
+    assert "can still land" not in output
+
+
+def test_overweight_proof_size_is_also_refused(fake, positions):
+    seed_live_stake(fake, positions)
+    seed_block_weights(fake, max_ref_time=10**12, max_proof_size=100_000)
+    fake.weight = {"ref_time": 500, "proof_size": 100_001}
+
+    result = invoke(
+        "--yes", "--no-mev-shield", "stake", "remove", "--all", "--all-positions", "-w", "cold_b"
+    )
+
+    assert result.exit_code == 1
+    assert not fake.submissions
+    assert "proof_size 100,001 > max 100,000" in plain(result.output)
+
+
+def test_batch_at_exact_max_extrinsic_weight_is_allowed(fake, positions):
+    """Substrate's CheckWeight uses strict `any_gt`, so weight == max_extrinsic fits."""
+    seed_live_stake(fake, positions)
+    seed_block_weights(fake, max_ref_time=2_599_891_843_000, max_proof_size=50_000)
+    fake.weight = {"ref_time": 2_599_891_843_000, "proof_size": 50_000}
+
+    result = invoke(
+        "--yes", "--no-mev-shield", "stake", "remove", "--all", "--all-positions", "-w", "cold_b"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.submissions) == 1
+
+
+def test_overweight_batch_shows_violation_in_dry_run(fake, positions):
+    seed_live_stake(fake, positions)
+    seed_block_weights(fake)
+    fake.weight = {"ref_time": 2_700_000_000_000, "proof_size": 0}
+
+    result = invoke(
+        "--dry-run",
+        "--no-mev-shield",
+        "stake",
+        "remove",
+        "--all",
+        "--all-positions",
+        "-w",
+        "cold_b",
+    )
+
+    assert result.exit_code == 1
+    assert not fake.submissions
+    output = plain(result.output)
+    assert "exceeds the chain's per-extrinsic weight limit" in output
+    assert "would not go through: cold_b" in output
+
+
+def test_overweight_wallet_does_not_block_other_wallets_in_all_wallets_sweep(
+    fake, positions, wallet_dir, monkeypatch
+):
+    """An overweight wallet is refused as unsent while other wallets still sweep,
+    and weight estimation receives the mortal signing era period."""
+    from bittensor.settings import DEFAULT_ERA_PERIOD
+
+    seed_live_stake(fake, positions)
+    seed_block_weights(fake, max_ref_time=200_000_000_000)
+    seen_periods: list[int | None] = []
+
+    async def dynamic_weight(call, keypair, *, period=None):
+        seen_periods.append(period)
+        if call.function == "batch_all":
+            return {"ref_time": 278_000_000_000, "proof_size": 0}
+        return {"ref_time": 92_838_936_000, "proof_size": 0}
+
+    monkeypatch.setattr(fake, "estimate_weight", dynamic_weight)
+
+    result = invoke("--yes", "--no-mev-shield", "stake", "remove", "--all", "--all-wallets")
+
+    assert result.exit_code == 1
+    signers = [signer for _, signer, _ in fake.submissions]
+    assert signers == [coldkey(wallet_dir, "cold_a"), coldkey(wallet_dir, "cold_c")]
+    assert seen_periods == [DEFAULT_ERA_PERIOD]
+    output = plain(result.output)
+    assert "wallet 'cold_b' has 3 positions" in output
+    assert "unstaked: cold_a, cold_c" in output
+    assert "nothing was submitted for: cold_b" in output
+
+
+def test_weight_check_tolerates_estimate_weight_failure(fake, positions, monkeypatch):
+    seed_live_stake(fake, positions)
+    seed_block_weights(fake)
+
+    async def failing_weight(call, keypair, *, period=None):
+        raise RuntimeError("rpc unavailable")
+
+    monkeypatch.setattr(fake, "estimate_weight", failing_weight)
+
+    result = invoke(
+        "--yes", "--no-mev-shield", "stake", "remove", "--all", "--all-positions", "-w", "cold_b"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.submissions) == 1

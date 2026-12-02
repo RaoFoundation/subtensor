@@ -376,7 +376,8 @@ class FakeSubstrate:
         )
         return await self.estimate_fee(carrier, keypair)
 
-    async def estimate_weight(self, call, keypair) -> dict:
+    async def estimate_weight(self, call, keypair, *, period: Optional[int] = None) -> dict:
+        del period
         return dict(self.weight)
 
     async def account_next_index(self, address: str) -> int:

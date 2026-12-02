@@ -83,7 +83,10 @@ shield by default). Positions worth under τ0.05 stay put unless you pass
 `--include-small`, which only leaves those under about one fee (τ0.0001);
 `--exclude` keeps the named wallets' stake untouched with `--all-wallets`.
 Proxies, multisig signatories and external signers are refused, as is a wallet
-whose name is also a saved multisig's.
+whose name is also a saved multisig's. If a wallet has too many positions for
+one transaction to fit within the chain's per-extrinsic weight limit, preflight
+stops before signing so you can unstake some positions individually first and
+re-run.
 
 Stake that cannot leave in full (conviction locks, miner collateral, a root
 unlock hold, or a dissolving subnet) stays put so that it does not hold back

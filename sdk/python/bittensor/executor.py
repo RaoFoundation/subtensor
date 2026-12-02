@@ -114,6 +114,11 @@ class _FeePeriodView:
             keypair = self.signer
         return await self.substrate.estimate_fee(call, keypair, period=self.period)
 
+    async def estimate_weight(self, call, keypair) -> dict:
+        if bytes(ss58_decode(keypair.ss58_address)) == bytes(ss58_decode(self.signer.ss58_address)):
+            keypair = self.signer
+        return await self.substrate.estimate_weight(call, keypair, period=self.period)
+
 
 async def estimate_shielded_carrier_fee(
     substrate: Substrate, fee_payer: Any, call: Any, *, period: int = MEV_SHIELD_ERA_PERIOD
