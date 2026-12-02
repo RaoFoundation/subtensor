@@ -580,7 +580,8 @@ class Service(ServiceDocument):
                 hidden = {
                     name
                     for name, prop in (properties.items() if isinstance(properties, dict) else ())
-                    if _get(_deref(spec, prop, budget), "readOnly") is True
+                    if _get(prop, "readOnly") is True
+                    or _get(_deref(spec, prop, budget), "readOnly") is True
                 }
                 if hidden and isinstance(out.get("properties"), dict):
                     out["properties"] = {
@@ -1501,8 +1502,10 @@ def _request(op: Operation, inputs: Mapping[str, Any], body: Any = _NOT_GIVEN):
     inputs = given = _own_names(op, inputs)
     for name, value in given.items():
         item = known.get(name)
-        if item is None or item.binary or (value is None and item.location != "field"):
-            continue  # a file, or a parameter left out
+        if item is None or item.binary:
+            continue  # a file
+        if value is None and item.location not in ("body", "field"):
+            continue  # a parameter left out
         if item.location == "body" and op.body_kind == "raw":
             continue  # sent as it is
         schema = op._schemas[name]

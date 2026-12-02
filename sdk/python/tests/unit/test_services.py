@@ -1002,8 +1002,12 @@ class TestOperations:
             }
         }
         web.pages[SPEC_URL] = listed
-        (body,) = load().operations["batch"].inputs
+        batch = load().operations["batch"]
+        (body,) = batch.inputs
         assert (body.name, body.location, body.required) == ("body", "body", True)
+        with pytest.raises(ServiceError, match="takes 'body' as"):
+            batch.prepare({"body": None})
+        assert batch.prepare(body=None)[4] == b"null"
 
     def test_a_body_that_allows_other_properties_takes_other_names(self, web):
         api = spec()
@@ -1952,7 +1956,12 @@ class TestParameters:
                 "required": ["name", ["not", "a", "name"], "id"],
                 "properties": {"id": {"type": "string", "readOnly": True}, "name": {}},
             },
+            "run": {
+                "type": "object",
+                "properties": {"id": {"$ref": "#/components/schemas/Id", "readOnly": True}},
+            },
         }
+        typed["components"]["schemas"]["Id"] = {"type": "string"}
         typed["components"]["schemas"]["Job"]["required"] = ["model", "id"]
         web.pages[SPEC_URL] = typed
         job = load().tool("createJob")["input_schema"]
@@ -1960,6 +1969,7 @@ class TestParameters:
         owner = job["properties"]["owner"]
         assert list(owner["properties"]) == ["name"]
         assert owner["required"] == ["name", ["not", "a", "name"]]
+        assert job["properties"]["run"]["properties"] == {}
         assert job["properties"]["name"]["type"] == ["string", "null"]
         assert job["properties"]["size"] == {
             "anyOf": [{"enum": ["s", "m", None]}, {"type": "null"}]
