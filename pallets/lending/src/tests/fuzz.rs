@@ -1,7 +1,12 @@
-//! A property test of the whole pallet: random sequences of opens, top-ups, closes, price
-//! moves, parameter changes and blocks, on several subnets. After every step the state
-//! invariants hold, and the step's events account for every change of alpha issuance, of
-//! TAO issuance and of the residual book (invariants 1 to 10).
+//! Property tests of the whole pallet.
+//!
+//! The first runs random sequences of opens, top-ups, closes, price moves, parameter changes
+//! and blocks, on several subnets. After every step the state invariants hold, and the
+//! step's events account for every change of alpha issuance, of TAO issuance and of the
+//! residual book (invariants 1 to 10).
+//!
+//! The others take one rule each on random pools, prices and sizes: the cover of an open, the
+//! open-interest cap on the live pool, and the buy-back of a default.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -10,16 +15,20 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::assert_ok;
+use frame_support::{
+    assert_noop, assert_ok,
+    storage::{TransactionOutcome, with_transaction},
+};
 use pallet_subtensor::SubnetAlphaIn;
 use sp_core::U256;
-use subtensor_runtime_common::{AlphaBalance, NetUid};
+use sp_runtime::DispatchError;
+use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, LendingParamsStore, ShortParamsStore, WorkBudgetsStore,
-    math::{short_cover, within_share},
-    params::{ShortParams, WorkBudgets},
+    Error, Event, LendingParamsStore, ShortParamsStore, WorkBudgetsStore,
+    math::{short_cover, value_floor, within_share},
+    params::{LendingParams, ShortParams, WorkBudgets},
 };
 
 /// What the model expects of one subnet.
@@ -204,4 +213,251 @@ fn property_random_sequences_keep_every_invariant() {
 #[test]
 fn property_a_long_sequence_keeps_every_invariant() {
     run(0xC0FFEE, 2_500);
+}
+
+/// The seed of one scenario of a property test.
+fn scenario(seed: u64) -> Rng {
+    Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+}
+
+/// A lending subnet on a pool of a random weight, with the smallest minimum size, the
+/// open-interest cap at `share_bps` and the cover multiple at `cover_bps`.
+fn random_market(rng: &mut Rng, cover_bps: u32, share_bps: u32) -> NetUid {
+    let weights = [20, 35, 50, 65, 80];
+    let netuid = lending_subnet_weighted(weights[rng.range(0, 4) as usize]);
+    assert_ok!(Lending::set_short_params(
+        RuntimeOrigin::root(),
+        ShortParams {
+            cover_bps,
+            max_short_share_bps: share_bps,
+            ..ShortParams::default()
+        }
+    ));
+    assert_ok!(Lending::set_lending_params(
+        RuntimeOrigin::root(),
+        LendingParams {
+            min_notional: RAO / 10,
+            ..LendingParams::default()
+        }
+    ));
+    netuid
+}
+
+/// Sets the slow price of `netuid` to `percent`% of its spot price.
+fn set_slow_to_spot_percent(netuid: NetUid, percent: u64) {
+    set_slow(
+        netuid,
+        spot(netuid).to_num::<f64>() * percent as f64 / 100.0,
+    );
+}
+
+/// Multiplies the spot price of `netuid` by `percent`%, by the pool's alpha reserve.
+fn move_price(netuid: NetUid, percent: u64) {
+    let alpha = u128::from(pool_alpha(netuid)) * 100 / u128::from(percent);
+    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha as u64));
+}
+
+fn open(who: U256, netuid: NetUid, q: u64, collateral: u64) -> Result<(), DispatchError> {
+    Lending::open_short(RuntimeOrigin::signed(who), netuid, q, collateral, 0)
+}
+
+// Invariant 4, as a property. For any pool weight, any slow price from a fifth of spot to
+// five times spot, any cover multiple and any size: the cover is the formula on the sale's own
+// proceeds, an open one rao under it is refused, and an open at it succeeds.
+#[test]
+fn property_an_open_needs_exactly_its_cover_for_any_price_size_and_multiple() {
+    for seed in 1..=60 {
+        new_test_ext().execute_with(|| {
+            let mut rng = scenario(seed);
+            let cover_bps = rng.range(10_000, 100_000) as u32;
+            let netuid = random_market(&mut rng, cover_bps, 10_000);
+            // Below spot the proceeds are the larger side of the cover; above it the debt is.
+            set_slow_to_spot_percent(netuid, rng.range(20, 500));
+            let slow_price = slow(netuid);
+            let q = rng.range(20, 3_000) * RAO;
+            let who = trader(seed);
+
+            let quote = Lending::quote_open_short(netuid, q).expect("the open is quotable");
+            let notional = value_floor(q, slow_price);
+            // `M * max(P, floor(q * S))`, rounded up.
+            let cover = (u128::from(cover_bps) * u128::from(quote.proceeds.max(notional)))
+                .div_ceil(10_000) as u64;
+            assert_eq!(quote.notional, notional, "seed {seed}");
+            assert_eq!(quote.cover, cover, "seed {seed}");
+            assert_eq!(
+                short_cover(q, quote.proceeds, slow_price, cover_bps),
+                Some(cover)
+            );
+            assert_eq!(quote.min_collateral, cover - quote.proceeds);
+
+            if quote.min_collateral > 0 {
+                assert_noop!(
+                    open(who, netuid, q, quote.min_collateral - 1),
+                    Error::<Test>::CoverageNotMet
+                );
+            }
+            assert_ok!(open(who, netuid, q, quote.min_collateral));
+            let pos = position(who, netuid).unwrap();
+            assert_eq!(pos.proceeds, quote.proceeds, "seed {seed}");
+            assert_eq!(pos.collateral + pos.proceeds, cover, "seed {seed}");
+            assert_invariants();
+        });
+    }
+}
+
+/// What the open of `q` by `who` would do with the open-interest cap lifted: its proceeds and
+/// the pool TAO its sale leaves. Nothing is kept.
+fn uncapped_sale(who: U256, netuid: NetUid, q: u64) -> (u64, u64) {
+    with_transaction(|| {
+        uncap(netuid);
+        let quote = Lending::quote_open_short(netuid, q).expect("the open is quotable");
+        assert_ok!(open(who, netuid, q, quote.min_collateral));
+        let sale = (position(who, netuid).unwrap().proceeds, pool_tao(netuid));
+        TransactionOutcome::Rollback(Ok::<_, DispatchError>(sale))
+    })
+    .unwrap()
+}
+
+// Invariant 5, as a property. For any pool weight and any share: after every open the
+// proceeds total is within the share of the pool TAO the sale left, a refused open is one
+// whose own sale would have taken the total past it, and a refused open changes nothing.
+#[test]
+fn property_the_open_interest_cap_is_measured_on_the_live_pool_after_each_sale() {
+    let mut refused = 0u32;
+    let mut opened = 0u32;
+    for seed in 1..=30 {
+        new_test_ext().execute_with(|| {
+            let mut rng = scenario(seed);
+            let share_bps = rng.range(1, 2_000) as u32;
+            let netuid = random_market(&mut rng, 10_000, share_bps);
+            let mut total = 0u64;
+            for index in 0..24 {
+                // The pool moves between opens, and the sale's own proceeds cover the short.
+                move_price(netuid, rng.range(80, 125));
+                set_slow_to_spot_percent(netuid, 80);
+                let q = rng.range(20, 2_000) * RAO;
+                let who = trader(1_000 * seed + index);
+                let before = (books(netuid), pool_tao(netuid), pool_alpha(netuid));
+                match Lending::quote_open_short(netuid, q) {
+                    Ok(quote) => {
+                        assert_ok!(open(who, netuid, q, quote.min_collateral));
+                        total += position(who, netuid).unwrap().proceeds;
+                        assert_eq!(books(netuid).2, total);
+                        // The cap is read on the pool as this sale left it.
+                        assert!(
+                            u128::from(total) * 10_000
+                                <= u128::from(share_bps) * u128::from(pool_tao(netuid)),
+                            "seed {seed} open {index}"
+                        );
+                        assert!(within_share(u128::from(total), pool_tao(netuid), share_bps));
+                        opened += 1;
+                    }
+                    Err(error) => {
+                        assert_eq!(error, Error::<Test>::ShortInterestCapExceeded.into());
+                        assert_noop!(
+                            open(who, netuid, q, START_BALANCE / 2),
+                            Error::<Test>::ShortInterestCapExceeded
+                        );
+                        let (proceeds, pool_after) = uncapped_sale(who, netuid, q);
+                        assert!(
+                            u128::from(total + proceeds) * 10_000
+                                > u128::from(share_bps) * u128::from(pool_after),
+                            "seed {seed} open {index}"
+                        );
+                        assert_eq!(
+                            (books(netuid), pool_tao(netuid), pool_alpha(netuid)),
+                            before
+                        );
+                        refused += 1;
+                    }
+                }
+            }
+            assert_invariants();
+        });
+    }
+    // Both sides of the cap were reached.
+    assert!(
+        opened > 100 && refused > 100,
+        "{opened} opened, {refused} refused"
+    );
+}
+
+// The default (spec section 8), as a property. For any pool weight, any size and any price
+// move from a quarter to four times: the proceeds buy back all of `q` when they can, and the
+// holder gets the TAO that is left; otherwise they buy what they can and the rest of `q` is
+// residual. The alpha bought is burned, the residual is not, and only the interest leaves
+// TAO issuance.
+#[test]
+fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_the_rest() {
+    let mut in_the_green = 0u32;
+    let mut underwater = 0u32;
+    for seed in 1..=60 {
+        new_test_ext().execute_with(|| {
+            let mut rng = scenario(seed);
+            let netuid = random_market(&mut rng, 10_000, 10_000);
+            set_slow_to_spot_percent(netuid, 80);
+            let q = rng.range(100, 3_000) * RAO;
+            // Less collateral than the first charge takes: the short defaults at that charge.
+            let collateral = rng.range(0, 50_000);
+            let who = trader(seed);
+            assert_ok!(open(who, netuid, q, collateral));
+            let pos = position(who, netuid).unwrap();
+            let custody_account = custody(who, netuid);
+
+            move_price(netuid, rng.range(25, 400));
+            let cost = Lending::buy_cost(netuid, q).expect("the pool holds more than q");
+            let buys = SubtensorModule::lending_sim_buy(netuid, pos.proceeds.into())
+                .expect("the pool takes the proceeds")
+                .to_u64();
+            let issued = alpha_issuance(netuid);
+            let tao_issued = tao_issuance();
+            let holder = balance(&who);
+            System::reset_events();
+            run_lending_to(1 + 1_800);
+
+            let events = lending_events();
+            assert_eq!(events.len(), 2, "seed {seed}: {events:?}");
+            // All the collateral is burned as interest.
+            assert!(matches!(
+                events[0],
+                Event::InterestCharged { burned, .. } if burned == collateral
+            ));
+            let Event::ShortDefaulted {
+                alpha_bought,
+                tao_spent,
+                residual_alpha,
+                ..
+            } = events[1]
+            else {
+                panic!("seed {seed}: {events:?}");
+            };
+            if cost <= pos.proceeds {
+                // The proceeds buy exactly `q`; the holder keeps what they did not spend.
+                assert_eq!((alpha_bought, tao_spent, residual_alpha), (q, cost, 0));
+                assert_eq!(balance(&who), holder + pos.proceeds - cost, "seed {seed}");
+                in_the_green += 1;
+            } else {
+                // All the proceeds are spent and what they could not buy stays minted.
+                assert!(buys < q);
+                assert_eq!(
+                    (alpha_bought, tao_spent, residual_alpha),
+                    (buys, pos.proceeds, q - buys)
+                );
+                assert_eq!(balance(&who), holder, "seed {seed}");
+                underwater += 1;
+            }
+            assert!(position(who, netuid).is_none());
+            assert_eq!(balance(&custody_account), 0);
+            assert_eq!(books(netuid), (0, residual_alpha, 0));
+            // Invariant 6: issuance falls by the alpha bought, never by the residual.
+            assert_eq!(alpha_issuance(netuid), issued - alpha_bought, "seed {seed}");
+            // Invariant 7: the interest is the only TAO burned.
+            assert_eq!(tao_issuance(), tao_issued - collateral, "seed {seed}");
+            assert_invariants();
+        });
+    }
+    assert!(
+        in_the_green > 10 && underwater > 10,
+        "{in_the_green} / {underwater}"
+    );
 }
