@@ -74,6 +74,52 @@ fn the_ranking_reads_the_moving_price_and_the_registration_block() {
     });
 }
 
+// Invariant 12 of the longs: opening or holding a long does not by itself move the price the
+// ranking reads. A lift takes TAO and alpha out of the pool in the pool's own ratio.
+#[test]
+fn opening_and_holding_longs_does_not_move_the_ranking() {
+    new_test_ext().execute_with(|| {
+        let [n1, n2, n3] = three_subnets();
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        for (netuid, moving) in [(n1, 0.5), (n2, 0.3), (n3, 0.2)] {
+            set_moving(netuid, moving);
+        }
+        let ranked = || {
+            (
+                SubtensorModule::get_network_to_prune(),
+                [n1, n2, n3].map(moving),
+                [n1, n2, n3].map(spot),
+            )
+        };
+        let before = ranked();
+        assert_eq!(before.0, Some(n3));
+        // The largest long the cap allows, on the subnet that is next to go.
+        give_stake(alice(), long_hotkey(), n3, START_STAKE);
+        assert_ok!(open_long(
+            alice(),
+            n3,
+            POOL_TAO / 101,
+            50_000 * RAO,
+            LONG_INTEREST
+        ));
+        // Neither the moving price nor the spot price of any subnet moved.
+        assert_eq!(ranked(), before);
+        assert_eq!(mainnet_prune_candidate(), Some(n3));
+        // Holding it, with its charges, does not move them either.
+        step_lending(2_000);
+        assert_eq!(ranked(), before);
+        // A default deposits alpha with no TAO: the spot price falls, as the spec says.
+        // The ranking reads the moving price, which lending never writes.
+        leave_interest(alice(), n3, 0);
+        step_lending(1_800);
+        assert!(long(alice(), n3).is_none());
+        assert!(spot(n3) < before.2[2]);
+        assert_eq!(SubtensorModule::get_network_to_prune(), before.0);
+        assert_eq!([n1, n2, n3].map(moving), before.1);
+        assert_invariants();
+    });
+}
+
 #[test]
 fn property_the_ranking_is_the_mainnet_rule_whatever_lending_holds() {
     new_test_ext().execute_with(|| {

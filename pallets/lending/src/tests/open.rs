@@ -67,22 +67,26 @@ fn an_open_mints_sells_locks_and_records() {
         assert_eq!(pos.accrual.seen, DebtSums::default());
         assert_eq!(
             DebtIndexes::<Test>::get(netuid),
-            Some(DebtIndex {
-                sums: DebtSums::default(),
-                at: 7
-            })
+            Some(DebtIndex::starting_at(7))
         );
         assert_eq!((pos.accrual.due, pos.accrual.remainder), (0, 0));
         // The first interest charge is one interval after the open.
         assert_eq!(pos.charge_at, 7 + 1_800);
-        assert!(Due::<Test>::contains_key(pos.charge_at, (netuid, alice())));
+        assert!(Due::<Test>::contains_key(
+            pos.charge_at,
+            (Side::Short, netuid, alice())
+        ));
         assert_eq!(NextDue::<Test>::get(), Some(pos.charge_at));
         assert!(Expiries::<Test>::contains_key((
+            Side::Short,
             7u64.to_be_bytes(),
             netuid,
             alice()
         )));
-        assert_eq!(HolderPositions::<Test>::get(alice()).to_vec(), vec![netuid]);
+        assert_eq!(
+            HolderPositions::<Test>::get(alice()).to_vec(),
+            vec![(Side::Short, netuid)]
+        );
         assert_eq!(TotalPositions::<Test>::get(), 1);
         assert_eq!(books(netuid), (Q, 0, pos.proceeds));
         assert_eq!(

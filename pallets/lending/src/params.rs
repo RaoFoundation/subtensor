@@ -1,7 +1,8 @@
 //! Root-settable parameters: launch values, bounds and the rate-tightening delay.
 //!
 //! Each setter replaces a whole group, so validation is all-or-nothing: `validate` passes only
-//! if every bound holds. `set_short_params` and `set_work_budgets` apply at once.
+//! if every bound holds. `set_short_params`, `set_long_params` and `set_work_budgets` apply at
+//! once. The interest and size parameters and the work budgets are one store for both sides.
 //! `set_lending_params` applies at once unless the call tightens the group: a raise of
 //! `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, or a cut of `rate_delay_blocks`, waits the
 //! `rate_delay_blocks` in force at the call in `PendingLendingParams`, so a holder sees a
@@ -19,8 +20,8 @@ use sp_runtime::traits::Saturating;
 use subtensor_macros::freeze_struct;
 
 use crate::{
-    Config, Error, Event, LendingParamsStore, Pallet, PendingLendingParams, ShortParamsStore,
-    WorkBudgetsStore,
+    Config, Error, Event, LendingParamsStore, LongParamsStore, Pallet, PendingLendingParams,
+    ShortParamsStore, WorkBudgetsStore,
     math::{RAO, base_rate_bps},
 };
 
@@ -80,13 +81,54 @@ impl ShortParams {
     }
 }
 
-/// Interest and size parameters (`set_lending_params`).
-#[freeze_struct("318eaa46e20d7a7a")]
+/// Long parameters (`set_long_params`).
+#[freeze_struct("ea58a6e82769e568")]
+#[derive(
+    Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
+)]
+pub struct LongParams {
+    /// Cover multiple `M` in bps: a long opens only with `sale(A) >= M * L`, with the sale
+    /// value of its collateral measured before its lift.
+    pub cover_bps: u32,
+    /// The lift cap in bps: the lifted TAO of a subnet's open longs may be at most this
+    /// share of its live pool TAO, measured right after each open.
+    pub max_long_share_bps: u32,
+    /// Blocks after which a long expires and the chain defaults it.
+    pub max_long_duration_blocks: u32,
+}
+
+impl Default for LongParams {
+    fn default() -> Self {
+        Self {
+            cover_bps: 40_000,
+            max_long_share_bps: 100,
+            max_long_duration_blocks: 50_400,
+        }
+    }
+}
+
+impl LongParams {
+    /// Checks every bound of this group.
+    pub fn validate(&self) -> Result<(), OutOfRange> {
+        ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)?;
+        ensure_range("max_long_share_bps", self.max_long_share_bps, 1, 10_000)?;
+        ensure_range(
+            "max_long_duration_blocks",
+            self.max_long_duration_blocks,
+            7_200,
+            2_628_000,
+        )
+    }
+}
+
+/// Interest and size parameters (`set_lending_params`). Shorts and longs share them.
+#[freeze_struct("55a30f5e415928a5")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct LendingParams {
-    /// Minimum size of a short at its open, `q * spot` before its sale, in rao TAO.
+    /// Minimum size of a position at its open, in rao TAO: `q * spot` before its sale for a
+    /// short, the lifted TAO `L` for a long.
     pub min_notional: u64,
     /// Base APR in bps. Positive: interest is what ends a stretched position.
     pub apr_bps: u32,
@@ -157,16 +199,17 @@ impl LendingParams {
 
 /// Per-block work budgets (`set_work_budgets`). Each is at least one and at most its hard
 /// maximum, a runtime constant set from the benchmarks.
-#[freeze_struct("ec562bb0843e4ca5")]
+#[freeze_struct("260a341bc79f8075")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct WorkBudgets {
-    /// Scheduled interest charges `on_initialize` runs per block.
+    /// Scheduled interest charges `on_initialize` runs per block, of shorts and longs
+    /// together.
     pub max_charges_per_block: u32,
-    /// Expiries `on_initialize` runs per block.
+    /// Expiries `on_initialize` runs per block, of shorts and longs together.
     pub max_expiries_per_block: u32,
-    /// Shorts one step of a dissolution settlement settles.
+    /// Positions one step of a dissolution settlement settles.
     pub settlement_batch_size: u32,
 }
 
@@ -237,6 +280,15 @@ impl<T: Config> Pallet<T> {
         let old = ShortParamsStore::<T>::get();
         ShortParamsStore::<T>::put(new.clone());
         Self::deposit_event(Event::ShortParamsSet { old, new });
+        Ok(())
+    }
+
+    /// `set_long_params`: validates and replaces the live group at once.
+    pub(crate) fn do_set_long_params(new: LongParams) -> DispatchResult {
+        ensure!(new.validate().is_ok(), Error::<T>::InvalidParams);
+        let old = LongParamsStore::<T>::get();
+        LongParamsStore::<T>::put(new.clone());
+        Self::deposit_event(Event::LongParamsSet { old, new });
         Ok(())
     }
 

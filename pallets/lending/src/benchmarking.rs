@@ -33,14 +33,14 @@ use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 
 use crate::{
-    BenchmarkHelper, Call, Config, DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions,
+    BenchmarkHelper, Call, Config, DebtIndexes, DissolvingSubnets, Due, HolderPositions,
     IsShortingEnabled, LendingParamsStore, NextDue, Pallet, PendingLendingParams, Positions,
     ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
     math::RAO,
     migrations,
     params::{LendingParams, ShortParams, WorkBudgets},
-    types::Position,
+    types::{Position, Side},
 };
 
 /// The benchmark pool: 50,000 TAO against 500,000 alpha. One pool per subnet, and a benchmark
@@ -167,17 +167,15 @@ fn drain_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
 fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
     let now = frame_system::Pallet::<T>::block_number();
     let charge_at = now.saturating_add(1_800u32.into());
-    let seen = Pallet::<T>::open_debt_index(netuid, now, &LendingParamsStore::<T>::get());
+    let seen = Pallet::<T>::open_debt_index(netuid, now, &LendingParamsStore::<T>::get()).sums;
     let pos = Position::open(SHORT_Q, 10 * RAO, SHORT_COLLATERAL, now, charge_at, seen);
     fund::<T>(
         &Pallet::<T>::custody_of(who, netuid, now),
         pos.proceeds.saturating_add(pos.collateral),
     );
     Positions::<T>::insert(netuid, who, pos);
-    Pallet::<T>::schedule_charge(netuid, who, charge_at);
-    Expiries::<T>::insert((Pallet::<T>::block_key(now), netuid, who.clone()), ());
-    HolderPositions::<T>::try_append(who, netuid).expect("the holder has room");
-    TotalPositions::<T>::mutate(|count| *count = count.saturating_add(1));
+    Pallet::<T>::add_position_records(Side::Short, netuid, who, charge_at, now)
+        .expect("the holder has room");
     SyntheticOutstanding::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.q));
     ShortProceedsTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.proceeds));
 }
@@ -205,8 +203,8 @@ mod benchmarks {
         setup_market::<T>(netuid);
         let caller = holder::<T>(0);
         // The holder's list is one short of full: the longest list an open appends to.
-        let held: Vec<NetUid> = (2..=T::MaxPositionsPerHolder::get().saturating_sub(1))
-            .map(|raw| NetUid::from(raw as u16))
+        let held: Vec<(Side, NetUid)> = (2..=T::MaxPositionsPerHolder::get().saturating_sub(1))
+            .map(|raw| (Side::Short, NetUid::from(raw as u16)))
             .collect();
         HolderPositions::<T>::insert(&caller, BoundedVec::truncate_from(held));
 
@@ -424,7 +422,7 @@ mod benchmarks {
             taken = Pallet::<T>::expire_due(now);
         }
 
-        assert_eq!(taken, n);
+        assert_eq!(taken.shorts, n);
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
@@ -445,7 +443,7 @@ mod benchmarks {
 
         #[block]
         {
-            done = Pallet::<T>::settle_shorts_at_dissolution(netuid, &mut meter);
+            done = Pallet::<T>::settle_at_dissolution(netuid, &mut meter);
         }
 
         assert!(done);
@@ -470,7 +468,7 @@ mod benchmarks {
 
         assert_eq!(HolderPositions::<T>::get(&new).len(), n as usize);
         assert!(HolderPositions::<T>::get(&old).is_empty());
-        assert!(!Due::<T>::iter().any(|(_, (_, who), ())| who == old));
+        assert!(!Due::<T>::iter().any(|(_, (_, _, who), ())| who == old));
     }
 
     /// The admission check of a coldkey swap, with both holders' lists full.

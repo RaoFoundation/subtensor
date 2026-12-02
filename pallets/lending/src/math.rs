@@ -1,6 +1,6 @@
-//! The numeric core: named rounding helpers, the cover of a short, the open-interest cap, the
-//! interest rate, the debt sums that interest accrues on, and the charge grid. Every function
-//! is pure and total; every amount is in rao.
+//! The numeric core: named rounding helpers, the cover of a short and of a long, the caps, the
+//! interest rate, the sums that interest accrues on, and the charge grid. Every function is
+//! pure and total; every amount is in rao.
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
@@ -30,6 +30,10 @@ pub const BLOCKS_PER_YEAR: u128 = pallet_subtensor::staking::lending::BLOCKS_PER
 /// Denominator of the accrual. The debt sums count bps times a price in 64.64 bits, one term
 /// per block, so one rao of interest is `2^64 * 10,000 * blocks per year` of `q * sum`.
 pub const ACCRUAL_DEN: u128 = Q64 * BPS * BLOCKS_PER_YEAR;
+
+/// Denominator of the accrual of a long. The rate sums count bps, one term per block, so one
+/// rao of interest is `10,000 * blocks per year` of `L * sum`.
+pub const RATE_DEN: u128 = BPS * BLOCKS_PER_YEAR;
 
 /// `floor(a * b / c)` with a 256-bit product; `None` if `c == 0` or the result exceeds `u128`.
 #[must_use]
@@ -68,8 +72,34 @@ pub fn short_cover(q: u64, proceeds: u64, spot: Price, cover_bps: u32) -> Option
     u64::try_from(mul_div_ceil(value, u128::from(cover_bps), BPS)?).ok()
 }
 
+/// The cover of a long: `ceil(L * cover_bps / 10,000)`. The long is covered at its open when
+/// the sale value of its collateral, measured before its lift, is at least this. `None` is a
+/// cover that does not fit `u64`: no sale reaches it.
+#[must_use]
+pub fn long_cover(lifted_tao: u64, cover_bps: u32) -> Option<u64> {
+    u64::try_from(mul_div_ceil(
+        u128::from(lifted_tao),
+        u128::from(cover_bps),
+        BPS,
+    )?)
+    .ok()
+}
+
+/// The alpha a lift of `lifted_tao` takes with it out of a pool of `pool_tao` and
+/// `pool_alpha`: `floor(L * R / T)`, the pool's own ratio, so the price does not move.
+/// `None` for a pool with no TAO.
+#[must_use]
+pub fn lifted_alpha(lifted_tao: u64, pool_tao: u64, pool_alpha: u64) -> Option<u64> {
+    u64::try_from(mul_div_floor(
+        u128::from(lifted_tao),
+        u128::from(pool_alpha),
+        u128::from(pool_tao),
+    )?)
+    .ok()
+}
+
 /// Whether `total` is within `bps` of `of`: `total * 10,000 <= bps * of`. The open-interest
-/// cap, exact in integers.
+/// cap of the shorts and the lift cap of the longs, exact in integers.
 #[must_use]
 pub fn within_share(total: u128, of: u64, bps: u32) -> bool {
     total.saturating_mul(BPS) <= u128::from(bps).saturating_mul(u128::from(of))
@@ -172,6 +202,65 @@ impl DebtSums {
     }
 }
 
+/// The rate sums of a subnet: two running sums with one term per block, from which the
+/// interest of any long over any span of blocks follows without work per block per long.
+///
+/// For block `b` with base rate `base_b` and rate cap `cap_b`, in bps:
+///
+/// - `base` adds `base_b`;
+/// - `cap` adds `cap_b`.
+///
+/// A long owes interest on its lifted TAO, a fixed amount, so its sums carry no price. The
+/// sums saturate; they do not wrap.
+#[freeze_struct("45bf70710596659f")]
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Debug,
+    Default,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    MaxEncodedLen,
+    TypeInfo,
+)]
+pub struct RateSums {
+    /// Sum of `base_b`: what one rao of lifted TAO owes at the base rate.
+    pub base: u128,
+    /// Sum of `cap_b`: what one rao of lifted TAO owes at the rate cap.
+    pub cap: u128,
+}
+
+impl RateSums {
+    /// Adds `blocks` blocks at the base rate `base_bps` and the rate cap `cap_bps`.
+    pub fn step(&mut self, base_bps: u32, cap_bps: u32, blocks: u64) {
+        let blocks = u128::from(blocks);
+        self.base = self
+            .base
+            .saturating_add(u128::from(base_bps).saturating_mul(blocks));
+        self.cap = self
+            .cap
+            .saturating_add(u128::from(cap_bps).saturating_mul(blocks));
+    }
+
+    /// The sums added since `earlier`: the window between two accruals.
+    #[must_use]
+    pub fn since(&self, earlier: &Self) -> Self {
+        Self {
+            base: self.base.saturating_sub(earlier.base),
+            cap: self.cap.saturating_sub(earlier.cap),
+        }
+    }
+
+    /// Whether both sums are at least the same sum of `earlier`.
+    #[must_use]
+    pub fn covers(&self, earlier: &Self) -> bool {
+        self.base >= earlier.base && self.cap >= earlier.cap
+    }
+}
+
 /// `floor(a * b / d)` with a 512-bit product, saturating at `U256::MAX`; a zero `d` gives
 /// `U256::MAX`.
 #[must_use]
@@ -235,6 +324,62 @@ pub fn accrue(q: u64, holdings: u128, window: &DebtSums, remainder: u128) -> Acc
         .min(at_cap)
         .saturating_add(U256::from(remainder));
     let den = U256::from(ACCRUAL_DEN);
+    let owed = total.checked_div(den).unwrap_or_default();
+    let rest = total.checked_rem(den).unwrap_or_default();
+    Accrued {
+        owed: u64::try_from(owed).unwrap_or(u64::MAX),
+        remainder: rest.low_u128(),
+    }
+}
+
+/// The interest a long with `lifted` TAO owes over `window`, the rate sums added between two
+/// of its accruals. `due` is the interest it had accrued and not paid before the window, and
+/// `sale` is the sale value of its collateral, read at this accrual.
+///
+/// Per block the long owes `L * rate_b / (10,000 * blocks per year)` with
+/// `rate_b = min(cap_b, base_b * max(1, u))` and `u = (L + accrued) / sale(A)`. The base
+/// rate and the cap of every block count in full, from the sums. The utilisation is one
+/// number for the window: `sale(A)` is a swap simulation of the long's own collateral, which
+/// the chain runs at an accrual and not for every long in every block. `accrued` is `due`
+/// plus the interest of the window at the base rate.
+///
+/// The three branches of the rate, summed over the window:
+///
+/// - at the base rate: `L * window.base`;
+/// - at `base * u`: `L * window.base * (L + accrued) / sale(A)`;
+/// - at the cap: `L * window.cap`.
+///
+/// The long owes `min(at the cap, max(at the base rate, at base * u))`. With `u <= 1` this
+/// is the sum of the per-block amounts at the base rate, to the rao. A sale value of zero
+/// pays the cap.
+///
+/// `remainder` is the value the previous accrual returned (below `RATE_DEN`), so a span
+/// accrued in pieces at the base rate gives the same total as the span accrued at once.
+#[must_use]
+pub fn accrue_long(
+    lifted: u64,
+    due: u64,
+    sale: u64,
+    window: &RateSums,
+    remainder: u128,
+) -> Accrued {
+    let lifted_wide = U256::from(lifted);
+    let at_base = lifted_wide.saturating_mul(U256::from(window.base));
+    let at_cap = lifted_wide.saturating_mul(U256::from(window.cap));
+    let den = U256::from(RATE_DEN);
+    let stretched = if sale == 0 {
+        at_cap
+    } else {
+        let accrued = at_base.checked_div(den).unwrap_or_default();
+        let debt = lifted_wide
+            .saturating_add(U256::from(due))
+            .saturating_add(accrued);
+        mul_div_wide(at_base, debt, U256::from(sale))
+    };
+    let total = at_base
+        .max(stretched)
+        .min(at_cap)
+        .saturating_add(U256::from(remainder));
     let owed = total.checked_div(den).unwrap_or_default();
     let rest = total.checked_rem(den).unwrap_or_default();
     Accrued {
@@ -311,6 +456,33 @@ pub fn smallest_input(
         }
     }
     Some(high)
+}
+
+/// The smallest input in `low + 1..=high` for which `reaches` holds, to the precision the
+/// probes give, for a predicate that is false below some input and true from it on. The
+/// caller knows that `high` reaches and treats `low` as not reaching. Bisects, calling
+/// `reaches` at most `max_probes` times.
+///
+/// The result always reaches. It is above the smallest such input by less than
+/// `(high - low) / 2^max_probes`, rounded up to one.
+pub fn bisect_smallest(
+    mut low: u64,
+    mut high: u64,
+    mut reaches: impl FnMut(u64) -> bool,
+    max_probes: u32,
+) -> u64 {
+    for _ in 0..max_probes {
+        if high.saturating_sub(low) <= 1 {
+            break;
+        }
+        let mid = low.saturating_add(high.saturating_sub(low) >> 1);
+        if reaches(mid) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
 }
 
 #[cfg(test)]

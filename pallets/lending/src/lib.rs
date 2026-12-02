@@ -1,21 +1,37 @@
-//! Synthetic-mint shorts on subnet pools.
+//! Synthetic-mint shorts and lifted longs on subnet pools.
 //!
-//! The normative spec is `docs/lending/SPEC-v2.3.md`. A short mints alpha, sells it into the
-//! subnet's pool and locks the proceeds and the holder's collateral in a custody account. It
-//! owes the alpha back and pays interest on its value at the pool's spot price. It ends by a
-//! close, an expiry, a default or the dissolution of its subnet.
+//! The normative specs are `docs/lending/SPEC-v2.3.md` (shorts) and
+//! `docs/lending/SPEC-longs.md` (longs).
+//!
+//! A short mints alpha, sells it into the subnet's pool and locks the proceeds and the
+//! holder's collateral in a custody account. It owes the alpha back and pays interest on its
+//! value at the pool's spot price. It ends by a close, an expiry, a default or the
+//! dissolution of its subnet.
+//!
+//! A long locks alpha collateral from the holder's stake and lifts TAO and alpha out of the
+//! pool in the pool's own ratio, so the price does not move. The holder gets the TAO and
+//! pays interest on it from an interest balance. It ends by a close that puts back exactly
+//! what was lifted, a default (a missed interest charge or the expiry) or the dissolution of
+//! its subnet.
+//!
+//! Each side has its own switch, off until root turns it on, and its own cover, cap and
+//! duration. The interest parameters, the minimum size, the per-holder limit, the work
+//! budgets and the indexes of charges and expiries are shared.
 //!
 //! The pallet keeps no price average and no pool of its own. Inside lending the price is the
-//! pool's spot price; a dissolution settles at the subnet's moving price. The pallet reads
-//! both, the live pool and the emission set from `pallet_subtensor`, and trades through its
-//! swap, so every quote and every execution use the one curve the chain trades on.
+//! pool's spot price and the swap's own simulation; a dissolution settles at the subnet's
+//! moving price. The pallet reads them, the live pool and the emission set from
+//! `pallet_subtensor`, and trades through its swap, so every quote and every execution use
+//! the one curve the chain trades on.
 //!
 //! - [`positions`]: `open_short`, `add_collateral`, `close_short` and the buy-back they share
 //!   with the paths below;
+//! - [`longs`]: `open_long`, `add_long_collateral`, `add_long_interest`, `close_long`, the
+//!   interest of a long and its default;
 //! - [`interest`]: the debt index interest accrues on, the due index, the scheduled charge
-//!   and the default;
-//! - [`expiry`]: the expiry index and the automatic close;
-//! - [`dissolution`]: the settlement of a dissolved subnet's shorts;
+//!   and the default of a short;
+//! - [`expiry`]: the expiry index, the automatic close of a short and the expiry of a long;
+//! - [`dissolution`]: the settlement of a dissolved subnet's positions;
 //! - [`hooks`]: what `pallet_subtensor` calls (`LendingInterface`);
 //! - [`params`]: the root-settable parameters;
 //! - [`custody`]: custody accounts and the TAO operations that cannot fail;
@@ -32,6 +48,7 @@ pub mod dissolution;
 pub mod expiry;
 pub mod hooks;
 pub mod interest;
+pub mod longs;
 pub mod math;
 pub mod migrations;
 pub mod params;
@@ -75,8 +92,8 @@ pub mod pallet {
         expiry::BlockKey,
         math::Price,
         migrations,
-        params::{LendingParams, ShortParams, WorkBudgets},
-        types::{DebtIndex, Position, Settlement},
+        params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+        types::{DebtIndex, LongPosition, Position, Settlement, Side},
     };
 
     /// Storage layout version.
@@ -97,8 +114,9 @@ pub mod pallet {
         #[pallet::constant]
         type PalletId: Get<PalletId>;
 
-        /// The most shorts one coldkey may hold, one per subnet. An open enforces it; it
-        /// bounds the re-key of a coldkey swap.
+        /// The most positions one coldkey may hold, shorts and longs together: at most one
+        /// of each side per subnet. An open enforces it; it bounds the re-key of a coldkey
+        /// swap.
         #[pallet::constant]
         type MaxPositionsPerHolder: Get<u32>;
 
@@ -125,10 +143,21 @@ pub mod pallet {
     #[pallet::storage]
     pub type IsShortingEnabled<T> = StorageValue<_, bool, ValueQuery>;
 
+    /// The one switch of `open_long`. Closing, adding collateral or interest, interest
+    /// charges, defaults, expiry and dissolution settlement do not read it. False until root
+    /// turns it on.
+    #[pallet::storage]
+    pub type IsLongingEnabled<T> = StorageValue<_, bool, ValueQuery>;
+
     /// Live short parameters. Written when the pallet is initialised and by
     /// `set_short_params`.
     #[pallet::storage]
     pub type ShortParamsStore<T> = StorageValue<_, ShortParams, ValueQuery>;
+
+    /// Live long parameters. Written when the pallet is initialised and by
+    /// `set_long_params`.
+    #[pallet::storage]
+    pub type LongParamsStore<T> = StorageValue<_, LongParams, ValueQuery>;
 
     /// Live interest and size parameters. Written when the pallet is initialised, by
     /// `set_lending_params` and when a pending group becomes live.
@@ -161,18 +190,32 @@ pub mod pallet {
         OptionQuery,
     >;
 
-    /// The subnets a coldkey holds a short on: at most `MaxPositionsPerHolder`. An open
-    /// enforces the cap, so a coldkey swap moves a bounded number of positions.
+    /// Every open long, by subnet and holder: one per coldkey per subnet. Keyed by the
+    /// subnet first, as `Positions` is.
+    #[pallet::storage]
+    pub type LongPositions<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        LongPosition<<T as frame_system::Config>::AccountId, BlockNumberFor<T>>,
+        OptionQuery,
+    >;
+
+    /// The positions a coldkey holds, each by its side and its subnet: at most
+    /// `MaxPositionsPerHolder`, shorts and longs together. An open enforces the cap, so a
+    /// coldkey swap moves a bounded number of positions.
     #[pallet::storage]
     pub type HolderPositions<T: Config> = StorageMap<
         _,
         Blake2_128Concat,
         <T as frame_system::Config>::AccountId,
-        BoundedVec<NetUid, T::MaxPositionsPerHolder>,
+        BoundedVec<(Side, NetUid), T::MaxPositionsPerHolder>,
         ValueQuery,
     >;
 
-    /// Open shorts on all subnets.
+    /// Open positions on all subnets, shorts and longs together.
     #[pallet::storage]
     pub type TotalPositions<T> = StorageValue<_, u32, ValueQuery>;
 
@@ -190,23 +233,29 @@ pub mod pallet {
     #[pallet::storage]
     pub type ShortProceedsTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// The debt index of every subnet with open shorts: the running sums interest accrues on
-    /// (`math::DebtSums`). `on_initialize` adds one block to each every block. A subnet gets
-    /// its entry with its first short and loses it with its last, or at the first step of
-    /// its dissolution settlement, which keeps the sums in the settlement record.
+    /// The lifted TAO of the open longs of a subnet, in rao: the sum of their stored `L`. The
+    /// lift cap reads it.
+    #[pallet::storage]
+    pub type LongLiftTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// The debt index of every subnet with open positions: the running sums interest accrues
+    /// on (`math::DebtSums` for its shorts, `math::RateSums` for its longs). `on_initialize`
+    /// adds one block to each every block. A subnet gets its entry with its first position
+    /// and loses it with its last, or at the first step of its dissolution settlement, which
+    /// keeps the sums in the settlement record.
     #[pallet::storage]
     pub type DebtIndexes<T: Config> =
         StorageMap<_, Identity, NetUid, DebtIndex<BlockNumberFor<T>>, OptionQuery>;
 
-    /// Scheduled interest charges by block. Every open short of a live subnet has exactly one
-    /// entry, at its `charge_at`.
+    /// Scheduled interest charges by block. Every open position of a live subnet has exactly
+    /// one entry, at its `charge_at`.
     #[pallet::storage]
     pub type Due<T: Config> = StorageDoubleMap<
         _,
         Twox64Concat,
         BlockNumberFor<T>,
         Blake2_128Concat,
-        (NetUid, <T as frame_system::Config>::AccountId),
+        (Side, NetUid, <T as frame_system::Config>::AccountId),
         (),
         OptionQuery,
     >;
@@ -215,13 +264,15 @@ pub mod pallet {
     #[pallet::storage]
     pub type NextDue<T> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
 
-    /// The expiry index: every open short of a live subnet, ordered by its opening block (the
-    /// first key is the block number in big-endian bytes, stored as it is). Every short has
-    /// the same maximum duration, so this is also the order of expiry.
+    /// The expiry index: every open position of a live subnet, by its side and then ordered
+    /// by its opening block (the block number in big-endian bytes, stored as it is). Every
+    /// position of one side has the same maximum duration, so within a side this is also the
+    /// order of expiry.
     #[pallet::storage]
     pub type Expiries<T: Config> = StorageNMap<
         _,
         (
+            NMapKey<Identity, Side>,
             NMapKey<Identity, BlockKey>,
             NMapKey<Identity, NetUid>,
             NMapKey<Blake2_128Concat, <T as frame_system::Config>::AccountId>,
@@ -230,8 +281,8 @@ pub mod pallet {
         OptionQuery,
     >;
 
-    /// The settlement record of each subnet whose shorts the dissolution is settling or has
-    /// settled, from the first settlement step until the subnet's lending records are
+    /// The settlement record of each subnet whose positions the dissolution is settling or
+    /// has settled, from the first settlement step until the subnet's lending records are
     /// dropped.
     #[pallet::storage]
     pub type DissolvingSubnets<T> =
@@ -320,12 +371,100 @@ pub mod pallet {
             paid: u64,
             refund: u64,
         },
-        /// A coldkey swap moved a short, with its interest schedule, its expiry entry and
-        /// its custody, from `old` to `new`.
+        /// A coldkey swap moved a position (a short or a long), with its interest schedule,
+        /// its expiry entry and its custody, from `old` to `new`.
         PositionRekeyed {
             old: T::AccountId,
             new: T::AccountId,
             netuid: NetUid,
+        },
+        /// `IsLongingEnabled` was set by root.
+        IsLongingEnabledSet { enabled: bool },
+        /// `LongParams` were replaced.
+        LongParamsSet { old: LongParams, new: LongParams },
+        /// A long was opened: `lifted_tao` and `lifted_alpha` left the pool, the TAO was paid
+        /// to the holder, `collateral` alpha left the holder's stake and `interest` TAO was
+        /// locked as the interest balance.
+        LongOpened {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            lifted_alpha: u64,
+            collateral: u64,
+            interest: u64,
+        },
+        /// Alpha collateral was added to a long.
+        LongCollateralAdded {
+            who: T::AccountId,
+            netuid: NetUid,
+            amount: u64,
+        },
+        /// TAO was added to the interest balance of a long.
+        LongInterestAdded {
+            who: T::AccountId,
+            netuid: NetUid,
+            amount: u64,
+        },
+        /// A long was closed by its holder: `lifted_tao` from the holder and `lifted_alpha`
+        /// went back into the pool, the collateral went back to the holder's stake,
+        /// `interest_burned` was settled first and `refund` of the interest balance went
+        /// back to the holder.
+        LongClosed {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            lifted_alpha: u64,
+            interest_burned: u64,
+            refund: u64,
+        },
+        /// Interest was charged from a long's interest balance and burned: `burned` rao left
+        /// total issuance. `rate_bps` is the long's yearly rate at this block, before the
+        /// charge.
+        LongInterestCharged {
+            who: T::AccountId,
+            netuid: NetUid,
+            burned: u64,
+            rate_bps: u32,
+        },
+        /// A long defaulted at a scheduled charge its interest balance could not pay. The
+        /// pool kept `alpha_kept` of the collateral and got `lifted_alpha` back;
+        /// `alpha_refunded` went back to the holder's stake. `lifted_tao` stays with the
+        /// holder. `tao_burned` is the interest this charge burned, `unpaid_interest` the
+        /// interest it could not take, and `refund` what was left of the interest balance.
+        LongDefaulted {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            lifted_alpha: u64,
+            alpha_kept: u64,
+            alpha_refunded: u64,
+            unpaid_interest: u64,
+            tao_burned: u64,
+            refund: u64,
+        },
+        /// A long reached its maximum duration and the chain defaulted it. The fields are
+        /// those of `LongDefaulted`.
+        LongExpired {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            lifted_alpha: u64,
+            alpha_kept: u64,
+            alpha_refunded: u64,
+            unpaid_interest: u64,
+            tao_burned: u64,
+            refund: u64,
+        },
+        /// A long was settled when its subnet was dissolved: its collateral was valued at
+        /// `price`, the subnet's moving price at the first settlement step, and paid out of
+        /// the subnet's pot. `paid` stayed with the subnet's stakers and `refund` went to
+        /// the holder.
+        LongSettledOnDissolution {
+            who: T::AccountId,
+            netuid: NetUid,
+            price: Price,
+            paid: u64,
+            refund: u64,
         },
     }
 
@@ -333,34 +472,38 @@ pub mod pallet {
     pub enum Error<T> {
         /// Shorting is off: no short opens.
         ShortingDisabled,
-        /// The subnet is being dissolved: its shorts are settled by the dissolution alone, so
-        /// none opens, closes or takes collateral.
+        /// The subnet is being dissolved: its positions are settled by the dissolution alone,
+        /// so none opens, closes or takes a top-up.
         DissolutionInProgress,
-        /// The subnet is not in the emission set: a short opens only on a subnet the
+        /// The subnet is not in the emission set: a position opens only on a subnet the
         /// coinbase emits to now.
         SubnetNotInEmission,
-        /// The caller already has a short on this subnet.
+        /// The caller already has a position of this side on this subnet.
         PositionExists,
-        /// The caller already holds the most shorts one coldkey may hold.
+        /// The caller already holds the most positions one coldkey may hold.
         TooManyPositions,
-        /// The caller has no short on this subnet.
+        /// The caller has no position of this side on this subnet.
         NoPosition,
-        /// An amount is zero.
+        /// An amount is zero, a lift would leave the pool without TAO or alpha, or an
+        /// interest balance would be below the existential deposit.
         InvalidAmount,
         /// The mint would take the subnet's alpha issuance past 21,000,000.
         AlphaSupplyCap,
         /// The trade is worse than the caller's bound: the sale pays less than `min_tao_out`,
         /// or the buy-back costs more than `max_tao_in` or cannot be made at any price.
         SlippageExceeded,
-        /// The short's size at the spot price before its sale is below `min_notional`.
+        /// The position is below `min_notional`: a short's size at the spot price before its
+        /// sale, a long's lifted TAO.
         BelowMinNotional,
         /// The open would take the proceeds of the subnet's shorts past
         /// `max_short_share_bps` of its live pool TAO.
         ShortInterestCapExceeded,
-        /// The collateral and proceeds are below the cover: `M * max(P, q * spot)`, with the
-        /// spot price read before the short's sale.
+        /// The cover is not met. A short: the collateral and proceeds are below
+        /// `M * max(P, q * spot)`, with the spot price read before its sale. A long: the sale
+        /// value of the collateral, measured before the lift, is below `M * L`.
         CoverageNotMet,
-        /// The caller cannot pay the collateral and keep its account alive.
+        /// The caller cannot pay the TAO (a short's collateral, a long's interest balance or
+        /// the lifted TAO a close repays) and keep its account alive.
         InsufficientBalance,
         /// The position's proceeds and collateral cannot pay the buy-back.
         CloseInsolvent,
@@ -368,10 +511,21 @@ pub mod pallet {
         InvalidParams,
         /// An amount does not fit; the operation is refused.
         Overflow,
+        /// Longing is off: no long opens.
+        LongingDisabled,
+        /// The open would take the lifted TAO of the subnet's longs past
+        /// `max_long_share_bps` of its live pool TAO.
+        LongInterestCapExceeded,
+        /// The caller does not have that much free stake on the hotkey on this subnet. Stake
+        /// that a lock or a miner collateral holds does not count.
+        InsufficientStake,
+        /// The interest balance cannot pay the interest the long has accrued: a close needs
+        /// it paid. Add interest first.
+        InsufficientInterest,
     }
 
     /// Nothing to configure: a chain that starts with this pallet gets the state the runtime
-    /// upgrade gives an existing one, with the launch parameters and shorting off.
+    /// upgrade gives an existing one, with the launch parameters and both switches off.
     #[pallet::genesis_config]
     #[derive(frame_support::DefaultNoBound)]
     pub struct GenesisConfig<T: Config> {
@@ -389,29 +543,51 @@ pub mod pallet {
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         /// Makes the pending lending parameters live if their block has come, adds this
-        /// block to the debt index of every subnet with open shorts, closes the shorts that
-        /// have expired and runs the interest charges that are due. Expiries and charges each
-        /// run within their per-block budget; the rest carries over.
+        /// block to the debt index of every subnet with open positions, ends the positions
+        /// that have expired (a short is closed, a long defaults) and runs the interest
+        /// charges that are due. Expiries and charges each run within their per-block
+        /// budget, which shorts and longs share; the rest carries over.
         ///
         /// The weight is the measured idle hook plus the measured parts that ran on top of
-        /// it. A skipped index entry (a short of a subnet being dissolved) is charged as the
-        /// work it replaces.
+        /// it, each side by its own measurement. A part that had nothing to do adds nothing:
+        /// the idle hook's measurement has its fixed cost. A skipped index entry (a position
+        /// of a subnet being dissolved) is charged as the work it replaces.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             let applied = Self::apply_pending_lending_params(now);
             let indexed = Self::step_debt_indexes(now);
             let expired = Self::expire_due(now);
             let collected = Self::collect_due(now);
+            // The measured weight of `count` items of one part, or nothing for none.
+            let part = |count: u32, weight: fn(u32) -> Weight| {
+                if count == 0 {
+                    Weight::zero()
+                } else {
+                    weight(count)
+                }
+            };
             let mut weight = <T as Config>::WeightInfo::on_initialize_idle();
             if applied {
                 weight = weight
                     .saturating_add(<T as Config>::WeightInfo::apply_pending_lending_params());
             }
             weight
-                .saturating_add(<T as Config>::WeightInfo::step_debt_indexes(indexed))
-                .saturating_add(<T as Config>::WeightInfo::expire_shorts(expired))
-                .saturating_add(<T as Config>::WeightInfo::charge_due(collected.charges))
-                .saturating_add(<T as Config>::WeightInfo::collect_due_buckets(
+                .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
+                .saturating_add(part(
+                    expired.shorts,
+                    <T as Config>::WeightInfo::expire_shorts,
+                ))
+                .saturating_add(part(expired.longs, <T as Config>::WeightInfo::expire_longs))
+                .saturating_add(part(
+                    collected.charges,
+                    <T as Config>::WeightInfo::charge_due,
+                ))
+                .saturating_add(part(
+                    collected.long_charges,
+                    <T as Config>::WeightInfo::charge_due_longs,
+                ))
+                .saturating_add(part(
                     collected.buckets,
+                    <T as Config>::WeightInfo::collect_due_buckets,
                 ))
         }
 
@@ -420,8 +596,15 @@ pub mod pallet {
         }
 
         #[cfg(feature = "try-runtime")]
-        fn post_upgrade(_state: alloc::vec::Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
-            migrations::ensure_initialized::<T>()
+        fn pre_upgrade() -> Result<alloc::vec::Vec<u8>, sp_runtime::TryRuntimeError> {
+            Ok(migrations::switches::<T>().encode())
+        }
+
+        #[cfg(feature = "try-runtime")]
+        fn post_upgrade(state: alloc::vec::Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
+            let before = <(Option<bool>, Option<bool>)>::decode(&mut state.as_slice())
+                .map_err(|_| "lending: the pre-upgrade state does not decode")?;
+            migrations::ensure_initialized::<T>(before)
         }
 
         #[cfg(feature = "try-runtime")]
@@ -470,6 +653,69 @@ pub mod pallet {
             Self::do_close_short(&who, netuid, max_tao_in).map(|_| ())
         }
 
+        /// Opens a long on `netuid`: locks `collateral_alpha` of the caller's stake on
+        /// `hotkey`, lifts `lifted_tao` and the matching alpha out of the pool, pays the TAO
+        /// to the caller and locks `interest_tao` (which may be zero) as the interest
+        /// balance.
+        #[pallet::call_index(3)]
+        #[pallet::weight(<T as Config>::WeightInfo::open_long())]
+        pub fn open_long(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+            interest_tao: u64,
+            hotkey: T::AccountId,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_open_long(
+                &who,
+                netuid,
+                lifted_tao,
+                collateral_alpha,
+                interest_tao,
+                &hotkey,
+            )
+        }
+
+        /// Adds `amount` of the caller's stake on `hotkey` to the alpha collateral of the
+        /// caller's long on `netuid`. Collateral is never withdrawn.
+        #[pallet::call_index(4)]
+        #[pallet::weight(<T as Config>::WeightInfo::add_long_collateral())]
+        pub fn add_long_collateral(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            amount: u64,
+            hotkey: T::AccountId,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_add_long_collateral(&who, netuid, amount, &hotkey)
+        }
+
+        /// Adds `amount` of TAO to the interest balance of the caller's long on `netuid`,
+        /// then settles the accrued interest from it. The balance is never withdrawn.
+        #[pallet::call_index(5)]
+        #[pallet::weight(<T as Config>::WeightInfo::add_long_interest())]
+        pub fn add_long_interest(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            amount: u64,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_add_long_interest(&who, netuid, amount)
+        }
+
+        /// Closes the caller's whole long on `netuid`: settles the accrued interest, takes
+        /// the lifted TAO from the caller, puts it and the lifted alpha back into the pool,
+        /// returns the collateral to the caller's stake and refunds the rest of the interest
+        /// balance.
+        #[pallet::call_index(6)]
+        #[pallet::weight(<T as Config>::WeightInfo::close_long())]
+        pub fn close_long(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_close_long(&who, netuid).map(|_| ())
+        }
+
         /// Turns shorting on or off: the one switch of `open_short`. Open shorts keep
         /// closing, taking collateral, paying interest, defaulting, expiring and settling at
         /// dissolution while it is off.
@@ -508,6 +754,26 @@ pub mod pallet {
         pub fn set_work_budgets(origin: OriginFor<T>, budgets: WorkBudgets) -> DispatchResult {
             ensure_root(origin)?;
             Self::do_set_work_budgets(budgets)
+        }
+
+        /// Turns longing on or off: the one switch of `open_long`. Open longs keep closing,
+        /// taking collateral and interest, paying interest, defaulting, expiring and
+        /// settling at dissolution while it is off.
+        #[pallet::call_index(14)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_is_longing_enabled())]
+        pub fn set_is_longing_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+            ensure_root(origin)?;
+            IsLongingEnabled::<T>::put(enabled);
+            Self::deposit_event(Event::IsLongingEnabledSet { enabled });
+            Ok(())
+        }
+
+        /// Replaces `LongParams` at once.
+        #[pallet::call_index(15)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_long_params())]
+        pub fn set_long_params(origin: OriginFor<T>, params: LongParams) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_long_params(params)
         }
     }
 }

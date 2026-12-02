@@ -1,8 +1,8 @@
 //! Read-only views for the runtime API: the parameters, a subnet's market, a holder's
-//! positions and the quotes of an open and a close.
+//! positions and the quotes of an open and a close, for shorts and for longs.
 //!
-//! The quotes run the operation itself and roll it back, so a quote is what the call would
-//! do on the same state: one swap prices both.
+//! The quotes run the operation itself and roll it back, or read what its checks read, so a
+//! quote is what the call would do on the same state: one swap prices both.
 
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode};
@@ -15,12 +15,12 @@ use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::{NetUid, Token};
 
 use crate::{
-    Config, Error, HolderPositions, IsShortingEnabled, LendingParamsStore, Pallet,
-    PendingLendingParams, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal,
-    SyntheticOutstanding,
+    Config, Error, HolderPositions, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
+    LongLiftTotal, LongParamsStore, LongPositions, Pallet, PendingLendingParams, Positions,
+    ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     math::{BPS, Price},
-    params::{LendingParams, ShortParams, WorkBudgets},
-    types::Position,
+    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    types::{LongPosition, Position, Side},
 };
 
 /// The switch and every parameter group.
@@ -39,8 +39,18 @@ pub struct ParamsView<BlockNumber> {
     pub budgets: WorkBudgets,
 }
 
+/// The longing switch and the long parameters.
+#[freeze_struct("8d2fa903ea327efc")]
+#[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
+pub struct LongParamsView {
+    /// Whether longs may open.
+    pub is_longing_enabled: bool,
+    /// The live long parameters.
+    pub long: LongParams,
+}
+
 /// One subnet as lending sees it.
-#[freeze_struct("935ea0c0bea01d54")]
+#[freeze_struct("d84881a7175c42e6")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct MarketView {
     /// Live pool TAO (`SubnetTAO`), in rao.
@@ -63,7 +73,15 @@ pub struct MarketView {
     pub staker_yield_bps: u32,
     /// The base rate `min(max(apr, y + m), cap)`, in bps.
     pub base_rate_bps: u32,
-    /// Whether the coinbase emits to the subnet now: shorts open only then.
+    /// The lifted TAO of the open longs, in rao.
+    pub long_lift_total: u64,
+    /// The largest lift one more long can add under the lift cap, in rao TAO: `l` with
+    /// `total + l <= share * (pool_tao - l)`.
+    pub long_cap_room: u64,
+    /// The base rate of a long, in bps: the same rule and the same parameters as the base
+    /// rate of a short.
+    pub long_base_rate_bps: u32,
+    /// Whether the coinbase emits to the subnet now: positions open only then.
     pub in_emission_set: bool,
     /// Whether the subnet is being dissolved.
     pub is_dissolving: bool,
@@ -85,6 +103,52 @@ pub struct PositionView<AccountId, BlockNumber> {
     pub rate_bps: u32,
     /// The block at which it expires under the duration in force now.
     pub expires_at: BlockNumber,
+}
+
+/// One open long with what its holder needs to read it.
+#[freeze_struct("c25eddbe094872f4")]
+#[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
+pub struct LongPositionView<AccountId, BlockNumber> {
+    /// The subnet.
+    pub netuid: NetUid,
+    /// The position as stored.
+    pub position: LongPosition<AccountId, BlockNumber>,
+    /// Its custody account, which holds its interest balance.
+    pub custody: AccountId,
+    /// `sale(A)`: what the pool would pay for its collateral now, in rao TAO.
+    pub sale_value: u64,
+    /// Its yearly rate now, in bps.
+    pub rate_bps: u32,
+    /// The block at which it expires under the duration in force now.
+    pub expires_at: BlockNumber,
+}
+
+/// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now.
+#[freeze_struct("50ad44451b4de9ce")]
+#[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
+pub struct LongOpenQuote {
+    /// The alpha the lift would take out of the pool with the TAO, in rao.
+    pub lifted_alpha: u64,
+    /// `sale(A)`: what the pool would pay for the collateral before the lift, in rao TAO.
+    pub sale_value: u64,
+    /// The cover `M * L` the sale value must reach, in rao TAO.
+    pub cover: u64,
+}
+
+/// What `close_long(netuid)` would do now.
+#[freeze_struct("2307177ebcfd80b9")]
+#[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
+pub struct LongCloseQuote {
+    /// Interest the close would settle from the interest balance and burn first, in rao TAO.
+    pub interest: u64,
+    /// `L`: the TAO the close would take from the holder and put back into the pool, in rao.
+    pub lifted_tao: u64,
+    /// The alpha the close would put back into the pool, in rao.
+    pub lifted_alpha: u64,
+    /// The collateral the close would return to the holder's stake, in rao alpha.
+    pub collateral: u64,
+    /// What would be left of the interest balance, refunded to the holder, in rao TAO.
+    pub refund: u64,
 }
 
 /// What `open_short(netuid, q, ..)` would do now.
@@ -126,6 +190,27 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// The longing switch and the long parameters.
+    #[must_use]
+    pub fn long_params_view() -> LongParamsView {
+        LongParamsView {
+            is_longing_enabled: IsLongingEnabled::<T>::get(),
+            long: LongParamsStore::<T>::get(),
+        }
+    }
+
+    /// The largest amount one more position can add to `total` under a cap of `share_bps`
+    /// of the pool TAO that is left after it: `x` with `total + x <= share * (pool_tao - x)`.
+    fn cap_room(pool_tao: u64, total: u64, share_bps: u32) -> u64 {
+        let share = u128::from(share_bps);
+        share
+            .saturating_mul(u128::from(pool_tao))
+            .saturating_sub(BPS.saturating_mul(u128::from(total)))
+            .checked_div(BPS.saturating_add(share))
+            .and_then(|room| u64::try_from(room).ok())
+            .unwrap_or(0)
+    }
+
     /// The market of `netuid`; `None` for a subnet that does not exist.
     #[must_use]
     pub fn market_view(netuid: NetUid) -> Option<MarketView> {
@@ -134,17 +219,13 @@ impl<T: Config> Pallet<T> {
             return None;
         }
         let short = ShortParamsStore::<T>::get();
+        let long = LongParamsStore::<T>::get();
         let lending = LendingParamsStore::<T>::get();
         let pool_tao = SubnetTAO::<T>::get(netuid).to_u64();
         let short_proceeds_total = ShortProceedsTotal::<T>::get(netuid);
-        let share = u128::from(short.max_short_share_bps);
-        let cap_room = share
-            .saturating_mul(u128::from(pool_tao))
-            .saturating_sub(BPS.saturating_mul(u128::from(short_proceeds_total)))
-            .checked_div(BPS.saturating_add(share))
-            .and_then(|room| u64::try_from(room).ok())
-            .unwrap_or(0);
+        let long_lift_total = LongLiftTotal::<T>::get(netuid);
         let staker_yield_bps = pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid);
+        let base_rate_bps = lending.base_rate_bps(staker_yield_bps);
         Some(MarketView {
             pool_tao,
             pool_alpha: SubnetAlphaIn::<T>::get(netuid).to_u64(),
@@ -152,9 +233,12 @@ impl<T: Config> Pallet<T> {
             synthetic_outstanding: SyntheticOutstanding::<T>::get(netuid),
             residual_alpha: ResidualAlpha::<T>::get(netuid),
             short_proceeds_total,
-            cap_room,
+            cap_room: Self::cap_room(pool_tao, short_proceeds_total, short.max_short_share_bps),
             staker_yield_bps,
-            base_rate_bps: lending.base_rate_bps(staker_yield_bps),
+            base_rate_bps,
+            long_lift_total,
+            long_cap_room: Self::cap_room(pool_tao, long_lift_total, long.max_long_share_bps),
+            long_base_rate_bps: base_rate_bps,
             in_emission_set: pallet_subtensor::Pallet::<T>::lending_in_emission_set(netuid),
             is_dissolving,
         })
@@ -188,8 +272,78 @@ impl<T: Config> Pallet<T> {
     pub fn positions_of(who: &T::AccountId) -> Vec<PositionView<T::AccountId, BlockNumberFor<T>>> {
         HolderPositions::<T>::get(who)
             .into_iter()
-            .filter_map(|netuid| Self::position_view(who, netuid))
+            .filter(|(side, _)| *side == Side::Short)
+            .filter_map(|(_, netuid)| Self::position_view(who, netuid))
             .collect()
+    }
+
+    /// The long of `who` on `netuid`, if it is open.
+    #[must_use]
+    pub fn long_position_view(
+        who: &T::AccountId,
+        netuid: NetUid,
+    ) -> Option<LongPositionView<T::AccountId, BlockNumberFor<T>>> {
+        let position = LongPositions::<T>::get(netuid, who)?;
+        let lending = LendingParamsStore::<T>::get();
+        let sale_value = Self::sale_value(netuid, position.collateral);
+        Some(LongPositionView {
+            netuid,
+            custody: Self::long_custody_of(who, netuid, position.opened_at),
+            sale_value,
+            rate_bps: position.rate_bps(
+                sale_value,
+                Self::base_rate_bps(netuid, &lending),
+                lending.rate_cap_bps,
+            ),
+            expires_at: Self::long_expires_at(position.opened_at),
+            position,
+        })
+    }
+
+    /// Every open long of `who`.
+    #[must_use]
+    pub fn longs_of(who: &T::AccountId) -> Vec<LongPositionView<T::AccountId, BlockNumberFor<T>>> {
+        HolderPositions::<T>::get(who)
+            .into_iter()
+            .filter(|(side, _)| *side == Side::Long)
+            .filter_map(|(_, netuid)| Self::long_position_view(who, netuid))
+            .collect()
+    }
+
+    /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now, or the error
+    /// it would fail with before it reads the caller: the checks on the switch, the subnet,
+    /// the size, the minimum size and the lift cap. The cover is reported, not checked: the
+    /// open needs `sale_value >= cover`.
+    pub fn quote_open_long(
+        netuid: NetUid,
+        lifted_tao: u64,
+        collateral_alpha: u64,
+    ) -> Result<LongOpenQuote, DispatchError> {
+        Self::ensure_long_open_allowed(netuid)?;
+        let lift = Self::check_lift(netuid, lifted_tao, collateral_alpha)?;
+        Ok(LongOpenQuote {
+            lifted_alpha: lift.lifted_alpha,
+            sale_value: lift.sale_value,
+            cover: lift.cover.ok_or(Error::<T>::Overflow)?,
+        })
+    }
+
+    /// What `close_long(netuid)` by `who` would do now, or the error it would fail with. The
+    /// close is run and rolled back.
+    pub fn quote_close_long(
+        who: &T::AccountId,
+        netuid: NetUid,
+    ) -> Result<LongCloseQuote, DispatchError> {
+        with_transaction(|| {
+            let quote = Self::do_close_long(who, netuid).map(|closed| LongCloseQuote {
+                interest: closed.interest,
+                lifted_tao: closed.lifted_tao,
+                lifted_alpha: closed.lifted_alpha,
+                collateral: closed.collateral,
+                refund: closed.refund,
+            });
+            TransactionOutcome::Rollback(quote)
+        })
     }
 
     /// What `open_short(netuid, q, ..)` would do now, or the error it would fail with before

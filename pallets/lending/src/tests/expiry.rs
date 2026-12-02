@@ -382,7 +382,7 @@ fn the_index_iterates_in_block_order_past_byte_boundaries() {
             open_small(trader(index as u64), netuid);
         }
         let stored: Vec<u64> = Expiries::<Test>::iter_keys()
-            .map(|(opened, _, _)| u64::from_be_bytes(opened))
+            .map(|(_, opened, _, _)| u64::from_be_bytes(opened))
             .collect();
         assert_eq!(stored, blocks.to_vec());
         set_duration(7_200);

@@ -1539,8 +1539,8 @@ impl pallet_crowdloan::Config for Runtime {
 parameter_types! {
     /// Seed of every lending custody account.
     pub const LendingPalletId: PalletId = PalletId(*b"bt/lends");
-    /// The most shorts one coldkey holds, one per subnet. It bounds the re-key of a coldkey
-    /// swap.
+    /// The most positions one coldkey holds, shorts and longs together, at most one of each
+    /// side per subnet. It bounds the re-key of a coldkey swap.
     pub const LendingMaxPositionsPerHolder: u32 = 32;
     /// Hard maximum of scheduled interest charges per block, whatever root sets. By the
     /// measured weights, 64 charges that each default a short on a subnet of its own take
@@ -2986,6 +2986,38 @@ impl_runtime_apis! {
             netuid: NetUid,
         ) -> Result<pallet_lending::views::CloseQuote, sp_runtime::DispatchError> {
             Lending::quote_close_short(&coldkey, netuid)
+        }
+
+        fn long_params() -> pallet_lending::views::LongParamsView {
+            Lending::long_params_view()
+        }
+
+        fn long_position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::long_position_view(&coldkey, netuid)
+        }
+
+        fn longs_of(
+            coldkey: AccountId,
+        ) -> Vec<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::longs_of(&coldkey)
+        }
+
+        fn quote_open_long(
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+        ) -> Result<pallet_lending::views::LongOpenQuote, sp_runtime::DispatchError> {
+            Lending::quote_open_long(netuid, lifted_tao, collateral_alpha)
+        }
+
+        fn quote_close_long(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<pallet_lending::views::LongCloseQuote, sp_runtime::DispatchError> {
+            Lending::quote_close_long(&coldkey, netuid)
         }
     }
 

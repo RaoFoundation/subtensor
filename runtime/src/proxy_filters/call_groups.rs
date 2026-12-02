@@ -220,14 +220,19 @@ call_filter_group!(
     ]
 );
 
-// Operating lending positions. These move the principal's TAO into position custody and
-// open short exposure, so no restricted proxy grants them: only `Any` reaches them.
+// Operating lending positions. These move the principal's TAO into position custody, open
+// short exposure, or take the principal's stake as collateral and pay lifted TAO to its free
+// balance, so no restricted proxy grants them: only `Any` reaches them.
 call_filter_group!(
     LendingCalls,
     [
         RuntimeCall::Lending(LendingCall::open_short),
         RuntimeCall::Lending(LendingCall::add_collateral),
         RuntimeCall::Lending(LendingCall::close_short),
+        RuntimeCall::Lending(LendingCall::open_long),
+        RuntimeCall::Lending(LendingCall::add_long_collateral),
+        RuntimeCall::Lending(LendingCall::add_long_interest),
+        RuntimeCall::Lending(LendingCall::close_long),
     ]
 );
 
@@ -240,6 +245,8 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::set_short_params),
         RuntimeCall::Lending(LendingCall::set_lending_params),
         RuntimeCall::Lending(LendingCall::set_work_budgets),
+        RuntimeCall::Lending(LendingCall::set_is_longing_enabled),
+        RuntimeCall::Lending(LendingCall::set_long_params),
     ]
 );
 

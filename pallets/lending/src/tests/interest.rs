@@ -116,7 +116,10 @@ fn interest_is_charged_every_interval_and_burned() {
             assert_eq!(pos.accrual.due, 0);
             // The next charge is on the grid, and it is the position's one entry.
             assert_eq!(pos.charge_at, due_at + 1_800);
-            assert!(Due::<Test>::contains_key(pos.charge_at, (netuid, alice())));
+            assert!(Due::<Test>::contains_key(
+                pos.charge_at,
+                (Side::Short, netuid, alice())
+            ));
             assert_eq!(Due::<Test>::iter().count(), 1);
             assert_eq!(pos.proceeds, opened.proceeds);
 
@@ -901,14 +904,8 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         let idle = <() as WeightInfo>::on_initialize_idle();
-        // No position: the idle hook.
-        assert_eq!(
-            Lending::on_initialize(2),
-            idle.saturating_add(<() as WeightInfo>::step_debt_indexes(0))
-                .saturating_add(<() as WeightInfo>::expire_shorts(0))
-                .saturating_add(<() as WeightInfo>::charge_due(0))
-                .saturating_add(<() as WeightInfo>::collect_due_buckets(0))
-        );
+        // No position: the idle hook, and nothing on top of it.
+        assert_eq!(Lending::on_initialize(2), idle);
         for index in 0..5 {
             assert_ok!(Lending::open_short(
                 RuntimeOrigin::signed(trader(index)),
@@ -923,7 +920,6 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         assert_eq!(
             Lending::on_initialize(1_801),
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
-                .saturating_add(<() as WeightInfo>::expire_shorts(0))
                 .saturating_add(<() as WeightInfo>::charge_due(5))
                 .saturating_add(<() as WeightInfo>::collect_due_buckets(1))
         );
@@ -946,7 +942,6 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
             weight,
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
                 .saturating_add(<() as WeightInfo>::expire_shorts(5))
-                .saturating_add(<() as WeightInfo>::charge_due(0))
                 .saturating_add(<() as WeightInfo>::collect_due_buckets(64))
         );
     });
@@ -1060,8 +1055,4 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
 /// The weight of a hook that has nothing to do and no debt index to step.
 fn idle_hook_weight() -> frame_support::weights::Weight {
     <() as WeightInfo>::on_initialize_idle()
-        .saturating_add(<() as WeightInfo>::step_debt_indexes(0))
-        .saturating_add(<() as WeightInfo>::expire_shorts(0))
-        .saturating_add(<() as WeightInfo>::charge_due(0))
-        .saturating_add(<() as WeightInfo>::collect_due_buckets(0))
 }

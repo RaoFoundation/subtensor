@@ -4,7 +4,10 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 use codec::Codec;
-use pallet_lending::views::{CloseQuote, MarketView, OpenQuote, ParamsView, PositionView};
+use pallet_lending::views::{
+    CloseQuote, LongCloseQuote, LongOpenQuote, LongParamsView, LongPositionView, MarketView,
+    OpenQuote, ParamsView, PositionView,
+};
 use sp_runtime::DispatchError;
 use sp_std::vec::Vec;
 use subtensor_runtime_common::NetUid;
@@ -18,8 +21,9 @@ sp_api::decl_runtime_apis! {
         /// The shorting switch, the live parameter groups, a pending lending group and the
         /// work budgets in force.
         fn params() -> ParamsView<BlockNumber>;
-        /// The pool, the slow price, the books, the open-interest cap room, the staker yield
-        /// and the base rate of `netuid`; `None` for a subnet that does not exist.
+        /// The pool, the spot price, the books of the shorts and of the longs, the room under
+        /// each cap, the staker yield and the base rate of `netuid`; `None` for a subnet that
+        /// does not exist.
         fn market(netuid: NetUid) -> Option<MarketView>;
         /// The short `coldkey` holds on `netuid`, if it is open.
         fn position(
@@ -37,5 +41,28 @@ sp_api::decl_runtime_apis! {
             coldkey: AccountId,
             netuid: NetUid,
         ) -> Result<CloseQuote, DispatchError>;
+        /// The longing switch and the live long parameters.
+        fn long_params() -> LongParamsView;
+        /// The long `coldkey` holds on `netuid`, if it is open.
+        fn long_position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<LongPositionView<AccountId, BlockNumber>>;
+        /// Every long `coldkey` holds.
+        fn longs_of(coldkey: AccountId) -> Vec<LongPositionView<AccountId, BlockNumber>>;
+        /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now, or the
+        /// error it would fail with before it reads the caller. The cover is reported, not
+        /// checked.
+        fn quote_open_long(
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+        ) -> Result<LongOpenQuote, DispatchError>;
+        /// What `close_long(netuid)` by `coldkey` would do now, or the error it would fail
+        /// with.
+        fn quote_close_long(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<LongCloseQuote, DispatchError>;
     }
 }

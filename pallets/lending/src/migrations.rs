@@ -11,16 +11,22 @@ use frame_support::ensure;
 use frame_support::{traits::Get, weights::Weight};
 
 use crate::{
-    Config, IsShortingEnabled, LendingParamsStore, ShortParamsStore, WorkBudgetsStore,
-    params::{LendingParams, ShortParams, WorkBudgets},
+    Config, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore,
+    ShortParamsStore, WorkBudgetsStore,
+    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
 
-/// Writes the launch parameters that are not stored yet: `ShortParams`, `LendingParams`, the
-/// work budgets (each at most its hard maximum) and the shorting switch, off.
+/// Writes the launch parameters that are not stored yet: `ShortParams`, `LongParams`,
+/// `LendingParams`, the work budgets (each at most its hard maximum) and the two switches,
+/// shorting and longing, both off.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
     if !ShortParamsStore::<T>::exists() {
         ShortParamsStore::<T>::put(ShortParams::default());
+        writes = writes.saturating_add(1);
+    }
+    if !LongParamsStore::<T>::exists() {
+        LongParamsStore::<T>::put(LongParams::default());
         writes = writes.saturating_add(1);
     }
     if !LendingParamsStore::<T>::exists() {
@@ -35,15 +41,38 @@ pub fn initialize<T: Config>() -> Weight {
         IsShortingEnabled::<T>::put(false);
         writes = writes.saturating_add(1);
     }
-    T::DbWeight::get().reads_writes(4, writes)
+    if !IsLongingEnabled::<T>::exists() {
+        IsLongingEnabled::<T>::put(false);
+        writes = writes.saturating_add(1);
+    }
+    T::DbWeight::get().reads_writes(6, writes)
 }
 
-/// After an upgrade: every parameter group is stored and within its bounds.
+/// The two switches as stored: shorting, then longing. `None` is a switch that is not
+/// stored yet.
 #[cfg(feature = "try-runtime")]
-pub fn ensure_initialized<T: Config>() -> Result<(), sp_runtime::TryRuntimeError> {
+#[must_use]
+pub fn switches<T: Config>() -> (Option<bool>, Option<bool>) {
+    (
+        IsShortingEnabled::<T>::exists().then(IsShortingEnabled::<T>::get),
+        IsLongingEnabled::<T>::exists().then(IsLongingEnabled::<T>::get),
+    )
+}
+
+/// After an upgrade: every parameter group is stored and within its bounds, and each switch
+/// is stored with the value it had before the upgrade (`before`), or off if the upgrade is
+/// the one that first stored it.
+#[cfg(feature = "try-runtime")]
+pub fn ensure_initialized<T: Config>(
+    before: (Option<bool>, Option<bool>),
+) -> Result<(), sp_runtime::TryRuntimeError> {
     ensure!(
         ShortParamsStore::<T>::exists() && ShortParamsStore::<T>::get().validate().is_ok(),
         "lending: ShortParams missing or out of bounds after the upgrade"
+    );
+    ensure!(
+        LongParamsStore::<T>::exists() && LongParamsStore::<T>::get().validate().is_ok(),
+        "lending: LongParams missing or out of bounds after the upgrade"
     );
     ensure!(
         LendingParamsStore::<T>::exists() && LendingParamsStore::<T>::get().validate().is_ok(),
@@ -53,9 +82,14 @@ pub fn ensure_initialized<T: Config>() -> Result<(), sp_runtime::TryRuntimeError
         WorkBudgetsStore::<T>::exists() && WorkBudgetsStore::<T>::get().validate().is_ok(),
         "lending: WorkBudgets missing or out of bounds after the upgrade"
     );
+    let (shorting, longing) = switches::<T>();
     ensure!(
-        IsShortingEnabled::<T>::exists(),
-        "lending: the shorting switch is not stored after the upgrade"
+        shorting == Some(before.0.unwrap_or(false)),
+        "lending: the upgrade left the shorting switch unstored, or moved it"
+    );
+    ensure!(
+        longing == Some(before.1.unwrap_or(false)),
+        "lending: the upgrade left the longing switch unstored, or moved it"
     );
     Ok(())
 }

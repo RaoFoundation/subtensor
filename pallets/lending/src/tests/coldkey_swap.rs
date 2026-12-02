@@ -76,15 +76,31 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
             assert_eq!(balance(&old_custody[index]), 0);
             // So did its scheduled charge and its expiry entry.
             let pos = before[index];
-            assert!(Due::<Test>::contains_key(pos.charge_at, (netuid, fresh())));
-            assert!(!Due::<Test>::contains_key(pos.charge_at, (netuid, alice())));
+            assert!(Due::<Test>::contains_key(
+                pos.charge_at,
+                (Side::Short, netuid, fresh())
+            ));
+            assert!(!Due::<Test>::contains_key(
+                pos.charge_at,
+                (Side::Short, netuid, alice())
+            ));
             let opened = pos.opened_at.to_be_bytes();
-            assert!(Expiries::<Test>::contains_key((opened, netuid, fresh())));
-            assert!(!Expiries::<Test>::contains_key((opened, netuid, alice())));
+            assert!(Expiries::<Test>::contains_key((
+                Side::Short,
+                opened,
+                netuid,
+                fresh()
+            )));
+            assert!(!Expiries::<Test>::contains_key((
+                Side::Short,
+                opened,
+                netuid,
+                alice()
+            )));
         }
         assert_eq!(
             HolderPositions::<Test>::get(fresh()).to_vec(),
-            vec![first, second]
+            vec![(Side::Short, first), (Side::Short, second)]
         );
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
         // Nobody else's short moved, no TAO was created or burned, and the books are whole.
@@ -338,7 +354,7 @@ fn a_short_moved_during_a_dissolution_is_settled_once_under_the_new_key() {
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         let mut meter = WeightMeter::new();
-        assert!(!Lending::settle_shorts_at_dissolution(netuid, &mut meter));
+        assert!(!Lending::settle_at_dissolution(netuid, &mut meter));
         // Between two steps, every short that is still open changes hands.
         let open: Vec<U256> = holders
             .iter()
@@ -350,7 +366,7 @@ fn a_short_moved_during_a_dissolution_is_settled_once_under_the_new_key() {
             swap(who, &U256::from(88_000 + index as u64));
         }
         let mut steps = 0;
-        while !Lending::settle_shorts_at_dissolution(netuid, &mut meter) {
+        while !Lending::settle_at_dissolution(netuid, &mut meter) {
             steps += 1;
             assert!(steps < 10);
         }

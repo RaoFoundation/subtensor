@@ -25,8 +25,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, DissolvingSubnets, Due, Event, Expiries, HolderPositions, LendingParamsStore,
-    Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WeightInfo,
-    WorkBudgetsStore, math::value_floor, params::WorkBudgets, types::Position,
+    Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
+    math::value_floor, types::Position,
 };
 
 /// The `ShortSettledOnDissolution` events in `events`, as `(who, price, paid, refund)`.
@@ -46,21 +46,6 @@ fn settled(events: &[Event<Test>]) -> Vec<(U256, U64F64, u64, u64)> {
         .collect()
 }
 
-/// Stakes `amount` rao from a fresh coldkey on `netuid`; returns the coldkey.
-fn stake_external(netuid: NetUid, index: u64, amount: u64) -> U256 {
-    let hot = U256::from(30_000 + index);
-    let cold = U256::from(40_000 + index);
-    assert_ok!(SubtensorModule::create_account_if_non_existent(&cold, &hot));
-    fund(&cold, amount + EXISTENTIAL_DEPOSIT);
-    assert_ok!(SubtensorModule::add_stake(
-        RuntimeOrigin::signed(cold),
-        hot,
-        netuid,
-        TaoBalance::from(amount)
-    ));
-    cold
-}
-
 /// Makes `netuid` a legacy subnet: its owner is refunded its lock at dissolution, less the
 /// owner cut it accrued, and the pool's alpha is not counted as the protocol's.
 fn make_legacy(netuid: NetUid, lock: u64) {
@@ -76,16 +61,6 @@ fn make_legacy(netuid: NetUid, lock: u64) {
     );
 }
 
-fn set_batch(size: u32) {
-    assert_ok!(Lending::set_work_budgets(
-        RuntimeOrigin::root(),
-        WorkBudgets {
-            settlement_batch_size: size,
-            ..WorkBudgetsStore::<Test>::get()
-        }
-    ));
-}
-
 /// Opens a short of 120 alpha (about 12 TAO) for `who`.
 fn open_small(who: U256, netuid: NetUid) {
     assert_ok!(Lending::open_short(
@@ -95,11 +70,6 @@ fn open_small(who: U256, netuid: NetUid) {
         48 * RAO,
         0
     ));
-}
-
-/// Flags `netuid` and runs one settlement step on a meter with no limit.
-fn settle_step(netuid: NetUid) -> bool {
-    Lending::settle_shorts_at_dissolution(netuid, &mut WeightMeter::new())
 }
 
 /// Stores a short for `who` on `netuid` with the given books and puts `custody_tao` in its
@@ -113,10 +83,10 @@ fn craft_short(
     custody_tao: u64,
 ) {
     let now = System::block_number();
-    let seen = Lending::open_debt_index(netuid, now, &LendingParamsStore::<Test>::get());
+    let seen = Lending::open_debt_index(netuid, now, &LendingParamsStore::<Test>::get()).sums;
     let pos = Position::open(q, proceeds, collateral, now, now + 1_800, seen);
     Positions::<Test>::insert(netuid, who, pos);
-    HolderPositions::<Test>::try_append(who, netuid).unwrap();
+    HolderPositions::<Test>::try_append(who, (Side::Short, netuid)).unwrap();
     TotalPositions::<Test>::mutate(|count| *count += 1);
     SyntheticOutstanding::<Test>::mutate(netuid, |total| *total += q);
     ShortProceedsTotal::<Test>::mutate(netuid, |total| *total += proceeds);
@@ -361,33 +331,30 @@ fn the_batch_follows_its_budget_and_the_weight_meter() {
         }
         set_batch(4);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        let one = <() as WeightInfo>::settle_on_dissolution(1);
+        let one = Lending::settlement_weight(1);
 
         // A meter that cannot take one visit: nothing is read or written.
         let mut meter = WeightMeter::with_limit(
             one.saturating_sub(frame_support::weights::Weight::from_parts(1, 0)),
         );
-        assert!(!Lending::settle_shorts_at_dissolution(netuid, &mut meter));
+        assert!(!Lending::settle_at_dissolution(netuid, &mut meter));
         assert_eq!(meter.consumed(), frame_support::weights::Weight::zero());
         assert!(!DissolvingSubnets::<Test>::contains_key(netuid));
         assert_eq!(TotalPositions::<Test>::get(), 10);
 
         // A meter with room for three visits settles three, whatever the batch.
-        let three = <() as WeightInfo>::settle_on_dissolution(3);
+        let three = Lending::settlement_weight(3);
         let mut meter = WeightMeter::with_limit(three);
-        assert!(!Lending::settle_shorts_at_dissolution(netuid, &mut meter));
+        assert!(!Lending::settle_at_dissolution(netuid, &mut meter));
         assert_eq!(meter.consumed(), three);
         assert_eq!(TotalPositions::<Test>::get(), 7);
 
         // With no limit the batch is the budget: four, then the last three.
         let mut meter = WeightMeter::new();
-        assert!(!Lending::settle_shorts_at_dissolution(netuid, &mut meter));
-        assert_eq!(
-            meter.consumed(),
-            <() as WeightInfo>::settle_on_dissolution(4)
-        );
+        assert!(!Lending::settle_at_dissolution(netuid, &mut meter));
+        assert_eq!(meter.consumed(), Lending::settlement_weight(4));
         assert_eq!(TotalPositions::<Test>::get(), 3);
-        assert!(Lending::settle_shorts_at_dissolution(netuid, &mut meter));
+        assert!(Lending::settle_at_dissolution(netuid, &mut meter));
         assert_eq!(TotalPositions::<Test>::get(), 0);
         // A step after the end is done at once and settles nothing.
         System::reset_events();
@@ -428,21 +395,6 @@ fn a_subnet_with_no_short_is_done_in_one_step() {
         dissolve_rest(netuid);
         assert!(!DissolvingSubnets::<Test>::contains_key(netuid));
     });
-}
-
-/// Runs the cleanup of an already flagged subnet to its end.
-fn dissolve_rest(netuid: NetUid) -> Vec<Event<Test>> {
-    let mut seen = Vec::new();
-    for _ in 0..512 {
-        if !cleanup_pending(netuid) {
-            return seen;
-        }
-        System::reset_events();
-        run_block_idle();
-        seen.extend(lending_events());
-        System::set_block_number(System::block_number() + 1);
-    }
-    panic!("the dissolution cleanup stalled");
 }
 
 /// One edge case of the settlement: the books of the short, what its custody holds and the

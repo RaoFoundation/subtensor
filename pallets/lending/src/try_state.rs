@@ -1,13 +1,15 @@
-//! Invariant checks over storage (spec section 14).
+//! Invariant checks over storage (`SPEC-v2.3.md` section 14 for shorts, `SPEC-longs.md`
+//! section 16 for longs; a message that starts with `L` names an invariant of the longs).
 //!
-//! Storage can show the invariants that are statements about a state: 1, 2, 3, 8, 9, 10, 11
-//! and 13. The others are statements about a transition (what one open, charge, close or
-//! settlement changes: 4, 5, 6, 7, 12) or about another pallet's code (14), and storage keeps
-//! no history to check them against; the tests assert them around every operation.
+//! Storage can show the invariants that are statements about a state: of the shorts 1, 2, 3,
+//! 8, 9, 10, 11 and 13; of the longs 1, 2, 7, 8, 9, 10 and 11. The others are statements
+//! about a transition (what one open, charge, close or settlement changes) or about another
+//! pallet's code (the deregistration ranking), and storage keeps no history to check them
+//! against; the tests assert them around every operation.
 //!
 //! The debt index is checked with the interest invariants: a subnet has an index exactly
-//! while it has open shorts and its settlement has not started, and no position has accrued
-//! past its subnet's sums.
+//! while it has open positions and its settlement has not started, and no position has
+//! accrued past its subnet's sums.
 
 use alloc::collections::BTreeMap;
 use frame_support::ensure;
@@ -15,10 +17,17 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::TryRuntimeError;
 use subtensor_runtime_common::NetUid;
 
+use pallet_subtensor::SubnetAlphaOut;
+use subtensor_runtime_common::Token;
+
 use crate::{
     Config, DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore,
-    NextDue, Pallet, PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal,
-    SyntheticOutstanding, TotalPositions, WorkBudgetsStore, math::ACCRUAL_DEN,
+    LongLiftTotal, LongParamsStore, LongPositions, NextDue, Pallet, PendingLendingParams,
+    Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
+    WorkBudgetsStore,
+    longs::LongOf,
+    math::{ACCRUAL_DEN, RATE_DEN},
+    types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -38,6 +47,10 @@ impl<T: Config> Pallet<T> {
         ensure!(
             ShortParamsStore::<T>::get().validate().is_ok(),
             "13: ShortParams out of bounds"
+        );
+        ensure!(
+            LongParamsStore::<T>::get().validate().is_ok(),
+            "L11: LongParams out of bounds"
         );
         ensure!(
             LendingParamsStore::<T>::get().validate().is_ok(),
@@ -98,6 +111,23 @@ impl<T: Config> Pallet<T> {
                 "2: ShortProceedsTotal is not the sum of the shorts' proceeds"
             );
         }
+        // Invariant 1 of the longs: per subnet, the sum of `L` over its open longs is
+        // `LongLiftTotal`.
+        let mut lifted = BTreeMap::<NetUid, u128>::new();
+        for (netuid, _, pos) in LongPositions::<T>::iter() {
+            let total = lifted.entry(netuid).or_default();
+            *total = total.saturating_add(u128::from(pos.lifted_tao));
+        }
+        let stored_lifted: BTreeMap<NetUid, u128> = LongLiftTotal::<T>::iter()
+            .map(|(netuid, total)| (netuid, u128::from(total)))
+            .collect();
+        for netuid in lifted.keys().chain(stored_lifted.keys()) {
+            ensure!(
+                lifted.get(netuid).copied().unwrap_or(0)
+                    == stored_lifted.get(netuid).copied().unwrap_or(0),
+                "L1: LongLiftTotal is not the sum of the longs' lifted TAO"
+            );
+        }
         Ok(())
     }
 
@@ -116,6 +146,27 @@ impl<T: Config> Pallet<T> {
                 "3: custody holds less than collateral + proceeds"
             );
         }
+        // Invariant 2 of the longs: the custody of each long holds its interest balance, and
+        // the alpha the longs of a subnet hold (collateral and lifted alpha) is part of the
+        // subnet's alpha outside the pool.
+        let mut held = BTreeMap::<NetUid, u128>::new();
+        for (netuid, who, pos) in LongPositions::<T>::iter() {
+            let custody = Self::long_custody_of(&who, netuid, pos.opened_at);
+            ensure!(
+                Self::balance(&custody) >= pos.interest,
+                "L2: custody holds less than the interest balance"
+            );
+            let alpha = held.entry(netuid).or_default();
+            *alpha = alpha
+                .saturating_add(u128::from(pos.collateral))
+                .saturating_add(u128::from(pos.lifted_alpha));
+        }
+        for (netuid, alpha) in held {
+            ensure!(
+                alpha <= u128::from(SubnetAlphaOut::<T>::get(netuid).to_u64()),
+                "L2: the longs hold more alpha than is outside the pool"
+            );
+        }
         Ok(())
     }
 
@@ -124,16 +175,21 @@ impl<T: Config> Pallet<T> {
     /// rate of every position at the spot price satisfies `apr <= base <= rate <= cap`. The
     /// carried remainder of an accrual is below one rao.
     ///
-    /// The debt index: a subnet has one exactly while it has open shorts and no settlement
-    /// record, it is not ahead of the chain, and every position's sums are within the sums
-    /// it accrues to next (the index, or the settlement record's).
+    /// The debt index: a subnet has one exactly while it has open positions and no
+    /// settlement record, it is not ahead of the chain, and every position's sums are within
+    /// the sums it accrues to next (the index, or the settlement record's).
+    ///
+    /// Invariants 7 and 8 of the longs: no stored long has interest due while its interest
+    /// balance holds anything (an accrual takes what is due from the balance; the scheduled
+    /// charge that leaves interest due defaults the long), and the rate of every long
+    /// satisfies `apr <= base <= rate <= cap`.
     fn check_interest() -> Result<(), TryRuntimeError> {
         let lending = LendingParamsStore::<T>::get();
         let now = frame_system::Pallet::<T>::block_number();
         for (netuid, index) in DebtIndexes::<T>::iter() {
             ensure!(
-                SyntheticOutstanding::<T>::get(netuid) > 0,
-                "debt index of a subnet with no open short"
+                SyntheticOutstanding::<T>::get(netuid) > 0 || LongLiftTotal::<T>::get(netuid) > 0,
+                "debt index of a subnet with no open position"
             );
             ensure!(
                 !DissolvingSubnets::<T>::contains_key(netuid),
@@ -141,11 +197,41 @@ impl<T: Config> Pallet<T> {
             );
             ensure!(index.at <= now, "debt index ahead of the chain");
         }
-        for (netuid, _) in SyntheticOutstanding::<T>::iter() {
+        let with_positions =
+            SyntheticOutstanding::<T>::iter_keys().chain(LongLiftTotal::<T>::iter_keys());
+        for netuid in with_positions {
             ensure!(
                 DebtIndexes::<T>::contains_key(netuid)
                     != DissolvingSubnets::<T>::contains_key(netuid),
-                "a subnet with open shorts has no debt sums, or two"
+                "a subnet with open positions has no debt sums, or two"
+            );
+        }
+        for (netuid, _, pos) in LongPositions::<T>::iter() {
+            let rates = DebtIndexes::<T>::get(netuid)
+                .map(|index| index.rates)
+                .or_else(|| DissolvingSubnets::<T>::get(netuid).map(|record| record.rates))
+                .ok_or("a long has no rate sums to accrue to")?;
+            ensure!(
+                rates.covers(&pos.accrual.seen),
+                "a long has accrued past its subnet's rate sums"
+            );
+            ensure!(
+                !(pos.interest > 0 && pos.accrual.due > 0),
+                "L7: a long has interest due and an interest balance"
+            );
+            ensure!(
+                pos.accrual.remainder < RATE_DEN,
+                "L8: accrual remainder is a rao or more"
+            );
+            let base = Self::base_rate_bps(netuid, &lending);
+            let rate = pos.rate_bps(
+                Self::sale_value(netuid, pos.collateral),
+                base,
+                lending.rate_cap_bps,
+            );
+            ensure!(
+                lending.apr_bps <= base && base <= rate && rate <= lending.rate_cap_bps,
+                "L8: apr <= base <= rate <= cap does not hold"
             );
         }
         for (netuid, _, pos) in Positions::<T>::iter() {
@@ -175,18 +261,29 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Invariant 10, the part storage can show, and the schedule: every open short of a live
-    /// subnet is in the expiry index at its opening block, so the walk reaches every overdue
-    /// short, and has exactly one scheduled charge, at its `charge_at`, not before `NextDue`.
-    /// A short of a subnet being dissolved may have lost either entry: the dissolution
-    /// settles it. No entry of either index is stale, and `HolderPositions` and
-    /// `TotalPositions` list exactly the open shorts.
+    /// Invariant 10 of the shorts and 9 of the longs, the part storage can show, and the
+    /// schedule: every open position of a live subnet is in the expiry index of its side at
+    /// its opening block, so the walk reaches every overdue position, and has exactly one
+    /// scheduled charge, at its `charge_at`, not before `NextDue`. A position of a subnet
+    /// being dissolved may have lost either entry: the dissolution settles it. No entry of
+    /// either index is stale, and `HolderPositions` and `TotalPositions` list exactly the
+    /// open positions.
     fn check_indexes() -> Result<(), TryRuntimeError> {
+        // The charge block and the opening block of an open position.
+        let blocks = |side: Side, netuid: NetUid, who: &T::AccountId| match side {
+            Side::Short => {
+                Positions::<T>::get(netuid, who).map(|pos| (pos.charge_at, pos.opened_at))
+            }
+            Side::Long => {
+                LongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_at, pos.opened_at))
+            }
+        };
         let next = NextDue::<T>::get();
-        for (at, (netuid, who), ()) in Due::<T>::iter() {
-            let pos = Positions::<T>::get(netuid, &who).ok_or("Due entry without a position")?;
+        for (at, (side, netuid, who), ()) in Due::<T>::iter() {
+            let (charge_at, _) =
+                blocks(side, netuid, &who).ok_or("Due entry without a position")?;
             ensure!(
-                pos.charge_at == at,
+                charge_at == at,
                 "Due entry is not at the position's charge block"
             );
             ensure!(
@@ -194,47 +291,51 @@ impl<T: Config> Pallet<T> {
                 "Due entry before NextDue"
             );
         }
-        for (opened, netuid, who) in Expiries::<T>::iter_keys() {
-            let pos =
-                Positions::<T>::get(netuid, &who).ok_or("10: expiry entry without a position")?;
+        for (side, opened, netuid, who) in Expiries::<T>::iter_keys() {
+            let (_, opened_at) =
+                blocks(side, netuid, &who).ok_or("10: expiry entry without a position")?;
             ensure!(
-                Self::block_key(pos.opened_at) == opened,
+                Self::block_key(opened_at) == opened,
                 "10: expiry entry is not at the position's opening block"
             );
         }
+        let shorts = Positions::<T>::iter()
+            .map(|(netuid, who, pos)| (Side::Short, netuid, who, pos.charge_at, pos.opened_at));
+        let longs = LongPositions::<T>::iter()
+            .map(|(netuid, who, pos)| (Side::Long, netuid, who, pos.charge_at, pos.opened_at));
         let mut open = 0u32;
-        for (netuid, who, pos) in Positions::<T>::iter() {
+        for (side, netuid, who, charge_at, opened_at) in shorts.chain(longs) {
             open = open.saturating_add(1);
             ensure!(
-                HolderPositions::<T>::get(&who).contains(&netuid),
+                HolderPositions::<T>::get(&who).contains(&(side, netuid)),
                 "HolderPositions misses an open position"
             );
             if Self::is_dissolving(netuid) {
                 continue;
             }
             ensure!(
-                Due::<T>::contains_key(pos.charge_at, (netuid, who.clone())),
+                Due::<T>::contains_key(charge_at, (side, netuid, who.clone())),
                 "position without a scheduled charge"
             );
             ensure!(
-                Expiries::<T>::contains_key((Self::block_key(pos.opened_at), netuid, who)),
+                Expiries::<T>::contains_key((side, Self::block_key(opened_at), netuid, who)),
                 "10: position missing from the expiry index"
             );
         }
         let mut listed = 0u32;
         for (who, held) in HolderPositions::<T>::iter() {
             ensure!(!held.is_empty(), "HolderPositions stores an empty list");
-            for (index, netuid) in held.iter().enumerate() {
+            for (index, (side, netuid)) in held.iter().enumerate() {
                 ensure!(
-                    Positions::<T>::contains_key(netuid, &who),
+                    blocks(*side, *netuid, &who).is_some(),
                     "HolderPositions lists a position that is not open"
                 );
                 ensure!(
                     !held
                         .iter()
                         .skip(index.saturating_add(1))
-                        .any(|other| other == netuid),
-                    "HolderPositions lists a subnet twice"
+                        .any(|other| other == &(*side, *netuid)),
+                    "HolderPositions lists a position twice"
                 );
                 listed = listed.saturating_add(1);
             }
@@ -250,9 +351,10 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Invariant 11, the part storage can show: a settlement record belongs to a subnet that
-    /// is being dissolved, and once the settlement is done the subnet has no short left, so
-    /// none can be settled a second time.
+    /// Invariant 11 of the shorts and 10 of the longs, the part storage can show: a
+    /// settlement record belongs to a subnet that is being dissolved, and once the
+    /// settlement is done the subnet has no position left, so none can be settled a second
+    /// time.
     fn check_dissolution() -> Result<(), TryRuntimeError> {
         for (netuid, record) in DissolvingSubnets::<T>::iter() {
             ensure!(
@@ -269,6 +371,14 @@ impl<T: Config> Pallet<T> {
                         && ShortProceedsTotal::<T>::get(netuid) == 0,
                     "11: a book is not empty after the settlement"
                 );
+                ensure!(
+                    LongPositions::<T>::iter_key_prefix(netuid).next().is_none(),
+                    "L10: a long is left after the settlement"
+                );
+                ensure!(
+                    LongLiftTotal::<T>::get(netuid) == 0,
+                    "L10: the lift total is not empty after the settlement"
+                );
             }
         }
         Ok(())
@@ -280,5 +390,11 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
     ) -> alloc::vec::Vec<(T::AccountId, crate::types::Position<BlockNumberFor<T>>)> {
         Positions::<T>::iter_prefix(netuid).collect()
+    }
+
+    /// The open longs of `netuid` with their holders, for the tests' book checks.
+    #[must_use]
+    pub fn longs_of_subnet(netuid: NetUid) -> alloc::vec::Vec<(T::AccountId, LongOf<T>)> {
+        LongPositions::<T>::iter_prefix(netuid).collect()
     }
 }

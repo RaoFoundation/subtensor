@@ -79,9 +79,10 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
         assert!(position(alice(), netuid).is_none());
         assert!(!Due::<Test>::contains_key(
             opened.charge_at,
-            (netuid, alice())
+            (Side::Short, netuid, alice())
         ));
         assert!(!Expiries::<Test>::contains_key((
+            Side::Short,
             opened.opened_at.to_be_bytes(),
             netuid,
             alice()
@@ -422,17 +423,24 @@ fn a_top_up_that_would_overflow_the_books_is_refused() {
 
 #[test]
 fn there_is_no_withdrawal_of_collateral_or_proceeds() {
-    // The pallet has three user calls and none of them takes funds out of an open position.
+    // The pallet has three user calls for a short and four for a long, and none of them
+    // takes funds out of an open position.
     let mut calls = crate::Call::<Test>::get_call_names().to_vec();
     calls.sort_unstable();
     assert_eq!(
         calls,
         vec![
             "add_collateral",
+            "add_long_collateral",
+            "add_long_interest",
+            "close_long",
             "close_short",
+            "open_long",
             "open_short",
+            "set_is_longing_enabled",
             "set_is_shorting_enabled",
             "set_lending_params",
+            "set_long_params",
             "set_short_params",
             "set_work_budgets",
         ]

@@ -16,7 +16,7 @@ use crate::{
     DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore, NextDue,
     PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions, WorkBudgetsStore,
-    math::{ACCRUAL_DEN, DebtSums},
+    math::ACCRUAL_DEN,
     params::{LendingParams, ShortParams, WorkBudgets},
     types::{DebtIndex, Settlement},
 };
@@ -146,20 +146,17 @@ fn the_debt_index_belongs_to_a_subnet_with_open_shorts_and_is_never_behind_a_pos
     // A subnet with open shorts and no sums to accrue to.
     fails_with(
         DebtIndexes::<Test>::remove,
-        "a subnet with open shorts has no debt sums, or two",
+        "a subnet with open positions has no debt sums, or two",
     );
     // An index of a subnet with no short.
     fails_with(
         |netuid| {
             DebtIndexes::<Test>::insert(
                 NetUid::from(u16::from(netuid) + 7),
-                DebtIndex {
-                    sums: DebtSums::default(),
-                    at: 1u64,
-                },
+                DebtIndex::starting_at(1u64),
             );
         },
-        "debt index of a subnet with no open short",
+        "debt index of a subnet with no open position",
     );
     // An index from the future.
     fails_with(
@@ -192,33 +189,33 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
     fails_with(
         |netuid| {
             let pos = position(alice(), netuid).unwrap();
-            Due::<Test>::remove(pos.charge_at, (netuid, alice()));
+            Due::<Test>::remove(pos.charge_at, (Side::Short, netuid, alice()));
         },
         "position without a scheduled charge",
     );
     fails_with(
         |netuid| {
             let pos = position(alice(), netuid).unwrap();
-            Expiries::<Test>::remove((pos.opened_at.to_be_bytes(), netuid, alice()));
+            Expiries::<Test>::remove((Side::Short, pos.opened_at.to_be_bytes(), netuid, alice()));
         },
         "10: position missing from the expiry index",
     );
     fails_with(
-        |netuid| Due::<Test>::insert(9_999, (netuid, carol()), ()),
+        |netuid| Due::<Test>::insert(9_999, (Side::Short, netuid, carol()), ()),
         "Due entry without a position",
     );
     fails_with(
-        |netuid| Due::<Test>::insert(9_999, (netuid, alice()), ()),
+        |netuid| Due::<Test>::insert(9_999, (Side::Short, netuid, alice()), ()),
         "Due entry is not at the position's charge block",
     );
     fails_with(|_| NextDue::<Test>::put(5_000), "Due entry before NextDue");
     fails_with(|_| NextDue::<Test>::kill(), "Due entry before NextDue");
     fails_with(
-        |netuid| Expiries::<Test>::insert((7u64.to_be_bytes(), netuid, carol()), ()),
+        |netuid| Expiries::<Test>::insert((Side::Short, 7u64.to_be_bytes(), netuid, carol()), ()),
         "10: expiry entry without a position",
     );
     fails_with(
-        |netuid| Expiries::<Test>::insert((7u64.to_be_bytes(), netuid, alice()), ()),
+        |netuid| Expiries::<Test>::insert((Side::Short, 7u64.to_be_bytes(), netuid, alice()), ()),
         "10: expiry entry is not at the position's opening block",
     );
 }
@@ -231,7 +228,10 @@ fn the_holder_lists_and_the_count() {
     );
     fails_with(
         |netuid| {
-            HolderPositions::<Test>::insert(carol(), BoundedVec::truncate_from(vec![netuid]));
+            HolderPositions::<Test>::insert(
+                carol(),
+                BoundedVec::truncate_from(vec![(Side::Short, netuid)]),
+            );
         },
         "HolderPositions lists a position that is not open",
     );
@@ -239,10 +239,10 @@ fn the_holder_lists_and_the_count() {
         |netuid| {
             HolderPositions::<Test>::insert(
                 alice(),
-                BoundedVec::truncate_from(vec![netuid, netuid]),
+                BoundedVec::truncate_from(vec![(Side::Short, netuid), (Side::Short, netuid)]),
             );
         },
-        "HolderPositions lists a subnet twice",
+        "HolderPositions lists a position twice",
     );
     fails_with(
         |_| HolderPositions::<Test>::insert(carol(), BoundedVec::default()),
@@ -258,14 +258,16 @@ fn the_holder_lists_and_the_count() {
 fn invariant_11_the_settlement_record() {
     // The first settlement step takes the subnet's debt index into its record.
     let start = |netuid: NetUid, done: bool| {
-        let sums = DebtIndexes::<Test>::take(netuid).unwrap().sums;
+        let index = DebtIndexes::<Test>::take(netuid).unwrap();
         DissolvingSubnets::<Test>::insert(
             netuid,
             Settlement {
                 price: Default::default(),
                 at: 1u64,
-                sums,
+                sums: index.sums,
+                rates: index.rates,
                 settled_tao: 0,
+                pot_taken: 0,
                 done,
             },
         );
@@ -292,7 +294,9 @@ fn invariant_11_the_settlement_record() {
                     price: Default::default(),
                     at: 1u64,
                     sums,
+                    rates: Default::default(),
                     settled_tao: 0,
+                    pot_taken: 0,
                     done: false,
                 },
             );

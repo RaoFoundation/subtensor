@@ -23,10 +23,12 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use super::mock::*;
+pub use crate::types::Side;
 use crate::{
-    DebtIndexes, Event, Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding,
-    math::{Accrued, DebtSums, accrue},
-    types::Position,
+    DebtIndexes, Event, LongLiftTotal, LongPositions, Positions, ResidualAlpha, ShortProceedsTotal,
+    SyntheticOutstanding,
+    math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
+    types::{LongPosition, Position},
 };
 
 pub const RAO: u64 = 1_000_000_000;
@@ -39,6 +41,15 @@ pub const START_BALANCE: u64 = 100_000 * RAO;
 pub const Q: u64 = 1_000 * RAO;
 /// Collateral that covers the standard short four times over with room to spare.
 pub const COLLATERAL: u64 = 400 * RAO;
+/// The standard long of the tests: 100 TAO lifted out of the standard pool.
+pub const LIFT: u64 = 100 * RAO;
+/// Alpha collateral whose sale into the standard pool pays about 495 TAO: it covers the
+/// standard long four times over with room to spare.
+pub const LONG_COLLATERAL: u64 = 5_000 * RAO;
+/// The interest balance the standard long opens with.
+pub const LONG_INTEREST: u64 = RAO;
+/// What each test account has staked on the hotkey of the tests' longs.
+pub const START_STAKE: u64 = 100_000 * RAO;
 
 pub fn alice() -> U256 {
     U256::from(1_001)
@@ -236,6 +247,146 @@ pub fn position(who: U256, netuid: NetUid) -> Option<Position<u64>> {
     Positions::<Test>::get(netuid, who)
 }
 
+/// The hotkey the tests' longs take their collateral from: the hotkey the first subnet was
+/// registered with, so it exists.
+pub fn long_hotkey() -> U256 {
+    U256::from(1)
+}
+
+/// The alpha `who` has staked on `hotkey` on `netuid`, in rao.
+pub fn stake_on(who: U256, hotkey: U256, netuid: NetUid) -> u64 {
+    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &who, netuid).to_u64()
+}
+
+/// The alpha `who` has staked on the hotkey of the tests' longs.
+pub fn stake(who: U256, netuid: NetUid) -> u64 {
+    stake_on(who, long_hotkey(), netuid)
+}
+
+/// Stakes `alpha` of `who` on `hotkey` on `netuid`. It is part of the alpha the pool setup
+/// put outside the pool.
+pub fn give_stake(who: U256, hotkey: U256, netuid: NetUid, alpha: u64) {
+    SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+        &hotkey,
+        &who,
+        netuid,
+        AlphaBalance::from(alpha),
+    );
+}
+
+/// The alpha outside the pool of `netuid` (`SubnetAlphaOut`), in rao.
+pub fn alpha_out(netuid: NetUid) -> u64 {
+    SubnetAlphaOut::<Test>::get(netuid).to_u64()
+}
+
+/// `sale(alpha)`: what the pool of `netuid` would pay for `alpha` now.
+pub fn sale(netuid: NetUid, alpha: u64) -> u64 {
+    Lending::sale_value(netuid, alpha)
+}
+
+/// [`lending_subnet_weighted`] with longing on as well, and Alice, Bob, Carol and Dave each
+/// with `START_STAKE` on the hotkey of the tests' longs.
+pub fn long_subnet_weighted(weight: u64) -> NetUid {
+    let netuid = lending_subnet_weighted(weight);
+    assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+    for who in [alice(), bob(), carol(), dave()] {
+        give_stake(who, long_hotkey(), netuid, START_STAKE);
+    }
+    netuid
+}
+
+/// [`long_subnet_weighted`] on a constant-product pool.
+pub fn long_subnet() -> NetUid {
+    long_subnet_weighted(50)
+}
+
+pub fn long(who: U256, netuid: NetUid) -> Option<LongPosition<U256, u64>> {
+    LongPositions::<Test>::get(netuid, who)
+}
+
+/// The custody account of the open long of `who` on `netuid`.
+pub fn long_custody(who: U256, netuid: NetUid) -> U256 {
+    Lending::long_custody_account(&who, netuid).expect("the long is open")
+}
+
+/// `open_long` by `who` from the hotkey of the tests' longs.
+pub fn open_long(
+    who: U256,
+    netuid: NetUid,
+    lifted_tao: u64,
+    collateral: u64,
+    interest: u64,
+) -> frame_support::dispatch::DispatchResult {
+    Lending::open_long(
+        RuntimeOrigin::signed(who),
+        netuid,
+        lifted_tao,
+        collateral,
+        interest,
+        long_hotkey(),
+    )
+}
+
+/// Opens the standard long for `who`.
+pub fn open_standard_long(who: U256, netuid: NetUid) {
+    assert_ok!(open_long(who, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST));
+}
+
+/// Lifts the lift cap to the whole pool, for tests that are not about it.
+pub fn uncap_longs() {
+    assert_ok!(Lending::set_long_params(
+        RuntimeOrigin::root(),
+        crate::params::LongParams {
+            max_long_share_bps: 10_000,
+            ..crate::LongParamsStore::<Test>::get()
+        }
+    ));
+}
+
+/// The rate sums of `blocks` blocks at one base rate and the launch cap.
+pub fn flat_rates(base_bps: u32, blocks: u64) -> RateSums {
+    let mut rates = RateSums::default();
+    rates.step(base_bps, 20_000, blocks);
+    rates
+}
+
+/// What `pos` accrues over `blocks` blocks at the base rate `base_bps`, with the sale value
+/// of its collateral as it is now: the model of a window in which the base rate does not
+/// move.
+pub fn flat_long_interest(
+    pos: &LongPosition<U256, u64>,
+    netuid: NetUid,
+    base_bps: u32,
+    blocks: u64,
+) -> Accrued {
+    accrue_long(
+        pos.lifted_tao,
+        pos.accrual.due,
+        sale(netuid, pos.collateral),
+        &flat_rates(base_bps, blocks),
+        pos.accrual.remainder,
+    )
+}
+
+/// Sets the interest balance of the long of `who` on `netuid` to `amount`, in its books and
+/// in its custody.
+pub fn leave_interest(who: U256, netuid: NetUid, amount: u64) {
+    let mut pos = long(who, netuid).expect("the long is open");
+    let custody = Lending::long_custody_of(&who, netuid, pos.opened_at);
+    if pos.interest > amount {
+        Lending::burn(&custody, pos.interest - amount);
+    } else {
+        fund(&custody, amount - pos.interest);
+    }
+    pos.interest = amount;
+    LongPositions::<Test>::insert(netuid, who, pos);
+}
+
+/// The lift total of `netuid`.
+pub fn lift_total(netuid: NetUid) -> u64 {
+    LongLiftTotal::<Test>::get(netuid)
+}
+
 /// The custody account of the open short of `who` on `netuid`.
 pub fn custody(who: U256, netuid: NetUid) -> U256 {
     Lending::custody_account(&who, netuid).expect("the short is open")
@@ -316,6 +467,11 @@ pub fn cleanup_pending(netuid: NetUid) -> bool {
 /// Returns the lending events of the cleanup.
 pub fn dissolve_to_completion(netuid: NetUid) -> Vec<Event<Test>> {
     assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+    dissolve_rest(netuid)
+}
+
+/// Runs the cleanup of an already flagged subnet to its end. Returns its lending events.
+pub fn dissolve_rest(netuid: NetUid) -> Vec<Event<Test>> {
     let mut seen = Vec::new();
     for _ in 0..512 {
         if !cleanup_pending(netuid) {
@@ -327,6 +483,37 @@ pub fn dissolve_to_completion(netuid: NetUid) -> Vec<Event<Test>> {
         System::set_block_number(System::block_number() + 1);
     }
     panic!("the dissolution cleanup stalled");
+}
+
+/// One settlement step of a flagged subnet on a meter with no limit.
+pub fn settle_step(netuid: NetUid) -> bool {
+    Lending::settle_at_dissolution(netuid, &mut frame_support::weights::WeightMeter::new())
+}
+
+/// Sets the settlement batch of a dissolution.
+pub fn set_batch(size: u32) {
+    assert_ok!(Lending::set_work_budgets(
+        RuntimeOrigin::root(),
+        crate::params::WorkBudgets {
+            settlement_batch_size: size,
+            ..crate::WorkBudgetsStore::<Test>::get()
+        }
+    ));
+}
+
+/// Stakes `amount` rao from a fresh coldkey on `netuid`; returns the coldkey.
+pub fn stake_external(netuid: NetUid, index: u64, amount: u64) -> U256 {
+    let hot = U256::from(30_000 + index);
+    let cold = U256::from(40_000 + index);
+    assert_ok!(SubtensorModule::create_account_if_non_existent(&cold, &hot));
+    fund(&cold, amount + EXISTENTIAL_DEPOSIT);
+    assert_ok!(SubtensorModule::add_stake(
+        RuntimeOrigin::signed(cold),
+        hot,
+        netuid,
+        TaoBalance::from(amount)
+    ));
+    cold
 }
 
 /// The lending events deposited since the events were last reset.
@@ -352,11 +539,28 @@ pub fn subtensor_issuance() -> u64 {
     TotalIssuance::<Test>::get().to_u64()
 }
 
-/// Asserts the state invariants: the try-state checks, and invariants 1 to 3 with equality.
-/// No test sends TAO to a custody account unless it says so, so custody holds exactly
-/// `C + P`.
+/// Asserts the state invariants: the try-state checks, invariants 1 to 3 of the shorts and
+/// invariants 1 and 2 of the longs with equality. No test sends TAO to a custody account
+/// unless it says so, so the custody of a short holds exactly `C + P` and the custody of a
+/// long exactly `I`.
 pub fn assert_invariants() {
     assert_ok!(Lending::do_try_state());
+    let mut lifted = std::collections::BTreeMap::<NetUid, u64>::new();
+    for (netuid, who, pos) in LongPositions::<Test>::iter() {
+        *lifted.entry(netuid).or_default() += pos.lifted_tao;
+        assert_eq!(
+            balance(&Lending::long_custody_of(&who, netuid, pos.opened_at)),
+            pos.interest,
+            "invariant 2 of the longs: custody of {who:?} on {netuid:?}"
+        );
+    }
+    for (netuid, total) in LongLiftTotal::<Test>::iter() {
+        assert_eq!(
+            total,
+            lifted.get(&netuid).copied().unwrap_or(0),
+            "invariant 1 of the longs on {netuid:?}"
+        );
+    }
     let mut minted = std::collections::BTreeMap::<NetUid, u64>::new();
     let mut proceeds = std::collections::BTreeMap::<NetUid, u64>::new();
     for (netuid, who, pos) in Positions::<Test>::iter() {

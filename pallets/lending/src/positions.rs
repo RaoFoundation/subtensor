@@ -24,15 +24,15 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use crate::{
-    Config, DebtIndexes, Due, Error, Event, Expiries, HolderPositions, IsShortingEnabled,
-    LendingParamsStore, Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal,
-    SyntheticOutstanding, TotalPositions,
+    Config, Due, Error, Event, Expiries, HolderPositions, IsShortingEnabled, LendingParamsStore,
+    Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    TotalPositions,
     math::{
         ALPHA_SUPPLY_CAP, DebtSums, Price, next_charge_block, short_cover, smallest_input,
         value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
-    types::Position,
+    types::{Position, Side},
 };
 
 type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
@@ -41,7 +41,7 @@ type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
 pub const MAX_QUOTE_PROBES: u32 = 16;
 
 /// The swap fee rate is in parts of `u16::MAX`.
-const FEE_DEN: u128 = 65_535;
+pub(crate) const FEE_DEN: u128 = 65_535;
 
 /// What the mint and sale of an open left, for the checks that follow it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,14 +82,14 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Whether `netuid` is being dissolved. From its dissolution flag until its cleanup ends,
-    /// its shorts are settled by the dissolution alone.
+    /// its positions are settled by the dissolution alone.
     #[must_use]
     pub fn is_dissolving(netuid: NetUid) -> bool {
         pallet_subtensor::Pallet::<T>::lending_is_dissolving(netuid)
     }
 
     /// Sets a per-subnet book, and removes the entry of a book that is empty.
-    fn set_book<S>(netuid: NetUid, value: u64)
+    pub(crate) fn set_book<S>(netuid: NetUid, value: u64)
     where
         S: frame_support::storage::StorageMap<NetUid, u64, Query = u64>,
     {
@@ -157,27 +157,54 @@ impl<T: Config> Pallet<T> {
         residual: u64,
     ) {
         Positions::<T>::remove(netuid, who);
-        Due::<T>::remove(pos.charge_at, (netuid, who.clone()));
-        Expiries::<T>::remove((Self::block_key(pos.opened_at), netuid, who.clone()));
+        Self::drop_position_records(Side::Short, netuid, who, pos.charge_at, pos.opened_at);
+        let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
+        Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
+        Self::drop_idle_debt_index(netuid);
+        Self::lower_proceeds_total(netuid, pos.proceeds);
+        if residual > 0 {
+            ResidualAlpha::<T>::mutate(netuid, |total| *total = total.saturating_add(residual));
+        }
+    }
+
+    /// Removes the records a position of either side shares with the other: its scheduled
+    /// charge, its expiry entry, the holder's entry and the count.
+    pub(crate) fn drop_position_records(
+        side: Side,
+        netuid: NetUid,
+        who: &T::AccountId,
+        charge_at: BlockNumberFor<T>,
+        opened_at: BlockNumberFor<T>,
+    ) {
+        Due::<T>::remove(charge_at, (side, netuid, who.clone()));
+        Expiries::<T>::remove((side, Self::block_key(opened_at), netuid, who.clone()));
         HolderPositions::<T>::mutate_exists(who, |held| {
             if let Some(list) = held {
-                list.retain(|entry| *entry != netuid);
+                list.retain(|entry| *entry != (side, netuid));
                 if list.is_empty() {
                     *held = None;
                 }
             }
         });
         TotalPositions::<T>::mutate(|count| *count = count.saturating_sub(1));
-        let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
-        Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
-        if outstanding == 0 {
-            // The subnet's last short: nothing accrues on its debt index any more.
-            DebtIndexes::<T>::remove(netuid);
-        }
-        Self::lower_proceeds_total(netuid, pos.proceeds);
-        if residual > 0 {
-            ResidualAlpha::<T>::mutate(netuid, |total| *total = total.saturating_add(residual));
-        }
+    }
+
+    /// Adds the records a new position of either side shares with the other: its first
+    /// scheduled charge, its expiry entry, the holder's entry and the count. Refuses a
+    /// holder who already holds the most positions.
+    pub(crate) fn add_position_records(
+        side: Side,
+        netuid: NetUid,
+        who: &T::AccountId,
+        charge_at: BlockNumberFor<T>,
+        opened_at: BlockNumberFor<T>,
+    ) -> DispatchResult {
+        Self::schedule_charge(side, netuid, who, charge_at);
+        Expiries::<T>::insert((side, Self::block_key(opened_at), netuid, who.clone()), ());
+        HolderPositions::<T>::try_append(who, (side, netuid))
+            .map_err(|()| Error::<T>::TooManyPositions)?;
+        TotalPositions::<T>::mutate(|count| *count = count.saturating_add(1));
+        Ok(())
     }
 
     /// The smallest TAO input whose buy on `netuid` returns at least `alpha_out` now, fee
@@ -416,13 +443,10 @@ impl<T: Config> Pallet<T> {
         }
 
         let charge_at = Self::grid_block(now, now, lending.charge_interval_blocks);
-        let seen = Self::open_debt_index(netuid, now, &lending);
+        let seen = Self::open_debt_index(netuid, now, &lending).sums;
         let pos = Position::open(q, sale.proceeds, collateral, now, charge_at, seen);
         Positions::<T>::insert(netuid, who, pos);
-        Self::schedule_charge(netuid, who, charge_at);
-        Expiries::<T>::insert((Self::block_key(now), netuid, who.clone()), ());
-        HolderPositions::<T>::try_append(who, netuid).map_err(|()| Error::<T>::TooManyPositions)?;
-        TotalPositions::<T>::mutate(|count| *count = count.saturating_add(1));
+        Self::add_position_records(Side::Short, netuid, who, charge_at, now)?;
         SyntheticOutstanding::<T>::insert(
             netuid,
             SyntheticOutstanding::<T>::get(netuid)

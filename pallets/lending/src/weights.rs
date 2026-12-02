@@ -52,6 +52,16 @@ pub trait WeightInfo {
 	fn settle_on_dissolution(n: u32, ) -> Weight;
 	fn rekey_positions(n: u32, ) -> Weight;
 	fn coldkey_swap_destination_ok() -> Weight;
+	fn open_long() -> Weight;
+	fn add_long_collateral() -> Weight;
+	fn add_long_interest() -> Weight;
+	fn close_long() -> Weight;
+	fn set_is_longing_enabled() -> Weight;
+	fn set_long_params() -> Weight;
+	fn charge_due_longs(n: u32, ) -> Weight;
+	fn expire_longs(n: u32, ) -> Weight;
+	fn settle_longs_on_dissolution(n: u32, ) -> Weight;
+	fn rekey_long_positions(n: u32, ) -> Weight;
 }
 
 /// Weights for `pallet_lending` using the Substrate node and recommended hardware.
@@ -690,7 +700,74 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(14_413_000, 6166)
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 	}
+	// Placeholder until the benchmark run.
+	fn open_long() -> Weight {
+		Weight::from_parts(400_000_000, 11306)
+			.saturating_add(T::DbWeight::get().reads(40_u64))
+			.saturating_add(T::DbWeight::get().writes(20_u64))
+	}
+	fn add_long_collateral() -> Weight {
+		Weight::from_parts(200_000_000, 8235)
+			.saturating_add(T::DbWeight::get().reads(20_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
+	}
+	fn add_long_interest() -> Weight {
+		Weight::from_parts(200_000_000, 8235)
+			.saturating_add(T::DbWeight::get().reads(25_u64))
+			.saturating_add(T::DbWeight::get().writes(5_u64))
+	}
+	fn close_long() -> Weight {
+		Weight::from_parts(400_000_000, 11306)
+			.saturating_add(T::DbWeight::get().reads(40_u64))
+			.saturating_add(T::DbWeight::get().writes(20_u64))
+	}
+	fn set_is_longing_enabled() -> Weight {
+		Weight::from_parts(6_000_000, 0)
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	fn set_long_params() -> Weight {
+		Weight::from_parts(10_000_000, 1497)
+			.saturating_add(T::DbWeight::get().reads(1_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	fn charge_due_longs(n: u32, ) -> Weight {
+		Weight::from_parts(70_000_000, 5160)
+			.saturating_add(Weight::from_parts(900_000_000, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(11_u64))
+			.saturating_add(T::DbWeight::get().reads((30_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(5_u64))
+			.saturating_add(T::DbWeight::get().writes((15_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 5158).saturating_mul(n.into()))
+	}
+	fn expire_longs(n: u32, ) -> Weight {
+		Weight::from_parts(60_000_000, 5229)
+			.saturating_add(Weight::from_parts(900_000_000, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(11_u64))
+			.saturating_add(T::DbWeight::get().reads((30_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(4_u64))
+			.saturating_add(T::DbWeight::get().writes((15_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 7737).saturating_mul(n.into()))
+	}
+	fn settle_longs_on_dissolution(n: u32, ) -> Weight {
+		Weight::from_parts(33_000_000, 4957)
+			.saturating_add(Weight::from_parts(150_000_000, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(18_u64))
+			.saturating_add(T::DbWeight::get().reads((8_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(7_u64))
+			.saturating_add(T::DbWeight::get().writes((8_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 5158).saturating_mul(n.into()))
+	}
+	fn rekey_long_positions(n: u32, ) -> Weight {
+		Weight::from_parts(26_000_000, 6166)
+			.saturating_add(Weight::from_parts(65_000_000, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(2_u64))
+			.saturating_add(T::DbWeight::get().reads((5_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+			.saturating_add(T::DbWeight::get().writes((9_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 5158).saturating_mul(n.into()))
+	}
 }
+
 
 // For backwards compatibility and tests.
 impl WeightInfo for () {
@@ -1327,4 +1404,71 @@ impl WeightInfo for () {
 		Weight::from_parts(14_413_000, 6166)
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 	}
+	// Placeholder until the benchmark run.
+	fn open_long() -> Weight {
+		Weight::from_parts(400_000_000, 11306)
+			.saturating_add(RocksDbWeight::get().reads(40_u64))
+			.saturating_add(RocksDbWeight::get().writes(20_u64))
+	}
+	fn add_long_collateral() -> Weight {
+		Weight::from_parts(200_000_000, 8235)
+			.saturating_add(RocksDbWeight::get().reads(20_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
+	}
+	fn add_long_interest() -> Weight {
+		Weight::from_parts(200_000_000, 8235)
+			.saturating_add(RocksDbWeight::get().reads(25_u64))
+			.saturating_add(RocksDbWeight::get().writes(5_u64))
+	}
+	fn close_long() -> Weight {
+		Weight::from_parts(400_000_000, 11306)
+			.saturating_add(RocksDbWeight::get().reads(40_u64))
+			.saturating_add(RocksDbWeight::get().writes(20_u64))
+	}
+	fn set_is_longing_enabled() -> Weight {
+		Weight::from_parts(6_000_000, 0)
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	fn set_long_params() -> Weight {
+		Weight::from_parts(10_000_000, 1497)
+			.saturating_add(RocksDbWeight::get().reads(1_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	fn charge_due_longs(n: u32, ) -> Weight {
+		Weight::from_parts(70_000_000, 5160)
+			.saturating_add(Weight::from_parts(900_000_000, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(11_u64))
+			.saturating_add(RocksDbWeight::get().reads((30_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().writes(5_u64))
+			.saturating_add(RocksDbWeight::get().writes((15_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 5158).saturating_mul(n.into()))
+	}
+	fn expire_longs(n: u32, ) -> Weight {
+		Weight::from_parts(60_000_000, 5229)
+			.saturating_add(Weight::from_parts(900_000_000, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(11_u64))
+			.saturating_add(RocksDbWeight::get().reads((30_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().writes(4_u64))
+			.saturating_add(RocksDbWeight::get().writes((15_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 7737).saturating_mul(n.into()))
+	}
+	fn settle_longs_on_dissolution(n: u32, ) -> Weight {
+		Weight::from_parts(33_000_000, 4957)
+			.saturating_add(Weight::from_parts(150_000_000, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(18_u64))
+			.saturating_add(RocksDbWeight::get().reads((8_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().writes(7_u64))
+			.saturating_add(RocksDbWeight::get().writes((8_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 5158).saturating_mul(n.into()))
+	}
+	fn rekey_long_positions(n: u32, ) -> Weight {
+		Weight::from_parts(26_000_000, 6166)
+			.saturating_add(Weight::from_parts(65_000_000, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(2_u64))
+			.saturating_add(RocksDbWeight::get().reads((5_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
+			.saturating_add(RocksDbWeight::get().writes((9_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 5158).saturating_mul(n.into()))
+	}
 }
+

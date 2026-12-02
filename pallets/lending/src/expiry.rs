@@ -1,20 +1,25 @@
-//! The maximum duration of a short and its automatic close.
+//! The maximum duration of a position and what the chain does when it is reached.
 //!
-//! A short expires at `opened_at + max_short_duration_blocks`, read with the parameter live
-//! at the check: raising it extends open shorts, and lowering it makes older shorts overdue
-//! at once. `Expiries` indexes every open short of a live subnet by its opening block, in
-//! big-endian bytes, so iterating the index visits the shorts oldest first. Every short has
-//! the same duration, so that is also the order of expiry: `on_initialize` reads the index
-//! from its start and stops at the first short that is not due.
+//! A short expires at `opened_at + max_short_duration_blocks` and a long at
+//! `opened_at + max_long_duration_blocks`, each read with the parameter live at the check:
+//! raising it extends open positions, and lowering it makes older positions overdue at once.
+//! `Expiries` indexes every open position of a live subnet by its side and then by its
+//! opening block, in big-endian bytes, so iterating one side of the index visits its
+//! positions oldest first. Every position of a side has the same duration, so that is also
+//! the order of expiry: `on_initialize` reads each side from its start and stops at the first
+//! position that is not due.
 //!
-//! An expiry closes the short like a full close, with no slippage bound: it settles the
+//! An expiry closes a short like a full close, with no slippage bound: it settles the
 //! accrued interest, buys `q` back from the proceeds and then the collateral, burns it and
 //! refunds the rest. If the proceeds and collateral cannot buy all of `q`, it is handled like
 //! a default: what they buy is burned and the rest of `q` moves to `ResidualAlpha`.
 //!
-//! At most `max_expiries_per_block` index entries are taken per block; the rest carry over.
-//! A short of a subnet being dissolved is skipped: its index entry is dropped and the
-//! dissolution settles it.
+//! An expiry defaults a long (`longs`): its accrued interest is charged first, and the chain
+//! does not take the lifted TAO from the holder.
+//!
+//! At most `max_expiries_per_block` index entries are taken per block, the shorts' first and
+//! the longs' in what is left of the budget; the rest carry over. A position of a subnet
+//! being dissolved is skipped: its index entry is dropped and the dissolution settles it.
 
 use alloc::vec::Vec;
 use frame_system::pallet_prelude::BlockNumberFor;
@@ -22,13 +27,32 @@ use sp_runtime::SaturatedConversion;
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, Event, Expiries, LendingParamsStore, Pallet, Positions, ShortParamsStore,
-    params::LendingParams, types::Position,
+    Config, Event, Expiries, LendingParamsStore, LongParamsStore, LongPositions, Pallet, Positions,
+    ShortParamsStore,
+    params::LendingParams,
+    types::{Position, Side},
 };
 
-/// A block number as the first key of the expiry index: its big-endian bytes, so the index
-/// iterates in block order.
+/// A block number as a key of the expiry index: its big-endian bytes, so the index iterates
+/// in block order.
 pub type BlockKey = [u8; 8];
+
+/// What one `expire_due` took from the expiry index, for the weight of `on_initialize`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Expired {
+    /// Index entries of shorts taken, the dropped entries of dissolving subnets included.
+    pub shorts: u32,
+    /// Index entries of longs taken, counted the same way.
+    pub longs: u32,
+}
+
+impl Expired {
+    /// Index entries taken, of both sides: what the per-block budget counts.
+    #[must_use]
+    pub fn taken(&self) -> u32 {
+        self.shorts.saturating_add(self.longs)
+    }
+}
 
 impl<T: Config> Pallet<T> {
     /// The expiry-index key of a block.
@@ -38,28 +62,54 @@ impl<T: Config> Pallet<T> {
         block.to_be_bytes()
     }
 
+    /// The maximum duration of a position of `side` in force now, in blocks.
+    #[must_use]
+    pub fn max_duration_blocks(side: Side) -> u32 {
+        match side {
+            Side::Short => ShortParamsStore::<T>::get().max_short_duration_blocks,
+            Side::Long => LongParamsStore::<T>::get().max_long_duration_blocks,
+        }
+    }
+
     /// The block at which a short opened at `opened_at` expires, under the duration in force
     /// now.
     #[must_use]
     pub fn expires_at(opened_at: BlockNumberFor<T>) -> BlockNumberFor<T> {
+        Self::side_expires_at(Side::Short, opened_at)
+    }
+
+    /// The block at which a long opened at `opened_at` expires, under the duration in force
+    /// now.
+    #[must_use]
+    pub fn long_expires_at(opened_at: BlockNumberFor<T>) -> BlockNumberFor<T> {
+        Self::side_expires_at(Side::Long, opened_at)
+    }
+
+    fn side_expires_at(side: Side, opened_at: BlockNumberFor<T>) -> BlockNumberFor<T> {
         let opened: u64 = opened_at.saturated_into();
         opened
-            .saturating_add(u64::from(
-                ShortParamsStore::<T>::get().max_short_duration_blocks,
-            ))
+            .saturating_add(u64::from(Self::max_duration_blocks(side)))
             .saturated_into()
     }
 
-    /// Closes the shorts that have reached their maximum duration, oldest first, and returns
-    /// the number of index entries it took. It stops at the first short that is not due and
-    /// at `max_expiries_per_block` entries. Nothing here can fail.
-    pub(crate) fn expire_due(now: BlockNumberFor<T>) -> u32 {
+    /// Ends the positions that have reached their maximum duration, the shorts first and
+    /// then the longs, each side oldest first, and returns the index entries it took. Each
+    /// side stops at its first position that is not due; both stop at
+    /// `max_expiries_per_block` entries together. Nothing here can fail.
+    pub(crate) fn expire_due(now: BlockNumberFor<T>) -> Expired {
+        let budget = Self::work_budgets().max_expiries_per_block;
+        let shorts = Self::expire_side(Side::Short, now, budget);
+        let longs = Self::expire_side(Side::Long, now, budget.saturating_sub(shorts));
+        Expired { shorts, longs }
+    }
+
+    /// Takes the due entries of one side of the expiry index, at most `budget`, and ends
+    /// their positions. Returns the number of entries taken.
+    fn expire_side(side: Side, now: BlockNumberFor<T>, budget: u32) -> u32 {
         let now_blocks: u64 = now.saturated_into();
-        let duration = u64::from(ShortParamsStore::<T>::get().max_short_duration_blocks);
-        let budget =
-            usize::try_from(Self::work_budgets().max_expiries_per_block).unwrap_or(usize::MAX);
-        let due: Vec<_> = Expiries::<T>::iter_keys()
-            .take(budget)
+        let duration = u64::from(Self::max_duration_blocks(side));
+        let due: Vec<_> = Expiries::<T>::iter_key_prefix((side,))
+            .take(usize::try_from(budget).unwrap_or(usize::MAX))
             .take_while(|(opened, _, _)| {
                 u64::from_be_bytes(*opened).saturating_add(duration) <= now_blocks
             })
@@ -70,16 +120,27 @@ impl<T: Config> Pallet<T> {
         let lending = LendingParamsStore::<T>::get();
         let mut taken = 0u32;
         for (opened, netuid, who) in due {
-            Expiries::<T>::remove((opened, netuid, who.clone()));
+            Expiries::<T>::remove((side, opened, netuid, who.clone()));
             taken = taken.saturating_add(1);
             if Self::is_dissolving(netuid) {
-                // The dissolution settles this short.
+                // The dissolution settles this position.
                 continue;
             }
-            if let Some(pos) = Positions::<T>::get(netuid, &who)
-                && Self::block_key(pos.opened_at) == opened
-            {
-                Self::expire_short(netuid, &who, pos, now, &lending);
+            match side {
+                Side::Short => {
+                    if let Some(pos) = Positions::<T>::get(netuid, &who)
+                        && Self::block_key(pos.opened_at) == opened
+                    {
+                        Self::expire_short(netuid, &who, pos, now, &lending);
+                    }
+                }
+                Side::Long => {
+                    if let Some(pos) = LongPositions::<T>::get(netuid, &who)
+                        && Self::block_key(pos.opened_at) == opened
+                    {
+                        Self::expire_long(netuid, &who, pos, now, &lending);
+                    }
+                }
             }
         }
         taken
