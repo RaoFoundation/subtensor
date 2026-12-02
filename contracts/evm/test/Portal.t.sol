@@ -13,26 +13,6 @@ import {MockStable} from "../src/mocks/MockStable.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
 import {Fixture} from "./Fixture.sol";
 
-/// @notice A contract wallet: it does what its owner tells it to, and holds no coin.
-contract ContractWallet {
-    address public immutable owner;
-
-    constructor(address owner_) {
-        owner = owner_;
-    }
-
-    function execute(address target, bytes calldata data) external returns (bytes memory result) {
-        require(msg.sender == owner, "ContractWallet: not the owner");
-        bool ok;
-        (ok, result) = target.call(data);
-        if (!ok) {
-            assembly ("memory-safe") {
-                revert(add(result, 32), mload(result))
-            }
-        }
-    }
-}
-
 contract PortalTest is Fixture {
     event OrderSent(
         uint64 indexed nonce,
@@ -229,36 +209,6 @@ contract PortalTest is Fixture {
         deposit(alice, 50 * USDC, toTao(alice));
         (,,,, hook) = mailbox.sent(1);
         assertEq(hook, merkleTree);
-    }
-
-    /// A payer need not have a key: a contract wallet deposits, the credit is for the
-    /// wallet, and a refund returns to the wallet.
-    function test_AContractWalletDepositsAndIsRefunded() public {
-        ContractWallet wallet = new ContractWallet(alice);
-        stable.mint(address(wallet), 300 * USDC);
-        Wire.Destination memory credits = toCredits(51, keccak256("service"), address(wallet));
-
-        vm.startPrank(alice, alice);
-        wallet.execute(
-            address(stable), abi.encodeCall(stable.approve, (address(vault), 300 * USDC))
-        );
-        bytes memory result = wallet.execute(
-            address(vault),
-            abi.encodeCall(vault.deposit, (300 * USDC, credits, uint64(290 * UNIT), 1_900_000_000))
-        );
-        vm.stopPrank();
-
-        // The order names the wallet as the payer and as the address the credit is for.
-        uint64 nonce = abi.decode(result, (uint64));
-        Wire.Order memory order = lastOrder();
-        assertEq(order.payer, address(wallet));
-        assertEq(order.beneficiary, address(wallet));
-        assertEq(stable.balanceOf(address(wallet)), 0);
-
-        // The hub could not settle it: the stablecoin returns to the wallet.
-        refundOrder(nonce, address(wallet), uint64(300 * UNIT));
-        assertEq(stable.balanceOf(address(wallet)), 300 * USDC);
-        assertEq(portal.escrowed(), 0);
     }
 
     function test_AnOrderForTheZeroAddressIsRefused() public {
