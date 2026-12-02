@@ -439,12 +439,15 @@ mod tests {
 
     use super::*;
     use crate::mock::{
-        AccountId, Runtime, addr_from_index, fund_account, mapped_account, new_test_ext,
-        precompiles, selector_u32,
+        AccountId, Runtime, addr_from_index, execute_precompile, fund_account, mapped_account,
+        new_test_ext, precompiles, selector_u32,
     };
+    use crate::registry::Bytes4;
+    use crate::{PrecompileRegistry, Precompiles};
     use frame_support::weights::Weight;
+    use pallet_admin_utils::{PrecompileEnable, PrecompileEnum};
     use pallet_evm::Runner;
-    use precompile_utils::prelude::RuntimeHelper;
+    use precompile_utils::prelude::{Address, RuntimeHelper, UnboundedString};
     use precompile_utils::solidity::encode_with_selector;
     use precompile_utils::testing::PrecompileTesterExt;
     use sp_core::{H160, U256};
@@ -999,6 +1002,47 @@ mod tests {
             .execute_returns(TAO);
             pallet_subtensor::GammaEnabled::<Runtime>::put(false);
             read(encode_with_selector(selector_u32("getGammaEnabled()"), ()))
+                .execute_returns(false);
+        });
+    }
+
+    #[test]
+    fn root_disables_and_reenables_the_precompile() {
+        new_test_ext().execute_with(|| {
+            let caller = addr_from_index(0x6009);
+            let enabled = selector_u32("getGammaEnabled()");
+            let all = Precompiles::<Runtime>::new();
+
+            PrecompileEnable::<Runtime>::insert(PrecompileEnum::Gamma, false);
+            let refused = execute_precompile(
+                &all,
+                gamma(),
+                caller,
+                encode_with_selector(enabled, ()),
+                U256::zero(),
+            );
+            assert!(matches!(refused, Some(Err(_))));
+            all.prepare_test(
+                caller,
+                addr_from_index(PrecompileRegistry::<Runtime>::INDEX),
+                encode_with_selector(
+                    selector_u32("getPrecompileStatus(address,bytes4)"),
+                    (Address(gamma()), Bytes4::default()),
+                ),
+            )
+            .with_static_call(true)
+            // (isDeprecated, isDisabled, newPrecompile, newSelector, message)
+            .execute_returns(((
+                false,
+                true,
+                Address(H160::zero()),
+                Bytes4::default(),
+                UnboundedString::default(),
+            ),));
+
+            PrecompileEnable::<Runtime>::insert(PrecompileEnum::Gamma, true);
+            all.prepare_test(caller, gamma(), encode_with_selector(enabled, ()))
+                .with_static_call(true)
                 .execute_returns(false);
         });
     }
