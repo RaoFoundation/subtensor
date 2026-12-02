@@ -67,6 +67,15 @@ export default function Page() {
             single-line terminal text.
           </p>
           <p>
+            It also adds <code>btcli service</code> and <code>bittensor.services</code>, which list
+            the services subnets publish and call their operations from the OpenAPI specs they name,
+            signing each request with the caller’s hotkey and paying in gamma. The{' '}
+            <Link className={styles.inline_link} href='/docs/guides/services'>
+              services guide
+            </Link>{' '}
+            describes both.
+          </p>
+          <p>
             After the stable packages are published, install <code>bittensor==11.3.8</code> for the
             CLI updates. <code>bittensor-core</code> 0.1.15 accompanies this release with no native
             code changes.
