@@ -6,10 +6,11 @@ import styles from '../v436-upgrade/page.module.css';
 import layout from '../v495-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'Canonical Rails — tUSD, the TAO/tUSD Pool, Index Hotkeys and the Bridge to Base',
+  title:
+    'V499 — Canonical Rails: tUSD, the TAO/tUSD Pool, Validator Baskets and the Bridge to Base',
   description:
-    'Pay USDC from an Ethereum wallet on Base and get canonical TAO, a subnet token or ' +
-    'service credits. Every token is backed on Bittensor. Everything ships switched off.',
+    'Pay USDC from a wallet on Base and get canonical TAO, a subnet token, a validator basket ' +
+    'or service credits. Every token is backed on Bittensor. Everything ships switched off.',
   alternates: {canonical: '/releases/canonical-rails'},
 };
 
@@ -20,7 +21,8 @@ export default function Page() {
         <section className={styles.title_section}>
           <h1 className={styles.paper_title}>Canonical Rails</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
-            tUSD · the TAO/tUSD pool · index hotkeys · the bridge to Base
+            Runtime spec 499 · tUSD · the TAO/tUSD pool · index hotkeys · validator baskets · the
+            bridge to Base
           </p>
         </section>
 
@@ -28,18 +30,22 @@ export default function Page() {
           <h2 className={styles.subtitle}>What it is</h2>
           <p>
             The canonical rails connect a stablecoin on another chain to Bittensor. A person pays
-            USDC from an Ethereum wallet on Base and gets one of three things: canonical TAO, the
-            token of a subnet, or credits at a service of a subnet. Bittensor settles each order,
-            and every token redeems there. If Bittensor cannot give at least the minimum that the
-            order names, the person gets the USDC back in full.
+            USDC from a wallet on Base and gets one of four things: canonical TAO, the token of a
+            subnet, the token of a validator basket, or credits at a service of a subnet. The wallet
+            can have a key or be a contract. Bittensor settles each order, and every token redeems
+            there. If Bittensor cannot give at least the minimum that the order names, the person
+            gets the USDC back in full.
           </p>
           <pre className={styles.code_block}>
-            <code>{`USDC  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits`}</code>
+            <code>{`USDC  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits
+                       ^
+                       +---->  validator basket (TAO staked on root)`}</code>
           </pre>
           <p>
-            This release has no number yet. It gets one when the release train raises the runtime
-            spec version.
+            The payer needs USDC and the gas of its own transaction on Base. It pays nothing else:
+            the protocol pays to carry each message between the chains, in both directions.
           </p>
+          <p>This release is runtime spec version 499.</p>
         </section>
 
         <section className={styles.section}>
@@ -75,11 +81,36 @@ export default function Page() {
               <code>Rails</code>).
             </li>
             <li>
+              <strong>Validator baskets</strong>. A basket stakes TAO at up to eight root
+              validators, by weights that root sets. Its token on Base does not rebase: one token is
+              worth more TAO as the stake earns. A holder sells it for TAO, tUSD or USDC. New
+              weights wait 48 hours, and anyone rebalances a basket once a day.
+            </li>
+            <li>
+              <strong>Credits in one step</strong>. A deposit for credits becomes credit at the
+              service in one transaction on Bittensor, or the USDC returns. The credit belongs to
+              the payer&apos;s address on the chain that it paid on. A spend emits the new event{' '}
+              <code>GammaSpentV2</code>, which names that payer. A spend by a hotkey emits{' '}
+              <code>GammaSpent</code> too, as before.
+            </li>
+            <li>
+              <strong>Limits</strong>. Each chain has limits in dollars on what its bridges carry:
+              the most of one message, an hourly rate for the chain, for each subnet and for each
+              basket, the least deposit, and a cap on the USDC in escrow. They start at 2,000
+              dollars a message, 5,000 dollars an hour and 50,000 dollars in escrow. Root raises
+              them.
+            </li>
+            <li>
+              <strong>Bridge signers</strong>. Each validator node runs one signer next to the node:
+              a separate process with its own key. A message between the chains needs the signatures
+              of more than two thirds of the signers.
+            </li>
+            <li>
               <strong>btcli</strong>. <code>btcli bridge</code> has <code>deposit</code>,{' '}
               <code>sell</code>, <code>status</code>, <code>exit</code>, <code>claim</code>,{' '}
-              <code>flush</code>, <code>tokens</code> and <code>list</code>. <code>btcli pool</code>{' '}
-              has <code>show</code>, <code>quote</code>, <code>swap</code>, <code>add</code> and{' '}
-              <code>remove</code>.
+              <code>flush</code>, <code>tokens</code>, <code>baskets</code>, <code>limits</code> and{' '}
+              <code>list</code>. <code>btcli pool</code> has <code>show</code>, <code>quote</code>,{' '}
+              <code>swap</code>, <code>add</code> and <code>remove</code>.
             </li>
             <li>
               <strong>The swap page</strong>, at{' '}
@@ -97,8 +128,10 @@ export default function Page() {
           <p>
             Nothing, until root acts. The upgrade adds the three pallets and the precompile, and
             everything starts switched off. Root adds the bridge to Base with a mint cap and enables
-            it, enables the pool, and opens the market of a subnet. Until then no tUSD exists, the
-            pool takes no swap, and no subnet has an index hotkey.
+            it, enables the pool, and opens the market of a subnet or a validator basket. Until then
+            no tUSD exists, the pool takes no swap, and no subnet has an index hotkey. One thing
+            changes at once: a spend of gamma emits <code>GammaSpentV2</code> next to{' '}
+            <code>GammaSpent</code>.
           </p>
           <p>
             The upgrade starts one measurement. In the idle time of the next blocks, the chain reads
@@ -123,9 +156,30 @@ export default function Page() {
               take, and if it has room for one more parent. No signature is needed.
             </li>
             <li>
-              <strong>Whoever operates the rails.</strong> Run a relayer and a keeper. No message
-              leaves Bittensor until someone asks the gateway to send it, and anyone can. Keep TAO
-              in the message account of each bridge: it pays the transport.
+              <strong>Validator node operators.</strong> Run a bridge signer next to your node
+              before the bridge opens. See{' '}
+              <Link className={styles.inline_link} href='/docs/guides/bridge-signers'>
+                run a bridge signer
+              </Link>
+              .
+            </li>
+            <li>
+              <strong>Services that take credits.</strong> <code>GammaSpent</code> stays as it is.
+              To take payers from another chain, read <code>GammaSpentV2</code> and keep one account
+              for each chain and address. See{' '}
+              <Link className={styles.inline_link} href='/docs/guides/signed-requests'>
+                signed requests
+              </Link>{' '}
+              for how such a payer signs, with a key or with a contract wallet.
+            </li>
+            <li>
+              <strong>Whoever operates the rails.</strong> Run the relayers and a keeper, and keep
+              their accounts funded. No message leaves Bittensor until someone asks the gateway to
+              send it, and anyone can. See{' '}
+              <Link className={styles.inline_link} href='/docs/guides/bridge-operations'>
+                operate the bridge
+              </Link>
+              .
             </li>
           </ol>
         </section>

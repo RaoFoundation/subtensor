@@ -1,0 +1,15 @@
+{
+  "kind": "runtime",
+  "spec_version": 499,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/canonical-rails/page.tsx",
+  "public_path": "/releases/canonical-rails",
+  "audiences": [
+    "node operators",
+    "validators",
+    "wallets and indexers",
+    "subnet services",
+    "SDK users",
+    "sudo signers"
+  ],
+  "summary": "V499 adds the canonical rails: a way to pay USDC from a wallet on Base and get canonical TAO, a subnet's alpha token, a validator basket or service credits, settled on Bittensor. Everything ships switched off, and root turns it on. Three pallets are new. Tusd is a native dollar asset that an approved bridge mints one for one against USDC in a vault on Base. CanonicalPool is the one TAO/tUSD pool, with a 0.3% fee for its liquidity providers. Rails is the hub that settles orders from a bridge, holds the stake behind the tokens, and queues the answers. The precompile at 0x0815 passes orders from the gateway contract to the hub. Each subnet with a market gets an index hotkey: it has no key, takes nothing, and lends its stake weight to the eight validators with the highest dividends. A validator basket stakes TAO at up to eight root validators by weights that root sets; its token does not rebase and sells for TAO, tUSD or USDC. Each chain has limits in dollars that root sets with Rails.set_bridge_limits: at the start 2,000 dollars a message, 5,000 dollars an hour for the chain, 2,000 dollars an hour for a subnet or a basket, 50,000 dollars in escrow, and deposits of 5 dollars or more. A deposit for credits becomes credit at the service in one transaction, for the payer's address on the chain it paid on; contract wallets can pay. The payer needs only USDC: the protocol pays to carry each message. Every spend of gamma now emits the new event GammaSpentV2, which names the payer and its origin chain, and writes the new storage item GammaSpentByPayer; a spend by a hotkey still emits GammaSpent and still writes the GammaSpent total. Each validator node runs a bridge signer as a sidecar with its own key, and a message between the chains needs more than two thirds of the signers. SDK users get btcli bridge and btcli pool. The upgrade starts one measurement: in the idle time of the next blocks the chain records the longest list of childkey parents, and no index hotkey opens before it ends. It has no other migration. Spec version 499 needs a metadata refresh. Regenerate and review pending root parameter proposals before approving."
+}

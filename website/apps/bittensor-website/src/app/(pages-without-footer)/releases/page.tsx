@@ -23,18 +23,19 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'next',
+    tag: 'v499',
     date: 'Proposed',
-    title: 'Canonical Rails',
+    title: 'Canonical Rails and the Bridge to Base',
     summary:
-      'Pay USDC from an Ethereum wallet on Base and get canonical TAO, a subnet token or ' +
-      'service credits. Bittensor settles each order, and every token redeems there. The ' +
-      'release adds tUSD, a native dollar asset that a bridge mints one for one against USDC ' +
-      'in a vault on Base; a TAO/tUSD pool that root enables, with a 0.3% fee for its ' +
-      'liquidity providers; an index hotkey for each subnet, which has no key and lends its ' +
-      'stake weight to the best eight validators; the bridge contracts on Base; btcli bridge ' +
-      'and pool commands; and the /swap page. Everything ships switched off, and root turns ' +
-      'it on.',
+      'Pay USDC from a wallet on Base, a contract wallet too, and get canonical TAO, a subnet ' +
+      'token, a validator basket or service credits. The payer needs only USDC: the protocol ' +
+      'pays to carry each message. Bittensor settles each order, and every token redeems ' +
+      'there. The release adds tUSD, a native dollar asset that a bridge mints one for one ' +
+      'against USDC in a vault on Base; a TAO/tUSD pool that root enables; an index hotkey for ' +
+      'each subnet; validator baskets, which stake TAO at a weighted set of root validators; ' +
+      'limits in dollars on what the bridges of a chain carry; the bridge contracts on Base; ' +
+      'a bridge signer that each validator node runs; btcli bridge and pool commands; and the ' +
+      '/swap page. Everything ships switched off, and root turns it on.',
     href: '/releases/canonical-rails',
   },
   {
