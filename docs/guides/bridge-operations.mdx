@@ -190,6 +190,35 @@ two thirds of them. The set of signers is fixed in the module. To change the set
 deploy a new module and name it with `setInterchainSecurityModule`: on Base through
 the timelock, on Bittensor by the gateway's owner.
 
+## Deploy the Base side on Base Sepolia
+
+The repository has a script that deploys the Base side to Base Sepolia, the test
+network of Base (chain 84532). It needs Foundry and the SDK's Python environment.
+
+```bash
+cd sdk/python && source .venv/bin/activate && cd ../..
+python scripts/rails/testnet/base_sepolia.py --keys KEYS.json --fork   # a fork on your machine
+python scripts/rails/testnet/base_sepolia.py --keys KEYS.json          # Base Sepolia itself
+```
+
+`KEYS.json` names eleven test accounts: a deployer, three owners of the admin
+multisig, a pause guardian, two relayers and four bridge signers. Keep the file outside
+the repository. The script puts no key in a command line or in a log.
+
+The script:
+
+1. creates the admin multisig: a Safe that needs two of its three owners;
+2. creates the security module: three of the four bridge signers, more than two thirds;
+3. deploys the timelock, the vault and the portal, and gives the portal coin for the
+   transport's charge. The timelock waits 600 seconds here. Production waits 48 hours.
+
+With `--fork` it runs against a copy of Base Sepolia on your machine, where the
+accounts need no coin, and then checks the deployment: a message of the hub passes
+with three signatures and fails with two, a deposit takes no coin, a refund returns
+the USDC, the guardian pauses, and the multisig resumes through the timelock.
+
+Without `--fork`, the deployer needs 0.05 ETH on Base Sepolia.
+
 ## What to watch
 
 - The balance of each account above.
