@@ -32,6 +32,7 @@ from typing import Any, Optional, cast
 import typer
 
 from .. import config as cfg
+from .. import wallets as wallet_store
 from .._generated import storage as st
 from ..balance import Balance
 from ..client import Client
@@ -557,14 +558,20 @@ def _wallet_context(app_ctx: AppContext, wallet_name: str) -> AppContext:
     )
 
 
-def _require_own_signer(context: AppContext, wallet: str, coldkey: str) -> None:
-    """Last check before signing: the coldkey that was planned is the signer.
+def _require_own_signer(context: AppContext, signer: Any, wallet: str, coldkey: str) -> None:
+    """Last check before signing: the resolved signer is the planned coldkey.
 
-    ``submit`` works out who signs from the wallet's name. Whatever that name
-    stands for by now, only the coldkey whose stake was shown may sign.
+    Inspects the exact signer handle ``submit`` is about to use (without
+    reopening by wallet name), pinning its cached public identity before
+    signing so a concurrent wallet swap cannot slip past the check.
     """
-    signer = public_view(context.wallet(), "coldkey").ss58_address
-    if context.multisig_wallet_name is not None or signer != context.identity_address(coldkey):
+    expected = context.identity_address(coldkey)
+    actual_pub = public_view(signer, "coldkey").ss58_address
+    unlocked = (
+        getattr(signer, "coldkey", None) if not isinstance(signer, wallet_store.Wallet) else None
+    )
+    actual_key = unlocked.ss58_address if unlocked is not None else actual_pub
+    if context.multisig_wallet_name is not None or actual_pub != expected or actual_key != expected:
         raise BittensorError(
             f"refusing to sign: {wallet!r} no longer stands for the coldkey its exits were "
             f"planned for ({coldkey})"
@@ -580,9 +587,11 @@ def _submit_exits(
     intents = [_exit_intent(position.hotkey, position.netuid, options) for position in exits]
     state = _UNSENT
 
+    def validate_signer(signer: Any) -> None:
+        _require_own_signer(context, signer, wallet, coldkey)
+
     def before_submit() -> None:
         nonlocal state
-        _require_own_signer(context, wallet, coldkey)
         state = _FAILED  # from here on it may land, until a result says it did
 
     def on_result(result: Any) -> None:
@@ -598,6 +607,7 @@ def _submit_exits(
             intents[0] if len(intents) == 1 else _StakeExitBatch(intents=intents),
             proxy_for="self",
             summary=f"unstake {_count(len(exits), 'position')} of wallet {wallet}",
+            validate_signer=validate_signer,
             before_submit=before_submit,
             on_result=on_result,
         )

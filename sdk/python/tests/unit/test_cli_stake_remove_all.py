@@ -701,6 +701,31 @@ def test_the_signer_must_be_the_planned_coldkey(fake, positions, wallet_dir, mon
     assert fake.submissions == []
 
 
+def test_the_resolved_signer_handle_is_validated_not_reopened(
+    fake, positions, wallet_dir, monkeypatch
+):
+    """If the captured signer handle differs from the planned coldkey even
+    though reopening by wallet name would return the planned coldkey,
+    submission is still refused."""
+    positions[coldkey(wallet_dir, "cold_c")].append((ALICE_HOT, 31, 1.0))
+    seed_live_stake(fake, positions)
+    other = wallets.open_wallet("cold_c", path=wallet_dir)
+
+    async def swapped_signer(self, role="coldkey", *, pick_account=False):
+        return other
+
+    monkeypatch.setattr(cli_context.AppContext, "resolve_signing_wallet", swapped_signer)
+
+    result = invoke(
+        "--yes", "--no-mev-shield", "stake", "remove", "--all", "--all-positions", "-w", "cold_a"
+    )
+
+    assert result.exit_code == 1
+    assert "refusing to sign" in plain(result.output)
+    assert fake.submissions == []
+    assert "nothing was submitted for: cold_a" in plain(result.output)
+
+
 @pytest.mark.parametrize(
     "flags",
     [

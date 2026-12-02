@@ -16,7 +16,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dataclass_fields
 from types import SimpleNamespace
-from typing import Awaitable, Callable, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Optional, TypeVar
 
 import typer
 
@@ -1099,6 +1099,7 @@ class AppContext:
         card_sections: Optional[list[tuple[str, list[tuple]]]] = None,
         wait_for_finalization: bool = False,
         before_submit: Optional[Callable[[], None]] = None,
+        validate_signer: Optional[Callable[[Any], None]] = None,
         on_result: Optional[Callable[[ExtrinsicResult], None]] = None,
     ) -> Optional[ExtrinsicResult]:
         """Run a mutation with a uniform dry-run / confirm / execute / render flow.
@@ -1125,9 +1126,11 @@ class AppContext:
         default and signs directly.
 
         Sequential workflows may request finalization and use ``before_submit``
-        to persist a recovery record after confirmation, before execution.
-        ``on_result`` receives the receipt before rendering can exit on failure.
-        Neither callback runs during a dry-run.
+        to persist a recovery record after confirmation, before execution, and
+        ``validate_signer`` to verify the resolved signer handle right before
+        ``before_submit`` and submission. ``on_result`` receives the receipt
+        before rendering can exit on failure. None of these callbacks run
+        during a dry-run.
 
         Stake-trading intents and account registrations are submitted
         MEV-shielded via ``client.submit_shielded`` unless the user opts out
@@ -1233,6 +1236,7 @@ class AppContext:
                 card_sections=card_sections,
                 wait_for_finalization=wait_for_finalization,
                 before_submit=before_submit,
+                validate_signer=validate_signer,
                 on_result=on_result,
             )
 
@@ -1856,6 +1860,8 @@ class AppContext:
                 await self._prepare_two_stage_signer(signer)
             result = None
             try:
+                if validate_signer is not None:
+                    validate_signer(signer)
                 if before_submit is not None:
                     before_submit()
                 if use_shield:
