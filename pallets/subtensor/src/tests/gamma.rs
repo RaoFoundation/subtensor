@@ -449,22 +449,11 @@ fn opening_a_gamma_deposit_allows_owned_and_unassociated_hotkeys() {
                     Error::<Test>::NonAssociatedColdKey
                 );
                 assert_eq!(deposit(netuid, api_key).balance, funded.balance);
-                // The funder can revoke the hotkey's access by moving all its credits away.
-                let destination_balance =
-                    GammaDeposits::<Test>::get(netuid, U256::from(funding_hotkey))
-                        .map_or(GammaBalance::ZERO, |deposit| deposit.balance);
-                assert_ok!(SubtensorModule::move_gamma(
-                    signed(),
-                    hotkey,
-                    U256::from(funding_hotkey),
-                    netuid,
-                    funded.balance,
-                ));
+                // The funder can revoke the hotkey's access by withdrawing all its credits.
+                let balance = gamma_balance(netuid, funder);
+                assert_ok!(withdraw(netuid, funder, api_key, funded.balance.to_u64()));
                 assert!(!GammaDeposits::<Test>::contains_key(netuid, hotkey));
-                assert_eq!(
-                    deposit(netuid, funding_hotkey).balance,
-                    destination_balance + funded.balance
-                );
+                assert_eq!(gamma_balance(netuid, funder), balance + funded.balance);
                 assert_eq!(Owner::<Test>::try_get(hotkey).ok(), staking_owner);
                 assert_gamma_invariants(netuid);
             });
@@ -1181,6 +1170,12 @@ fn move_gamma_moves_up_to_the_amount() {
             cap
         ));
         let other = mint(netuid, COLDKEY, HOTKEY + 2, TAO);
+        assert_ok!(SubtensorModule::set_gamma_deposit_daily_spend_cap(
+            signed(),
+            U256::from(HOTKEY + 2),
+            netuid,
+            Some(GammaBalance::from(MIN_GAMMA_AMOUNT))
+        ));
         System::set_block_number(System::block_number() + 100);
         let now = System::block_number();
 
@@ -1216,7 +1211,7 @@ fn move_gamma_moves_up_to_the_amount() {
             .into(),
         );
 
-        // Into an existing deposit, which keeps its own terms.
+        // Into an existing deposit with a cap no looser, which keeps its own terms.
         let terms = deposit(netuid, HOTKEY + 2);
         assert_ok!(SubtensorModule::move_gamma(
             signed(),
@@ -1350,6 +1345,81 @@ fn move_gamma_refusals() {
             move_gamma(COLDKEY, HOTKEY, HOTKEY + 1, GAMMA),
             Error::<Test>::TooManyGammaDeposits
         );
+        assert_gamma_invariants(netuid);
+    });
+}
+
+#[test]
+fn move_gamma_puts_gamma_under_no_looser_cap() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let stranger = COLDKEY + 100;
+        mint(netuid, COLDKEY, HOTKEY, TAO);
+        mint(netuid, stranger, HOTKEY + 100, TAO);
+        let set_cap = |hotkey: u64, cap: Option<u64>| {
+            SubtensorModule::set_gamma_deposit_daily_spend_cap(
+                RuntimeOrigin::signed(U256::from(COLDKEY)),
+                U256::from(hotkey),
+                netuid,
+                cap.map(GammaBalance::from),
+            )
+        };
+        let move_gamma = || {
+            SubtensorModule::move_gamma(
+                RuntimeOrigin::signed(U256::from(COLDKEY)),
+                U256::from(HOTKEY),
+                U256::from(HOTKEY + 1),
+                netuid,
+                MIN_GAMMA_AMOUNT.into(),
+            )
+        };
+        let cap = || SubtensorModule::gamma_cap(&deposit(netuid, HOTKEY + 1));
+        assert_ok!(set_cap(HOTKEY, Some(GAMMA)));
+
+        // Not into a deposit another coldkey opened, which has no cap,
+        assert_ok!(transfer(
+            netuid,
+            stranger,
+            COLDKEY,
+            MIN_GAMMA_AMOUNT,
+            Some(HOTKEY + 100),
+            Some(HOTKEY + 1)
+        ));
+        assert_eq!(cap(), None);
+        assert_noop!(
+            move_gamma(),
+            Error::<Test>::GammaDepositDailySpendCapMismatch
+        );
+        // nor into one with a looser cap.
+        assert_ok!(set_cap(HOTKEY + 1, Some(2 * GAMMA)));
+        assert_noop!(
+            move_gamma(),
+            Error::<Test>::GammaDepositDailySpendCapMismatch
+        );
+        // A withdrawal and a deposit take it there.
+        assert_ok!(withdraw(netuid, COLDKEY, HOTKEY, MIN_GAMMA_AMOUNT));
+        assert_ok!(deposit_to(netuid, COLDKEY, HOTKEY + 1, MIN_GAMMA_AMOUNT));
+
+        // Into one with the same cap or a tighter one, which stays.
+        for tighter in [GAMMA, MIN_GAMMA_AMOUNT, 0] {
+            assert_ok!(set_cap(HOTKEY + 1, Some(tighter)));
+            assert_ok!(move_gamma());
+            assert_eq!(cap(), Some(tighter.into()));
+        }
+
+        // A paused deposit's gamma moves into a paused one only.
+        assert_ok!(set_cap(HOTKEY, Some(0)));
+        assert_ok!(move_gamma());
+        assert_ok!(set_cap(HOTKEY + 1, Some(MIN_GAMMA_AMOUNT)));
+        assert_noop!(
+            move_gamma(),
+            Error::<Test>::GammaDepositDailySpendCapMismatch
+        );
+
+        // Gamma under no cap moves into any.
+        assert_ok!(set_cap(HOTKEY, None));
+        assert_ok!(move_gamma());
+        assert_eq!(cap(), Some(MIN_GAMMA_AMOUNT.into()));
         assert_gamma_invariants(netuid);
     });
 }
@@ -1872,6 +1942,94 @@ fn hotkey_swap_moves_gamma_deposits() {
 }
 
 #[test]
+fn hotkey_swap_puts_gamma_under_no_looser_cap() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = gamma_subnet();
+        let (coldkey, new_hotkey) = (U256::from(OWNER_COLDKEY), 99);
+        let set_cap = |hotkey: u64, cap: u64| {
+            SubtensorModule::set_gamma_deposit_daily_spend_cap(
+                RuntimeOrigin::signed(coldkey),
+                U256::from(hotkey),
+                netuid,
+                Some(cap.into()),
+            )
+        };
+        let gamma = mint(netuid, OWNER_COLDKEY, OWNER_HOTKEY, TAO);
+        assert_ok!(set_cap(OWNER_HOTKEY, GAMMA));
+        mint(netuid, COLDKEY, HOTKEY, TAO);
+        for hotkey in [98, 97] {
+            mint(netuid, OWNER_COLDKEY, hotkey, TAO);
+        }
+
+        // A deposit another coldkey opened at the new hotkey, which has no cap, takes the cap
+        // of the deposit moved into it.
+        assert_ok!(transfer(
+            netuid,
+            COLDKEY,
+            OWNER_COLDKEY,
+            MIN_GAMMA_AMOUNT,
+            Some(HOTKEY),
+            Some(new_hotkey)
+        ));
+        add_balance_to_coldkey_account(&coldkey, (10 * TAO).into());
+        System::set_block_number(System::block_number() + 1_000);
+        System::reset_events();
+        assert_ok!(SubtensorModule::swap_hotkey_v2(
+            RuntimeOrigin::signed(coldkey),
+            U256::from(OWNER_HOTKEY),
+            U256::from(new_hotkey),
+            None,
+            false
+        ));
+        assert_eq!(
+            GammaDeposits::<Test>::get(netuid, U256::from(OWNER_HOTKEY)),
+            None
+        );
+        assert_eq!(
+            deposit(netuid, new_hotkey),
+            GammaDeposit {
+                coldkey,
+                balance: gamma.saturating_add(MIN_GAMMA_AMOUNT.into()),
+                daily_spend_cap: Some(GammaDailySpendCap {
+                    cap: GAMMA.into(),
+                    bucket: (GAMMA.into(), System::block_number()),
+                }),
+            }
+        );
+        assert!(matches!(
+            gamma_events()[..],
+            [
+                Event::GammaDepositDailySpendCapSet { .. },
+                Event::GammaMoved { .. },
+                Event::GammaDepositClosed { .. }
+            ]
+        ));
+        assert_eq!(
+            spend(netuid, new_hotkey, 2 * GAMMA),
+            Err(Error::<Test>::GammaDepositDailySpendCapExceeded.into())
+        );
+
+        // So does one of the coldkey's with a looser cap; a tighter cap stays.
+        let swap = |old: u64, new: u64| {
+            SubtensorModule::swap_hotkey_gamma_deposit(
+                netuid,
+                &U256::from(old),
+                &U256::from(new),
+                &coldkey,
+            )
+        };
+        let cap = |hotkey: u64| SubtensorModule::gamma_cap(&deposit(netuid, hotkey));
+        assert_ok!(set_cap(98, 2 * GAMMA));
+        assert_eq!(swap(new_hotkey, 98), Ok(true));
+        assert_eq!(cap(98), Some(GAMMA.into()));
+        assert_ok!(set_cap(97, MIN_GAMMA_AMOUNT));
+        assert_eq!(swap(98, 97), Ok(true));
+        assert_eq!(cap(97), Some(MIN_GAMMA_AMOUNT.into()));
+        assert_gamma_invariants(netuid);
+    });
+}
+
+#[test]
 fn daily_spend_cap_is_zero_or_at_least_the_minimum() {
     new_test_ext(1).execute_with(|| {
         let netuid = gamma_subnet();
@@ -2208,19 +2366,6 @@ fn transfer_gamma_sends_between_balances_and_deposits() {
                 Event::GammaDepositClosed { .. }
             ]
         ));
-
-        // Between the signer's own balance and deposits.
-        assert_eq!(gamma_balance(netuid, alice), GAMMA.into());
-        assert_ok!(deposit_to(netuid, alice, HOTKEY + 1, GAMMA));
-        assert_ok!(transfer(
-            netuid,
-            alice,
-            alice,
-            GAMMA,
-            Some(HOTKEY + 1),
-            None
-        ));
-        assert_eq!(gamma_balance(netuid, alice), GAMMA.into());
         assert_gamma_invariants(netuid);
     });
 }
@@ -2273,13 +2418,13 @@ fn transfer_gamma_refusals() {
             transfer(netuid, alice, bob, GAMMA, Some(5_000), Some(5_000)),
             Error::<Test>::NonAssociatedColdKey
         );
-        // The same source and destination.
+        // To the signer's own coldkey.
         assert_noop!(
             transfer(netuid, alice, alice, GAMMA, None, None),
             Error::<Test>::InvalidValue
         );
         assert_noop!(
-            transfer(netuid, alice, alice, GAMMA, Some(HOTKEY), Some(HOTKEY)),
+            transfer(netuid, alice, alice, GAMMA, Some(HOTKEY), Some(HOTKEY + 1)),
             Error::<Test>::InvalidValue
         );
         assert_noop!(
@@ -2301,9 +2446,9 @@ fn transfer_gamma_opens_the_destination_deposit() {
         let netuid = gamma_subnet();
         let (alice, bob) = (COLDKEY, COLDKEY + 100);
         mint(netuid, alice, HOTKEY, TAO);
-        assert_ok!(withdraw(netuid, alice, HOTKEY, 3 * GAMMA));
+        assert_ok!(withdraw(netuid, alice, HOTKEY, GAMMA));
 
-        // For another coldkey, with no daily spend cap.
+        // With no daily spend cap.
         System::reset_events();
         assert_ok!(transfer(
             netuid,
@@ -2328,26 +2473,6 @@ fn transfer_gamma_opens_the_destination_deposit() {
                 amount: GAMMA.into()
             }]
         );
-
-        // For the signer, from its deposit and from its balance.
-        assert_ok!(transfer(
-            netuid,
-            alice,
-            alice,
-            GAMMA,
-            Some(HOTKEY),
-            Some(HOTKEY + 1)
-        ));
-        assert_ok!(transfer(
-            netuid,
-            alice,
-            alice,
-            GAMMA,
-            None,
-            Some(HOTKEY + 2)
-        ));
-        assert_eq!(deposit(netuid, HOTKEY + 1).balance, GAMMA.into());
-        assert_eq!(deposit(netuid, HOTKEY + 2).balance, GAMMA.into());
         assert_gamma_invariants(netuid);
     });
 }

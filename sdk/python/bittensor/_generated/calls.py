@@ -376,7 +376,7 @@ class SubtensorModule:
 
     @staticmethod
     def move_gamma(origin_hotkey: 'AccountId32', destination_hotkey: 'AccountId32', netuid: 'NetUid', amount: 'GammaBalance') -> Call:
-        "Moves up to `amount` gamma from the signer's deposit at `origin_hotkey` to `destination_hotkey`: the whole balance, or at least 0.1 gamma leaving at least as much. A move that empties the origin closes it."
+        "Moves up to `amount` gamma from the signer's deposit at `origin_hotkey` to `destination_hotkey`: the whole balance, or at least 0.1 gamma leaving at least as much. A move that empties the origin closes it. A destination that has a deposit must have a daily spend cap no looser than the origin's."
         return Call('SubtensorModule', 'move_gamma', {'origin_hotkey': origin_hotkey, 'destination_hotkey': destination_hotkey, 'netuid': netuid, 'amount': amount})
 
     @staticmethod
@@ -686,7 +686,7 @@ class SubtensorModule:
 
     @staticmethod
     def transfer_gamma(destination_coldkey: 'AccountId32', origin_hotkey: 'Any', destination_hotkey: 'Any', netuid: 'NetUid', amount: 'GammaBalance') -> Call:
-        "Sends exactly `amount` gamma on `netuid` from the signer's balance, or its deposit at `origin_hotkey`, to `destination_coldkey`'s balance, or its deposit at `destination_hotkey`: at least 0.1 gamma, leaving none or at least as much. A deposit that does not exist opens with no daily spend cap; another coldkey can open one only while the destination holds fewer than 32 across subnets, its own included, and has no coldkey swap underway. A transfer that empties a source deposit closes it."
+        "Sends exactly `amount` gamma on `netuid` from the signer's balance, or its deposit at `origin_hotkey`, to another coldkey's balance, or its deposit at `destination_hotkey`: at least 0.1 gamma, leaving none or at least as much. A deposit that does not exist opens with no daily spend cap, only at a hotkey no other coldkey owns and while `destination_coldkey` holds fewer than 32 across subnets, its own included, and has no coldkey swap underway. A transfer that empties a source deposit closes it."
         return Call('SubtensorModule', 'transfer_gamma', {'destination_coldkey': destination_coldkey, 'origin_hotkey': origin_hotkey, 'destination_hotkey': destination_hotkey, 'netuid': netuid, 'amount': amount})
 
     @staticmethod

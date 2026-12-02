@@ -90,7 +90,7 @@ async def _new_deposit_blocks(substrate, hotkey_ss58: str, coldkey: str) -> list
     ):
         return []
     owner = await substrate.query(*st.SubtensorModule.Owner, [hotkey_ss58], block_hash=block_hash)
-    if bytes(ss58_decode(str(owner))) != bytes(ss58_decode(coldkey)):
+    if _account(str(owner)) != _account(coldkey):
         return [
             f"the hotkey {hotkey_ss58} does not belong to {coldkey}; "
             "use one of its hotkeys or an unassociated hotkey"
@@ -98,9 +98,9 @@ async def _new_deposit_blocks(substrate, hotkey_ss58: str, coldkey: str) -> list
     return []
 
 
-def _account(ss58: Optional[str]) -> Optional[bytes]:
+def _account(ss58: str) -> bytes:
     """The account an SS58 address names, whatever its prefix."""
-    return None if ss58 is None else bytes(ss58_decode(ss58))
+    return bytes(ss58_decode(ss58))
 
 
 def _own_deposit_blocks(deposit: Optional[dict], signer: str, hotkey_ss58: str) -> list[str]:
@@ -143,6 +143,11 @@ def _cap(deposit: dict) -> Optional[int]:
     """A deposit's daily spend cap, in gamma units."""
     cap = deposit["daily_spend_cap"]
     return None if cap is None else int(cap["cap"])
+
+
+def _looser(cap: Optional[int], than: Optional[int]) -> bool:
+    """Whether a daily spend cap allows more than another, as having none does."""
+    return than is not None and (cap is None or cap > than)
 
 
 def _cap_text(units: Optional[int]) -> str:
@@ -371,7 +376,8 @@ class MoveGamma(Intent):
     deposit at ``origin_hotkey_ss58`` to the one at
     ``destination_hotkey_ss58``: the whole balance, or at least 0.1 gamma
     leaving at least as much. A destination with no deposit is opened with the
-    origin's daily spend cap, and a move that empties the origin closes it.
+    origin's daily spend cap, one with a deposit must have a cap no looser than
+    the origin's, and a move that empties the origin closes it.
     """
 
     op = "move_gamma"
@@ -412,11 +418,17 @@ class MoveGamma(Intent):
             amount = balance if self.amount_gamma == ALL else gamma_units(self.amount_gamma)
             source = f"the gamma deposit at {self.origin_hotkey_ss58}"
             blocks = _amount_blocks(min(amount, balance), balance, source)
-        if destination is not None:
-            blocks += _own_deposit_blocks(destination, signer_address, self.destination_hotkey_ss58)
-        else:
-            blocks += await _new_deposit_blocks(
+        if destination is None:
+            return blocks + await _new_deposit_blocks(
                 substrate, self.destination_hotkey_ss58, signer_address
+            )
+        blocks += _own_deposit_blocks(destination, signer_address, self.destination_hotkey_ss58)
+        if origin and _looser(_cap(destination), _cap(origin)):
+            blocks.append(
+                f"the gamma deposit at {self.destination_hotkey_ss58} has "
+                f"{_cap_text(_cap(destination))}, looser than the origin's "
+                f"{_gamma_text(_cap(origin))}; withdraw the gamma and deposit it there, or "
+                "tighten that cap first"
             )
         return blocks
 
@@ -430,16 +442,11 @@ class MoveGamma(Intent):
         warnings = []
         if self.amount_gamma == ALL or gamma_units(self.amount_gamma) >= int(origin["balance"]):
             warnings.append("moves the entire balance, which closes the origin deposit")
-        if destination is None:
-            return warnings
-        if _cap(destination) != _cap(origin):
-            caps = [
-                "none" if cap is None else _gamma_text(cap)
-                for cap in (_cap(destination), _cap(origin))
-            ]
+        if destination is not None and _looser(_cap(origin), _cap(destination)):
+            cap = "none" if _cap(origin) is None else _gamma_text(_cap(origin))
             warnings.append(
                 f"the moved gamma falls under the destination deposit's daily spend cap, "
-                f"{caps[0]}, instead of {caps[1]}"
+                f"{_gamma_text(_cap(destination))}, instead of {cap}"
             )
         return warnings
 
@@ -745,8 +752,10 @@ class TransferGamma(Intent):
     Sends exactly ``amount_gamma`` from your gamma balance, or your deposit at
     ``origin_hotkey_ss58``, to the gamma balance of ``dest_coldkey_ss58``, or
     its deposit at ``destination_hotkey_ss58``, opening one with no daily spend
-    cap if there is none. The amount is at least 0.1 gamma, leaving none or at
-    least as much. A transfer that empties your deposit closes it.
+    cap if there is none: only at a hotkey no other coldkey owns, and while the
+    receiver holds fewer than 32 deposits across subnets and has no coldkey swap
+    underway. The amount is at least 0.1 gamma, leaving none or at least as
+    much. A transfer that empties your deposit closes it.
     """
 
     op = "transfer_gamma"
@@ -786,9 +795,8 @@ class TransferGamma(Intent):
         )
 
     async def blocks(self, substrate, signer_address: str) -> list[str]:
-        origin = (_account(signer_address), _account(self.origin_hotkey_ss58))
-        if origin == (_account(self.dest_coldkey_ss58), _account(self.destination_hotkey_ss58)):
-            return ["the source and the destination are the same"]
+        if _account(self.dest_coldkey_ss58) == _account(signer_address):
+            return ["the destination coldkey is your own: deposit, withdraw or move the gamma"]
         amount = gamma_units(self.amount_gamma)
         if self.origin_hotkey_ss58 is None:
             available = await _balance(substrate, self.netuid, signer_address)
@@ -817,7 +825,11 @@ class TransferGamma(Intent):
         warnings = []
         if self.origin_hotkey_ss58 is not None:
             deposit = await _deposit(substrate, self.netuid, self.origin_hotkey_ss58)
-            if deposit is not None and gamma_units(self.amount_gamma) == int(deposit["balance"]):
+            if (
+                deposit is not None
+                and not _own_deposit_blocks(deposit, signer_address, self.origin_hotkey_ss58)
+                and gamma_units(self.amount_gamma) == int(deposit["balance"])
+            ):
                 warnings.append(f"sends the entire deposit, which closes it{_drops_cap(deposit)}")
         return warnings
 

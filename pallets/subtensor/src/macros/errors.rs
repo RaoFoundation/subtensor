@@ -481,7 +481,8 @@ mod errors {
         GammaDepositNotEmpty,
         /// Deprecated: deposits have no spender. Kept so SCALE error indices stay stable.
         GammaDepositSpenderMismatch,
-        /// A mint or deposit named a daily spend cap other than its gamma deposit's.
+        /// A mint or deposit named a daily spend cap other than its gamma deposit's, or a move
+        /// would put gamma under a looser cap than its deposit's.
         GammaDepositDailySpendCapMismatch,
         /// Deprecated: deposits have no spender. Kept so SCALE error indices stay stable.
         NotGammaDepositSpender,

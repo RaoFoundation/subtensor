@@ -388,7 +388,9 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
     ),
     "GammaDepositDailySpendCapMismatch": (
         "the deposit already has another daily spend cap (`btcli gamma show`); mint or deposit "
-        "without `--daily-spend-cap-gamma`, or change it with `btcli gamma set-cap` first"
+        "without `--daily-spend-cap-gamma`, or change it with `btcli gamma set-cap` first; a "
+        "move into a deposit with a looser cap fails the same way: withdraw the gamma with "
+        "`btcli gamma withdraw` and deposit it, or tighten that deposit's cap first"
     ),
     "TooManyGammaDeposits": (
         "move gamma into an existing deposit with `btcli gamma move`, or close an empty one "

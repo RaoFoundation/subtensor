@@ -515,8 +515,8 @@ DESCRIPTIONS: dict[str, str] = {
         "emission splits summing away from 65535, max UIDs or take bounds. Check the specific "
         "argument against the min/max storage items the extrinsic validates (e.g. "
         "`MinAllowedUids`, `MaxMechanismCount`). Also a zero TAO/USD feed, a `move_gamma` to the "
-        "same hotkey, a `transfer_gamma` to its own source, or a gamma share naming its own "
-        "subnet."
+        "same hotkey, a `transfer_gamma` to the signer's own coldkey, or a gamma share naming its "
+        "own subnet."
     ),
     "InvalidVotingPowerEmaAlpha": (
         "The alpha passed to set the voting power EMA exceeds 10^18, which represents 1.0. "
@@ -1114,7 +1114,10 @@ DESCRIPTIONS: dict[str, str] = {
         "A mint or deposit named a daily spend cap, but the gamma deposit it credits has another. "
         "A named cap opens a new deposit and must match an existing one's. Mint or deposit "
         "without naming one, or change the deposit's cap with "
-        "`set_gamma_deposit_daily_spend_cap` first."
+        "`set_gamma_deposit_daily_spend_cap` first. A move fails the same way when the "
+        "destination deposit has a looser daily spend cap than the origin's, or none: gamma "
+        "under a cap never moves under a looser one. Withdraw it to the balance to take it out "
+        "from under its cap."
     ),
     "NotGammaDepositSpender": (
         "Deprecated. Gamma deposits have no spender; the deposit's hotkey spends it."

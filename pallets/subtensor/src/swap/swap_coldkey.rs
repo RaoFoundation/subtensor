@@ -47,10 +47,10 @@ pub struct ColdkeySwapWork {
     pub registration_queue_scan: u32,
     /// Gamma deposits moved from the source.
     pub gamma_deposits: u32,
-    /// Gamma deposits already held by the destination.
+    /// Gamma deposits the destination holds to merge with: none in a swap to the same coldkey.
     pub destination_gamma_deposits: u32,
-    /// Destination holds a gamma balance, which like TAO is funds, not account state.
-    pub destination_has_gamma_balance: bool,
+    /// Destination holds TAO or a gamma balance: funds, not account state.
+    pub destination_has_funds: bool,
     /// Destination has non-balance state that makes the swap a merge.
     pub destination_has_non_balance_policy_protection: bool,
     /// Destination presence prevents importing source policies.
@@ -124,10 +124,11 @@ impl<T: Config> Pallet<T> {
                     .reads_writes(2, 3)
                     .saturating_mul(u64::from(work.gamma_deposits)),
             )
-            // Per subnet: the destination's gamma balance check and the balance merge.
+            // Per subnet: the admission's gamma scan, then the balance merge and the source's
+            // deposit index.
             .saturating_add(
                 T::DbWeight::get()
-                    .reads_writes(3, 2)
+                    .reads_writes(8, 2)
                     .saturating_mul(u64::from(TotalNetworks::<T>::get())),
             )
     }
@@ -142,7 +143,7 @@ impl<T: Config> Pallet<T> {
             registration_queue_scan: crate::MAX_COLDKEY_SWAP_REGISTRATION_QUEUE_SCAN,
             gamma_deposits: crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS,
             destination_gamma_deposits: crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS,
-            destination_has_gamma_balance: true,
+            destination_has_funds: true,
             destination_has_non_balance_policy_protection: true,
             destination_rejects_unsolicited_policy_import: true,
         }
@@ -781,18 +782,14 @@ impl<T: Config> Pallet<T> {
         };
         work.gamma_deposits = gamma_deposits;
         work.destination_gamma_deposits = destination_gamma_deposits;
-        // Counting the destination's deposits too keeps every coldkey within one swap. A
-        // swap to the same coldkey merges nothing, so its deposits count once.
-        let merged_gamma_deposits = if old_coldkey != new_coldkey {
-            work.gamma_deposits
-                .saturating_add(work.destination_gamma_deposits)
-        } else {
-            work.gamma_deposits
-        };
         if work.dest_locks > crate::MAX_COLDKEY_SWAP_DEST_LOCKS
             || work.hotkeys > crate::MAX_COLDKEY_SWAP_HOTKEYS
             || work.positions > crate::MAX_COLDKEY_SWAP_POSITIONS
-            || merged_gamma_deposits > crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS
+            // Counting the destination's deposits too keeps every coldkey within one swap.
+            || work
+                .gamma_deposits
+                .saturating_add(work.destination_gamma_deposits)
+                > crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS
         {
             // Retain this scan — do not re-walk storage for the failure weight.
             return Err((
@@ -806,17 +803,16 @@ impl<T: Config> Pallet<T> {
                 Error::<T>::TooManyGammaDeposits,
             ));
         }
-        work.destination_has_gamma_balance = Self::coldkey_has_gamma_balance(new_coldkey);
+        work.destination_has_funds = !Self::coldkey_total_balance(new_coldkey).is_zero()
+            || Self::coldkey_has_gamma_balance(new_coldkey);
         work.destination_has_non_balance_policy_protection =
             Self::coldkey_has_non_balance_policy_protection_with_gamma(
                 new_coldkey,
                 work.destination_gamma_deposits != 0,
                 Some(old_coldkey),
             );
-        work.destination_rejects_unsolicited_policy_import = work
-            .destination_has_non_balance_policy_protection
-            || !Self::coldkey_total_balance(new_coldkey).is_zero()
-            || work.destination_has_gamma_balance;
+        work.destination_rejects_unsolicited_policy_import =
+            work.destination_has_non_balance_policy_protection || work.destination_has_funds;
 
         let (owned_regs, queue_scan) = Self::coldkey_pending_registrations_bounded(old_coldkey);
         work.pending_registrations = owned_regs;
@@ -999,10 +995,7 @@ impl<T: Config> Pallet<T> {
                         reservation_live: true,
                         ..
                     } => true,
-                    _ => {
-                        Self::coldkey_total_balance(new_coldkey).is_zero()
-                            && !work.destination_has_gamma_balance
-                    }
+                    _ => !work.destination_has_funds,
                 } && Self::coldkey_can_retain_active_lock_terms(
                     new_coldkey,
                     saved_dest_flags,

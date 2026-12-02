@@ -28,7 +28,7 @@ use crate::RuntimeCall;
 type AdminAll = (SubnetManagementCalls, RootConfigCalls);
 
 /// `Transfer`: liquid value movement.
-type TransferAllowed = (BalanceTransferCalls, StakeTransferCalls);
+type TransferAllowed = (BalanceTransferCalls, StakeTransferCalls, GammaTransferCalls);
 
 /// `Staking`: stake position management and accumulated root-dividend claims.
 type StakingAllowed = (StakeManagementCalls, RootClaimCalls);
@@ -146,6 +146,7 @@ type NonCriticalAllowed = (
     WeightCalls,
     NeuronServingCalls,
     GammaCreditCalls,
+    GammaTransferCalls,
     GammaDepositAuthorityCalls,
     ServiceCalls,
     SubtensorCommonCalls,
@@ -410,6 +411,7 @@ mod tests {
                 BasketTradingCalls,
                 GammaSpendCalls,
                 GammaCreditCalls,
+                GammaTransferCalls,
                 GammaDepositAuthorityCalls,
                 ServiceCalls,
             )>();
@@ -445,6 +447,7 @@ mod tests {
                 BasketTradingCalls,
                 GammaSpendCalls,
                 GammaCreditCalls,
+                GammaTransferCalls,
                 GammaDepositAuthorityCalls,
                 ServiceCalls,
             )>();
@@ -1021,6 +1024,7 @@ mod tests {
                 "EVM::deposit",
                 "SubtensorModule::transfer_stake",
                 "SubtensorModule::transfer_stake_and_hotkey",
+                "SubtensorModule::transfer_gamma",
             ])
         );
         assert_eq!(
@@ -1176,6 +1180,7 @@ mod tests {
             BasketTradingCalls,
             GammaSpendCalls,
             GammaCreditCalls,
+            GammaTransferCalls,
             GammaDepositAuthorityCalls,
             ServiceCalls,
             LockCalls,

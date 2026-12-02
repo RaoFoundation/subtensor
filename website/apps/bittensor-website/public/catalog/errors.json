@@ -897,8 +897,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 494,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L494",
+          "line": 495,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L495",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2056,8 +2056,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 496,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L496",
+          "line": 497,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L497",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2416,15 +2416,15 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 491,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L491",
+          "line": 492,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L492",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
     },
     "GammaDepositDailySpendCapMismatch": {
       "code": "invalid_argument",
-      "description": "A mint or deposit named a daily spend cap, but the gamma deposit it credits has another. A named cap opens a new deposit and must match an existing one's. Mint or deposit without naming one, or change the deposit's cap with `set_gamma_deposit_daily_spend_cap` first.",
+      "description": "A mint or deposit named a daily spend cap, but the gamma deposit it credits has another. A named cap opens a new deposit and must match an existing one's. Mint or deposit without naming one, or change the deposit's cap with `set_gamma_deposit_daily_spend_cap` first. A move fails the same way when the destination deposit has a looser daily spend cap than the origin's, or none: gamma under a cap never moves under a looser one. Withdraw it to the balance to take it out from under its cap.",
       "docs_url": "/docs/errors/chain/GammaDepositDailySpendCapMismatch",
       "markdown_url": "/llms.mdx/docs/errors/chain/GammaDepositDailySpendCapMismatch/content.md",
       "pallets": [
@@ -2434,8 +2434,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 485,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L485",
+          "line": 486,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L486",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2524,8 +2524,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 498,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L498",
+          "line": 499,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L499",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2542,8 +2542,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 505,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L505",
+          "line": 506,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L506",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2560,8 +2560,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 501,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L501",
+          "line": 502,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L502",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2920,8 +2920,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 489,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L489",
+          "line": 490,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L490",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -3558,7 +3558,7 @@
     },
     "InvalidValue": {
       "code": "invalid_argument",
-      "description": "A generic out-of-range parameter on an admin or sudo call, e.g. mechanism counts, emission splits summing away from 65535, max UIDs or take bounds. Check the specific argument against the min/max storage items the extrinsic validates (e.g. `MinAllowedUids`, `MaxMechanismCount`). Also a zero TAO/USD feed, a `move_gamma` to the same hotkey, a `transfer_gamma` to its own source, or a gamma share naming its own subnet.",
+      "description": "A generic out-of-range parameter on an admin or sudo call, e.g. mechanism counts, emission splits summing away from 65535, max UIDs or take bounds. Check the specific argument against the min/max storage items the extrinsic validates (e.g. `MinAllowedUids`, `MaxMechanismCount`). Also a zero TAO/USD feed, a `move_gamma` to the same hotkey, a `transfer_gamma` to the signer's own coldkey, or a gamma share naming its own subnet.",
       "docs_url": "/docs/errors/chain/InvalidValue",
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidValue/content.md",
       "pallets": [
@@ -4827,8 +4827,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 487,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L487",
+          "line": 488,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L488",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4845,8 +4845,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 509,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L509",
+          "line": 510,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L510",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -5879,8 +5879,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 507,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L507",
+          "line": 508,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L508",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -6527,8 +6527,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 503,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L503",
+          "line": 504,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L504",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -6689,8 +6689,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 511,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L511",
+          "line": 512,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L512",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]

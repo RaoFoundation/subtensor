@@ -9,11 +9,12 @@ Moves up to `amount_gamma` (`all` for the whole balance) from the
 deposit at `origin_hotkey_ss58` to the one at
 `destination_hotkey_ss58`: the whole balance, or at least 0.1 gamma
 leaving at least as much. A destination with no deposit is opened with the
-origin's daily spend cap, and a move that empties the origin closes it.
+origin's daily spend cap, one with a deposit must have a cap no looser than
+the origin's, and a move that empties the origin closes it.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3235-L3245) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3236-L3246) |
 
 ## Parameters
 
@@ -71,7 +72,7 @@ result = sub.execute_tool("move_gamma", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.move_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3237`](/code/pallets/subtensor/src/macros/dispatches.rs#L3235-L3245):
+`SubtensorModule.move_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3238`](/code/pallets/subtensor/src/macros/dispatches.rs#L3236-L3246):
 
 ```rust
 #[pallet::call_index(160)]
@@ -87,6 +88,6 @@ pub fn move_gamma(
 }
 ```
 
-Delegates to [`do_move_gamma`](/code/pallets/subtensor/src/subnets/gamma.rs#L443).
+Delegates to [`do_move_gamma`](/code/pallets/subtensor/src/subnets/gamma.rs#L471).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
