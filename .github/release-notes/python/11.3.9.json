@@ -1,0 +1,19 @@
+{
+  "kind": "python",
+  "packages": [
+    {
+      "name": "bittensor",
+      "version": "11.3.9"
+    },
+    {
+      "name": "bittensor-core",
+      "version": "0.1.16"
+    }
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v501-upgrade/page.tsx",
+  "public_path": "/releases/v501-upgrade",
+  "audiences": [
+    "Python SDK users"
+  ],
+  "summary": "Bittensor 11.3.9 ships the generated bindings for runtime spec 501: the Lending pallet calls, storage, constants, errors and runtime API, and the slow price storage. Every new chain error has a description and a semantic code. The release adds no lending command or helper; the calls are reachable through the raw call interface. Bittensor-core 0.1.16 is a version-only companion release for the paired Python release train."
+}

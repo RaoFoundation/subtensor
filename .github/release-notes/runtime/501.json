@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 501,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v501-upgrade/page.tsx",
+  "public_path": "/releases/v501-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V501 raises the runtime spec version to 501 and keeps transaction version 2. It adds the Lending pallet at index 34 for synthetic shorts of subnet alpha. A short mints alpha, sells it into the subnet pool, locks the proceeds with the holder's collateral and pays interest that is burned. It ends by a close, an expiry after seven days, a default or the dissolution of its subnet. Shorting is off at activation until a root call turns it on. Each subnet gets a slow price, a seven-day moving average of its pool price, seeded by a one-time migration from the moving price. Only lending reads it: emission and the deregistration ranking do not change. New calls are Lending open_short, add_collateral and close_short, four Lending root setters, and AdminUtils sudo_set_slow_price_time_constant. A coldkey swap moves the shorts of the old coldkey and is refused if both coldkeys hold shorts. Refresh runtime metadata and rebuild signing payloads after activation."
+}
