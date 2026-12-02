@@ -211,4 +211,46 @@ DESCRIPTIONS: dict[str, str] = {
         "stands behind each message that has not left, and it is what bounds those messages. "
         "Set a reserve above what the transport charges for one message."
     ),
+    "AboveMessageLimit": (
+        "The message carries more dollars than the chain's limit for one message "
+        "(`per_message` in `Rails.BridgeLimits`). The hub counts the stablecoin and tUSD at "
+        "their face, and TAO at the higher of the pool's price over time and the oracle's "
+        "price. Split the amount; `btcli bridge limits` shows the limit."
+    ),
+    "RateLimited": (
+        "The hourly rate of the chain, or of a subnet that the message names, has no room for "
+        "the message now (`chain_hourly` and `netuid_hourly` in `Rails.BridgeLimits`, or the "
+        "subnet's own rate in `Rails.NetuidLimits`). A window gives back what it admitted "
+        "evenly over one hour. Send less, or retry later; `btcli bridge limits` shows what "
+        "each window admits now."
+    ),
+    "EscrowCapExceeded": (
+        "With this deposit the chain's portals would hold more of the stablecoin for the hub "
+        "than the chain's escrow cap (`escrow_cap` in `Rails.BridgeLimits`). The room comes "
+        "back when the stablecoin leaves through the bridge. Deposit less, or wait for the "
+        "admin origin to raise the cap."
+    ),
+    "PriceUnavailable": (
+        "The hub has no price to count TAO in dollars with: the tUSD/TAO pool has no price "
+        "over time yet, and the oracle has no fresh one. A message that carries TAO waits "
+        "until one of the two exists."
+    ),
+    "TooManyPortals": (
+        "The hub serves at most 8 bridges of one chain (`Rails.ChainPortals`): a change of the "
+        "chain's limits queues a message for each of them. A ninth portal of the chain needs "
+        "a runtime upgrade."
+    ),
+    "LockAndMintDisabled": (
+        "Wrapped gamma (gamma locked on Bittensor and minted on another chain) is not in this "
+        "version. `Rails.bridge_lock_gamma` keeps its call index for a later version and "
+        "always fails. To pay a service from another chain, deposit the stablecoin for "
+        "credits: `btcli bridge deposit --to credits`."
+    ),
+    "BelowMinimumDeposit": (
+        "The deposit locks less of the stablecoin than the chain's least for one deposit "
+        "(`min_deposit` in `Rails.BridgeLimits`). The protocol pays to carry a deposit and its "
+        "answer, so a deposit must be worth carrying. The portal refuses such a deposit before "
+        "it takes the funds; the hub refunds one that arrives all the same. `btcli bridge "
+        "limits` shows the least."
+    ),
 }

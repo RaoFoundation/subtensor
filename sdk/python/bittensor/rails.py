@@ -228,7 +228,8 @@ def encode_balance_of(holder: str) -> str:
 
 def encode_deposit(amount: int, destination: Destination, min_out: int, deadline: int) -> str:
     """``vault.deposit(amount, destination, minOut, deadline)``: ``amount`` in the
-    stablecoin's units, ``min_out`` in the hub's 9 decimals, ``deadline`` in Unix seconds."""
+    stablecoin's units, ``min_out`` in the hub's 9 decimals, ``deadline`` in Unix seconds.
+    The call takes no coin: the protocol pays the transport."""
     return _call(
         f"deposit(uint256,{_DESTINATION},uint64,uint64)",
         ["uint256", _DESTINATION, "uint64", "uint64"],
@@ -269,8 +270,16 @@ def encode_claim(to: str) -> str:
     return _call("claim(address)", ["address"], [to_checksum_address(to)])
 
 
-def encode_order_fee() -> str:
-    return _call("orderFee()", [], [])
+def encode_deposit_bounds(destination: Destination) -> str:
+    """``Portal.depositBounds``: the least and the most of the stablecoin, in its own
+    units, that a deposit for ``destination`` can lock now under the portal's copy of the
+    chain's limits. The most is zero while the portal takes no order."""
+    return _call(f"depositBounds({_DESTINATION})", [_DESTINATION], [destination.evm])
+
+
+def decode_deposit_bounds(result: str) -> tuple[int, int]:
+    least, most = abi_decode(["uint256", "uint256"], bytes.fromhex(result[2:]))
+    return least, most
 
 
 def encode_order_slots() -> str:

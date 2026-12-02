@@ -55,11 +55,12 @@ TOLERANCE_HELP = (
 )
 
 
-def _order_fee(app_ctx: AppContext, rpc: evm_rpc.EvmRpc, spoke: rails.Spoke) -> int:
-    """What an order costs on the spoke now, on top of what it pays with.
+def _require_order_slot(app_ctx: AppContext, rpc: evm_rpc.EvmRpc, spoke: rails.Spoke) -> None:
+    """Stops if the portal can take no order.
 
-    Stops if the portal can take no order. The portal takes one only while it holds an
-    order slot: Bittensor's promise to answer it.
+    The portal takes one only while it holds an order slot: Bittensor's promise to
+    answer it. An order costs nothing on top of what it pays with: the protocol pays the
+    transport.
     """
     slots = _run_evm(
         app_ctx,
@@ -74,12 +75,36 @@ def _order_fee(app_ctx: AppContext, rpc: evm_rpc.EvmRpc, spoke: rails.Spoke) -> 
             "shows the bridge's order slots."
         )
         raise typer.Exit(1)
-    return _run_evm(
+
+
+def _require_deposit_fits(
+    app_ctx: AppContext,
+    rpc: evm_rpc.EvmRpc,
+    spoke: rails.Spoke,
+    units: int,
+    destination: rails.Destination,
+) -> None:
+    """Stops if the portal would refuse a deposit of ``units`` of the stablecoin.
+
+    The portal keeps a copy of the limits of its chain and refuses a deposit that does
+    not fit them, before the vault takes the funds.
+    """
+    least, most = _run_evm(
         app_ctx,
-        lambda: rails.decode_uint(
-            rpc.eth_call({"to": spoke.portal, "data": rails.encode_order_fee()})
+        lambda: rails.decode_deposit_bounds(
+            rpc.eth_call({"to": spoke.portal, "data": rails.encode_deposit_bounds(destination)})
         ),
     )
+    if least <= units <= most:
+        return
+    scale = Decimal(10) ** spoke.stable_decimals
+    app_ctx.output.error(
+        f"{spoke.name} takes a deposit of {least / scale} to {most / scale} "
+        f"{spoke.stable_symbol} for this now: the limits of the chain allow no other. "
+        "Nothing was taken. The hourly rates refill over one hour; "
+        f"`btcli bridge limits --bridge {spoke.bridge}` shows them."
+    )
+    raise typer.Exit(1)
 
 
 def _spoke(app_ctx: AppContext, name: Optional[str], manifest: Optional[str]) -> rails.Spoke:
@@ -217,6 +242,13 @@ def deposit(
     hub cannot settle the order within its minimum and deadline, the vault
     returns the stablecoin. The first deposit also approves the vault to take
     the stablecoin, in a transaction of its own.
+
+    The deposit costs nothing but the stablecoin and the gas of the
+    transaction: the protocol pays to carry the order and its answer. A deposit
+    must fit the limits of the chain (`btcli bridge limits`).
+
+    Credits are for an address on the spoke's chain: `--beneficiary`, or the
+    EVM key's own. The service credits that address on that chain.
     """
     app_ctx = ctx_of(ctx)
     spoke = _spoke(app_ctx, spoke_name, manifest)
@@ -233,6 +265,8 @@ def deposit(
         beneficiary=beneficiary,
         account=account,
     )
+    _require_order_slot(app_ctx, rpc, spoke)
+    _require_deposit_fits(app_ctx, rpc, spoke, units, destination)
     quote = _quote(app_ctx, spoke.bridge, "Stable", units * spoke.stable_scale, destination)
     min_out = int(quote * (1 - rate_tolerance))
 
@@ -251,12 +285,10 @@ def deposit(
             summary=f"approve the vault to take {amount} {spoke.stable_symbol}",
             rpc_url=spoke.rpc_url,
         )
-    fee = _order_fee(app_ctx, rpc, spoke)
     result = _submit_evm_tx(
         app_ctx,
         key,
         spoke.vault,
-        value_wei=fee,
         data=rails.encode_deposit(
             units, destination, min_out, int(time.time()) + deadline_minutes * 60
         ),
@@ -340,14 +372,13 @@ def sell(
         beneficiary=beneficiary,
         account=account,
     )
+    _require_order_slot(app_ctx, rpc, spoke)
     quote = _quote(app_ctx, spoke.bridge, source, units, destination)
     min_out = int(quote * (1 - rate_tolerance))
-    fee = _order_fee(app_ctx, rpc, spoke)
     result = _submit_evm_tx(
         app_ctx,
         key,
         contract,
-        value_wei=fee,
         data=rails.encode_sell(
             units, destination, min_out, int(time.time()) + deadline_minutes * 60
         ),
@@ -517,6 +548,44 @@ def list_bridges(ctx: typer.Context):
         records,
         right_align={0, 3, 4, 5, 6, 7, 8, 9, 10},
     )
+
+
+@app.command(
+    "limits",
+    help="Show the limits on what the bridges of one chain carry, in dollars, and what "
+    f"their hourly windows admit now.\n\nDocs: {query_docs_url('bridge_limits')}",
+)
+@with_globals
+def limits(
+    ctx: typer.Context,
+    bridge: int = typer.Option(..., "--bridge", help="Id of a bridge of the chain: 8453 is Base."),
+    netuid: Optional[int] = typer.Option(
+        None, "--netuid", help="Also show the hourly rate of this subnet on the chain."
+    ),
+):
+    app_ctx: AppContext = ctx_of(ctx)
+
+    async def _op(client):
+        return await client.read("bridge_limits", bridge=bridge, netuid=netuid)
+
+    record = app_ctx.run(_op)
+    fields = {
+        "chain": record["chain"],
+        "version": record["version"],
+        "least of one deposit": f"${record['min_deposit']}",
+        "most of one message": f"${record['per_message']}",
+        "chain, each hour and way": f"${record['chain_hourly']}",
+        "room now, in / out": f"${record['room_in']} / ${record['room_out']}",
+        "each subnet, each hour and way": f"${record['netuid_hourly']}",
+        "escrow / cap": f"${record['escrow']} / ${record['escrow_cap']}",
+    }
+    if netuid is not None:
+        own = " (its own)" if record["subnet_has_own_rate"] else ""
+        fields[f"subnet {netuid}, each hour and way"] = f"${record['subnet_hourly']}{own}"
+        fields[f"subnet {netuid} room now, in / out"] = (
+            f"${record['subnet_room_in']} / ${record['subnet_room_out']}"
+        )
+    app_ctx.output.detail(f"limits of the chain of bridge {bridge}", fields, record)
 
 
 @app.command(

@@ -590,6 +590,13 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "NotStale": _C.TOO_EARLY,
     "TooManyOrderSlots": _C.LIMIT_EXCEEDED,
     "ZeroReserve": _C.INVALID_ARGUMENT,
+    "AboveMessageLimit": _C.LIMIT_EXCEEDED,
+    "RateLimited": _C.RATE_LIMITED,
+    "EscrowCapExceeded": _C.LIMIT_EXCEEDED,
+    "PriceUnavailable": _C.TOO_EARLY,
+    "TooManyPortals": _C.LIMIT_EXCEEDED,
+    "LockAndMintDisabled": _C.DISABLED,
+    "BelowMinimumDeposit": _C.INVALID_ARGUMENT,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

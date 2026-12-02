@@ -330,23 +330,125 @@ async def bridge_order(view, bridge: int, nonce: int) -> dict:
 
 @read(
     "credits_spent",
-    {"netuid": "integer", "service_hotkey_ss58": "string", "payer_address": "string"},
+    {
+        "netuid": "integer",
+        "service_hotkey_ss58": "string",
+        "chain_id": "integer",
+        "payer_address": "string",
+    },
     category="Canonical rails",
     param_docs={
         "netuid": "Subnet of the service.",
         "service_hotkey_ss58": "Hotkey of the service.",
-        "payer_address": "0x address the credits were bought for.",
+        "chain_id": "EIP-155 id of the chain the payer paid on (Base is 8453).",
+        "payer_address": "0x address on that chain that the credits were bought for.",
     },
 )
-async def credits_spent(view, netuid: int, service_hotkey_ss58: str, payer_address: str) -> str:
-    """The gamma that payments through the rails spent at a service for an address.
+async def credits_spent(
+    view, netuid: int, service_hotkey_ss58: str, chain_id: int, payer_address: str
+) -> str:
+    """The gamma that payments through the rails spent at a service for a payer.
+
+    The payer is an address on one chain: the chain id and the address
+    together. The same address on another chain is another payer, with a total
+    of its own: a contract wallet at an address on one chain says nothing about
+    who controls that address on another.
 
     An exact decimal string. It only grows, until the subnet is dissolved. A
-    service credits an address by the growth of this total, read at a finalized
+    service credits a payer by the growth of this total, read at a finalized
     block.
     """
     spent = await view.query(
         st.SubtensorModule.GammaSpentByPayer,
-        [netuid, service_hotkey_ss58, {"Evm": payer_address}],
+        [
+            netuid,
+            service_hotkey_ss58,
+            {"Evm": {"chain_id": int(chain_id), "address": payer_address}},
+        ],
     )
     return tusd_from_units(spent or 0)
+
+
+def _chain(origin) -> dict:
+    """An origin chain as the runtime takes it: ``{"Evm": 8453}``, or a bare variant
+    name as ``{"Bittensor": None}``."""
+    return origin if isinstance(origin, dict) else {str(origin): None}
+
+
+def _chain_name(origin) -> str:
+    """An origin chain as text: ``evm:8453``, ``svm:1399811149``, ``bittensor``."""
+    if isinstance(origin, dict):
+        (kind, value), *_ = origin.items()
+        return kind.lower() if value is None else f"{kind.lower()}:{value}"
+    return str(origin).lower()
+
+
+@read(
+    "bridge_limits",
+    {"bridge": "integer", "netuid": "integer"},
+    category="Canonical rails",
+    param_docs={
+        "bridge": "Id of a bridge of the chain.",
+        "netuid": "Subnet whose hourly rate to show with the chain's. Optional.",
+    },
+)
+async def bridge_limits(view, bridge: int, netuid: Optional[int] = None) -> dict:
+    """The limits on what the bridges of one chain carry, in dollars, and what is left.
+
+    The limits belong to the chain of `bridge` and are shared by every bridge
+    of that chain. The hub's admin sets them (`Rails.set_bridge_limits`), and
+    each portal keeps a copy of `version` so that it can refuse a deposit
+    before it takes the funds.
+
+    `escrow_cap` is the most of the stablecoin that the chain's portals may
+    hold for the hub, and `escrow` what they hold now. `min_deposit` is the
+    least and `per_message` the most that one deposit locks; `per_message`
+    also bounds every other message. `chain_hourly` is the hourly rate of the
+    chain and `netuid_hourly` that of each subnet, for each direction.
+    `room_in` and `room_out` are what the chain's windows admit now: a window
+    gives back what it admitted evenly over one hour. With `netuid`, the
+    record also has the subnet's rate (`subnet_hourly`, its own or the one of
+    every subnet) and what its windows admit now.
+
+    Amounts are exact decimal strings in dollars. The hub counts the
+    stablecoin and tUSD at their face, and TAO at the higher of the pool's
+    price over time and the oracle's price.
+    """
+    view = await view.at()
+    record = await view.query(st.Tusd.Bridges, [bridge])
+    if record is None:
+        raise BittensorError(f"no bridge {bridge}")
+    chain = _chain(record["route"]["origin"])
+    limits, version = await view.runtime(api.RailsApi.bridge_limits, [chain])
+
+    async def room(subnet: Optional[int], direction: str) -> str:
+        available = await view.runtime(
+            api.RailsApi.bridge_limit_available, [chain, subnet, direction]
+        )
+        return tusd_from_units(available or 0)
+
+    result = {
+        "bridge": bridge,
+        "chain": _chain_name(chain),
+        "version": int(version),
+        "escrow_cap": tusd_from_units(limits["escrow_cap"]),
+        "escrow": tusd_from_units(await view.runtime(api.RailsApi.chain_escrow, [chain]) or 0),
+        "min_deposit": tusd_from_units(limits["min_deposit"]),
+        "per_message": tusd_from_units(limits["per_message"]),
+        "chain_hourly": tusd_from_units(limits["chain_hourly"]),
+        "netuid_hourly": tusd_from_units(limits["netuid_hourly"]),
+        "room_in": await room(None, "Inbound"),
+        "room_out": await room(None, "Outbound"),
+    }
+    if netuid is not None:
+        own = await view.query(st.Rails.NetuidLimits, [chain, netuid])
+        result.update(
+            {
+                "netuid": netuid,
+                "subnet_hourly": tusd_from_units(limits["netuid_hourly"] if own is None else own),
+                "subnet_has_own_rate": own is not None,
+                "subnet_room_in": await room(netuid, "Inbound"),
+                "subnet_room_out": await room(netuid, "Outbound"),
+            }
+        )
+    return result
