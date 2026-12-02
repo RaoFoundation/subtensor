@@ -22,8 +22,9 @@ services = await client.subnets.services(netuid=1)  # {hotkey: {url, owner}}
 ```
 
 The permit is checked when the service is published. A service follows a hotkey
-swap, but what was spent at it stays under the old hotkey, so list the new hotkey
-in `publishers` before swapping. It is removed when its neuron is deregistered.
+swap, and clients use it only if its document lists the new hotkey, so add the
+new hotkey to `publishers` before swapping. What was spent at the old hotkey
+stays under it. The service is removed when its neuron is deregistered.
 `owner` marks the service of the subnet owner's hotkey while the owner owns it.
 A leased subnet's beneficiary publishes it through its `SubnetLeaseBeneficiary`
 proxy. Customers spend gamma at a service with `btcli gamma spend` (see
@@ -56,7 +57,8 @@ are, how to reach them, and how they are paid for:
 - `name` and `description` say what is sold. Who sells it is the subnet's or
   the coldkey's on-chain identity.
 - `publishers` lists, by netuid and hotkey, every published service whose url
-  may point to the document, including hotkeys it was published under before.
+  may point to the document. A hotkey it was published under before stays
+  listed only while the service still credits gamma spent at it.
   Readers ignore one that is not listed, and customers spend only at listed
   hotkeys, since anyone can publish the url.
   Without `publishers`, any may point to it.
