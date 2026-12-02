@@ -1,6 +1,6 @@
 ---
 title: Canonical rails
-description: Design of the canonical cross-chain rails. A stablecoin on Base becomes tUSD, TAO, a subnet's alpha token or service credits on one route through Bittensor, and back.
+description: Design of the canonical cross-chain rails and the bridge between Base and Bittensor. A stablecoin on Base becomes tUSD, TAO, a subnet's alpha token, a validator basket or service credits on one route through Bittensor, and back.
 ---
 
 # Canonical rails
@@ -17,6 +17,8 @@ wallet. That person can:
 
 - get **canonical TAO**;
 - get the **alpha token** of a subnet, for example `CHUTES` or `LIUM`;
+- get the token of a **validator basket**: TAO staked at a weighted set of root
+  validators;
 - buy **service credits** at a subnet's service, for example "USDC to LIUM credits";
 - sell a token and get USDC back.
 
@@ -25,10 +27,16 @@ Every dollar takes one route. No other route exists.
 ```text
 USDC  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits
 (spoke)   (hub)     (hub)      (hub)              (hub, burned)
+                      ^
+                      +---->  validator basket (hub: TAO staked on root)
 ```
 
 A dollar reaches alpha only through TAO. TAO is bought only in the canonical pool. There
 are no tUSD/alpha pools.
+
+The payer needs USDC and the gas of its own transaction on the spoke. It pays nothing
+else: the protocol pays to carry every message, in both directions. The payer can be a
+wallet with a key or a contract wallet.
 
 ### In version 1
 
@@ -37,17 +45,25 @@ are no tUSD/alpha pools.
 | tUSD, a native asset | `pallets/tusd` |
 | The canonical tUSD/TAO pool | `pallets/canonical-pool` |
 | The hub: orders, vaults, reserve, registry | `pallets/rails` |
-| Index hotkeys and credits paid through a bridge | `pallets/subtensor` |
+| The limits of a chain, in dollars | `pallets/rails/src/limits.rs` |
+| Validator baskets | `pallets/rails/src/baskets.rs` |
+| Index hotkeys, credits paid through a bridge, root staking for baskets | `pallets/subtensor` |
 | The hub's interface for contracts | `precompiles/src/rails.rs`, address `0x815` |
 | Gateway, portal, vault, tokens | `contracts/evm` |
 | The local rig and the end-to-end tests | `scripts/rails`, `just rails-up` |
+| The bridge signer as a sidecar of a validator node | `scripts/rails/signer`, [guide](/docs/guides/bridge-signers) |
+| How the bridge is operated and funded | [guide](/docs/guides/bridge-operations) |
+| Requests that a payer on another chain signs (`btauth/1-evm`) | `sdk/python/bittensor/http_auth_evm.py`, [guide](/docs/guides/signed-requests) |
 | btcli `bridge` and `pool` | `sdk/python` |
 | The swap page | `website/apps/bittensor-website`, route `/swap` |
 
 ### Not in version 1
 
-- A validator basket (beta) token.
-- A gamma token that users hold.
+- Lock-and-mint: a gamma token that users hold on another chain, and its unlock. The
+  call, the kind of message and the place of the token are reserved, and each refuses
+  (section 3.12).
+- A pull model for services: a service that spends from a payer's deposit. Credits are
+  spent when they are bought (section 3.5).
 - `add_stake_for`: stake for an account on Bittensor from another chain. Section 9 says
   how the design leaves room for it.
 - Migration of legacy wTAO.
@@ -90,6 +106,17 @@ are no tUSD/alpha pools.
   validators of its subnet by a fixed rule.
 - **Credits**: gamma. One gamma is one dollar of a subnet's alpha, burned at a service.
 - **Guardian**: an account that can pause, and can do nothing else.
+- **Payer**: who paid for credits. For a payment through a bridge it is an address on
+  the chain that it paid on: the chain id and the address together.
+- **Limits of a chain**: bounds in dollars on what the bridges of one chain carry.
+- **Bridge signer**: a program that attests the messages that a chain sent (a Hyperlane
+  validator). Each validator node of Bittensor runs one, with a key of its own.
+- **Relayer**: a program that delivers an attested message to the other chain. The
+  protocol runs the relayers and pays their gas.
+- **Root**: the network of the validators that are paid a part of every subnet's
+  emission. TAO staked there stays TAO, one for one.
+- **Validator basket**: TAO staked on root at up to 8 validators by weight, for the
+  holders of the basket's token. One token is one share of it.
 
 All amounts on the hub and all canonical tokens have 9 decimals. USDC has 6. The portal
 converts. A part of a deposit that is smaller than one millionth of a dollar cannot
@@ -160,7 +187,8 @@ empty before and after each order.
    not know.
 2. takes the order only if its nonce is the next nonce of that bridge. Each order
    settles one time, in sequence.
-3. runs the route in a storage layer. If a step fails, the hub discards all changes and
+3. runs the route in a storage layer. The route counts the order against the limits of
+   the portal's chain (section 3.10). If a step fails, the hub discards all changes and
    queues an answer that returns to the payer exactly what the portal took.
 4. writes a receipt: settled, refunded, rejected or skipped.
 
@@ -183,7 +211,8 @@ settles an order in one transaction, and hands answers to the transport in other
 | Stablecoin | burns tUSD of the bridge, tells the vault to release USDC |
 | Canonical TAO | moves TAO to the reserve account, tells the portal to mint |
 | Alpha token | stakes TAO in the subnet's vault, tells the portal to mint shares |
-| Credits | buys alpha, burns it, spends the gamma at the service. No answer |
+| Validator basket | stakes TAO on root at the basket's validators, tells the portal to mint shares |
+| Credits | buys alpha, burns it, spends the gamma at the service for the payer, in the same dispatch. No answer |
 | tUSD on Bittensor | transfers tUSD to an account |
 | TAO on Bittensor | transfers TAO to an account |
 
@@ -255,8 +284,8 @@ time. A payment of an alpha token waits for the message that creates the token. 
 alpha token keeps the rate that the newest message reported.
 
 **Order slots.** A spoke must not take a payer's funds for an order that the hub
-cannot answer. The answer fee is paid on the spoke, and the TAO for the answer is on
-the hub: one does not follow from the other. So the portal takes an order only if it
+cannot answer. The TAO for the answer is on the hub, and what a payer does on the
+spoke puts none there. So the portal takes an order only if it
 holds an order slot. A slot is the hub's promise to answer one order: the hub has set
 aside a place in the bridge's queue and a reserve in the bridge's account for that
 answer.
@@ -384,10 +413,13 @@ sets the TAO for a message aside before it takes the order:
   `Gateway.send` can pay the difference with the call. What the caller sent and was
   not needed comes back. If nobody pays the difference, the message is deferred. An
   order of the bridge still settles in that time.
-- **An order on a spoke** pays the portal's **answer fee**, in the spoke's coin, on top
-  of the transport's fee for the order. The owner sets it. The fees collect in the
-  portal, and anyone can send them on to the fee recipient: the operator that pays
-  them into the account of the bridge on the hub.
+- **An order on a spoke** costs its payer nothing for the transport (decision 46). The
+  portal pays the transport's charge for the order from the coin that the protocol
+  keeps at it: anyone can send coin to the portal, and only the owner takes it back.
+  A deposit takes no coin with the call. The protocol's relayers deliver each message
+  without a payment on the chain that it left. The operator pays into the account of
+  the bridge on the hub for the answers. The limits of a chain have a least deposit,
+  so that a deposit is worth what the protocol pays to carry it (section 3.10).
 - **A payment through `Rails.bridge_out`** pays the reserve in TAO into the account of
   its bridge, on top of what it sends. What the transport does not charge of it stays
   in that account.
@@ -490,14 +522,40 @@ stake is its own position, counted by its coldkey.
 
 ### 3.5 Credits
 
-A credits order runs USDC, tUSD, TAO, alpha, gamma, and then burns. The hub:
+A credits order runs USDC, tUSD, TAO, alpha, gamma, and then burns. It is one
+dispatch on Bittensor (`Rails.execute`). In it the hub:
 
-1. buys TAO in the canonical pool;
-2. buys alpha in the subnet's pool and burns it;
-3. values the burned alpha in dollars, as a gamma mint does, and spends that gamma at
-   the service for the buyer's address.
+1. mints tUSD for the USDC that the portal locked, one for one;
+2. buys TAO in the canonical pool;
+3. buys alpha in the subnet's pool and burns it;
+4. values the burned alpha in dollars, as a gamma mint does, and spends that gamma at
+   the service for the payer.
 
-Nothing is left to hold or redeem. There is no redemption path.
+Nothing rests between the steps: no gamma is in a deposit or in a balance at any
+block. Nothing is left to hold or redeem. The service sees dollars of credit for the
+payer. There is no pull model: no service takes from a deposit of the payer's, and no
+spender of that kind exists.
+
+If a step fails, the hub discards all of them and queues a refund. The portal then
+releases the USDC to the payer. That is the case for a result below `minOut`, a
+deadline that has passed, a limit of the chain, a pool or a subnet that is switched
+off, and a service that is not listed. A hub that is paused takes no order and sends no
+message, so it sends no refund either: the order waits with the transport and is
+delivered again when root resumes. If its deadline has passed by then, it is refunded.
+
+**The payer is a chain and an address.** The credit belongs to
+`Payer::Evm { chain_id, address }`: the EIP-155 id of the chain that the payer paid
+on, and the 20 bytes of its address there. The same address on another chain is
+another payer. A contract wallet at an address on one chain says nothing about who
+controls that address on another chain, so the bare address must never be a key. The
+chain id is in the storage key and in the event. The text form is
+`evm:<chain id>:0x<address in lower case>`.
+
+The payer can be a contract. The portal checks no code and no `tx.origin`. A service
+verifies a request of such a payer with ERC-1271 on the payer's chain, and with
+EIP-6492 for a wallet that is not deployed yet. The scheme is `btauth/1-evm`: see
+[signed requests](/docs/guides/signed-requests). The SDK has a reference verifier
+(`bittensor.http_auth_evm`).
 
 **Pricing that a pool cannot bend.** Three values price a credit. Each is conservative:
 
@@ -513,14 +571,21 @@ A credit is recorded in three places for the service to read:
 
 - storage `SubtensorModule.GammaSpentByPayer(netuid, service, payer)`: a total that
   only grows;
-- the event `GammaSpentV2`, with the payer's address, the origin chain and the
-  order's nonce;
+- the event `GammaSpentV2`, with the payer, the origin chain and the order's nonce;
 - the event `CreditsPurchased(beneficiary, netuid, service, origin, nonce, gamma)` of
-  the gateway contract, indexed by the buyer's Ethereum address. A supplier that
-  watches Bittensor's EVM filters on its own service and credits the address.
+  the gateway contract, indexed by the buyer's address. `origin` is the transport
+  domain of the chain. A supplier that watches Bittensor's EVM filters on its own
+  service and credits the address on that chain.
 
 A supplier must credit from finalized blocks, and can use the storage total to check
 that it missed no event.
+
+**Two events, and both stay.** A spend by a hotkey on Bittensor (`spend_gamma`) emits
+`GammaSpent`, as before, and `GammaSpentV2` with the hotkey as the payer. It writes
+both totals. `GammaSpent` is not retired: a service that reads it keeps working. A
+spend through a bridge has a payer on another chain, which `GammaSpent` cannot name:
+it emits `GammaSpentV2` only. A service credits a hotkey from one of the two events,
+not from both.
 
 ### 3.6 The precompile (`0x815`)
 
@@ -539,7 +604,7 @@ decide. Only the gateway passes them.
 | `receipt(bridge, nonce)` | what the hub did with an order |
 | `nextOrder(bridge)` | the next nonce the hub takes |
 | `alphaRate(netuid)` | the live rate of an alpha token |
-| `creditsOf(netuid, service, payer)` | the credits bought for an address |
+| `creditsOf(netuid, service, chainId, payer)` | the credits bought for an address on a chain |
 
 `quote` runs the real route and discards the result. It is exact for the current
 block. Anyone can call it for a bridge that is enabled. It does a part of what
@@ -557,17 +622,25 @@ block. Anyone can call it for a bridge that is enabled. It does a part of what
 **On each spoke**
 
 - `Vault` (not upgradeable). It holds the USDC. A payer deposits here, so an approval
-  of USDC is only given to code that cannot change. The portal can do one thing at
-  the vault: release USDC, inside a rate limit that only the owner changes.
+  of USDC is only given to code that cannot change. A deposit takes no coin with the
+  call. `depositWithPermit` takes an EIP-2612 permit in place of an approval. The
+  portal can do one thing at the vault: release USDC, inside a rate limit that only
+  the owner changes.
 - `Portal` (UUPS, upgradeable). It holds no stablecoin and no tokens, and it takes no
   approvals. It numbers the orders, sends them, and carries out the hub's answers.
   Each answer is carried out one time. It takes an order only while it holds an order
   slot: while its next order is below the highest order limit that the hub has sent
-  (`orderLimit`, `orderSlots`). It holds only the answer fees, in the chain's coin,
-  until `sweepFees` sends them to their recipient.
-- `CanonicalTao` and `AlphaToken` (not upgradeable). Only the portal mints, when the
-  hub says so. Only a holder burns, by calling `sell` on the token. The portal cannot
-  take tokens from anyone.
+  (`orderLimit`, `orderSlots`). It keeps a copy of the limits of its chain and refuses
+  a deposit that does not fit before the vault takes the USDC (section 3.10). It
+  holds the coin that pays the transport for its orders (`transportFee`), and nothing
+  else. A payer can be a contract: nothing asks for a key.
+- `CanonicalTao`, `AlphaToken` and `BasketToken` (not upgradeable). Only the portal
+  mints, when the hub says so. Only a holder burns, by calling `sell` on the token.
+  The portal cannot take tokens from anyone. `AlphaToken` and `BasketToken` share
+  their code (`IndexToken`): a token whose number stands still and whose worth grows.
+- `TokenDeployer`, a library that the portal runs as its own code. It has the creation
+  code of the tokens, which the portal has no room for: a contract's code is at most
+  24,576 bytes.
 - `TimelockController` (OpenZeppelin). It owns the gateway, the portal and the vault's
   settings.
 
@@ -600,13 +673,38 @@ the hub's registry can list it. A name is fixed when the token is created.
 **What the alpha token shows.** `rate` is the rate that the hub reported with the last
 mint. `principalOf(holder)` is the alpha that the holder's tokens were worth when the
 holder got them. The swap page reads the live rate from the hub and shows "worth X
-alpha, +Y% since bought".
+alpha, +Y% since bought". A basket token shows the same, in TAO.
 
 ### 3.8 The transport
 
 Hyperlane carries the messages. The gateway and the portal each name their own
-security module. Zero selects the transport's default. A production deployment sets a
-multisig module with validators that the owner chooses.
+security module and their own hook. Zero selects the transport's default.
+
+**Signers.** The security module is `messageIdMultisigIsm`: a message is valid with
+the signatures of enough bridge signers over its id. Each validator node of Bittensor
+runs one bridge signer as a sidecar: a separate process, with a key of its own that is
+not one of the node's session keys. The key can be in a remote signer or a hardware
+module. A message needs the signatures of more than two thirds of the signers: with
+`n` signers the threshold is the smallest `m` with `3m > 2n`. Four signers need three.
+The set is fixed in the module: a new set is a new module, which the owner names. See
+[run a bridge signer](/docs/guides/bridge-signers).
+
+**Finality.** The two directions differ.
+
+- Bittensor to Base: a signer signs what Bittensor's Mailbox sent only at a block that
+  GRANDPA has finalized. A finalized block is not reverted.
+- Base to Bittensor: a signer does not wait for Ethereum to finalize the block of
+  Base. That takes about 15 minutes. It waits for the sequencer's block and a buffer
+  of 10 more blocks of Base, about 20 seconds. The buffer is the signer's
+  `reorgPeriod` for Base, and it can be set. What this risks: if Base reorganised
+  deeper than the buffer, the hub would have settled an order whose deposit is gone.
+  The limits of the chain bound that loss (section 3.10).
+
+**Relayers.** The protocol runs the relayers, at least two. A relayer delivers a
+message without a payment on the chain that it left (`gasPaymentEnforcement` is
+`none`) and pays the gas of the delivery from its own account. See
+[operate the bridge](/docs/guides/bridge-operations) for the accounts and how to fund
+them.
 
 The transport delivers a message at least one time, in any order. The rails do not
 depend on more:
@@ -620,9 +718,159 @@ depend on more:
 Both directions use the Solidity ABI encoding. The contracts never read SCALE.
 `precompiles/src/rails_wire.rs` is the only code that converts. An order is 12 words
 and has exactly one valid encoding: a field that its kind does not use must be zero.
-The first word is a version. The hub sends three kinds of message: a payment (11 words,
-the last one the order limit of its bridge), the registration of a token, and the
-order limit alone (3 words). The Rust and the Solidity tests share golden vectors.
+The first word is a version. The Rust and the Solidity tests share golden vectors.
+
+| Kind | Message of the hub | Words |
+| --- | --- | --- |
+| 1 | A payment or a refund. The last word is the order limit of its bridge | 11 |
+| 2 | Create the alpha token of a subnet | 6 and two strings |
+| 3 | The order limit alone | 3 |
+| 4 | The limits of the portal's chain, with a version that only rises | 9 |
+| 5 | The hourly rate of one subnet on the chain | 6 |
+| 6 | Reserved for lock-and-mint. The hub sends none, and a portal refuses it | 5 |
+| 7 | Create the token of a validator basket | 6 and two strings |
+
+An asset is `0` the stablecoin, `1` canonical TAO, `2` an alpha token with its netuid,
+`3` a basket token with the basket's id. A destination is `0` to `2` those tokens, `3`
+credits, `4` tUSD and `5` TAO at an account on Bittensor, `6` a basket token.
+
+### 3.10 The limits of a chain (`pallets/rails/src/limits.rs`)
+
+A bridge that is compromised must not be able to move more than a bounded amount in a
+bounded time. So each chain has limits in dollars, and the hub applies them to every
+message. They are on the hub because the hub is where value is created: a portal's own
+check protects the payer from a refund, and is not what bounds a loss.
+
+| Limit (`ChainLimits`) | First value | What it bounds |
+| --- | --- | --- |
+| `escrow_cap` | 50,000 dollars | The stablecoin that the chain's portals hold for the hub |
+| `per_message` | 2,000 dollars | One deposit, one sale, one payment from Bittensor |
+| `chain_hourly` | 5,000 dollars | All messages of the chain's bridges in one hour, for each direction |
+| `netuid_hourly` | 2,000 dollars | The messages that name one subnet in one hour, for each direction. Root can give one subnet its own rate |
+| `min_deposit` | 5 dollars | The least of one deposit. The protocol pays to carry it |
+| `basket_hourly` | 2,000 dollars | The messages that name one validator basket in one hour, for each direction |
+| `basket_cap` | 25,000 dollars | What the tokens of one basket on the chain are worth |
+
+- **Who sets them.** Root only: `Rails.set_bridge_limits(chain, limits)`, with the
+  event `BridgeLimitsSet`, and `Rails.set_bridge_netuid_limit` for one subnet. A chain
+  has the first values until root sets others.
+- **How the hub counts.** In dollars with 9 decimals: the stablecoin and tUSD at their
+  face, and TAO at the higher of the pool's time-weighted price and the oracle's
+  price. An order counts on the way in. If the hub pays on the spoke for it, it also
+  counts on the way out. A payment from Bittensor counts on the way out. A refund
+  counts as nothing: it returns what an order brought.
+- **A window.** An hourly rate is a window that refills linearly (`RateWindow`): what
+  a message uses of it comes back evenly over one hour. When root changes a rate, a
+  window keeps what it has admitted and gives it back at the slower of the two rates
+  until its next message. So a lower rate holds from the block that sets it.
+- **What a message that does not fit does.** An order is refunded in full. A payment
+  from Bittensor fails, and nothing moves.
+- **The portal's copy.** `set_bridge_limits` also queues a message for each portal of
+  the chain (kind 4). The portal keeps the newest by its version and refuses a deposit
+  that does not fit before the vault takes the USDC. The portal applies no limit above
+  its own **ceiling**, which only its owner moves, through the timelock. So neither
+  the hub nor a forged message can open the portal wider than the multisig decided.
+  The hub applies the cap of a basket alone: a portal cannot value a basket's shares.
+- **The escrow.** The hub counts what each chain's portals hold for it
+  (`RailsApi.chain_escrow`). The portal counts what was locked and not yet paid out,
+  and pays out no more than that.
+
+### 3.11 Validator baskets (`pallets/rails/src/baskets.rs`)
+
+A basket is the product for a holder who wants what a root staker earns.
+
+**What it holds.** An account that stakes TAO at a root validator keeps its TAO one
+for one: root has no pool. What the stake earns is a part of the validator's fund of
+subnet alpha, which the validator's root dividends build. A claim sells that part for
+TAO and stakes it. A basket holds such stake at up to 8 validators. Its account has no
+key and takes nothing.
+
+Child keys do not exist on root. So a basket cannot lend its stake through an index
+hotkey, as the vault of a subnet does. Its keyless account stakes at each validator
+directly, and that account does the work of the index hotkey: at most 8 validators, by
+a rule that nobody signs for, with no take.
+
+**Why the basket does not call `stake_into_basket`.** The chain has that call and
+`swap_basket`. `stake_into_basket` buys a copy of what a validator's fund holds: up to
+256 subnet positions, with one swap for each. An order across 8 validators could not
+settle in one bounded step. The positions that it buys earn no root dividends, and no
+call pays a part of them out. `swap_basket` is the validator's own trade, signed by
+the validator's coldkey. A basket of the rails holds what a root staker holds, and
+claims with the chain's own claim (`claim_root_with_hotkey`), as its keyless account.
+
+| Step | What the hub does |
+| --- | --- |
+| A purchase | Stakes the TAO so that each validator comes to its weight, the one that is furthest below first, within each validator's caps. Mints shares |
+| A sale | Burns the shares. Pays from what is idle in the basket's account first. Unstakes the rest from every validator in proportion to the stake there. Pays TAO, tUSD or the stablecoin, with the order's minimum |
+| A harvest (`Rails.harvest_basket`, anyone) | Claims what the stake earned at one validator. The claim stakes it there |
+| A rebalance (`Rails.rebalance_basket`, anyone, once in a basket period) | Puts due weights in force. Moves stake from validators above their weight to those below. Stakes what is idle |
+
+**The index.** A share is worth what the basket holds divided by its shares, with the
+virtual shares of every vault of the rails. The number of shares stands still, so a
+share is worth more TAO over time. The token does not rebase.
+
+**Yield enters the index over one basket period.** Yield reaches the stake only when
+someone harvests it. If the index rose at a harvest at once, a buyer could come just
+before a harvest and leave just after, with a part of what the earlier holders earned.
+So what a harvest adds is locked, and enters the index evenly over one basket period:
+one day.
+
+**The hub measures; it does not trust.** A stake or an unstake on the chain is not
+exact. Staking keeps the existential deposit in the account that pays, once. An
+unstake that leaves less than the smallest nomination at a validator pays that rest
+out too (0.02 TAO on mainnet). So the hub reads what the basket holds before and after
+each step and counts the difference. What the basket holds is the stake at its
+validators and the TAO in its account above the existential deposit. A sale is paid
+exactly what its shares are worth. What an unstake frees beyond that stays in the
+basket's account, counts for the shares, pays the next sale first, and is staked at
+the next rebalance. A gift of stake or of TAO to the basket's account raises the
+index: it is a gift to the holders.
+
+**A basket whose stake moved takes no order.** Stake on root does not move by itself.
+But a validator that swaps its hotkey takes all stake to the new hotkey. The basket
+does not list that hotkey, so its shares would be priced without that stake: a buyer
+would get them too cheap. The hub keeps what it left staked (`booked`). If the
+validators hold less, the basket takes no order, harvest or rebalance
+(`BasketImpaired`), and orders are refunded. Root lists the hotkey that holds the
+stake, the weights wait out their delay, and a rebalance puts them in force. Then the
+basket trades again, and a share is worth what it was.
+
+**Weights and caps.** Each validator has a weight, and two caps: the largest part of
+the basket's stake that may be there, and the most TAO. The caps bound what a purchase
+or a rebalance puts at a validator. They never force stake out. A purchase that the
+caps leave no room for is refunded. Root sets the validators, weights and caps
+(`Rails.set_basket_weights`). They come into force no sooner than 48 hours later, at a
+rebalance. A validator that leaves gets the weight zero: its stake moves out, and it
+leaves the list when it holds nothing. The list never drops a validator that holds
+stake.
+
+**The rebalance.** At most once in a basket period, by anyone. It fails as a whole if
+it would lose more than 0.5% of what it moves. On root a move loses nothing. The limit
+holds if that ever changes.
+
+**Caps of the product.** Each basket has a cap in TAO (`Rails.set_basket_cap`). Each
+chain has an hourly rate for each basket and a cap on what the chain has outstanding
+of one basket, in the limits of the chain (`set_bridge_limits`).
+
+**The hold on root stake.** The chain can make root stake wait before it leaves
+(`RootStakeUnlockInterval`). It is zero on mainnet now. If governance sets it, a sale
+or a rebalance fails while the stake at a validator is inside the hold, and the order
+is refunded. Anyone can then keep a basket's stake inside the hold with small gifts of
+stake. A basket needs an exemption or a queue of unstakes before that value is set.
+
+### 3.12 Reserved for lock-and-mint
+
+Lock-and-mint would let a holder lock gamma on Bittensor and hold a wrapped gamma
+token on another chain. It is not built. Three places are reserved, so that a later
+version adds it without moving anything:
+
+- the call `Rails.bridge_lock_gamma`, at call index 20. It fails with
+  `LockAndMintDisabled`;
+- the message kind 6 (`MintGamma`). The hub sends none, and a portal refuses it;
+- the place of the wrapped gamma tokens in the portal (`wrappedGamma`), which nothing
+  sets, and `BridgeEscrow` on the hub, which holds nothing.
+
+The shape of that token and its unlock are not decided.
 
 ## 4. Flows
 
@@ -655,9 +903,22 @@ On the local rig this takes about 10 seconds.
 
 ### Buy credits
 
-Steps 1 to 4 are the same. Then the hub buys TAO, pays for the gamma from the
-subnet's vault account, and records the credit. The gateway emits `CreditsPurchased`.
-No message returns to the spoke.
+Steps 1 to 4 are the same. Then, in the same dispatch, the hub mints tUSD, buys TAO,
+buys and burns the subnet's alpha from the subnet's vault account, and spends the
+gamma at the service for the payer's address on its chain. The gateway emits
+`CreditsPurchased`. No message returns to the spoke. If a step fails, all of them are
+undone, and the answer is a refund: the vault releases the USDC to the payer.
+
+### Buy and sell a validator basket
+
+1. The payer deposits with the basket as the destination. The portal checks the limits
+   of its chain, the basket's hourly rate among them.
+2. The hub mints tUSD, buys TAO in the canonical pool, stakes it on root at the
+   basket's validators by their weights, and counts the new shares.
+3. The portal mints the basket's token to the payer.
+4. To sell, the holder calls `sell` on the token. The hub unstakes the shares' part
+   from every validator and pays TAO, tUSD or the stablecoin. If it would pay less
+   than the order's minimum, the portal mints the tokens back.
 
 ### A refund
 
@@ -715,8 +976,11 @@ refund. The vault releases the same USDC to the payer. The receipt names the rea
 | Pool fee | 0.3%, from 0.05% to 1% | root |
 | Pool swap limit | 2% of the reserve | root |
 | Pool flow limit | 20% of the reserve per 300 blocks | root |
+| Limits of a chain (hub): escrow, one message, hourly rates, least deposit, basket cap | 50,000 / 2,000 / 5,000 / 2,000 / 5 / 25,000 dollars | root |
+| The portal's ceiling for the hub's limits (spoke) | set at deployment, no default | the timelock |
+| Cap of a basket, its validators, weights and caps (hub) | set when opened. New weights wait 48 hours | root |
 | Vault release limit (spoke) | set at deployment | the timelock |
-| Answer fee of an order (spoke) | set at deployment, no default | the timelock |
+| Coin at the portal for the transport's charge (spoke) | none until someone pays in | anyone pays in, the timelock takes back |
 | Message reserve and ceiling of a bridge (hub) | not set: the bridge takes no order | root |
 | Route of a bridge (hub) | set when the bridge is added | nobody, after that |
 | TAO in the message account of a bridge (hub) | none until someone pays in | anyone pays in |
@@ -742,6 +1006,10 @@ refund. The vault releases the same USDC to the payer. The receipt names the rea
 - Each contract's owner is a timelock with a delay of 48 hours. A multisig proposes
   and executes through it. Each contract has a guardian that can only pause.
 - The vault and the tokens cannot be upgraded.
+- The bridge signers decide which messages are authentic: more than two thirds of
+  them. Each validator node operator holds one signer key.
+- The relayers and the keeper decide nothing. They hold only gas.
+- Nobody holds a key of a vault, a basket or an index hotkey: those accounts have none.
 
 Jacob holds the multisig and the guardian keys at the start.
 
@@ -803,8 +1071,8 @@ Jacob holds the multisig and the guardian keys at the start.
     header until the rails are live. In local mode it has a faucet and a test
     account.
 23. **Each payment pays for its message, and the hub sets the TAO for a message aside
-    before it takes the order.** An order pays an answer fee on the spoke. An exit
-    pays the reserve on the hub. Each bridge has its own account on the hub, which
+    before it takes the order.** An order paid an answer fee on the spoke, until
+    decision 46 took that fee away. An exit pays the reserve on the hub. Each bridge has its own account on the hub, which
     always holds the reserve for each message that has not left and for each order
     slot that is out. The hub pays the transport's charge from it. Without this,
     refunds could use up the TAO that pays for the answers of other payers and other
@@ -817,7 +1085,9 @@ Jacob holds the multisig and the guardian keys at the start.
     what it owes each address, and anyone can have it paid as the allowance refills.
     The other choice was to refuse a deposit that could later exceed the limit. But
     the hub cannot know at deposit time what a later sale will pay.
-27. **The answer fee has no default at deployment.** The deployer must decide it.
+27. **The answer fee had no default at deployment.** Decision 46 took the fee away. The
+    portal's ceiling for the hub's limits has no default now: the deployer must decide
+    it.
 28. **No contract catches a failed call.** The first build sent the answers in the
     order's transaction, and caught a failed hand-over so that the order still
     settled. But a transaction with too little gas for the hand-over then succeeds,
@@ -863,9 +1133,8 @@ Jacob holds the multisig and the guardian keys at the start.
     every new order out. Now only the messages in the queue and the order slots count.
     A deferred message is bounded by its reserve: the account of the bridge holds one
     for each.
-37. **The portal takes an order only with a slot.** The answer fee is paid on the
-    spoke, and the TAO for the answer is on the hub. An operator has to carry the one
-    to the other. Earlier builds let the spoke take orders at all times. If the hub's
+37. **The portal takes an order only with a slot.** The TAO for the answer is on the
+    hub, and an operator has to pay it in. Earlier builds let the spoke take orders at all times. If the hub's
     account then ran out, or its messages did not leave, an order waited at the
     transport with its funds locked on the spoke. One build refunded such orders on
     the hub, but a refund is a message too and needs the same TAO. Now the hub sets
@@ -898,9 +1167,7 @@ Jacob holds the multisig and the guardian keys at the start.
     open at any time, and the caller pays for its message into the bridge's account.
     The price is the bridge's ceiling, the most that the hub pays the transport for
     one message, and not the reserve as for an exit: an exit moves funds, and this
-    message moves none, so it must not be able to cost the account anything. The
-    operator, who collects the answer fees on the spoke, loses nothing: the account
-    is the one that those fees fill.
+    message moves none, so it must not be able to cost the account anything.
 41. **The idle step for index hotkeys has benchmarks, and is charged with time and
     proof.** The first build checked the block's room against a count of reads and
     writes. That weight has no storage proof, so the step could start with no proof
@@ -972,6 +1239,57 @@ Jacob holds the multisig and the guardian keys at the start.
     `Rails.set_message_reserve` refuses zero (`ZeroReserve`), so every message that
     waits has TAO behind it, and who asks for a message of the limit always pays.
 
+### Decisions of 2 December (the multichain bridge)
+
+The owner decided these. Where the draft of the standard says otherwise, the decision
+holds.
+
+46. **The protocol pays for the transport, in both directions.** A payer needs USDC
+    and the gas of its own transaction. A deposit takes no coin, and pays no interchain
+    gas paymaster. The portal pays the transport's charge for an order from coin that
+    the protocol keeps at it. The protocol's relayers ask no payment and pay the gas of
+    each delivery, a refund's too. The answer fee of decisions 23, 27 and 37 is gone.
+    What stops a payer from wasting the protocol's gas is the least deposit, in the
+    limits of the chain.
+47. **Limits in dollars for each chain, on the hub.** An escrow cap, a limit for one
+    message, hourly rates for the chain, for each subnet and for each basket, with
+    windows that refill linearly. Only root sets them, and the change goes to the
+    portal in a message. The portal applies them under a ceiling that only its
+    multisig and timelock move. The first values are tight (section 3.10).
+48. **Credits are pushed, in one dispatch.** The deposit becomes credit at the service
+    for the payer in one call on Bittensor. Nothing rests in a deposit in between. No
+    service pulls from a payer, and no spender of that kind exists.
+49. **A payer is a chain and an address.** Contract wallets pay from the start. The
+    chain id is in the storage key and in the event, never the bare address. A
+    service verifies a contract wallet with ERC-1271 on the payer's chain, and with
+    EIP-6492 before the wallet is deployed.
+50. **`GammaSpent` stays.** A spend by a hotkey emits `GammaSpent` and `GammaSpentV2`,
+    with no plan to remove either. A spend through a bridge emits `GammaSpentV2` only.
+51. **One bridge signer for each validator node, and more than two thirds of them.**
+    The signer is a sidecar with a key of its own. The module is
+    `messageIdMultisigIsm`.
+52. **Bittensor to Base waits for GRANDPA. Base to Bittensor waits 10 blocks of Base,**
+    and not for Ethereum. The buffer can be set.
+53. **Lock-and-mint is not built.** Its call, its kind of message and the place of its
+    token are reserved and refuse. The shape of the token and the unlock are not
+    decided.
+54. **A paused hub sends no refund.** A pause is for the case that something is wrong
+    with the messages. So a paused hub takes no order and queues no message. The order
+    stays with the transport. When root resumes, the hub settles it, or refunds it if
+    its deadline has passed. A pool or a subnet that is switched off is another case:
+    the hub takes the order and refunds it at once.
+55. **A basket stakes TAO on root, and claims with the chain's claim.** Section 3.11
+    says why it does not call `stake_into_basket`. The basket's keyless account takes
+    the place of an index hotkey, because root has no child keys.
+56. **Yield enters a basket's index over one day.** The other choice was to raise the
+    index at each harvest. Then the timing of a harvest could move value between
+    holders.
+57. **The hub measures what a basket holds.** It does not assume that a stake or an
+    unstake moved the amount that it asked for. Whatever is in the basket's account
+    counts for the shares.
+58. **A basket whose stake moved stops.** The other choice was to go on with a lower
+    index. Then a validator that swapped its hotkey could buy shares too cheap.
+
 ## 9. Room for what is not built
 
 - **`add_stake_for`.** An order would name a hotkey and a coldkey on Bittensor, and the
@@ -980,8 +1298,9 @@ Jacob holds the multisig and the guardian keys at the start.
   (`RailsStaking`) gets one more function. Nothing else changes.
 - **More spokes.** A spoke is a bridge id, a portal and a vault. The hub's limits are
   per bridge already.
-- **A validator basket token and a gamma token.** Each is one more asset kind in the
-  order and in the registry.
+- **A gamma token.** Section 3.12 lists what is reserved for it.
+- **A second chain.** The limits are per chain already, and the nonces, the queue and
+  the escrow per bridge. A payer on another chain has that chain's id.
 
 ## 10. Run it
 
@@ -1006,15 +1325,21 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
   index opens above 256 or before there is a value (decision 44).
 - Decide the fee baselines for the new calls.
 - Finish an external audit.
-- Choose the validators of the security modules and deploy the modules.
+- Have each validator node operator run a bridge signer and announce it. Deploy the
+  security modules with that set and a threshold above two thirds.
+- Run at least two relayers and fund their accounts on both chains. Send the portal
+  the coin for the transport's charge.
+- Set the limits of each chain and the portal's ceiling. Decide the least deposit from
+  what one delivery costs.
+- For each basket: choose the validators, weights and caps, and the basket's cap.
+  Check `RootStakeUnlockInterval` (section 3.11).
 - Deploy the timelocks, the gateway, the vault and the portal, and transfer nothing to
   a plain account.
 - Set the caps low at the start. Enable the bridge, then the pool.
 - For each bridge, set the reserve on the hub above the transport's charge for one
-  message, the ceiling above the highest charge that the hub should pay without
-  anyone's decision, and the answer fee on the spoke to at least the worth of the
-  charge. Pay into the account of the bridge before the bridge is enabled: the
-  reserves for the order slots, and TAO to spare for the charges themselves.
+  message, and the ceiling above the highest charge that the hub should pay without
+  anyone's decision. Pay into the account of the bridge before the bridge is enabled:
+  the reserves for the order slots, and TAO to spare for the charges themselves.
 - For each bridge, set the order slots (`Rails.set_max_order_slots`) and have the hub
   send the order limit (`Rails.grant_slots`, which costs the caller the bridge's
   ceiling). The portal takes no order before the limit arrives.
@@ -1028,6 +1353,6 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
   the head of a queue. The keeper's account needs TAO for that: the bridge's ceiling
   for each message of the limit that it asks for. Watch what
   the keeper reports: deferred messages, and a message that the gateway cannot hand
-  over. Section 11 of `AUDIT.md` says who acts on each. Pay the answer fees into the
-  account of their bridge (`Rails.fund_messages`). Do not send TAO to the gateway
-  contract: it pays for no message.
+  over. Section 11 of `AUDIT.md` says who acts on each. Keep the account of each
+  bridge funded (`Rails.fund_messages`). Do not send TAO to the gateway contract: it
+  pays for no message.
