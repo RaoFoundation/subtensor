@@ -105,7 +105,7 @@ _THEME = Theme(
 )
 
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
-_URL_RE = re.compile(r"https?://[^\s)\]]+")
+_URL_RE = re.compile(r"https?://[^\s)\]\x00-\x1f\x7f]+")
 
 # An ss58 address embedded in a larger string (generic substrate addresses
 # start with '5'; base58 alphabet, no 0/O/I/l).
@@ -114,12 +114,14 @@ _SS58_RE = re.compile(r"\b5[1-9A-HJ-NP-Za-km-z]{45,49}\b")
 # A netuid reference in prose ("netuid 4", "subnet 4"), optionally already
 # carrying its name ("netuid 4 (Targon)"). The id + name span gets hyperlinked
 # to the subnet's explorer page.
-_NETUID_REF_RE = re.compile(r"\b(?:netuid|subnet)\s+(?P<id>\d+)(?:\s+\((?P<name>[^()]{1,64})\))?")
+_NETUID_REF_RE = re.compile(
+    r"\b(?:netuid|subnet)\s+(?P<id>\d{1,10})(?:\s+\((?P<name>[^()]{1,64})\))?"
+)
 
 # A bare netuid reference eligible for a name rewrite: not already carrying a
 # parenthetical and not itself parenthesized ("alpha (netuid 4)"), so rewriting
 # is idempotent and never nests parens.
-_NETUID_BARE_RE = re.compile(r"\b(netuid|subnet)\s+(\d+)\b(?!\s*[()])")
+_NETUID_BARE_RE = re.compile(r"\b(netuid|subnet)\s+(\d{1,10})\b(?!\s*[()])")
 
 # A formatted non-TAO balance string ("1,234.567890123ז", "1.000000000α₃₁",
 # "1.000000000 "): captures the numeric prefix and trailing currency unit so
@@ -368,7 +370,10 @@ class Output:
         # rendering. Seeded from the on-disk cache so prompts that run before
         # any connection still carry names; refreshed via update_subnet_names
         # whenever a command connects (AppContext.run).
-        self.subnet_names: dict[int, str] = cfg.load_subnet_names(network) if network else {}
+        self.subnet_names: dict[int, str] = {
+            int(k): _single_line_text(v)
+            for k, v in (cfg.load_subnet_names(network) if network else {}).items()
+        }
         self.subnet_names.setdefault(0, "root")
         # netuid -> chain-registered token symbol, for rendering amounts and
         # the canonical netuid text. Seeded from the on-disk cache (same
@@ -401,12 +406,13 @@ class Output:
 
     def update_subnet_names(self, names: dict[int, str]) -> None:
         """Install freshly fetched subnet names and persist them to the cache."""
-        self.subnet_names.update(names)
+        sanitized = {int(k): _single_line_text(v) for k, v in names.items()}
+        self.subnet_names.update(sanitized)
         self.subnet_names.setdefault(0, "root")
         if self.network:
             # the cache is cosmetic; never fail a command over it
             with contextlib.suppress(OSError):
-                cfg.save_subnet_names(self.network, names)
+                cfg.save_subnet_names(self.network, sanitized)
 
     def update_token_symbols(self, symbols: dict[int, str]) -> None:
         """Install the connected chain's token symbols (disk persistence is the
@@ -470,10 +476,13 @@ class Output:
             out.append(f" ({name})", style=f"{name_style} link {url}" if url else name_style)
         return out
 
-    def _linked_text(self, value: str, style: str, kind: Optional[str] = None) -> Text:
+    def _linked_text(
+        self, value: str, style: str, kind: Optional[str] = None, *, link_urls: bool = True
+    ) -> Text:
         """Text for ``value`` with any embedded ss58 spans, netuid references,
-        and URLs hyperlinked. ``kind`` forces hotkey/coldkey; otherwise each
-        address's registered kind is used (unregistered addresses stay plain)."""
+        and (when ``link_urls`` is True) URLs hyperlinked. ``kind`` forces
+        hotkey/coldkey; otherwise each address's registered kind is used
+        (unregistered addresses stay plain)."""
         spans: list[tuple[int, int, str]] = []
         for match in _SS58_RE.finditer(value):
             url = self.account_url(match.group(0), kind)
@@ -484,10 +493,11 @@ class Output:
             if url:
                 # Link the "4 (Targon)" span, not the "netuid"/"subnet" word.
                 spans.append((match.start("id"), match.end(), url))
-        for match in _URL_RE.finditer(value):
-            # A literal URL links to itself (OSC-8), so it stays clickable
-            # even when column padding or wrapping breaks plain detection.
-            spans.append((match.start(), match.end(), match.group(0)))
+        if link_urls:
+            for match in _URL_RE.finditer(value):
+                # A literal URL links to itself (OSC-8), so it stays clickable
+                # even when column padding or wrapping breaks plain detection.
+                spans.append((match.start(), match.end(), match.group(0)))
         spans.sort()
         out = Text()
         pos = 0
@@ -515,7 +525,7 @@ class Output:
             name = self.subnet_names.get(int(match.group(2)))
             if not name:
                 return match.group(0)
-            return f"{match.group(1)} {match.group(2)} ({name})"
+            return f"{match.group(1)} {match.group(2)} ({_single_line_text(name)})"
 
         return _NETUID_BARE_RE.sub(_named, text)
 
@@ -852,9 +862,11 @@ class Output:
         copy targets; a mid-value wrap breaks copy-paste and the alignment)."""
         self._out.print(kv_line(key, width, content, key_style=key_style), soft_wrap=True)
 
-    def _print_title(self, title: str) -> None:
+    def _print_title(self, title: str, *, link_urls: bool = True) -> None:
         """Section title with netuid references named and hyperlinked."""
-        self._out.print(self._linked_text(self.with_subnets(title), STYLE_TITLE))
+        self._out.print(
+            self._linked_text(self.with_subnets(title), STYLE_TITLE, link_urls=link_urls)
+        )
 
     def detail(
         self,
@@ -863,6 +875,7 @@ class Output:
         json_fields: Optional[dict[str, Any]] = None,
         *,
         docs: Optional[list[str]] = None,
+        link_urls: bool = True,
     ) -> None:
         """A single record as key/value pairs (human) or an object (json).
 
@@ -874,11 +887,11 @@ class Output:
             self._json(json_fields if json_fields is not None else fields)
             return
         if title:
-            self._print_title(title)
+            self._print_title(title, link_urls=link_urls)
         if not fields:
             self._out.print("  [dim]none[/dim]")
             return
-        self._print_fields(fields)
+        self._print_fields(fields, link_urls=link_urls)
         if docs:
             self._out.print()
             for url in docs:
@@ -1017,7 +1030,9 @@ class Output:
                 display[f"{role} {label}" if role else label] = address_value
         self.detail(title, display, docs=docs)
 
-    def _print_fields(self, fields: dict[str, Any], indent: int = 2) -> None:
+    def _print_fields(
+        self, fields: dict[str, Any], indent: int = 2, *, link_urls: bool = True
+    ) -> None:
         """Aligned key/value block: dim keys, values colored by semantic role.
 
         Structured values stay legible instead of printing as raw reprs: dict
@@ -1039,12 +1054,14 @@ class Output:
                 continue
             if isinstance(value, dict):
                 self._out.print(line)
-                self._print_fields(value, indent + 2)
+                self._print_fields(value, indent + 2, link_urls=link_urls)
                 continue
             if isinstance(value, list) and all(isinstance(item, dict) for item in value):
                 self._out.print(line)
                 for item in value:
-                    self._out.print(self._record_line(item, indent + 2), soft_wrap=True)
+                    self._out.print(
+                        self._record_line(item, indent + 2, link_urls=link_urls), soft_wrap=True
+                    )
                 continue
             line.append("  ")
             if isinstance(value, list):
@@ -1060,11 +1077,12 @@ class Output:
                         str(value),
                         _value_style(label, value),
                         _address_kind_for_key(label),
+                        link_urls=link_urls,
                     )
                 )
             self._out.print(line, soft_wrap=True)
 
-    def _record_line(self, record: dict[str, Any], indent: int) -> Text:
+    def _record_line(self, record: dict[str, Any], indent: int, *, link_urls: bool = True) -> Text:
         """One record as a compact ``key value  key value`` line (list items
         inside a detail block, e.g. proxies or stake positions)."""
         line = Text(" " * indent, overflow="ignore", no_wrap=True)
@@ -1075,7 +1093,10 @@ class Output:
             line.append(f"{label} ", style=STYLE_KEY)
             line.append_text(
                 self._linked_text(
-                    str(value), _value_style(label, value), _address_kind_for_key(label)
+                    str(value),
+                    _value_style(label, value),
+                    _address_kind_for_key(label),
+                    link_urls=link_urls,
                 )
             )
         return line
@@ -1238,25 +1259,40 @@ class Output:
         *,
         right_align: Optional[set[int]] = None,
         footer: Optional[str] = None,
+        link_urls: bool = True,
     ) -> None:
         """Borderless aligned columns (gh-style list) — same JSON contract as
         ``table``. ``right_align`` holds column indices (amounts and counts);
         ``footer`` is a human-only summary line (rich markup allowed).
-        Lines never wrap; put the most clippable column last.
+        Cells may be pre-rendered Rich ``Text`` objects (which keep their own
+        spans without re-running URL linkification). Lines never wrap; put the
+        most clippable column last.
         """
         if self.json_mode:
             self._json(
-                records if records is not None else [dict(zip(columns, row)) for row in rows]
+                records
+                if records is not None
+                else [
+                    dict(zip(columns, [c.plain if isinstance(c, Text) else c for c in row]))
+                    for row in rows
+                ]
             )
             return
-        self._print_title(title)
+        self._print_title(title, link_urls=link_urls)
         if not rows:
             self._out.print("  [dim]none[/dim]")
             return
         right_align = right_align or set()
-        cells = [[_single_line_text(str(cell), escape_bidi=False) for cell in row] for row in rows]
+        cells: list[list[Any]] = [
+            [cell if isinstance(cell, Text) else _single_line_text(str(cell)) for cell in row]
+            for row in rows
+        ]
+
+        def _width(cell: Any) -> int:
+            return cell.cell_len if isinstance(cell, Text) else cell_len(cell)
+
         widths = [
-            max(cell_len(columns[i]), max(cell_len(row[i]) for row in cells))
+            max(cell_len(columns[i]), max(_width(row[i]) for row in cells))
             for i in range(len(columns))
         ]
         self._out.print()
@@ -1267,12 +1303,22 @@ class Output:
             header.append("  ")
         self._out.print(header, soft_wrap=True)
         for row in cells:
+            plain_row = [c.plain if isinstance(c, Text) else c for c in row]
             line = Text("  ", overflow="ignore", no_wrap=True)
             for i, cell in enumerate(row):
-                pad = " " * (widths[i] - cell_len(cell))
+                pad = " " * (widths[i] - _width(cell))
+                if isinstance(cell, Text):
+                    if i in right_align:
+                        line.append(pad)
+                        line.append_text(cell)
+                    else:
+                        line.append_text(cell)
+                        line.append(pad)
+                    line.append("  ")
+                    continue
                 padded = f"{pad}{cell}" if i in right_align else f"{cell}{pad}"
                 style = _value_style(columns[i], cell)
-                name_url = self._row_name_url(columns, row, i)
+                name_url = self._row_name_url(columns, plain_row, i)
                 if name_url:
                     # Link the visible name only, not the alignment padding.
                     link_style = f"{style} link {name_url}" if style else f"link {name_url}"
@@ -1284,7 +1330,9 @@ class Output:
                         line.append(pad, style=style)
                 else:
                     line.append_text(
-                        self._linked_text(padded, style, _address_kind_for_key(columns[i]))
+                        self._linked_text(
+                            padded, style, _address_kind_for_key(columns[i]), link_urls=link_urls
+                        )
                     )
                 line.append("  ")
             self._out.print(line, soft_wrap=True)
@@ -1444,7 +1492,7 @@ class Output:
         symbol_width = max((cell_len(symbol) for symbol in symbols), default=0)
         tails = []
         for row, symbol in zip(rows, symbols):
-            tail = Text(symbol, style="dim")
+            tail = Text(_bidi_isolate(symbol), style="dim")
             url = self.subnet_url(int(row["netuid"]))
             if url and not self.hyperlinks:
                 tail.append(" " * (symbol_width - cell_len(symbol) + 2))
@@ -1623,7 +1671,7 @@ class Output:
             if group.get("note"):
                 label.append(f"  {group['note']}", style="dim italic")
             label.append("\n")
-            label.append(group_stake.rjust(width))
+            label.append(" " * (width - cell_len(group_stake)) + group_stake)
             label.append("  ")
             label.append(str(group["value"]))
             if group.get("availability_note"):
@@ -1634,7 +1682,7 @@ class Output:
             branch = root.add(label)
             for position, pos_stake in zip(group.get("positions", []), position_stakes):
                 leaf = Text(overflow="ignore", no_wrap=True)
-                leaf.append(pos_stake.rjust(width), style="dim")
+                leaf.append(" " * (width - cell_len(pos_stake)) + pos_stake, style="dim")
                 leaf.append("  ")
                 if position.get("named"):
                     label_style = STYLE_NAME

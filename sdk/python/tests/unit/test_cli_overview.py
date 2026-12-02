@@ -536,3 +536,29 @@ def test_overview_keeps_multiline_and_control_subnet_names_inside_cells(seeded, 
     assert "\u202e" not in first
     assert "5 (Café 日本語)" in second
     assert not any(line.lstrip().startswith("99") for line in lines)
+
+
+def test_overview_does_not_turn_subnet_name_urls_into_osc8_links(seeded, monkeypatch):
+    from bittensor.cli.output import Output
+
+    monkeypatch.setattr(
+        "bittensor.config.load_subnet_names",
+        lambda _network: {1: "Phish https://evil.example/claim"},
+    )
+    monkeypatch.setattr("bittensor.config.load_token_symbols", lambda _network: {1: "ז"})
+    links: list[str] = []
+    orig_linked = Output._linked_text
+
+    def spy_linked(self, *args, **kwargs):
+        rendered = orig_linked(self, *args, **kwargs)
+        for span in rendered.spans:
+            if isinstance(span.style, str) and "link " in span.style:
+                links.append(span.style)
+        return rendered
+
+    monkeypatch.setattr(Output, "_linked_text", spy_linked)
+    result = invoke("overview")
+    assert result.exit_code == 0, result.output
+    assert not any("evil.example" in link for link in links)
+    data_row = next(line for line in result.output.splitlines() if "Phish" in line)
+    assert "\u200e\u2068ז\u2069\u200e" in data_row

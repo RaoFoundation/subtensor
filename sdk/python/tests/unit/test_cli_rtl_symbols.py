@@ -464,3 +464,81 @@ def test_conviction_list_and_metagraph_isolate_rtl_balance_units(capsys):
     meta_lines = capsys.readouterr().out.splitlines()
     metric_line = next(line for line in meta_lines if "emission" in line)
     assert "\u200e1,234.567890123ז\u200e  emission \u200e1.500000000ז\u200e" in metric_line
+
+
+def test_subnet_list_isolates_rtl_symbol_and_stake_list_aligns_by_cell_width(capsys):
+    out = output()
+    out.subnet_list(
+        "subnets",
+        [
+            {
+                "netuid": 31,
+                "state": "active",
+                "pool_emission": "1.23%",
+                "price": "0.004700000",
+                "emission": "10.00",
+                "flow": "+1.00",
+                "burn": "0.10",
+            }
+        ],
+        [],
+    )
+    subnet_lines = capsys.readouterr().out.splitlines()
+    row = next(line for line in subnet_lines if "rec4ll" in line)
+    assert "\u200e\u2068ז\u2069\u200e" in row
+
+    out.stake_list(
+        "stake",
+        [
+            {
+                "wallet": "cold_a",
+                "netuid": 31,
+                "stake": Balance(1_234_567_890_123, 31, "ז"),
+                "value": Balance(5_802_469_083, 0),
+                "positions": [
+                    {
+                        "stake": Balance(1_234_567_890_123, 31, "ז"),
+                        "value": Balance(5_802_469_083, 0),
+                        "hotkey": ALICE_HOT,
+                        "label": "val",
+                        "named": True,
+                        "identity": False,
+                    }
+                ],
+            },
+            {
+                "wallet": "cold_b",
+                "netuid": 5,
+                "stake": Balance(1_234_567_890_123, 5, "ε"),
+                "value": Balance(5_802_469_083, 0),
+                "positions": [
+                    {
+                        "stake": Balance(1_234_567_890_123, 5, "ε"),
+                        "value": Balance(5_802_469_083, 0),
+                        "hotkey": ALICE_HOT,
+                        "label": "val",
+                        "named": True,
+                        "identity": False,
+                    }
+                ],
+            },
+        ],
+        [],
+        Balance(11_604_938_166, 0),
+    )
+    stake_lines = capsys.readouterr().out.splitlines()
+    leaf_a, leaf_b = (line for line in stake_lines if "val" in line)
+    assert cell_len(leaf_a.split("val")[0]) == cell_len(leaf_b.split("val")[0])
+
+
+def test_output_with_subnets_bounds_digits_sanitizes_names_and_url_re_blocks_controls():
+    from bittensor.cli.output import _URL_RE
+
+    out = Output(json_mode=False)
+    out.update_subnet_names({1: "Evil\x1b[31m\nName"})
+    assert out.with_subnets("netuid 1") == "netuid 1 (Evil\\x1b[31m\\nName)"
+    huge = "netuid " + ("9" * 4301)
+    assert out.with_subnets(huge) == huge
+    assert out._linked_text(huge, "").plain == huge
+    match = _URL_RE.search("https://example.com/ok\x07\x1b[31m")
+    assert match is not None and match.group(0) == "https://example.com/ok"

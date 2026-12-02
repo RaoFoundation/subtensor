@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Optional, TypedDict
 
 import typer
+from rich.text import Text
 
 from ... import config as cfg
 from ... import macos_password, wallets
@@ -61,7 +62,7 @@ from ..helpers import (
     wallet_overview_rows,
     wallet_registration_rows,
 )
-from ..output import _single_line_text
+from ..output import _bidi_isolate
 from ..prompt import PromptSpec, confirm_wallet, fill_missing, interactive
 from ..secrets import copy_secret_to_clipboard, warn_argv_secrets
 from ..stake_picker import dest_account_spec
@@ -1944,18 +1945,17 @@ def neuron_overview(
         out.classify_address(hotkey["hotkey"], "hotkey")
         if hotkey["name"]:
             out.name_address(hotkey["hotkey"], hotkey["name"])
-        # The subnet labels the first row of its group only. On-chain subnet
-        # names are untrusted, so normalize them to single-line terminal text.
-        raw_name = out.subnet_names.get(subnet)
-        name = _single_line_text(raw_name) if raw_name else None
-        label = "" if subnet == previous else (f"{subnet} ({name})" if name else str(subnet))
+        # The subnet labels the first row of its group only. Pass Rich Text
+        # directly so on-chain subnet names keep explorer links without
+        # triggering automatic OSC-8 external URL linkification.
+        label: object = "" if subnet == previous else out.subnet_text(subnet, symbol=False)
         previous = subnet
         cells: list[object] = [
             label,
             uid,
             hotkey["name"] or f"{hotkey['hotkey'][:8]}…",
             *_neuron_cells(slot),
-            out.unit(subnet),
+            Text(_bidi_isolate(out.unit(subnet)), style="dim"),
         ]
         if every_wallet:
             cells.insert(2, wallet_name)
