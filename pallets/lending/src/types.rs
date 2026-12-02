@@ -31,9 +31,10 @@ pub enum Side {
     Long,
 }
 
-/// Interest accrual of one position. Every scheduled charge and every touch (top-up, close)
-/// accrues the position to the current block before it reads or moves collateral.
-#[freeze_struct("fb28df939ed572b1")]
+/// Interest accrual of one short. Every scheduled charge, and every end of the short (a
+/// close, an expiry, a settlement), accrues it to the current block before it reads or moves
+/// collateral.
+#[freeze_struct("24c5a443366d8159")]
 #[derive(
     Clone,
     Copy,
@@ -163,9 +164,10 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     }
 }
 
-/// Interest accrual of one long. Every scheduled charge and every touch that settles
-/// interest (an interest top-up, a close) accrues the long to the current block.
-#[freeze_struct("a0c184dbd453638c")]
+/// Interest accrual of one long. Every scheduled charge, and every end of the long (a
+/// close, an expiry, a settlement), accrues it to the current block. The interest of an
+/// accrual is taken from the collateral at once, so a stored long owes none.
+#[freeze_struct("7c6ebc4774fb795c")]
 #[derive(
     Clone,
     Copy,
@@ -179,21 +181,17 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     TypeInfo,
 )]
 pub struct LongAccrual {
-    /// The rate sums of the subnet at the last accrual: the long has paid, or carries as
-    /// `due`, the interest of every block they include.
+    /// The rate sums of the subnet at the last accrual: the long has paid the interest of
+    /// every block they include.
     pub seen: RateSums,
-    /// Fraction of a rao carried to the next accrual (see `math::accrue_long`).
+    /// Fraction of a rao of TAO carried to the next accrual (see `math::accrue_long`).
     pub remainder: u128,
-    /// Interest accrued and not yet charged, in rao TAO: what the interest balance could not
-    /// pay. It is zero while the interest balance holds anything.
-    pub due: u64,
 }
 
-/// A long position. Its custody account is derived from its holder, its subnet and
-/// `opened_at` (`Pallet::long_custody_of`) and holds exactly `interest`, in TAO. Its
-/// collateral and its lifted alpha are alpha on no stake and in no reserve: they are these
-/// books, counted in the subnet's alpha outside the pool.
-#[freeze_struct("fdf22b995580edbd")]
+/// A long position. Its collateral and its lifted alpha are alpha on no stake and in no
+/// reserve: they are these books, counted in the subnet's alpha outside the pool. A long
+/// locks no TAO.
+#[freeze_struct("902875aa9f46472a")]
 #[derive(
     Clone, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo,
 )]
@@ -202,12 +200,11 @@ pub struct LongPosition<AccountId, BlockNumber> {
     pub lifted_tao: u64,
     /// The alpha lifted out of the pool with `L`, in rao: `floor(L * R / T)` at the open.
     pub lifted_alpha: u64,
-    /// `A`: the alpha collateral, taken from the holder's stake, in rao.
+    /// `A`: the alpha collateral, taken from the holder's stake at the open, in rao. The
+    /// interest of the long is taken from it and burned, so it only falls.
     pub collateral: u64,
-    /// `I`: the interest balance locked in custody, in rao TAO.
-    pub interest: u64,
-    /// The hotkey the collateral of the open was staked on. Collateral that goes back to the
-    /// holder goes back to their stake on this hotkey.
+    /// The hotkey the collateral was staked on. Collateral that goes back to the holder
+    /// goes back to their stake on this hotkey.
     pub hotkey: AccountId,
     /// Block the position was opened. It fixes the charge grid and the expiry.
     pub opened_at: BlockNumber,
@@ -218,51 +215,35 @@ pub struct LongPosition<AccountId, BlockNumber> {
 }
 
 impl<AccountId, BlockNumber: Copy> LongPosition<AccountId, BlockNumber> {
-    /// What the long owes before a default or a settlement sizes it: `L` plus the interest
-    /// it has accrued and not paid.
-    #[must_use]
-    pub fn debt(&self) -> u64 {
-        self.lifted_tao.saturating_add(self.accrual.due)
-    }
-
     /// The yearly rate in bps of the long as it stands, with `sale` the sale value of its
     /// collateral now, on a subnet whose base rate is `base_bps`:
-    /// `min(cap, base * max(1, u))` with `u = (L + accrued) / sale(A)`. A sale value of zero
-    /// pays the cap.
+    /// `min(cap, base * max(1, u))` with `u = L / sale(A)`. A sale value of zero pays the
+    /// cap.
     #[must_use]
     pub fn rate_bps(&self, sale: u64, base_bps: u32, cap_bps: u32) -> u32 {
         rate_bps(
             base_bps,
             cap_bps,
-            u128::from(self.lifted_tao).saturating_add(u128::from(self.accrual.due)),
+            u128::from(self.lifted_tao),
             u128::from(sale),
         )
     }
 
     /// Accrues the long to the rate sums `rates` of its subnet, with `sale` the sale value
-    /// of its collateral now: adds the interest of the blocks since its last accrual
-    /// (`math::accrue_long`) to what it owes and takes `min(due, I)` from the interest
-    /// balance. Interest the balance cannot pay stays in `accrual.due`.
-    ///
-    /// Returns what the interest balance pays, which the caller burns. Accruing never
-    /// defaults a long: the scheduled charge and the expiry act on interest left due.
+    /// of its collateral now. Returns the interest of the blocks since its last accrual
+    /// (`math::accrue_long`), in rao TAO. The caller takes it from the collateral.
     pub fn accrue_to(&mut self, rates: &RateSums, sale: u64) -> u64 {
         let accrued = accrue_long(
             self.lifted_tao,
-            self.accrual.due,
             sale,
             &rates.since(&self.accrual.seen),
             self.accrual.remainder,
         );
-        let due = self.accrual.due.saturating_add(accrued.owed);
-        let amount = due.min(self.interest);
-        self.interest = self.interest.saturating_sub(amount);
-        self.accrual.due = due.saturating_sub(amount);
         self.accrual.remainder = accrued.remainder;
         if rates.covers(&self.accrual.seen) {
             self.accrual.seen = *rates;
         }
-        amount
+        accrued.owed
     }
 }
 

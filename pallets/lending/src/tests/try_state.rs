@@ -8,15 +8,17 @@
 )]
 
 use frame_support::{BoundedVec, assert_ok};
+use pallet_subtensor::SubnetAlphaOut;
+use sp_core::U256;
 use sp_runtime::TryRuntimeError;
-use subtensor_runtime_common::NetUid;
+use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore, NextDue,
-    PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions, WorkBudgetsStore,
-    math::ACCRUAL_DEN,
+    DebtIndexes, DissolvingSubnets, Due, Expiries, HolderPositions, LendingParamsStore,
+    LongLiftTotal, LongParamsStore, LongPositions, NextDue, PendingLendingParams, Positions,
+    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    math::{ACCRUAL_DEN, RATE_DEN},
     params::{LendingParams, ShortParams, WorkBudgets},
     types::{DebtIndex, Settlement},
 };
@@ -362,5 +364,223 @@ fn invariant_13_the_parameters() {
     assert_eq!(
         broken(|_| PendingLendingParams::<Test>::put((LendingParams::default(), 2))),
         Ok(())
+    );
+}
+
+/// Runs `corrupt` on a chain with two open longs and a short and returns what try-state
+/// says.
+fn broken_long(corrupt: impl FnOnce(NetUid)) -> Result<(), TryRuntimeError> {
+    let mut outcome = Ok(());
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        open_standard_long(bob(), netuid);
+        open_standard(carol(), netuid);
+        assert_ok!(Lending::do_try_state());
+        corrupt(netuid);
+        outcome = Lending::do_try_state();
+    });
+    outcome
+}
+
+fn long_fails_with(corrupt: impl FnOnce(NetUid), message: &'static str) {
+    assert_eq!(broken_long(corrupt), Err(TryRuntimeError::Other(message)));
+}
+
+fn corrupt_long(netuid: NetUid, change: impl FnOnce(&mut crate::types::LongPosition<U256, u64>)) {
+    LongPositions::<Test>::mutate(netuid, alice(), |pos| change(pos.as_mut().unwrap()));
+}
+
+#[test]
+fn a_sound_state_with_longs_passes() {
+    assert_eq!(broken_long(|_| ()), Ok(()));
+}
+
+#[test]
+fn long_invariant_1_the_lift_total() {
+    let message = "L1: LongLiftTotal is not the sum of the longs' lifted TAO";
+    long_fails_with(
+        |netuid| LongLiftTotal::<Test>::mutate(netuid, |total| *total += 1),
+        message,
+    );
+    long_fails_with(LongLiftTotal::<Test>::remove, message);
+    // A total of a subnet with no long.
+    long_fails_with(
+        |_| LongLiftTotal::<Test>::insert(NetUid::from(40), 1),
+        message,
+    );
+    long_fails_with(
+        |netuid| corrupt_long(netuid, |pos| pos.lifted_tao -= 1),
+        message,
+    );
+}
+
+#[test]
+fn long_invariant_2_the_alpha_of_the_longs_is_outside_the_pool() {
+    // The alpha the longs hold cannot be more than the alpha outside the pool.
+    long_fails_with(
+        |netuid| corrupt_long(netuid, |pos| pos.collateral = u64::MAX / 2),
+        "L2: the longs hold more alpha than is outside the pool",
+    );
+    long_fails_with(
+        |netuid| SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(RAO)),
+        "L2: the longs hold more alpha than is outside the pool",
+    );
+}
+
+#[test]
+fn long_invariant_8_the_accrual_of_a_long() {
+    long_fails_with(
+        |netuid| corrupt_long(netuid, |pos| pos.accrual.remainder = RATE_DEN),
+        "L8: accrual remainder is a rao or more",
+    );
+    // A long cannot have accrued past the sums of its subnet.
+    long_fails_with(
+        |netuid| corrupt_long(netuid, |pos| pos.accrual.seen.base = u128::MAX),
+        "a long has accrued past its subnet's rate sums",
+    );
+    long_fails_with(
+        |netuid| {
+            step_lending(10);
+            let ahead = DebtIndexes::<Test>::get(netuid).unwrap().rates;
+            DebtIndexes::<Test>::mutate(netuid, |index| {
+                index.as_mut().unwrap().rates = Default::default();
+            });
+            corrupt_long(netuid, |pos| pos.accrual.seen = ahead);
+        },
+        "a long has accrued past its subnet's rate sums",
+    );
+}
+
+#[test]
+fn the_debt_index_of_a_subnet_with_longs_only() {
+    // The index serves both sides: a subnet with a long and no short has one.
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        assert_ok!(Lending::do_try_state());
+        DebtIndexes::<Test>::remove(netuid);
+        assert_eq!(
+            Lending::do_try_state(),
+            Err(TryRuntimeError::Other(
+                "a subnet with open positions has no debt sums, or two"
+            ))
+        );
+    });
+    // And loses it with its last position, of either side.
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        open_standard(alice(), netuid);
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        assert!(DebtIndexes::<Test>::contains_key(netuid));
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            u64::MAX
+        ));
+        assert!(!DebtIndexes::<Test>::contains_key(netuid));
+        assert_ok!(Lending::do_try_state());
+    });
+}
+
+#[test]
+fn long_invariant_9_the_schedule_and_the_expiry_index_by_side() {
+    long_fails_with(
+        |netuid| {
+            let pos = long(alice(), netuid).unwrap();
+            Due::<Test>::remove(pos.charge_at, (Side::Long, netuid, alice()));
+        },
+        "position without a scheduled charge",
+    );
+    long_fails_with(
+        |netuid| {
+            let pos = long(alice(), netuid).unwrap();
+            Expiries::<Test>::remove((Side::Long, pos.opened_at.to_be_bytes(), netuid, alice()));
+        },
+        "10: position missing from the expiry index",
+    );
+    // An entry of the other side does not stand in for it: Carol holds a short, not a
+    // long, and Alice a long, not a short.
+    long_fails_with(
+        |netuid| Due::<Test>::insert(9_999, (Side::Long, netuid, carol()), ()),
+        "Due entry without a position",
+    );
+    long_fails_with(
+        |netuid| {
+            Expiries::<Test>::insert((Side::Short, 1u64.to_be_bytes(), netuid, alice()), ());
+        },
+        "10: expiry entry without a position",
+    );
+    long_fails_with(
+        |netuid| {
+            HolderPositions::<Test>::insert(
+                alice(),
+                BoundedVec::truncate_from(vec![(Side::Short, netuid)]),
+            );
+        },
+        "HolderPositions misses an open position",
+    );
+    long_fails_with(
+        |_| TotalPositions::<Test>::put(2),
+        "TotalPositions is not the number of open positions",
+    );
+}
+
+#[test]
+fn long_invariant_10_no_long_is_left_after_the_settlement() {
+    let record = |netuid: NetUid, done: bool| {
+        let index = DebtIndexes::<Test>::take(netuid).unwrap();
+        DissolvingSubnets::<Test>::insert(
+            netuid,
+            Settlement {
+                price: Default::default(),
+                at: 1u64,
+                sums: index.sums,
+                rates: index.rates,
+                settled_tao: 0,
+                pot_taken: 0,
+                done,
+            },
+        );
+    };
+    // A settlement that says it is done while a long is still stored.
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+        record(netuid, true);
+        assert_eq!(
+            Lending::do_try_state(),
+            Err(TryRuntimeError::Other(
+                "L10: a long is left after the settlement"
+            ))
+        );
+    });
+    // A lift total that outlives its longs.
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+        assert!(settle_step(netuid));
+        assert_ok!(Lending::do_try_state());
+        LongLiftTotal::<Test>::insert(netuid, 5);
+        assert!(Lending::do_try_state().is_err());
+    });
+}
+
+#[test]
+fn long_invariant_11_the_long_parameters() {
+    long_fails_with(
+        |_| {
+            LongParamsStore::<Test>::mutate(|params| params.cover_bps = 9_999);
+        },
+        "L11: LongParams out of bounds",
+    );
+    long_fails_with(
+        |_| {
+            LongParamsStore::<Test>::mutate(|params| params.max_long_duration_blocks = 1);
+        },
+        "L11: LongParams out of bounds",
     );
 }

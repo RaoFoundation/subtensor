@@ -227,11 +227,8 @@ call_filter_group!(
     LendingCalls,
     [
         RuntimeCall::Lending(LendingCall::open_short),
-        RuntimeCall::Lending(LendingCall::add_collateral),
         RuntimeCall::Lending(LendingCall::close_short),
         RuntimeCall::Lending(LendingCall::open_long),
-        RuntimeCall::Lending(LendingCall::add_long_collateral),
-        RuntimeCall::Lending(LendingCall::add_long_interest),
         RuntimeCall::Lending(LendingCall::close_long),
     ]
 );

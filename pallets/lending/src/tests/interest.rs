@@ -774,38 +774,6 @@ fn collateral_that_exactly_pays_a_charge_does_not_default_until_the_next() {
 }
 
 #[test]
-fn a_touch_never_defaults_a_short() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        open_thin(alice(), netuid, RAO / 100);
-        let opened = position(alice(), netuid).unwrap();
-        // 1,700 blocks of interest are more than the collateral, and no charge has run.
-        System::set_block_number(1_701);
-        let due = flat_interest(&opened, netuid, 2_000, 1_700).owed;
-        assert!(due > opened.collateral);
-        System::reset_events();
-        assert_ok!(Lending::add_collateral(
-            RuntimeOrigin::signed(alice()),
-            netuid,
-            RAO
-        ));
-        // The touch took the collateral there was, left the rest due and added the top-up.
-        assert_eq!(charges(), vec![(alice(), opened.collateral, 2_000)]);
-        let pos = position(alice(), netuid).unwrap();
-        assert_eq!(pos.collateral, RAO);
-        assert_eq!(pos.accrual.due, due - opened.collateral);
-        assert_invariants();
-        // The scheduled charge then collects what was left due, and the short lives on.
-        System::reset_events();
-        run_lending_to(1_801);
-        let pos = position(alice(), netuid).unwrap();
-        assert_eq!(pos.accrual.due, 0);
-        assert!(pos.collateral < RAO && pos.collateral > 0);
-        assert_invariants();
-    });
-}
-
-#[test]
 fn a_close_with_interest_above_the_collateral_pays_what_the_collateral_holds() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
@@ -815,8 +783,9 @@ fn a_close_with_interest_above_the_collateral_pays_what_the_collateral_holds() {
         System::set_block_number(1_701);
         let holder = balance(&alice());
         let cost = Lending::buy_cost(netuid, Q).unwrap();
-        // A close is a touch: it charges `min(due, C)` and does not default the short. The
-        // buy-back needs a little more than the proceeds hold, so the close is insolvent...
+        // A close charges `min(due, C)` and does not default the short: only a scheduled
+        // charge does. The buy-back needs a little more than the proceeds hold, so the close
+        // is insolvent...
         assert!(cost > opened.proceeds);
         assert_eq!(
             Lending::quote_close_short(&alice(), netuid),

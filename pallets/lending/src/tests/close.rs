@@ -1,4 +1,5 @@
-//! `close_short` and `add_collateral` (spec section 6; invariants 3, 6 and 7).
+//! `close_short` (spec section 6; invariants 3, 6 and 7), and the calls the pallet does not
+//! have: no position of either side takes a top-up or a withdrawal.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -18,10 +19,6 @@ use crate::{Due, Error, Event, Expiries, HolderPositions, TotalPositions};
 
 fn close(who: U256, netuid: NetUid, max_tao_in: u64) -> frame_support::dispatch::DispatchResult {
     Lending::close_short(RuntimeOrigin::signed(who), netuid, max_tao_in)
-}
-
-fn top_up(who: U256, netuid: NetUid, amount: u64) -> frame_support::dispatch::DispatchResult {
-    Lending::add_collateral(RuntimeOrigin::signed(who), netuid, amount)
 }
 
 /// Makes alpha scarce in the pool of `netuid`: the same TAO against a sixth of the alpha, so
@@ -225,21 +222,11 @@ fn a_close_that_holdings_cannot_pay_is_insolvent() {
             Lending::quote_close_short(&alice(), netuid),
             Err(Error::<Test>::CloseInsolvent.into())
         );
-        // A top-up makes it payable: the buy-back spends the proceeds first, then collateral.
-        let missing = cost - pos.proceeds - pos.collateral;
-        assert_ok!(top_up(alice(), netuid, missing));
-        System::reset_events();
+        // The collateral is fixed at the open: nothing makes the close payable but the
+        // price. When it comes back, the close works.
+        assert_eq!(position(alice(), netuid), Some(pos));
+        set_spot(netuid, 0.1);
         assert_ok!(close(alice(), netuid, u64::MAX));
-        assert_eq!(
-            last_event(),
-            Event::PositionClosed {
-                who: alice(),
-                netuid,
-                alpha: Q,
-                cost,
-                refund: 0,
-            }
-        );
         assert_invariants();
     });
 }
@@ -276,7 +263,7 @@ fn a_profitable_close_pays_from_the_proceeds_alone() {
 }
 
 #[test]
-fn close_and_top_up_work_with_shorting_off() {
+fn a_close_works_with_shorting_off() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
@@ -284,14 +271,13 @@ fn close_and_top_up_work_with_shorting_off() {
             RuntimeOrigin::root(),
             false
         ));
-        assert_ok!(top_up(alice(), netuid, RAO));
         assert_ok!(close(alice(), netuid, u64::MAX));
         assert_invariants();
     });
 }
 
 #[test]
-fn close_and_top_up_are_refused_while_the_subnet_dissolves() {
+fn a_close_is_refused_while_the_subnet_dissolves() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
@@ -300,139 +286,23 @@ fn close_and_top_up_are_refused_while_the_subnet_dissolves() {
             close(alice(), netuid, u64::MAX),
             Error::<Test>::DissolutionInProgress
         );
-        assert_noop!(
-            top_up(alice(), netuid, RAO),
-            Error::<Test>::DissolutionInProgress
-        );
         // The dissolution check comes before the position: no short, same answer.
         assert_noop!(
             close(bob(), netuid, u64::MAX),
             Error::<Test>::DissolutionInProgress
         );
-        assert_noop!(
-            top_up(bob(), netuid, RAO),
-            Error::<Test>::DissolutionInProgress
-        );
     });
 }
 
 #[test]
-fn a_top_up_settles_interest_first_then_adds_to_the_collateral() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        open_standard(alice(), netuid);
-        let opened = position(alice(), netuid).unwrap();
-        step_lending(250);
-        let tao_issued = tao_issuance();
-        let pool = pool_tao(netuid);
-        System::reset_events();
-
-        assert_ok!(top_up(alice(), netuid, 7 * RAO));
-
-        let interest = flat_interest(&opened, netuid, 2_000, 250).owed;
-        assert_eq!(
-            lending_events(),
-            vec![
-                Event::InterestCharged {
-                    who: alice(),
-                    netuid,
-                    burned: interest,
-                    rate_bps: 2_000,
-                },
-                Event::CollateralAdded {
-                    who: alice(),
-                    netuid,
-                    amount: 7 * RAO,
-                },
-            ]
-        );
-        let pos = position(alice(), netuid).unwrap();
-        assert_eq!(pos.collateral, COLLATERAL - interest + 7 * RAO);
-        assert_eq!((pos.q, pos.proceeds), (opened.q, opened.proceeds));
-        assert_eq!(pos.accrual.seen, debt_sums(netuid));
-        assert_eq!(pos.accrual.seen, flat_sums(spot(netuid), 2_000, 250));
-        assert_eq!(pos.accrual.due, 0);
-        // The schedule and the expiry do not move.
-        assert_eq!(
-            (pos.charge_at, pos.opened_at),
-            (opened.charge_at, opened.opened_at)
-        );
-        assert_eq!(balance(&alice()), START_BALANCE - COLLATERAL - 7 * RAO);
-        // Invariant 7: the interest left issuance; no pool was credited.
-        assert_eq!(tao_issuance(), tao_issued - interest);
-        assert_eq!(pool_tao(netuid), pool);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_top_up_needs_a_position_an_amount_and_the_funds() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        assert_noop!(top_up(alice(), netuid, RAO), Error::<Test>::NoPosition);
-        open_standard(alice(), netuid);
-        assert_noop!(top_up(bob(), netuid, RAO), Error::<Test>::NoPosition);
-        assert_noop!(top_up(alice(), netuid, 0), Error::<Test>::InvalidAmount);
-        assert_noop!(
-            top_up(alice(), netuid, START_BALANCE),
-            Error::<Test>::InsufficientBalance
-        );
-        // The holder keeps its existential deposit.
-        let free = balance(&alice());
-        assert_noop!(
-            top_up(alice(), netuid, free),
-            Error::<Test>::InsufficientBalance
-        );
-        assert_noop!(
-            top_up(alice(), netuid, free - EXISTENTIAL_DEPOSIT + 1),
-            Error::<Test>::InsufficientBalance
-        );
-        assert_noop!(
-            Lending::add_collateral(RuntimeOrigin::root(), netuid, RAO),
-            DispatchError::BadOrigin
-        );
-        assert_ok!(top_up(alice(), netuid, free - EXISTENTIAL_DEPOSIT));
-        assert_eq!(balance(&alice()), EXISTENTIAL_DEPOSIT);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_top_up_that_would_overflow_the_books_is_refused() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        open_standard(alice(), netuid);
-        // The books are `u64`: an amount that takes `C`, or `C + P`, past it is refused before
-        // the balance is read.
-        assert_noop!(top_up(alice(), netuid, u64::MAX), Error::<Test>::Overflow);
-        let pos = position(alice(), netuid).unwrap();
-        assert_noop!(
-            top_up(
-                alice(),
-                netuid,
-                u64::MAX - pos.collateral - pos.proceeds + 1
-            ),
-            Error::<Test>::Overflow
-        );
-        assert_noop!(
-            top_up(alice(), netuid, u64::MAX - pos.collateral - pos.proceeds),
-            Error::<Test>::InsufficientBalance
-        );
-    });
-}
-
-#[test]
-fn there_is_no_withdrawal_of_collateral_or_proceeds() {
-    // The pallet has three user calls for a short and four for a long, and none of them
-    // takes funds out of an open position.
+fn there_is_no_top_up_and_no_withdrawal_for_either_side() {
+    // A position is opened and then ends. The pallet has an open and a close for each side
+    // and its root setters, and no other call: none adds to or takes from an open position.
     let mut calls = crate::Call::<Test>::get_call_names().to_vec();
     calls.sort_unstable();
     assert_eq!(
         calls,
         vec![
-            "add_collateral",
-            "add_long_collateral",
-            "add_long_interest",
             "close_long",
             "close_short",
             "open_long",
@@ -445,6 +315,61 @@ fn there_is_no_withdrawal_of_collateral_or_proceeds() {
             "set_work_budgets",
         ]
     );
+    // The top-up calls of the earlier design are gone, by name.
+    for gone in ["add_collateral", "add_long_collateral", "add_long_interest"] {
+        assert!(!calls.contains(&gone), "{gone}");
+    }
+    // The user calls are 0 to 3 and the root calls 10 to 15: no index is left for another.
+    let indexed = |call: crate::Call<Test>| codec::Encode::encode(&call)[0];
+    assert_eq!(
+        [
+            indexed(crate::Call::open_short {
+                netuid: NetUid::ROOT,
+                q: 0,
+                collateral: 0,
+                min_tao_out: 0
+            }),
+            indexed(crate::Call::close_short {
+                netuid: NetUid::ROOT,
+                max_tao_in: 0
+            }),
+            indexed(crate::Call::open_long {
+                netuid: NetUid::ROOT,
+                lifted_tao: 0,
+                collateral_alpha: 0,
+                hotkey: alice()
+            }),
+            indexed(crate::Call::close_long {
+                netuid: NetUid::ROOT
+            }),
+        ],
+        [0, 1, 2, 3]
+    );
+}
+
+#[test]
+fn the_collateral_of_a_short_only_falls_and_only_by_its_interest() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let opened = position(alice(), netuid).unwrap();
+        // Three charges: each takes the interest from the collateral, and nothing adds to
+        // it.
+        let mut collateral = opened.collateral;
+        for charge in 1..=3u64 {
+            System::reset_events();
+            run_lending_to(1 + charge * 1_800);
+            let pos = position(alice(), netuid).unwrap();
+            let Event::InterestCharged { burned, .. } = last_event() else {
+                panic!("the charge ran");
+            };
+            assert_eq!(pos.collateral, collateral - burned);
+            assert_eq!((pos.q, pos.proceeds), (opened.q, opened.proceeds));
+            collateral = pos.collateral;
+        }
+        assert!(collateral < opened.collateral);
+        assert_invariants();
+    });
 }
 
 #[test]

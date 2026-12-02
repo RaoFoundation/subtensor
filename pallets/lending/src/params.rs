@@ -88,7 +88,7 @@ impl ShortParams {
 )]
 pub struct LongParams {
     /// Cover multiple `M` in bps: a long opens only with `sale(A) >= M * L`, with the sale
-    /// value of its collateral measured before its lift.
+    /// value of its collateral measured on the pool after its lift.
     pub cover_bps: u32,
     /// The lift cap in bps: the lifted TAO of a subnet's open longs may be at most this
     /// share of its live pool TAO, measured right after each open.
@@ -214,9 +214,11 @@ pub struct WorkBudgets {
 }
 
 impl Default for WorkBudgets {
-    /// The launch budgets, from the benchmarks: 32 charges that each default a short on a
-    /// subnet of its own take about 92 ms, 16 expiries about 47 ms, and a settlement step of
-    /// 64 shorts about 58 ms of idle weight.
+    /// The launch budgets, from the benchmarks, each at its worst. 32 charges take about
+    /// 98 ms: each one on a subnet of its own, a short that defaults or a long with its
+    /// search at its limit. 16 expiries take about 89 ms: each one a long on a subnet of its
+    /// own (16 shorts take about 49 ms). A settlement step of 64 positions takes about 59 ms
+    /// of idle weight.
     fn default() -> Self {
         Self {
             max_charges_per_block: 32,

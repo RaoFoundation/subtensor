@@ -1,4 +1,4 @@
-//! `open_long`: the ten checks in their order, what a successful open writes, and the
+//! `open_long`: the nine checks in their order, what a successful open writes, and the
 //! invariants every open ends with (`SPEC-longs.md` sections 3 to 5; invariants 1 to 5).
 
 #![allow(
@@ -25,21 +25,6 @@ use crate::{
     params::{LendingParams, LongParams},
     types::{DebtIndex, LongAccrual, LongPosition},
 };
-
-/// The least collateral whose sale into the pool of `netuid` now pays at least `tao`.
-fn collateral_for(netuid: NetUid, tao: u64) -> u64 {
-    let (mut low, mut high) = (0u64, 400_000 * RAO);
-    assert!(sale(netuid, high) >= tao);
-    while high - low > 1 {
-        let mid = low + (high - low) / 2;
-        if sale(netuid, mid) >= tao {
-            high = mid;
-        } else {
-            low = mid;
-        }
-    }
-    high
-}
 
 fn set_long_params(change: impl FnOnce(&mut LongParams)) {
     let mut params = LongParamsStore::<Test>::get();
@@ -76,13 +61,11 @@ fn an_open_lifts_the_pool_pays_the_holder_and_records_the_long() {
                 lifted_tao: LIFT,
                 lifted_alpha: quote.lifted_alpha,
                 collateral: LONG_COLLATERAL,
-                interest: LONG_INTEREST,
                 hotkey: long_hotkey(),
                 opened_at: 7,
                 accrual: LongAccrual {
                     seen: RateSums::default(),
                     remainder: 0,
-                    due: 0,
                 },
                 charge_at: 7 + 1_800,
             })
@@ -91,9 +74,8 @@ fn an_open_lifts_the_pool_pays_the_holder_and_records_the_long() {
         assert_eq!(pool_tao(netuid), pool_tao_before - LIFT);
         assert_eq!(pool_alpha(netuid), pool_alpha_before - quote.lifted_alpha);
         assert_eq!(spot(netuid), spot_before);
-        // The holder got the lifted TAO and paid the interest balance into custody.
-        assert_eq!(balance(&alice()), balance_before + LIFT - LONG_INTEREST);
-        assert_eq!(balance(&long_custody(alice(), netuid)), LONG_INTEREST);
+        // The holder got the lifted TAO, and paid no TAO: a long locks none.
+        assert_eq!(balance(&alice()), balance_before + LIFT);
         // The collateral left the holder's stake.
         assert_eq!(stake(alice(), netuid), stake_before - LONG_COLLATERAL);
         // No alpha was minted or burned: the lifted alpha left the reserve for the alpha
@@ -136,7 +118,6 @@ fn an_open_lifts_the_pool_pays_the_holder_and_records_the_long() {
                 lifted_tao: LIFT,
                 lifted_alpha: quote.lifted_alpha,
                 collateral: LONG_COLLATERAL,
-                interest: LONG_INTEREST,
             }]
         );
         assert_invariants();
@@ -152,12 +133,12 @@ fn check_1_longing_must_be_enabled() {
         assert!(IsShortingEnabled::<Test>::get());
         assert!(!IsLongingEnabled::<Test>::get());
         assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::LongingDisabled
         );
         // It is the first check: it wins over every other one.
         assert_noop!(
-            open_long(alice(), NetUid::from(77), 0, 0, 0),
+            open_long(alice(), NetUid::from(77), 0, 0),
             Error::<Test>::LongingDisabled
         );
         // The shorting switch does not open longs, and the longing switch does not need it.
@@ -181,14 +162,7 @@ fn an_unsigned_or_root_origin_cannot_open_a_long() {
         let netuid = long_subnet();
         for origin in [RuntimeOrigin::none(), RuntimeOrigin::root()] {
             assert_noop!(
-                Lending::open_long(
-                    origin,
-                    netuid,
-                    LIFT,
-                    LONG_COLLATERAL,
-                    LONG_INTEREST,
-                    long_hotkey()
-                ),
+                Lending::open_long(origin, netuid, LIFT, LONG_COLLATERAL, long_hotkey()),
                 DispatchError::BadOrigin
             );
         }
@@ -201,12 +175,12 @@ fn check_2_the_subnet_must_not_be_dissolving() {
         let netuid = long_subnet();
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::DissolutionInProgress
         );
         // It wins over the amount check.
         assert_noop!(
-            open_long(alice(), netuid, 0, 0, 0),
+            open_long(alice(), netuid, 0, 0),
             Error::<Test>::DissolutionInProgress
         );
     });
@@ -218,26 +192,26 @@ fn check_3_the_subnet_must_be_in_the_emission_set() {
         let netuid = long_subnet();
         for missing in [NetUid::from(77), NetUid::ROOT] {
             assert_noop!(
-                open_long(alice(), missing, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+                open_long(alice(), missing, LIFT, LONG_COLLATERAL),
                 Error::<Test>::SubnetNotInEmission
             );
         }
         FirstEmissionBlockNumber::<Test>::remove(netuid);
         assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::SubnetNotInEmission
         );
         FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
         SubtokenEnabled::<Test>::insert(netuid, false);
         assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::SubnetNotInEmission
         );
         SubtokenEnabled::<Test>::insert(netuid, true);
         NetworkRegistrationAllowed::<Test>::insert(netuid, false);
         // It wins over the amount check.
         assert_noop!(
-            open_long(alice(), netuid, 0, 0, 0),
+            open_long(alice(), netuid, 0, 0),
             Error::<Test>::SubnetNotInEmission
         );
         NetworkRegistrationAllowed::<Test>::insert(netuid, true);
@@ -258,11 +232,11 @@ fn check_4_one_long_per_coldkey_per_subnet_and_a_short_does_not_block_it() {
         );
         // A second long does not open, whatever its amounts.
         assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::PositionExists
         );
         assert_noop!(
-            open_long(alice(), netuid, 0, 0, 0),
+            open_long(alice(), netuid, 0, 0),
             Error::<Test>::PositionExists
         );
         // Another coldkey opens its own, and the same coldkey opens one on another subnet.
@@ -294,12 +268,12 @@ fn check_4_the_per_holder_limit_is_shared_with_shorts() {
         let last = *subnets.last().unwrap();
         give_stake(alice(), long_hotkey(), last, START_STAKE);
         assert_noop!(
-            open_long(alice(), last, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), last, LIFT, LONG_COLLATERAL),
             Error::<Test>::TooManyPositions
         );
         // It wins over the amount check, and it holds for a short as well.
         assert_noop!(
-            open_long(alice(), last, 0, 0, 0),
+            open_long(alice(), last, 0, 0),
             Error::<Test>::TooManyPositions
         );
         assert_noop!(
@@ -308,13 +282,7 @@ fn check_4_the_per_holder_limit_is_shared_with_shorts() {
         );
         // Closing the long makes room for one position of either side.
         assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), first));
-        assert_ok!(open_long(
-            alice(),
-            last,
-            LIFT,
-            LONG_COLLATERAL,
-            LONG_INTEREST
-        ));
+        assert_ok!(open_long(alice(), last, LIFT, LONG_COLLATERAL));
         assert_invariants();
     });
 }
@@ -325,13 +293,13 @@ fn check_5_the_lift_must_be_positive_and_leave_a_pool() {
         let netuid = long_subnet();
         uncap_longs();
         assert_noop!(
-            open_long(alice(), netuid, 0, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, 0, LONG_COLLATERAL),
             Error::<Test>::InvalidAmount
         );
         // A lift of the whole pool TAO, or more, leaves no pool.
         for lift in [POOL_TAO, POOL_TAO + 1, u64::MAX] {
             assert_noop!(
-                open_long(alice(), netuid, lift, LONG_COLLATERAL, LONG_INTEREST),
+                open_long(alice(), netuid, lift, LONG_COLLATERAL),
                 Error::<Test>::InvalidAmount
             );
         }
@@ -339,12 +307,12 @@ fn check_5_the_lift_must_be_positive_and_leave_a_pool() {
         let empty = another_subnet(1);
         SubnetTAO::<Test>::insert(empty, TaoBalance::ZERO);
         assert_noop!(
-            open_long(alice(), empty, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), empty, LIFT, LONG_COLLATERAL),
             Error::<Test>::InvalidAmount
         );
         // It is before the minimum size: a lift of one rao is refused for its size.
         assert_noop!(
-            open_long(alice(), netuid, 1, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, 1, LONG_COLLATERAL),
             Error::<Test>::BelowMinNotional
         );
     });
@@ -357,16 +325,10 @@ fn check_6_the_minimum_size_is_the_lifted_tao() {
         let min = LendingParamsStore::<Test>::get().min_notional;
         assert_eq!(min, 10 * RAO);
         assert_noop!(
-            open_long(alice(), netuid, min - 1, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, min - 1, LONG_COLLATERAL),
             Error::<Test>::BelowMinNotional
         );
-        assert_ok!(open_long(
-            alice(),
-            netuid,
-            min,
-            LONG_COLLATERAL,
-            LONG_INTEREST
-        ));
+        assert_ok!(open_long(alice(), netuid, min, LONG_COLLATERAL));
         // The parameter is the one of the shorts: raising it raises both.
         assert_ok!(Lending::set_lending_params(
             RuntimeOrigin::root(),
@@ -376,16 +338,10 @@ fn check_6_the_minimum_size_is_the_lifted_tao() {
             }
         ));
         assert_noop!(
-            open_long(bob(), netuid, 50 * RAO - 1, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(bob(), netuid, 50 * RAO - 1, LONG_COLLATERAL),
             Error::<Test>::BelowMinNotional
         );
-        assert_ok!(open_long(
-            bob(),
-            netuid,
-            50 * RAO,
-            LONG_COLLATERAL,
-            LONG_INTEREST
-        ));
+        assert_ok!(open_long(bob(), netuid, 50 * RAO, LONG_COLLATERAL));
         assert_invariants();
     });
 }
@@ -405,22 +361,22 @@ fn check_7_the_lift_cap_reads_the_live_pool_after_the_lift() {
         ));
         assert_eq!(Lending::market_view(netuid).unwrap().long_cap_room, most);
         assert_noop!(
-            open_long(alice(), netuid, most + 1, collateral, LONG_INTEREST),
+            open_long(alice(), netuid, most + 1, collateral),
             Error::<Test>::LongInterestCapExceeded
         );
         // It is before the cover: with no collateral at all, the cap is still the error.
         assert_noop!(
-            open_long(alice(), netuid, most + 1, 0, LONG_INTEREST),
+            open_long(alice(), netuid, most + 1, 0),
             Error::<Test>::LongInterestCapExceeded
         );
-        assert_ok!(open_long(alice(), netuid, most, collateral, LONG_INTEREST));
+        assert_ok!(open_long(alice(), netuid, most, collateral));
         assert_eq!(lift_total(netuid), most);
         // Invariant 4: right after the open the total is within the cap of the live pool.
         assert!(within_share(u128::from(most), pool_tao(netuid), 100));
         // One long filled the cap: the next one has no room, however small.
         assert_eq!(Lending::market_view(netuid).unwrap().long_cap_room, 0);
         assert_noop!(
-            open_long(bob(), netuid, 10 * RAO, collateral, LONG_INTEREST),
+            open_long(bob(), netuid, 10 * RAO, collateral),
             Error::<Test>::LongInterestCapExceeded
         );
         // The cap of the shorts is its own: a short still opens.
@@ -433,22 +389,23 @@ fn check_7_the_lift_cap_reads_the_live_pool_after_the_lift() {
 fn the_lift_cap_follows_its_parameter_and_never_closes_an_open_long() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        set_long_params(|params| params.max_long_share_bps = 5_000);
-        // At 50% the most is a third of the pool.
+        // At 50% the most is a third of the pool. The cover is not the subject here.
+        set_long_params(|params| {
+            params.max_long_share_bps = 5_000;
+            params.cover_bps = 10_000;
+        });
         let most = POOL_TAO / 3;
         let collateral = 400_000 * RAO;
         give_stake(alice(), long_hotkey(), netuid, 400_000 * RAO);
-        // The cover is not the subject here.
-        set_long_params(|params| params.cover_bps = 10_000);
         assert_noop!(
-            open_long(alice(), netuid, most + 1, collateral, LONG_INTEREST),
+            open_long(alice(), netuid, most + 1, collateral),
             Error::<Test>::LongInterestCapExceeded
         );
-        assert_ok!(open_long(alice(), netuid, most, collateral, LONG_INTEREST));
+        assert_ok!(open_long(alice(), netuid, most, collateral));
         // Lowering the cap below the live total refuses new opens and leaves the long open.
         set_long_params(|params| params.max_long_share_bps = 100);
         assert_noop!(
-            open_long(bob(), netuid, 10 * RAO, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(bob(), netuid, 10 * RAO, LONG_COLLATERAL),
             Error::<Test>::LongInterestCapExceeded
         );
         assert!(long(alice(), netuid).is_some());
@@ -464,19 +421,20 @@ fn check_8_the_cover_is_the_sale_value_of_the_collateral_and_is_exact_at_its_bou
         let netuid = long_subnet();
         let cover = long_cover(LIFT, 40_000).unwrap();
         assert_eq!(cover, 4 * LIFT);
-        let least = collateral_for(netuid, cover);
-        assert!(sale(netuid, least) >= cover);
-        assert!(sale(netuid, least - 1) < cover);
+        // The least collateral whose sale pays the cover on the pool the lift leaves.
+        let least = least_collateral_for(netuid, LIFT, cover);
+        assert!(sale_after_lift(netuid, LIFT, least) >= cover);
+        assert!(sale_after_lift(netuid, LIFT, least - 1) < cover);
         assert_noop!(
-            open_long(alice(), netuid, LIFT, least - 1, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, least - 1),
             Error::<Test>::CoverageNotMet
         );
         // No collateral covers nothing.
         assert_noop!(
-            open_long(alice(), netuid, LIFT, 0, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, 0),
             Error::<Test>::CoverageNotMet
         );
-        assert_ok!(open_long(alice(), netuid, LIFT, least, LONG_INTEREST));
+        assert_ok!(open_long(alice(), netuid, LIFT, least));
         assert_invariants();
     });
 }
@@ -491,7 +449,7 @@ fn the_cover_is_what_a_sale_would_pay_and_not_the_collateral_at_spot() {
         // Its sale pays less: the price impact and the fee of the sale.
         assert!(sale(netuid, at_spot) < 4 * LIFT);
         assert_noop!(
-            open_long(alice(), netuid, LIFT, at_spot, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, at_spot),
             Error::<Test>::CoverageNotMet
         );
         // A pile of alpha on a thin pool: worth a hundred times the lift at spot, and no
@@ -506,34 +464,50 @@ fn the_cover_is_what_a_sale_would_pay_and_not_the_collateral_at_spot() {
         assert!(value_floor(pile, spot(thin)) >= 100 * lift);
         assert!(sale(thin, pile) < 1_000 * RAO);
         assert_noop!(
-            open_long(alice(), thin, lift, pile, LONG_INTEREST),
+            open_long(alice(), thin, lift, pile),
             Error::<Test>::CoverageNotMet
         );
     });
 }
 
+// Decided by Jacob on 2026-12-02 14:12 UTC: the cover values the collateral on the pool
+// after the lift, with the lifted TAO and alpha already out. Collateral whose sale covers
+// the lift on the pool before the lift, and not on the thinner pool after it, does not
+// open.
 #[test]
-fn the_cover_measures_the_sale_before_the_lift() {
+fn a_cover_that_passes_before_the_lift_and_fails_after_it_does_not_open() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
         // A large lift, so the pool before it and the pool after it differ visibly.
         let lift = 5_000 * RAO;
-        let least = collateral_for(netuid, 4 * lift);
-        let before = sale(netuid, least);
-        assert_eq!(
-            Lending::quote_open_long(netuid, lift, least)
-                .unwrap()
-                .sale_value,
-            before
+        let cover = 4 * lift;
+        // The least collateral that covers the lift on the pool as it is now, before the
+        // lift.
+        let before_lift = least_alpha_for(netuid, 450_000 * RAO, cover);
+        assert!(sale(netuid, before_lift) >= cover);
+        // On the pool the lift leaves, the same collateral sells for less than the cover.
+        let after = sale_after_lift(netuid, lift, before_lift);
+        assert!(after < cover);
+        give_stake(alice(), long_hotkey(), netuid, 400_000 * RAO);
+        assert_noop!(
+            open_long(alice(), netuid, lift, before_lift),
+            Error::<Test>::CoverageNotMet
         );
-        give_stake(alice(), long_hotkey(), netuid, least);
-        assert_ok!(open_long(alice(), netuid, lift, least, LONG_INTEREST));
-        // On the thinner pool the same collateral sells for less than the cover: the open
-        // was held to the sale the holder could have made instead, on the pool it found.
-        let after = sale(netuid, least);
-        assert!(after < before);
-        assert!(after < 4 * lift);
+        // The quote reports the sale value the open reads: the one after the lift.
+        let quote = Lending::quote_open_long(netuid, lift, before_lift).unwrap();
+        assert_eq!((quote.sale_value, quote.cover), (after, cover));
+        // The least collateral that covers the lift on the pool after the lift is more,
+        // and it opens.
+        let after_lift = least_collateral_for(netuid, lift, cover);
+        assert!(after_lift > before_lift);
+        assert_noop!(
+            open_long(alice(), netuid, lift, after_lift - 1),
+            Error::<Test>::CoverageNotMet
+        );
+        assert_ok!(open_long(alice(), netuid, lift, after_lift));
+        // Invariant 3: on the pool the open left, the collateral sells for the cover.
+        assert!(sale(netuid, after_lift) >= cover);
         assert_invariants();
     });
 }
@@ -543,20 +517,20 @@ fn the_cover_follows_its_parameter() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         set_long_params(|params| params.cover_bps = 10_000);
-        let least = collateral_for(netuid, LIFT);
+        let least = least_collateral_for(netuid, LIFT, LIFT);
         assert_noop!(
-            open_long(alice(), netuid, LIFT, least - 1, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, least - 1),
             Error::<Test>::CoverageNotMet
         );
-        assert_ok!(open_long(alice(), netuid, LIFT, least, LONG_INTEREST));
+        assert_ok!(open_long(alice(), netuid, LIFT, least));
         // The cover of the shorts is its own parameter.
         set_long_params(|params| params.cover_bps = 100_000);
-        let least = collateral_for(netuid, 10 * LIFT);
+        let least = least_collateral_for(netuid, LIFT, 10 * LIFT);
         assert_noop!(
-            open_long(bob(), netuid, LIFT, least - 1, LONG_INTEREST),
+            open_long(bob(), netuid, LIFT, least - 1),
             Error::<Test>::CoverageNotMet
         );
-        assert_ok!(open_long(bob(), netuid, LIFT, least, LONG_INTEREST));
+        assert_ok!(open_long(bob(), netuid, LIFT, least));
         open_standard(carol(), netuid);
         assert_invariants();
     });
@@ -568,7 +542,7 @@ fn check_9_the_caller_must_have_the_stake_on_the_hotkey() {
         let netuid = long_subnet();
         // More than the caller has staked on the hotkey.
         assert_noop!(
-            open_long(alice(), netuid, LIFT, START_STAKE + 1, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, START_STAKE + 1),
             Error::<Test>::InsufficientStake
         );
         // Stake on another hotkey does not count.
@@ -579,82 +553,35 @@ fn check_9_the_caller_must_have_the_stake_on_the_hotkey() {
                 netuid,
                 LIFT,
                 LONG_COLLATERAL,
-                LONG_INTEREST,
                 other_hotkey
             ),
             Error::<Test>::InsufficientStake
         );
-        // Nor does somebody else's stake.
+        // Nor does somebody else's stake. A long takes no TAO from the caller, so a caller
+        // with no TAO at all is refused for its stake, and for nothing else.
         let nobody = U256::from(9_001);
-        fund(&nobody, 10 * RAO);
+        assert_eq!(balance(&nobody), 0);
         assert_noop!(
-            open_long(nobody, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST),
-            Error::<Test>::InsufficientStake
-        );
-        // It is before the balance check: with no TAO for the interest either, the stake
-        // is still the error.
-        assert_noop!(
-            open_long(nobody, netuid, LIFT, LONG_COLLATERAL, 1_000 * RAO),
+            open_long(nobody, netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::InsufficientStake
         );
         // All of the stake is collateral that the caller has.
-        assert_ok!(open_long(alice(), netuid, LIFT, START_STAKE, LONG_INTEREST));
+        assert_ok!(open_long(alice(), netuid, LIFT, START_STAKE));
         assert_eq!(stake(alice(), netuid), 0);
         assert_invariants();
     });
 }
 
 #[test]
-fn check_10_the_caller_must_be_able_to_pay_the_interest_balance() {
+fn a_long_needs_no_tao_of_the_caller() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        let held = balance(&alice());
-        // The lifted TAO is paid after the checks: it does not pay for the interest balance.
-        assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, held + 1),
-            Error::<Test>::InsufficientBalance
-        );
-        // The caller's account must stay alive.
-        assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, held),
-            Error::<Test>::InsufficientBalance
-        );
-        assert_ok!(open_long(
-            alice(),
-            netuid,
-            LIFT,
-            LONG_COLLATERAL,
-            held - EXISTENTIAL_DEPOSIT
-        ));
-        assert_eq!(balance(&alice()), EXISTENTIAL_DEPOSIT + LIFT);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn an_interest_balance_may_be_zero_and_not_below_the_existential_deposit() {
-    new_test_ext().execute_with(|| {
-        let netuid = long_subnet();
-        // An amount an account cannot hold is refused.
-        for dust in [1, EXISTENTIAL_DEPOSIT - 1] {
-            assert_noop!(
-                open_long(alice(), netuid, LIFT, LONG_COLLATERAL, dust),
-                Error::<Test>::InvalidAmount
-            );
-        }
-        // No interest balance at all is an open the spec allows.
-        let held = balance(&alice());
-        assert_ok!(open_long(alice(), netuid, LIFT, LONG_COLLATERAL, 0));
-        assert_eq!(long(alice(), netuid).unwrap().interest, 0);
-        assert_eq!(balance(&long_custody(alice(), netuid)), 0);
-        assert_eq!(balance(&alice()), held + LIFT);
-        assert_ok!(open_long(
-            bob(),
-            netuid,
-            LIFT,
-            LONG_COLLATERAL,
-            EXISTENTIAL_DEPOSIT
-        ));
+        // An account with stake and no TAO opens a long, and has the lifted TAO after it.
+        let who = U256::from(9_003);
+        give_stake(who, long_hotkey(), netuid, LONG_COLLATERAL);
+        assert_eq!(balance(&who), 0);
+        assert_ok!(open_long(who, netuid, LIFT, LONG_COLLATERAL));
+        assert_eq!(balance(&who), LIFT);
         assert_invariants();
     });
 }
@@ -667,33 +594,28 @@ fn the_checks_fail_in_the_order_of_the_spec() {
         let over_cap = POOL_TAO / 101 + 1;
         // Size before minimum size.
         assert_noop!(
-            open_long(nobody, netuid, 0, 0, u64::MAX),
+            open_long(nobody, netuid, 0, 0),
             Error::<Test>::InvalidAmount
         );
-        // Minimum size before cap, cover, stake and balance.
+        // Minimum size before cap, cover and stake.
         assert_noop!(
-            open_long(nobody, netuid, RAO, 0, u64::MAX),
+            open_long(nobody, netuid, RAO, 0),
             Error::<Test>::BelowMinNotional
         );
-        // Cap before cover, stake and balance.
+        // Cap before cover and stake.
         assert_noop!(
-            open_long(nobody, netuid, over_cap, 0, u64::MAX),
+            open_long(nobody, netuid, over_cap, 0),
             Error::<Test>::LongInterestCapExceeded
         );
-        // Cover before stake and balance.
+        // Cover before stake.
         assert_noop!(
-            open_long(nobody, netuid, LIFT, 0, u64::MAX),
+            open_long(nobody, netuid, LIFT, 0),
             Error::<Test>::CoverageNotMet
         );
-        // Stake before balance.
+        // Stake last.
         assert_noop!(
-            open_long(nobody, netuid, LIFT, LONG_COLLATERAL, u64::MAX),
+            open_long(nobody, netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::InsufficientStake
-        );
-        // Balance last.
-        assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, u64::MAX),
-            Error::<Test>::InsufficientBalance
         );
     });
 }
@@ -711,14 +633,13 @@ fn a_refused_open_leaves_nothing_behind() {
             tao_issuance(),
         );
         System::reset_events();
-        for (lift, collateral, interest) in [
-            (0, LONG_COLLATERAL, LONG_INTEREST),
-            (LIFT, 0, LONG_INTEREST),
-            (LIFT, START_STAKE + 1, LONG_INTEREST),
-            (LIFT, LONG_COLLATERAL, u64::MAX),
-            (LIFT, LONG_COLLATERAL, 1),
+        for (lift, collateral) in [
+            (0, LONG_COLLATERAL),
+            (LIFT, 0),
+            (LIFT, START_STAKE + 1),
+            (POOL_TAO, LONG_COLLATERAL),
         ] {
-            assert!(open_long(alice(), netuid, lift, collateral, interest).is_err());
+            assert!(open_long(alice(), netuid, lift, collateral).is_err());
         }
         assert_eq!(
             before,
@@ -752,16 +673,10 @@ fn stake_that_a_lock_holds_is_not_collateral() {
             AlphaBalance::from(START_STAKE - LONG_COLLATERAL + RAO),
         ));
         assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::InsufficientStake
         );
-        assert_ok!(open_long(
-            alice(),
-            netuid,
-            10 * RAO,
-            LONG_COLLATERAL - RAO,
-            LONG_INTEREST
-        ));
+        assert_ok!(open_long(alice(), netuid, 10 * RAO, LONG_COLLATERAL - RAO));
         assert_invariants();
     });
 }
@@ -777,7 +692,7 @@ fn lifts_keep_the_price_on_weighted_pools() {
             let collateral = START_STAKE / 4;
             let lift = 37 * RAO + 123_456_789;
             let lifted = lifted_alpha(lift, tao, alpha).unwrap();
-            assert_ok!(open_long(alice(), netuid, lift, collateral, LONG_INTEREST));
+            assert_ok!(open_long(alice(), netuid, lift, collateral));
             assert_eq!(long(alice(), netuid).unwrap().lifted_alpha, lifted);
             assert_eq!(pool_tao(netuid), tao - lift);
             assert_eq!(pool_alpha(netuid), alpha - lifted);

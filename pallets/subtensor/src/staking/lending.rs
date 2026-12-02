@@ -6,14 +6,16 @@
 //! [`Pallet::swap_alpha_for_tao`] and [`Pallet::swap_tao_for_alpha`], the swaps every stake and
 //! unstake runs, and settle the swap fee as those do.
 //!
-//! A long trades nothing. Its adapter moves reserves and stake: the simulated sale that
-//! values its collateral ([`Pallet::lending_sim_sell`]), the lift of TAO and alpha out of the
-//! pool and their return ([`Pallet::lending_lift`], [`Pallet::lending_return_lift`]), the
+//! The adapter of a long moves reserves and stake: the simulated sale that values its
+//! collateral ([`Pallet::lending_sim_sell`], and at an open
+//! [`Pallet::lending_sim_sell_after_lift`]), the lift of TAO and alpha out of the pool and
+//! their return ([`Pallet::lending_lift`], [`Pallet::lending_return_lift`]), the
 //! deposit of alpha into the pool at a default ([`Pallet::lending_deposit_alpha`]), and the
 //! collateral that leaves and re-enters stake ([`Pallet::lending_take_stake`],
-//! [`Pallet::lending_return_stake`]). Alpha a long holds (its collateral and its lifted
-//! alpha) is on no stake and in no reserve: it stays in `SubnetAlphaOut`, the alpha outside
-//! the pool, so alpha issuance never changes.
+//! [`Pallet::lending_return_stake`]). Its one trade is the sale of collateral that pays its
+//! interest ([`Pallet::lending_sell`]), through the swap an unstake runs. Alpha a long holds
+//! (its collateral and its lifted alpha) is on no stake and in no reserve: it stays in
+//! `SubnetAlphaOut`, the alpha outside the pool, so a long never changes alpha issuance.
 //!
 //! The second half is [`LendingInterface`], the hooks `pallet_lending` implements: the re-key
 //! of positions at a coldkey swap and the settlement of a dissolved subnet's positions. `()`
@@ -22,6 +24,7 @@
 use frame_support::{
     dispatch::DispatchResult,
     ensure,
+    storage::{TransactionOutcome, with_transaction},
     traits::tokens::{Preservation, fungible::Mutate},
     weights::{Weight, WeightMeter},
 };
@@ -184,6 +187,55 @@ impl<T: Config> Pallet<T> {
         let order = GetTaoForAlpha::<T>::with_amount(alpha);
         T::SwapInterface::sim_swap(netuid.into(), order)
             .map_or(TaoBalance::ZERO, |swap| swap.amount_paid_out)
+    }
+
+    /// The interest sale of a long: sells `alpha` of the alpha the long holds into the pool
+    /// with the swap an unstake runs, fees included, with no price bound of the caller. The
+    /// alpha is already in the outstanding alpha; the sale moves it into the reserve, as any
+    /// sale does, and the price moves with it. The swap's fee alpha is settled as for any
+    /// sale: sold into the pool for the block author, or burned when no author is known.
+    ///
+    /// Returns the alpha the pool took (all of it, or less if the pool's own price limit
+    /// stopped the sale) and the TAO the sale paid, which stays on the subnet account for
+    /// the caller to burn.
+    pub fn lending_sell(
+        netuid: NetUid,
+        alpha: AlphaBalance,
+    ) -> Result<(AlphaBalance, TaoBalance), DispatchError> {
+        if alpha.is_zero() {
+            return Ok((AlphaBalance::ZERO, TaoBalance::ZERO));
+        }
+        let swap = Self::swap_alpha_for_tao(
+            netuid,
+            alpha,
+            T::SwapInterface::min_price::<TaoBalance>(),
+            false,
+        )?;
+        Self::settle_alpha_fee_to_author(netuid, swap.fee_to_block_author)?;
+        Ok((
+            swap.amount_paid_in.saturating_add(swap.fee_paid),
+            swap.amount_paid_out,
+        ))
+    }
+
+    /// What [`Self::lending_sim_sell`] would say of `alpha` on the pool as a lift of
+    /// `lift_tao` and `lift_alpha` leaves it: the value an open of a long holds its
+    /// collateral to. The reserves are lowered, the sale is simulated and the change is
+    /// rolled back: the pool is not changed.
+    pub fn lending_sim_sell_after_lift(
+        netuid: NetUid,
+        lift_tao: TaoBalance,
+        lift_alpha: AlphaBalance,
+        alpha: AlphaBalance,
+    ) -> TaoBalance {
+        with_transaction(|| {
+            Self::decrease_provided_tao_reserve(netuid, lift_tao);
+            Self::decrease_provided_alpha_reserve(netuid, lift_alpha);
+            TransactionOutcome::Rollback(Ok::<_, DispatchError>(Self::lending_sim_sell(
+                netuid, alpha,
+            )))
+        })
+        .unwrap_or(TaoBalance::ZERO)
     }
 
     /// Takes `alpha` out of the stake `coldkey` holds on `hotkey` on `netuid`, for the

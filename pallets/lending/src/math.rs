@@ -73,8 +73,8 @@ pub fn short_cover(q: u64, proceeds: u64, spot: Price, cover_bps: u32) -> Option
 }
 
 /// The cover of a long: `ceil(L * cover_bps / 10,000)`. The long is covered at its open when
-/// the sale value of its collateral, measured before its lift, is at least this. `None` is a
-/// cover that does not fit `u64`: no sale reaches it.
+/// the sale value of its collateral, measured on the pool after its lift, is at least this.
+/// `None` is a cover that does not fit `u64`: no sale reaches it.
 #[must_use]
 pub fn long_cover(lifted_tao: u64, cover_bps: u32) -> Option<u64> {
     u64::try_from(mul_div_ceil(
@@ -332,21 +332,20 @@ pub fn accrue(q: u64, holdings: u128, window: &DebtSums, remainder: u128) -> Acc
     }
 }
 
-/// The interest a long with `lifted` TAO owes over `window`, the rate sums added between two
-/// of its accruals. `due` is the interest it had accrued and not paid before the window, and
-/// `sale` is the sale value of its collateral, read at this accrual.
+/// The interest, in rao TAO, a long with `lifted` TAO owes over `window`, the rate sums added
+/// between two of its accruals. `sale` is the sale value of its collateral, read at this
+/// accrual.
 ///
 /// Per block the long owes `L * rate_b / (10,000 * blocks per year)` with
-/// `rate_b = min(cap_b, base_b * max(1, u))` and `u = (L + accrued) / sale(A)`. The base
-/// rate and the cap of every block count in full, from the sums. The utilisation is one
-/// number for the window: `sale(A)` is a swap simulation of the long's own collateral, which
-/// the chain runs at an accrual and not for every long in every block. `accrued` is `due`
-/// plus the interest of the window at the base rate.
+/// `rate_b = min(cap_b, base_b * max(1, u))` and `u = L / sale(A)`. The base rate and the cap
+/// of every block count in full, from the sums. The utilisation is one number for the
+/// window: `sale(A)` is a swap simulation of the long's own collateral, which the chain runs
+/// at an accrual and not for every long in every block.
 ///
 /// The three branches of the rate, summed over the window:
 ///
 /// - at the base rate: `L * window.base`;
-/// - at `base * u`: `L * window.base * (L + accrued) / sale(A)`;
+/// - at `base * u`: `L * window.base * L / sale(A)`;
 /// - at the cap: `L * window.cap`.
 ///
 /// The long owes `min(at the cap, max(at the base rate, at base * u))`. With `u <= 1` this
@@ -356,36 +355,34 @@ pub fn accrue(q: u64, holdings: u128, window: &DebtSums, remainder: u128) -> Acc
 /// `remainder` is the value the previous accrual returned (below `RATE_DEN`), so a span
 /// accrued in pieces at the base rate gives the same total as the span accrued at once.
 #[must_use]
-pub fn accrue_long(
-    lifted: u64,
-    due: u64,
-    sale: u64,
-    window: &RateSums,
-    remainder: u128,
-) -> Accrued {
+pub fn accrue_long(lifted: u64, sale: u64, window: &RateSums, remainder: u128) -> Accrued {
     let lifted_wide = U256::from(lifted);
     let at_base = lifted_wide.saturating_mul(U256::from(window.base));
     let at_cap = lifted_wide.saturating_mul(U256::from(window.cap));
-    let den = U256::from(RATE_DEN);
     let stretched = if sale == 0 {
         at_cap
     } else {
-        let accrued = at_base.checked_div(den).unwrap_or_default();
-        let debt = lifted_wide
-            .saturating_add(U256::from(due))
-            .saturating_add(accrued);
-        mul_div_wide(at_base, debt, U256::from(sale))
+        mul_div_wide(at_base, lifted_wide, U256::from(sale))
     };
     let total = at_base
         .max(stretched)
         .min(at_cap)
         .saturating_add(U256::from(remainder));
+    let den = U256::from(RATE_DEN);
     let owed = total.checked_div(den).unwrap_or_default();
     let rest = total.checked_rem(den).unwrap_or_default();
     Accrued {
         owed: u64::try_from(owed).unwrap_or(u64::MAX),
         remainder: rest.low_u128(),
     }
+}
+
+/// The alpha that is worth `tao` at `price`: `ceil(tao / price)`. A dissolution settles the
+/// interest of a long at the settlement price and not by a sale; this is the collateral that
+/// interest stands for. `None` if the price is zero or the amount does not fit `u64`.
+#[must_use]
+pub fn alpha_for_tao(tao: u64, price: Price) -> Option<u64> {
+    u64::try_from(mul_div_ceil(u128::from(tao), Q64, price.to_bits())?).ok()
 }
 
 /// The first charge block after `now` on the grid of a position opened at `opened_at` with
@@ -888,5 +885,166 @@ mod tests {
         assert_eq!(smallest_input(5, |_| true, 0), None);
         // Nothing reaches: the search ends at the top of the range.
         assert_eq!(smallest_input(u64::MAX - 2, |_| false, 200), None);
+    }
+
+    #[test]
+    fn bisect_smallest_reaches_and_is_as_precise_as_its_probes() {
+        // Enough probes: the exact threshold.
+        for threshold in [1u64, 2, 7, 1_000, 123_456_789, u64::MAX] {
+            let found = bisect_smallest(0, u64::MAX, |input| input >= threshold, 64);
+            assert_eq!(found, threshold);
+        }
+        // A threshold at the top or just above the bottom of the range.
+        assert_eq!(bisect_smallest(0, 100, |input| input >= 100, 64), 100);
+        assert_eq!(bisect_smallest(0, 100, |input| input >= 1, 64), 1);
+        // Few probes: a result that reaches, above the threshold by less than the range
+        // halved once per probe.
+        let mut probes = 0u32;
+        let found = bisect_smallest(
+            0,
+            1 << 40,
+            |input| {
+                probes += 1;
+                input >= 777_777
+            },
+            16,
+        );
+        assert_eq!(probes, 16);
+        assert!(found >= 777_777 && found - 777_777 < (1 << 24));
+        // No probe: the top of the range, which the caller knows reaches.
+        assert_eq!(bisect_smallest(3, 9, |_| false, 0), 9);
+        // An empty range needs no probe.
+        assert_eq!(bisect_smallest(8, 9, |_| panic!("no probe"), 16), 9);
+    }
+
+    #[test]
+    fn long_cover_rounds_up_and_lifted_alpha_rounds_down() {
+        assert_eq!(long_cover(100, 40_000), Some(400));
+        // 25,001 bps of 3 is 7.5003: rounded up.
+        assert_eq!(long_cover(3, 25_001), Some(8));
+        assert_eq!(long_cover(0, 40_000), Some(0));
+        assert_eq!(long_cover(u64::MAX, 10_000), Some(u64::MAX));
+        // A cover that does not fit is no cover at all.
+        assert_eq!(long_cover(u64::MAX, 10_001), None);
+        // The pool's own ratio, rounded down.
+        assert_eq!(lifted_alpha(100, 50_000, 500_000), Some(1_000));
+        assert_eq!(lifted_alpha(1, 3, 2), Some(0));
+        assert_eq!(lifted_alpha(7, 3, 2), Some(4));
+        assert_eq!(lifted_alpha(0, 3, 2), Some(0));
+        // A pool with no TAO has no ratio, and an amount that does not fit is refused.
+        assert_eq!(lifted_alpha(5, 0, 2), None);
+        assert_eq!(lifted_alpha(u64::MAX, 1, 2), None);
+    }
+
+    #[test]
+    fn rate_sums_add_each_block_and_subtract_to_a_window() {
+        let mut sums = RateSums::default();
+        sums.step(2_000, 20_000, 3);
+        sums.step(4_500, 20_000, 2);
+        assert_eq!(
+            sums,
+            RateSums {
+                base: 2_000 * 3 + 4_500 * 2,
+                cap: 20_000 * 5,
+            }
+        );
+        let earlier = RateSums {
+            base: 6_000,
+            cap: 60_000,
+        };
+        assert_eq!(
+            sums.since(&earlier),
+            RateSums {
+                base: 9_000,
+                cap: 40_000,
+            }
+        );
+        assert!(sums.covers(&earlier) && !earlier.covers(&sums));
+        // Stepping no block adds nothing, and the sums saturate.
+        let before = sums;
+        sums.step(2_000, 20_000, 0);
+        assert_eq!(sums, before);
+        let mut top = RateSums {
+            base: u128::MAX - 1,
+            cap: u128::MAX - 1,
+        };
+        top.step(u32::MAX, u32::MAX, u64::MAX);
+        assert_eq!((top.base, top.cap), (u128::MAX, u128::MAX));
+        assert_eq!(earlier.since(&before), RateSums::default());
+    }
+
+    /// The rate sums of `blocks` blocks at one base rate and cap.
+    fn rates(base_bps: u32, cap_bps: u32, blocks: u64) -> RateSums {
+        let mut sums = RateSums::default();
+        sums.step(base_bps, cap_bps, blocks);
+        sums
+    }
+
+    #[test]
+    fn a_long_pays_the_base_rate_while_its_collateral_sells_for_more_than_it_owes() {
+        // 100 TAO at 20% for 1,800 blocks.
+        let lifted = 100 * RAO;
+        let window = rates(APR, CAP, 1_800);
+        let owed = (u128::from(lifted) * 2_000 * 1_800 / RATE_DEN) as u64;
+        assert_eq!(owed, 13_698_630);
+        for sale in [u64::MAX, 400 * RAO, 101 * RAO] {
+            assert_eq!(accrue_long(lifted, sale, &window, 0).owed, owed);
+        }
+        // An empty window owes nothing, and so does no lifted TAO.
+        assert_eq!(
+            accrue_long(lifted, RAO, &RateSums::default(), 0),
+            Accrued {
+                owed: 0,
+                remainder: 0
+            }
+        );
+        assert_eq!(accrue_long(0, RAO, &window, 0).owed, 0);
+    }
+
+    #[test]
+    fn a_long_span_accrued_in_pieces_is_the_span_accrued_at_once() {
+        let lifted = 123_456_789_123;
+        let whole = accrue_long(lifted, u64::MAX, &rates(APR, CAP, 5_000), 0);
+        let mut total = 0u64;
+        let mut remainder = 0u128;
+        for blocks in [1u64, 7, 1_799, 2_193, 1_000] {
+            let step = accrue_long(lifted, u64::MAX, &rates(APR, CAP, blocks), remainder);
+            assert!(step.remainder < RATE_DEN);
+            total += step.owed;
+            remainder = step.remainder;
+        }
+        assert_eq!((total, remainder), (whole.owed, whole.remainder));
+    }
+
+    #[test]
+    fn the_rate_of_a_long_rises_with_its_utilisation_up_to_the_cap() {
+        let lifted = 100 * RAO;
+        let window = rates(APR, CAP, 1_800);
+        let at_base = accrue_long(lifted, u64::MAX, &window, 0).owed;
+        let at_cap = (u128::from(lifted) * u128::from(CAP) * 1_800 / RATE_DEN) as u64;
+        // The collateral sells for half of what the long owes: about twice the base rate.
+        let double = accrue_long(lifted, 50 * RAO, &window, 0).owed;
+        let ratio = double as f64 / at_base as f64;
+        assert!((ratio - 2.0).abs() < 1e-3, "{ratio}");
+        // Far below water, and with a sale value of zero: the cap, and no more.
+        assert_eq!(accrue_long(lifted, RAO, &window, 0).owed, at_cap);
+        assert_eq!(accrue_long(lifted, 0, &window, 0).owed, at_cap);
+        // The amount never falls below the base-rate amount nor rises above the cap amount.
+        for sale in [0u64, 1, RAO, 10 * RAO, 99 * RAO, 100 * RAO, 1_000 * RAO] {
+            let owed = accrue_long(lifted, sale, &window, 0).owed;
+            assert!((at_base..=at_cap).contains(&owed), "sale {sale}");
+        }
+        // The largest amounts do not overflow.
+        let top = accrue_long(
+            u64::MAX,
+            1,
+            &RateSums {
+                base: u128::MAX,
+                cap: u128::MAX,
+            },
+            RATE_DEN - 1,
+        );
+        assert_eq!(top.owed, u64::MAX);
+        assert!(top.remainder < RATE_DEN);
     }
 }

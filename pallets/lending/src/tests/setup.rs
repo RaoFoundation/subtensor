@@ -46,8 +46,6 @@ pub const LIFT: u64 = 100 * RAO;
 /// Alpha collateral whose sale into the standard pool pays about 495 TAO: it covers the
 /// standard long four times over with room to spare.
 pub const LONG_COLLATERAL: u64 = 5_000 * RAO;
-/// The interest balance the standard long opens with.
-pub const LONG_INTEREST: u64 = RAO;
 /// What each test account has staked on the hotkey of the tests' longs.
 pub const START_STAKE: u64 = 100_000 * RAO;
 
@@ -263,8 +261,8 @@ pub fn stake(who: U256, netuid: NetUid) -> u64 {
     stake_on(who, long_hotkey(), netuid)
 }
 
-/// Stakes `alpha` of `who` on `hotkey` on `netuid`. It is part of the alpha the pool setup
-/// put outside the pool.
+/// Stakes `alpha` of `who` on `hotkey` on `netuid`, and counts it in the alpha outside the
+/// pool, as a stake does.
 pub fn give_stake(who: U256, hotkey: U256, netuid: NetUid, alpha: u64) {
     SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
         &hotkey,
@@ -272,6 +270,7 @@ pub fn give_stake(who: U256, hotkey: U256, netuid: NetUid, alpha: u64) {
         netuid,
         AlphaBalance::from(alpha),
     );
+    SubnetAlphaOut::<Test>::mutate(netuid, |total| *total += AlphaBalance::from(alpha));
 }
 
 /// The alpha outside the pool of `netuid` (`SubnetAlphaOut`), in rao.
@@ -304,32 +303,111 @@ pub fn long(who: U256, netuid: NetUid) -> Option<LongPosition<U256, u64>> {
     LongPositions::<Test>::get(netuid, who)
 }
 
-/// The custody account of the open long of `who` on `netuid`.
-pub fn long_custody(who: U256, netuid: NetUid) -> U256 {
-    Lending::long_custody_account(&who, netuid).expect("the long is open")
-}
-
 /// `open_long` by `who` from the hotkey of the tests' longs.
 pub fn open_long(
     who: U256,
     netuid: NetUid,
     lifted_tao: u64,
     collateral: u64,
-    interest: u64,
 ) -> frame_support::dispatch::DispatchResult {
     Lending::open_long(
         RuntimeOrigin::signed(who),
         netuid,
         lifted_tao,
         collateral,
-        interest,
         long_hotkey(),
     )
 }
 
 /// Opens the standard long for `who`.
 pub fn open_standard_long(who: U256, netuid: NetUid) {
-    assert_ok!(open_long(who, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST));
+    assert_ok!(open_long(who, netuid, LIFT, LONG_COLLATERAL));
+}
+
+/// Runs `read` on the pool of `netuid` with `tao` and `alpha` taken out of its reserves,
+/// and puts them back: the pool as a lift leaves it, or as it was before a deposit.
+pub fn with_reserves_lowered<R>(
+    netuid: NetUid,
+    tao: u64,
+    alpha: u64,
+    read: impl FnOnce() -> R,
+) -> R {
+    let (pool_tao, pool_alpha) = (pool_tao(netuid), pool_alpha(netuid));
+    SubnetTAO::<Test>::insert(netuid, TaoBalance::from(pool_tao - tao));
+    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(pool_alpha - alpha));
+    let result = read();
+    SubnetTAO::<Test>::insert(netuid, TaoBalance::from(pool_tao));
+    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(pool_alpha));
+    result
+}
+
+/// `sale(alpha)` on the pool of `netuid` as a lift of `lifted_tao` leaves it: the value an
+/// open holds its collateral to.
+pub fn sale_after_lift(netuid: NetUid, lifted_tao: u64, alpha: u64) -> u64 {
+    let lifted_alpha = (u128::from(lifted_tao) * u128::from(pool_alpha(netuid))
+        / u128::from(pool_tao(netuid))) as u64;
+    with_reserves_lowered(netuid, lifted_tao, lifted_alpha, || sale(netuid, alpha))
+}
+
+/// The least amount of alpha, up to `most`, whose sale into the pool of `netuid` now pays
+/// at least `tao`, or `most` if no part of it does: what an interest charge sells and what
+/// a default keeps, by a search of the tests' own.
+pub fn least_alpha_for(netuid: NetUid, most: u64, tao: u64) -> u64 {
+    if tao == 0 {
+        return 0;
+    }
+    if sale(netuid, most) < tao {
+        return most;
+    }
+    let (mut low, mut high) = (0u64, most);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if sale(netuid, mid) >= tao {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
+}
+
+/// The least collateral whose sale covers `cover` on the pool of `netuid` as a lift of
+/// `lifted_tao` leaves it.
+pub fn least_collateral_for(netuid: NetUid, lifted_tao: u64, cover: u64) -> u64 {
+    let (mut low, mut high) = (0u64, 450_000 * RAO);
+    assert!(sale_after_lift(netuid, lifted_tao, high) >= cover);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if sale_after_lift(netuid, lifted_tao, mid) >= cover {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
+}
+
+/// The interest of `lifted` TAO over `blocks` blocks at `bps` a year, rounded down.
+pub fn interest_at(lifted: u64, bps: u32, blocks: u64) -> u64 {
+    (u128::from(lifted) * u128::from(bps) * u128::from(blocks) / crate::math::RATE_DEN) as u64
+}
+
+/// The `LongInterestCharged` events since the last reset: holder, TAO burned, alpha sold
+/// and rate.
+pub fn long_charges() -> Vec<(U256, u64, u64, u32)> {
+    lending_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::LongInterestCharged {
+                who,
+                burned,
+                alpha_sold,
+                rate_bps,
+                ..
+            } => Some((who, burned, alpha_sold, rate_bps)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Lifts the lift cap to the whole pool, for tests that are not about it.
@@ -350,9 +428,9 @@ pub fn flat_rates(base_bps: u32, blocks: u64) -> RateSums {
     rates
 }
 
-/// What `pos` accrues over `blocks` blocks at the base rate `base_bps`, with the sale value
-/// of its collateral as it is now: the model of a window in which the base rate does not
-/// move.
+/// The interest, in TAO, `pos` accrues over `blocks` blocks at the base rate `base_bps`,
+/// with the sale value of its collateral as it is now: the model of a window in which the
+/// base rate does not move.
 pub fn flat_long_interest(
     pos: &LongPosition<U256, u64>,
     netuid: NetUid,
@@ -361,25 +439,10 @@ pub fn flat_long_interest(
 ) -> Accrued {
     accrue_long(
         pos.lifted_tao,
-        pos.accrual.due,
         sale(netuid, pos.collateral),
         &flat_rates(base_bps, blocks),
         pos.accrual.remainder,
     )
-}
-
-/// Sets the interest balance of the long of `who` on `netuid` to `amount`, in its books and
-/// in its custody.
-pub fn leave_interest(who: U256, netuid: NetUid, amount: u64) {
-    let mut pos = long(who, netuid).expect("the long is open");
-    let custody = Lending::long_custody_of(&who, netuid, pos.opened_at);
-    if pos.interest > amount {
-        Lending::burn(&custody, pos.interest - amount);
-    } else {
-        fund(&custody, amount - pos.interest);
-    }
-    pos.interest = amount;
-    LongPositions::<Test>::insert(netuid, who, pos);
 }
 
 /// The lift total of `netuid`.
@@ -540,19 +603,13 @@ pub fn subtensor_issuance() -> u64 {
 }
 
 /// Asserts the state invariants: the try-state checks, invariants 1 to 3 of the shorts and
-/// invariants 1 and 2 of the longs with equality. No test sends TAO to a custody account
-/// unless it says so, so the custody of a short holds exactly `C + P` and the custody of a
-/// long exactly `I`.
+/// invariant 1 of the longs with equality. No test sends TAO to a custody account unless it
+/// says so, so the custody of a short holds exactly `C + P`.
 pub fn assert_invariants() {
     assert_ok!(Lending::do_try_state());
     let mut lifted = std::collections::BTreeMap::<NetUid, u64>::new();
-    for (netuid, who, pos) in LongPositions::<Test>::iter() {
+    for (netuid, _, pos) in LongPositions::<Test>::iter() {
         *lifted.entry(netuid).or_default() += pos.lifted_tao;
-        assert_eq!(
-            balance(&Lending::long_custody_of(&who, netuid, pos.opened_at)),
-            pos.interest,
-            "invariant 2 of the longs: custody of {who:?} on {netuid:?}"
-        );
     }
     for (netuid, total) in LongLiftTotal::<Test>::iter() {
         assert_eq!(

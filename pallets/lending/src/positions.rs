@@ -1,6 +1,6 @@
-//! The holder's operations on a short (`open_short`, `add_collateral`, `close_short`) and the
-//! pieces the other paths share with them: the interest accrual of a touch, the buy-back and
-//! the removal of a position.
+//! The holder's operations on a short (`open_short`, `close_short`) and the pieces the other
+//! paths share with them: the interest accrual, the buy-back and the removal of a position.
+//! The collateral of a short is fixed at its open: there is no top-up and no withdrawal.
 //!
 //! Every trade goes through the swap of `pallet_subtensor`. An open runs its sale first and
 //! checks the result afterwards: the proceeds and the pool the checks read are the ones the
@@ -114,8 +114,9 @@ impl<T: Config> Pallet<T> {
     /// collateral pays. Then writes the books down to what custody holds, if the burn left
     /// dust the chain removed. Returns the interest burned.
     ///
-    /// This is the accrual of a touch and of a scheduled charge. It never defaults the
-    /// position: interest the collateral cannot pay stays due.
+    /// This is the accrual of a close, of a scheduled charge, of an expiry and of a
+    /// settlement. It never defaults the position: interest the collateral cannot pay stays
+    /// due.
     pub(crate) fn settle_interest(
         netuid: NetUid,
         who: &T::AccountId,
@@ -465,60 +466,6 @@ impl<T: Config> Pallet<T> {
             q,
             proceeds: sale.proceeds,
             collateral,
-        });
-        Ok(())
-    }
-
-    /// `add_collateral`: settles the accrued interest, then adds `amount` to `C`.
-    pub(crate) fn do_add_collateral(
-        who: &T::AccountId,
-        netuid: NetUid,
-        amount: u64,
-    ) -> DispatchResult {
-        with_storage_layer(|| Self::add_collateral_in_layer(who, netuid, amount))
-    }
-
-    fn add_collateral_in_layer(who: &T::AccountId, netuid: NetUid, amount: u64) -> DispatchResult {
-        ensure!(
-            !Self::is_dissolving(netuid),
-            Error::<T>::DissolutionInProgress
-        );
-        let mut pos = Positions::<T>::get(netuid, who).ok_or(Error::<T>::NoPosition)?;
-        ensure!(amount > 0, Error::<T>::InvalidAmount);
-        ensure!(
-            pos.collateral
-                .checked_add(amount)
-                .and_then(|collateral| collateral.checked_add(pos.proceeds))
-                .is_some(),
-            Error::<T>::Overflow
-        );
-        ensure!(
-            CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
-                .to_u64()
-                >= amount,
-            Error::<T>::InsufficientBalance
-        );
-        let now = frame_system::Pallet::<T>::block_number();
-        let lending = LendingParamsStore::<T>::get();
-        let custody = Self::custody_of(who, netuid, pos.opened_at);
-        // The new collateral reaches custody before the interest leaves it, so the burn
-        // cannot leave custody below the existential deposit. The interest is still charged
-        // on the position as it stood, from the collateral it had.
-        CurrencyOf::<T>::transfer(
-            who,
-            &custody,
-            TaoBalance::from(amount),
-            Preservation::Preserve,
-        )
-        .map_err(|_| Error::<T>::InsufficientBalance)?;
-        let sums = Self::debt_sums(netuid, now, &lending);
-        Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
-        pos.collateral = pos.collateral.saturating_add(amount);
-        Positions::<T>::insert(netuid, who, pos);
-        Self::deposit_event(Event::CollateralAdded {
-            who: who.clone(),
-            netuid,
-            amount,
         });
         Ok(())
     }

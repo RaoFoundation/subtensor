@@ -1,9 +1,10 @@
 //! Property tests of the whole pallet.
 //!
-//! The first runs random sequences of opens, top-ups, closes, price moves, parameter changes
-//! and blocks, on several subnets. After every step the state invariants hold, and the
-//! step's events account for every change of alpha issuance, of TAO issuance and of the
-//! residual book (invariants 1 to 10).
+//! The first runs random sequences of opens, closes, price moves, parameter changes
+//! and blocks, of shorts and longs, on several subnets. After every step the state
+//! invariants hold, and the step's events account for every change of alpha issuance, of
+//! TAO issuance and of the residual book (invariants 1 to 10 of the shorts, 1 to 9 of the
+//! longs).
 //!
 //! The others take one rule each on random pools, prices and sizes: the cover of an open, the
 //! open-interest cap on the live pool, and the buy-back of a default.
@@ -26,9 +27,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, ShortParamsStore, WorkBudgetsStore,
-    math::{short_cover, value_floor, within_share},
-    params::{LendingParams, ShortParams, WorkBudgets},
+    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore, WorkBudgetsStore,
+    math::{long_cover, short_cover, value_floor, within_share},
+    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
 
 /// What the model expects of one subnet.
@@ -38,11 +39,32 @@ struct Expected {
     residual: u64,
 }
 
-fn run(seed: u64, steps: u32) {
+/// How often each end of a position was seen in a run: the run must reach them all to mean
+/// anything.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    short_opens: u32,
+    short_ends: u32,
+    long_opens: u32,
+    long_closes: u32,
+    long_defaults: u32,
+    long_expiries: u32,
+    long_charges: u32,
+}
+
+fn run(seed: u64, steps: u32) -> Seen {
+    let mut seen = Seen::default();
     new_test_ext().execute_with(|| {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let subnets = [lending_subnet(), another_subnet(1), another_subnet(2)];
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
         let traders: Vec<U256> = (0..8).map(trader).collect();
+        // Every trader has stake on every subnet, for the collateral of its longs.
+        for netuid in subnets {
+            for who in &traders {
+                give_stake(*who, long_hotkey(), netuid, START_STAKE);
+            }
+        }
         let mut expected: Vec<Expected> = subnets
             .iter()
             .map(|netuid| Expected {
@@ -57,7 +79,124 @@ fn run(seed: u64, steps: u32) {
             let netuid = subnets[index];
             let who = traders[rng.range(0, 7) as usize];
             System::reset_events();
-            match rng.range(0, 99) {
+            match rng.range(0, 123) {
+                // Open a long: a lift around the room the cap leaves and around what the
+                // trader's stake covers, with most or all of that stake as collateral.
+                100..=111 => {
+                    // The price moves of this test can make the pool's alpha a thousand
+                    // times what it was. A trader's stake keeps up with it: at least a
+                    // twentieth of the pool's alpha.
+                    let target = pool_alpha(netuid) / 20;
+                    let short_of = target.saturating_sub(stake(who, netuid));
+                    if short_of > 0 {
+                        give_stake(who, long_hotkey(), netuid, short_of);
+                        expected[index].alpha_issuance += short_of;
+                    }
+                    let room = Lending::market_view(netuid).unwrap().long_cap_room;
+                    let staked = stake(who, netuid);
+                    let covered = u128::from(sale(netuid, staked)) * 10_000
+                        / u128::from(LongParamsStore::<Test>::get().cover_bps);
+                    let lift = (room / 100 * rng.range(1, 110))
+                        .min(covered as u64 / 100 * rng.range(20, 105))
+                        .max(RAO);
+                    let collateral = if rng.chance(60) {
+                        staked
+                    } else {
+                        staked / 100 * rng.range(30, 100)
+                    };
+                    let had = long(who, netuid).is_some();
+                    let quote = Lending::quote_open_long(netuid, lift, collateral);
+                    let staked = stake(who, netuid);
+                    let alpha = alpha_issuance(netuid);
+                    let price = spot(netuid);
+                    let opened = open_long(who, netuid, lift, collateral);
+                    if let Err(error) = opened {
+                        if let Err(quote_error) = quote {
+                            assert!(
+                                error == quote_error
+                                    || error == crate::Error::<Test>::PositionExists.into()
+                                    || error == crate::Error::<Test>::TooManyPositions.into(),
+                                "seed {seed}"
+                            );
+                        }
+                    } else {
+                        assert!(!had);
+                        let quote = quote.expect("an open that worked was quotable");
+                        let params = LongParamsStore::<Test>::get();
+                        // Invariant 3 of the longs: the sale value on the pool after the lift.
+                        assert!(
+                            quote.sale_value >= long_cover(lift, params.cover_bps).unwrap(),
+                            "seed {seed}"
+                        );
+                        // Invariant 4 of the longs.
+                        assert!(
+                            within_share(
+                                u128::from(lift_total(netuid)),
+                                pool_tao(netuid),
+                                params.max_long_share_bps
+                            ),
+                            "seed {seed} step {step}"
+                        );
+                        assert_eq!(stake(who, netuid), staked - collateral, "seed {seed}");
+                        // The lift does not move the price, but for its rounding.
+                        let moved = spot(netuid).to_num::<f64>() / price.to_num::<f64>() - 1.0;
+                        assert!(moved.abs() < 1e-6, "seed {seed} step {step}: {moved}");
+                    }
+                    // Invariant 5 of the longs.
+                    assert_eq!(alpha_issuance(netuid), alpha, "seed {seed}");
+                }
+                // Interest has eaten nearly all of the collateral of a long, as a long run
+                // of charges at a high rate leaves it. The alpha of a long is on the
+                // pallet's books only, so the test writes the books. The next charge of
+                // such a long sells what is left and defaults it.
+                117..=121 => {
+                    crate::LongPositions::<Test>::mutate(netuid, who, |pos| {
+                        if let Some(pos) = pos {
+                            pos.collateral = pos.collateral.min(rng.range(1, 5_000));
+                        }
+                    });
+                }
+                // Close a long. The quote is the close.
+                112..=116 => {
+                    let quote = Lending::quote_close_long(&who, netuid);
+                    let pool = (pool_tao(netuid), pool_alpha(netuid));
+                    let staked = stake(who, netuid);
+                    let closed = Lending::close_long(RuntimeOrigin::signed(who), netuid);
+                    assert_eq!(closed.is_ok(), quote.is_ok(), "seed {seed}");
+                    if let Ok(quote) = quote {
+                        // Invariant 13 of the longs: the lifted reserves are back, on
+                        // top of what the sale for the interest did. That sale put its
+                        // alpha into the pool and took out the TAO that was burned, and
+                        // the TAO of the swap fee.
+                        assert_eq!(
+                            pool_alpha(netuid),
+                            pool.1 + quote.lifted_alpha + quote.alpha_sold,
+                            "seed {seed}"
+                        );
+                        let tao = pool.0 + quote.lifted_tao - quote.interest_burned;
+                        assert!(
+                            pool_tao(netuid) <= tao
+                                && pool_tao(netuid) + quote.interest_burned / 100 + 1 >= tao,
+                            "seed {seed}"
+                        );
+                        assert_eq!(
+                            stake(who, netuid),
+                            staked + quote.collateral_returned,
+                            "seed {seed}"
+                        );
+                    }
+                }
+                // Root changes the long parameters.
+                122..=123 => {
+                    assert_ok!(Lending::set_long_params(
+                        RuntimeOrigin::root(),
+                        LongParams {
+                            cover_bps: rng.range(10_000, 60_000) as u32,
+                            max_long_share_bps: rng.range(50, 3_000) as u32,
+                            max_long_duration_blocks: rng.range(7_200, 40_000) as u32,
+                        }
+                    ));
+                }
                 // Open, with a collateral around what the cover needs.
                 0..=29 => {
                     let q = rng.range(60, 2_500) * RAO;
@@ -102,13 +241,8 @@ fn run(seed: u64, steps: u32) {
                         );
                     }
                 }
-                30..=39 => {
-                    let _ = Lending::add_collateral(
-                        RuntimeOrigin::signed(who),
-                        netuid,
-                        rng.range(0, 50) * RAO / 10,
-                    );
-                }
+                // A few blocks pass.
+                30..=39 => step_lending(rng.range(1, 5)),
                 40..=52 => {
                     let quote = Lending::quote_close_short(&who, netuid);
                     let closed = Lending::close_short(RuntimeOrigin::signed(who), netuid, u64::MAX);
@@ -167,10 +301,14 @@ fn run(seed: u64, steps: u32) {
                 match event {
                     Event::PositionOpened { netuid, q, .. } => {
                         expected[at(netuid)].alpha_issuance += q;
+                        seen.short_opens += 1;
                     }
                     Event::PositionClosed { netuid, alpha, .. } => {
                         expected[at(netuid)].alpha_issuance -= alpha;
+                        seen.short_ends += 1;
                     }
+                    Event::LongOpened { .. } => seen.long_opens += 1,
+                    Event::LongClosed { .. } => seen.long_closes += 1,
                     Event::ShortDefaulted {
                         netuid,
                         alpha_bought,
@@ -185,13 +323,40 @@ fn run(seed: u64, steps: u32) {
                     } => {
                         expected[at(netuid)].alpha_issuance -= alpha_bought;
                         expected[at(netuid)].residual += residual_alpha;
+                        seen.short_ends += 1;
                     }
                     Event::InterestCharged {
                         burned, rate_bps, ..
                     } => {
                         tao_issued -= burned;
-                        // Invariant 9. A rate change that is waiting may be live by now.
                         assert!((100..=1_000_000).contains(&rate_bps));
+                    }
+                    Event::LongInterestCharged {
+                        burned, rate_bps, ..
+                    } => {
+                        seen.long_charges += 1;
+                        tao_issued -= burned;
+                        // Invariant 9 of the shorts and 8 of the longs. A rate change that
+                        // is waiting may be live by now.
+                        assert!((100..=1_000_000).contains(&rate_bps));
+                    }
+                    // A default of a long keeps or refunds all of its collateral, and
+                    // burns nothing but the interest its charge reported.
+                    Event::LongDefaulted {
+                        alpha_kept,
+                        alpha_refunded,
+                        ..
+                    } => {
+                        assert!(alpha_kept.checked_add(alpha_refunded).is_some());
+                        seen.long_defaults += 1;
+                    }
+                    Event::LongExpired {
+                        alpha_kept,
+                        alpha_refunded,
+                        ..
+                    } => {
+                        assert!(alpha_kept.checked_add(alpha_refunded).is_some());
+                        seen.long_expiries += 1;
                     }
                     _ => {}
                 }
@@ -207,10 +372,12 @@ fn run(seed: u64, steps: u32) {
             }
             // Invariant 7.
             assert_eq!(tao_issuance(), tao_issued, "seed {seed} step {step}");
-            // Invariants 1, 2, 3, 8, 9, 10 and 13.
+            // Invariants 1, 2, 3, 8, 9, 10 and 13 of the shorts; 1, 2, 7, 8, 9 and 11 of the
+            // longs.
             assert_invariants();
         }
     });
+    seen
 }
 
 #[test]
@@ -222,7 +389,14 @@ fn property_random_sequences_keep_every_invariant() {
 
 #[test]
 fn property_a_long_sequence_keeps_every_invariant() {
-    run(0xC0FFEE, 2_500);
+    let seen = run(0xC0FFEE, 2_500);
+    // The run reached every way a position of either side ends.
+    assert!(seen.short_opens > 20 && seen.short_ends > 20, "{seen:?}");
+    assert!(seen.long_opens > 100 && seen.long_charges > 50, "{seen:?}");
+    assert!(
+        seen.long_closes > 5 && seen.long_defaults > 2 && seen.long_expiries > 20,
+        "{seen:?}"
+    );
 }
 
 /// The seed of one scenario of a property test.

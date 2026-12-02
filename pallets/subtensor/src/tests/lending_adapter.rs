@@ -1,7 +1,7 @@
 //! What lending reads and runs in this pallet (`staking::lending`): the two swap legs of a
-//! short, the staker yield, the emission-set and dissolution predicates, the split of a
-//! dissolved subnet's short payments over its stakers, and the hooks of a runtime with no
-//! lending.
+//! short, the lift, the sale value and the collateral of a long, the staker yield, the
+//! emission-set and dissolution predicates, the split of a dissolved subnet's lending
+//! payments over its stakers, and the hooks of a runtime with no lending.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -459,4 +459,394 @@ fn a_runtime_with_no_lending_admits_every_swap_and_settles_nothing() {
         Weight::zero()
     );
     <() as LendingInterface<U256>>::on_dissolve_done(NetUid::from(1));
+}
+
+/// Gives the trader `alpha` of stake on a hotkey it owns, counted outside the pool.
+fn staked_trader(netuid: NetUid, alpha: u64) -> U256 {
+    let hotkey = U256::from(1_002);
+    assert_ok!(SubtensorModule::create_account_if_non_existent(
+        &trader(),
+        &hotkey
+    ));
+    SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+        &hotkey,
+        &trader(),
+        netuid,
+        AlphaBalance::from(alpha),
+    );
+    SubnetAlphaOut::<Test>::mutate(netuid, |total| *total += AlphaBalance::from(alpha));
+    hotkey
+}
+
+fn stake_of(hotkey: &U256, netuid: NetUid) -> u64 {
+    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, &trader(), netuid).to_u64()
+}
+
+#[test]
+fn the_sale_value_is_the_swaps_own_quote_and_zero_when_the_pool_refuses() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        for alpha in [1_000 * RAO, 40_000 * RAO, 3_000_000 * RAO] {
+            assert_eq!(
+                SubtensorModule::lending_sim_sell(netuid, AlphaBalance::from(alpha)).to_u64(),
+                quote_sell(netuid, alpha)
+            );
+        }
+        // A sale pays less than the alpha is worth at spot: the price impact and the fee.
+        let spot = <Test as Config>::SwapInterface::current_alpha_price(netuid).to_num::<f64>();
+        let paid = SubtensorModule::lending_sim_sell(netuid, AlphaBalance::from(40_000 * RAO));
+        assert!((paid.to_u64() as f64) < 40_000.0 * RAO as f64 * spot);
+        // Nothing sells for nothing, and the simulation changes nothing.
+        let before = (pool(netuid), issuance(netuid));
+        assert_eq!(
+            SubtensorModule::lending_sim_sell(netuid, AlphaBalance::ZERO),
+            TaoBalance::ZERO
+        );
+        assert_eq!((pool(netuid), issuance(netuid)), before);
+        // An amount above the largest input one sale accepts is priced as that input: no
+        // more than the pool holds.
+        let largest =
+            <Test as Config>::SwapInterface::max_swap_input::<GetTaoForAlpha<Test>>(netuid);
+        let huge = SubtensorModule::lending_sim_sell(netuid, AlphaBalance::from(u64::MAX));
+        assert_eq!(huge.to_u64(), quote_sell(netuid, largest.to_u64()));
+        assert!(huge.to_u64() < POOL_TAO);
+        // A pool with no TAO to pay refuses every sale: the value is zero.
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::ZERO);
+        assert_eq!(
+            SubtensorModule::lending_sim_sell(netuid, AlphaBalance::from(RAO)),
+            TaoBalance::ZERO
+        );
+        // So does a subnet that does not exist.
+        assert_eq!(
+            SubtensorModule::lending_sim_sell(NetUid::from(77), AlphaBalance::from(RAO)),
+            TaoBalance::ZERO
+        );
+    });
+}
+
+#[test]
+fn a_lift_takes_reserves_in_the_pools_ratio_and_its_return_puts_them_back() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let (tao, alpha) = (100 * RAO, 1_000 * RAO);
+        let spot = <Test as Config>::SwapInterface::current_alpha_price(netuid);
+        let issued = issuance(netuid);
+        let outside = SubnetAlphaOut::<Test>::get(netuid).to_u64();
+        let total_stake = TotalStake::<Test>::get().to_u64();
+        let held = balance(&trader());
+        let subnet_held = balance(&subnet_account(netuid));
+        let tao_issued = TotalIssuance::<Test>::get();
+
+        assert_ok!(SubtensorModule::lending_lift(
+            netuid,
+            &trader(),
+            TaoBalance::from(tao),
+            AlphaBalance::from(alpha)
+        ));
+        // Both reserves fell, in the pool's ratio: the price is the same.
+        assert_eq!(pool(netuid), (POOL_TAO - tao, POOL_ALPHA - alpha));
+        assert_eq!(
+            <Test as Config>::SwapInterface::current_alpha_price(netuid),
+            spot
+        );
+        // The TAO is the trader's; it left the subnet account and the staked total.
+        assert_eq!(balance(&trader()), held + tao);
+        assert_eq!(balance(&subnet_account(netuid)), subnet_held - tao);
+        assert_eq!(TotalStake::<Test>::get().to_u64(), total_stake - tao);
+        // The alpha left the reserve for the alpha outside the pool: issuance is the same.
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid).to_u64(),
+            outside + alpha
+        );
+        assert_eq!(issuance(netuid), issued);
+        assert_eq!(TotalIssuance::<Test>::get(), tao_issued);
+
+        // The return puts back exactly the same amounts.
+        assert_ok!(SubtensorModule::lending_return_lift(
+            netuid,
+            &trader(),
+            TaoBalance::from(tao),
+            AlphaBalance::from(alpha)
+        ));
+        assert_eq!(pool(netuid), (POOL_TAO, POOL_ALPHA));
+        assert_eq!(balance(&trader()), held);
+        assert_eq!(balance(&subnet_account(netuid)), subnet_held);
+        assert_eq!(TotalStake::<Test>::get().to_u64(), total_stake);
+        assert_eq!(SubnetAlphaOut::<Test>::get(netuid).to_u64(), outside);
+        assert_eq!(issuance(netuid), issued);
+        assert_eq!(TotalIssuance::<Test>::get(), tao_issued);
+    });
+}
+
+#[test]
+fn a_return_of_a_lift_needs_the_tao_and_keeps_the_payer_alive() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let poor = U256::from(1_003);
+        add_balance_to_coldkey_account(&poor, (10 * RAO).into());
+        let before = (pool(netuid), balance(&poor));
+        // More than the payer has, and all it has: both are refused, and nothing moves.
+        for tao in [11 * RAO, 10 * RAO] {
+            assert!(
+                SubtensorModule::lending_return_lift(
+                    netuid,
+                    &poor,
+                    TaoBalance::from(tao),
+                    AlphaBalance::from(RAO)
+                )
+                .is_err()
+            );
+            assert_eq!((pool(netuid), balance(&poor)), before);
+        }
+        // A subnet that does not exist has no account to pay.
+        assert_noop!(
+            SubtensorModule::lending_return_lift(
+                NetUid::from(77),
+                &trader(),
+                TaoBalance::from(RAO),
+                AlphaBalance::from(RAO)
+            ),
+            Error::<Test>::SubnetNotExists
+        );
+    });
+}
+
+#[test]
+fn a_deposit_of_alpha_moves_it_into_the_reserve_and_lowers_the_price() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let spot = <Test as Config>::SwapInterface::current_alpha_price(netuid);
+        let issued = issuance(netuid);
+        let outside = SubnetAlphaOut::<Test>::get(netuid).to_u64();
+        SubtensorModule::lending_deposit_alpha(netuid, AlphaBalance::from(5_000 * RAO));
+        // Alpha went in and no TAO came out: the price fell, and issuance is the same.
+        assert_eq!(pool(netuid), (POOL_TAO, POOL_ALPHA + 5_000 * RAO));
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid).to_u64(),
+            outside - 5_000 * RAO
+        );
+        assert_eq!(issuance(netuid), issued);
+        assert!(<Test as Config>::SwapInterface::current_alpha_price(netuid) < spot);
+        // A deposit of nothing changes nothing.
+        let before = pool(netuid);
+        SubtensorModule::lending_deposit_alpha(netuid, AlphaBalance::ZERO);
+        assert_eq!(pool(netuid), before);
+    });
+}
+
+#[test]
+fn collateral_leaves_stake_without_a_sale_and_goes_back_to_it() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let hotkey = staked_trader(netuid, 10_000 * RAO);
+        let before = (pool(netuid), issuance(netuid), balance(&trader()));
+        let outside = SubnetAlphaOut::<Test>::get(netuid);
+
+        assert_ok!(SubtensorModule::lending_take_stake(
+            netuid,
+            &trader(),
+            &hotkey,
+            AlphaBalance::from(4_000 * RAO)
+        ));
+        assert_eq!(stake_of(&hotkey, netuid), 6_000 * RAO);
+        // Nothing was sold: the pool, the issuance, the alpha outside the pool and the
+        // trader's TAO are as they were.
+        assert_eq!((pool(netuid), issuance(netuid), balance(&trader())), before);
+        assert_eq!(SubnetAlphaOut::<Test>::get(netuid), outside);
+
+        // More than the stake holds is refused, and nothing leaves.
+        assert_noop!(
+            SubtensorModule::lending_take_stake(
+                netuid,
+                &trader(),
+                &hotkey,
+                AlphaBalance::from(6_000 * RAO + 1)
+            ),
+            Error::<Test>::StakeUnavailable
+        );
+        // Stake of another coldkey, or on another hotkey, is not the caller's.
+        assert!(
+            SubtensorModule::lending_take_stake(
+                netuid,
+                &U256::from(1_004),
+                &hotkey,
+                AlphaBalance::from(RAO)
+            )
+            .is_err()
+        );
+        assert_eq!(stake_of(&hotkey, netuid), 6_000 * RAO);
+
+        SubtensorModule::lending_return_stake(
+            netuid,
+            &trader(),
+            &hotkey,
+            AlphaBalance::from(4_000 * RAO),
+        );
+        assert_eq!(stake_of(&hotkey, netuid), 10_000 * RAO);
+        assert_eq!((pool(netuid), issuance(netuid), balance(&trader())), before);
+    });
+}
+
+#[test]
+fn stake_that_a_lock_holds_does_not_leave_as_collateral() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let hotkey = staked_trader(netuid, 10_000 * RAO);
+        assert_ok!(SubtensorModule::do_lock_stake(
+            &trader(),
+            netuid,
+            &hotkey,
+            AlphaBalance::from(7_000 * RAO),
+        ));
+        // Only the 3,000 alpha that are free can leave.
+        assert_noop!(
+            SubtensorModule::lending_take_stake(
+                netuid,
+                &trader(),
+                &hotkey,
+                AlphaBalance::from(3_000 * RAO + 1)
+            ),
+            Error::<Test>::StakeUnavailable
+        );
+        assert_ok!(SubtensorModule::lending_take_stake(
+            netuid,
+            &trader(),
+            &hotkey,
+            AlphaBalance::from(3_000 * RAO)
+        ));
+        assert_eq!(stake_of(&hotkey, netuid), 7_000 * RAO);
+    });
+}
+
+#[test]
+fn a_return_to_a_hotkey_that_was_removed_makes_it_the_holders_again() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let hotkey = staked_trader(netuid, 10_000 * RAO);
+        assert_ok!(SubtensorModule::lending_take_stake(
+            netuid,
+            &trader(),
+            &hotkey,
+            AlphaBalance::from(10_000 * RAO)
+        ));
+        // A hotkey swap removes the old hotkey's account.
+        Owner::<Test>::remove(hotkey);
+        assert!(!SubtensorModule::hotkey_account_exists(&hotkey));
+        SubtensorModule::lending_return_stake(
+            netuid,
+            &trader(),
+            &hotkey,
+            AlphaBalance::from(10_000 * RAO),
+        );
+        // The stake is back, on a hotkey that exists again and is the holder's: it can be
+        // unstaked or moved.
+        assert_eq!(stake_of(&hotkey, netuid), 10_000 * RAO);
+        assert!(SubtensorModule::hotkey_account_exists(&hotkey));
+        assert_eq!(Owner::<Test>::get(hotkey), trader());
+        // A return of nothing does not touch the hotkey.
+        let other = U256::from(1_005);
+        SubtensorModule::lending_return_stake(netuid, &trader(), &other, AlphaBalance::ZERO);
+        assert!(!SubtensorModule::hotkey_account_exists(&other));
+    });
+}
+
+#[test]
+fn the_sale_value_after_a_lift_is_the_quote_on_the_thinner_pool_and_changes_nothing() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let (tao, lifted) = (5_000 * RAO, 50_000 * RAO);
+        let alpha = 300_000 * RAO;
+        let before = (
+            pool(netuid),
+            issuance(netuid),
+            SubnetAlphaOut::<Test>::get(netuid),
+            balance(&subnet_account(netuid)),
+        );
+        let on_the_pool_now = quote_sell(netuid, alpha);
+        let after_lift = SubtensorModule::lending_sim_sell_after_lift(
+            netuid,
+            TaoBalance::from(tao),
+            AlphaBalance::from(lifted),
+            AlphaBalance::from(alpha),
+        )
+        .to_u64();
+        // The simulation changed nothing.
+        assert_eq!(
+            before,
+            (
+                pool(netuid),
+                issuance(netuid),
+                SubnetAlphaOut::<Test>::get(netuid),
+                balance(&subnet_account(netuid)),
+            )
+        );
+        // The thinner pool pays less for the same alpha.
+        assert!(after_lift < on_the_pool_now);
+        // It is the swap's quote on the pool the lift leaves.
+        assert_ok!(SubtensorModule::lending_lift(
+            netuid,
+            &trader(),
+            TaoBalance::from(tao),
+            AlphaBalance::from(lifted)
+        ));
+        assert_eq!(quote_sell(netuid, alpha), after_lift);
+        // A lift of nothing is the pool as it is.
+        assert_eq!(
+            SubtensorModule::lending_sim_sell_after_lift(
+                netuid,
+                TaoBalance::ZERO,
+                AlphaBalance::ZERO,
+                AlphaBalance::from(alpha),
+            )
+            .to_u64(),
+            after_lift
+        );
+    });
+}
+
+#[test]
+fn an_interest_sale_moves_alpha_from_outside_into_the_pool_and_leaves_its_tao_to_burn() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let alpha = 2_000 * RAO;
+        let issued = issuance(netuid);
+        let outside = SubnetAlphaOut::<Test>::get(netuid).to_u64();
+        let (tao, reserve) = pool(netuid);
+        let held = balance(&subnet_account(netuid));
+        let author_before = balance(&author());
+        let quoted = quote_sell(netuid, alpha);
+
+        let (sold, paid) = SubtensorModule::lending_sell(netuid, AlphaBalance::from(alpha))
+            .expect("the sale runs");
+
+        // The pool took all of the alpha and paid the swap's own quote for it.
+        assert_eq!(sold.to_u64(), alpha);
+        assert_eq!(paid.to_u64(), quoted);
+        assert!(quoted > 0);
+        // The alpha was outside the pool and is in its reserve now: it is not minted and
+        // not burned.
+        assert_eq!(issuance(netuid), issued);
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid).to_u64(),
+            outside - alpha
+        );
+        let (tao_after, reserve_after) = pool(netuid);
+        assert_eq!(reserve_after, reserve + alpha);
+        // The reserve paid the sale and the block author's fee. The TAO of the sale stays
+        // on the subnet account for the caller to burn.
+        let author_fee = balance(&author()) - author_before;
+        assert!(author_fee > 0);
+        assert_eq!(tao_after, tao - quoted - author_fee);
+        assert_eq!(balance(&subnet_account(netuid)), held - author_fee);
+
+        // A sale of nothing does nothing.
+        let before = (pool(netuid), issuance(netuid));
+        assert_eq!(
+            SubtensorModule::lending_sell(netuid, AlphaBalance::ZERO),
+            Ok((AlphaBalance::ZERO, TaoBalance::ZERO))
+        );
+        assert_eq!((pool(netuid), issuance(netuid)), before);
+        // A subnet that does not exist sells nothing.
+        assert!(SubtensorModule::lending_sell(NetUid::from(77), AlphaBalance::from(RAO)).is_err());
+    });
 }

@@ -1,5 +1,5 @@
-//! The coldkey-swap hooks: a holder's shorts move to the new coldkey atomically (spec
-//! section 11).
+//! The coldkey-swap hooks: a holder's positions, shorts and longs, move to the new coldkey
+//! atomically (section 11 of both specs).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -27,6 +27,12 @@ fn destination_ok(old: &U256, new: &U256) -> bool {
     <Lending as LendingInterface<U256>>::coldkey_swap_destination_ok(old, new)
 }
 
+/// The weight of a re-key of `moved` positions: the measured weight of that many shorts or
+/// that many longs, whichever is larger.
+fn rekey_weight(moved: u32) -> frame_support::weights::Weight {
+    <() as WeightInfo>::rekey_positions(moved).max(<() as WeightInfo>::rekey_long_positions(moved))
+}
+
 #[test]
 fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
     new_test_ext().execute_with(|| {
@@ -49,7 +55,7 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
 
         let weight = swap(&alice(), &fresh());
 
-        assert_eq!(weight, <() as WeightInfo>::rekey_positions(2));
+        assert_eq!(weight, rekey_weight(2));
         assert_eq!(
             lending_events(),
             vec![
@@ -112,7 +118,7 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
 }
 
 #[test]
-fn the_new_key_is_charged_tops_up_and_closes_the_moved_short() {
+fn the_new_key_is_charged_and_closes_the_moved_short() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
@@ -132,20 +138,11 @@ fn the_new_key_is_charged_tops_up_and_closes_the_moved_short() {
                 rate_bps: 2_000,
             }]
         );
-        // The old key has no short; the new one tops it up and closes it.
-        assert_noop!(
-            Lending::add_collateral(RuntimeOrigin::signed(alice()), netuid, RAO),
-            Error::<Test>::NoPosition
-        );
+        // The old key has no short; the new one closes it.
         assert_noop!(
             Lending::close_short(RuntimeOrigin::signed(alice()), netuid, u64::MAX),
             Error::<Test>::NoPosition
         );
-        assert_ok!(Lending::add_collateral(
-            RuntimeOrigin::signed(fresh()),
-            netuid,
-            RAO
-        ));
         let before = balance(&fresh());
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(fresh()),
@@ -392,6 +389,165 @@ fn a_short_moved_during_a_dissolution_is_settled_once_under_the_new_key() {
         );
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_swap_moves_every_long_with_its_schedule_and_expiry() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        // Alice holds a short and a long on the subnet; Bob a long of his own.
+        open_standard(alice(), netuid);
+        open_standard_long(alice(), netuid);
+        open_standard_long(bob(), netuid);
+        step_lending(100);
+        let before = long(alice(), netuid).unwrap();
+        let bob_before = long(bob(), netuid).unwrap();
+        let issued = (tao_issuance(), alpha_issuance(netuid));
+        let lifted = lift_total(netuid);
+        let pool = (pool_tao(netuid), pool_alpha(netuid));
+        assert!(destination_ok(&alice(), &fresh()));
+        System::reset_events();
+
+        let weight = swap(&alice(), &fresh());
+
+        // Two positions moved: one event each.
+        assert_eq!(weight, rekey_weight(2));
+        assert_eq!(
+            lending_events(),
+            vec![
+                Event::PositionRekeyed {
+                    old: alice(),
+                    new: fresh(),
+                    netuid,
+                };
+                2
+            ]
+        );
+        // The long is the new key's, with every field as it was: the lift, the collateral,
+        // the hotkey of the open, the accrual and the schedule. A long locks no TAO, so
+        // there is no custody to move.
+        assert!(long(alice(), netuid).is_none());
+        assert_eq!(long(fresh(), netuid), Some(before.clone()));
+        // Its scheduled charge and its expiry entry moved with it.
+        assert!(Due::<Test>::contains_key(
+            before.charge_at,
+            (Side::Long, netuid, fresh())
+        ));
+        assert!(!Due::<Test>::contains_key(
+            before.charge_at,
+            (Side::Long, netuid, alice())
+        ));
+        let opened = before.opened_at.to_be_bytes();
+        assert!(Expiries::<Test>::contains_key((
+            Side::Long,
+            opened,
+            netuid,
+            fresh()
+        )));
+        assert!(!Expiries::<Test>::contains_key((
+            Side::Long,
+            opened,
+            netuid,
+            alice()
+        )));
+        assert_eq!(
+            HolderPositions::<Test>::get(fresh()).to_vec(),
+            vec![(Side::Short, netuid), (Side::Long, netuid)]
+        );
+        assert!(HolderPositions::<Test>::get(alice()).is_empty());
+        // Nobody else's long moved, nothing was minted or burned, the pool did not move
+        // and the books are whole.
+        assert_eq!(long(bob(), netuid), Some(bob_before));
+        assert_eq!((tao_issuance(), alpha_issuance(netuid)), issued);
+        assert_eq!((pool_tao(netuid), pool_alpha(netuid)), pool);
+        assert_eq!(lift_total(netuid), lifted);
+        assert_eq!(TotalPositions::<Test>::get(), 3);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_new_key_is_charged_and_closes_the_moved_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        let staked_old = stake(alice(), netuid);
+        swap(&alice(), &fresh());
+        // The charge is the new key's.
+        System::reset_events();
+        run_lending_to(1_801);
+        let charges = long_charges();
+        assert_eq!(charges.len(), 1);
+        assert_eq!(charges[0].0, fresh());
+        // The old key has no long to close.
+        assert_noop!(
+            Lending::close_long(RuntimeOrigin::signed(alice()), netuid),
+            Error::<Test>::NoPosition
+        );
+        // The new key closes: it pays the lifted TAO, and the collateral goes to its stake
+        // on the hotkey of the open.
+        fund(&fresh(), 500 * RAO);
+        let collateral = long(fresh(), netuid).unwrap().collateral;
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(fresh()), netuid));
+        assert_eq!(stake(fresh(), netuid), collateral);
+        assert_eq!(stake(alice(), netuid), staked_old);
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_moved_long_that_expires_refunds_the_stake_of_the_new_key() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            crate::params::LongParams {
+                max_long_duration_blocks: 7_200,
+                ..crate::LongParamsStore::<Test>::get()
+            }
+        ));
+        open_standard_long(alice(), netuid);
+        let staked_old = stake(alice(), netuid);
+        swap(&alice(), &fresh());
+        run_lending_to(7_201);
+        let Event::LongExpired {
+            who,
+            alpha_refunded,
+            ..
+        } = last_event()
+        else {
+            panic!("the long expired");
+        };
+        assert_eq!(who, fresh());
+        assert!(alpha_refunded > 0);
+        assert_eq!(stake(fresh(), netuid), alpha_refunded);
+        assert_eq!(stake(alice(), netuid), staked_old);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_destination_with_a_position_of_either_side_is_refused() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        open_standard(bob(), netuid);
+        open_standard_long(carol(), netuid);
+        // A long cannot move onto a key that holds a short, or a long, and a short cannot
+        // move onto a key that holds a long.
+        assert!(!destination_ok(&alice(), &bob()));
+        assert!(!destination_ok(&alice(), &carol()));
+        assert!(!destination_ok(&bob(), &alice()));
+        assert!(destination_ok(&alice(), &fresh()));
+        // A caller that skipped the check moves nothing.
+        System::reset_events();
+        swap(&alice(), &bob());
+        assert!(lending_events().is_empty());
+        assert!(long(alice(), netuid).is_some());
+        assert!(long(bob(), netuid).is_none());
         assert_invariants();
     });
 }

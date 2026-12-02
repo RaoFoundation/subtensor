@@ -2,8 +2,8 @@
 //! section 16 for longs; a message that starts with `L` names an invariant of the longs).
 //!
 //! Storage can show the invariants that are statements about a state: of the shorts 1, 2, 3,
-//! 8, 9, 10, 11 and 13; of the longs 1, 2, 7, 8, 9, 10 and 11. The others are statements
-//! about a transition (what one open, charge, close or settlement changes) or about another
+//! 8, 9, 10, 11 and 13; of the longs 1, 2, 8, 9, 10 and 11. The others are statements about
+//! a transition (what one open, charge, close or settlement changes) or about another
 //! pallet's code (the deregistration ranking), and storage keeps no history to check them
 //! against; the tests assert them around every operation.
 //!
@@ -146,16 +146,10 @@ impl<T: Config> Pallet<T> {
                 "3: custody holds less than collateral + proceeds"
             );
         }
-        // Invariant 2 of the longs: the custody of each long holds its interest balance, and
-        // the alpha the longs of a subnet hold (collateral and lifted alpha) is part of the
-        // subnet's alpha outside the pool.
+        // Invariant 2 of the longs: the alpha the longs of a subnet hold (collateral and
+        // lifted alpha) is part of the subnet's alpha outside the pool. A long locks no TAO.
         let mut held = BTreeMap::<NetUid, u128>::new();
-        for (netuid, who, pos) in LongPositions::<T>::iter() {
-            let custody = Self::long_custody_of(&who, netuid, pos.opened_at);
-            ensure!(
-                Self::balance(&custody) >= pos.interest,
-                "L2: custody holds less than the interest balance"
-            );
+        for (netuid, _, pos) in LongPositions::<T>::iter() {
             let alpha = held.entry(netuid).or_default();
             *alpha = alpha
                 .saturating_add(u128::from(pos.collateral))
@@ -179,10 +173,9 @@ impl<T: Config> Pallet<T> {
     /// settlement record, it is not ahead of the chain, and every position's sums are within
     /// the sums it accrues to next (the index, or the settlement record's).
     ///
-    /// Invariants 7 and 8 of the longs: no stored long has interest due while its interest
-    /// balance holds anything (an accrual takes what is due from the balance; the scheduled
-    /// charge that leaves interest due defaults the long), and the rate of every long
-    /// satisfies `apr <= base <= rate <= cap`.
+    /// Invariant 8 of the longs: the rate of every long satisfies
+    /// `apr <= base <= rate <= cap`. (Invariant 7 has no state to check: an accrual takes
+    /// its interest from the collateral at once, and a stored long carries none.)
     fn check_interest() -> Result<(), TryRuntimeError> {
         let lending = LendingParamsStore::<T>::get();
         let now = frame_system::Pallet::<T>::block_number();
@@ -214,10 +207,6 @@ impl<T: Config> Pallet<T> {
             ensure!(
                 rates.covers(&pos.accrual.seen),
                 "a long has accrued past its subnet's rate sums"
-            );
-            ensure!(
-                !(pos.interest > 0 && pos.accrual.due > 0),
-                "L7: a long has interest due and an interest balance"
             );
             ensure!(
                 pos.accrual.remainder < RATE_DEN,

@@ -9,7 +9,7 @@
 //! `on_initialize` reads the subnet's spot price and base rate once per block and adds one
 //! term to each sum: the only per-block work, and it is per subnet. A position keeps the
 //! sums it last accrued to. Its interest over the blocks since is a function of its `q`,
-//! its `C + P` and the difference of the sums (`math::accrue`), so a charge or a touch costs
+//! its `C + P` and the difference of the sums (`math::accrue`), so a charge or a close costs
 //! the same after one block as after a thousand.
 //!
 //! The index is stepped before anything else in a block reads it, so a short opened in a
@@ -19,7 +19,8 @@
 //!
 //! The same index carries the sums of the longs (`math::RateSums`): the base rate and the
 //! cap of every block, with no price, because a long owes interest on a fixed amount of TAO.
-//! `math::accrue_long` says how a long's interest follows from them.
+//! `math::accrue_long` says how a long's interest follows from them, and `longs` how the
+//! long pays it from its collateral.
 //!
 //! Charges. Every open position of a live subnet has one entry in `Due`, at its `charge_at`,
 //! keyed by its side. `on_initialize` drains the buckets up to the current block in order, at
@@ -37,13 +38,14 @@
 //! collateral at zero with interest still due. The proceeds buy the minted alpha back, up to
 //! `q`, and the alpha bought is burned; what the proceeds could not buy moves to
 //! `ResidualAlpha`; TAO the buy-back did not spend goes back to the holder; the unpaid
-//! interest is forgiven. A touch (top-up, close) never defaults a position.
+//! interest is forgiven. A close never defaults a position.
 //!
 //! A position of a subnet being dissolved has no scheduled charge and no default: its entry
 //! is dropped when it comes due and the dissolution settles the position, with its interest.
 //! The subnet's index keeps stepping until the first step of that settlement, which takes it.
 
 use alloc::vec::Vec;
+use frame_support::weights::Weight;
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::{
     SaturatedConversion,
@@ -53,7 +55,8 @@ use subtensor_runtime_common::NetUid;
 
 use crate::{
     Config, DebtIndexes, Due, Event, LendingParamsStore, LongLiftTotal, NextDue, Pallet, Positions,
-    SyntheticOutstanding, TotalPositions,
+    SyntheticOutstanding, TotalPositions, WeightInfo,
+    longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{DebtSums, RateSums},
     params::LendingParams,
     types::{DebtIndex, Side},
@@ -193,6 +196,36 @@ impl<T: Config> Pallet<T> {
         if SyntheticOutstanding::<T>::get(netuid) == 0 && LongLiftTotal::<T>::get(netuid) == 0 {
             DebtIndexes::<T>::remove(netuid);
         }
+    }
+
+    /// The weight of `count` scheduled charges of longs. A charge sells collateral for its
+    /// interest and is scheduled again, or sells all of it and defaults. The weight is the
+    /// larger of the two measurements for that many longs, so it covers any mix, plus the
+    /// one search of each at its limit ([`Self::search_margin`]).
+    #[must_use]
+    pub fn long_charges_weight(count: u32) -> Weight {
+        <T as Config>::WeightInfo::charge_due_longs(count)
+            .max(<T as Config>::WeightInfo::default_due_longs(count))
+            .saturating_add(Self::search_margin(MAX_PROBES_PER_SEARCH).saturating_mul(count.into()))
+    }
+
+    /// The weight of `count` expiries of longs: the measurement, plus the two searches of
+    /// each at their limits ([`Self::search_margin`]).
+    #[must_use]
+    pub fn long_expiries_weight(count: u32) -> Weight {
+        <T as Config>::WeightInfo::expire_longs(count)
+            .saturating_add(Self::search_margin(MAX_EXPIRY_PROBES).saturating_mul(count.into()))
+    }
+
+    /// The measured execution time of `probes` swap simulations on a pool that has been
+    /// read: `sale_probes` for that many, less its fixed part. The measurements of a
+    /// charge, an expiry and a close of a long ran their searches as the pool's own answer
+    /// led them, in a few simulations. A search can run more, up to its limits; this is the
+    /// time of that many, added whole to the measurement.
+    #[must_use]
+    pub fn search_margin(probes: u32) -> Weight {
+        <T as Config>::WeightInfo::sale_probes(probes)
+            .saturating_sub(<T as Config>::WeightInfo::sale_probes(0))
     }
 
     /// Adds the `Due` entry of a position at `at` and keeps `NextDue` at or before it.

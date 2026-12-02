@@ -1,14 +1,13 @@
 //! Custody accounts and the TAO operations of the pallet.
 //!
-//! Every position has its own custody account, a sub-account of the pallet id derived from a
-//! hash of the side, the holder, the subnet and the opening block. The custody of a short
-//! holds its collateral and proceeds; the custody of a long holds its interest balance.
-//! Nothing else moves through it. Nobody holds a key for it.
+//! Every short has its own custody account, a sub-account of the pallet id derived from a
+//! hash of the side, the holder, the subnet and the opening block. It holds the short's
+//! collateral and proceeds and nothing else moves through it. Nobody holds a key for it.
 //!
-//! The alpha of a long (its collateral and its lifted alpha) is not a balance of any account:
-//! the chain keeps alpha as stake or as pool reserve, and this alpha is neither. It is the
-//! long's own books, counted in the subnet's alpha outside the pool
-//! (`pallet_subtensor::staking::lending`).
+//! A long locks no TAO, so it has no custody account. Its alpha (its collateral and its
+//! lifted alpha) is not a balance of any account: the chain keeps alpha as stake or as pool
+//! reserve, and this alpha is neither. It is the long's own books, counted in the subnet's
+//! alpha outside the pool (`pallet_subtensor::staking::lending`).
 //!
 //! The operations here cannot fail. They take what the source account has, never more, and
 //! report the amount that moved, so a caller's books follow the amount read. An amount that
@@ -31,7 +30,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use crate::{
     Config, Pallet,
-    types::{LongPosition, Position, Side},
+    types::{Position, Side},
 };
 
 type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
@@ -46,27 +45,7 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         opened_at: BlockNumberFor<T>,
     ) -> T::AccountId {
-        Self::side_custody_of(Side::Short, who, netuid, opened_at)
-    }
-
-    /// The custody account of the long `who` opened on `netuid` at `opened_at`: the same
-    /// derivation as [`Self::custody_of`], with the other side in the seed.
-    #[must_use]
-    pub fn long_custody_of(
-        who: &T::AccountId,
-        netuid: NetUid,
-        opened_at: BlockNumberFor<T>,
-    ) -> T::AccountId {
-        Self::side_custody_of(Side::Long, who, netuid, opened_at)
-    }
-
-    fn side_custody_of(
-        side: Side,
-        who: &T::AccountId,
-        netuid: NetUid,
-        opened_at: BlockNumberFor<T>,
-    ) -> T::AccountId {
-        let seed = T::Hashing::hash_of(&(side, who, netuid, opened_at));
+        let seed = T::Hashing::hash_of(&(Side::Short, who, netuid, opened_at));
         <T as Config>::PalletId::get().into_sub_account_truncating(seed)
     }
 
@@ -75,13 +54,6 @@ impl<T: Config> Pallet<T> {
     pub fn custody_account(who: &T::AccountId, netuid: NetUid) -> Option<T::AccountId> {
         crate::Positions::<T>::get(netuid, who)
             .map(|pos| Self::custody_of(who, netuid, pos.opened_at))
-    }
-
-    /// The custody account of the open long of `who` on `netuid`, if there is one.
-    #[must_use]
-    pub fn long_custody_account(who: &T::AccountId, netuid: NetUid) -> Option<T::AccountId> {
-        crate::LongPositions::<T>::get(netuid, who)
-            .map(|pos| Self::long_custody_of(who, netuid, pos.opened_at))
     }
 
     /// All the TAO of `who`, the existential deposit included, in rao.
@@ -185,15 +157,5 @@ impl<T: Config> Pallet<T> {
         let from_proceeds = missing.min(pos.proceeds);
         pos.proceeds = pos.proceeds.saturating_sub(from_proceeds);
         from_proceeds
-    }
-
-    /// Writes the interest balance of `pos` down to what its custody holds. Custody can hold
-    /// less than the books only when a burn left it below the existential deposit and the
-    /// chain removed that dust.
-    pub(crate) fn follow_long_custody(
-        pos: &mut LongPosition<T::AccountId, BlockNumberFor<T>>,
-        custody: &T::AccountId,
-    ) {
-        pos.interest = pos.interest.min(Self::balance(custody));
     }
 }

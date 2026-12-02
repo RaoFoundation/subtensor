@@ -12,11 +12,11 @@ use crate::{
 
 impl<T: Config> Pallet<T> {
     /// The re-key of [`LendingInterface::on_coldkey_swap`]: every position of `old`, short or
-    /// long, moves to `new`, with its scheduled charge and its expiry entry. Its TAO moves
-    /// from the custody account derived from `old` to the one derived from `new`, so a
-    /// position's custody is always the account its own key derives. The alpha of a long is
-    /// its books and moves with them; collateral that goes back to stake later goes to the
-    /// stake of `new` on the long's hotkey.
+    /// long, moves to `new`, with its scheduled charge and its expiry entry. The TAO of a
+    /// short moves from the custody account derived from `old` to the one derived from
+    /// `new`, so a short's custody is always the account its own key derives. A long locks
+    /// no TAO: its alpha is its books and moves with them; collateral that goes back to
+    /// stake later goes to the stake of `new` on the long's hotkey.
     ///
     /// It has no failure path: every step is a storage move decided from values already
     /// read, or a custody operation that cannot fail.
@@ -56,13 +56,9 @@ impl<T: Config> Pallet<T> {
                     (pos.charge_at, pos.opened_at)
                 }
                 Side::Long => {
-                    let Some(mut pos) = LongPositions::<T>::take(netuid, old) else {
+                    let Some(pos) = LongPositions::<T>::take(netuid, old) else {
                         continue;
                     };
-                    let from = Self::long_custody_of(old, netuid, pos.opened_at);
-                    let to = Self::long_custody_of(new, netuid, pos.opened_at);
-                    Self::sweep(&from, &to);
-                    Self::follow_long_custody(&mut pos, &to);
                     let moved = (pos.charge_at, pos.opened_at);
                     LongPositions::<T>::insert(netuid, new, pos);
                     moved

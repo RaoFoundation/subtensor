@@ -13,9 +13,9 @@ use sp_runtime::{BuildStorage, DispatchError};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, IsShortingEnabled, LendingParamsStore, PendingLendingParams, ShortParamsStore,
-    WorkBudgetsStore, migrations,
-    params::{LendingParams, ShortParams, WorkBudgets},
+    Error, Event, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore,
+    PendingLendingParams, ShortParamsStore, WorkBudgetsStore, migrations,
+    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
 
 fn lending() -> LendingParams {
@@ -25,13 +25,23 @@ fn lending() -> LendingParams {
 #[test]
 fn the_launch_parameters_are_the_spec_defaults() {
     new_test_ext().execute_with(|| {
+        // Both switches are off at genesis.
         assert!(!IsShortingEnabled::<Test>::get());
+        assert!(!IsLongingEnabled::<Test>::get());
         assert_eq!(
             ShortParamsStore::<Test>::get(),
             ShortParams {
                 cover_bps: 40_000,
                 max_short_share_bps: 100,
                 max_short_duration_blocks: 50_400,
+            }
+        );
+        assert_eq!(
+            LongParamsStore::<Test>::get(),
+            LongParams {
+                cover_bps: 40_000,
+                max_long_share_bps: 100,
+                max_long_duration_blocks: 50_400,
             }
         );
         assert_eq!(
@@ -63,9 +73,11 @@ fn the_genesis_build_and_the_first_upgrade_store_every_group() {
     // A chain that starts with the pallet.
     new_test_ext().execute_with(|| {
         assert!(ShortParamsStore::<Test>::exists());
+        assert!(LongParamsStore::<Test>::exists());
         assert!(LendingParamsStore::<Test>::exists());
         assert!(WorkBudgetsStore::<Test>::exists());
         assert!(IsShortingEnabled::<Test>::exists());
+        assert!(IsLongingEnabled::<Test>::exists());
     });
     // A chain that gets the pallet in an upgrade: nothing is stored before it.
     let storage = frame_system::GenesisConfig::<Test>::default()
@@ -73,14 +85,19 @@ fn the_genesis_build_and_the_first_upgrade_store_every_group() {
         .unwrap();
     sp_io::TestExternalities::new(storage).execute_with(|| {
         assert!(!ShortParamsStore::<Test>::exists());
+        assert!(!LongParamsStore::<Test>::exists());
         assert!(!LendingParamsStore::<Test>::exists());
         assert!(!WorkBudgetsStore::<Test>::exists());
         assert!(!IsShortingEnabled::<Test>::exists());
+        assert!(!IsLongingEnabled::<Test>::exists());
         Lending::on_runtime_upgrade();
         assert_eq!(ShortParamsStore::<Test>::get(), ShortParams::default());
+        assert_eq!(LongParamsStore::<Test>::get(), LongParams::default());
         assert_eq!(LendingParamsStore::<Test>::get(), LendingParams::default());
         assert_eq!(WorkBudgetsStore::<Test>::get(), WorkBudgets::default());
+        // Both switches are stored, and off, after the upgrade.
         assert!(IsShortingEnabled::<Test>::exists() && !IsShortingEnabled::<Test>::get());
+        assert!(IsLongingEnabled::<Test>::exists() && !IsLongingEnabled::<Test>::get());
     });
 }
 
@@ -122,13 +139,26 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
             RuntimeOrigin::root(),
             true
         ));
+        let long = LongParams {
+            cover_bps: 30_000,
+            max_long_share_bps: 2_500,
+            max_long_duration_blocks: 9_000,
+        };
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            long.clone()
+        ));
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
         // Every later upgrade runs the initialisation again.
         Lending::on_runtime_upgrade();
         migrations::initialize::<Test>();
         assert_eq!(ShortParamsStore::<Test>::get(), short);
+        assert_eq!(LongParamsStore::<Test>::get(), long);
         assert_eq!(LendingParamsStore::<Test>::get(), params);
         assert_eq!(WorkBudgetsStore::<Test>::get(), budgets);
+        // A switch root turned on stays on.
         assert!(IsShortingEnabled::<Test>::get());
+        assert!(IsLongingEnabled::<Test>::get());
     });
 }
 
@@ -156,6 +186,151 @@ fn every_setter_is_root_only() {
             Lending::set_is_shorting_enabled(RuntimeOrigin::none(), true),
             DispatchError::BadOrigin
         );
+        assert_noop!(
+            Lending::set_is_longing_enabled(signed(), true),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
+            Lending::set_is_longing_enabled(RuntimeOrigin::none(), true),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
+            Lending::set_long_params(signed(), LongParams::default()),
+            DispatchError::BadOrigin
+        );
+    });
+}
+
+#[test]
+fn the_two_switches_are_set_apart_and_each_emits_its_own_event() {
+    new_test_ext().execute_with(|| {
+        for enabled in [true, true, false, true] {
+            System::reset_events();
+            assert_ok!(Lending::set_is_longing_enabled(
+                RuntimeOrigin::root(),
+                enabled
+            ));
+            assert_eq!(IsLongingEnabled::<Test>::get(), enabled);
+            // The shorting switch does not follow it.
+            assert!(!IsShortingEnabled::<Test>::get());
+            assert_eq!(
+                lending_events(),
+                vec![Event::IsLongingEnabledSet { enabled }]
+            );
+        }
+        assert_ok!(Lending::set_is_longing_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert!(IsShortingEnabled::<Test>::get() && !IsLongingEnabled::<Test>::get());
+    });
+}
+
+#[test]
+fn with_both_switches_off_no_position_opens_and_every_other_call_finds_none() {
+    new_test_ext().execute_with(|| {
+        // The state after genesis and after the upgrade: both switches off. Make a subnet
+        // that would take positions of either side.
+        let netuid = long_subnet();
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert_ok!(Lending::set_is_longing_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        let signed = || RuntimeOrigin::signed(alice());
+        // Every short call fails with a clear error.
+        assert_noop!(
+            Lending::open_short(signed(), netuid, Q, COLLATERAL, 0),
+            Error::<Test>::ShortingDisabled
+        );
+        assert_noop!(
+            Lending::close_short(signed(), netuid, u64::MAX),
+            Error::<Test>::NoPosition
+        );
+        // Every long call fails with a clear error.
+        assert_noop!(
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::LongingDisabled
+        );
+        assert_noop!(
+            Lending::close_long(signed(), netuid),
+            Error::<Test>::NoPosition
+        );
+        // The quotes fail as the opens do.
+        assert_noop!(
+            Lending::quote_open_short(netuid, Q),
+            Error::<Test>::ShortingDisabled
+        );
+        assert_noop!(
+            Lending::quote_open_long(netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::LongingDisabled
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn set_long_params_applies_at_once_and_emits_its_event() {
+    new_test_ext().execute_with(|| {
+        let old = LongParamsStore::<Test>::get();
+        let short = ShortParamsStore::<Test>::get();
+        let new = LongParams {
+            cover_bps: 20_000,
+            max_long_share_bps: 5_000,
+            max_long_duration_blocks: 100_000,
+        };
+        System::reset_events();
+        assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), new.clone()));
+        assert_eq!(LongParamsStore::<Test>::get(), new);
+        // The short parameters are their own store.
+        assert_eq!(ShortParamsStore::<Test>::get(), short);
+        assert_eq!(
+            lending_events(),
+            vec![Event::LongParamsSet {
+                old,
+                new: new.clone()
+            }]
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn set_long_params_refuses_every_field_outside_its_bounds() {
+    new_test_ext().execute_with(|| {
+        let base = LongParams::default();
+        let bounds: [(fn(&mut LongParams, u32), u32, u32); 3] = [
+            (|p, v| p.cover_bps = v, 10_000, 100_000),
+            (|p, v| p.max_long_share_bps = v, 1, 10_000),
+            (|p, v| p.max_long_duration_blocks = v, 7_200, 2_628_000),
+        ];
+        for (set, min, max) in bounds {
+            for (value, ok) in [
+                (min, true),
+                (max, true),
+                (min - 1, false),
+                (max + 1, false),
+                (u32::MAX, false),
+            ] {
+                let mut params = base.clone();
+                set(&mut params, value);
+                if ok {
+                    assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), params));
+                } else {
+                    assert_noop!(
+                        Lending::set_long_params(RuntimeOrigin::root(), params),
+                        Error::<Test>::InvalidParams
+                    );
+                }
+            }
+        }
     });
 }
 

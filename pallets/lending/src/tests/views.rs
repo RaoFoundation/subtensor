@@ -16,7 +16,7 @@ use super::{mock::*, setup::*};
 use crate::{
     Error, Event, LendingParamsStore, ShortParamsStore,
     math::{value_floor, within_share},
-    params::{LendingParams, WorkBudgets},
+    params::{LendingParams, LongParams, WorkBudgets},
 };
 
 #[test]
@@ -272,5 +272,208 @@ fn quote_close_short_is_the_close_and_changes_nothing() {
             Lending::quote_close_short(&alice(), netuid),
             Err(Error::<Test>::DissolutionInProgress.into())
         );
+    });
+}
+
+#[test]
+fn long_params_shows_the_switch_and_the_long_parameters() {
+    new_test_ext().execute_with(|| {
+        let view = Lending::long_params_view();
+        assert!(!view.is_longing_enabled);
+        assert_eq!(view.long, LongParams::default());
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        let new = LongParams {
+            cover_bps: 25_000,
+            max_long_share_bps: 300,
+            max_long_duration_blocks: 10_000,
+        };
+        assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), new.clone()));
+        let view = Lending::long_params_view();
+        assert!(view.is_longing_enabled);
+        assert_eq!(view.long, new);
+        // The shorting switch is not in this view, and did not move.
+        assert!(!Lending::params_view().is_shorting_enabled);
+    });
+}
+
+#[test]
+fn market_shows_the_lift_total_the_room_under_the_lift_cap_and_the_long_base_rate() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        let empty = Lending::market_view(netuid).unwrap();
+        assert_eq!(empty.long_lift_total, 0);
+        // The largest lift the 1% cap allows on a pool with no long.
+        assert_eq!(empty.long_cap_room, POOL_TAO / 101);
+        assert_eq!(empty.long_base_rate_bps, 2_000);
+        assert_eq!(empty.long_base_rate_bps, empty.base_rate_bps);
+
+        open_standard_long(alice(), netuid);
+        let view = Lending::market_view(netuid).unwrap();
+        assert_eq!(view.long_lift_total, LIFT);
+        assert_eq!(view.pool_tao, POOL_TAO - LIFT);
+        // The lift did not move the price, and it is not in the shorts' books.
+        assert_eq!(view.spot_price, empty.spot_price);
+        assert_eq!(
+            (view.synthetic_outstanding, view.short_proceeds_total),
+            (0, 0)
+        );
+        // The room is exact: a lift of the room opens, and one rao more does not.
+        let room = view.long_cap_room;
+        assert!(within_share(
+            u128::from(LIFT + room),
+            view.pool_tao - room,
+            100
+        ));
+        assert!(!within_share(
+            u128::from(LIFT + room + 1),
+            view.pool_tao - room - 1,
+            100
+        ));
+        assert_eq!(
+            open_long(bob(), netuid, room + 1, 60_000 * RAO),
+            Err(Error::<Test>::LongInterestCapExceeded.into())
+        );
+        assert_ok!(open_long(bob(), netuid, room, 60_000 * RAO));
+        assert_eq!(Lending::market_view(netuid).unwrap().long_cap_room, 0);
+    });
+}
+
+#[test]
+fn long_position_and_longs_of_show_each_long_as_its_next_charge_will_read_it() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert_eq!(Lending::long_position_view(&alice(), netuid), None);
+        assert!(Lending::longs_of(&alice()).is_empty());
+        let other = another_subnet(1);
+        give_stake(alice(), long_hotkey(), other, START_STAKE);
+        open_standard_long(alice(), netuid);
+        open_standard_long(alice(), other);
+        // A short of the same coldkey is not a long.
+        open_standard(alice(), netuid);
+        let view = Lending::long_position_view(&alice(), netuid).unwrap();
+        assert_eq!(view.netuid, netuid);
+        assert_eq!(view.position, long(alice(), netuid).unwrap());
+        assert_eq!(view.sale_value, sale(netuid, LONG_COLLATERAL));
+        assert_eq!(view.rate_bps, 2_000);
+        assert_eq!(view.expires_at, 1 + 50_400);
+        let all = Lending::longs_of(&alice());
+        assert_eq!(
+            all.iter().map(|view| view.netuid).collect::<Vec<_>>(),
+            vec![netuid, other]
+        );
+        assert_eq!(Lending::positions_of(&alice()).len(), 1);
+        // The rate follows the sale value of the collateral.
+        set_spot(netuid, 0.001);
+        let view = Lending::long_position_view(&alice(), netuid).unwrap();
+        assert!(view.sale_value < LIFT);
+        assert!(view.rate_bps > 2_000);
+        assert_eq!(view.sale_value, sale(netuid, LONG_COLLATERAL));
+    });
+}
+
+#[test]
+fn quote_open_long_reads_what_the_open_reads_and_changes_nothing() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        let root = storage_root(StateVersion::V1);
+        let quote = Lending::quote_open_long(netuid, LIFT, LONG_COLLATERAL).unwrap();
+        assert_eq!(storage_root(StateVersion::V1), root);
+        assert_eq!(quote.lifted_alpha, 1_000 * RAO);
+        // The sale value is the one on the pool the lift leaves: a little less than on the
+        // pool as it is.
+        assert_eq!(
+            quote.sale_value,
+            sale_after_lift(netuid, LIFT, LONG_COLLATERAL)
+        );
+        assert!(quote.sale_value < sale(netuid, LONG_COLLATERAL));
+        assert_eq!(quote.cover, 4 * LIFT);
+        // The open does what the quote said.
+        System::reset_events();
+        open_standard_long(alice(), netuid);
+        assert_eq!(
+            last_event(),
+            Event::LongOpened {
+                who: alice(),
+                netuid,
+                lifted_tao: LIFT,
+                lifted_alpha: quote.lifted_alpha,
+                collateral: LONG_COLLATERAL,
+            }
+        );
+        // The cover is reported, not checked: collateral that sells for too little is
+        // quoted with its sale value below the cover.
+        let thin = Lending::quote_open_long(netuid, LIFT, 100 * RAO).unwrap();
+        assert!(thin.sale_value < thin.cover);
+    });
+}
+
+#[test]
+fn quote_open_long_fails_as_the_open_would_before_it_reads_the_caller() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        let quote = |lift: u64| Lending::quote_open_long(netuid, lift, LONG_COLLATERAL);
+        assert_eq!(quote(0), Err(Error::<Test>::InvalidAmount.into()));
+        assert_eq!(quote(POOL_TAO), Err(Error::<Test>::InvalidAmount.into()));
+        assert_eq!(quote(RAO), Err(Error::<Test>::BelowMinNotional.into()));
+        assert_eq!(
+            quote(POOL_TAO / 101 + 1),
+            Err(Error::<Test>::LongInterestCapExceeded.into())
+        );
+        assert_eq!(
+            Lending::quote_open_long(NetUid::from(77), LIFT, LONG_COLLATERAL),
+            Err(Error::<Test>::SubnetNotInEmission.into())
+        );
+        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+        assert_eq!(
+            quote(LIFT),
+            Err(Error::<Test>::DissolutionInProgress.into())
+        );
+        assert_ok!(Lending::set_is_longing_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert_eq!(quote(LIFT), Err(Error::<Test>::LongingDisabled.into()));
+    });
+}
+
+#[test]
+fn quote_close_long_is_the_close_and_changes_nothing() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert_eq!(
+            Lending::quote_close_long(&alice(), netuid),
+            Err(Error::<Test>::NoPosition.into())
+        );
+        open_standard_long(alice(), netuid);
+        step_lending(400);
+        let root = storage_root(StateVersion::V1);
+        let quote = Lending::quote_close_long(&alice(), netuid).unwrap();
+        assert_eq!(storage_root(StateVersion::V1), root);
+        let held = balance(&alice());
+        let staked = stake(alice(), netuid);
+        System::reset_events();
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        assert_eq!(
+            last_event(),
+            Event::LongClosed {
+                who: alice(),
+                netuid,
+                lifted_tao: quote.lifted_tao,
+                lifted_alpha: quote.lifted_alpha,
+                interest_burned: quote.interest_burned,
+                collateral_returned: quote.collateral_returned,
+            }
+        );
+        assert_eq!(
+            long_charges(),
+            vec![(alice(), quote.interest_burned, quote.alpha_sold, 2_000)]
+        );
+        assert_eq!(balance(&alice()), held - quote.lifted_tao);
+        assert_eq!(stake(alice(), netuid), staked + quote.collateral_returned);
+        assert_eq!(
+            quote.collateral_returned,
+            LONG_COLLATERAL - quote.alpha_sold
+        );
+        assert!(quote.interest_burned > 0);
     });
 }

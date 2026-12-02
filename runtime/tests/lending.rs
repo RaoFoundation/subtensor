@@ -1,6 +1,6 @@
 //! `pallet_lending` in the real runtime: its place in the runtime, the initialisation at
-//! genesis and at the upgrade, a short end to end, the coldkey swap, the runtime API and the
-//! weight of the block hook at the hard maxima of the work budgets.
+//! genesis and at the upgrade, a short and a long end to end, the coldkey swap, the runtime
+//! API and the weight of the block hook at the hard maxima of the work budgets.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -16,9 +16,10 @@ use node_subtensor_runtime::{
     RuntimeOrigin, SubtensorModule, System,
 };
 use pallet_lending::{
-    IsShortingEnabled, LendingParamsStore, ShortParamsStore, WorkBudgetsStore,
+    IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore, ShortParamsStore,
+    WorkBudgetsStore,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
-    params::{LendingParams, ShortParams, WorkBudgets},
+    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
     weights::{SubstrateWeight, WeightInfo},
 };
 use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV1;
@@ -39,6 +40,9 @@ const POOL_ALPHA: u64 = 500_000 * RAO;
 const START: u64 = 100_000 * RAO;
 const Q: u64 = 1_000 * RAO;
 const COLLATERAL: u64 = 400 * RAO;
+/// One long: 100 TAO lifted against 5,000 alpha, which sells for about 490 TAO.
+const LIFT: u64 = 100 * RAO;
+const LONG_COLLATERAL: u64 = 5_000 * RAO;
 
 fn alice() -> AccountId {
     AccountId::new([0xA1; 32])
@@ -68,6 +72,30 @@ fn balance(who: &AccountId) -> u64 {
 
 fn alpha_issuance(netuid: NetUid) -> u64 {
     SubtensorModule::get_alpha_issuance(netuid).to_u64()
+}
+
+/// The hotkey Alice stakes on.
+fn hotkey() -> AccountId {
+    AccountId::new([0xC7; 32])
+}
+
+fn stake(who: &AccountId, netuid: NetUid) -> u64 {
+    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey(), who, netuid).to_u64()
+}
+
+/// Stakes `alpha` of `who` on the hotkey, counted outside the pool as a stake is.
+fn give_stake(who: &AccountId, netuid: NetUid, alpha: u64) {
+    assert_ok!(SubtensorModule::create_account_if_non_existent(
+        who,
+        &hotkey()
+    ));
+    SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+        &hotkey(),
+        who,
+        netuid,
+        AlphaBalance::from(alpha),
+    );
+    SubnetAlphaOut::<Runtime>::mutate(netuid, |total| *total += AlphaBalance::from(alpha));
 }
 
 /// A dynamic subnet in the emission set, with a 50,000 TAO / 500,000 alpha constant-product
@@ -134,7 +162,7 @@ fn launch_budgets() -> WorkBudgets {
 #[test]
 fn the_pallet_keeps_its_index_and_its_call_indices() {
     let netuid = NetUid::from(1);
-    let calls: [(RuntimeCall, u8); 7] = [
+    let calls: [(RuntimeCall, u8); 10] = [
         (
             pallet_lending::Call::open_short {
                 netuid,
@@ -146,17 +174,24 @@ fn the_pallet_keeps_its_index_and_its_call_indices() {
             0,
         ),
         (
-            pallet_lending::Call::add_collateral { netuid, amount: 1 }.into(),
-            1,
-        ),
-        (
             pallet_lending::Call::close_short {
                 netuid,
                 max_tao_in: 1,
             }
             .into(),
+            1,
+        ),
+        (
+            pallet_lending::Call::open_long {
+                netuid,
+                lifted_tao: 1,
+                collateral_alpha: 1,
+                hotkey: AccountId::from([7u8; 32]),
+            }
+            .into(),
             2,
         ),
+        (pallet_lending::Call::close_long { netuid }.into(), 3),
         (
             pallet_lending::Call::set_is_shorting_enabled { enabled: true }.into(),
             10,
@@ -182,6 +217,17 @@ fn the_pallet_keeps_its_index_and_its_call_indices() {
             .into(),
             13,
         ),
+        (
+            pallet_lending::Call::set_is_longing_enabled { enabled: true }.into(),
+            14,
+        ),
+        (
+            pallet_lending::Call::set_long_params {
+                params: LongParams::default(),
+            }
+            .into(),
+            15,
+        ),
     ];
     for (call, index) in calls {
         assert_eq!(call.encode()[..2], [34, index]);
@@ -189,10 +235,20 @@ fn the_pallet_keeps_its_index_and_its_call_indices() {
 }
 
 #[test]
-fn genesis_starts_with_the_launch_parameters_and_shorting_off() {
+fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
     new_test_ext().execute_with(|| {
         let params = Api::params();
         assert!(!params.is_shorting_enabled);
+        let long = Api::long_params();
+        assert!(!long.is_longing_enabled);
+        assert_eq!(
+            long.long,
+            LongParams {
+                cover_bps: 40_000,
+                max_long_share_bps: 100,
+                max_long_duration_blocks: 50_400,
+            }
+        );
         assert_eq!(params.short, ShortParams::default());
         assert_eq!(params.lending, LendingParams::default());
         assert_eq!(params.pending_lending, None);
@@ -234,12 +290,18 @@ fn the_upgrade_initialises_a_chain_without_lending_and_never_rewrites_it() {
         assert!(!LendingParamsStore::<Runtime>::exists());
         assert!(!WorkBudgetsStore::<Runtime>::exists());
         assert!(!IsShortingEnabled::<Runtime>::exists());
+        assert!(!IsLongingEnabled::<Runtime>::exists());
+        assert!(!LongParamsStore::<Runtime>::exists());
 
         <Lending as Hooks<u32>>::on_runtime_upgrade();
 
+        // Both switches are stored, and both are off.
         assert!(IsShortingEnabled::<Runtime>::exists());
         assert!(!IsShortingEnabled::<Runtime>::get());
+        assert!(IsLongingEnabled::<Runtime>::exists());
+        assert!(!IsLongingEnabled::<Runtime>::get());
         assert_eq!(ShortParamsStore::<Runtime>::get(), ShortParams::default());
+        assert_eq!(LongParamsStore::<Runtime>::get(), LongParams::default());
         assert_eq!(
             LendingParamsStore::<Runtime>::get(),
             LendingParams::default()
@@ -259,9 +321,156 @@ fn the_upgrade_initialises_a_chain_without_lending_and_never_rewrites_it() {
             RuntimeOrigin::root(),
             true
         ));
+        let long = LongParams {
+            max_long_share_bps: 300,
+            ..LongParams::default()
+        };
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            long.clone()
+        ));
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
         <Lending as Hooks<u32>>::on_runtime_upgrade();
         assert_eq!(ShortParamsStore::<Runtime>::get(), short);
         assert!(IsShortingEnabled::<Runtime>::get());
+        assert_eq!(LongParamsStore::<Runtime>::get(), long);
+        assert!(IsLongingEnabled::<Runtime>::get());
+    });
+}
+
+#[test]
+fn each_switch_gates_its_own_side_only() {
+    new_test_ext().execute_with(|| {
+        let netuid = pool_subnet(7);
+        fund(&alice(), START);
+        give_stake(&alice(), netuid, LONG_COLLATERAL);
+        let open_long = || {
+            Lending::open_long(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                LIFT,
+                LONG_COLLATERAL,
+                hotkey(),
+            )
+        };
+        let open_short =
+            || Lending::open_short(RuntimeOrigin::signed(alice()), netuid, Q, COLLATERAL, 0);
+        // Shorting on, longing off: a short opens and a long does not.
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert_noop!(
+            open_long(),
+            pallet_lending::Error::<Runtime>::LongingDisabled
+        );
+        assert_ok!(open_short());
+        // Longing on, shorting off: the other way round.
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(open_long());
+        fund(&bob(), START);
+        assert_noop!(
+            Lending::open_short(RuntimeOrigin::signed(bob()), netuid, Q, COLLATERAL, 0),
+            pallet_lending::Error::<Runtime>::ShortingDisabled
+        );
+        // With both off, both positions still close.
+        assert_ok!(Lending::set_is_longing_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            u64::MAX
+        ));
+        assert_ok!(Lending::do_try_state());
+    });
+}
+
+#[test]
+fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
+    new_test_ext().execute_with(|| {
+        let netuid = pool_subnet(7);
+        fund(&alice(), START);
+        give_stake(&alice(), netuid, LONG_COLLATERAL);
+        // Longing is off at launch.
+        assert_noop!(
+            Lending::open_long(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                LIFT,
+                LONG_COLLATERAL,
+                hotkey()
+            ),
+            pallet_lending::Error::<Runtime>::LongingDisabled
+        );
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        let issued = alpha_issuance(netuid);
+        let quote = Api::quote_open_long(netuid, LIFT, LONG_COLLATERAL).expect("quotable");
+        assert!(quote.sale_value >= quote.cover);
+        assert_eq!(quote.cover, 4 * LIFT);
+
+        assert_ok!(Lending::open_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            hotkey()
+        ));
+
+        // The holder has the lifted TAO, the collateral left its stake, the pool is thinner
+        // on both sides in its own ratio and no alpha was minted.
+        let view = Api::long_position(alice(), netuid).expect("the long is open");
+        assert_eq!(view.position.lifted_tao, LIFT);
+        assert_eq!(view.position.lifted_alpha, quote.lifted_alpha);
+        assert_eq!(view.position.collateral, LONG_COLLATERAL);
+        assert_eq!(balance(&alice()), START + LIFT);
+        assert_eq!(stake(&alice(), netuid), 0);
+        assert_eq!(alpha_issuance(netuid), issued);
+        let market = Api::market(netuid).expect("the subnet is live");
+        assert_eq!(market.long_lift_total, LIFT);
+        assert_eq!(market.pool_tao, POOL_TAO - LIFT);
+        assert_eq!(Api::longs_of(alice()).len(), 1);
+
+        // The first scheduled charge sells collateral into the pool and burns the TAO the
+        // sale paid.
+        let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
+        let tao_issued = pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
+        let pool_alpha = SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
+        System::set_block_number(1 + interval);
+        <Lending as Hooks<u32>>::on_initialize(1 + interval);
+        let left = Api::long_position(alice(), netuid)
+            .unwrap()
+            .position
+            .collateral;
+        let sold = LONG_COLLATERAL - left;
+        assert!(sold > 0);
+        // The alpha sold is in the pool, but for the swap's fee: this test block has no
+        // author, and the fee of such a sale does not enter the pool.
+        let fee = pool_alpha + sold - SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
+        assert!(fee > 0 && fee <= sold / 1_000);
+        let burned = tao_issued - pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
+        // 100 TAO at 20% a year for 1,800 blocks.
+        let due = (u128::from(LIFT) * 2_000 * u128::from(interval) / (10_000 * 2_628_000)) as u64;
+        assert!(burned >= due && burned <= due + 2);
+        assert_eq!(alpha_issuance(netuid), issued);
+
+        // The quote of a close is what the close does.
+        let quote = Api::quote_close_long(alice(), netuid).expect("the close is quotable");
+        let before = balance(&alice());
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        assert_eq!(balance(&alice()), before - LIFT);
+        assert_eq!(stake(&alice(), netuid), quote.collateral_returned);
+        assert_eq!(quote.collateral_returned, left - quote.alpha_sold);
+        assert!(Api::long_position(alice(), netuid).is_none());
+        assert_eq!(Api::market(netuid).unwrap().long_lift_total, 0);
+        assert_eq!(alpha_issuance(netuid), issued);
+        assert_ok!(Lending::do_try_state());
     });
 }
 
@@ -383,6 +592,35 @@ fn a_coldkey_swap_moves_the_short_to_the_new_coldkey() {
 }
 
 #[test]
+fn a_coldkey_swap_moves_the_long_to_the_new_coldkey() {
+    new_test_ext().execute_with(|| {
+        let netuid = pool_subnet(7);
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        fund(&alice(), START);
+        give_stake(&alice(), netuid, LONG_COLLATERAL);
+        assert_ok!(Lending::open_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            hotkey()
+        ));
+        let before = Api::long_position(alice(), netuid).unwrap();
+
+        assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &bob()));
+
+        assert!(Api::long_position(alice(), netuid).is_none());
+        let after = Api::long_position(bob(), netuid).expect("the long moved");
+        assert_eq!(after.position, before.position);
+        assert_ok!(Lending::do_try_state());
+        // The new coldkey closes it: the swap moved the old key's TAO to it.
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(bob()), netuid));
+        assert!(Api::long_position(bob(), netuid).is_none());
+        assert_eq!(stake(&bob(), netuid), LONG_COLLATERAL);
+    });
+}
+
+#[test]
 fn a_coldkey_swap_onto_a_holder_of_shorts_is_refused() {
     new_test_ext().execute_with(|| {
         let netuid = enabled_market();
@@ -396,34 +634,81 @@ fn a_coldkey_swap_onto_a_holder_of_shorts_is_refused() {
     });
 }
 
+/// The heaviest way a budget of `budget` items can be split between shorts and longs: each
+/// side is weighed by its own measurement, and a side with no item adds nothing.
+fn worst_split(budget: u32, shorts: fn(u32) -> Weight, longs: fn(u32) -> Weight) -> Weight {
+    let part = |count: u32, weight: fn(u32) -> Weight| {
+        if count == 0 {
+            Weight::zero()
+        } else {
+            weight(count)
+        }
+    };
+    (0..=budget)
+        .map(|short_items| part(short_items, shorts) + part(budget - short_items, longs))
+        .max_by_key(Weight::ref_time)
+        .expect("a budget has a split")
+}
+
 // The hard maxima of the work budgets are runtime constants. With every budget at its hard
-// maximum and open shorts on every subnet the chain allows, the block hook stays within a
-// tenth of the block and one settlement step within a twentieth, by the measured weights.
+// maximum, spent on any mix of shorts and longs, and open positions on every subnet the
+// chain allows, the block hook stays within a tenth of the block and one settlement step
+// within a twentieth, by the measured weights.
 #[test]
 fn the_hard_maxima_keep_the_hooks_within_the_block() {
     let charges = <Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get();
     let expiries = <Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get();
     let batch = <Runtime as pallet_lending::Config>::MaxSettlementBatchLimit::get();
-    // One debt index per subnet with open shorts: at most the subnet limit.
+    // One debt index per subnet with open positions: at most the subnet limit.
     let subnets = new_test_ext().execute_with(SubtensorModule::get_max_subnets);
     assert_eq!(subnets, 128);
+    let worst_expiries = worst_split(
+        expiries,
+        Weights::expire_shorts,
+        Lending::long_expiries_weight,
+    );
+    let worst_charges = worst_split(charges, Weights::charge_due, Lending::long_charges_weight);
     let worst_on_initialize = Weights::on_initialize_idle()
         + Weights::apply_pending_lending_params()
         + Weights::step_debt_indexes(u32::from(subnets))
-        + Weights::expire_shorts(expiries)
-        + Weights::charge_due(charges)
+        + worst_expiries
+        + worst_charges
         + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);
+    println!(
+        "on_initialize at the hard maxima: {worst_on_initialize:?} (expiries \
+         {worst_expiries:?}, charges {worst_charges:?})"
+    );
+    let launch = WorkBudgets::default();
+    let launch_on_initialize = Weights::on_initialize_idle()
+        + Weights::apply_pending_lending_params()
+        + Weights::step_debt_indexes(u32::from(subnets))
+        + worst_split(
+            launch.max_expiries_per_block,
+            Weights::expire_shorts,
+            Lending::long_expiries_weight,
+        )
+        + worst_split(
+            launch.max_charges_per_block,
+            Weights::charge_due,
+            Lending::long_charges_weight,
+        )
+        + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);
+    println!("on_initialize at the launch budgets: {launch_on_initialize:?}");
+    assert!(launch_on_initialize.ref_time() <= worst_on_initialize.ref_time());
     assert!(
         worst_on_initialize.ref_time() <= MAXIMUM_BLOCK_WEIGHT.ref_time() / 10,
         "on_initialize at the hard maxima: {worst_on_initialize:?}"
     );
-    let worst_step = Weights::settle_on_dissolution(batch);
+    // A long costs no less than a short in each part, so the worst block is all longs.
+    assert!(
+        Lending::long_charges_weight(charges).ref_time() >= Weights::charge_due(charges).ref_time()
+    );
+    let worst_step = Lending::settlement_weight(batch);
     assert!(
         worst_step.ref_time() <= MAXIMUM_BLOCK_WEIGHT.ref_time() / 20,
         "one settlement step at the hard maximum: {worst_step:?}"
     );
     // The launch budgets are within the hard maxima, and the spec's batch of 64 fits.
-    let launch = WorkBudgets::default();
     assert!(launch.max_charges_per_block <= charges);
     assert!(launch.max_expiries_per_block <= expiries);
     assert!(launch.settlement_batch_size <= batch);

@@ -1,6 +1,7 @@
 //! Longs at subnet dissolution (`SPEC-longs.md` section 10; invariant 10): the collateral
-//! valued at the frozen moving price and paid once out of the pot, the stakers repaid first,
-//! the walk shared with shorts, and the edge states a settlement must never fail on.
+//! valued at the frozen moving price and paid once out of the pot, the interest settled at
+//! that price and not by a sale, the stakers repaid first, the walk shared with shorts, and
+//! the edge states a settlement must never fail on.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -19,7 +20,7 @@ use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, DissolvingSubnets, Due, Event, Expiries, HolderPositions, LongPositions,
     TotalPositions,
-    math::{RATE_DEN, accrue_long, value_floor},
+    math::{accrue_long, alpha_for_tao, rate_bps, value_floor},
 };
 
 /// The `LongSettledOnDissolution` events in `events`, as `(who, price, paid, refund)`.
@@ -39,9 +40,21 @@ fn settled_longs(events: &[Event<Test>]) -> Vec<(U256, U64F64, u64, u64)> {
         .collect()
 }
 
-/// The interest of `lifted` TAO over `blocks` blocks at `bps` a year, rounded down.
-fn interest_at(lifted: u64, bps: u32, blocks: u64) -> u64 {
-    (u128::from(lifted) * u128::from(bps) * u128::from(blocks) / RATE_DEN) as u64
+/// The `LongInterestCharged` events in `events`, as `(who, burned, alpha_sold, rate)`.
+fn charged(events: &[Event<Test>]) -> Vec<(U256, u64, u64, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::LongInterestCharged {
+                who,
+                burned,
+                alpha_sold,
+                rate_bps,
+                ..
+            } => Some((*who, *burned, *alpha_sold, *rate_bps)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A funded account whose whole stake on `netuid` is `collateral`: once it is the
@@ -54,11 +67,10 @@ fn holder(index: u64, netuid: NetUid, collateral: u64) -> U256 {
     who
 }
 
-/// Opens a long of `lift` for a fresh holder with `collateral` and the interest balance
-/// `interest`; returns the holder.
-fn open_for(index: u64, netuid: NetUid, lift: u64, collateral: u64, interest: u64) -> U256 {
+/// Opens a long of `lift` for a fresh holder with `collateral`; returns the holder.
+fn open_for(index: u64, netuid: NetUid, lift: u64, collateral: u64) -> U256 {
     let who = holder(index, netuid, collateral);
-    assert_ok!(open_long(who, netuid, lift, collateral, interest));
+    assert_ok!(open_long(who, netuid, lift, collateral));
     assert_eq!(stake(who, netuid), 0);
     who
 }
@@ -72,57 +84,94 @@ fn a_dissolution_settles_each_long_at_the_frozen_moving_price() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         // Carol's collateral is worth more than she owes at the moving price, Dave's less.
-        let carol = open_for(1, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST);
-        let dave = open_for(2, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST);
+        let carol = open_for(1, netuid, LIFT, LONG_COLLATERAL);
+        let dave = open_for(2, netuid, LIFT, LONG_COLLATERAL);
         // The moving price, the price the deregistration ranking reads, is above spot.
         set_moving(netuid, 0.25);
         step_lending(700);
-        // Dave tops his collateral down in value: nothing but the price can do that, so
-        // the test writes his books. 300 alpha at 0.25 are worth 75 TAO.
+        // Dave's collateral after it lost value: nothing but interest lowers the alpha of
+        // a long, so the test writes his books. 300 alpha at 0.25 are worth 75 TAO.
+        let dave_collateral = 300 * RAO;
         LongPositions::<Test>::mutate(netuid, dave, |pos| {
-            pos.as_mut().unwrap().collateral = 300 * RAO;
+            let pos = pos.as_mut().unwrap();
+            pos.collateral = dave_collateral;
+            // Dave has paid no charge: his accrual starts where Carol's does.
+            pos.accrual = long(carol, netuid).unwrap().accrual;
         });
         let s_dereg = moving(netuid);
         assert!(s_dereg > spot(netuid));
         let carol_pos = long(carol, netuid).unwrap();
         let balances = (balance(&carol), balance(&dave));
         let pot_before = pot(netuid);
+        let pool_alpha_before = pool_alpha(netuid);
         let alpha_issued = alpha_issuance(netuid);
-        let interest = interest_at(LIFT, 2_000, 700);
-        assert_eq!(
-            flat_long_interest(&carol_pos, netuid, 2_000, 700).owed,
-            interest
+        let issued = tao_issuance();
+        // The interest of the blocks since each long's last accrual. Carol's collateral
+        // sells for more than her lifted TAO: the base rate. Dave's sells for less.
+        let blocks = 700;
+        let window = flat_rates(2_000, blocks);
+        let carol_due = accrue_long(
+            LIFT,
+            sale(netuid, carol_pos.collateral),
+            &window,
+            carol_pos.accrual.remainder,
+        )
+        .owed;
+        assert_eq!(carol_due, interest_at(LIFT, 2_000, blocks));
+        let dave_due = accrue_long(
+            LIFT,
+            sale(netuid, dave_collateral),
+            &window,
+            carol_pos.accrual.remainder,
+        )
+        .owed;
+        assert!(dave_due > carol_due);
+        let dave_rate = rate_bps(
+            2_000,
+            20_000,
+            u128::from(LIFT),
+            u128::from(sale(netuid, dave_collateral)),
         );
-        // Dave's collateral sells for less than he owes: his rate is above the base rate.
-        let dave_interest =
-            accrue_long(LIFT, 0, sale(netuid, 300 * RAO), &flat_rates(2_000, 700), 0).owed;
-        assert!(dave_interest > interest);
+        assert!(dave_rate > 2_000);
 
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         assert!(settle_step(netuid));
         let events = lending_events();
 
-        // Interest up to the first settlement step is charged from the interest balance
-        // and burned; the rest of the balance goes back.
-        let charged: Vec<(U256, u64)> = events
-            .iter()
-            .filter_map(|event| match event {
-                Event::LongInterestCharged { who, burned, .. } => Some((*who, *burned)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(charged.len(), 2);
-        assert!(charged.contains(&(carol, interest)));
-        assert!(charged.contains(&(dave, dave_interest)));
-        // Carol: 5,000 alpha at 0.25 are 1,250 TAO. She owes her lifted TAO; that part
-        // stays for the stakers and she gets the rest.
-        let carol_value = value_floor(LONG_COLLATERAL, s_dereg);
-        assert_eq!(carol_value, 1_250 * RAO);
-        // Dave: 75 TAO, less than he owes. All of it stays for the stakers; he gets no
-        // collateral payout, and nothing is asked of him beyond it.
-        let dave_value = value_floor(300 * RAO, s_dereg);
-        assert_eq!(dave_value, 75 * RAO);
+        // The interest is settled at the settlement price: no collateral is sold into the
+        // pool that is being dissolved. The TAO of the interest leaves the pot and is
+        // burned.
+        let mut charges = charged(&events);
+        charges.sort();
+        let mut expected = vec![
+            (
+                carol,
+                carol_due,
+                alpha_for_tao(carol_due, s_dereg).unwrap(),
+                2_000,
+            ),
+            (
+                dave,
+                dave_due,
+                alpha_for_tao(dave_due, s_dereg).unwrap(),
+                dave_rate,
+            ),
+        ];
+        expected.sort();
+        assert_eq!(charges, expected);
+        assert_eq!(pool_alpha(netuid), pool_alpha_before);
+        assert_eq!(tao_issuance(), issued - carol_due - dave_due);
+        // Carol: 5,000 alpha at 0.25 are worth 1,250 TAO, less the interest. She owes her
+        // lifted TAO; that part stays for the stakers and she gets the rest.
+        let carol_worth = value_floor(carol_pos.collateral, s_dereg);
+        assert_eq!(carol_worth, 1_250 * RAO);
+        let carol_value = carol_worth - carol_due;
+        // Dave: 75 TAO, less the interest: less than he owes. All of it stays for the
+        // stakers; he gets no collateral payout, and nothing is asked of him beyond it.
+        let dave_worth = value_floor(dave_collateral, s_dereg);
+        assert_eq!(dave_worth, 75 * RAO);
+        let dave_value = dave_worth - dave_due;
         let mut seen = settled_longs(&events);
         seen.sort();
         let mut expected = vec![
@@ -131,21 +180,19 @@ fn a_dissolution_settles_each_long_at_the_frozen_moving_price() {
         ];
         expected.sort();
         assert_eq!(seen, expected);
-        // Invariant 10: `paid + refund = V` for each long.
-        assert_eq!(
-            balance(&carol),
-            balances.0 + (LONG_INTEREST - interest) + carol_value - LIFT
-        );
-        assert_eq!(balance(&dave), balances.1 + (LONG_INTEREST - dave_interest));
+        // Invariant 10: `paid + refund = V` for each long, and the holder has the refund.
+        assert_eq!(balance(&carol), balances.0 + carol_value - LIFT);
+        assert_eq!(balance(&dave), balances.1);
 
-        // `V` is paid out of the pot: what the longs owed is set apart for the stakers, and
-        // the pot is lower by both.
+        // The worth of the collateral is paid out of the pot: the interest is burned, what
+        // the longs owed is set apart for the stakers, the rest went to the holder, and
+        // the pot is lower by all of it.
         let record = DissolvingSubnets::<Test>::get(netuid).unwrap();
         assert!(record.done);
         assert_eq!(record.price, s_dereg);
         assert_eq!(record.settled_tao, LIFT + dave_value);
-        assert_eq!(record.pot_taken, carol_value + dave_value);
-        assert_eq!(pot(netuid), pot_before - carol_value - dave_value);
+        assert_eq!(record.pot_taken, carol_worth + dave_worth);
+        assert_eq!(pot(netuid), pot_before - carol_worth - dave_worth);
         // No alpha was minted or burned; the lifted alpha and the collateral are retired
         // with the subnet and are paid nothing more.
         assert_eq!(alpha_issuance(netuid), alpha_issued);
@@ -163,48 +210,40 @@ fn a_dissolution_settles_each_long_at_the_frozen_moving_price() {
         assert!(!DissolvingSubnets::<Test>::contains_key(netuid));
         assert_eq!(lift_total(netuid), 0);
         // Neither holder is a staker: the cleanup paid them nothing more.
-        assert_eq!(
-            balance(&carol),
-            balances.0 + (LONG_INTEREST - interest) + carol_value - LIFT
-        );
-        assert_eq!(balance(&dave), balances.1 + (LONG_INTEREST - dave_interest));
+        assert_eq!(balance(&carol), balances.0 + carol_value - LIFT);
+        assert_eq!(balance(&dave), balances.1);
         assert_invariants();
     });
 }
 
 #[test]
-fn unpaid_interest_is_part_of_what_a_long_owes_the_stakers_and_is_not_burned() {
+fn interest_above_the_worth_of_the_collateral_is_unpaid_and_takes_all_of_it() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        // No interest balance: the interest of 700 blocks is unpaid at the settlement.
-        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL, 0);
+        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL);
         set_moving(netuid, 0.25);
         step_lending(700);
-        let unpaid = interest_at(LIFT, 2_000, 700);
+        // A collateral of a thousand rao: worth 250 rao at the settlement price, far less
+        // than the interest, which is at the cap because it sells for next to nothing.
+        LongPositions::<Test>::mutate(netuid, who, |pos| {
+            pos.as_mut().unwrap().collateral = 1_000;
+        });
+        let due = interest_at(LIFT, 20_000, 700);
         let held = balance(&who);
         let issued = tao_issuance();
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         assert!(settle_step(netuid));
         let events = lending_events();
-        // Nothing was charged, so nothing was burned.
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, Event::LongInterestCharged { .. }))
-        );
-        assert_eq!(tao_issuance(), issued);
-        // `D = L + unpaid interest` stays for the stakers out of `V`.
-        let value = value_floor(LONG_COLLATERAL, moving(netuid));
-        assert_eq!(
-            settled_longs(&events),
-            vec![(who, moving(netuid), LIFT + unpaid, value - LIFT - unpaid)]
-        );
-        assert_eq!(balance(&who), held + value - LIFT - unpaid);
-        assert_eq!(
-            DissolvingSubnets::<Test>::get(netuid).unwrap().settled_tao,
-            LIFT + unpaid
-        );
+        // All the worth of the collateral paid interest and was burned; the rest of the
+        // interest is unpaid. Nothing is left for the stakers or for the holder.
+        assert_eq!(charged(&events), vec![(who, 250, 1_000, 20_000)]);
+        assert!(due > 250);
+        assert_eq!(tao_issuance(), issued - 250);
+        assert_eq!(settled_longs(&events), vec![(who, moving(netuid), 0, 0)]);
+        assert_eq!(balance(&who), held);
+        let record = DissolvingSubnets::<Test>::get(netuid).unwrap();
+        assert_eq!((record.settled_tao, record.pot_taken), (0, 250));
         assert_invariants();
     });
 }
@@ -214,7 +253,7 @@ fn shorts_and_longs_settle_at_the_one_price_read_at_the_first_step() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         open_standard(alice(), netuid);
-        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST);
+        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL);
         set_moving(netuid, 0.08);
         let frozen = moving(netuid);
         set_batch(1);
@@ -258,7 +297,7 @@ fn a_falling_subnet_pays_the_collateral_at_its_moving_price_and_not_at_spot() {
         let mut out = (0, 0);
         new_test_ext().execute_with(|| {
             let netuid = long_subnet();
-            let who = open_for(1, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST);
+            let who = open_for(1, netuid, LIFT, LONG_COLLATERAL);
             set_spot(netuid, spot_price);
             set_moving(netuid, moving_price);
             let frozen = moving(netuid);
@@ -288,8 +327,8 @@ fn a_pot_smaller_than_the_collateral_value_pays_what_it_holds() {
         uncap_longs();
         // A pile of collateral: 400,000 alpha at a moving price of 0.25 are 100,000 TAO,
         // twice what the pool holds.
-        let first = open_for(1, netuid, LIFT, 400_000 * RAO, LONG_INTEREST);
-        let second = open_for(2, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST);
+        let first = open_for(1, netuid, LIFT, 400_000 * RAO);
+        let second = open_for(2, netuid, LIFT, LONG_COLLATERAL);
         set_moving(netuid, 0.25);
         let pot_before = pot(netuid);
         assert!(value_floor(400_000 * RAO, moving(netuid)) > pot_before);
@@ -309,7 +348,7 @@ fn a_pot_smaller_than_the_collateral_value_pays_what_it_holds() {
         // The amounts in the events are the amounts that moved.
         for (who, _, _, refund) in &seen {
             let before = if *who == first { held.0 } else { held.1 };
-            assert_eq!(balance(who), before + LONG_INTEREST + refund);
+            assert_eq!(balance(who), before + refund);
         }
         // The big long was paid no more than the pot: its value is far above it.
         let (_, _, paid, refund) = seen.iter().find(|entry| entry.0 == first).unwrap();
@@ -338,7 +377,7 @@ fn the_walk_settles_shorts_and_longs_in_batches_and_lowers_the_pot_once() {
             ));
         }
         let holders: Vec<U256> = (0..4)
-            .map(|index| open_for(index, netuid, 20 * RAO, LONG_COLLATERAL, LONG_INTEREST))
+            .map(|index| open_for(index, netuid, 20 * RAO, LONG_COLLATERAL))
             .collect();
         set_batch(2);
         let pot_before = pot(netuid);
@@ -367,7 +406,7 @@ fn the_walk_settles_shorts_and_longs_in_batches_and_lowers_the_pot_once() {
         }
         // Seven positions, two a step, the shorts first.
         assert_eq!(left, vec![5, 3, 1, 0]);
-        // The pot is lowered once, by the value of every long's collateral.
+        // The pot is lowered once, by the worth of every long's collateral.
         assert_eq!(pot(netuid), pot_before - 4 * value);
         let record = DissolvingSubnets::<Test>::get(netuid).unwrap();
         assert_eq!(record.pot_taken, 4 * value);
@@ -389,10 +428,11 @@ fn every_long_pays_interest_up_to_the_first_step_whichever_step_reaches_it() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         let holders: Vec<U256> = (0..3)
-            .map(|index| open_for(index, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST))
+            .map(|index| open_for(index, netuid, LIFT, LONG_COLLATERAL))
             .collect();
         step_lending(400);
         set_batch(1);
+        let price = moving(netuid);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         // Three steps, many blocks apart.
@@ -400,15 +440,18 @@ fn every_long_pays_interest_up_to_the_first_step_whichever_step_reaches_it() {
             settle_step(netuid);
             System::set_block_number(System::block_number() + 1_000);
         }
-        let charged: Vec<u64> = lending_events()
+        // Each paid the 400 blocks before the first step, and not the blocks it waited,
+        // at the one settlement price.
+        let due = interest_at(LIFT, 2_000, 400);
+        let alpha = alpha_for_tao(due, price).unwrap();
+        let mut charges = charged(&lending_events());
+        charges.sort();
+        let mut expected: Vec<_> = holders
             .iter()
-            .filter_map(|event| match event {
-                Event::LongInterestCharged { burned, .. } => Some(*burned),
-                _ => None,
-            })
+            .map(|who| (*who, due, alpha, 2_000))
             .collect();
-        // Each paid the 400 blocks before the first step, and not the blocks it waited.
-        assert_eq!(charged, vec![interest_at(LIFT, 2_000, 400); 3]);
+        expected.sort();
+        assert_eq!(charges, expected);
         for who in holders {
             assert!(long(who, netuid).is_none());
         }
@@ -420,7 +463,7 @@ fn every_long_pays_interest_up_to_the_first_step_whichever_step_reaches_it() {
 fn the_stakers_are_paid_what_the_longs_owed_on_top_of_their_share_of_the_pot() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST);
+        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL);
         set_moving(netuid, 0.25);
         // The stakers of the subnet: Alice, Bob, Carol and Dave, each with `START_STAKE` on
         // the one hotkey.
@@ -442,9 +485,9 @@ fn the_stakers_are_paid_what_the_longs_owed_on_top_of_their_share_of_the_pot() {
             settled_longs(&events),
             vec![(who, frozen, LIFT, value - LIFT)]
         );
-        // The holder got the rest of the value and the interest balance, and no share of
-        // the pot: the collateral is paid once.
-        assert_eq!(balance(&who), held + LONG_INTEREST + value - LIFT);
+        // The holder got the rest of the value, and no share of the pot: the collateral is
+        // paid once.
+        assert_eq!(balance(&who), held + value - LIFT);
         // The stakers got what the long owed, all of it, and their share of the pot that
         // was left after the long's collateral was paid out of it.
         let pot_share = u128::from(pot_before - value) * staked / (staked + protocol);
@@ -463,7 +506,7 @@ fn a_subnet_with_longs_only_and_no_stakers_still_finishes() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
-        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL, 0);
+        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL);
         step_lending(100);
         let events = dissolve_to_completion(netuid);
         assert_eq!(settled_longs(&events).len(), 1);

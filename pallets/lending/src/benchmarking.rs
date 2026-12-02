@@ -1,13 +1,22 @@
-//! Benchmarks of every call and of the work the hooks run: the step of the debt indexes, the
-//! scheduled charges, the due bucket scan, the expiries, the dissolution settlement and the
-//! coldkey-swap re-key.
+//! Benchmarks of every call and of the work the hooks run, for shorts and for longs: the
+//! step of the debt indexes, the scheduled charges, the due bucket scan, the expiries, the
+//! dissolution settlement and the coldkey-swap re-key.
 //!
 //! The pool is a real subnet pool and every trade is the swap the chain runs. The hook
-//! benchmarks measure the costliest kind of each unit of work: a charge that defaults its
-//! short (interest, buy-back, burn, refund), an expiry that closes in full, a settlement that
-//! pays both the pot and the holder. Every charge and every expiry of a block is on a subnet
-//! of its own, so each one reads and writes its own pool: the most storage a block's budget
-//! can touch.
+//! benchmarks measure the costliest kind of each unit of work. For a short: a charge that
+//! defaults it (interest, buy-back, burn, refund), an expiry that closes in full, a
+//! settlement that pays both the pot and the holder. For a long: a charge that sells
+//! collateral for its interest, a charge that sells all of it and defaults, an expiry (an
+//! interest sale, then a default that sizes the collateral it keeps, refunds the rest to a
+//! hotkey it has to create again and deposits into the pool), a settlement that burns
+//! interest and pays both the pot and the holder. Every charge and every expiry of a block
+//! is on a subnet of its own, so each one reads and writes its own pool: the most storage a
+//! block's budget can touch.
+//!
+//! The searches of a long (`Pallet::alpha_to_raise`) run as the pool's own answer leads
+//! them here: a few swap simulations. `sale_probes` measures the simulation alone; the
+//! weights add the most simulations a search can run on top
+//! (`longs::MAX_PROBES_PER_SEARCH` for each search).
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
@@ -30,17 +39,19 @@ use pallet_subtensor::{
 };
 use sp_runtime::traits::Saturating;
 use substrate_fixed::types::I96F32;
-use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
     BenchmarkHelper, Call, Config, DebtIndexes, DissolvingSubnets, Due, HolderPositions,
-    IsShortingEnabled, LendingParamsStore, NextDue, Pallet, PendingLendingParams, Positions,
-    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore,
+    LongPositions, NextDue, Pallet, PendingLendingParams, Positions, ShortParamsStore,
+    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
+    longs::{LongOf, MAX_EXPIRY_PROBES},
     math::RAO,
     migrations,
-    params::{LendingParams, ShortParams, WorkBudgets},
-    types::{Position, Side},
+    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    types::{LongAccrual, Position, Side},
 };
 
 /// The benchmark pool: 50,000 TAO against 500,000 alpha. One pool per subnet, and a benchmark
@@ -50,6 +61,9 @@ const POOL_ALPHA: u64 = 500_000 * RAO;
 /// One benchmark short: 100 alpha, about 10 TAO, with 40 TAO of collateral.
 const SHORT_Q: u64 = 100 * RAO;
 const SHORT_COLLATERAL: u64 = 40 * RAO;
+/// One benchmark long: 10 TAO lifted against 1,000 alpha, which sells for about 100 TAO.
+const LONG_LIFT: u64 = 10 * RAO;
+const LONG_COLLATERAL: u64 = 1_000 * RAO;
 /// The most subnets the debt-index benchmark steps: the default subnet limit of the chain.
 const MAX_INDEXED_SUBNETS: u32 = 128;
 
@@ -64,16 +78,41 @@ fn holder<T: Config>(index: u32) -> T::AccountId {
     who
 }
 
+/// The hotkey the benchmark longs take their collateral from. It has no hotkey account, so
+/// a default that refunds collateral creates one: the costliest refund.
+fn long_hotkey<T: Config>() -> T::AccountId {
+    account("hotkey", 0, 0)
+}
+
+/// A funded holder with the collateral of a benchmark long staked on `netuid`.
+fn long_holder<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
+    let who = holder::<T>(index);
+    let alpha = AlphaBalance::from(LONG_COLLATERAL);
+    pallet_subtensor::Pallet::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
+        &long_hotkey::<T>(),
+        &who,
+        netuid,
+        alpha,
+    );
+    SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_add(alpha));
+    who
+}
+
 /// The chain the benchmarks run on: the parameters stored, a known block author, shorting
-/// on, room under the open-interest cap for every short a benchmark opens, and every work
-/// budget at its hard maximum.
+/// and longing on, room under the open-interest caps for every position a benchmark opens,
+/// and every work budget at its hard maximum.
 fn setup_chain<T: Config>() {
     migrations::initialize::<T>();
     <T as Config>::BenchmarkHelper::setup_block_author();
     IsShortingEnabled::<T>::put(true);
+    IsLongingEnabled::<T>::put(true);
     ShortParamsStore::<T>::put(ShortParams {
         max_short_share_bps: 10_000,
         ..ShortParams::default()
+    });
+    LongParamsStore::<T>::put(LongParams {
+        max_long_share_bps: 10_000,
+        ..LongParams::default()
     });
     LendingParamsStore::<T>::put(LendingParams {
         min_notional: RAO,
@@ -152,6 +191,71 @@ fn open_shorts<T: Config>(netuid: NetUid, count: u32) -> Vec<T::AccountId> {
         .collect()
 }
 
+/// Opens `count` benchmark longs in the current block, each by its own holder on a subnet of
+/// its own (see [`subnet_of`]).
+fn open_longs_on_own_subnets<T: Config>(count: u32) -> Vec<T::AccountId> {
+    setup_chain::<T>();
+    (0..count)
+        .map(|index| {
+            let netuid = subnet_of(index);
+            setup_subnet::<T>(netuid);
+            open_long_of::<T>(index, netuid)
+        })
+        .collect()
+}
+
+/// Opens `count` benchmark longs on `netuid`, one per holder, in the current block.
+fn open_longs<T: Config>(netuid: NetUid, count: u32) -> Vec<T::AccountId> {
+    (0..count)
+        .map(|index| open_long_of::<T>(index, netuid))
+        .collect()
+}
+
+fn open_long_of<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
+    let who = long_holder::<T>(index, netuid);
+    Pallet::<T>::do_open_long(
+        &who,
+        netuid,
+        LONG_LIFT,
+        LONG_COLLATERAL,
+        &long_hotkey::<T>(),
+    )
+    .expect("the benchmark long opens");
+    who
+}
+
+/// Leaves the long of `who` a hundredth of an alpha of collateral: it sells for less than
+/// the interest of one charge interval, so the next scheduled charge sells all of it and
+/// defaults the long.
+fn drain_long_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
+    LongPositions::<T>::mutate(netuid, who, |pos| {
+        if let Some(pos) = pos {
+            pos.collateral = RAO / 100;
+        }
+    });
+}
+
+/// Stores a long of `who` on `netuid` with its index entries, without a pool: what the
+/// re-key of a coldkey swap moves.
+fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
+    let now = frame_system::Pallet::<T>::block_number();
+    let charge_at = now.saturating_add(1_800u32.into());
+    let seen = Pallet::<T>::open_debt_index(netuid, now, &LendingParamsStore::<T>::get()).rates;
+    let pos = LongOf::<T> {
+        lifted_tao: LONG_LIFT,
+        lifted_alpha: 10 * LONG_LIFT,
+        collateral: LONG_COLLATERAL,
+        hotkey: long_hotkey::<T>(),
+        opened_at: now,
+        accrual: LongAccrual { seen, remainder: 0 },
+        charge_at,
+    };
+    LongPositions::<T>::insert(netuid, who, pos);
+    Pallet::<T>::add_position_records(Side::Long, netuid, who, charge_at, now)
+        .expect("the holder has room");
+    LongLiftTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(LONG_LIFT));
+}
+
 /// Leaves the short of `who` one rao of collateral, in its books and in its custody, so its
 /// next scheduled charge defaults it.
 fn drain_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
@@ -221,22 +325,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn add_collateral() {
-        let netuid = NetUid::from(1);
-        setup_market::<T>(netuid);
-        let caller = open_shorts::<T>(netuid, 1).remove(0);
-        let before = Positions::<T>::get(netuid, &caller).unwrap().collateral;
-        // Interest has accrued, so the call burns it.
-        advance::<T>(1_000);
-
-        #[extrinsic_call]
-        _(RawOrigin::Signed(caller.clone()), netuid, RAO);
-
-        let after = Positions::<T>::get(netuid, &caller).unwrap().collateral;
-        assert!(after > before && after < before.saturating_add(RAO));
-    }
-
-    #[benchmark]
     fn close_short() {
         let netuid = NetUid::from(1);
         setup_market::<T>(netuid);
@@ -247,6 +335,67 @@ mod benchmarks {
         _(RawOrigin::Signed(caller.clone()), netuid, u64::MAX);
 
         assert!(!Positions::<T>::contains_key(netuid, &caller));
+    }
+
+    #[benchmark]
+    fn open_long() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        let caller = long_holder::<T>(0, netuid);
+        // The holder's list is one short of full: the longest list an open appends to.
+        let held: Vec<(Side, NetUid)> = (2..=T::MaxPositionsPerHolder::get().saturating_sub(1))
+            .map(|raw| (Side::Long, NetUid::from(raw as u16)))
+            .collect();
+        HolderPositions::<T>::insert(&caller, BoundedVec::truncate_from(held));
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(caller.clone()),
+            netuid,
+            LONG_LIFT,
+            LONG_COLLATERAL,
+            long_hotkey::<T>(),
+        );
+
+        assert!(LongPositions::<T>::contains_key(netuid, &caller));
+    }
+
+    /// A close that sells collateral for the interest of 1,000 blocks, takes the lifted TAO
+    /// and returns the collateral to a hotkey it has to create again.
+    #[benchmark]
+    fn close_long() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        let caller = open_longs::<T>(netuid, 1).remove(0);
+        advance::<T>(1_000);
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller.clone()), netuid);
+
+        assert!(!LongPositions::<T>::contains_key(netuid, &caller));
+    }
+
+    #[benchmark]
+    fn set_is_longing_enabled() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, true);
+
+        assert!(IsLongingEnabled::<T>::get());
+    }
+
+    #[benchmark]
+    fn set_long_params() {
+        migrations::initialize::<T>();
+        let params = LongParams {
+            cover_bps: 50_000,
+            max_long_share_bps: 200,
+            max_long_duration_blocks: 100_000,
+        };
+
+        #[extrinsic_call]
+        _(RawOrigin::Root, params.clone());
+
+        assert_eq!(LongParamsStore::<T>::get(), params);
     }
 
     #[benchmark]
@@ -389,6 +538,67 @@ mod benchmarks {
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
+    /// `n` scheduled charges of longs in one block, each of which sells collateral into the
+    /// pool for its interest, burns the TAO the sale paid and is scheduled again. Each long
+    /// is on a subnet of its own.
+    #[benchmark]
+    fn charge_due_longs(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
+        open_longs_on_own_subnets::<T>(n);
+        let now = advance::<T>(LendingParamsStore::<T>::get().charge_interval_blocks);
+        let collected;
+
+        #[block]
+        {
+            collected = Pallet::<T>::collect_due(now);
+        }
+
+        assert_eq!((collected.long_charges, collected.defaults), (n, 0));
+        assert_eq!(TotalPositions::<T>::get(), n);
+    }
+
+    /// `n` scheduled charges of longs in one block, each of which sells all of its
+    /// collateral, burns the TAO the sale paid and defaults: the lifted alpha goes back
+    /// into the pool and the position is removed. Each long is on a subnet of its own.
+    #[benchmark]
+    fn default_due_longs(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
+        let holders = open_longs_on_own_subnets::<T>(n);
+        for (index, who) in (0u32..).zip(&holders) {
+            drain_long_collateral::<T>(subnet_of(index), who);
+        }
+        let now = advance::<T>(LendingParamsStore::<T>::get().charge_interval_blocks);
+        let collected;
+
+        #[block]
+        {
+            collected = Pallet::<T>::collect_due(now);
+        }
+
+        assert_eq!((collected.long_charges, collected.defaults), (n, n));
+        assert_eq!(TotalPositions::<T>::get(), 0);
+    }
+
+    /// `p` simulations of a sale into one pool: the unit of the searches of a long. A
+    /// charge, an expiry and a close run a few of them; the weights add the most a search
+    /// can run.
+    #[benchmark]
+    fn sale_probes(p: Linear<1, MAX_EXPIRY_PROBES>) {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        let mut paid = 0u64;
+
+        #[block]
+        {
+            for probe in 1..=p {
+                paid = paid.saturating_add(Pallet::<T>::sale_value(
+                    netuid,
+                    LONG_COLLATERAL.saturating_mul(u64::from(probe)),
+                ));
+            }
+        }
+
+        assert!(paid > 0);
+    }
+
     /// `b` empty due buckets read while the cursor catches up.
     #[benchmark]
     fn collect_due_buckets(b: Linear<1, MAX_DUE_BUCKETS_PER_BLOCK>) {
@@ -426,6 +636,25 @@ mod benchmarks {
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
+    /// `n` expiries of longs in one block. Each sells collateral for the interest of its
+    /// whole duration, sizes the collateral the pool keeps for the lifted TAO, refunds the
+    /// rest to a hotkey it has to create again and puts the lifted alpha and the kept
+    /// collateral into the pool. Each long is on a subnet of its own.
+    #[benchmark]
+    fn expire_longs(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
+        open_longs_on_own_subnets::<T>(n);
+        let now = advance::<T>(LongParamsStore::<T>::get().max_long_duration_blocks);
+        let taken;
+
+        #[block]
+        {
+            taken = Pallet::<T>::expire_due(now);
+        }
+
+        assert_eq!(taken.longs, n);
+        assert_eq!(TotalPositions::<T>::get(), 0);
+    }
+
     /// One step of a dissolution settlement that settles `n` shorts, each paying its interest,
     /// the pot and its holder.
     #[benchmark]
@@ -451,6 +680,34 @@ mod benchmarks {
         assert!(DissolvingSubnets::<T>::get(netuid).is_some_and(|record| record.settled_tao > 0));
     }
 
+    /// One step of a dissolution settlement that settles `n` longs, each burning its
+    /// interest out of the pot and paying both the stakers' part and its holder.
+    #[benchmark]
+    fn settle_longs_on_dissolution(n: Linear<1, { T::MaxSettlementBatchLimit::get() }>) {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        open_longs::<T>(netuid, n);
+        advance::<T>(1_000);
+        // The dissolution flag.
+        NetworksAdded::<T>::remove(netuid);
+        SubnetState::<T>::insert(netuid, SubnetLifecycleState::PendingDissolution);
+        DissolveCleanupQueue::<T>::mutate(|queue| queue.push(netuid));
+        let mut meter = WeightMeter::new();
+        let done;
+
+        #[block]
+        {
+            done = Pallet::<T>::settle_at_dissolution(netuid, &mut meter);
+        }
+
+        assert!(done);
+        assert_eq!(TotalPositions::<T>::get(), 0);
+        assert!(DissolvingSubnets::<T>::get(netuid).is_some_and(|record| {
+            record.settled_tao == u64::from(n).saturating_mul(LONG_LIFT)
+                && record.pot_taken > record.settled_tao
+        }));
+    }
+
     /// The re-key of a coldkey swap that moves `n` shorts, each with its custody, its
     /// scheduled charge and its expiry entry.
     #[benchmark]
@@ -459,6 +716,26 @@ mod benchmarks {
         let new: T::AccountId = account("new", 0, 0);
         for raw in 1..=n {
             insert_position::<T>(&old, NetUid::from(raw as u16));
+        }
+
+        #[block]
+        {
+            Pallet::<T>::rekey_positions(&old, &new);
+        }
+
+        assert_eq!(HolderPositions::<T>::get(&new).len(), n as usize);
+        assert!(HolderPositions::<T>::get(&old).is_empty());
+        assert!(!Due::<T>::iter().any(|(_, (_, _, who), ())| who == old));
+    }
+
+    /// The re-key of a coldkey swap that moves `n` longs, each with its scheduled charge
+    /// and its expiry entry.
+    #[benchmark]
+    fn rekey_long_positions(n: Linear<1, { T::MaxPositionsPerHolder::get() }>) {
+        let old: T::AccountId = account("old", 0, 0);
+        let new: T::AccountId = account("new", 0, 0);
+        for raw in 1..=n {
+            insert_long_position::<T>(&old, NetUid::from(raw as u16));
         }
 
         #[block]

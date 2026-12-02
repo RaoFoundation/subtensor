@@ -1,6 +1,6 @@
 //! Attacks on longs and the reasoning of `SPEC-longs.md` section 13: a default cannot beat a
-//! plain sale of the collateral, whatever the holder does to the price; a long with no
-//! interest balance defaults at its first charge; and a long and a short on one subnet.
+//! plain sale of the collateral, whatever the holder does to the price; and a long and a
+//! short on one subnet.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -15,14 +15,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Event, HolderPositions, TotalPositions,
-    math::{RATE_DEN, within_share},
+    DebtIndexes, Due, Event, HolderPositions, LongParamsStore, TotalPositions, math::within_share,
+    params::LongParams,
 };
-
-/// The interest of `lifted` TAO over `blocks` blocks at `bps` a year, rounded down.
-fn interest_at(lifted: u64, bps: u32, blocks: u64) -> u64 {
-    (u128::from(lifted) * u128::from(bps) * u128::from(blocks) / RATE_DEN) as u64
-}
 
 /// Sells `alpha` of the stake of `who` on the tests' hotkey into the pool, with the normal
 /// unstake.
@@ -33,6 +28,27 @@ fn sell(who: U256, netuid: NetUid, alpha: u64) {
         netuid,
         AlphaBalance::from(alpha)
     ));
+}
+
+/// The largest lift the collateral covers on the pool of `netuid`: the cover reads the pool
+/// after the lift, so the lift is a little less than a quarter of what the collateral sells
+/// for now.
+fn largest_lift(netuid: NetUid, collateral: u64) -> u64 {
+    let (mut low, mut high) = (10 * RAO, sale(netuid, collateral) / 4 + 1);
+    let covered = |lift: u64| {
+        Lending::quote_open_long(netuid, lift, collateral)
+            .is_ok_and(|quote| quote.sale_value >= quote.cover)
+    };
+    assert!(covered(low) && !covered(high));
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if covered(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
 }
 
 /// The team's collateral and the other alpha it holds and dumps.
@@ -55,25 +71,31 @@ fn team_sells() -> u64 {
 }
 
 /// The TAO the team ends with over what it started with, when it opens the largest long its
-/// collateral covers, puts `interest` in its interest balance, dumps its other alpha,
-/// lets the long default at its first charge and sells the collateral it gets back.
-fn team_longs_dumps_and_defaults(interest: u64) -> u64 {
+/// collateral covers, dumps its other alpha, never repays, lets the long run to its expiry
+/// and sells the collateral it gets back.
+fn team_longs_dumps_and_defaults() -> u64 {
     let mut gain = 0;
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         // The cap does not hold the team back here: only the cover does.
         uncap_longs();
         let start = balance(&alice());
-        let lift = sale(netuid, TEAM_COLLATERAL) / 4;
-        assert_ok!(open_long(alice(), netuid, lift, TEAM_COLLATERAL, interest));
+        let lift = largest_lift(netuid, TEAM_COLLATERAL);
+        assert_ok!(open_long(alice(), netuid, lift, TEAM_COLLATERAL));
         // The team has the lifted TAO in its balance at once.
-        assert_eq!(balance(&alice()), start + lift - interest);
+        assert_eq!(balance(&alice()), start + lift);
         // It dumps its other alpha and crashes the price.
         sell(alice(), netuid, TEAM_OTHER_ALPHA);
-        // It never repays. With no interest balance the first charge defaults the long;
-        // with one, the long runs to a later charge or to its expiry.
+        // It never repays. The long pays its interest from its collateral for seven days
+        // and then defaults at its expiry.
+        System::reset_events();
         run_lending_to(60_000);
         assert!(long(alice(), netuid).is_none());
+        assert!(
+            lending_events()
+                .iter()
+                .any(|event| matches!(event, Event::LongExpired { .. }))
+        );
         // It sells the collateral the default gave back.
         let refunded = stake(alice(), netuid);
         if refunded > 0 {
@@ -88,15 +110,11 @@ fn team_longs_dumps_and_defaults(interest: u64) -> u64 {
 #[test]
 fn a_team_that_opens_a_long_and_dumps_its_alpha_does_not_beat_selling_the_collateral() {
     let sold = team_sells();
-    // With no interest balance: the default comes at the first charge.
-    let defaulted = team_longs_dumps_and_defaults(0);
+    let defaulted = team_longs_dumps_and_defaults();
     assert!(
         defaulted < sold,
         "the long paid {defaulted}, the plain sale {sold}"
     );
-    // With an interest balance the long lives longer and pays interest on top: worse.
-    let later = team_longs_dumps_and_defaults(5 * RAO);
-    assert!(later < defaulted, "{later} against {defaulted}");
 }
 
 #[test]
@@ -104,40 +122,40 @@ fn a_default_leaves_the_holder_less_than_the_sale_of_the_collateral_at_the_open(
     // The team walks away with the lifted TAO and never trades again. Whatever the price
     // does meanwhile, what it holds after the default is worth less than a sale of the
     // collateral at the open would have paid.
-    for price_after in [0.4, 0.1, 0.03, 0.002] {
+    for price_after in [0.1, 0.03, 0.002] {
         new_test_ext().execute_with(|| {
             let netuid = long_subnet();
             uncap_longs();
+            assert_ok!(Lending::set_long_params(
+                RuntimeOrigin::root(),
+                LongParams {
+                    max_long_duration_blocks: 7_200,
+                    ..LongParamsStore::<Test>::get()
+                }
+            ));
             let sale_at_open = sale(netuid, TEAM_COLLATERAL);
-            let lift = sale_at_open / 4;
-            assert_ok!(open_long(alice(), netuid, lift, TEAM_COLLATERAL, 0));
+            let lift = largest_lift(netuid, TEAM_COLLATERAL);
+            assert!(lift < sale_at_open / 4);
+            assert_ok!(open_long(alice(), netuid, lift, TEAM_COLLATERAL));
             let staked = stake(alice(), netuid);
             set_spot(netuid, price_after);
-            run_lending_to(1_801);
-            let Event::LongDefaulted {
+            System::reset_events();
+            run_lending_to(7_201);
+            let Event::LongExpired {
                 alpha_kept,
                 alpha_refunded,
                 ..
             } = last_event()
             else {
-                panic!("the long defaulted");
+                panic!("the long expired");
             };
-            assert_eq!(alpha_kept + alpha_refunded, TEAM_COLLATERAL);
+            // The collateral paid interest, and the default kept or refunded the rest.
+            let sold: u64 = long_charges().iter().map(|charge| charge.2).sum();
+            assert_eq!(alpha_kept + alpha_refunded + sold, TEAM_COLLATERAL);
             assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
             // The lifted TAO, and the refunded collateral at what it sells for now.
             let holds = lift + sale(netuid, alpha_refunded);
-            // A price that rose makes the collateral worth more, as it would have made the
-            // alpha worth more had the team kept it: the comparison is with the sale the
-            // team gave up, at the price of the open.
-            if price_after <= 0.1 {
-                assert!(holds < sale_at_open, "price {price_after}: {holds}");
-            }
-            // In every case the pool kept collateral that pays what the long owed, or all
-            // of it.
-            let owed = lift + interest_at(lift, 2_000, 1_800);
-            assert!(alpha_refunded == 0 || alpha_kept > 0);
-            assert!(alpha_kept <= TEAM_COLLATERAL);
-            let _ = owed;
+            assert!(holds < sale_at_open, "price {price_after}: {holds}");
             assert_invariants();
         });
     }
@@ -188,8 +206,9 @@ fn a_long_and_a_short_on_one_subnet_keep_their_own_books_and_caps() {
         assert_eq!(alpha_issuance(netuid), alpha_issued + 2 * Q);
         assert_invariants();
 
-        // Both sides pay interest at the same block, each from its own source, and all of
-        // it is burned.
+        // Both sides pay interest at the same block, each from its own source: a short
+        // from its TAO collateral, a long by a sale of its alpha collateral. All of it is
+        // burned.
         let issued = tao_issuance();
         System::reset_events();
         run_lending_to(1_801);
@@ -201,17 +220,13 @@ fn a_long_and_a_short_on_one_subnet_keep_their_own_books_and_caps() {
                 _ => None,
             })
             .sum();
-        let long_interest: u64 = events
-            .iter()
-            .filter_map(|event| match event {
-                Event::LongInterestCharged { burned, .. } => Some(*burned),
-                _ => None,
-            })
-            .sum();
+        let long_interest: u64 = long_charges().iter().map(|charge| charge.1).sum();
         assert_eq!(events.len(), 4);
-        assert_eq!(long_interest, 2 * interest_at(LIFT, 2_000, 1_800));
+        let due = 2 * interest_at(LIFT, 2_000, 1_800);
+        assert!(long_interest >= due && long_interest <= due + 4);
         assert!(short_interest > 0);
         assert_eq!(tao_issuance(), issued - short_interest - long_interest);
+        assert_eq!(alpha_issuance(netuid), alpha_issued + 2 * Q);
         assert_eq!(Due::<Test>::iter_key_prefix(3_601).count(), 4);
         assert_invariants();
 

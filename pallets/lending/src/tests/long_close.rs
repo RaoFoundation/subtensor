@@ -1,6 +1,6 @@
-//! `close_long` (`SPEC-longs.md` section 6; invariants 5 and 13): the pool gets back exactly
-//! what was lifted, the holder gets the collateral back, and nothing is minted or burned
-//! but the interest.
+//! `close_long` (`SPEC-longs.md` section 6; invariants 5 and 13): the interest is settled
+//! from the collateral first, the pool gets back exactly what was lifted, the holder gets
+//! back the collateral that is left, and nothing is minted or burned but the interest.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -10,14 +10,14 @@
 )]
 
 use frame_support::{assert_noop, assert_ok};
-use pallet_subtensor::TotalStake;
+use pallet_subtensor::{SubnetTAO, TotalStake};
 use sp_core::U256;
 use sp_runtime::DispatchError;
 use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Error, Event, Expiries, HolderPositions, TotalPositions, math::RATE_DEN,
+    DebtIndexes, Due, Error, Event, Expiries, HolderPositions, TotalPositions,
     views::LongCloseQuote,
 };
 
@@ -25,13 +25,8 @@ fn close(who: U256, netuid: NetUid) -> frame_support::dispatch::DispatchResult {
     Lending::close_long(RuntimeOrigin::signed(who), netuid)
 }
 
-/// The interest of `lifted` TAO over `blocks` blocks at `bps` a year, rounded down.
-fn interest_at(lifted: u64, bps: u32, blocks: u64) -> u64 {
-    (u128::from(lifted) * u128::from(bps) * u128::from(blocks) / RATE_DEN) as u64
-}
-
 #[test]
-fn a_close_puts_back_exactly_what_was_lifted_and_returns_the_collateral() {
+fn a_close_settles_the_interest_and_puts_back_exactly_what_was_lifted() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         open_standard_long(alice(), netuid);
@@ -46,17 +41,21 @@ fn a_close_puts_back_exactly_what_was_lifted_and_returns_the_collateral() {
         let alpha_issued = alpha_issuance(netuid);
         let tao_issued = tao_issuance();
         let total_stake = TotalStake::<Test>::get().to_u64();
-        let interest = interest_at(LIFT, 2_000, 500);
-        let refund = LONG_INTEREST - interest;
+        let author_held = balance(&U256::from(BLOCK_AUTHOR));
+        // The interest of 500 blocks, and the collateral whose sale pays it.
+        let due = interest_at(LIFT, 2_000, 500);
+        let sell = least_alpha_for(netuid, LONG_COLLATERAL, due);
+        let proceeds = sale(netuid, sell);
+        assert!(proceeds >= due && proceeds <= due + 2);
         let quote = Lending::quote_close_long(&alice(), netuid).unwrap();
         assert_eq!(
             quote,
             LongCloseQuote {
-                interest,
+                interest_burned: proceeds,
+                alpha_sold: sell,
                 lifted_tao: LIFT,
                 lifted_alpha: pos.lifted_alpha,
-                collateral: LONG_COLLATERAL,
-                refund,
+                collateral_returned: LONG_COLLATERAL - sell,
             }
         );
 
@@ -68,7 +67,8 @@ fn a_close_puts_back_exactly_what_was_lifted_and_returns_the_collateral() {
                 Event::LongInterestCharged {
                     who: alice(),
                     netuid,
-                    burned: interest,
+                    burned: proceeds,
+                    alpha_sold: sell,
                     rate_bps: 2_000,
                 },
                 Event::LongClosed {
@@ -76,25 +76,28 @@ fn a_close_puts_back_exactly_what_was_lifted_and_returns_the_collateral() {
                     netuid,
                     lifted_tao: LIFT,
                     lifted_alpha: pos.lifted_alpha,
-                    interest_burned: interest,
-                    refund,
+                    interest_burned: proceeds,
+                    collateral_returned: LONG_COLLATERAL - sell,
                 },
             ]
         );
         // Invariant 13: the pool got back exactly the stored lift, TAO and alpha, at
-        // whatever the price is now.
-        assert_eq!(pool_tao(netuid), pool + LIFT);
-        assert_eq!(pool_alpha(netuid), pool_a + pos.lifted_alpha);
-        assert_eq!(TotalStake::<Test>::get().to_u64(), total_stake + LIFT);
-        // The holder paid the lifted TAO and got back all the collateral and what was left
-        // of the interest balance.
-        assert_eq!(balance(&alice()), held - LIFT + refund);
-        assert_eq!(stake(alice(), netuid), staked + LONG_COLLATERAL);
+        // whatever the price is now. The interest sale is the only other move of the pool.
+        let fee = balance(&U256::from(BLOCK_AUTHOR)) - author_held;
+        assert_eq!(pool_tao(netuid), pool + LIFT - proceeds - fee);
+        assert_eq!(pool_alpha(netuid), pool_a + pos.lifted_alpha + sell);
+        assert_eq!(
+            TotalStake::<Test>::get().to_u64(),
+            total_stake + LIFT - proceeds - fee
+        );
+        // The holder paid the lifted TAO and got back all the collateral the interest left.
+        assert_eq!(balance(&alice()), held - LIFT);
+        assert_eq!(stake(alice(), netuid), staked + LONG_COLLATERAL - sell);
         // Invariant 5: no alpha was minted or burned, and no TAO but the interest.
         assert_eq!(alpha_issuance(netuid), alpha_issued);
-        assert_eq!(alpha_out(netuid), outside - pos.lifted_alpha);
-        assert_eq!(tao_issuance(), tao_issued - interest);
-        // Every record of the position is gone and custody is empty.
+        assert_eq!(alpha_out(netuid), outside - pos.lifted_alpha - sell);
+        assert_eq!(tao_issuance(), tao_issued - proceeds);
+        // Every record of the position is gone.
         assert!(long(alice(), netuid).is_none());
         assert_eq!(Due::<Test>::iter().count(), 0);
         assert_eq!(Expiries::<Test>::iter().count(), 0);
@@ -102,10 +105,6 @@ fn a_close_puts_back_exactly_what_was_lifted_and_returns_the_collateral() {
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(lift_total(netuid), 0);
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
-        assert_eq!(
-            balance(&Lending::long_custody_of(&alice(), netuid, pos.opened_at)),
-            0
-        );
         assert_invariants();
     });
 }
@@ -124,7 +123,20 @@ fn an_open_and_a_close_in_one_block_leave_the_pool_and_the_holder_as_they_were()
             spot(netuid),
         );
         open_standard_long(alice(), netuid);
+        System::reset_events();
         assert_ok!(close(alice(), netuid));
+        // No block passed: no interest accrued, and no collateral was sold.
+        assert_eq!(
+            lending_events(),
+            vec![Event::LongClosed {
+                who: alice(),
+                netuid,
+                lifted_tao: LIFT,
+                lifted_alpha: 1_000 * RAO,
+                interest_burned: 0,
+                collateral_returned: LONG_COLLATERAL,
+            }]
+        );
         assert_eq!(
             before,
             (
@@ -139,48 +151,6 @@ fn an_open_and_a_close_in_one_block_leave_the_pool_and_the_holder_as_they_were()
         );
         // A closed long leaves room for a new one.
         open_standard_long(alice(), netuid);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_close_needs_the_accrued_interest_paid_from_the_interest_balance() {
-    new_test_ext().execute_with(|| {
-        let netuid = long_subnet();
-        assert_ok!(open_long(alice(), netuid, LIFT, LONG_COLLATERAL, 0));
-        run_lending_to(301);
-        let owed = interest_at(LIFT, 2_000, 300);
-        // The holder has the lifted TAO and far more, but the interest is paid from the
-        // interest balance, and it is empty.
-        assert!(balance(&alice()) > 1_000 * RAO);
-        assert_noop!(close(alice(), netuid), Error::<Test>::InsufficientInterest);
-        assert_noop!(
-            Lending::quote_close_long(&alice(), netuid),
-            Error::<Test>::InsufficientInterest
-        );
-        // A top-up that is one rao short still leaves interest due.
-        assert_ok!(Lending::add_long_interest(
-            RuntimeOrigin::signed(alice()),
-            netuid,
-            owed - 1
-        ));
-        assert_eq!(long(alice(), netuid).unwrap().accrual.due, 1);
-        assert_noop!(close(alice(), netuid), Error::<Test>::InsufficientInterest);
-        // Top up first, then close.
-        assert_ok!(Lending::add_long_interest(
-            RuntimeOrigin::signed(alice()),
-            netuid,
-            RAO
-        ));
-        assert_ok!(close(alice(), netuid));
-        assert!(matches!(
-            last_event(),
-            Event::LongClosed {
-                interest_burned: 0,
-                refund,
-                ..
-            } if refund == RAO - 1
-        ));
         assert_invariants();
     });
 }
@@ -202,11 +172,37 @@ fn a_close_needs_the_lifted_tao_in_the_holder_s_balance() {
         fund(&alice(), 1);
         assert_eq!(balance(&alice()), LIFT);
         assert_noop!(close(alice(), netuid), Error::<Test>::InsufficientBalance);
-        // The interest balance is not the holder's balance: it does not pay the lift.
-        assert!(long(alice(), netuid).unwrap().interest > EXISTENTIAL_DEPOSIT);
+        assert_eq!(
+            Lending::quote_close_long(&alice(), netuid),
+            Err(Error::<Test>::InsufficientBalance.into())
+        );
         fund(&alice(), EXISTENTIAL_DEPOSIT);
         assert_ok!(close(alice(), netuid));
-        assert_eq!(balance(&alice()), EXISTENTIAL_DEPOSIT + LONG_INTEREST);
+        assert_eq!(balance(&alice()), EXISTENTIAL_DEPOSIT);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_close_is_refused_when_the_collateral_cannot_pay_the_interest() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        run_lending_to(901);
+        // The pool has no TAO to pay a sale with: the collateral sells for nothing, and
+        // the interest of the last 900 blocks cannot be settled.
+        let pool = SubnetTAO::<Test>::get(netuid);
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(0));
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_eq!(
+            Lending::quote_close_long(&alice(), netuid),
+            Err(Error::<Test>::CloseInsolvent.into())
+        );
+        // The refused close sold nothing and burned nothing. With the pool back, the close
+        // works.
+        SubnetTAO::<Test>::insert(netuid, pool);
+        assert_eq!(long(alice(), netuid).unwrap().collateral, LONG_COLLATERAL);
+        assert_ok!(close(alice(), netuid));
         assert_invariants();
     });
 }
@@ -236,46 +232,22 @@ fn a_close_is_refused_without_a_long_and_during_a_dissolution() {
 fn switching_longing_off_stops_new_opens_and_nothing_else() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        open_standard_long(alice(), netuid);
-        assert_ok!(open_long(bob(), netuid, LIFT, LONG_COLLATERAL, 0));
-        assert_ok!(open_long(carol(), netuid, LIFT, LONG_COLLATERAL, 20 * RAO));
+        for who in [alice(), bob(), carol()] {
+            open_standard_long(who, netuid);
+        }
         assert_ok!(Lending::set_is_longing_enabled(
             RuntimeOrigin::root(),
             false
         ));
         // No new long opens.
         assert_noop!(
-            open_long(dave(), netuid, LIFT, LONG_COLLATERAL, LONG_INTEREST),
+            open_long(dave(), netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::LongingDisabled
         );
-        // The top-ups work.
-        assert_ok!(Lending::add_long_collateral(
-            RuntimeOrigin::signed(alice()),
-            netuid,
-            RAO,
-            long_hotkey()
-        ));
-        assert_ok!(Lending::add_long_interest(
-            RuntimeOrigin::signed(alice()),
-            netuid,
-            RAO
-        ));
-        // Interest is charged, and a missed charge defaults: Bob has no interest balance.
+        // Interest is charged from every open long.
         System::reset_events();
         run_lending_to(1_801);
-        let events = lending_events();
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(event, Event::LongInterestCharged { .. }))
-                .count(),
-            2
-        );
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, Event::LongDefaulted { who, .. } if *who == bob()))
-        );
+        assert_eq!(long_charges().len(), 3);
         // A close works.
         assert_ok!(close(alice(), netuid));
         // An expiry works.
@@ -286,8 +258,15 @@ fn switching_longing_off_stops_new_opens_and_nothing_else() {
                 ..crate::LongParamsStore::<Test>::get()
             }
         ));
+        System::reset_events();
         run_lending_to(7_201);
-        assert!(matches!(last_event(), Event::LongExpired { who, .. } if who == carol()));
+        assert_eq!(
+            lending_events()
+                .iter()
+                .filter(|event| matches!(event, Event::LongExpired { .. }))
+                .count(),
+            2
+        );
         assert_eq!(TotalPositions::<Test>::get(), 0);
         // Shorting has its own switch: it is still on.
         open_standard(dave(), netuid);
@@ -301,13 +280,7 @@ fn the_price_move_of_a_close_is_bounded_by_the_lift_cap() {
         let netuid = long_subnet();
         // One long fills the 1% cap.
         let most = POOL_TAO / 101;
-        assert_ok!(open_long(
-            alice(),
-            netuid,
-            most,
-            50_000 * RAO,
-            LONG_INTEREST
-        ));
+        assert_ok!(open_long(alice(), netuid, most, 50_000 * RAO));
         // The price halves during the loan.
         set_spot(netuid, 0.05);
         let before = spot(netuid).to_num::<f64>();

@@ -106,15 +106,13 @@ pub struct PositionView<AccountId, BlockNumber> {
 }
 
 /// One open long with what its holder needs to read it.
-#[freeze_struct("c25eddbe094872f4")]
+#[freeze_struct("2a612e498dc4f0b8")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct LongPositionView<AccountId, BlockNumber> {
     /// The subnet.
     pub netuid: NetUid,
     /// The position as stored.
     pub position: LongPosition<AccountId, BlockNumber>,
-    /// Its custody account, which holds its interest balance.
-    pub custody: AccountId,
     /// `sale(A)`: what the pool would pay for its collateral now, in rao TAO.
     pub sale_value: u64,
     /// Its yearly rate now, in bps.
@@ -124,31 +122,34 @@ pub struct LongPositionView<AccountId, BlockNumber> {
 }
 
 /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now.
-#[freeze_struct("50ad44451b4de9ce")]
+#[freeze_struct("f8cbedaf613cf0c6")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct LongOpenQuote {
     /// The alpha the lift would take out of the pool with the TAO, in rao.
     pub lifted_alpha: u64,
-    /// `sale(A)`: what the pool would pay for the collateral before the lift, in rao TAO.
+    /// `sale(A)`: what the pool would pay for the collateral once the lift is out of it, in
+    /// rao TAO.
     pub sale_value: u64,
     /// The cover `M * L` the sale value must reach, in rao TAO.
     pub cover: u64,
 }
 
 /// What `close_long(netuid)` would do now.
-#[freeze_struct("2307177ebcfd80b9")]
+#[freeze_struct("32e6c0937ffd3d35")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct LongCloseQuote {
-    /// Interest the close would settle from the interest balance and burn first, in rao TAO.
-    pub interest: u64,
+    /// Interest the close would settle first, in rao TAO: what the sale of the collateral
+    /// below would pay, and what would be burned.
+    pub interest_burned: u64,
+    /// The collateral the close would sell into the pool for that interest, in rao alpha.
+    pub alpha_sold: u64,
     /// `L`: the TAO the close would take from the holder and put back into the pool, in rao.
     pub lifted_tao: u64,
     /// The alpha the close would put back into the pool, in rao.
     pub lifted_alpha: u64,
-    /// The collateral the close would return to the holder's stake, in rao alpha.
-    pub collateral: u64,
-    /// What would be left of the interest balance, refunded to the holder, in rao TAO.
-    pub refund: u64,
+    /// The collateral the close would return to the holder's stake, in rao alpha: what the
+    /// interest left of it.
+    pub collateral_returned: u64,
 }
 
 /// What `open_short(netuid, q, ..)` would do now.
@@ -288,7 +289,6 @@ impl<T: Config> Pallet<T> {
         let sale_value = Self::sale_value(netuid, position.collateral);
         Some(LongPositionView {
             netuid,
-            custody: Self::long_custody_of(who, netuid, position.opened_at),
             sale_value,
             rate_bps: position.rate_bps(
                 sale_value,
@@ -336,11 +336,11 @@ impl<T: Config> Pallet<T> {
     ) -> Result<LongCloseQuote, DispatchError> {
         with_transaction(|| {
             let quote = Self::do_close_long(who, netuid).map(|closed| LongCloseQuote {
-                interest: closed.interest,
+                interest_burned: closed.interest.burned,
+                alpha_sold: closed.interest.alpha_sold,
                 lifted_tao: closed.lifted_tao,
                 lifted_alpha: closed.lifted_alpha,
-                collateral: closed.collateral,
-                refund: closed.refund,
+                collateral_returned: closed.collateral_returned,
             });
             TransactionOutcome::Rollback(quote)
         })

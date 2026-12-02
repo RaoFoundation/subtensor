@@ -95,25 +95,28 @@ fn opening_and_holding_longs_does_not_move_the_ranking() {
         assert_eq!(before.0, Some(n3));
         // The largest long the cap allows, on the subnet that is next to go.
         give_stake(alice(), long_hotkey(), n3, START_STAKE);
-        assert_ok!(open_long(
-            alice(),
-            n3,
-            POOL_TAO / 101,
-            50_000 * RAO,
-            LONG_INTEREST
-        ));
+        assert_ok!(open_long(alice(), n3, POOL_TAO / 101, 50_000 * RAO));
         // Neither the moving price nor the spot price of any subnet moved.
         assert_eq!(ranked(), before);
         assert_eq!(mainnet_prune_candidate(), Some(n3));
-        // Holding it, with its charges, does not move them either.
+        // A charge sells a little collateral for the interest: the spot price of that
+        // subnet falls by that sale, as by any sale. The ranking reads the moving price,
+        // which lending never writes.
         step_lending(2_000);
-        assert_eq!(ranked(), before);
-        // A default deposits alpha with no TAO: the spot price falls, as the spec says.
-        // The ranking reads the moving price, which lending never writes.
-        leave_interest(alice(), n3, 0);
-        step_lending(1_800);
-        assert!(long(alice(), n3).is_none());
+        assert_eq!(long_charges().len(), 1);
         assert!(spot(n3) < before.2[2]);
+        assert_eq!([n1, n2].map(spot), [before.2[0], before.2[1]]);
+        assert_eq!(SubtensorModule::get_network_to_prune(), before.0);
+        assert_eq!([n1, n2, n3].map(moving), before.1);
+        // A default at the expiry deposits alpha with no TAO: the spot price falls
+        // further, and the ranking still does not move.
+        let after_charge = spot(n3);
+        let expires_at = Lending::long_position_view(&alice(), n3)
+            .unwrap()
+            .expires_at;
+        jump_lending_to(expires_at);
+        assert!(long(alice(), n3).is_none());
+        assert!(spot(n3) < after_charge);
         assert_eq!(SubtensorModule::get_network_to_prune(), before.0);
         assert_eq!([n1, n2, n3].map(moving), before.1);
         assert_invariants();

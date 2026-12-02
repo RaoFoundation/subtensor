@@ -1,8 +1,8 @@
 //! Positions at subnet dissolution.
 //!
 //! From the dissolution flag of a subnet until its cleanup ends, no position of the subnet
-//! opens, closes or takes a top-up, and its scheduled charges and expiries do not run: the
-//! dissolution alone settles its positions.
+//! opens or closes, and its scheduled charges and expiries do not run: the dissolution alone
+//! settles its positions.
 //!
 //! The cleanup calls [`Pallet::settle_at_dissolution`] before the subnet's pot is
 //! distributed, once per cleanup step until it reports that it is done. The first step reads
@@ -24,13 +24,16 @@
 //!
 //! A long:
 //!
-//! 1. its interest is accrued to the rate sums of the first step and burned from its
-//!    interest balance; what the balance cannot pay is unpaid interest, and what is left of
-//!    the balance goes back to the holder;
-//! 2. its collateral is worth `V = A * S_dereg`, paid once out of the subnet's pot
+//! 1. its collateral is worth `A * S_dereg`, paid once out of the subnet's pot
 //!    (`SubnetTAO`), and at most what the pot still holds;
-//! 3. of `V`, what the long owes (`D`, its lifted TAO plus unpaid interest), or all of `V`
-//!    if it is less, stays on the subnet account for the subnet's stakers;
+//! 2. its interest is accrued to the rate sums of the first step and paid out of that
+//!    worth. No collateral is sold: the pool is being dissolved, so the interest is settled
+//!    at the settlement price, not by a sale. The TAO of the interest leaves the pot and is
+//!    burned, as the proceeds of an interest sale are. Interest above the worth of the
+//!    collateral is unpaid;
+//! 3. `V` is what is left of the worth. Of `V`, what the long owes (`D`, its lifted TAO
+//!    plus unpaid interest), or all of `V` if it is less, stays on the subnet account for
+//!    the subnet's stakers;
 //! 4. the rest of `V` is paid to the holder;
 //! 5. its lifted TAO leaves `LongLiftTotal` and the position is removed. Its collateral and
 //!    its lifted alpha are on no stake: they are retired with the subnet's alpha and are not
@@ -61,7 +64,7 @@ use crate::{
     LongPositions, Pallet, Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding,
     WeightInfo,
     longs::LongOf,
-    math::value_floor,
+    math::{alpha_for_tao, value_floor},
     params::LendingParams,
     types::{Position, Settlement},
 };
@@ -175,9 +178,9 @@ impl<T: Config> Pallet<T> {
         paid
     }
 
-    /// Settles one long of a dissolved subnet and removes it. What the long owed out of the
-    /// value of its collateral is added to `record.settled_tao`, and the whole value it took
-    /// out of the pot to `record.pot_taken`.
+    /// Settles one long of a dissolved subnet and removes it. Its interest is burned out of
+    /// the pot, what the long owed out of the worth of its collateral is added to
+    /// `record.settled_tao`, and everything it took out of the pot to `record.pot_taken`.
     fn settle_long(
         netuid: NetUid,
         who: &T::AccountId,
@@ -185,25 +188,54 @@ impl<T: Config> Pallet<T> {
         record: &mut Settlement<BlockNumberFor<T>>,
         lending: &LendingParams,
     ) {
-        let custody = Self::long_custody_of(who, netuid, pos.opened_at);
-        Self::settle_long_interest(netuid, who, &mut pos, &custody, &record.rates, lending);
-        Self::sweep(&custody, who);
+        // The rate of the last blocks, by the sale value on the pool as the walk found it.
+        let sale = Self::sale_value(netuid, pos.collateral);
+        let rate_bps = pos.rate_bps(
+            sale,
+            Self::base_rate_bps(netuid, lending),
+            lending.rate_cap_bps,
+        );
+        let due = pos.accrue_to(&record.rates, sale);
+        let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
+        // What the pot can still pay out, leaving the subnet account alive.
+        let movable = pot.as_ref().map_or(0, |pot| {
+            pallet_subtensor::Pallet::<T>::get_keep_alive_balance(pot).to_u64()
+        });
         let pot_left = SubnetTAO::<T>::get(netuid)
             .to_u64()
             .saturating_sub(record.pot_taken);
-        let value = value_floor(pos.collateral, record.price).min(pot_left);
-        let paid = pos.debt().min(value);
-        // The holder's part leaves the subnet account, which stays alive.
-        let (refund, left_pot) = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid)
-            .map_or((0, 0), |pot| {
-                let amount = value
-                    .saturating_sub(paid)
-                    .min(pallet_subtensor::Pallet::<T>::get_keep_alive_balance(&pot).to_u64());
-                (Self::pay(&pot, who, amount), amount)
+        let worth = value_floor(pos.collateral, record.price).min(pot_left);
+
+        // The interest, out of the worth of the collateral at the settlement price.
+        let interest = due.min(worth).min(movable);
+        let burned = pot.as_ref().map_or(0, |pot| Self::burn(pot, interest));
+        if burned > 0 {
+            let alpha_sold = alpha_for_tao(burned, record.price)
+                .map_or(pos.collateral, |alpha| alpha.min(pos.collateral));
+            pos.collateral = pos.collateral.saturating_sub(alpha_sold);
+            Self::deposit_event(Event::LongInterestCharged {
+                who: who.clone(),
+                netuid,
+                burned,
+                alpha_sold,
+                rate_bps,
             });
+        }
+        let unpaid = due.saturating_sub(burned);
+
+        // `V`: what is left of the worth. The long owes its lifted TAO and unpaid interest.
+        let value = worth.saturating_sub(burned);
+        let paid = pos.lifted_tao.saturating_add(unpaid).min(value);
+        let (refund, left_pot) = pot.as_ref().map_or((0, 0), |pot| {
+            let amount = value
+                .saturating_sub(paid)
+                .min(movable.saturating_sub(burned));
+            (Self::pay(pot, who, amount), amount)
+        });
         record.settled_tao = record.settled_tao.saturating_add(paid);
         record.pot_taken = record
             .pot_taken
+            .saturating_add(burned)
             .saturating_add(paid)
             .saturating_add(left_pot);
         Self::retire_long(netuid, who, &pos);
