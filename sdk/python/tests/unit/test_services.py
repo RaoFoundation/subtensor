@@ -407,6 +407,7 @@ class TestLoad:
             "https://user:pw@svc.example/s.json",
             "ftp://svc.example/s",
             "https://svc.example/s.json\x1b[2J",
+            "https://svc.example/s.json?name=é",
         ],
     )
     def test_urls_must_be_https(self, web, url):
@@ -575,6 +576,10 @@ class TestLoad:
             "!!binary aGk=": "holds a bytes",
             "!!set {a: null}": "holds a set",
             "!!python/name:os.system": "neither JSON nor YAML",
+            "!!bool maybe": "neither JSON nor YAML",
+            "!!float ''": "neither JSON nor YAML",
+            "!!timestamp today": "neither JSON nor YAML",
+            "!!timestamp {!!value at: today}": "neither JSON nor YAML",
         }
         for value, reason in refused.items():
             web.pages[SPEC_URL] = Response(200, {}, f"openapi: 3.0.3\nx: {value}\n".encode())
@@ -595,12 +600,12 @@ class TestLoad:
 
     def test_discover_lists_a_service_that_breaks_the_client_as_a_problem(self, web):
         def broken(headers):
-            raise ValueError("Invalid IPv6 URL")
+            raise TypeError("'NoneType' object is not subscriptable")
 
         web.pages[SPEC_URL] = broken
         client = Client("finney", substrate=every_service({ALICE_HOT: DOC_URL}))
         (found,) = asyncio.run(services.discover(client))
-        assert found.service is None and "Invalid IPv6 URL" in found.problem
+        assert found.service is None and "is not subscriptable" in found.problem
 
     def test_without_a_btauth_scheme_open_and_api_key_operations_are_never_signed(self, web):
         api = spec()
@@ -658,12 +663,12 @@ class TestLoad:
     def test_yaml_reads_scalars_as_yaml_1_2_does(self, web):
         yaml_spec = (
             "openapi: 3.0.3\n"
-            "x-values: [012, 1e3, 1:20, 0x1f, 0o17, 1_000, yes, on, ~]\n"
+            "x-values: [012, 1e3, 1:20, 0x1f, 0o17, 1_000, yes, on, =, ~]\n"
             "paths: {/x: {get: {operationId: getX, security: []}}}\n"
         )
         web.pages[SPEC_URL] = Response(200, {}, yaml_spec.encode())
         values = load().spec["x-values"]
-        assert values == [12, 1000.0, "1:20", 31, 15, "1_000", "yes", "on", None]
+        assert values == [12, 1000.0, "1:20", 31, 15, "1_000", "yes", "on", "=", None]
         refused = {
             "x: .inf": "holds inf, which JSON cannot",
             "x: {1: a, '1': b}": "has two keys that read as one text",
@@ -683,6 +688,9 @@ class TestLoad:
     def test_json_and_yaml_are_read_as_utf_8_whatever_charset_they_name(self, web):
         named = {"content-type": "application/json; charset=punycode"}
         assert Response(200, named, '{"a": "é"}'.encode()).text == '{"a": "é"}'
+        for codec in ("punycode", "Punycode", "idna"):  # of host names, not charsets
+            named = {"content-type": f"text/plain; charset={codec}"}
+            assert Response(200, named, "é-a".encode()).text == "é-a"
         yaml_spec = (
             "openapi: 3.0.3\ninfo: {title: é}\n"
             "paths: {/x: {get: {operationId: getX, security: []}}}\n"
@@ -1167,6 +1175,18 @@ class TestOperations:
         assert [i.name for i in load().operations["bomb"].inputs] == ["body"]
         assert time.monotonic() - started < 2
 
+    def test_reading_a_spec_ends_with_the_time_its_fetch_has(self, web, monkeypatch):
+        monkeypatch.setattr(services, "TIMEOUT", 0.2)
+        count = 3000
+        slow = spec(security=[{"key": []}] * count + [{"btauth": []}])
+        slow["paths"] = {f"/p{n}": {"get": {}} for n in range(count)}
+        web.pages[SPEC_URL] = slow
+        started = time.monotonic()
+        with pytest.raises(ServiceError) as error:
+            load()
+        assert error.value.code == "timeout"
+        assert time.monotonic() - started < 2
+
     def test_a_broken_ref_inside_a_schema_stays_a_ref(self, web):
         resolve = load().operations["listJobs"]._resolver()
         broken = {"items": {"$ref": "#/components/schemas/Missing"}, "x": {"$ref": "#/a/\u00b2"}}
@@ -1459,6 +1479,39 @@ class TestBodies:
             op.prepare({"file": "not base64!", "model": "m"})
         assert error.value.code == "invalid_argument"
 
+    def test_a_file_input_may_be_nullable_or_a_reference(self, web):
+        file = {"type": "string", "format": "binary"}
+        ref = {"$ref": "#/components/schemas/File"}
+        upload = {
+            "type": "object",
+            "properties": {
+                "cover": {"anyOf": [file, {"type": "null"}], "title": "Cover"},
+                "notes": {**ref, "description": "Notes"},
+                "pages": {"oneOf": [{"type": "array", "items": ref}, {"type": "null"}]},
+                "title": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            },
+        }
+        body = {"content": {"multipart/form-data": {"schema": upload}}}
+        api = with_operation("/books", "post", {"operationId": "addBook", "requestBody": body})
+        api["components"]["schemas"]["File"] = file
+        web.pages[SPEC_URL] = api
+        op = load().operation("addBook")
+        assert [(i.name, i.binary) for i in op.inputs] == [
+            ("cover", True),
+            ("notes", True),
+            ("pages", True),
+            ("title", False),
+        ]
+        inputs = {"cover": ("c.png", b"png"), "notes": b"n", "pages": [b"1", ("2.txt", b"2")]}
+        _, _, _, headers, data = op.prepare(inputs)
+        parts = multipart_body(data, headers["Content-Type"].partition("boundary=")[2])
+        assert [head["Content-Disposition"] for head, _ in parts] == [
+            'form-data; name="cover"; filename="c.png"',
+            'form-data; name="notes"; filename="notes"',
+            'form-data; name="pages"; filename="pages"',
+            'form-data; name="pages"; filename="2.txt"',
+        ]
+
     def test_a_form_body_is_urlencoded(self, web):
         form = {
             "type": "object",
@@ -1660,11 +1713,19 @@ class TestParameters:
             "id": {"type": "string", "readOnly": True},
             "name": {"type": "string", "nullable": True},
             "size": {"enum": ["s", "m"], "nullable": True},
+            "owner": {
+                "type": "object",
+                "required": ["name", ["not", "a", "name"], "id"],
+                "properties": {"id": {"type": "string", "readOnly": True}, "name": {}},
+            },
         }
         typed["components"]["schemas"]["Job"]["required"] = ["model", "id"]
         web.pages[SPEC_URL] = typed
         job = load().tool("createJob")["input_schema"]
         assert "id" not in job["properties"] and job["required"] == ["model"]
+        owner = job["properties"]["owner"]
+        assert list(owner["properties"]) == ["name"]
+        assert owner["required"] == ["name", ["not", "a", "name"]]
         assert job["properties"]["name"]["type"] == ["string", "null"]
         assert job["properties"]["size"] == {
             "anyOf": [{"enum": ["s", "m", None]}, {"type": "null"}]
@@ -2171,6 +2232,16 @@ class TestCli:
         result = invoke("service", "show", "--netuid", "1")
         assert result.exit_code == 1 and "\x1b" not in result.output and "\x07" not in result.output
 
+    def test_operation_help_strips_terminal_controls_from_the_spec(self, cli):
+        api = spec()
+        api["paths"]["/models"]["get"]["parameters"] = [
+            {"name": "q", "in": "query", "schema": {"type": "\x1b]0;pwned\x07\x1b[2Jx"}}
+        ]
+        cli.pages[SPEC_URL] = api
+        result = invoke("service", "call", "--netuid", "1", "list-models", "--help")
+        assert result.exit_code == 0, result.output
+        assert "\x1b" not in result.output and "]0;PWNED[2JX" in result.output
+
     def test_a_response_that_is_not_the_json_it_claims_prints_as_text(self, cli):
         cli.pages["https://svc.example/api/v1/models"] = Response(
             200, {"content-type": "application/json"}, b"[[[oops"
@@ -2331,6 +2402,28 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert json.loads(cli.sent[-1][3]) == {"model": "--netuid"}
 
+    def test_the_token_after_an_input_is_its_value_though_it_starts_with_a_dash(self, cli):
+        api = spec()
+        api["components"]["schemas"]["Job"]["properties"]["stream"] = {"type": "boolean"}
+        cli.pages[SPEC_URL] = api
+        cli.pages["https://svc.example/api/v1/jobs"] = {"id": "j1"}
+        args = ["service", "call", "--netuid", "1", "create-job"]
+        for value in ("-hello", "-5 quick tips", "- no", "-0.5"):  # btcli has -h, -q, -n and -v
+            for flags in (["--model", value], [f"--model={value}"], ["--", "--model", value]):
+                result = invoke(*args, *flags)
+                assert result.exit_code == 0, result.output
+                assert cli.sent[-1][3] == b'{"model":"%s"}' % value.encode()
+                assert caller(cli.sent[-1], load()).hotkey_ss58 == wallet_hotkey()
+        # Only btcli's own short options stay btcli's.
+        result = invoke(*args, "--model", "m", "--stream", "-w", _WALLET_NAME)
+        assert result.exit_code == 0, result.output
+        assert json.loads(cli.sent[-1][3]) == {"model": "m", "stream": True}
+        cli.sent.clear()
+        for value in ("-q", "-vv"):
+            result = invoke(*args, "--model", value)
+            assert result.exit_code == 2 and "--model needs a value" in result.output
+        assert not [sent for sent in cli.sent if "/api/v1/" in sent[1]]
+
     def test_an_input_that_is_text_or_a_list_takes_text_once(self, cli):
         cli.pages["https://svc.example/api/v1/jobs"] = {"id": "j1"}
         result = invoke(
@@ -2396,11 +2489,15 @@ class TestCli:
         empty = invoke("service", "call", "--netuid", "1", "list-jobs")
         assert empty.exit_code == 0 and "none" in empty.output
 
-    def test_call_an_open_operation_needs_no_wallet_key(self, cli):
+    def test_call_an_open_operation_needs_no_wallet_key(self, cli, monkeypatch, tmp_path):
+        monkeypatch.setenv("BT_WALLET_PATH", str(tmp_path / "no-wallets"))
+        monkeypatch.delenv("BT_WALLET")
         cli.pages["https://svc.example/api/v1/models"] = {"data": ["m"]}
         result = invoke("service", "call", "--netuid", "1", "list-models")
         assert result.exit_code == 0, result.output
         assert http_auth.HEADER_SIGNATURE not in cli.sent[-1][2]
+        signed = invoke("--json", "service", "call", "--netuid", "1", "list-jobs")
+        assert signed.exit_code == 1 and json.loads(signed.output)["code"] == "wallet"
 
     def test_a_new_call_checks_the_current_publisher(self, cli, monkeypatch):
         from bittensor.cli import context as cli_context
@@ -2508,6 +2605,14 @@ class TestCli:
         args = ["service", "call", "--netuid", "1", "list-models"]
         assert invoke(*args).output == "name: 1\nna\\u202eme: 2\n"
         assert json.loads(invoke("--json", *args).output)["body"] == body
+
+    def test_a_value_that_is_not_a_list_or_an_object_prints_as_json_writes_it(self, cli):
+        for body in (b"42", b"true", b"null", b"3.5"):
+            cli.pages["https://svc.example/api/v1/models"] = Response(
+                200, {"content-type": "application/json"}, body
+            )
+            result = invoke("service", "call", "--netuid", "1", "list-models")
+            assert result.output == body.decode() + "\n"
 
     def test_balance_is_signed_by_the_wallet_hotkey(self, cli):
         hotkey = wallet_hotkey()
@@ -2763,17 +2868,33 @@ class TestCli:
             assert invoke("service", "call", "--netuid", "1", "note", *flag).exit_code == 0
             assert cli.sent[-1][3] == b"\xef\xbb\xbf# file"
 
-    def test_a_body_larger_than_memory_holds_goes_to_a_file(self, cli, monkeypatch):
+    @pytest.mark.parametrize("kind", ["application/json", "video/mp4", ""])
+    def test_a_body_larger_than_memory_holds_goes_only_to_a_named_file(
+        self, cli, monkeypatch, tmp_path, kind
+    ):
         monkeypatch.setattr(services, "MAX_RESPONSE_BYTES", 4)
         body = b'{"data": "large"}'
-        cli.pages["https://svc.example/api/v1/models"] = Response(
-            200, {"content-type": "application/json", "content-length": str(len(body))}, body
-        )
-        record = json.loads(
-            invoke("--json", "service", "call", "--netuid", "1", "list-models").output
-        )
-        assert record["bytes"] == len(body) and Path(record["out"]).read_bytes() == body
-        Path(record["out"]).unlink()
+
+        def send(method, url, headers, data, local=False, limit=None, timeout=None, into=None):
+            if into is None:
+                return cli(method, url, headers, data, local, limit, timeout)
+            head = Response(200, {"content-type": kind, "content-length": str(len(body))}, b"")
+            sink = into(head)
+            if sink is None:  # read whole, as `_send` reads it
+                content = services._read(io.BytesIO(body), limit, url, head.headers)
+                return dataclasses.replace(head, content=content)
+            services._stream(io.BytesIO(body), sink, url, head.headers)
+            return head
+
+        monkeypatch.setattr(services, "_send", send)
+        args = ["--json", "service", "call", "--netuid", "1", "list-models"]
+        result = invoke(*args)
+        error = json.loads(result.output)
+        assert result.exit_code == 1 and error["code"] == "limit_exceeded"
+        assert "--out FILE" in error["help"]
+        out = tmp_path / "answer"
+        record = json.loads(invoke(*args, "--out", str(out)).output)
+        assert record["bytes"] == len(body) and out.read_bytes() == body
 
     def test_a_stream_of_events_is_printed_as_it_arrives(self, cli):
         events = b"data: one\n\ndata: two\x1b[2J\n\n"
@@ -2847,7 +2968,10 @@ class TestCli:
             if into is None:
                 return cli(method, url, headers, data, local, limit, timeout)
             head = Response(200, {"content-type": "application/octet-stream"}, b"")
-            services._stream(io.BytesIO(b"paid"), into(head), url, head.headers)
+            sink = into(head)
+            if sink is None:  # read whole, and written by btcli afterwards
+                return dataclasses.replace(head, content=b"paid")
+            services._stream(io.BytesIO(b"paid"), sink, url, head.headers)
 
         monkeypatch.setattr(commands, "tempfile", SimpleNamespace(NamedTemporaryFile=Full))
         monkeypatch.setattr(services, "_send", send)
@@ -2893,7 +3017,10 @@ class TestCli:
             if into is None:
                 return cli(method, url, headers, data, local, limit, timeout)
             head = Response(200, {"content-type": "application/octet-stream"}, b"")
-            services._stream(io.BytesIO(b"paid"), into(head), url, head.headers)
+            sink = into(head)
+            if sink is None:  # read whole, and written by btcli afterwards
+                return dataclasses.replace(head, content=b"paid")
+            services._stream(io.BytesIO(b"paid"), sink, url, head.headers)
             return head
 
         monkeypatch.setattr(commands, "tempfile", SimpleNamespace(NamedTemporaryFile=Unclosed))

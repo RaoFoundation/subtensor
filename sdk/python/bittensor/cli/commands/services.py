@@ -30,6 +30,7 @@ from typing import IO, Any, Awaitable, Callable, NoReturn, Optional, TypeVar
 
 import typer
 from rich.markup import escape
+from typer.core import TyperCommand
 
 from ... import config as cfg
 from ... import http_auth, services, wallets
@@ -343,8 +344,34 @@ def _definition(op: services.Operation, tool: dict) -> dict:
     ) | {"input_schema": tool["input_schema"]}
 
 
+class _CallCommand(TyperCommand):
+    """`call`, whose inputs are flags Click does not know: the token after one is its
+    value, though it starts with a dash, unless it is only btcli's short options."""
+
+    def parse_args(self, ctx, args: list[str]) -> list[str]:
+        own = {flag for param in self.params for flag in param.opts}
+        short = {flag[1:] for flag in own if not flag.startswith("--")}
+        joined: list[str] = []
+        for token in args:
+            flag = joined[-1] if joined else ""
+            if (
+                flag.startswith("--")
+                and flag != "--"
+                and "=" not in flag
+                and flag not in own
+                and token.startswith("-")
+                and not token.startswith("--")
+                and not set(token[1:]) <= short
+            ):
+                joined[-1] = f"{flag}={token}"
+            else:
+                joined.append(token)
+        return super().parse_args(ctx, joined)
+
+
 @app.command(
     "call",
+    cls=_CallCommand,
     help="Call an operation of a service.\n\n"
     "btcli service call --netuid 19 json-rpc-request --method system_health\n\n"
     "btcli --json service call --netuid 19 json-rpc-request --inputs "
@@ -548,20 +575,15 @@ def call(
 
     def into(head: services.Response) -> Optional[IO[bytes]]:
         """Where a successful body goes as it arrives: the file it was asked for, the
-        terminal for a stream of events, a file for one that is not text or says not
-        what it is, or None to read it whole."""
+        terminal for a stream of events, or None to read it whole."""
         nonlocal sink
-        temporary = None
         if out is not None:
             target: IO[bytes] = sys.stdout.buffer if str(out) == "-" else staged
         elif _is_stream(head):
             target = _Kept() if app_ctx.output.json_mode else _Echo()
-        elif not head.content_type or not _is_text(head) or _too_large(head):
-            target = ctx.with_resource(_temporary(_suffix(head)))
-            temporary = Path(target.name)
         else:
             return None
-        sink = _Sink(target, temporary)
+        sink = _Sink(target)
         return sink
 
     try:
@@ -574,6 +596,25 @@ def call(
             f"calling {_short(service.name, 40)}…",
             explain,
         )
+        if (
+            sink is None
+            and out is None
+            and response.ok
+            and not (response.content_type and _is_text(response))
+        ):
+            # Not text, or it says not what it is: kept in a file btcli makes, once it
+            # is read whole, so that the size limit and the timeout hold for it.
+            try:
+                target = ctx.with_resource(_temporary(_suffix(response)))
+                sink = _Sink(target, Path(target.name))
+                sink.write(response.content)
+            except OSError as error:
+                failure = services.ServiceError(
+                    f"cannot write the response from {prepared[1]}: {error}",
+                    status=response.status,
+                    code="output",
+                )
+                _fail(app_ctx, failure, explain(failure))
     except BaseException:
         if sink is not None:
             sink.discard()
@@ -1115,7 +1156,7 @@ def _placeholder(schema: Any) -> str:
         return "|".join(_line(_cell(v)) for v in choices)
     if "string" in types:
         return "TEXT"
-    return "|".join(sorted(t.upper() for t in types)) or "JSON"
+    return "|".join(sorted(_line(t.upper()) for t in types)) or "JSON"
 
 
 # What is shown.
@@ -1241,7 +1282,7 @@ def _show_response(
 ) -> None:
     """Show a response; under --json always as ``{status, content_type, signed, ...}``
     with its ``body`` (JSON), ``text``, or the file it went ``out`` to. ``sink`` is
-    where its body already went as it arrived."""
+    where its body already went."""
     output = app_ctx.output
     about = {
         "status": response.status,
@@ -1341,18 +1382,12 @@ def _is_stream(response: services.Response) -> bool:
     return response.content_type in _STREAMS
 
 
-def _too_large(response: services.Response) -> bool:
-    """Whether a body says it is larger than a response held in memory may be."""
-    length = response.headers.get("content-length", "")
-    return length.isdigit() and int(length) > services.MAX_RESPONSE_BYTES
-
-
 def _suffix(response: services.Response) -> str:
     return mimetypes.guess_extension(response.content_type) or ".bin"
 
 
 class _Sink:
-    """Where a body goes as it arrives, counting what it wrote."""
+    """Where a body goes, as it arrives or once it is read, counting what it wrote."""
 
     def __init__(self, target: IO[bytes], temporary: Optional[Path] = None):
         self.target = target
@@ -1468,7 +1503,7 @@ def _render(output: Output, title: str, value: Any) -> None:
             columns = [str(key) for key in first]
             output.columns(title, columns, [[_cell(row[key]) for key in columns] for row in value])
             return
-    typer.echo(_plain(value) if isinstance(value, str) else _yaml(value))
+    typer.echo(_yaml(value) if isinstance(value, (dict, list)) else _plain(_cell(value)))
 
 
 def _yaml(value: Any) -> str:

@@ -46,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import codecs
 import contextlib
 import dataclasses
 import difflib
@@ -344,8 +345,12 @@ class Response:
             if self.is_json
             else re.search(r"charset=\"?([\w.:-]+)", self.headers.get("content-type", ""))
         )
+        name = charset.group(1) if charset else "utf-8"
         try:
-            return content.decode(charset.group(1) if charset else "utf-8", "replace")
+            # Python decodes these as text, but they are not charsets, and punycode is slow.
+            if codecs.lookup(name).name in ("punycode", "idna"):
+                raise LookupError(name)
+            return content.decode(name, "replace")
         except (LookupError, UnicodeError):  # a charset that is not one, or not text
             return content.decode("utf-8", "replace")
 
@@ -571,7 +576,9 @@ class Service(ServiceDocument):
                         k: v for k, v in out["properties"].items() if k not in hidden
                     }
                     if isinstance(out.get("required"), list):
-                        out["required"] = [r for r in out["required"] if r not in hidden]
+                        out["required"] = [
+                            r for r in out["required"] if not (isinstance(r, str) and r in hidden)
+                        ]
                 if node.get("nullable") is True:
                     out.pop("nullable", None)
                     if isinstance(out.get("enum"), list) and None not in out["enum"]:
@@ -888,7 +895,7 @@ def _service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool
             remaining_bytes -= size
             # A spec is refused whole when its own server cannot be used.
             _checked_url(_server(spec_url, spec), "the API", local)
-            skipped.extend(_operations(spec, spec_url, local, operations))
+            skipped.extend(_operations(spec, spec_url, local, operations, deadline))
         except (ServiceError, ValueError) as error:
             if len(named) == 1:
                 raise
@@ -1020,10 +1027,15 @@ class _Unusable(Exception):
 
 
 def _operations(
-    spec: Mapping[str, Any], spec_url: str, local: bool, operations: dict[str, Operation]
+    spec: Mapping[str, Any],
+    spec_url: str,
+    local: bool,
+    operations: dict[str, Operation],
+    deadline: float,
 ) -> list[Skipped]:
     """Add the operations of ``spec`` to ``operations``, by names and tool names of
-    their own among them, and return those it does not offer, and why."""
+    their own among them, and return those it does not offer, and why. Reading them
+    ends at ``deadline``, as what operations share is read for each of them."""
     version = spec.get("openapi")
     if isinstance(version, float):  # YAML reads an unquoted 3.1 as a number
         version = str(version)
@@ -1066,6 +1078,10 @@ def _operations(
     budget = [RESOLVE_BUDGET]
     paths = spec.get("paths")
     for path, item in paths.items() if isinstance(paths, dict) else []:
+        if time.monotonic() > deadline:
+            for name in [name for name, op in operations.items() if op.spec is spec]:
+                del operations[name]
+            raise ServiceError("timed out reading the service's OpenAPI specs", code="timeout")
         path = str(path)
         try:
             item = _deref(spec, item, strict=True)
@@ -1277,7 +1293,7 @@ def _inputs(
                     required_in_body=name in required,
                     description=_text(prop.get("description")),
                     schema=prop,
-                    binary=kind == "multipart" and _is_binary(spec, prop),
+                    binary=kind == "multipart" and _is_binary(spec, raw),
                 )
             )
         binary = kind == "raw" and not (_is_text(body_type) and not _is_binary(spec, schema))
@@ -1343,15 +1359,28 @@ def _is_text(media_type: str) -> bool:
 
 def _is_binary(spec, schema: Any, depth: int = 0) -> bool:
     """Whether a schema describes a file: ``format: binary``, a ``contentMediaType``
-    without an encoding, or an array of them."""
-    schema = _deref(spec, schema, schema=True, strict=True)
+    without an encoding, or an array of them, with a reference read as its target,
+    whatever stands beside it, and a nullable ``anyOf`` or ``oneOf`` as its one
+    other choice."""
+    schema = _deref(spec, schema, strict=True)
     if not isinstance(schema, dict) or depth > RESOLVE_DEPTH:
         return False
     if schema.get("format") == "binary":
         return True
     if "contentMediaType" in schema and "contentEncoding" not in schema:
         return True
-    return schema.get("type") == "array" and _is_binary(spec, schema.get("items"), depth + 1)
+    if schema.get("type") == "array":
+        return _is_binary(spec, schema.get("items"), depth + 1)
+    for key in ("anyOf", "oneOf"):
+        choices = _choices(spec, schema, key)
+        if len(choices) == 1:
+            return _is_binary(spec, choices[0], depth + 1)
+    return False
+
+
+def _choices(spec, schema: Mapping[str, Any], key: str) -> list:
+    """The choices of a schema's ``anyOf`` or ``oneOf`` other than null."""
+    return [c for c in _list(schema.get(key)) if _get(_deref(spec, c), "type") != "null"]
 
 
 def _object(spec, schema: Any, budget: list, depth: int = 0) -> Optional[tuple[dict, set]]:
@@ -1371,7 +1400,7 @@ def _object(spec, schema: Any, budget: list, depth: int = 0) -> Optional[tuple[d
     required = {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
     parts = list(_list(schema.get("allOf")))
     for key in ("anyOf", "oneOf"):
-        choices = [c for c in _list(schema.get(key)) if _get(_deref(spec, c), "type") != "null"]
+        choices = _choices(spec, schema, key)
         if len(choices) > 1:
             return None
         parts.extend(choices)
@@ -1800,7 +1829,7 @@ def _line(text: str) -> str:
 def _checked_url(url: str, what: str, local: bool = False) -> str:
     """``url`` if it may be fetched: https to a public host, or, when ``local``
     (the chain is on this machine), also http and private hosts."""
-    if any(ch.isspace() or not ch.isprintable() for ch in url):
+    if not url.isascii() or any(ch.isspace() or not ch.isprintable() for ch in url):
         raise ServiceError(f"{what} url {url!r} is not a plain url")
     try:
         split = urllib.parse.urlsplit(url)
@@ -2270,7 +2299,12 @@ def _yaml(text: str, url: str, what: str, limit: int) -> tuple[Any, int]:
                     f"{what} at {url} expands into too many entries", code="limit_exceeded"
                 )
             containers[-1] = (parent, size + cost)
-        value = yaml.load(text, Loader=loader)
+        try:
+            value = yaml.load(text, Loader=loader)
+        except (KeyError, IndexError, AttributeError, TypeError) as error:
+            # PyYAML's constructors raise these, not its own error, for a value that
+            # does not fit the tag it is given, as `!!bool maybe`.
+            raise yaml.YAMLError(error) from None
     except (yaml.YAMLError, RecursionError, ValueError):
         raise ServiceError(f"{what} at {url} is neither JSON nor YAML") from None
     pending = [value]
@@ -2304,8 +2338,8 @@ def _yaml_key(key: object, url: str, what: str) -> str:
 @functools.cache
 def _yaml_loader() -> type:
     """A safe YAML loader of the 1.2 core schema, as OpenAPI is written: a date stays
-    text, and so do ``on``, ``yes``, ``no`` and ``1:20``, ``012`` is 12 and ``1e3``
-    is 1000.0, where YAML 1.1 reads them otherwise."""
+    text, and so do ``on``, ``yes``, ``no``, ``1:20`` and ``=``, ``012`` is 12 and
+    ``1e3`` is 1000.0, where YAML 1.1 reads them otherwise."""
     import yaml
 
     base = yaml.CSafeLoader
@@ -2314,6 +2348,7 @@ def _yaml_loader() -> type:
         "tag:yaml.org,2002:bool",
         "tag:yaml.org,2002:int",
         "tag:yaml.org,2002:float",
+        "tag:yaml.org,2002:value",
     }
     loader = type("OpenAPILoader", (base,), {})
     loader.yaml_implicit_resolvers = {
