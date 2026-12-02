@@ -29,7 +29,7 @@ from typing import Any, AsyncIterator, Optional
 
 from bittensor._transport import codec as codec_mod
 from bittensor._transport.contract import HashedSigningSnapshot, MultisigAccount
-from bittensor._transport.errors import StorageFunctionNotFound
+from bittensor._transport.errors import RuntimeApiNotFound, StorageFunctionNotFound
 from bittensor.balance import Balance
 from bittensor.result import ExtrinsicResult
 from bittensor.settings import DEFAULT_ERA_PERIOD
@@ -152,6 +152,7 @@ class FakeSubstrate:
         self.connected = False
         self.closed = False
         self.block = 100
+        self.chain_kind = "Local"
         self.finalized = 100
         self.runtime_spec_version = 300
 
@@ -173,6 +174,9 @@ class FakeSubstrate:
         self._constants: dict[tuple[str, str], Any] = dict(DEFAULT_CONSTANTS)
         # (api, method) -> value, or callable(params) -> value
         self._runtime: dict[tuple[str, str], Any] = dict(DEFAULT_RUNTIME)
+        # Default fixtures model a runtime from before this method; seeding
+        # it opts into a runtime that has it.
+        self.missing_runtime = {("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2")}
 
         self.fee = Balance.from_rao(124_414)
         self.weight = {"ref_time": 1_000_000, "proof_size": 3_593}
@@ -236,6 +240,9 @@ class FakeSubstrate:
 
     async def block_hash(self, block: Optional[int] = None) -> str:
         return f"0x{(self.block if block is None else block):064x}"
+
+    async def chain_type(self) -> str:
+        return self.chain_kind
 
     async def block_number(self) -> int:
         return self.block
@@ -312,7 +319,22 @@ class FakeSubstrate:
     ) -> list[tuple[Any, Any]]:
         item = (module, storage_function)
         if item in self._maps:
-            return list(self._maps[item])
+            pairs = list(self._maps[item])
+            if not params:
+                return pairs
+            # Keys seeded in full are filtered by the prefix and returned without it.
+            prefix = tuple(params)
+            return [
+                (rest[0] if len(rest) == 1 else rest, value)
+                if isinstance(key, tuple)
+                and key[: len(prefix)] == prefix
+                and (rest := key[len(prefix) :])
+                else (key, value)
+                for key, value in pairs
+                if not isinstance(key, tuple)
+                or len(key) <= len(prefix)
+                or key[: len(prefix)] == prefix
+            ]
         # Seeded point entries double as map contents (single-key maps only).
         return [
             (key[0] if len(key) == 1 else key, value)
@@ -331,6 +353,8 @@ class FakeSubstrate:
     async def runtime_call(
         self, api: str, method: str, params: list, block_hash: Optional[str] = None
     ) -> Any:
+        if (api, method) not in self._runtime and (api, method) in self.missing_runtime:
+            raise RuntimeApiNotFound(f"{api}.{method}")
         value = self._runtime.get((api, method))
         return value(params) if callable(value) else value
 
@@ -376,7 +400,8 @@ class FakeSubstrate:
         )
         return await self.estimate_fee(carrier, keypair)
 
-    async def estimate_weight(self, call, keypair) -> dict:
+    async def estimate_weight(self, call, keypair, *, period: Optional[int] = None) -> dict:
+        del period
         return dict(self.weight)
 
     async def account_next_index(self, address: str) -> int:

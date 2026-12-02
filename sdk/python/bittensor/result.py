@@ -316,11 +316,23 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "this coldkey has a pending swap announcement that blocks transfers "
         "and most other calls; check with `btcli wallet swap-check`, then "
         "finish with `btcli wallet swap-coldkey` or clear via "
-        "`btcli tx clear-coldkey-swap-announcement`"
+        "`btcli tx clear-coldkey-swap-announcement`; a gamma transfer that would open a "
+        "deposit for a receiver with such a swap fails the same way: send to its balance or an "
+        "open deposit"
     ),
     "ColdkeySwapDisputed": (
         "this coldkey's pending swap is under dispute, so all calls are frozen "
-        "until root resolves it; check with `btcli wallet swap-check`"
+        "until root resolves it; check with `btcli wallet swap-check`; a gamma transfer that "
+        "would open a deposit for a receiver with such a swap fails the same way: send to its "
+        "balance or an open deposit"
+    ),
+    "ColdkeySwapDestinationReserved": (
+        "the account is reserved as the destination of a pending coldkey swap, so it cannot be "
+        "registered as a hotkey or named by another swap until that swap is executed or cleared "
+        "or the reservation expires; wait, have that account free it with "
+        "`btcli tx release-own-coldkey-swap-destination-reservation`, or choose another "
+        "account; a gamma transfer that would open a deposit for a reserved receiver fails the "
+        "same way: send to its balance or an open deposit"
     ),
     "ColdkeySwapTooEarly": (
         "the announcement delay has not elapsed yet; check remaining blocks with "
@@ -355,28 +367,41 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
     ),
     "AmountTooLow": (
         "raise the amount above the chain minimum stake (after fees/slippage), or to "
-        "mint, spend or move at least 0.1 gamma, or a daily spend cap to 0 or at least 0.1 "
-        "gamma; check with `btcli stake list` / subnet price"
+        "mint, spend, move, deposit, withdraw or transfer at least 0.1 gamma, or a daily spend "
+        "cap to 0 or at least 0.1 gamma; check with `btcli stake list` / subnet price; a gamma "
+        "move, deposit, withdrawal or transfer takes all of its source or leaves at least 0.1 "
+        "gamma"
     ),
     "NonAssociatedColdKey": (
         "sign with the coldkey that owns the hotkey (`btcli wallet registrations`) or its "
-        "gamma deposit (`btcli gamma show`)"
+        "gamma deposit (`btcli gamma show`); a gamma transfer whose destination hotkey holds "
+        "another coldkey's deposit, or holds none and is another coldkey's hotkey, fails the "
+        "same way: send to the receiver's balance or one of its deposits"
     ),
     "TaoUsdPriceUnavailable": (
         "the TAO/USD price is missing or over 300 blocks old; check `btcli query tao-usd-price` "
         "and retry once the oracle feeds"
     ),
     "GammaDepositNotEmpty": (
-        "move the balance out with `btcli gamma move --amount-gamma all`, which closes "
-        "the deposit, or close it once its hotkey has spent it"
+        "move the balance out with `btcli gamma move --amount-gamma all` or `btcli gamma "
+        "withdraw --all`, which closes the deposit, or close it once its hotkey has spent it"
     ),
     "GammaDepositDailySpendCapMismatch": (
-        "the deposit already has another daily spend cap (`btcli gamma show`); mint without "
-        "`--daily-spend-cap-gamma`, or change it with `btcli gamma set-cap` first"
+        "the deposit already has another daily spend cap (`btcli gamma show`); mint or deposit "
+        "without `--daily-spend-cap-gamma`, or change it with `btcli gamma set-cap` first; a "
+        "move into a deposit with a looser cap fails the same way: withdraw the gamma with "
+        "`btcli gamma withdraw` and deposit it, or tighten that deposit's cap first"
     ),
     "TooManyGammaDeposits": (
         "move gamma into an existing deposit with `btcli gamma move`, or close an empty one "
-        "with `btcli gamma close`"
+        "with `btcli gamma close`; a gamma transfer that would open a deposit for a receiver at "
+        "its limit fails the same way: send to its balance or an open deposit; so does a coldkey "
+        "swap whose two coldkeys hold more than 64 deposits on one subnet between them, until "
+        "some are withdrawn or closed"
+    ),
+    "InsufficientGammaBalance": (
+        "lower the amount to what the gamma deposit or the coldkey's gamma balance holds; check "
+        "with `btcli gamma list`"
     ),
     "StakeAmountTooLow": (
         "raise the stake amount above the minimum, or stake more to the hotkey if "

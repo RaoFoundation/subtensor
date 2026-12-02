@@ -23,6 +23,18 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v498',
+    date: 'Proposed',
+    title: 'Transferable Gamma, Gamma EVM Precompile, and Subnet Services',
+    summary:
+      'Coldkeys can hold Gamma outside a deposit and send it to each other, smart contracts ' +
+      'get the IGamma precompile at 0x0814 alongside SubnetInfoRuntimeApi v4 Gamma emission ' +
+      'weights, and btcli service / bittensor.services call published OpenAPI subnet services ' +
+      'paid in Gamma. Also discards unrevealable weight commits on hotkey swap and ships Python ' +
+      'SDK 11.3.8 with btcli overview, bulk stake remove --all sweeps, and RTL terminal fixes.',
+    href: '/releases/v498-upgrade',
+  },
+  {
     tag: 'v497',
     date: 'Proposed',
     title: 'Runtime and Python SDK',

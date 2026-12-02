@@ -53,8 +53,8 @@ use pallet_subtensor::rpc_info::{
     show_subnet::SubnetState,
     stake_info::{StakeAvailability, StakeInfo},
     subnet_info::{
-        SubnetEmissionWeightsInfo, SubnetHyperparams, SubnetHyperparamsV2, SubnetHyperparamsV3,
-        SubnetInfo, SubnetInfov2,
+        SubnetEmissionWeightsInfo, SubnetEmissionWeightsInfoV2, SubnetHyperparams,
+        SubnetHyperparamsV2, SubnetHyperparamsV3, SubnetInfo, SubnetInfov2,
     },
 };
 use pallet_subtensor::{CommitmentsInterface, ProxyInterface};
@@ -280,7 +280,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 501,
+    spec_version: 498,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 2,
@@ -2666,7 +2666,7 @@ impl_runtime_apis! {
         }
     }
 
-    #[api_version(3)]
+    #[api_version(4)]
     impl subtensor_custom_rpc_runtime_api::SubnetInfoRuntimeApi<Block> for Runtime {
         fn get_subnet_info(netuid: NetUid) -> Option<SubnetInfo<AccountId32>> {
             SubtensorModule::get_subnet_info(netuid)
@@ -2756,8 +2756,13 @@ impl_runtime_apis! {
             }
         }
 
+        #[allow(deprecated)]
         fn get_subnet_emission_weights(netuid: NetUid) -> Option<SubnetEmissionWeightsInfo> {
             SubtensorModule::get_subnet_emission_weights_info(netuid)
+        }
+
+        fn get_subnet_emission_weights_v2(netuid: NetUid) -> Option<SubnetEmissionWeightsInfoV2> {
+            SubtensorModule::get_subnet_emission_weights_info_v2(netuid)
         }
     }
 
@@ -2870,6 +2875,7 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(3)]
     impl subtensor_custom_rpc_runtime_api::GammaRuntimeApi<Block> for Runtime {
         fn get_gamma_deposit(netuid: NetUid, hotkey: AccountId32) -> Option<pallet_subtensor::rpc_info::gamma_info::GammaDepositInfo<AccountId32>> {
             SubtensorModule::get_gamma_deposit(netuid, hotkey)
@@ -2882,6 +2888,9 @@ impl_runtime_apis! {
         }
         fn sim_mint_gamma_with_stake(netuid: NetUid, alpha_amount: AlphaBalance) -> Result<(AlphaBalance, TaoBalance, GammaBalance), sp_runtime::DispatchError> {
             SubtensorModule::sim_mint_gamma_with_stake(netuid, alpha_amount)
+        }
+        fn get_gamma_balances(coldkey: AccountId32) -> Vec<(NetUid, GammaBalance)> {
+            SubtensorModule::get_gamma_balances(&coldkey)
         }
     }
 

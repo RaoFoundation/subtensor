@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Optional, TypedDict
 
 import typer
+from rich.text import Text
 
 from ... import config as cfg
 from ... import macos_password, wallets
@@ -57,9 +58,11 @@ from ..helpers import (
     wallet_balance_row,
     wallet_balance_rows,
     wallet_inspect_data,
+    wallet_neuron_rows,
     wallet_overview_rows,
     wallet_registration_rows,
 )
+from ..output import _bidi_isolate
 from ..prompt import PromptSpec, confirm_wallet, fill_missing, interactive
 from ..secrets import copy_secret_to_clipboard, warn_argv_secrets
 from ..stake_picker import dest_account_spec
@@ -1766,6 +1769,27 @@ def wallet_overview(
         out.message(dust_note(dust))
 
 
+def _registration_targets(
+    app_ctx: AppContext, all_wallets: bool
+) -> list[tuple[str, str, list[tuple[str, str]]]]:
+    """``(wallet, coldkey_ss58, [(hotkey_name, hotkey_ss58)])`` for the selected
+    wallet, or for every wallet on disk with ``--all``."""
+    listed = list_wallets_with_hotkeys(app_ctx.wallet_path)
+    if all_wallets:
+        if not listed:
+            app_ctx.output.error(f"no wallets found in {app_ctx.wallet_path}")
+            raise typer.Exit(1)
+        return listed
+    targets = [row for row in listed if row[0] == app_ctx.wallet_name]
+    if targets:
+        return targets
+    ss58 = app_ctx.resolve_address("coldkey_ss58", None)
+    if ss58 is None:
+        app_ctx.output.error(f"no coldkey found for wallet {app_ctx.wallet_name!r}")
+        raise typer.Exit(1)
+    return [(app_ctx.wallet_name, ss58, [])]
+
+
 @app.command("registrations", rich_help_panel=PANEL_INFO)
 @with_globals
 def wallet_registrations(
@@ -1777,21 +1801,11 @@ def wallet_registrations(
 
     `wallet overview` only shows a UID when that hotkey also has stake on the
     subnet. This command lists every hotkey on disk (and any extra hotkeys the
-    coldkey owns on chain) and every subnet it holds a UID on.
+    coldkey owns on chain) and every subnet it holds a UID on. `btcli overview`
+    adds each UID's stake, emission, incentive and dividends.
     """
     app_ctx: AppContext = ctx_of(ctx)
-    listed = list_wallets_with_hotkeys(app_ctx.wallet_path)
-    if all_wallets:
-        targets = listed
-        if not targets:
-            app_ctx.output.error(f"no wallets found in {app_ctx.wallet_path}")
-            raise typer.Exit(1)
-    else:
-        targets = [row for row in listed if row[0] == app_ctx.wallet_name]
-        if not targets:
-            ss58 = app_ctx.resolve_address("coldkey_ss58", None)
-            targets = [(app_ctx.wallet_name, ss58, [])]
-
+    targets = _registration_targets(app_ctx, all_wallets)
     rows = app_ctx.run(lambda client: wallet_registration_rows(client, targets, netuid=netuid))
     out = app_ctx.output
     if out.json_mode:
@@ -1833,6 +1847,136 @@ def wallet_registrations(
             f"[dim]{n_hotkeys} hotkey{'s' if n_hotkeys != 1 else ''}  ·  "
             f"{n_regs} registration{'s' if n_regs != 1 else ''}[/dim]"
         ),
+    )
+
+
+# (header, right-justified) in display order; `btcli overview` adds a wallet
+# column after uid when it covers more than one wallet. The unnamed last column
+# is the subnet's token symbol: it ends the row so a right-to-left symbol
+# (ת, ش) cannot make a bidi terminal reorder the amounts before it.
+_NEURON_COLUMNS = (
+    ("subnet", False),
+    ("uid", True),
+    ("hotkey", False),
+    ("active", False),
+    ("stake (α)", True),
+    ("incentive", True),
+    ("emission (α)", True),
+    ("dividends", True),
+    ("vpermit", False),
+    ("updated", True),
+    ("", False),
+)
+
+
+def _age(blocks: Optional[int]) -> str:
+    """Blocks as a short time span at 12 s per block: ``8m ago``, ``3.1h ago``,
+    ``15.6d ago``; ``never`` when the UID has not updated."""
+    if blocks is None:
+        return "never"
+    seconds = blocks * BLOCKTIME
+    if seconds < 3600:
+        return f"{max(1, round(seconds / 60))}m ago"
+    if seconds < 86400:
+        return f"{seconds / 3600:.1f}h ago"
+    return f"{seconds / 86400:.1f}d ago"
+
+
+def _neuron_cells(slot: dict[str, Any]) -> list[str]:
+    """The ``active`` … ``updated`` cells of one registration (dashes when the
+    neuron's numbers could not be read)."""
+    if slot["stake"] is None:
+        return ["—"] * 7
+    return [
+        "yes" if slot["active"] else "—",
+        f"{slot['stake_alpha']:,.4f}",
+        f"{slot['incentive']:.4f}",
+        f"{slot['emission_alpha']:,.4f}",
+        f"{slot['dividends']:.4f}",
+        "yes" if slot["validator_permit"] else "—",
+        _age(slot["blocks_since_update"]),
+    ]
+
+
+# Registered at the top level as `btcli overview` (see main.py); it lives here
+# with the wallet commands whose wallet selection and registration reads it uses.
+@with_globals
+def neuron_overview(
+    ctx: typer.Context,
+    all_wallets: bool = typer.Option(
+        False, "--all", "-a", help="Every wallet on disk, even when -w names one."
+    ),
+    netuid: Optional[int] = typer.Option(None, "--netuid", help="Only this subnet."),
+):
+    """Show every UID your hotkeys hold, with stake, emission, incentive and dividends.
+
+    Covers every wallet on disk unless `-w` names one. One table, grouped by
+    subnet, for the UIDs `wallet registrations` lists: activity, alpha stake,
+    incentive, emission per tempo, dividends, validator permit, and time since
+    the UID last updated, all read at one block. `--netuid` shows a single
+    subnet. `wallet overview` is the stake portfolio; `subnets metagraph` shows
+    every neuron on a subnet.
+    """
+    app_ctx: AppContext = ctx_of(ctx)
+    every_wallet = all_wallets or not app_ctx.wallet_given
+    targets = _registration_targets(app_ctx, every_wallet)
+    rows, block = app_ctx.run(lambda client: wallet_neuron_rows(client, targets, netuid=netuid))
+    out = app_ctx.output
+    if out.json_mode:
+        out.value(rows)
+        return
+
+    layout = list(_NEURON_COLUMNS)
+    if every_wallet:
+        layout.insert(2, ("wallet", False))
+    columns = [name for name, _ in layout]
+    neurons = sorted(
+        (
+            (slot["netuid"], slot["uid"], row["wallet"], hotkey, slot)
+            for row in rows
+            for hotkey in row["hotkeys"]
+            for slot in hotkey["registrations"]
+        ),
+        key=lambda item: (item[0], item[1]),
+    )
+    table_rows: list[list[object]] = []
+    previous: Optional[int] = None
+    for subnet, uid, wallet_name, hotkey, slot in neurons:
+        out.classify_address(hotkey["hotkey"], "hotkey")
+        if hotkey["name"]:
+            out.name_address(hotkey["hotkey"], hotkey["name"])
+        # The subnet labels the first row of its group only. Pass Rich Text
+        # directly so on-chain subnet names keep explorer links without
+        # triggering automatic OSC-8 external URL linkification.
+        label: object = "" if subnet == previous else out.subnet_text(subnet, symbol=False)
+        previous = subnet
+        cells: list[object] = [
+            label,
+            uid,
+            hotkey["name"] or f"{hotkey['hotkey'][:8]}…",
+            *_neuron_cells(slot),
+            Text(_bidi_isolate(out.unit(subnet)), style="dim"),
+        ]
+        if every_wallet:
+            cells.insert(2, wallet_name)
+        table_rows.append(cells)
+
+    title = "overview" if netuid is None else f"overview — netuid {netuid}"
+    if not table_rows:
+        out.columns(title, columns, [])
+        return
+    n_subnets = len({subnet for subnet, *_ in neurons})
+    footer = (
+        f"[dim]{len(table_rows)} neuron{'s' if len(table_rows) != 1 else ''}  ·  "
+        f"{n_subnets} subnet{'s' if n_subnets != 1 else ''}  ·  block {block:,}\n"
+        "α is each subnet's own alpha (symbol at the row end) · emission is per tempo[/dim]"
+    )
+    out.columns(
+        title,
+        columns,
+        table_rows,
+        right_align={i for i, (_, right) in enumerate(layout) if right},
+        footer=footer,
     )
 
 

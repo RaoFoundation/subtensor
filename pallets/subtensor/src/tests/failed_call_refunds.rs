@@ -488,6 +488,47 @@ fn too_heavy_swap_coldkey_pays_the_scan_it_did() {
     });
 }
 
+#[test]
+fn swap_coldkey_refused_for_gamma_deposits_pays_the_scan_it_did() {
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(1);
+        let new = U256::from(2);
+        let netuid = add_dynamic_network(&U256::from(1002), &U256::from(1001));
+        for i in 1..8u64 {
+            add_dynamic_network(&U256::from(1002 + 2 * i), &U256::from(1001 + 2 * i));
+        }
+        // 33 deposits each on one subnet: more than 64 there once merged.
+        for (coldkey, first) in [(old, 10_000u64), (new, 20_000u64)] {
+            ColdkeyGammaHotkeys::<Test>::insert(
+                netuid,
+                coldkey,
+                BoundedVec::truncate_from((first..first + 33).map(U256::from).collect()),
+            );
+        }
+        let (done, error) =
+            SubtensorModule::do_swap_coldkey_tracked(&old, &new).expect_err("too many deposits");
+        assert_eq!(error, Error::<Test>::TooManyGammaDeposits.into());
+        // Never below the pre-check plus the gamma scan: the subnet list and both coldkeys'
+        // index lengths on every subnet.
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        let precheck = db
+            .reads(4)
+            .saturating_add(SubtensorModule::hotkey_owner_policy_weight());
+        let scan = db.reads(3 * u64::from(TotalNetworks::<Test>::get()));
+        assert!(done.all_gte(precheck.saturating_add(scan)));
+        assert!(
+            <Test as Config>::WeightInfo::swap_coldkey()
+                .saturating_add(done)
+                .all_lt(SubtensorModule::swap_coldkey_declared_weight())
+        );
+        // One more subnet is those three reads more.
+        add_dynamic_network(&U256::from(2002), &U256::from(2001));
+        let (more, _) =
+            SubtensorModule::do_swap_coldkey_tracked(&old, &new).expect_err("too many deposits");
+        assert_eq!(more, done.saturating_add(db.reads(3)));
+    });
+}
+
 // ------------------------------------------------------------- register* ---
 
 #[test]

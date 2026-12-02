@@ -55,6 +55,7 @@ btcli wallet show                        # public keys + crypto schemes
 btcli wallet balance my_coldkey          # free TAO + stake marked to TAO
 btcli wallet overview                    # free TAO + stake per subnet
 btcli wallet registrations               # every local hotkey and where it is registered
+btcli overview                           # those UIDs with stake, emission, incentive, dividends
 ```
 
 The same flows exist in Python under `bt.wallets` (`create`, `regen_coldkey`,
@@ -188,10 +189,12 @@ recycles 0.001 TAO and is limited to once per subnet per 7,200 blocks
 (~1 day).
 
 **Coldkey swap** is the response to a leaked coldkey — but only worth it if
-the coldkey has registrations, owns a subnet or holds
-[gamma](/docs/guides/gamma) deposits, which only a swap moves. A plain holder or staker
-should simply transfer their TAO and stake to a fresh coldkey instead. The
-swap is a two-step, delayed process:
+the coldkey has registrations or owns a subnet, which only a swap moves. A
+plain holder or staker should simply transfer their TAO, stake and
+[gamma](/docs/guides/gamma) to a fresh coldkey instead. A gamma transfer sends
+at least 0.1 gamma, so withdraw smaller deposits on a subnet to its balance and
+send them together; a balance still under 0.1 gamma moves to another coldkey
+only with a coldkey swap. The swap is a two-step, delayed process:
 
 1. [`announce-coldkey-swap`](/docs/tx/announce-coldkey-swap) declares the
    destination and starts a 36,000-block (~5-day) waiting period. The first
@@ -202,7 +205,8 @@ swap is a two-step, delayed process:
 2. [`swap-coldkey-announced`](/docs/tx/swap-coldkey-announced) executes after
    the delay, moving the coldkey's Subtensor-managed state — transferable TAO,
    stake, conviction locks (including accrued conviction), hotkeys,
-   registrations, subnet ownership, and gamma deposits — to the destination.
+   registrations, subnet ownership, and gamma deposits and balances — to the
+   destination.
    Proxy grants and reserved balances do not move. Before announcing,
    remove proxies whose deposits you need to recover and leave enough
    transferable TAO to recreate the proxies you still need. Use a verified

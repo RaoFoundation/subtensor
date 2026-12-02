@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from eth_abi import decode as abi_decode
 from eth_account import Account
 from eth_account.messages import encode_defunct
 from eth_utils import keccak
@@ -142,6 +143,68 @@ class TestPrecompileEncoding:
         assert precompiles.encode_call(setter, [1, 2]).startswith("0x")
         assert getter["outputs"] == [{"internalType": "uint8", "name": "", "type": "uint8"}]
         assert setter["stateMutability"] == "payable"
+
+    def test_gamma_precompile_is_registered_at_its_index(self):
+        gamma = precompiles.get_precompile("gamma")
+        assert gamma.address == "0x0000000000000000000000000000000000000814"
+        assert all(fn["stateMutability"] != "payable" for fn in gamma.functions())
+
+    def test_gamma_params_name_gamma_abi_inputs(self):
+        gamma = precompiles.get_precompile("gamma")
+        for function_name, names in precompiles._GAMMA_PARAMS.items():
+            assert names <= {param["name"] for param in gamma.function(function_name)["inputs"]}
+
+    @pytest.mark.parametrize(
+        "function_name,args,expected",
+        [
+            (
+                "mintGamma",
+                [BOB_HOT, 1, 1_000_000_000, 100_000_000, True, 2_500_000_000],
+                {
+                    "amount": "1,000,000,000 rao (= 1.000000000 TAO/alpha)",
+                    "minAmountOut": "100,000,000 (= 0.100000000 gamma)",
+                    "dailySpendCap": "2,500,000,000 (= 2.500000000 gamma)",
+                },
+            ),
+            (
+                "withdrawGamma",
+                [BOB_HOT, 1, 2**64 - 1],
+                {"amount": "18,446,744,073,709,551,615 (= 18,446,744,073.709551615 gamma)"},
+            ),
+        ],
+    )
+    def test_gamma_previews_show_gamma_amounts_in_gamma_and_tao_in_tao(
+        self, function_name: str, args: list, expected: dict[str, str]
+    ):
+        fn_abi = precompiles.get_precompile("gamma").function(function_name)
+        described = precompiles.describe_arguments(fn_abi, args)
+        for name, shown in expected.items():
+            assert described[name] == shown
+
+    def test_bool_arguments_refuse_unknown_spellings(self):
+        cap = precompiles.get_precompile("gamma").function("setGammaDepositDailySpendCap")
+        types = [param["type"] for param in cap["inputs"]]
+        for spelling, flag in (("false", False), ("true", True)):
+            data = precompiles.encode_call(cap, [BOB_HOT, 1, spelling, 0])
+            assert abi_decode(types, bytes.fromhex(data[10:]))[2] is flag
+        with pytest.raises(ValueError, match="ture"):
+            precompiles.encode_call(cap, [BOB_HOT, 1, "ture", 1_000_000_000])
+
+    def test_integer_coercion_checks_bounds_and_nine_decimals_handles_negatives(self):
+        assert precompiles.coerce_argument("uint64", "0") == 0
+        assert precompiles.coerce_argument("uint8", "255") == 255
+        assert precompiles.coerce_argument("int8", "-128") == -128
+        assert precompiles.coerce_argument("int8", "127") == 127
+        for abi_type, bad in (
+            ("uint64", "-1"),
+            ("uint8", "256"),
+            ("int8", "-129"),
+            ("int8", "128"),
+        ):
+            with pytest.raises(ValueError, match=abi_type):
+                precompiles.coerce_argument(abi_type, bad)
+        assert precompiles._nine_decimals(-1) == "-0.000000001"
+        assert precompiles._nine_decimals(-1_000_000_001) == "-1.000000001"
 
 
 # The vendored ABIs in bittensor/evm/abi must stay in sync with the canonical

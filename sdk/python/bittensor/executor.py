@@ -114,6 +114,11 @@ class _FeePeriodView:
             keypair = self.signer
         return await self.substrate.estimate_fee(call, keypair, period=self.period)
 
+    async def estimate_weight(self, call, keypair) -> dict:
+        if bytes(ss58_decode(keypair.ss58_address)) == bytes(ss58_decode(self.signer.ss58_address)):
+            keypair = self.signer
+        return await self.substrate.estimate_weight(call, keypair, period=self.period)
+
 
 async def estimate_shielded_carrier_fee(
     substrate: Substrate, fee_payer: Any, call: Any, *, period: int = MEV_SHIELD_ERA_PERIOD
@@ -772,12 +777,15 @@ class Executor:
                     period=period,
                 )
             except Exception as error:
-                preview.warnings.append(f"could not estimate MEV-shield carrier fee: {error}")
-                if preview.required_free is not None:
-                    preview.blocks.append(
-                        "could not verify free TAO for the shielded call plus its carrier fee; "
-                        f"refusing to risk a post-carrier reserve shortfall ({error})"
-                    )
+                if f"{MAX_SHIELDED_CIPHERTEXT_BYTES}-byte carrier limit" in str(error):
+                    preview.blocks.append(str(error))
+                else:
+                    preview.warnings.append(f"could not estimate MEV-shield carrier fee: {error}")
+                    if preview.required_free is not None:
+                        preview.blocks.append(
+                            "could not verify free TAO for the shielded call plus its carrier fee; "
+                            f"refusing to risk a post-carrier reserve shortfall ({error})"
+                        )
             else:
                 if preview.required_free is not None:
                     if preview.available_free is None:

@@ -105,7 +105,7 @@ _THEME = Theme(
 )
 
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
-_URL_RE = re.compile(r"https?://[^\s)\]]+")
+_URL_RE = re.compile(r"https?://[^\s)\]\x00-\x1f\x7f]+")
 
 # An ss58 address embedded in a larger string (generic substrate addresses
 # start with '5'; base58 alphabet, no 0/O/I/l).
@@ -114,22 +114,71 @@ _SS58_RE = re.compile(r"\b5[1-9A-HJ-NP-Za-km-z]{45,49}\b")
 # A netuid reference in prose ("netuid 4", "subnet 4"), optionally already
 # carrying its name ("netuid 4 (Targon)"). The id + name span gets hyperlinked
 # to the subnet's explorer page.
-_NETUID_REF_RE = re.compile(r"\b(?:netuid|subnet)\s+(?P<id>\d+)(?:\s+\((?P<name>[^()]{1,64})\))?")
+_NETUID_REF_RE = re.compile(
+    r"\b(?:netuid|subnet)\s+(?P<id>\d{1,10})(?:\s+\((?P<name>[^()]{1,64})\))?"
+)
 
 # A bare netuid reference eligible for a name rewrite: not already carrying a
 # parenthetical and not itself parenthesized ("alpha (netuid 4)"), so rewriting
 # is idempotent and never nests parens.
-_NETUID_BARE_RE = re.compile(r"\b(netuid|subnet)\s+(\d+)\b(?!\s*[()])")
+_NETUID_BARE_RE = re.compile(r"\b(netuid|subnet)\s+(\d{1,10})\b(?!\s*[()])")
+
+# A formatted non-TAO balance string ("1,234.567890123ז", "1.000000000α₃₁",
+# "1.000000000 "): captures the numeric prefix and trailing currency unit so
+# renderers can strip or isolate the unit even if the cached token symbol lags
+# the chain. Exclude only ASCII whitespace (not Unicode \s, which matches
+# subnet 90's visible Ogham space mark U+1680).
+_BALANCE_SUFFIX_RE = re.compile(r"^([+-]?\d[\d,]*(?:\.\d+)?)([^\d,. \t\r\n].*)$")
 
 
 def _bidi_isolate(symbol: str) -> str:
     """Wrap a token symbol in bidi isolates when it contains a right-to-left
     character (Hebrew/Arabic subnet symbols like ת or ش), so terminals with
     bidi support cannot reorder the digits and columns that follow it on the
-    line. The isolate marks are zero-width and invisible everywhere else."""
+    line. Left-to-right marks before and after the isolate lock auto-direction
+    lines (UAX #9 P2/P3) to LTR and restore LTR context for what follows in
+    terminals that ignore isolates. All marks are zero-width and invisible
+    everywhere else. Views that align amounts after a symbol should still print
+    the symbol last on the line (``stake_table``, ``stake_list``,
+    ``subnet_list``): a terminal may drop zero-width marks."""
     if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in symbol):
-        return f"\u2068{symbol}\u2069"
+        return f"\u200e\u2068{symbol}\u2069\u200e"
     return symbol
+
+
+# Bidi format controls (LRE/RLE/PDF/LRO/RLO/LRI/RLI/FSI/PDI/LRM/RLM/ALM) that
+# untrusted on-chain names must not inject into terminal output.
+_BIDI_CONTROLS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
+def _single_line_text(text: str, *, escape_bidi: bool = True) -> str:
+    """Normalize text to a single terminal line: escape line breaks, C0/C1
+    control characters, and (by default) bidi format overrides while preserving
+    ordinary printable Unicode text."""
+    out: list[str] = []
+    changed = False
+    for ch in text:
+        if unicodedata.category(ch) in ("Cc", "Zl", "Zp") or (escape_bidi and ch in _BIDI_CONTROLS):
+            out.append(ch.encode("unicode_escape").decode("ascii"))
+            changed = True
+        else:
+            out.append(ch)
+    return "".join(out) if changed else text
+
+
+def _isolate_balance_unit(text: str) -> str:
+    """Wrap a formatted balance string containing an RTL currency unit in
+    left-to-right marks (``\\u200e...\\u200e``) so bidi terminals cannot flip
+    auto-direction lines RTL or merge the unit with digits that follow it,
+    while keeping the balance substring contiguous."""
+    match = _BALANCE_SUFFIX_RE.match(text)
+    if not match:
+        return text
+    if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in match.group(2)):
+        return f"\u200e{text}\u200e"
+    return text
 
 
 def _diagnostic(text: str) -> str:
@@ -321,7 +370,10 @@ class Output:
         # rendering. Seeded from the on-disk cache so prompts that run before
         # any connection still carry names; refreshed via update_subnet_names
         # whenever a command connects (AppContext.run).
-        self.subnet_names: dict[int, str] = cfg.load_subnet_names(network) if network else {}
+        self.subnet_names: dict[int, str] = {
+            int(k): _single_line_text(v)
+            for k, v in (cfg.load_subnet_names(network) if network else {}).items()
+        }
         self.subnet_names.setdefault(0, "root")
         # netuid -> chain-registered token symbol, for rendering amounts and
         # the canonical netuid text. Seeded from the on-disk cache (same
@@ -354,12 +406,13 @@ class Output:
 
     def update_subnet_names(self, names: dict[int, str]) -> None:
         """Install freshly fetched subnet names and persist them to the cache."""
-        self.subnet_names.update(names)
+        sanitized = {int(k): _single_line_text(v) for k, v in names.items()}
+        self.subnet_names.update(sanitized)
         self.subnet_names.setdefault(0, "root")
         if self.network:
             # the cache is cosmetic; never fail a command over it
             with contextlib.suppress(OSError):
-                cfg.save_subnet_names(self.network, names)
+                cfg.save_subnet_names(self.network, sanitized)
 
     def update_token_symbols(self, symbols: dict[int, str]) -> None:
         """Install the connected chain's token symbols (disk persistence is the
@@ -375,6 +428,20 @@ class Output:
         """Currency symbol for a netuid: ``τ``, the chain symbol, or ``α`` + netuid."""
         return self.balance(0, netuid).unit
 
+    def _amount_unit(self, value: Any, netuid: int) -> str:
+        """Unit carried by a Balance or pre-formatted balance string, falling
+        back to the renderer's cached symbol for ``netuid``."""
+        if isinstance(value, Balance):
+            return value.unit
+        text = str(value)
+        cached = self.unit(netuid)
+        if cached and (text.startswith(cached) or text.endswith(cached)):
+            return cached
+        match = _BALANCE_SUFFIX_RE.match(text)
+        if match:
+            return match.group(2)
+        return cached
+
     def subnet_text(self, netuid: Any, *, symbol: bool = True) -> Text:
         """Canonical netuid rendering: ``4 (Targon) γ``, hyperlinked to the
         subnet's explorer page. The name renders dim italic (on-chain identity:
@@ -386,7 +453,10 @@ class Output:
         name = self.subnet_names.get(netuid)
         if name:
             name_style = "dim italic"
-            out.append(f" ({name})", style=f"{name_style} link {url}" if url else name_style)
+            out.append(
+                f" ({_single_line_text(name)})",
+                style=f"{name_style} link {url}" if url else name_style,
+            )
         if symbol:
             out.append(f" {_bidi_isolate(self.unit(netuid))}", style="dim")
         return out
@@ -406,10 +476,13 @@ class Output:
             out.append(f" ({name})", style=f"{name_style} link {url}" if url else name_style)
         return out
 
-    def _linked_text(self, value: str, style: str, kind: Optional[str] = None) -> Text:
+    def _linked_text(
+        self, value: str, style: str, kind: Optional[str] = None, *, link_urls: bool = True
+    ) -> Text:
         """Text for ``value`` with any embedded ss58 spans, netuid references,
-        and URLs hyperlinked. ``kind`` forces hotkey/coldkey; otherwise each
-        address's registered kind is used (unregistered addresses stay plain)."""
+        and (when ``link_urls`` is True) URLs hyperlinked. ``kind`` forces
+        hotkey/coldkey; otherwise each address's registered kind is used
+        (unregistered addresses stay plain)."""
         spans: list[tuple[int, int, str]] = []
         for match in _SS58_RE.finditer(value):
             url = self.account_url(match.group(0), kind)
@@ -420,10 +493,11 @@ class Output:
             if url:
                 # Link the "4 (Targon)" span, not the "netuid"/"subnet" word.
                 spans.append((match.start("id"), match.end(), url))
-        for match in _URL_RE.finditer(value):
-            # A literal URL links to itself (OSC-8), so it stays clickable
-            # even when column padding or wrapping breaks plain detection.
-            spans.append((match.start(), match.end(), match.group(0)))
+        if link_urls:
+            for match in _URL_RE.finditer(value):
+                # A literal URL links to itself (OSC-8), so it stays clickable
+                # even when column padding or wrapping breaks plain detection.
+                spans.append((match.start(), match.end(), match.group(0)))
         spans.sort()
         out = Text()
         pos = 0
@@ -451,7 +525,7 @@ class Output:
             name = self.subnet_names.get(int(match.group(2)))
             if not name:
                 return match.group(0)
-            return f"{match.group(1)} {match.group(2)} ({name})"
+            return f"{match.group(1)} {match.group(2)} ({_single_line_text(name)})"
 
         return _NETUID_BARE_RE.sub(_named, text)
 
@@ -625,6 +699,15 @@ class Output:
         if not self.quiet and not self.json_mode:
             self._err.print(text)
 
+    def alert(self, text: str) -> None:
+        """A warning to read before confirming: bold red, on stderr.
+
+        Unlike ``message`` it survives --quiet, which still prompts on a
+        terminal. --json sessions never prompt, and their stderr is JSON.
+        """
+        if not self.json_mode:
+            self._err.print(Text(text, style=STYLE_ERROR))
+
     @contextlib.contextmanager
     def activity(self, initial: str):
         """Transient stderr spinner with a quiet, non-TTY fallback.
@@ -706,10 +789,12 @@ class Output:
         help: Optional[str] = None,
         note: Optional[str] = None,
         see: Optional[str] = None,
+        data: Optional[dict[str, Any]] = None,
     ) -> None:
         """Rustc diagnostic anatomy: ``error:`` states what is wrong (never how
         to fix it), ``note:`` adds context, ``help:`` carries the fix, ``see:``
-        points at a reference. Messages are lowercase with no trailing period."""
+        points at a reference. Messages are lowercase with no trailing period.
+        ``data`` adds machine-readable fields to the JSON error only."""
         if self.json_mode:
             payload: dict[str, Any] = {"error": text}
             if note:
@@ -718,6 +803,7 @@ class Output:
                 payload["help"] = help
             if see:
                 payload["see"] = see
+            payload.update(data or {})
             self._err.print_json(_json.dumps(payload))
             return
         line = Text()
@@ -776,9 +862,11 @@ class Output:
         copy targets; a mid-value wrap breaks copy-paste and the alignment)."""
         self._out.print(kv_line(key, width, content, key_style=key_style), soft_wrap=True)
 
-    def _print_title(self, title: str) -> None:
+    def _print_title(self, title: str, *, link_urls: bool = True) -> None:
         """Section title with netuid references named and hyperlinked."""
-        self._out.print(self._linked_text(self.with_subnets(title), STYLE_TITLE))
+        self._out.print(
+            self._linked_text(self.with_subnets(title), STYLE_TITLE, link_urls=link_urls)
+        )
 
     def detail(
         self,
@@ -787,6 +875,7 @@ class Output:
         json_fields: Optional[dict[str, Any]] = None,
         *,
         docs: Optional[list[str]] = None,
+        link_urls: bool = True,
     ) -> None:
         """A single record as key/value pairs (human) or an object (json).
 
@@ -798,11 +887,11 @@ class Output:
             self._json(json_fields if json_fields is not None else fields)
             return
         if title:
-            self._print_title(title)
+            self._print_title(title, link_urls=link_urls)
         if not fields:
             self._out.print("  [dim]none[/dim]")
             return
-        self._print_fields(fields)
+        self._print_fields(fields, link_urls=link_urls)
         if docs:
             self._out.print()
             for url in docs:
@@ -941,7 +1030,9 @@ class Output:
                 display[f"{role} {label}" if role else label] = address_value
         self.detail(title, display, docs=docs)
 
-    def _print_fields(self, fields: dict[str, Any], indent: int = 2) -> None:
+    def _print_fields(
+        self, fields: dict[str, Any], indent: int = 2, *, link_urls: bool = True
+    ) -> None:
         """Aligned key/value block: dim keys, values colored by semantic role.
 
         Structured values stay legible instead of printing as raw reprs: dict
@@ -963,12 +1054,14 @@ class Output:
                 continue
             if isinstance(value, dict):
                 self._out.print(line)
-                self._print_fields(value, indent + 2)
+                self._print_fields(value, indent + 2, link_urls=link_urls)
                 continue
             if isinstance(value, list) and all(isinstance(item, dict) for item in value):
                 self._out.print(line)
                 for item in value:
-                    self._out.print(self._record_line(item, indent + 2), soft_wrap=True)
+                    self._out.print(
+                        self._record_line(item, indent + 2, link_urls=link_urls), soft_wrap=True
+                    )
                 continue
             line.append("  ")
             if isinstance(value, list):
@@ -984,11 +1077,12 @@ class Output:
                         str(value),
                         _value_style(label, value),
                         _address_kind_for_key(label),
+                        link_urls=link_urls,
                     )
                 )
             self._out.print(line, soft_wrap=True)
 
-    def _record_line(self, record: dict[str, Any], indent: int) -> Text:
+    def _record_line(self, record: dict[str, Any], indent: int, *, link_urls: bool = True) -> Text:
         """One record as a compact ``key value  key value`` line (list items
         inside a detail block, e.g. proxies or stake positions)."""
         line = Text(" " * indent, overflow="ignore", no_wrap=True)
@@ -999,7 +1093,10 @@ class Output:
             line.append(f"{label} ", style=STYLE_KEY)
             line.append_text(
                 self._linked_text(
-                    str(value), _value_style(label, value), _address_kind_for_key(label)
+                    str(value),
+                    _value_style(label, value),
+                    _address_kind_for_key(label),
+                    link_urls=link_urls,
                 )
             )
         return line
@@ -1162,53 +1259,80 @@ class Output:
         *,
         right_align: Optional[set[int]] = None,
         footer: Optional[str] = None,
+        link_urls: bool = True,
     ) -> None:
         """Borderless aligned columns (gh-style list) — same JSON contract as
         ``table``. ``right_align`` holds column indices (amounts and counts);
         ``footer`` is a human-only summary line (rich markup allowed).
-        Lines never wrap; put the most clippable column last.
+        Cells may be pre-rendered Rich ``Text`` objects (which keep their own
+        spans without re-running URL linkification). Lines never wrap; put the
+        most clippable column last.
         """
         if self.json_mode:
             self._json(
-                records if records is not None else [dict(zip(columns, row)) for row in rows]
+                records
+                if records is not None
+                else [
+                    dict(zip(columns, [c.plain if isinstance(c, Text) else c for c in row]))
+                    for row in rows
+                ]
             )
             return
-        self._print_title(title)
+        self._print_title(title, link_urls=link_urls)
         if not rows:
             self._out.print("  [dim]none[/dim]")
             return
         right_align = right_align or set()
-        cells = [[str(cell) for cell in row] for row in rows]
+        cells: list[list[Any]] = [
+            [cell if isinstance(cell, Text) else _single_line_text(str(cell)) for cell in row]
+            for row in rows
+        ]
+
+        def _width(cell: Any) -> int:
+            return cell.cell_len if isinstance(cell, Text) else cell_len(cell)
+
         widths = [
-            max(len(columns[i]), max(len(row[i]) for row in cells)) for i in range(len(columns))
+            max(cell_len(columns[i]), max(_width(row[i]) for row in cells))
+            for i in range(len(columns))
         ]
         self._out.print()
         header = Text("  ", overflow="ignore", no_wrap=True)
         for i, name in enumerate(columns):
-            header.append(
-                name.rjust(widths[i]) if i in right_align else name.ljust(widths[i]),
-                style=STYLE_KEY,
-            )
+            pad = " " * (widths[i] - cell_len(name))
+            header.append(f"{pad}{name}" if i in right_align else f"{name}{pad}", style=STYLE_KEY)
             header.append("  ")
         self._out.print(header, soft_wrap=True)
         for row in cells:
+            plain_row = [c.plain if isinstance(c, Text) else c for c in row]
             line = Text("  ", overflow="ignore", no_wrap=True)
             for i, cell in enumerate(row):
-                padded = cell.rjust(widths[i]) if i in right_align else cell.ljust(widths[i])
+                pad = " " * (widths[i] - _width(cell))
+                if isinstance(cell, Text):
+                    if i in right_align:
+                        line.append(pad)
+                        line.append_text(cell)
+                    else:
+                        line.append_text(cell)
+                        line.append(pad)
+                    line.append("  ")
+                    continue
+                padded = f"{pad}{cell}" if i in right_align else f"{cell}{pad}"
                 style = _value_style(columns[i], cell)
-                name_url = self._row_name_url(columns, row, i)
+                name_url = self._row_name_url(columns, plain_row, i)
                 if name_url:
                     # Link the visible name only, not the alignment padding.
                     link_style = f"{style} link {name_url}" if style else f"link {name_url}"
                     if i in right_align:
-                        line.append(padded[: len(padded) - len(cell)], style=style)
+                        line.append(pad, style=style)
                         line.append(cell, style=link_style)
                     else:
                         line.append(cell, style=link_style)
-                        line.append(padded[len(cell) :], style=style)
+                        line.append(pad, style=style)
                 else:
                     line.append_text(
-                        self._linked_text(padded, style, _address_kind_for_key(columns[i]))
+                        self._linked_text(
+                            padded, style, _address_kind_for_key(columns[i]), link_urls=link_urls
+                        )
                     )
                 line.append("  ")
             self._out.print(line, soft_wrap=True)
@@ -1368,7 +1492,7 @@ class Output:
         symbol_width = max((cell_len(symbol) for symbol in symbols), default=0)
         tails = []
         for row, symbol in zip(rows, symbols):
-            tail = Text(symbol, style="dim")
+            tail = Text(_bidi_isolate(symbol), style="dim")
             url = self.subnet_url(int(row["netuid"]))
             if url and not self.hyperlinks:
                 tail.append(" " * (symbol_width - cell_len(symbol) + 2))
@@ -1513,26 +1637,41 @@ class Output:
             self._out.print("  [dim]none[/dim]")
             self._print_root_yield(root_yield)
             return
+
+        def _bare_stake(value: Any, netuid: int) -> str:
+            unit = self._amount_unit(value, netuid)
+            return str(value).removeprefix(unit).removesuffix(unit)
+
+        group_stakes = [_bare_stake(g["stake"], g["netuid"]) for g in groups]
+        pos_stakes = [
+            [_bare_stake(p["stake"], g["netuid"]) for p in g.get("positions", [])] for g in groups
+        ]
         width = max(
-            [len(str(g["stake"])) for g in groups]
-            + [len(str(p["stake"])) for g in groups for p in g.get("positions", [])]
+            [cell_len(s) for s in group_stakes]
+            + [cell_len(s) for stakes in pos_stakes for s in stakes]
         )
         self._out.print()
         root_label = (
             f"[dim italic]{escape(note.rstrip(')'))}[/dim italic]" if note else "[dim]stake[/dim]"
         )
         root = Tree(root_label, guide_style="bright_black")
-        for group in groups:
+        for group, group_stake, position_stakes in zip(groups, group_stakes, pos_stakes):
+            unit = self._amount_unit(group["stake"], group["netuid"])
             label = Text(overflow="ignore", no_wrap=True)
             if group.get("wallet"):
                 label.append(str(group["wallet"]), style=STYLE_NAME)
                 label.append("  ")
             label.append("netuid ", style=STYLE_KEY)
-            label.append_text(self.subnet_text(group["netuid"]))
+            label.append_text(self.subnet_text(group["netuid"], symbol=False))
+            # The header carries the isolated subnet symbol; amounts below
+            # print bare so a trailing RTL symbol (ז, ش) cannot merge with an
+            # unnamed SS58 hotkey's leading "5" even in modern Unicode 6.3+
+            # bidi terminals.
+            label.append(f" {_bidi_isolate(unit)}", style="dim")
             if group.get("note"):
                 label.append(f"  {group['note']}", style="dim italic")
             label.append("\n")
-            label.append(str(group["stake"]).rjust(width))
+            label.append(" " * (width - cell_len(group_stake)) + group_stake)
             label.append("  ")
             label.append(str(group["value"]))
             if group.get("availability_note"):
@@ -1541,9 +1680,9 @@ class Output:
                 label.append("\n")
                 label.append(str(group["availability_note"]), style="dim italic")
             branch = root.add(label)
-            for position in group.get("positions", []):
+            for position, pos_stake in zip(group.get("positions", []), position_stakes):
                 leaf = Text(overflow="ignore", no_wrap=True)
-                leaf.append(str(position["stake"]).rjust(width), style="dim")
+                leaf.append(" " * (width - cell_len(pos_stake)) + pos_stake, style="dim")
                 leaf.append("  ")
                 if position.get("named"):
                     label_style = STYLE_NAME
@@ -1581,8 +1720,12 @@ class Output:
     ) -> None:
         """Flat stake view (root-list style): one row per validator position —
         netuid (with subnet name), stake, locked, spot value, validator name,
-        hotkey — sorted by value, largest first, so small delegate crumbs sink
-        to the bottom.
+        hotkey, then the subnet's token symbol — sorted by value, largest
+        first, so small delegate crumbs sink to the bottom.
+
+        The symbol prints last on the row: a right-to-left symbol (ז, ى) in
+        front of the amounts lets a bidi terminal that ignores isolates show
+        them reordered, so stake and value appear swapped.
 
         Locked mass is a subnet-level figure (see
         ``annotate_stake_groups_with_locks``): it prints once per subnet, on
@@ -1625,8 +1768,8 @@ class Output:
             return Text(label, style=f"dim link {url}" if url else "dim")
 
         def _bare_amount(text: str, unit: str) -> Text:
-            """Amount without its currency symbol: the netuid column already
-            shows the unit, and trailing RTL symbols (ת, ش) would trigger
+            """Amount without its currency symbol: the row's last cell shows
+            the unit, and RTL symbols (ת, ش) next to the amounts would trigger
             terminal bidi reordering that wrecks the column alignment."""
             return Text(text.removeprefix(unit).removesuffix(unit))
 
@@ -1654,11 +1797,16 @@ class Output:
                     False,
                 )
             )
-        columns.append(("netuid", [self.subnet_text(g["netuid"]) for g, _, _ in rows], False))
+        columns.append(
+            ("netuid", [self.subnet_text(g["netuid"], symbol=False) for g, _, _ in rows], False)
+        )
         columns.append(
             (
                 "stake (α)",
-                [_bare_amount(str(p["stake"]), self.unit(g["netuid"])) for g, p, _ in rows],
+                [
+                    _bare_amount(str(p["stake"]), self._amount_unit(p["stake"], g["netuid"]))
+                    for g, p, _ in rows
+                ],
                 True,
             )
         )
@@ -1667,7 +1815,9 @@ class Output:
                 (
                     "locked (α)",
                     [
-                        _bare_amount(str(locked), self.unit(g["netuid"])) if locked else Text("")
+                        _bare_amount(str(locked), self._amount_unit(locked, g["netuid"]))
+                        if locked
+                        else Text("")
                         for g, _, locked in rows
                     ],
                     True,
@@ -1702,7 +1852,15 @@ class Output:
                     line.append_text(cell)
                     line.append(pad)
                 line.append("  ")
-            line.rstrip()
+            # Last on the line, so nothing after it can be reordered. Avoid
+            # calling ``rstrip()`` after appending the unit: subnet 90's Ogham
+            # symbol (U+1680) is Unicode whitespace and would be stripped.
+            group, position, _ = rows[index]
+            unit = self._amount_unit(position["stake"], group["netuid"])
+            if unit:
+                line.append(_bidi_isolate(unit), style="dim")
+            else:
+                line.rstrip()
             self._out.print(line, soft_wrap=True)
 
         self._out.print()
@@ -1751,10 +1909,11 @@ class Output:
         if not neurons:
             self._out.print("[dim]no neurons[/dim]")
         else:
-            stake_width = max(len(str(n["stake"])) for n in neurons)
+            stakes = [_isolate_balance_unit(str(n["stake"])) for n in neurons]
+            stake_width = max(cell_len(s) for s in stakes)
             uid_width = max(len(f"uid {n['uid']}") for n in neurons)
             root = Tree(f"[dim]{escape(tree_label)}[/dim]", guide_style="bright_black")
-            for neuron in neurons:
+            for neuron, stake in zip(neurons, stakes):
                 label = Text(overflow="ignore", no_wrap=True)
                 label.append(f"uid {neuron['uid']}".ljust(uid_width), style=STYLE_KEY)
                 label.append("  ")
@@ -1774,8 +1933,8 @@ class Output:
                 if not neuron.get("active", True):
                     label.append("  inactive", style="dim italic")
                 label.append("\n")
-                label.append(str(neuron["stake"]).rjust(stake_width))
-                stats = [f"emission {neuron['emission']}"]
+                label.append(" " * (stake_width - cell_len(stake)) + stake)
+                stats = [f"emission {_isolate_balance_unit(str(neuron['emission']))}"]
                 stats.append(f"incentive {neuron['incentive']:.3f}")
                 stats.append(f"dividends {neuron['dividends']:.3f}")
                 if neuron.get("updated") is not None:
@@ -1816,7 +1975,7 @@ class Output:
 
         root_label = Text(overflow="ignore", no_wrap=True)
         root_label.append("total locked  ", style=STYLE_KEY)
-        root_label.append(str(total["locked"]))
+        root_label.append(_isolate_balance_unit(str(total["locked"])))
         root = Tree(root_label, guide_style="bright_black")
         for position in positions:
             if position.get("named"):
@@ -1835,11 +1994,11 @@ class Output:
                 label.append(f"  {position['note']}", style="dim italic")
             label.append("\n")
             label.append("locked  ", style=STYLE_KEY)
-            label.append(str(position["locked"]))
+            label.append(_isolate_balance_unit(str(position["locked"])))
             branch = root.add(label)
             leaf = Text(overflow="ignore", no_wrap=True)
             leaf.append("conviction  ", style=STYLE_KEY)
-            leaf.append(str(position["conviction"]))
+            leaf.append(_isolate_balance_unit(str(position["conviction"])))
             if position.get("detail"):
                 leaf.append(f"  {position['detail']}", style=STYLE_HINT)
             branch.add(leaf)
@@ -1848,7 +2007,7 @@ class Output:
         self._out.print()
         summary = Text(overflow="ignore", no_wrap=True)
         summary.append("total conviction ", style=STYLE_KEY)
-        summary.append(str(total["conviction"]))
+        summary.append(_isolate_balance_unit(str(total["conviction"])))
         if total.get("summary"):
             summary.append(f"  {total['summary']}", style=STYLE_HINT)
         self._out.print(summary, soft_wrap=True)
@@ -1861,7 +2020,7 @@ class Output:
                 line = Text("  ", overflow="ignore", no_wrap=True)
                 line.append(name.rjust(name_width), style=STYLE_KEY)
                 line.append("  ")
-                line.append_text(self._linked_text(str(value), ""))
+                line.append_text(self._linked_text(_isolate_balance_unit(str(value)), ""))
                 if note:
                     line.append(f"  {note}", style=STYLE_HINT)
                 self._out.print(line, soft_wrap=True)

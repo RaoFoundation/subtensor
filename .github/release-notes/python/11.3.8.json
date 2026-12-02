@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.8"},
+    {"name": "bittensor-core", "version": "0.1.15"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v498-upgrade/page.tsx",
+  "public_path": "/releases/v498-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.8 adds btcli service and bittensor.services, which list the services subnets publish and call their operations from the OpenAPI specs they name, signing each request with the caller's hotkey and paying in gamma, alongside btcli gamma deposit, withdraw, and transfer for coldkey gamma balances. It also adds the top-level btcli overview command listing per-UID metrics across local and owned hotkeys at a single pinned block, bulk btcli stake remove --all sweeps (--all-positions and --all-wallets) with weight-limit preflight checks, and fixes bidirectional terminal reordering for right-to-left subnet token symbols, subnet 90's Ogham symbol, and multi-line subnet names. Bittensor-core 0.1.15 is a version-only companion release for the paired Python release train."
+}

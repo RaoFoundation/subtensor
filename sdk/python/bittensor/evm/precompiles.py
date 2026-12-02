@@ -178,6 +178,13 @@ PRECOMPILES: dict[str, Precompile] = {
             "Inspect precompile lifecycle and operational availability.",
         ),
         Precompile(
+            "gamma",
+            2068,
+            "gamma.json",
+            "Mint, hold, move, send and spend gamma and set services; read deposits, balances, "
+            "spends and services.",
+        ),
+        Precompile(
             "ed25519-verify",
             1026,
             "ed25519Verify.json",
@@ -241,6 +248,18 @@ CALLER_ROLES: dict[str, dict[str, str]] = {
         "addProxy": "delegating account",
         "removeProxy": "delegating account",
     },
+    "gamma": {
+        "mintGamma": "coldkey (pays the TAO, owns the gamma)",
+        "mintGammaWithStake": "coldkey (must own the stake, owns the gamma)",
+        "moveGamma": "coldkey (must own the deposit)",
+        "closeGammaDeposit": "coldkey (must own the deposit)",
+        "setGammaDepositDailySpendCap": "coldkey (must own the deposit)",
+        "depositGamma": "coldkey (must hold the balance)",
+        "withdrawGamma": "coldkey (must own the deposit)",
+        "transferGamma": "sending coldkey (must hold the gamma)",
+        "spendGamma": "hotkey (spends the deposit at its own address)",
+        "setService": "coldkey (must own the hotkey)",
+    },
 }
 
 # ABI parameter names whose uint values are rao (1 TAO = 1e9), not the EVM's
@@ -256,8 +275,23 @@ _RAO_PARAM_NAMES = frozenset(
         "tao",
         "alpha",
         "amountRao",
+        "alphaAmount",
     }
 )
+
+
+# Gamma-denominated parameters (10^9 units per gamma, one gamma per US dollar), by
+# function; they take precedence over the rao names above.
+_GAMMA_PARAMS: dict[str, frozenset[str]] = {
+    "mintGamma": frozenset({"minAmountOut", "dailySpendCap"}),
+    "mintGammaWithStake": frozenset({"minAmountOut", "dailySpendCap"}),
+    "moveGamma": frozenset({"amount"}),
+    "setGammaDepositDailySpendCap": frozenset({"dailySpendCap"}),
+    "spendGamma": frozenset({"amount"}),
+    "depositGamma": frozenset({"amount", "dailySpendCap"}),
+    "withdrawGamma": frozenset({"amount"}),
+    "transferGamma": frozenset({"amount"}),
+}
 
 
 def function_deprecation(precompile_name: str, function_name: str) -> "str | None":
@@ -274,9 +308,11 @@ def describe_arguments(fn_abi: dict, args: "list[Any]") -> dict[str, str]:
     """Human-readable echo of coerced call arguments for a preview.
 
     ``bytes32`` key parameters are shown with their ss58 form; uint parameters
-    known to be rao-denominated are shown in TAO — the two places where a
-    wrong-but-plausible value would otherwise sail through to a revert.
+    known to be rao-denominated are shown in TAO, and gamma-denominated ones in
+    gamma — the places where a wrong-but-plausible value would otherwise sail
+    through to a revert.
     """
+    gamma_params = _GAMMA_PARAMS.get(fn_abi["name"], frozenset())
     described: dict[str, str] = {}
     for param, raw in zip(fn_abi["inputs"], args):
         name, abi_type = param["name"], _canonical_type(param)
@@ -287,11 +323,22 @@ def describe_arguments(fn_abi: dict, args: "list[Any]") -> dict[str, str]:
                 continue
             except Exception:
                 pass
+        if abi_type.startswith("uint") and name in gamma_params:
+            described[name] = f"{int(value):,} (= {_nine_decimals(value)} gamma)"
+            continue
         if abi_type.startswith("uint") and name in _RAO_PARAM_NAMES:
             described[name] = f"{int(value):,} rao (= {int(value) / 10**9:,.9f} TAO/alpha)"
             continue
         described[name] = str(raw)
     return described
+
+
+def _nine_decimals(units: int) -> str:
+    """Exact display of an amount in 10^9 units per whole token."""
+    n = int(units)
+    sign = "-" if n < 0 else ""
+    whole, frac = divmod(abs(n), 10**9)
+    return f"{sign}{whole:,}.{frac:09d}"
 
 
 # Standard Ethereum precompiles also live on the Bittensor EVM (no ABI needed
@@ -339,9 +386,26 @@ def coerce_argument(abi_type: str, raw: Any) -> Any:
         )
         return [coerce_argument(inner, part) for part in parts]
     if abi_type.startswith(("uint", "int")):
-        return int(text, 16 if text.startswith("0x") else 10)
+        val = int(text, 16 if text.startswith(("0x", "0X", "-0x", "-0X")) else 10)
+        if abi_type.startswith("uint"):
+            bits = int(abi_type[4:] or "256")
+            if val < 0 or val >= (1 << bits):
+                raise ValueError(
+                    f"{abi_type} expects an integer in [0, {(1 << bits) - 1}], got {raw!r}"
+                )
+        else:
+            bits = int(abi_type[3:] or "256")
+            lo, hi = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+            if val < lo or val > hi:
+                raise ValueError(f"{abi_type} expects an integer in [{lo}, {hi}], got {raw!r}")
+        return val
     if abi_type == "bool":
-        return text.lower() in ("1", "true", "yes", "y")
+        low = text.lower()
+        if low in ("1", "true", "yes", "y"):
+            return True
+        if low in ("0", "false", "no", "n"):
+            return False
+        raise ValueError(f"bool expects a boolean (true/false), got {raw!r}")
     if abi_type == "address":
         return text
     if abi_type.startswith("bytes"):

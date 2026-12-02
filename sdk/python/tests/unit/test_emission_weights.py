@@ -708,6 +708,35 @@ def test_intent_counts_the_gamma_shares_in_the_sum():
     assert "and the gamma shares (10.00%)" in plan.violations[0]
 
 
+def test_a_runtime_with_the_v2_method_gives_the_split_in_one_call():
+    client, fake = _client()
+    fake.missing_storage.add(("SubtensorModule", "SubnetGammaEmission"))
+    info = dict(EMISSION_WEIGHTS_INFO, weights=GAMMA_WEIGHTS, validator=GAMMA_WEIGHTS[ew.VALIDATOR])
+    info["gamma_shares"] = [(2, GAMMA_SHARE)]
+    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2", info)
+    fake.seed("SubtensorModule", "SubnetGammaEmissionWhitelisted", [2], True)
+    fake.seed("SubtensorModule", "SubnetGammaEnabled", [2], True)
+    read = asyncio.run(client.read("subnet_emission_weights", netuid=1))
+    assert read.gamma_shares == {2: GAMMA_SHARE}
+
+    owner = SetSubnetEmissionWeights(netuid=1, slots=["owner"], values=["10%"], renormalize=True)
+    plan = asyncio.run(client.plan(owner, dev_wallet()))
+    assert plan.ok, plan.violations
+    split = asyncio.run(owner.build(fake, dev_wallet())).params["split"]
+    assert sum(share for _, share in split[:5]) == ONE - GAMMA_SHARE
+
+
+def test_a_missing_subnet_is_reported_without_reading_the_gamma_shares():
+    # A runtime from before gamma has the first method and no such storage item.
+    client, fake = _client()
+    fake.seed_runtime("SubnetInfoRuntimeApi", "get_subnet_emission_weights", None)
+    fake.missing_storage.add(("SubtensorModule", "SubnetGammaEmission"))
+    assert asyncio.run(client.read("subnet_emission_weights", netuid=9)) is None
+    intent = SetSubnetEmissionWeights(netuid=9, slots=["owner"], values=["10%"], renormalize=True)
+    plan = asyncio.run(client.plan(intent, dev_wallet()))
+    assert not plan.ok and "subnet 9 does not exist" in plan.violations[0]
+
+
 def _seed_gamma_targets(fake: FakeSubstrate) -> None:
     """Root whitelisted subnets 2 and 3, gamma enabled, and 4, gamma disabled."""
     for netuid, on in ((2, True), (3, True), (4, False)):
@@ -1465,3 +1494,28 @@ def test_cli_show_reports_the_chain_rate_limit(emission_cli):
     assert record["rate_limit"]["next_allowed_block"] == 450
     human = invoke("subnets", "emission", "show", "--netuid", "1")
     assert "next owner change  block 450" in human.output
+
+
+def test_v1_and_gamma_targets_tolerate_pre_gamma_storage_absence():
+    from bittensor.reads.subnets import emission_weights_info_v1, gamma_emission_targets
+
+    _, fake = _client()
+    fake.missing_storage.update(
+        {
+            ("SubtensorModule", "SubnetGammaEmission"),
+            ("SubtensorModule", "SubnetGammaEmissionWhitelisted"),
+            ("SubtensorModule", "SubnetGammaEnabled"),
+        }
+    )
+    info = asyncio.run(
+        emission_weights_info_v1(
+            lambda method, params: fake.runtime_call(*method, params),
+            lambda item, keys: fake.query(*item, keys),
+            1,
+        )
+    )
+    assert info is not None
+    assert info["gamma_shares"] == []
+
+    targets = asyncio.run(gamma_emission_targets(lambda item, keys: fake.query_map(*item, keys)))
+    assert targets == {}
