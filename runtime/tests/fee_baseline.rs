@@ -445,6 +445,16 @@ fn legacy_position_id() -> pallet_subtensor_swap::PositionId {
 #[case::limit_orders_cancel_order(RuntimeCall::LimitOrders(pallet_limit_orders::Call::cancel_order { order: pallet_limit_orders::VersionedOrder::V1(pallet_limit_orders::Order { signer: [1u8; 32].into(), hotkey: [1u8; 32].into(), netuid: NetUid::from(1u16), order_type: pallet_limit_orders::OrderType::LimitBuy, amount: 1, limit_price: 1, expiry: 1, fee_rate: sp_runtime::Perbill::from_parts(1), fee_recipient: [1u8; 32].into(), relayer: None, max_slippage: None, chain_id: 1, partial_fills_enabled: false }) }))]
 #[case::limit_orders_set_pallet_status(RuntimeCall::LimitOrders(pallet_limit_orders::Call::set_pallet_status { enabled: false }))]
 #[case::limit_orders_prune_linked_output(RuntimeCall::LimitOrders(pallet_limit_orders::Call::prune_linked_output { order_id: [1u8; 32].into() }))]
+#[case::lending_open_short(RuntimeCall::Lending(pallet_lending::Call::open_short { netuid: NetUid::from(1u16), q: 1, collateral: 1, min_tao_out: 1 }))]
+#[case::lending_close_short(RuntimeCall::Lending(pallet_lending::Call::close_short { netuid: NetUid::from(1u16), max_tao_in: 1 }))]
+#[case::lending_open_long(RuntimeCall::Lending(pallet_lending::Call::open_long { netuid: NetUid::from(1u16), lifted_tao: 1, collateral_alpha: 1, hotkey: [1u8; 32].into() }))]
+#[case::lending_close_long(RuntimeCall::Lending(pallet_lending::Call::close_long { netuid: NetUid::from(1u16) }))]
+#[case::lending_set_is_shorting_enabled(RuntimeCall::Lending(pallet_lending::Call::set_is_shorting_enabled { enabled: false }))]
+#[case::lending_set_short_params(RuntimeCall::Lending(pallet_lending::Call::set_short_params { params: pallet_lending::params::ShortParams { cover_bps: 1, max_short_share_bps: 1, max_short_duration_blocks: 1 } }))]
+#[case::lending_set_lending_params(RuntimeCall::Lending(pallet_lending::Call::set_lending_params { params: pallet_lending::params::LendingParams { min_notional: 1, apr_bps: 1, yield_margin_bps: 1, rate_cap_bps: 1, rate_delay_blocks: 1, charge_interval_blocks: 1 } }))]
+#[case::lending_set_work_budgets(RuntimeCall::Lending(pallet_lending::Call::set_work_budgets { budgets: pallet_lending::params::WorkBudgets { max_charges_per_block: 1, max_expiries_per_block: 1 } }))]
+#[case::lending_set_is_longing_enabled(RuntimeCall::Lending(pallet_lending::Call::set_is_longing_enabled { enabled: false }))]
+#[case::lending_set_long_params(RuntimeCall::Lending(pallet_lending::Call::set_long_params { params: pallet_lending::params::LongParams { dump_cover_bps: 1, max_long_share_bps: 1, max_long_duration_blocks: 1 } }))]
 
 fn dispatchable_fee_matches_snapshot(
     #[context] ctx: Context,
