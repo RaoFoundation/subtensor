@@ -16,9 +16,10 @@ import sys
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dataclass_fields
 from types import SimpleNamespace
-from typing import Awaitable, Callable, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Optional, TypeVar
 
 import typer
+from rich.markup import escape
 
 from .. import config as cfg
 from .. import wallets
@@ -125,6 +126,36 @@ def _review_title(op: str) -> str:
     if op in _REVIEW_TITLES:
         return _REVIEW_TITLES[op]
     return op.replace("_", " ").capitalize()
+
+
+_ALPHA_FEE_OPS = frozenset(
+    {
+        "remove_stake",
+        "remove_stake_limit",
+        "remove_stake_full_limit",
+        "unstake_all",
+        "unstake_all_alpha",
+        "move_stake",
+        "move_stake_limit",
+        "transfer_stake",
+        "transfer_stake_and_hotkey",
+        "swap_stake",
+        "swap_stake_limit",
+        "swap_hotkey",
+        "swap_hotkey_v2",
+        "recycle_alpha",
+        "burn_alpha",
+    }
+)
+
+
+def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str]) -> bool:
+    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee."""
+    if proxy_for not in (None, "self"):
+        return False
+    if getattr(intent, "claim", False):
+        return False
+    return getattr(intent, "op", None) in _ALPHA_FEE_OPS
 
 
 @dataclass(frozen=True)
@@ -1099,6 +1130,7 @@ class AppContext:
         card_sections: Optional[list[tuple[str, list[tuple]]]] = None,
         wait_for_finalization: bool = False,
         before_submit: Optional[Callable[[], None]] = None,
+        validate_signer: Optional[Callable[[Any], None]] = None,
         on_result: Optional[Callable[[ExtrinsicResult], None]] = None,
     ) -> Optional[ExtrinsicResult]:
         """Run a mutation with a uniform dry-run / confirm / execute / render flow.
@@ -1125,9 +1157,11 @@ class AppContext:
         default and signs directly.
 
         Sequential workflows may request finalization and use ``before_submit``
-        to persist a recovery record after confirmation, before execution.
-        ``on_result`` receives the receipt before rendering can exit on failure.
-        Neither callback runs during a dry-run.
+        to persist a recovery record after confirmation, before execution, and
+        ``validate_signer`` to verify the resolved signer handle right before
+        ``before_submit`` and submission. ``on_result`` receives the receipt
+        before rendering can exit on failure. None of these callbacks run
+        during a dry-run.
 
         Stake-trading intents and account registrations are submitted
         MEV-shielded via ``client.submit_shielded`` unless the user opts out
@@ -1233,6 +1267,7 @@ class AppContext:
                 card_sections=card_sections,
                 wait_for_finalization=wait_for_finalization,
                 before_submit=before_submit,
+                validate_signer=validate_signer,
                 on_result=on_result,
             )
 
@@ -1487,14 +1522,23 @@ class AppContext:
                     proxy_type=force_proxy_type,
                     shielded=False,
                 )
-            except Exception:
+            except Exception as error:
                 # Optional fee previews may fail, but an unknown recipient
                 # setup cost must not fall through to unlocking a wallet.
                 from ..hashed import has_receiving_setup_inputs
 
                 if await has_receiving_setup_inputs(client._substrate, preview_wallet, intent):
                     raise
-                return [], [], [], [], "Fees", None, None, False
+                return (
+                    [],
+                    [f"preflight checks could not complete: {error}"],
+                    [],
+                    [],
+                    "Fees",
+                    None,
+                    None,
+                    False,
+                )
             finally:
                 if self.uses_extension_signer() and hasattr(preview_wallet, "close"):
                     await preview_wallet.close()
@@ -1538,10 +1582,10 @@ class AppContext:
         for effect in effects:
             if effect == summary_line:
                 continue
-            rendered = self.output.with_subnets(self.output.with_names(effect))
+            rendered = escape(self.output.with_subnets(self.output.with_names(effect)))
             self.output.message(f"[dim]{rendered}[/dim]")
         for warning in warnings:
-            rendered = self.output.with_subnets(self.output.with_names(warning))
+            rendered = escape(self.output.with_subnets(self.output.with_names(warning)))
             self.output.message(f"[{STYLE_WARNING}]warning:[/{STYLE_WARNING}] {rendered}")
         if blocks:
             for block in blocks:
@@ -1575,15 +1619,21 @@ class AppContext:
 
                 shortfall = self.run(_shield_fee_preflight)
                 if shortfall is not None:
-                    if shield_forced or semantic_intent.mev_shield_required:
+                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for)
+                    if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         self.output.error(
                             "MEV-shielded submission needs free TAO for the outer carrier fee",
                             help=(
                                 f"{semantic_intent.op} cannot submit unshielded"
                                 if semantic_intent.mev_shield_required
-                                else "pass --no-mev-shield to submit unshielded "
-                                "(alpha fees work on the bare call), or fund the "
-                                "signing account with free TAO"
+                                else (
+                                    "pass --no-mev-shield to submit unshielded "
+                                    "(alpha fees work on the bare call), or fund the "
+                                    "signing account with free TAO"
+                                    if alpha_eligible
+                                    else "fund the signing account with free TAO "
+                                    "(this call cannot pay transaction fees in alpha)"
+                                )
                             ),
                         )
                         raise typer.Exit(2)
@@ -1835,15 +1885,21 @@ class AppContext:
                     else None
                 )
                 if shortfall is not None:
-                    if shield_forced or semantic_intent.mev_shield_required:
+                    alpha_eligible = _can_pay_fee_in_alpha(intent, options.get("proxy_for"))
+                    if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         raise BittensorError(
                             "MEV-shielded submission needs free TAO for the outer "
                             "carrier fee; "
                             + (
                                 f"{semantic_intent.op} cannot submit unshielded"
                                 if semantic_intent.mev_shield_required
-                                else "pass --no-mev-shield to submit unshielded "
-                                "(alpha fees work on the bare call)"
+                                else (
+                                    "pass --no-mev-shield to submit unshielded "
+                                    "(alpha fees work on the bare call)"
+                                    if alpha_eligible
+                                    else "fund the signing account with free TAO "
+                                    "(this call cannot pay transaction fees in alpha)"
+                                )
                             )
                         )
                     self.output.message(
@@ -1856,6 +1912,8 @@ class AppContext:
                 await self._prepare_two_stage_signer(signer)
             result = None
             try:
+                if validate_signer is not None:
+                    validate_signer(signer)
                 if before_submit is not None:
                     before_submit()
                 if use_shield:
@@ -2030,10 +2088,12 @@ class AppContext:
                 f"[dim]verify: `btcli query {intent.verify.replace('_', '-')} ...`[/dim]"
             )
         if result.success:
-            self._maybe_offer_root_claim(intent)
+            self._maybe_offer_root_claim(intent, validate_signer=validate_signer)
         return result
 
-    def _maybe_offer_root_claim(self, intent) -> None:
+    def _maybe_offer_root_claim(
+        self, intent, *, validate_signer: Optional[Callable[[Any], None]] = None
+    ) -> None:
         """After unstaking root principal (`btcli stake remove` on netuid 0),
         offer ``btcli root claim`` if yield is still owed.
 
@@ -2054,7 +2114,10 @@ class AppContext:
 
         async def _payout(client):
             try:
-                owner = public_view(self.wallet(), "coldkey").ss58_address
+                resolved = self.wallet()
+                if validate_signer is not None:
+                    validate_signer(resolved)
+                owner = public_view(resolved, "coldkey").ss58_address
             except Exception:
                 return 0
             rao = await _root_claimable_rao(client._substrate, owner, hotkey)
@@ -2078,7 +2141,7 @@ class AppContext:
         if self.output.confirm(
             f"{amount} remains claimable. Claim this validator's whole basket entitlement now?"
         ):
-            self.submit(ClaimRootWithHotkey(hotkey_ss58=hotkey))
+            self.submit(ClaimRootWithHotkey(hotkey_ss58=hotkey), validate_signer=validate_signer)
         else:
             self.output.message(hint)
 
@@ -2265,6 +2328,7 @@ class AppContext:
         cannot run). The outer ``submit_encrypted`` call has no netuid, so the
         fee pallet cannot fall back to alpha — unlike bare ``remove_stake``.
         """
+        alpha_eligible = intent is None or _can_pay_fee_in_alpha(intent, proxy_for)
         try:
             free = await client.balances.get(fee_payer_ss58)
             if call is None:
@@ -2284,16 +2348,26 @@ class AppContext:
                 return None
             if free.rao > 0:
                 return None
+            if alpha_eligible:
+                return (
+                    "free TAO cannot cover the MEV-shield outer carrier fee; alpha "
+                    "fees only apply to the unshielded call — use --no-mev-shield"
+                )
             return (
-                "free TAO cannot cover the MEV-shield outer carrier fee; alpha "
-                "fees only apply to the unshielded call — use --no-mev-shield"
+                "free TAO cannot cover the MEV-shield outer carrier fee "
+                "(this call cannot pay transaction fees in alpha)"
             )
         if free.rao >= fee.rao:
             return None
+        if alpha_eligible:
+            return (
+                f"free TAO ({free}) cannot cover the MEV-shield outer carrier fee "
+                f"(~{fee}); alpha fees only apply to the unshielded call — use "
+                "--no-mev-shield"
+            )
         return (
             f"free TAO ({free}) cannot cover the MEV-shield outer carrier fee "
-            f"(~{fee}); alpha fees only apply to the unshielded call — use "
-            "--no-mev-shield"
+            f"(~{fee}); this call cannot pay transaction fees in alpha"
         )
 
     def _unlock_coldkey(self, wallet):

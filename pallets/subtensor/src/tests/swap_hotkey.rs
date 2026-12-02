@@ -10,7 +10,7 @@ use share_pool::SafeFloat;
 use sp_core::{Get, H160, H256, U256};
 use sp_runtime::{PerU16, SaturatedConversion};
 use substrate_fixed::types::U64F64;
-use subtensor_runtime_common::{AlphaBalance, NetUidStorageIndex, TaoBalance};
+use subtensor_runtime_common::{AlphaBalance, MechId, NetUidStorageIndex, TaoBalance};
 use subtensor_swap_interface::{SwapEngine, SwapHandler};
 
 use super::mock;
@@ -875,7 +875,7 @@ fn test_swap_weight_commits() {
         ));
         assert_eq!(
             WeightCommits::<Test>::get(NetUidStorageIndex::from(netuid), new_hotkey),
-            Some(weight_commits)
+            None
         );
     });
 }

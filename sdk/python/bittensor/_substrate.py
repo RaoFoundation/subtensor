@@ -120,6 +120,10 @@ class Substrate(Protocol):
         """Hash of a block number (defaults to the chain head)."""
         ...
 
+    async def chain_type(self) -> str:
+        """The node's chain type: ``Live``, ``Development``, ``Local`` or ``Custom``."""
+        ...
+
     async def block_number(self) -> int:
         """Current chain block number."""
         ...
@@ -235,7 +239,7 @@ class Substrate(Protocol):
         """Quote a carrier sized from the inner call and complete signing envelope."""
         ...
 
-    async def estimate_weight(self, call, keypair) -> dict:
+    async def estimate_weight(self, call, keypair, *, period: Optional[int] = None) -> dict:
         """The dispatch weight ``{ref_time, proof_size}`` of a call."""
         ...
 
@@ -475,6 +479,10 @@ class RpcSubstrate:
             return await self._read(lambda raw: raw.get_chain_head())
         return await self._read(lambda raw: raw.get_block_hash(block))
 
+    async def chain_type(self) -> str:
+        kind = await self._read(lambda raw: raw.rpc_request("system_chainType"))
+        return kind if isinstance(kind, str) else "Custom"
+
     async def block_number(self) -> int:
         return await self._read(lambda raw: raw.get_block_number(None))
 
@@ -663,9 +671,10 @@ class RpcSubstrate:
         fee = info.get("partial_fee", info.get("partialFee", 0))
         return Balance.from_rao(int(fee))
 
-    async def estimate_weight(self, call, keypair) -> dict:
+    async def estimate_weight(self, call, keypair, *, period: Optional[int] = None) -> dict:
         """The dispatch weight ``{ref_time, proof_size}`` of a call, for multisig max_weight."""
-        info = await self._read(lambda raw: raw.get_payment_info(call, keypair))
+        era = {"period": period} if period is not None else None
+        info = await self._read(lambda raw: raw.get_payment_info(call, keypair, era=era))
         weight = info.get("weight") or {}
         return {
             "ref_time": int(weight.get("ref_time", 0)),

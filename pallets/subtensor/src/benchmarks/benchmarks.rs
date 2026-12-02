@@ -2085,6 +2085,7 @@ mod pallet_benchmarks {
 
         let alpha_amount = AlphaBalance::from(1_000_000_u64);
         let subnet_alpha = AlphaBalance::from(1_000_000_000_000_u64);
+        let pending_commits = VecDeque::from([(H256::zero(), 0_u64, 0_u64, 0_u64); 10]);
 
         // Populate the reduced topology and make the old hotkey a member
         // everywhere so the benchmark includes the per-subnet metadata path.
@@ -2096,6 +2097,11 @@ mod pallet_benchmarks {
             seed_swap_reserves::<T>(netuid);
             SubnetAlphaOut::<T>::insert(netuid, subnet_alpha);
             Subtensor::<T>::append_neuron(netuid, &old, 0);
+            WeightCommits::<T>::insert(
+                NetUidStorageIndex::from(netuid),
+                &old,
+                pending_commits.clone(),
+            );
         }
 
         // Use distinct coldkeys so execution performs the reduced number
@@ -2118,7 +2124,18 @@ mod pallet_benchmarks {
         add_balance_to_coldkey_account::<T>(&coldkey, cost + ed);
 
         #[extrinsic_call]
-        _(RawOrigin::Signed(coldkey.clone()), old, new, None);
+        _(
+            RawOrigin::Signed(coldkey.clone()),
+            old.clone(),
+            new.clone(),
+            None,
+        );
+
+        for i in 1..=INCIDENT_SUBNETS {
+            let index = NetUidStorageIndex::from(NetUid::from(i));
+            assert!(!WeightCommits::<T>::contains_key(index, &old));
+            assert!(!WeightCommits::<T>::contains_key(index, &new));
+        }
     }
 
     #[benchmark]
@@ -3672,6 +3689,7 @@ mod pallet_benchmarks {
         let coldkey: T::AccountId = whitelisted_caller();
         let old_hotkey: T::AccountId = account("old_hotkey", 0, 1);
         let new_hotkey: T::AccountId = account("new_hotkey", 0, 1);
+        let pending_commits = VecDeque::from([(H256::zero(), 0_u64, 0_u64, 0_u64); 10]);
 
         for netuid_raw in 1..=GLOBAL_MAX_SUBNET_COUNT {
             let netuid = NetUid::from(netuid_raw);
@@ -3687,6 +3705,11 @@ mod pallet_benchmarks {
                 netuid,
                 old_hotkey.clone(),
             ));
+            WeightCommits::<T>::insert(
+                NetUidStorageIndex::from(netuid),
+                &old_hotkey,
+                pending_commits.clone(),
+            );
 
             let alpha_amount = AlphaBalance::from(1_000_000_u64);
             SubnetAlphaOut::<T>::insert(netuid, alpha_amount * 2.into());
@@ -3735,11 +3758,24 @@ mod pallet_benchmarks {
         #[extrinsic_call]
         _(
             RawOrigin::Signed(coldkey.clone()),
-            old_hotkey,
-            new_hotkey,
+            old_hotkey.clone(),
+            new_hotkey.clone(),
             Some(NetUid::from(1)),
             false,
         );
+
+        for netuid_raw in 1..=GLOBAL_MAX_SUBNET_COUNT {
+            let index = NetUidStorageIndex::from(NetUid::from(netuid_raw));
+            if netuid_raw == 1 {
+                assert!(!WeightCommits::<T>::contains_key(index, &old_hotkey));
+            } else {
+                assert_eq!(
+                    WeightCommits::<T>::get(index, &old_hotkey),
+                    Some(pending_commits.clone()),
+                );
+            }
+            assert!(!WeightCommits::<T>::contains_key(index, &new_hotkey));
+        }
     }
 
     #[benchmark]
@@ -4111,6 +4147,104 @@ mod pallet_benchmarks {
         );
 
         assert_eq!(GammaSpent::<T>::get((netuid, &service, &hotkey)), amount);
+    }
+
+    #[benchmark]
+    fn deposit_gamma() {
+        let netuid = NetUid::from(1);
+        Subtensor::<T>::init_new_network(netuid, 1);
+        let coldkey: T::AccountId = account("gamma_cold", 0, 1);
+        let hotkey: T::AccountId = account("gamma_new", 0, 1);
+        seed_gamma_deposits::<T>(netuid, &coldkey, 0, MAX_GAMMA_DEPOSITS - 1, 1, None);
+        let amount = GammaBalance::from(1_000_000_000_u64);
+        GammaBalances::<T>::insert(netuid, &coldkey, amount);
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(coldkey.clone()),
+            hotkey.clone(),
+            netuid,
+            amount,
+            None,
+        );
+
+        assert!(!GammaBalances::<T>::contains_key(netuid, &coldkey));
+        assert!(GammaDeposits::<T>::contains_key(netuid, &hotkey));
+    }
+
+    #[benchmark]
+    fn withdraw_gamma() {
+        let netuid = NetUid::from(1);
+        Subtensor::<T>::init_new_network(netuid, 1);
+        let coldkey: T::AccountId = account("gamma_cold", 0, 1);
+        let hotkey =
+            seed_gamma_deposits::<T>(netuid, &coldkey, 0, MAX_GAMMA_DEPOSITS, 1_000_000_000, None)
+                .remove(0);
+        GammaBalances::<T>::insert(netuid, &coldkey, GammaBalance::from(1_u64));
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(coldkey.clone()),
+            hotkey.clone(),
+            netuid,
+            GammaBalance::MAX,
+        );
+
+        assert!(!GammaDeposits::<T>::contains_key(netuid, &hotkey));
+        assert_eq!(
+            GammaBalances::<T>::get(netuid, &coldkey),
+            GammaBalance::from(1_000_000_001_u64)
+        );
+    }
+
+    #[benchmark]
+    fn transfer_gamma() {
+        let netuid = NetUid::from(1);
+        Subtensor::<T>::init_new_network(netuid, 1);
+        let coldkey: T::AccountId = account("gamma_cold", 0, 1);
+        let destination: T::AccountId = account("gamma_dest", 0, 1);
+        let from =
+            seed_gamma_deposits::<T>(netuid, &coldkey, 0, MAX_GAMMA_DEPOSITS, 1_000_000_000, None)
+                .remove(0);
+        // Opens a deposit for another coldkey, which holds as many as others may open for it.
+        seed_gamma_deposits::<T>(
+            netuid,
+            &destination,
+            1,
+            MAX_THIRD_PARTY_GAMMA_DEPOSITS - 1,
+            1_000_000_000,
+            None,
+        );
+        // The destination's swap reservation has run out, so the call clears it.
+        let announcer: T::AccountId = account("gamma_announcer", 0, 1);
+        let hash: T::Hash = <T as frame_system::Config>::Hashing::hash_of(&destination);
+        ColdkeySwapAnnouncements::<T>::insert(&announcer, (BlockNumberFor::<T>::zero(), hash));
+        ColdkeySwapDestinationReservations::<T>::insert(&destination, &announcer);
+        ColdkeySwapReservedDestination::<T>::insert(&announcer, &destination);
+        frame_system::Pallet::<T>::set_block_number(
+            ColdkeySwapReannouncementDelay::<T>::get() + 1u32.into(),
+        );
+        let to: T::AccountId = account("gamma_to", 0, 1);
+        let amount = GammaBalance::from(1_000_000_000_u64);
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(coldkey.clone()),
+            destination.clone(),
+            Some(from.clone()),
+            Some(to.clone()),
+            netuid,
+            amount,
+        );
+
+        assert!(!GammaDeposits::<T>::contains_key(netuid, &from));
+        assert_eq!(
+            GammaDeposits::<T>::get(netuid, &to).map(|deposit| deposit.balance),
+            Some(amount)
+        );
+        assert!(!ColdkeySwapDestinationReservations::<T>::contains_key(
+            &destination
+        ));
     }
 
     #[benchmark]

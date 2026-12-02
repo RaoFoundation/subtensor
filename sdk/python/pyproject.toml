@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bittensor"
-version = "11.3.7.dev0"
+version = "11.3.8.dev0"
 description = "A lean Python SDK (import bittensor) and CLI (btcli) for the Bittensor chain."
 readme = "README.md"
 requires-python = ">=3.10,<3.15"
@@ -29,6 +29,8 @@ dependencies = [
     # UOS QR rendering for the Polkadot Vault signer (`--signer vault`).
     # Pure Python; SVG output needs no imaging extras.
     "qrcode>=8.0,<9",
+    # OpenAPI specs a service writes in YAML (`bittensor.services`).
+    "pyyaml>=6.0,<7",
 ]
 
 # Former extras, kept as no-ops so `pip install 'bittensor[cli]'` (the old

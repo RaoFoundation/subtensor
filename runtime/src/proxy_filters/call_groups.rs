@@ -528,15 +528,23 @@ call_filter_group!(
     [RuntimeCall::SubtensorModule(SubtensorCall::spend_gamma),]
 );
 
-// Crediting gamma to a deposit at any hotkey, which hands its use to that hotkey; granted only
-// to proxies that may transfer.
+// Crediting gamma to a deposit at any hotkey, which hands its use to that hotkey, or taking it
+// out of one; granted only to proxies that may transfer.
 call_filter_group!(
     GammaCreditCalls,
     [
         RuntimeCall::SubtensorModule(SubtensorCall::mint_gamma),
         RuntimeCall::SubtensorModule(SubtensorCall::mint_gamma_with_stake),
         RuntimeCall::SubtensorModule(SubtensorCall::move_gamma),
+        RuntimeCall::SubtensorModule(SubtensorCall::deposit_gamma),
+        RuntimeCall::SubtensorModule(SubtensorCall::withdraw_gamma),
     ]
+);
+
+// Sending gamma to another coldkey — the gamma analogue of a transfer.
+call_filter_group!(
+    GammaTransferCalls,
+    [RuntimeCall::SubtensorModule(SubtensorCall::transfer_gamma),]
 );
 
 // Weakening or removing the daily limit on what a gamma deposit's hotkey may
@@ -927,6 +935,7 @@ type SubtensorSplitCalls = (
     BasketTradingCalls,
     GammaSpendCalls,
     GammaCreditCalls,
+    GammaTransferCalls,
     GammaDepositAuthorityCalls,
     ServiceCalls,
     SubnetIdentityCalls,

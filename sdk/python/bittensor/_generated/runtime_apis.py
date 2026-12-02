@@ -98,6 +98,7 @@ class GammaRuntimeApi:
     get_gamma_deposits_for_coldkey = Method('GammaRuntimeApi', 'get_gamma_deposits_for_coldkey')
     sim_mint_gamma = Method('GammaRuntimeApi', 'sim_mint_gamma')
     sim_mint_gamma_with_stake = Method('GammaRuntimeApi', 'sim_mint_gamma_with_stake')
+    get_gamma_balances = Method('GammaRuntimeApi', 'get_gamma_balances')
 
 class GenesisBuilder:
     build_state = Method('GenesisBuilder', 'build_state')
@@ -170,6 +171,7 @@ class SubnetInfoRuntimeApi:
     get_block_emission = Method('SubnetInfoRuntimeApi', 'get_block_emission')
     get_subnet_hyperparams_v3 = Method('SubnetInfoRuntimeApi', 'get_subnet_hyperparams_v3')
     get_subnet_emission_weights = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights')
+    get_subnet_emission_weights_v2 = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights_v2')
 
 class SubnetRegistrationRuntimeApi:
     get_network_registration_cost = Method('SubnetRegistrationRuntimeApi', 'get_network_registration_cost')

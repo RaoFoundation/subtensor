@@ -22,6 +22,7 @@
     },
     "ajv": "8.18.0",
     "brace-expansion": "5.0.12",
+    "cross-spawn": "7.1.2",
     "fast-uri": "3.1.8",
     "js-yaml": "4.3.2",
     "minimatch": "10.2.6",

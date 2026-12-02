@@ -11,7 +11,7 @@ of the positions). Alpha amounts are never summed across subnets.
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+from typing import Any, Optional
 
 from .. import config as cfg
 from .. import wallets
@@ -19,9 +19,10 @@ from .._generated import runtime_apis as api
 from .._generated import storage as st
 from ..balance import Balance
 from ..client import Client
-from ..reads import StakePosition, StakeValuation
+from ..reads import Neuron, StakePosition, StakeValuation
 from ..receiving import account_for_read
-from ..settings import RAO_PER_TAO
+from ..settings import RAO_PER_TAO, U16_MAX
+from ..snapshot import Snapshot
 
 STAKE_VALUE_BASIS = "spot price; excludes slippage/fees of an actual unstake"
 
@@ -333,7 +334,15 @@ def annotate_stake_groups_with_locks(
             group["locked"] = str(locked)
             group["locked_amount"] = locked.amount
             if available is not None:
-                availability_notes.append(f"{locked} locked · {available} free")
+                # Bare amounts: ``stake_list`` shows the subnet's isolated
+                # token symbol on the header line, and a leading RTL unit
+                # before "locked · <available> free" flips auto-direction bidi
+                # lines RTL under UAX #9 P2/P3.
+                bare_locked = str(locked).removeprefix(locked.unit).removesuffix(locked.unit)
+                bare_available = (
+                    str(available).removeprefix(available.unit).removesuffix(available.unit)
+                )
+                availability_notes.append(f"{bare_locked} locked · {bare_available} free")
         if availability_notes:
             group["availability_note"] = " · ".join(availability_notes)
         if notes:
@@ -661,16 +670,19 @@ async def wallet_registration_rows(
     client: Client,
     targets: list[tuple[str, str, list[tuple[str, str]]]],
     netuid: Optional[int] = None,
+    *,
+    view: Optional[Snapshot] = None,
 ) -> list[dict[str, object]]:
     """Every local hotkey and where it is registered, including zero-stake UIDs.
 
     ``targets`` is ``(wallet_name, coldkey_ss58, [(hotkey_name, hotkey_ss58)])``.
     Each wallet also picks up on-chain ``owned_hotkeys`` that are not on disk
     (no local name). When ``netuid`` is set, only that subnet is queried.
+    ``view`` pins the reads to a caller's block (default: the current head).
     """
     if not targets:
         return []
-    view = await client.at()
+    view = await client.at() if view is None else view
     owned_lists = await asyncio.gather(
         *[view.read("owned_hotkeys", coldkey_ss58=ss58) for _, ss58, _ in targets]
     )
@@ -743,6 +755,88 @@ async def wallet_registration_rows(
             )
         rows.append({"wallet": name, "coldkey": coldkey, "hotkeys": hotkeys})
     return rows
+
+
+NEURON_METRIC_FIELDS = (
+    "active",
+    "validator_permit",
+    "stake",
+    "stake_alpha",
+    "emission",
+    "emission_alpha",
+    "incentive",
+    "dividends",
+    "last_update",
+    "blocks_since_update",
+)
+
+
+def neuron_metrics(neuron: Optional[Neuron], netuid: int, block: int) -> dict[str, object]:
+    """One UID's numbers for `btcli overview`; every field None when unknown.
+
+    Stake and emission are alpha on ``netuid`` (emission is per tempo, the
+    last epoch's payout). Incentive and dividends are fractions of 1.
+    ``blocks_since_update`` is None for a UID whose ``last_update`` is 0.
+    """
+    if neuron is None:
+        return dict.fromkeys(NEURON_METRIC_FIELDS)
+    raw = neuron.raw
+    emission = Balance(int(raw.get("emission") or 0), netuid, neuron.total_stake.symbol)
+    return {
+        "active": neuron.active,
+        "validator_permit": neuron.validator_permit,
+        "stake": neuron.total_stake,
+        "stake_alpha": neuron.total_stake.amount,
+        "emission": emission,
+        "emission_alpha": emission.amount,
+        "incentive": int(raw.get("incentive") or 0) / U16_MAX,
+        "dividends": int(raw.get("dividends") or 0) / U16_MAX,
+        "last_update": neuron.last_update,
+        "blocks_since_update": block - neuron.last_update if neuron.last_update else None,
+    }
+
+
+async def wallet_neuron_rows(
+    client: Client,
+    targets: list[tuple[str, str, list[tuple[str, str]]]],
+    netuid: Optional[int] = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """`wallet_registration_rows` with each UID's `neuron_metrics`, at one block.
+
+    The numbers come from one ``neurons`` read per subnet the hotkeys are
+    registered on. A UID whose neuron record is missing, or names another
+    hotkey, keeps its netuid and uid with None metrics rather than borrowing
+    another neuron's numbers. Returns the rows and the block they describe.
+    """
+    view = await client.at()
+    rows: list[dict[str, Any]] = await wallet_registration_rows(
+        client, targets, netuid=netuid, view=view
+    )
+    netuids = sorted(
+        {
+            slot["netuid"]
+            for row in rows
+            for hotkey in row["hotkeys"]
+            for slot in hotkey["registrations"]
+        }
+    )
+    listed = await asyncio.gather(*[view.read("neurons", netuid=n) for n in netuids])
+    by_uid = {(n, record.uid): record for n, records in zip(netuids, listed) for record in records}
+
+    async def with_metrics(hotkey: dict[str, Any]) -> dict[str, Any]:
+        account = await account_for_read(client, hotkey["hotkey"])
+        registrations = []
+        for slot in hotkey["registrations"]:
+            found = by_uid.get((slot["netuid"], slot["uid"]))
+            mine = found if found is not None and found.hotkey == account else None
+            registrations.append({**slot, **neuron_metrics(mine, slot["netuid"], view.block)})
+        return {**hotkey, "registrations": registrations}
+
+    out = []
+    for row in rows:
+        hotkeys = [await with_metrics(hotkey) for hotkey in row["hotkeys"]]
+        out.append({**row, "hotkeys": hotkeys})
+    return out, view.block
 
 
 def _delegation_record(delegation, valuation: StakeValuation) -> dict[str, object]:

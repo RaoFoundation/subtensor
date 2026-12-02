@@ -351,6 +351,8 @@ pub mod pallet {
         RuntimeConfiguration,
         /// Precompile lifecycle and availability registry
         PrecompileRegistry,
+        /// Gamma precompile
+        Gamma,
     }
 
     #[pallet::type_value]
@@ -2760,11 +2762,11 @@ pub mod pallet {
         /// `[burn, recycle, owner, validator, miner]`, each a `u64` share of `u64::MAX`.
         ///
         /// `uids` names the slots to write and `values` their new shares; slots that are
-        /// not named keep their current value (burn and recycle are always zero in v1).
+        /// not named keep their current value, and so do the subnet's gamma shares.
         /// The merged vector must satisfy every rule, each of which has its own error:
-        /// burn = 0, recycle = 0, `0 ≤ owner ≤ 33%` (lease-created subnets `≥ 18%`),
-        /// `validator ≤ 50%`, `miner ≥ 33%`, and the five slots must sum to exactly
-        /// `u64::MAX`.
+        /// `burn + recycle ≤ 33%`, `0 ≤ owner ≤ 33%` (lease-created subnets `≥ 18%`),
+        /// `validator ≤ 50%`, `miner ≥ 33%`, and the five slots and the gamma shares
+        /// must sum to exactly `u64::MAX`.
         ///
         /// Root is paid its baseline share of the subnet's emission (what root earns with
         /// the default validator share and the global `TaoWeight`) off the top of the

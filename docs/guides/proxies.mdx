@@ -52,12 +52,13 @@ Prefer the narrowest type that covers the job:
 * **Any** — everything, including transfers. Avoid: leaking an `Any` proxy is
   exactly as bad as leaking the coldkey.
 * **NonTransfer** — everything *except* balance transfers, stake transfers,
-  coldkey swaps, basket trading, gamma mints, moves, spends and daily spend
-  caps, and `set_service`. Notably it can manage the account's other proxies,
-  which makes it the natural "manager" proxy.
-* **Transfer** — balance transfers and stake transfers (`transfer_stake` /
-  `transfer_stake_and_hotkey`) only.
-  **SmallTransfer** is the same but caps each transfer below 0.5 TAO
+  coldkey swaps, basket trading, gamma mints, moves, deposits, withdrawals,
+  transfers, spends and daily spend caps, and `set_service`. Notably it can
+  manage the account's other proxies, which makes it the natural "manager"
+  proxy.
+* **Transfer** — balance transfers, stake transfers (`transfer_stake` /
+  `transfer_stake_and_hotkey`) and gamma transfers (`transfer_gamma`) only.
+  **SmallTransfer** covers balance and stake transfers, each below 0.5 TAO
   (0.5 alpha for stake transfers).
 * **Staking** — stake add / remove / move / swap / unstake-all and their
   limit variants, plus [`claim_root`](/code/pallets/subtensor/src/macros/dispatches.rs#L1905-L1939)

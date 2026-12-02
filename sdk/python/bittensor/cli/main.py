@@ -48,6 +48,7 @@ from .commands import (
     multisig,
     proxy,
     root,
+    services,
     stake,
     subnets,
     sudo,
@@ -102,6 +103,7 @@ PANEL_ADDITIONAL = "Additional"
 app.add_typer(wallet.app, name="wallet")
 app.add_typer(stake.app, name="stake")
 app.add_typer(gamma.app, name="gamma")
+app.add_typer(services.app, name="service")
 app.add_typer(root.app, name="root")
 app.add_typer(subnets.app, name="subnets")
 app.add_typer(lock.app, name="conviction")
@@ -344,6 +346,12 @@ def main_callback(
         extension_browser=extension_browser,
         extension_bridge_url=extension_bridge_url,
     )
+
+
+# `btcli overview`: every UID the local wallets' hotkeys hold, with its
+# metrics (the v9 `wallet overview` neuron table). Defined with the wallet
+# commands whose wallet selection and registration reads it shares.
+app.command("overview")(wallet.neuron_overview)
 
 
 @app.command("tools", rich_help_panel=PANEL_CHAIN)

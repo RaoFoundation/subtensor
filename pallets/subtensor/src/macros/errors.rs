@@ -423,13 +423,13 @@ mod errors {
         /// each uid names the slot the matching value sets.
         EmissionWeightsLengthMismatch,
         /// `set_subnet_emission_weights`: valid slots are 0 burn, 1 recycle, 2 owner,
-        /// 3 validator, 4 miner. Higher (gamma) slots are reserved and not yet settable.
+        /// 3 validator, 4 miner. Gamma shares are set with `set_subnet_emission_weights_v2`.
         EmissionWeightIndexOutOfRange,
         /// `set_subnet_emission_weights`: each slot may appear at most once per call.
         EmissionWeightIndexDuplicated,
-        /// `set_subnet_emission_weights`: after merging with the current vector the five
-        /// slots must sum to exactly one (`u64::MAX` parts). Renormalize before resubmitting;
-        /// `btcli subnets emission set-value` does this automatically.
+        /// The five slots and the gamma shares must sum to exactly one (`u64::MAX` parts): the
+        /// merged vector and the subnet's shares for `set_subnet_emission_weights`, the split
+        /// given for `_v2`. `btcli subnets emission set-value` renormalizes before submitting.
         EmissionWeightsDoNotSumToOne,
         /// Deprecated: burn may be non-zero; the combined burn+recycle cap is
         /// [`Error::BurnRecycleEmissionAboveMaximum`]. Kept so SCALE error indices stay stable.
@@ -473,7 +473,7 @@ mod errors {
         TaoUsdPriceUnavailable,
         /// Gamma minting is disabled network-wide or on this subnet.
         GammaDisabled,
-        /// The coldkey would hold more than 64 gamma deposits on this subnet.
+        /// The coldkey would exceed 64 gamma deposits on this subnet, or 32 in all if another opens one.
         TooManyGammaDeposits,
         /// The hotkey holds no gamma deposit on this subnet.
         GammaDepositDoesNotExist,
@@ -481,11 +481,12 @@ mod errors {
         GammaDepositNotEmpty,
         /// Deprecated: deposits have no spender. Kept so SCALE error indices stay stable.
         GammaDepositSpenderMismatch,
-        /// A mint named a daily spend cap other than its gamma deposit's.
+        /// A mint or deposit named a daily spend cap other than its gamma deposit's, or a move
+        /// would put gamma under a looser cap than its deposit's.
         GammaDepositDailySpendCapMismatch,
         /// Deprecated: deposits have no spender. Kept so SCALE error indices stay stable.
         NotGammaDepositSpender,
-        /// The gamma deposit's balance is below the amount.
+        /// The gamma deposit's balance, or the coldkey's gamma balance, is below the amount.
         InsufficientGammaBalance,
         /// The amount is above what the gamma deposit's daily spend cap allows now.
         GammaDepositDailySpendCapExceeded,
