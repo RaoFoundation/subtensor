@@ -1,6 +1,6 @@
 ---
 title: Signed requests
-description: Hotkey-signed HTTP requests — the btauth/1 wire format, framework recipes, and cross-language notes.
+description: Hotkey-signed HTTP requests — the btauth/1 wire format, framework recipes, cross-language notes, and btauth/1-evm for payers on another chain.
 ---
 
 Validators and miners talk to each other over plain HTTP; the chain only
@@ -12,7 +12,9 @@ headers, and `verify`, which checks them, with no HTTP server or client
 attached. Bring your own framework; recipes for FastAPI and httpx are below.
 
 Customers of a [subnet service](/docs/guides/services) that accepts `btauth/1`
-sign their requests the same way, with the hotkey of their gamma deposit.
+sign their requests the same way, with the hotkey of their gamma deposit. A
+customer that paid from another chain signs with the wallet that paid:
+see [payers on another chain](#payers-on-another-chain-btauth1-evm).
 
 ```python
 import bittensor as bt
@@ -363,6 +365,186 @@ address. The signature must be exactly:
 
 The Python `bt.http_auth.build_payload(...)` function produces these payload
 bytes directly, for pinning in tests.
+
+## Payers on another chain (btauth/1-evm)
+
+A customer that bought service credits through the
+[canonical rails](/docs/guides/rails) has no hotkey. It paid from an address on
+another chain, and that address is its account at your service. `btauth/1-evm`
+is `btauth/1` for such a payer: the same request, the same freshness and replay
+rules, signed by the payer's wallet. `bittensor.http_auth_evm` is the reference:
+
+```python
+import bittensor as bt
+
+# client: a key that paid on Base (chain id 8453)
+headers = bt.http_auth_evm.sign(
+    private_key, chain_id=8453,
+    method="POST", path="/generate", body=body_bytes,
+    receiver_ss58=service_hotkey,
+)
+
+# server
+caller = bt.http_auth_evm.verify(
+    request_headers, body_bytes,
+    method="POST", path="/generate", self_hotkey_ss58=service_hotkey,
+    eth_call=eth_call,    # your read access to the payer's chain; see below
+)
+caller.payer              # "evm:8453:0x…": the account to debit
+```
+
+### The payer is a chain and an address
+
+The account of a payer is its **credit key**: `evm:<chain id>:0x<address>`. The
+chain id is the EIP-155 id of the chain that the payer paid on (Base is 8453),
+in decimal without leading zeros. The address is 40 lowercase hex digits, with
+no checksum capitals. A credit key has one spelling: refuse any other.
+
+Never key an account by the address alone. One key controls an address on every
+EVM chain, but a contract wallet at an address on one chain says nothing about
+who controls that address on another chain. So `evm:8453:0xabc…` and
+`evm:1:0xabc…` are two accounts, and a credit or a login never crosses from one
+to the other.
+
+Bittensor keeps the same key. The total that you credit from is
+`SubtensorModule.GammaSpentByPayer(netuid, service, payer)`, where the payer is
+`Evm { chain_id, address }`, and the event `GammaSpentV2` names the same payer.
+Read the total at a finalized block and credit its growth, as for a hotkey.
+
+### The wire format
+
+This section is normative.
+
+| Header | Value |
+| --- | --- |
+| `X-Bittensor-Version` | `1` |
+| `X-Bittensor-Scheme` | `evm` |
+| `X-Bittensor-Payer` | the credit key, `evm:<chain id>:0x<address>` |
+| `X-Bittensor-Receiver` | the service's hotkey, ss58 (required) |
+| `X-Bittensor-Nonce` | unix time in **nanoseconds**, decimal string |
+| `X-Bittensor-Signature` | `0x` + lowercase hex signature |
+
+`X-Bittensor-Hotkey` must be absent: a request is a hotkey's or a payer's, not
+both. The wallet signs, with `personal_sign` (EIP-191), the UTF-8 bytes of
+exactly eight lines joined by `\n` (no trailing newline):
+
+```
+btauth/1-evm
+secp256k1
+<HTTP method, uppercase>
+<request target: path plus ?query, exactly as sent>
+<sha256 of the raw body bytes, lowercase hex>
+<nonce, decimal>
+<credit key of the payer>
+<receiver hotkey ss58>
+```
+
+`personal_sign` signs the keccak256 of
+`"\x19Ethereum Signed Message:\n" + <length of the payload in bytes, decimal> + <payload>`.
+The payer line names the chain, so a signature is for one payer on one chain.
+The receiver line stops a service from passing a request on to another service.
+
+Verify in this order. Steps 1 to 3 and 5 are those of `btauth/1`.
+
+1. **Shape**: the headers above are present and parse, and the credit key has
+   its one spelling.
+2. **Receiver**: it is your hotkey. There is no unbound form.
+3. **Freshness**: as for `btauth/1`.
+4. **Signature**, over the digest of the payload that you rebuild from the
+   received method, target and body:
+   1. If the signature is 65 bytes `r‖s‖v` with `v` 27 or 28 and `s` in the
+      lower half of the curve order (EIP-2), recover the signer. If it is the
+      address of the payer, the signature is valid. This needs no chain.
+   2. Else, if the signature ends with the 32 bytes `0x6492…6492`, the payer
+      is a contract wallet that may not be deployed yet (EIP-6492). The bytes
+      before the suffix are the ABI encoding of `(address factory, bytes
+      factoryCalldata, bytes signature)`. In **one** read-only call on the
+      payer's chain, call the factory with its calldata, then ask the wallet
+      as in the next step with the inner signature. The factory's call may
+      fail: the wallet may be deployed already.
+   3. Else the payer is a contract wallet. On the **payer's chain**, call
+      `isValidSignature(bytes32 digest, bytes signature)` on the payer's
+      address (ERC-1271). The signature is valid if the call returns
+      `0x1626ba7e`, padded to 32 bytes, and nothing else.
+5. **Replay**: the pair of credit key and nonce was not accepted before.
+
+Step 4.1 is safe for a contract wallet's address too: nobody holds a key for
+the address of a contract.
+
+### Contract wallets
+
+A Safe, an ERC-4337 account or any other contract wallet can pay through the
+rails and then use your service. The wallet has no key of its own: its owners
+sign, and the wallet's code decides whether a signature is the wallet's. That
+is why step 4.3 asks the wallet, and why it asks on the chain of the credit
+key: the wallet at that address on another chain may have other owners.
+
+What this asks of a service:
+
+- **Read access to the payer's chain.** `eth_call` is a function of yours,
+  `(chain_id, {"to": address, "data": "0x…"}) -> "0x…"`, that runs `eth_call`
+  at the latest block of that chain. Use an endpoint that you trust: its answer
+  decides who the caller is. Without `eth_call`, `verify` accepts keys only.
+- **A wallet answers for its state now.** An owner that the wallet removed no
+  longer signs for it. Do not cache a signature check for longer than you would
+  trust a session.
+- **Ask the chain last.** A request costs you a call to the chain only after
+  its shape, receiver and freshness passed. If a payer has no credit, answer
+  402 before you verify anything on a chain: read `GammaSpentByPayer` first.
+- **One call for a wallet that is not deployed.** The reference runs the
+  factory's call and the question through Multicall3
+  (`0xcA11bde05977b3631167028862bE2a173976CA11`, on Base and nearly every EVM
+  chain), so that the wallet exists for the question and nothing is deployed.
+  Pass `multicall3=` where a chain has it at another address.
+
+A wallet that paid through the portal is deployed: it sent the deposit. The
+EIP-6492 path is for an address that someone else bought credits for before
+its wallet was deployed.
+
+```python
+from bittensor.evm.rpc import EvmRpc
+
+RPC = {8453: EvmRpc("https://mainnet.base.org")}
+
+def eth_call(chain_id: int, call: dict) -> str:
+    return RPC[chain_id].eth_call(call)   # KeyError: a chain that you do not serve
+```
+
+### Golden test vector
+
+Fixtures: the key
+`0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80` (the
+first development key of anvil and hardhat: public, and worth nothing), whose
+address is `0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266`, on chain 8453. The
+receiver, nonce, body and request are those of the
+[vectors above](#golden-test-vectors). The exact signed payload:
+
+```
+btauth/1-evm
+secp256k1
+POST
+/generate?stream=false
+341c57448e531310fbbe83f44cea2a5e838bd9e8a6b82b269f01d0dbbc23c3cc
+1752076800000000000
+evm:8453:0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266
+5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty
+```
+
+The digest that `personal_sign` signs:
+
+```
+0x5967fab4a9253a9664a620f388ff295736f30dd020ed7efa2e01ca3c998cf677
+```
+
+A key's signature is deterministic (RFC 6979), so the bytes are pinned:
+
+```
+0xe31790a2442dc2a5ed5434a388becf3074106313bb00cd490a7654e5194243283d783c7bedb2f24b8f019f9036ec60ede3b9a9c6676c6b5f30f9cdb29f8dc1441c
+```
+
+`bt.http_auth_evm.build_payload(...)` and `bt.http_auth_evm.digest(...)`
+produce these bytes, and `bt.http_auth_evm.verify_signature(...)` is step 4
+alone, for a service that has its own HTTP layer.
 
 ## Accepting legacy (v10 SDK) callers
 

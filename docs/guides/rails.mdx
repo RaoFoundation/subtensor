@@ -18,7 +18,9 @@ USDC  <->  tUSD  <->  TAO  <->  subnet alpha  ->  service credits
 - **Canonical TAO** and each subnet's **alpha token** are tokens on the other chain.
   An alpha token does not rebase. One token is worth more alpha as its stake earns.
 - **Credits** are [gamma](/docs/guides/gamma), spent at a [service](/docs/guides/services)
-  for an Ethereum address when they are bought.
+  for the payer when they are bought. The payer is an address on the chain that it
+  paid on: a wallet with a key, or a contract wallet.
+- Each chain has **limits** in dollars on what its bridges carry.
 
 The [design document](/docs/design/canonical-rails) says how each part works.
 
@@ -53,7 +55,8 @@ the same name.
 ## From another chain
 
 These commands sign with the wallet's EVM key (`btcli evm key new`). The key holds
-the stablecoin and pays the gas on the other chain.
+the stablecoin and pays the gas of its own transactions on the other chain. It pays
+nothing else: the protocol pays to carry an order and its answer between the chains.
 
 Buy a subnet's alpha token, canonical TAO, or credits:
 
@@ -67,9 +70,15 @@ Each command shows the hub's quote first. `--rate-tolerance` is how far below th
 quote the result may fall. If the hub cannot meet that minimum, the vault returns
 the stablecoin in full.
 
-An order also pays a fee in the other chain's coin: the transport's fee to carry the
-order, and the portal's answer fee, which pays for the hub's reply. btcli reads the
-amount from the portal and sends it with the order.
+One deposit is one step for you. For credits, Bittensor turns the stablecoin into
+credit at the service in one transaction: it mints tUSD, buys TAO in the pool, buys
+and burns the subnet's alpha, and spends the gamma at the service for your address.
+Nothing waits in a deposit of yours in between. If one part fails, all of it is
+undone and the stablecoin returns.
+
+A deposit must fit the limits of the chain: see [limits](#limits). The contract
+refuses a deposit that does not fit before it takes the stablecoin, and btcli says
+so first.
 
 Follow the order:
 
@@ -144,6 +153,35 @@ btcli bridge flush --bridge 8453 --message 12 --pay-up-to 0.01
 its account can pay, its order slots, how many messages have not left, and the numbers
 of the deferred ones.
 
+## Limits
+
+Each chain has limits on what its bridges carry, in dollars. The limits start tight
+and Bittensor's root raises them later (`Rails.set_bridge_limits`).
+
+```bash
+btcli bridge limits --bridge 8453              # the limits of Base, and what is left now
+btcli bridge limits --bridge 8453 --netuid 51  # with the hourly rate of subnet 51
+```
+
+| Limit | First value | What it bounds |
+| --- | --- | --- |
+| Least of one deposit | 5 dollars | The protocol pays to carry a deposit. A deposit must be worth carrying. |
+| Most of one message | 2,000 dollars | One deposit, one sale, one payment from Bittensor. |
+| Hourly rate of the chain | 5,000 dollars | All messages of the chain's bridges, for each direction. |
+| Hourly rate of a subnet | 2,000 dollars | The messages that buy or sell the subnet's token or credits, for each direction. |
+| Escrow cap | 50,000 dollars | The stablecoin that the chain's contracts hold for Bittensor. |
+
+An hourly rate is a window: what a message uses of it comes back evenly over one
+hour. Bittensor counts every message in dollars: the stablecoin at its face, and TAO
+at the higher of the pool's price over time and the oracle's price.
+
+Bittensor enforces the limits on every message. A deposit or a sale that does not
+fit is refunded in full. A payment from Bittensor that does not fit fails, and nothing
+moves. The contract on the other chain keeps a copy of the limits and refuses a
+deposit that does not fit before it takes the stablecoin. The contract also has a
+ceiling of its own that only its owner can move: no message from Bittensor raises a
+limit above it.
+
 ## Order slots
 
 The contract on the other chain takes an order only if it holds an order slot. A slot
@@ -212,14 +250,27 @@ async with bt.Client() as client:
 ## For a service that takes credits
 
 A credits order burns the subnet's alpha and spends its gamma at your service for the
-buyer's Ethereum address. You can read it in three ways:
+payer. The payer is an address **on the chain that it paid on**: the chain id and the
+address together, `evm:8453:0x…` for Base. Keep one account for each such key. The
+same address on another chain is another payer: a contract wallet at an address on
+one chain says nothing about who controls that address on another.
 
-- the total for an address, which only grows:
-  `btcli query credits-spent --netuid 51 --service-hotkey SERVICE_HOTKEY --payer-address 0xBUYER`;
-- the event `SubtensorModule.GammaSpentV2`, with the payer, the origin chain and the
-  order's number;
+You can read a purchase in three ways:
+
+- the total for a payer, which only grows:
+  `btcli query credits-spent --netuid 51 --service-hotkey SERVICE_HOTKEY --chain-id 8453 --payer-address 0xBUYER`;
+- the event `SubtensorModule.GammaSpentV2`, with the payer (chain id and address),
+  the origin chain and the order's number;
 - the event `CreditsPurchased` of the gateway contract on Bittensor's EVM, indexed by
   the buyer's address, the netuid and your service.
 
-Credit the buyer from finalized blocks. Use the total to check that you missed no
+Credit the payer from finalized blocks. Use the total to check that you missed no
 event.
+
+A spend by a hotkey still emits `GammaSpent`, and now also `GammaSpentV2` with the
+hotkey as the payer. Credit a hotkey from one of the two, not from both.
+
+The payer then signs its requests to you with the wallet that paid. See
+[payers on another chain](/docs/guides/signed-requests#payers-on-another-chain-btauth1-evm)
+for the request format, how to verify a key, and how to verify a contract wallet
+(ERC-1271 on the payer's chain, and EIP-6492 for a wallet that is not deployed yet).
