@@ -11,7 +11,7 @@ use sp_core::H160;
 use sp_runtime::{DispatchError, Vec};
 use subtensor_macros::freeze_struct;
 
-use crate::{AlphaBalance, GammaBalance, NetUid, TaoBalance};
+use crate::{AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance};
 
 /// Identifies an approved bridge: one portal contract on one origin chain.
 pub type BridgeId = u32;
@@ -45,7 +45,24 @@ pub enum OriginChain {
     Svm(u32),
 }
 
-/// Who paid: the credential a service credits and later authenticates.
+impl OriginChain {
+    /// The EIP-155 id of the chain, if it is an EVM chain other than Bittensor's own.
+    pub const fn evm_chain_id(self) -> Option<u64> {
+        match self {
+            Self::Evm(chain_id) => Some(chain_id),
+            Self::Bittensor | Self::BittensorEvm | Self::Svm(_) => None,
+        }
+    }
+}
+
+/// Who paid: the identity a service credits and later authenticates.
+///
+/// An identity on another chain is the chain together with the address there, never the
+/// address alone. One key controls an externally owned address on every EVM chain, but a
+/// contract wallet at an address on one chain says nothing about who controls that address
+/// on another. So the same 20 bytes on two chains are two payers.
+///
+/// The codec indices 2 and 3 are kept for the payers of chains that are not EVM chains.
 #[non_exhaustive]
 #[derive(
     Clone,
@@ -62,15 +79,10 @@ pub enum Payer<AccountId> {
     /// A Bittensor hotkey.
     #[codec(index = 0)]
     Ss58(AccountId),
-    /// A 20-byte Ethereum-style address. One key controls it on every EVM chain.
+    /// An address on an EVM chain other than Bittensor's own: the chain's EIP-155 id (Base
+    /// is 8453) and the 20 bytes. An externally owned account or a contract wallet.
     #[codec(index = 1)]
-    Evm(H160),
-    /// A 32-byte ed25519 public key (Solana and other ed25519 chains).
-    #[codec(index = 2)]
-    Ed25519([u8; 32]),
-    /// A 33-byte compressed secp256k1 public key (Cosmos-style accounts).
-    #[codec(index = 3)]
-    Cosmos([u8; 33]),
+    Evm { chain_id: u64, address: H160 },
 }
 
 /// Who submitted a spend on Bittensor.
@@ -100,6 +112,100 @@ pub enum SpenderKind {
     /// A multisig or proxy held the deposit.
     #[codec(index = 3)]
     Multisig,
+}
+
+/// The way a message goes between the hub and a chain.
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub enum Direction {
+    /// From the chain to the hub: an order of a portal.
+    #[codec(index = 0)]
+    Inbound,
+    /// From the hub to the chain: what the hub tells a portal to pay or to mint.
+    #[codec(index = 1)]
+    Outbound,
+}
+
+/// The limits on what the bridges of one chain carry, in dollars with 9 decimals.
+///
+/// The hub counts every message in dollars: the stablecoin and tUSD at their face, and TAO
+/// at the price of the canonical pool. A rate is what a window of one hour admits: what a
+/// message uses of it is given back evenly over the hour.
+#[freeze_struct("a82a294278862583")]
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct ChainLimits {
+    /// The most that may be in escrow for the chain: the stablecoin that the chain's
+    /// portals hold for the hub. A deposit that would raise it above this is refunded.
+    pub escrow_cap: TusdBalance,
+    /// The most that one message carries.
+    pub per_message: TusdBalance,
+    /// The hourly rate of the chain, for each direction.
+    pub chain_hourly: TusdBalance,
+    /// The hourly rate of each subnet on the chain, for each direction, unless the subnet
+    /// has a rate of its own there.
+    pub netuid_hourly: TusdBalance,
+    /// The least of the stablecoin that one deposit locks. The protocol pays to carry a
+    /// deposit and its answer, so a deposit must be worth carrying.
+    pub min_deposit: TusdBalance,
+}
+
+impl ChainLimits {
+    /// The limits of a chain until the admin sets others: an escrow of 50,000 dollars,
+    /// 2,000 dollars a message, 5,000 dollars an hour for the chain, 2,000 dollars an
+    /// hour for each subnet, and deposits of five dollars or more.
+    pub const PHASE_ONE: Self = Self {
+        escrow_cap: TusdBalance::new(50_000_000_000_000),
+        per_message: TusdBalance::new(2_000_000_000_000),
+        chain_hourly: TusdBalance::new(5_000_000_000_000),
+        netuid_hourly: TusdBalance::new(2_000_000_000_000),
+        min_deposit: TusdBalance::new(5_000_000_000),
+    };
+}
+
+/// Where a bridge delivers on another chain what an account locked on Bittensor.
+///
+/// Reserved for lock-and-mint, which no runtime carries out yet.
+#[non_exhaustive]
+#[derive(
+    Clone,
+    Copy,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub enum BridgeRecipient {
+    /// An address on an EVM chain.
+    #[codec(index = 0)]
+    Evm(H160),
+    /// An account on an SVM chain.
+    #[codec(index = 1)]
+    Svm([u8; 32]),
 }
 
 /// A payment that a bridge relays: who paid, on which chain, and the bridge's sequence number
@@ -292,12 +398,34 @@ impl RateWindow {
             updated_at: now,
         }
     }
+
+    /// The same consumption at `now` under terms that changed at some block since
+    /// `updated_at`, for a window that is brought up to date only when it is used.
+    ///
+    /// What was consumed is given back at the slower of the two rates for the whole of
+    /// that time. So the window never admits more than the old terms or the new ones
+    /// allow, whenever the change was: lower terms hold from the block that set them.
+    pub fn under_new_terms(&self, now: u32, limit: u64, period: u32) -> Self {
+        let refilled_slowly = Self {
+            limit,
+            period,
+            ..*self
+        }
+        .used_at(now);
+        Self {
+            limit,
+            period,
+            used: self.used_at(now).max(refilled_slowly),
+            updated_at: now,
+        }
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::Token;
 
     #[test]
     fn window_consumes_up_to_its_limit() {
@@ -365,15 +493,53 @@ mod tests {
     }
 
     #[test]
+    fn new_terms_give_back_at_the_slower_rate() {
+        let mut window = RateWindow::new(1_000, 100);
+        assert!(window.try_consume(0, 800));
+
+        // The terms fell to 500 at block 0, and the window is first used again later. It
+        // gives back five a block from block 0 on, not ten.
+        assert_eq!(window.under_new_terms(0, 500, 100).available_at(0), 0);
+        assert_eq!(window.under_new_terms(60, 500, 100).used, 500);
+        assert_eq!(window.under_new_terms(60, 500, 100).available_at(60), 0);
+        assert_eq!(window.under_new_terms(100, 500, 100).available_at(100), 200);
+
+        // The terms rose: what was consumed is given back at the old rate until the
+        // window is used, and the higher limit holds at once.
+        let raised = window.under_new_terms(10, 5_000, 100);
+        assert_eq!(raised.used, 700);
+        assert_eq!(raised.available_at(10), 4_300);
+
+        // The same terms change nothing, and a window that was never used is full.
+        assert_eq!(
+            window.under_new_terms(30, 1_000, 100).used,
+            window.used_at(30)
+        );
+        assert_eq!(
+            RateWindow::default()
+                .under_new_terms(7, 300, 100)
+                .available_at(7),
+            300
+        );
+    }
+
+    #[test]
     fn codec_indices_are_pinned() {
         assert_eq!(OriginChain::Bittensor.encode(), vec![0]);
         assert_eq!(OriginChain::BittensorEvm.encode(), vec![1]);
         assert_eq!(OriginChain::Evm(8453).encode()[0], 2);
         assert_eq!(OriginChain::Svm(1).encode()[0], 3);
         assert_eq!(Payer::<u64>::Ss58(1).encode()[0], 0);
-        assert_eq!(Payer::<u64>::Evm(H160::zero()).encode()[0], 1);
-        assert_eq!(Payer::<u64>::Ed25519([0; 32]).encode()[0], 2);
-        assert_eq!(Payer::<u64>::Cosmos([0; 33]).encode()[0], 3);
+        // The chain comes first in a payer on an EVM chain: 8 bytes, then the 20 of the
+        // address.
+        let payer = Payer::<u64>::Evm {
+            chain_id: 8453,
+            address: H160::repeat_byte(0xAB),
+        };
+        assert_eq!(
+            payer.encode(),
+            [&[1][..], &8453u64.to_le_bytes(), &[0xAB; 20]].concat()
+        );
         assert_eq!(SpenderKind::Hotkey.encode(), vec![0]);
         assert_eq!(
             SpenderKind::Bridge {
@@ -386,5 +552,36 @@ mod tests {
         assert_eq!(SpenderKind::Multisig.encode(), vec![3]);
         assert_eq!(StableAsset::Usdc.encode(), vec![0]);
         assert_eq!(StableAsset::Usdt.encode(), vec![1]);
+        assert_eq!(Direction::Inbound.encode(), vec![0]);
+        assert_eq!(Direction::Outbound.encode(), vec![1]);
+        assert_eq!(BridgeRecipient::Evm(H160::zero()).encode()[0], 0);
+        assert_eq!(BridgeRecipient::Svm([0; 32]).encode()[0], 1);
+    }
+
+    #[test]
+    fn the_first_limits_of_a_chain_are_the_tight_ones() {
+        const DOLLAR: u64 = 1_000_000_000;
+        let limits = ChainLimits::PHASE_ONE;
+        assert_eq!(limits.escrow_cap.to_u64(), 50_000 * DOLLAR);
+        assert_eq!(limits.per_message.to_u64(), 2_000 * DOLLAR);
+        assert_eq!(limits.chain_hourly.to_u64(), 5_000 * DOLLAR);
+        assert_eq!(limits.netuid_hourly.to_u64(), 2_000 * DOLLAR);
+        assert_eq!(limits.min_deposit.to_u64(), 5 * DOLLAR);
+    }
+
+    #[test]
+    fn the_same_address_on_two_chains_is_two_payers() {
+        let address = H160::repeat_byte(0xAB);
+        let on = |chain_id| Payer::<u64>::Evm { chain_id, address };
+        assert_ne!(on(8453), on(1));
+        assert_ne!(on(8453).encode(), on(1).encode());
+        assert_eq!(OriginChain::Evm(8453).evm_chain_id(), Some(8453));
+        for chain in [
+            OriginChain::Bittensor,
+            OriginChain::BittensorEvm,
+            OriginChain::Svm(8453),
+        ] {
+            assert_eq!(chain.evm_chain_id(), None);
+        }
     }
 }
