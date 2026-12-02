@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from rich.text import Text
 from typer.testing import CliRunner
 
 from bittensor import Client, http_auth, services, wallets
@@ -2708,7 +2709,8 @@ class TestCli:
         }
         cli.pages[SPEC_URL] = optional
         twice = invoke(*call, "tier", "--out", "--unsigned", "--out", str(tmp_path / "out"))
-        assert twice.exit_code == 2 and "--unsigned was taken as the value" in twice.output
+        plain = " ".join(Text.from_ansi(twice.output).plain.replace("│", " ").split())
+        assert twice.exit_code == 2 and "--unsigned was taken as the value" in plain
         assert not [sent for sent in cli.sent if "/api/v1/" in sent[1]]
 
     def test_btcli_options_and_inputs_never_clash(self, cli):
