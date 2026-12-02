@@ -905,6 +905,46 @@ mod tests {
     }
 
     #[test]
+    fn a_move_under_a_looser_cap_and_a_transfer_to_the_caller_are_refused() {
+        new_test_ext().execute_with(|| {
+            gamma_subnet();
+            let caller = addr_from_index(0x600d);
+            let coldkey = mapped_account(caller);
+            let (capped, uncapped) = (key(0x6e), key(0x6f));
+            fund_account(&coldkey, 10 * TAO);
+            call(caller, mint(&capped, TAO, Some(TAO)));
+            call(caller, mint(&uncapped, TAO, None));
+            let held = deposit(&capped).unwrap().balance.to_u64();
+
+            refused(
+                caller,
+                encode_with_selector(
+                    selector_u32("moveGamma(bytes32,bytes32,uint16,uint64)"),
+                    (h256(&capped), h256(&uncapped), NETUID_U16, u64::MAX),
+                ),
+                "GammaDepositDailySpendCapMismatch",
+            );
+            refused(
+                caller,
+                encode_with_selector(
+                    selector_u32("transferGamma(bytes32,bool,bytes32,bool,bytes32,uint16,uint64)"),
+                    (
+                        h256(&coldkey),
+                        true,
+                        h256(&capped),
+                        false,
+                        h256(&uncapped),
+                        NETUID_U16,
+                        held,
+                    ),
+                ),
+                "InvalidValue",
+            );
+            assert_eq!(deposit(&capped).unwrap().balance.to_u64(), held);
+        });
+    }
+
+    #[test]
     fn views_read_deposits_balances_and_report_missing_state() {
         new_test_ext().execute_with(|| {
             gamma_subnet();
