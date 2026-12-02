@@ -334,7 +334,15 @@ def annotate_stake_groups_with_locks(
             group["locked"] = str(locked)
             group["locked_amount"] = locked.amount
             if available is not None:
-                availability_notes.append(f"{locked} locked · {available} free")
+                # Bare amounts: ``stake_list`` shows the subnet's isolated
+                # token symbol on the header line, and a leading RTL unit
+                # before "locked · <available> free" flips auto-direction bidi
+                # lines RTL under UAX #9 P2/P3.
+                bare_locked = str(locked).removeprefix(locked.unit).removesuffix(locked.unit)
+                bare_available = (
+                    str(available).removeprefix(available.unit).removesuffix(available.unit)
+                )
+                availability_notes.append(f"{bare_locked} locked · {bare_available} free")
         if availability_notes:
             group["availability_note"] = " · ".join(availability_notes)
         if notes:

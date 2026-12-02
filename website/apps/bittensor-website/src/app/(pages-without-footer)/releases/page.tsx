@@ -25,10 +25,10 @@ const releases: Release[] = [
   {
     tag: 'v498',
     date: 'Proposed',
-    title: 'Runtime Version Bump',
+    title: 'Hotkey Swaps and Python SDK',
     summary:
-      'Raises the runtime spec to 498 without changing calls or parameters relative to V497. ' +
-      'Refresh metadata and rebuild signing payloads after activation.',
+      'Raises the runtime spec to 498 and discards unrevealable weight commits after hotkey swaps. ' +
+      'Python SDK 11.3.8 adds btcli overview and fixes RTL subnet symbol terminal rendering.',
     href: '/releases/v498-upgrade',
   },
   {
