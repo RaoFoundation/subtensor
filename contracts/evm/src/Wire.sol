@@ -15,6 +15,8 @@ library Wire {
     uint8 internal constant ASSET_STABLE = 0;
     uint8 internal constant ASSET_TAO = 1;
     uint8 internal constant ASSET_ALPHA = 2;
+    /// @notice The token of a validator basket. The netuid field carries the basket's id.
+    uint8 internal constant ASSET_BASKET = 3;
 
     /// @notice What an order asks for.
     uint8 internal constant TO_STABLE = 0;
@@ -23,6 +25,10 @@ library Wire {
     uint8 internal constant TO_CREDITS = 3;
     uint8 internal constant TO_NATIVE_TUSD = 4;
     uint8 internal constant TO_NATIVE_TAO = 5;
+    /// @notice The product "Basket": the token of a validator basket, minted on this
+    /// chain. An order with this destination is the message that buys a basket. The
+    /// netuid field carries the basket's id.
+    uint8 internal constant TO_BASKET = 6;
 
     /// @notice The kinds of message the hub sends.
     uint8 internal constant KIND_CREDIT = 1;
@@ -33,13 +39,17 @@ library Wire {
     /// @notice Reserved for wrapped gamma (lock-and-mint). The hub sends no such message,
     /// and a portal refuses one.
     uint8 internal constant KIND_MINT_GAMMA = 6;
+    /// @notice Creates the token of a validator basket. Laid out as `KIND_REGISTER_TOKEN`,
+    /// with the basket's id in the place of the netuid.
+    uint8 internal constant KIND_REGISTER_BASKET = 7;
 
     /// @notice What a payer wants for what it pays.
     /// @param kind One of the `TO_` constants.
-    /// @param netuid The subnet of an alpha token or of credits, else 0.
-    /// @param recipient `TO_STABLE`, `TO_TAO`, `TO_ALPHA`: an address on this chain,
-    /// left-padded. `TO_CREDITS`: the service's account on Bittensor. `TO_NATIVE_*`: an
-    /// account on Bittensor.
+    /// @param netuid The subnet of an alpha token or of credits, the id of a basket,
+    /// else 0.
+    /// @param recipient `TO_STABLE`, `TO_TAO`, `TO_ALPHA`, `TO_BASKET`: an address on this
+    /// chain, left-padded. `TO_CREDITS`: the service's account on Bittensor.
+    /// `TO_NATIVE_*`: an account on Bittensor.
     /// @param beneficiary `TO_CREDITS`: the address the credits are for, else 0.
     struct Destination {
         uint8 kind;
@@ -85,7 +95,8 @@ library Wire {
         uint64 orderLimit;
     }
 
-    /// @notice The hub tells the portal to create the alpha token of `netuid`.
+    /// @notice The hub tells the portal to create the alpha token of `netuid`, or with
+    /// `KIND_REGISTER_BASKET` the token of the validator basket whose id `netuid` is.
     /// @param token The address the hub's registry lists for it.
     struct RegisterToken {
         uint64 nonce;
@@ -104,12 +115,14 @@ library Wire {
     /// @param netuidHourly The hourly rate of each subnet, for each direction, unless the
     /// subnet has a rate of its own.
     /// @param minDeposit The least of the stablecoin that one deposit locks.
+    /// @param basketHourly The hourly rate of each validator basket, for each direction.
     struct Limits {
         uint64 escrowCap;
         uint64 perMessage;
         uint64 chainHourly;
         uint64 netuidHourly;
         uint64 minDeposit;
+        uint64 basketHourly;
     }
 
     /// @notice The hub tells the portal the limits of its chain.
@@ -143,13 +156,14 @@ library Wire {
     /// nothing can be paid to the zero address. An order to the zero address would settle on
     /// the hub and then never pay out: a token cannot be minted to it.
     function check(Destination calldata destination) internal pure {
-        bool isAddress = destination.kind <= TO_ALPHA;
-        if (destination.kind > TO_NATIVE_TAO) revert UnknownDestination(destination.kind);
+        bool isAddress = destination.kind <= TO_ALPHA || destination.kind == TO_BASKET;
+        if (destination.kind > TO_BASKET) revert UnknownDestination(destination.kind);
         if (destination.recipient == bytes32(0)) revert NoRecipient();
         if (isAddress && uint256(destination.recipient) >> 160 != 0) {
             revert NotAnAddress(destination.recipient);
         }
-        bool hasNetuid = destination.kind == TO_ALPHA || destination.kind == TO_CREDITS;
+        bool hasNetuid = destination.kind == TO_ALPHA || destination.kind == TO_CREDITS
+            || destination.kind == TO_BASKET;
         if (!hasNetuid && destination.netuid != 0) revert UnusedField();
         if (destination.kind == TO_CREDITS) {
             if (destination.beneficiary == address(0)) revert NoRecipient();
@@ -197,7 +211,7 @@ library Wire {
     }
 
     /// @dev Structs of static fields: the kind and the update decode what the hub wrote
-    /// as eight words.
+    /// as nine words.
     function decodeLimits(bytes calldata body) internal pure returns (LimitsUpdate memory update) {
         (, update) = abi.decode(body, (uint8, LimitsUpdate));
     }

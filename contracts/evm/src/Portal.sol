@@ -24,13 +24,15 @@ import {
 } from "./interfaces/IMessageRecipient.sol";
 import {IPortal} from "./interfaces/IPortal.sol";
 import {AlphaToken} from "./tokens/AlphaToken.sol";
+import {BasketToken} from "./tokens/BasketToken.sol";
 import {CanonicalTao} from "./tokens/CanonicalTao.sol";
 import {TokenDeployer} from "./tokens/TokenDeployer.sol";
 
 /// @title The portal of the canonical rails on one chain.
 /// @notice It turns what a payer locked in the vault or burned of a canonical token into an
 /// order for the hub on Bittensor, and it carries out what the hub answers: release the
-/// stablecoin, mint a canonical token, create a subnet's alpha token.
+/// stablecoin, mint a canonical token, create a subnet's alpha token or the token of a
+/// validator basket.
 ///
 /// The portal holds no stablecoin and no tokens, and takes no approvals. Payers deposit at
 /// the vault and sell at the tokens, which are not upgradeable. What an upgrade of the
@@ -48,8 +50,8 @@ import {TokenDeployer} from "./tokens/TokenDeployer.sol";
 /// transaction. A payer can be any account: a wallet with a key, or a contract.
 ///
 /// A deposit of the stablecoin must fit the limits of this chain, in dollars: the least
-/// and the most of one deposit, an hourly rate for the chain and for each subnet, and a
-/// cap on what this portal holds in escrow. The limits are the hub's: the hub's admin sets
+/// and the most of one deposit, an hourly rate for the chain, for each subnet and for
+/// each validator basket, and a cap on what this portal holds in escrow. The limits are the hub's: the hub's admin sets
 /// them, the hub enforces them on every message, and it sends each portal a copy
 /// (`hubLimits`). The portal applies its copy before the vault takes the funds, so that a
 /// deposit that the hub would refund is not taken at all. It applies no limit above its
@@ -92,6 +94,7 @@ contract Portal is
         uint64 perMessage;
         uint64 chainHourly;
         uint64 netuidHourly;
+        uint64 basketHourly;
     }
 
     /// @notice The hourly rate of a subnet, where the hub gave it one of its own.
@@ -180,6 +183,16 @@ contract Portal is
     /// Nothing sets it in this version.
     mapping(uint16 netuid => address) public wrappedGamma;
 
+    /// @notice The token of each validator basket that has one, by the basket's id.
+    mapping(uint16 basket => BasketToken) public basketTokens;
+    /// @dev The id of each basket token's basket, plus one. Zero for any other address.
+    mapping(address token => uint256) private _basketPlusOne;
+    /// @dev What deposits that name a basket have used of its hourly rate, in dollars.
+    mapping(uint16 basket => RateLimit.Window) private _basketDeposits;
+    /// @dev For a deposit that names a basket: the basket's id plus one, by the order's
+    /// nonce. As `_depositSubnetPlusOne`.
+    mapping(uint64 order => uint256) private _depositBasketPlusOne;
+
     event OrderSent(
         uint64 indexed nonce,
         address indexed payer,
@@ -205,6 +218,7 @@ contract Portal is
         bool refund
     );
     event TokenCreated(uint16 indexed netuid, address token, string name, string symbol);
+    event BasketTokenCreated(uint16 indexed basket, address token, string name, string symbol);
     /// @notice The hub's registry lists another address for a token than the one it has.
     event RegistryMismatch(uint16 indexed netuid, address listed, address token);
     event GatewaySet(bytes32 gateway);
@@ -236,6 +250,8 @@ contract Portal is
     error UnknownAsset(uint8 asset);
     error NoSuchToken(uint16 netuid);
     error TokenExists(uint16 netuid);
+    error NoSuchBasket(uint16 basket);
+    error BasketExists(uint16 basket);
     error AmountTooSmall();
     error SameAsset();
     error UnsupportedDecimals(uint8 decimals);
@@ -294,13 +310,14 @@ contract Portal is
         vault = vault_;
         // The limits that every chain starts with on the hub (`ChainLimits::PHASE_ONE`):
         // 50,000 dollars in escrow, 2,000 a message, 5,000 an hour for the chain, 2,000
-        // an hour for a subnet, and deposits of five dollars or more.
+        // an hour for a subnet and for a basket, and deposits of five dollars or more.
         hubLimits = Wire.Limits({
             escrowCap: 50_000e9,
             perMessage: 2_000e9,
             chainHourly: 5_000e9,
             netuidHourly: 2_000e9,
-            minDeposit: 5e9
+            minDeposit: 5e9,
+            basketHourly: 2_000e9
         });
         ceiling = ceiling_;
         emit CeilingSet(ceiling_);
@@ -342,10 +359,16 @@ contract Portal is
             return _send(payer, Wire.ASSET_TAO, 0, amount, destination, minOut, deadline);
         }
         uint256 netuidPlusOne = _netuidPlusOne[msg.sender];
-        if (netuidPlusOne == 0) revert NotACanonicalToken(msg.sender);
+        if (netuidPlusOne != 0) {
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint16 netuid = uint16(netuidPlusOne - 1);
+            return _send(payer, Wire.ASSET_ALPHA, netuid, amount, destination, minOut, deadline);
+        }
+        uint256 basketPlusOne = _basketPlusOne[msg.sender];
+        if (basketPlusOne == 0) revert NotACanonicalToken(msg.sender);
         // forge-lint: disable-next-line(unsafe-typecast)
-        uint16 netuid = uint16(netuidPlusOne - 1);
-        return _send(payer, Wire.ASSET_ALPHA, netuid, amount, destination, minOut, deadline);
+        uint16 basket = uint16(basketPlusOne - 1);
+        return _send(payer, Wire.ASSET_BASKET, basket, amount, destination, minOut, deadline);
     }
 
     /// @dev Counts a deposit of `amount` dollars, which is `stableAmount` of the
@@ -366,6 +389,11 @@ contract Portal is
                 netuidHourly(destination.netuid), LIMIT_PERIOD, amount
             );
             _depositSubnetPlusOne[nextOrder] = uint256(destination.netuid) + 1;
+        } else if (destination.kind == Wire.TO_BASKET) {
+            _basketDeposits[destination.netuid].consumeUnder(
+                current.basketHourly, LIMIT_PERIOD, amount
+            );
+            _depositBasketPlusOne[nextOrder] = uint256(destination.netuid) + 1;
         }
     }
 
@@ -384,6 +412,7 @@ contract Portal is
         if (current.perMessage > top.perMessage) current.perMessage = top.perMessage;
         if (current.chainHourly > top.chainHourly) current.chainHourly = top.chainHourly;
         if (current.netuidHourly > top.netuidHourly) current.netuidHourly = top.netuidHourly;
+        if (current.basketHourly > top.basketHourly) current.basketHourly = top.basketHourly;
     }
 
     /// @notice The hourly rate that this portal applies to `netuid` now: the subnet's own
@@ -414,6 +443,11 @@ contract Portal is
         if (_namesSubnet(destination.kind)) {
             room = _subnetDeposits[destination.netuid].availableUnder(
                 netuidHourly(destination.netuid), LIMIT_PERIOD, block.timestamp
+            );
+            if (room < most) most = room;
+        } else if (destination.kind == Wire.TO_BASKET) {
+            room = _basketDeposits[destination.netuid].availableUnder(
+                current.basketHourly, LIMIT_PERIOD, block.timestamp
             );
             if (room < most) most = room;
         }
@@ -447,12 +481,8 @@ contract Portal is
     ) private returns (uint64 nonce) {
         if (amount == 0) revert AmountTooSmall();
         Wire.check(destination);
-        // The first three destinations are the three assets. The hub would refund an order
-        // that asks for what it pays with.
-        if (
-            destination.kind == source
-                && (source != Wire.ASSET_ALPHA || destination.netuid == sourceNetuid)
-        ) revert SameAsset();
+        // The hub would refund an order that asks for what it pays with.
+        if (_isAsset(destination, source, sourceNetuid)) revert SameAsset();
         // The order uses a slot: it is below the order limit, so the hub has set aside
         // what its answer needs. Without one the whole call reverts, and the vault or the
         // token takes nothing.
@@ -482,6 +512,19 @@ contract Portal is
         emit OrderSent(
             nonce, payer, source, sourceNetuid, amount, destination, minOut, deadline, messageId
         );
+    }
+
+    /// @dev Whether `destination` is the asset `source`, of the subnet or the basket
+    /// `sourceNetuid` if it is the token of one.
+    function _isAsset(Wire.Destination calldata destination, uint8 source, uint16 sourceNetuid)
+        private
+        pure
+        returns (bool)
+    {
+        if (source == Wire.ASSET_STABLE) return destination.kind == Wire.TO_STABLE;
+        if (source == Wire.ASSET_TAO) return destination.kind == Wire.TO_TAO;
+        uint8 same = source == Wire.ASSET_ALPHA ? Wire.TO_ALPHA : Wire.TO_BASKET;
+        return destination.kind == same && destination.netuid == sourceNetuid;
     }
 
     /// @notice Takes the coin that pays the transport for this portal's orders. The
@@ -523,6 +566,8 @@ contract Portal is
             _setLimits(Wire.decodeLimits(body));
         } else if (kind == Wire.KIND_NETUID_LIMIT) {
             _setNetuidLimit(Wire.decodeNetuidLimit(body));
+        } else if (kind == Wire.KIND_REGISTER_BASKET) {
+            _registerBasket(Wire.decodeRegisterToken(body));
         } else if (kind == Wire.KIND_MINT_GAMMA) {
             revert LockAndMintDisabled();
         } else {
@@ -605,6 +650,11 @@ contract Portal is
             // Reverts until the token's registration arrives; the transport tries again.
             if (address(token) == address(0)) revert NoSuchToken(credit.netuid);
             token.mint(credit.to, credit.amount, credit.rate, credit.nonce);
+        } else if (credit.asset == Wire.ASSET_BASKET) {
+            BasketToken token = basketTokens[credit.netuid];
+            // As an alpha token: the credit waits for the token's registration.
+            if (address(token) == address(0)) revert NoSuchBasket(credit.netuid);
+            token.mint(credit.to, credit.amount, credit.rate, credit.nonce);
         } else {
             revert UnknownAsset(credit.asset);
         }
@@ -615,10 +665,17 @@ contract Portal is
     function _giveBack(uint64 order, uint64 amount) private {
         _deposits.restore(amount);
         uint256 subnetPlusOne = _depositSubnetPlusOne[order];
-        if (subnetPlusOne == 0) return;
-        delete _depositSubnetPlusOne[order];
-        // forge-lint: disable-next-line(unsafe-typecast)
-        _subnetDeposits[uint16(subnetPlusOne - 1)].restore(amount);
+        if (subnetPlusOne != 0) {
+            delete _depositSubnetPlusOne[order];
+            // forge-lint: disable-next-line(unsafe-typecast)
+            _subnetDeposits[uint16(subnetPlusOne - 1)].restore(amount);
+        }
+        uint256 basketPlusOne = _depositBasketPlusOne[order];
+        if (basketPlusOne != 0) {
+            delete _depositBasketPlusOne[order];
+            // forge-lint: disable-next-line(unsafe-typecast)
+            _basketDeposits[uint16(basketPlusOne - 1)].restore(amount);
+        }
     }
 
     /// @notice Pays `to` the stablecoin it is owed, as far as the vault's allowance goes
@@ -669,6 +726,31 @@ contract Portal is
     /// @notice The address of the alpha token of `netuid`, whether it exists yet or not.
     function alphaTokenAddress(uint16 netuid) external view returns (address) {
         return TokenDeployer.alphaTokenAddress(netuid);
+    }
+
+    /// @dev As `_registerToken`, for the token of a validator basket. `register.netuid`
+    /// carries the basket's id.
+    function _registerBasket(Wire.RegisterToken memory register) private {
+        _markProcessed(register.nonce);
+        uint16 basket = register.netuid;
+        if (address(basketTokens[basket]) != address(0)) revert BasketExists(basket);
+        // The library is this portal's own code. It creates the token, and the token's
+        // constructor calls nothing.
+        // forge-lint: disable-next-line(reentrancy-no-eth)
+        BasketToken token = TokenDeployer.createBasket(basket);
+        basketTokens[basket] = token;
+        _basketPlusOne[address(token)] = uint256(basket) + 1;
+        emit BasketTokenCreated(basket, address(token), register.name, register.symbol);
+        if (register.token != address(token)) {
+            emit RegistryMismatch(basket, register.token, address(token));
+        }
+        token.initialize(basket, register.name, register.symbol);
+    }
+
+    /// @notice The address of the token of the validator basket `basket`, whether it
+    /// exists yet or not.
+    function basketTokenAddress(uint16 basket) external view returns (address) {
+        return TokenDeployer.basketTokenAddress(basket);
     }
 
     // ---------------------------------------------------------------- owner and guardian

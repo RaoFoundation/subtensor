@@ -101,7 +101,20 @@ contract WireTest is Test {
         hex"000000000000000000000000000000000000000000000000000001d1a94a2000"
         hex"0000000000000000000000000000000000000000000000000000048c27395000"
         hex"000000000000000000000000000000000000000000000000000001d1a94a2000"
-        hex"000000000000000000000000000000000000000000000000000000012a05f200";
+        hex"000000000000000000000000000000000000000000000000000000012a05f200"
+        hex"000000000000000000000000000000000000000000000000000001d1a94a2000";
+
+    /// The registration of the token of basket 7.
+    bytes internal constant REGISTER_BASKET = hex"0000000000000000000000000000000000000000000000000000000000000007"
+        hex"000000000000000000000000000000000000000000000000000000000000000f"
+        hex"0000000000000000000000000000000000000000000000000000000000000007"
+        hex"000000000000000000000000bebebebebebebebebebebebebebebebebebebebe"
+        hex"00000000000000000000000000000000000000000000000000000000000000c0"
+        hex"0000000000000000000000000000000000000000000000000000000000000100"
+        hex"000000000000000000000000000000000000000000000000000000000000001a"
+        hex"42697474656e736f722056616c696461746f72204261736b6574000000000000"
+        hex"0000000000000000000000000000000000000000000000000000000000000004"
+        hex"4245544100000000000000000000000000000000000000000000000000000000";
 
     bytes internal constant NETUID_LIMIT = hex"0000000000000000000000000000000000000000000000000000000000000005"
         hex"000000000000000000000000000000000000000000000000000000000000000e"
@@ -171,7 +184,8 @@ contract WireTest is Test {
         assertEq(update.limits.chainHourly, 5_000e9);
         assertEq(update.limits.netuidHourly, 2_000e9);
         assertEq(update.limits.minDeposit, 5e9);
-        assertEq(LIMITS.length, 256);
+        assertEq(update.limits.basketHourly, 2_000e9);
+        assertEq(LIMITS.length, 288);
     }
 
     function test_TheRateOfASubnetDecodesFromTheBytesTheHubWrites() public view {
@@ -182,6 +196,36 @@ contract WireTest is Test {
         assertEq(update.netuid, 64);
         assertTrue(update.own);
         assertEq(update.hourly, 500e9);
+    }
+
+    function test_TheRegistrationOfABasketDecodesFromTheBytesTheHubWrites() public view {
+        assertEq(wire.kind(REGISTER_BASKET), Wire.KIND_REGISTER_BASKET);
+        // Laid out as the registration of an alpha token: the basket's id is where the
+        // netuid is.
+        Wire.RegisterToken memory register = wire.decodeRegisterToken(REGISTER_BASKET);
+        assertEq(register.nonce, 15);
+        assertEq(register.netuid, 7);
+        assertEq(register.token, 0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe);
+        assertEq(register.name, "Bittensor Validator Basket");
+        assertEq(register.symbol, "BETA");
+    }
+
+    function test_ABasketIsADestinationWithAnAddressAndAnId() public view {
+        address to = 0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB;
+        wire.check(Wire.Destination(Wire.TO_BASKET, 7, bytes32(uint256(uint160(to))), address(0)));
+        wire.check(Wire.Destination(Wire.TO_BASKET, 0, bytes32(uint256(uint160(to))), address(0)));
+    }
+
+    function test_ABasketForNoAddressOrWithABeneficiaryIsRefused() public {
+        vm.expectRevert(Wire.NoRecipient.selector);
+        wire.check(Wire.Destination(Wire.TO_BASKET, 7, bytes32(0), address(0)));
+        bytes32 notAnAddress = keccak256("an account on Bittensor");
+        vm.expectRevert(abi.encodeWithSelector(Wire.NotAnAddress.selector, notAnAddress));
+        wire.check(Wire.Destination(Wire.TO_BASKET, 7, notAnAddress, address(0)));
+        vm.expectRevert(Wire.UnusedField.selector);
+        wire.check(Wire.Destination(Wire.TO_BASKET, 7, bytes32(uint256(1)), address(0xBB)));
+        vm.expectRevert(abi.encodeWithSelector(Wire.UnknownDestination.selector, 7));
+        wire.check(Wire.Destination(7, 0, bytes32(uint256(1)), address(0)));
     }
 
     function test_LimitsThatAreNotWholeDoNotDecode() public {
@@ -234,8 +278,8 @@ contract WireTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Wire.NotAnAddress.selector, wide));
         wire.check(Wire.Destination(Wire.TO_TAO, 0, wide, address(0)));
         // A kind that does not exist.
-        vm.expectRevert(abi.encodeWithSelector(Wire.UnknownDestination.selector, 6));
-        wire.check(Wire.Destination(6, 0, someone, address(0)));
+        vm.expectRevert(abi.encodeWithSelector(Wire.UnknownDestination.selector, 7));
+        wire.check(Wire.Destination(7, 0, someone, address(0)));
         // A netuid or a beneficiary where the destination has none.
         vm.expectRevert(Wire.UnusedField.selector);
         wire.check(Wire.Destination(Wire.TO_TAO, 64, someone, address(0)));
@@ -245,8 +289,9 @@ contract WireTest is Test {
 
     /// The hub would settle such an order, and the spoke could never pay it out.
     function test_NothingIsOrderedForTheZeroAddress() public {
-        for (uint8 kind = Wire.TO_STABLE; kind <= Wire.TO_NATIVE_TAO; ++kind) {
-            uint16 netuid = kind == Wire.TO_ALPHA || kind == Wire.TO_CREDITS ? 64 : 0;
+        for (uint8 kind = Wire.TO_STABLE; kind <= Wire.TO_BASKET; ++kind) {
+            uint16 netuid =
+                kind == Wire.TO_ALPHA || kind == Wire.TO_CREDITS || kind == Wire.TO_BASKET ? 64 : 0;
             address beneficiary = kind == Wire.TO_CREDITS ? address(0xB0B) : address(0);
             vm.expectRevert(Wire.NoRecipient.selector);
             wire.check(Wire.Destination(kind, netuid, bytes32(0), beneficiary));

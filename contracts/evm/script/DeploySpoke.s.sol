@@ -25,10 +25,11 @@ import {MockStable} from "../src/mocks/MockStable.sol";
 /// - `TIMELOCK_DELAY`: seconds. Defaults to 48 hours.
 /// - `RELEASE_LIMIT`, `RELEASE_PERIOD`: the vault's allowance, in the stablecoin's units
 ///   and in seconds.
-/// - `CEILING_ESCROW`, `CEILING_MESSAGE`, `CEILING_CHAIN_HOURLY`, `CEILING_NETUID_HOURLY`:
-///   the portal's hard ceiling, in whole dollars: the most that it lets the hub's limits
-///   be. They have no default: decide them. The hub's limits start at 50,000 dollars in
-///   escrow, 2,000 a message, 5,000 an hour for the chain and 2,000 an hour for a subnet;
+/// - `CEILING_ESCROW`, `CEILING_MESSAGE`, `CEILING_CHAIN_HOURLY`, `CEILING_NETUID_HOURLY`,
+///   `CEILING_BASKET_HOURLY`: the portal's hard ceiling, in whole dollars: the most that
+///   it lets the hub's limits be. They have no default: decide them. The hub's limits
+///   start at 50,000 dollars in escrow, 2,000 a message, 5,000 an hour for the chain and
+///   2,000 an hour for a subnet and for a basket;
 ///   a ceiling at those values means that every raise also waits for this chain's
 ///   timelock.
 /// - `ISM`: the security module that verifies the hub's messages: the rails' own multisig
@@ -114,7 +115,8 @@ contract DeploySpoke is Script {
             escrowCap: _dollars("CEILING_ESCROW"),
             perMessage: _dollars("CEILING_MESSAGE"),
             chainHourly: _dollars("CEILING_CHAIN_HOURLY"),
-            netuidHourly: _dollars("CEILING_NETUID_HOURLY")
+            netuidHourly: _dollars("CEILING_NETUID_HOURLY"),
+            basketHourly: _dollars("CEILING_BASKET_HOURLY")
         });
     }
 

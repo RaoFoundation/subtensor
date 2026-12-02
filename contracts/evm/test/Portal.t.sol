@@ -343,13 +343,13 @@ contract PortalTest is Fixture {
     }
 
     function test_AMessageThePortalDoesNotKnowIsRefused() public {
-        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 7));
-        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(7), uint64(0)));
+        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 8));
+        mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(8), uint64(0)));
         vm.expectRevert(abi.encodeWithSelector(Portal.UnknownMessage.selector, 0));
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, abi.encode(uint8(0), uint64(0)));
-        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownAsset.selector, 3));
+        vm.expectRevert(abi.encodeWithSelector(Portal.UnknownAsset.selector, 4));
         mailbox.deliver(
-            portal, HUB_DOMAIN, GATEWAY, creditBody(0, 3, 0, alice, UNIT, false, 0, false, 0)
+            portal, HUB_DOMAIN, GATEWAY, creditBody(0, 4, 0, alice, UNIT, false, 0, false, 0)
         );
         vm.expectRevert();
         mailbox.deliver(portal, HUB_DOMAIN, GATEWAY, hex"");

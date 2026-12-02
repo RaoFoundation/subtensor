@@ -11,6 +11,7 @@ import {Wire} from "../src/Wire.sol";
 import {IPortal} from "../src/interfaces/IPortal.sol";
 import {MockStable} from "../src/mocks/MockStable.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
+import {BasketToken} from "../src/tokens/BasketToken.sol";
 import {CanonicalTao} from "../src/tokens/CanonicalTao.sol";
 import {MockMailbox} from "./mocks/MockMailbox.sol";
 
@@ -107,7 +108,7 @@ abstract contract Fixture is Test {
 
     /// The hard ceiling the portal is deployed with: above every limit of these tests.
     function initialCeiling() internal pure virtual returns (Portal.Ceiling memory) {
-        return Portal.Ceiling(WIDE, WIDE, WIDE, WIDE);
+        return Portal.Ceiling(WIDE, WIDE, WIDE, WIDE, WIDE);
     }
 
     /// Whether the hub sends wide limits before a test starts. The tests of the limits
@@ -117,7 +118,7 @@ abstract contract Fixture is Test {
     }
 
     function wideLimits() internal pure returns (Wire.Limits memory) {
-        return Wire.Limits(WIDE, WIDE, WIDE, WIDE, 0);
+        return Wire.Limits(WIDE, WIDE, WIDE, WIDE, 0, WIDE);
     }
 
     // ---------------------------------------------------------------- destinations
@@ -274,6 +275,32 @@ abstract contract Fixture is Test {
             GATEWAY,
             creditBody(nonce, asset, netuid, to, amount, false, 0, false, rate)
         );
+    }
+
+    function toBasket(uint16 basket, address to) internal pure returns (Wire.Destination memory) {
+        return Wire.Destination(Wire.TO_BASKET, basket, bytes32(uint256(uint160(to))), address(0));
+    }
+
+    /// The hub has the token of the validator basket `basket` created, and lists it where
+    /// it will be.
+    function registerBasket(uint16 basket, string memory name, string memory symbol)
+        internal
+        returns (BasketToken)
+    {
+        mailbox.deliver(
+            portal,
+            HUB_DOMAIN,
+            GATEWAY,
+            abi.encode(
+                Wire.KIND_REGISTER_BASKET,
+                hubNonce++,
+                basket,
+                portal.basketTokenAddress(basket),
+                name,
+                symbol
+            )
+        );
+        return portal.basketTokens(basket);
     }
 
     /// The hub has the alpha token of `netuid` created, and lists it where it will be.

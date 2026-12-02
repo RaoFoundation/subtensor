@@ -33,7 +33,8 @@ contract PortalLimitsTest is Fixture {
             escrowCap: 500_000 * DOLLAR,
             perMessage: 20_000 * DOLLAR,
             chainHourly: 50_000 * DOLLAR,
-            netuidHourly: 20_000 * DOLLAR
+            netuidHourly: 20_000 * DOLLAR,
+            basketHourly: 20_000 * DOLLAR
         });
     }
 
@@ -43,11 +44,13 @@ contract PortalLimitsTest is Fixture {
             perMessage: 2_000 * DOLLAR,
             chainHourly: 5_000 * DOLLAR,
             netuidHourly: 2_000 * DOLLAR,
-            minDeposit: 5 * DOLLAR
+            minDeposit: 5 * DOLLAR,
+            basketHourly: 2_000 * DOLLAR
         });
     }
 
-    /// Limits in whole dollars, with deposits of five dollars or more.
+    /// Limits in whole dollars, with deposits of five dollars or more. A basket has the
+    /// hourly rate of a subnet.
     function dollars(uint64 escrowCap, uint64 perMessage, uint64 chainHourly, uint64 netuidHourly)
         internal
         pure
@@ -58,7 +61,8 @@ contract PortalLimitsTest is Fixture {
             perMessage: perMessage * DOLLAR,
             chainHourly: chainHourly * DOLLAR,
             netuidHourly: netuidHourly * DOLLAR,
-            minDeposit: 5 * DOLLAR
+            minDeposit: 5 * DOLLAR,
+            basketHourly: netuidHourly * DOLLAR
         });
     }
 
@@ -200,6 +204,35 @@ contract PortalLimitsTest is Fixture {
         credit(Wire.ASSET_STABLE, 0, bob, 500 * DOLLAR, 0);
         assertEq(most(toTao(alice)), 0);
         assertEq(portal.escrowed(), 4_500 * USDC);
+    }
+
+    /// A validator basket has an hourly rate of its own, as a subnet has. A basket and a
+    /// subnet of the same number are not the same thing.
+    function test_EachBasketHasItsOwnHourlyRate() public {
+        uint16 beta = 7;
+        deposit(alice, 2_000 * USDC, toBasket(beta, alice));
+        refused(alice, 5 * USDC, toBasket(beta, alice), rateLimited(5 * DOLLAR, 0));
+        assertEq(most(toBasket(beta, alice)), 0);
+        // Another basket, and the subnet of the same number, have their own windows.
+        assertEq(most(toBasket(8, alice)), 2_000 * USDC);
+        assertEq(most(toAlpha(beta, alice)), 2_000 * USDC);
+        uint64 order = deposit(alice, 2_000 * USDC, toAlpha(beta, alice));
+
+        // A refund gives back what the deposit used: here of the subnet, not the basket.
+        refundOrder(order, alice, 2_000 * DOLLAR);
+        assertEq(most(toAlpha(beta, alice)), 2_000 * USDC);
+        assertEq(most(toBasket(beta, alice)), 0);
+        // The hub's rate for baskets, under the ceiling's.
+        setLimits(wideLimits());
+        skip(1 hours);
+        assertEq(most(toBasket(beta, alice)), 20_000 * USDC);
+    }
+
+    function test_ARefundOfADepositForABasketGivesBackItsRate() public {
+        uint64 order = deposit(alice, 2_000 * USDC, toBasket(7, alice));
+        assertEq(most(toBasket(7, alice)), 0);
+        refundOrder(order, alice, 2_000 * DOLLAR);
+        assertEq(most(toBasket(7, alice)), 2_000 * USDC);
     }
 
     function test_ARefundNeverGivesBackMoreThanIsInUse() public {
@@ -442,7 +475,7 @@ contract PortalLimitsTest is Fixture {
         assertLimits(portal.limits(), capped);
         assertEq(portal.netuidHourly(LIUM), 20_000 * DOLLAR);
         // What the hub said is on record as it said it.
-        (uint64 escrowCap,,,,) = portal.hubLimits();
+        (uint64 escrowCap,,,,,) = portal.hubLimits();
         assertEq(escrowCap, WIDE);
 
         refused(
@@ -466,7 +499,7 @@ contract PortalLimitsTest is Fixture {
     }
 
     function test_OnlyTheOwnerMovesTheCeilingAndAfterTheDelay() public {
-        Portal.Ceiling memory higher = Portal.Ceiling(WIDE, WIDE, WIDE, WIDE);
+        Portal.Ceiling memory higher = Portal.Ceiling(WIDE, WIDE, WIDE, WIDE, WIDE);
         for (uint256 i = 0; i < 3; ++i) {
             address caller = [stranger, guardian, multisig][i];
             vm.prank(caller);
@@ -500,7 +533,13 @@ contract PortalLimitsTest is Fixture {
             address(portal),
             abi.encodeCall(
                 portal.setCeiling,
-                (Portal.Ceiling(2_000 * DOLLAR, 1_000 * DOLLAR, 5_000 * DOLLAR, 2_000 * DOLLAR))
+                (Portal.Ceiling(
+                        2_000 * DOLLAR,
+                        1_000 * DOLLAR,
+                        5_000 * DOLLAR,
+                        2_000 * DOLLAR,
+                        2_000 * DOLLAR
+                    ))
             )
         );
         // 48 hours passed: the hourly windows are full again. The escrow is not.

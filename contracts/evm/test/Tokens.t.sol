@@ -5,6 +5,7 @@ import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.so
 
 import {Wire} from "../src/Wire.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
+import {IndexToken} from "../src/tokens/IndexToken.sol";
 import {RailsToken} from "../src/tokens/RailsToken.sol";
 import {Fixture} from "./Fixture.sol";
 
@@ -49,7 +50,7 @@ contract TokensTest is Fixture {
 
     function test_AnAlphaTokenIsNamedOnce() public {
         vm.prank(address(portal));
-        vm.expectRevert(AlphaToken.AlreadyInitialized.selector);
+        vm.expectRevert(IndexToken.AlreadyInitialized.selector);
         chutes.initialize(CHUTES, "Other", "OTHER");
     }
 
