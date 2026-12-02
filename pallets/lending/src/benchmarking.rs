@@ -45,7 +45,6 @@ use crate::{
     IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, NextDue,
     Pallet, PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal,
     SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
-    dissolution::Dissolved,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
     longs::{LongOf, MAX_EXPIRY_PROBES},
     math::RAO,
@@ -67,8 +66,9 @@ const LONG_COLLATERAL: u64 = 1_000 * RAO;
 /// The most positions of one side the settlement benchmarks settle. The settlement of a
 /// dissolved subnet has no limit; its weight is this measurement, extended in a line.
 const MAX_BENCHED_POSITIONS: u32 = 128;
-/// The most stakers the staker benchmark pays. As for the positions, there is no limit.
-const MAX_BENCHED_STAKERS: u32 = 1_000;
+/// The alpha the cleanup counted for the subnet of the settlement benchmarks: its pot is
+/// split over this and the collateral of its longs.
+const COUNTED_ALPHA: u128 = 1_000_000 * RAO as u128;
 /// The most subnets the debt-index benchmark steps: the default subnet limit of the chain.
 const MAX_INDEXED_SUBNETS: u32 = 128;
 
@@ -258,19 +258,6 @@ fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
     Pallet::<T>::add_position_records(Side::Long, netuid, who, charge_at, now)
         .expect("the holder has room");
     LongLiftTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(LONG_LIFT));
-}
-
-/// Gives `count` coldkeys stake on one hotkey on `netuid`: the stakers a dissolution pays.
-fn add_stakers<T: Config>(netuid: NetUid, count: u32) {
-    let hotkey: T::AccountId = account("staked", 0, 0);
-    for index in 0..count {
-        let coldkey: T::AccountId = account("staker", index, 0);
-        let alpha = AlphaBalance::from(100 * RAO);
-        pallet_subtensor::Pallet::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
-            &hotkey, &coldkey, netuid, alpha,
-        );
-        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_add(alpha));
-    }
 }
 
 /// Flags `netuid` for dissolution, as `do_dissolve_network` does.
@@ -683,84 +670,55 @@ mod benchmarks {
     }
 
     /// The settlement of a dissolved subnet with `n` shorts and no long: each short pays its
-    /// interest, the stakers' part and its holder, and one staker is paid what the shorts
-    /// owed.
+    /// interest, the pot and its holder.
     #[benchmark]
     fn settle_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);
         setup_market::<T>(netuid);
         open_shorts::<T>(netuid, n);
-        add_stakers::<T>(netuid, 1);
         advance::<T>(1_000);
         flag_dissolution::<T>(netuid);
+        let pot = SubnetTAO::<T>::get(netuid).to_u64();
         let done;
 
         #[block]
         {
-            done = Pallet::<T>::dissolve_positions(netuid);
+            done = Pallet::<T>::dissolve_positions(netuid, COUNTED_ALPHA);
         }
 
-        // The runtime's own subnet setup can leave a staker of its own next to the one the
-        // benchmark adds.
         assert_eq!((done.shorts, done.longs), (n, 0));
-        assert!(done.stakers >= 1 && done.stake_rows >= 1);
-        assert!(done.owed_to_stakers > 0);
-        assert!(done.paid_to_stakers > done.owed_to_stakers / 2);
+        assert!(done.paid_into_pot > 0);
+        assert_eq!(
+            SubnetTAO::<T>::get(netuid).to_u64(),
+            pot.saturating_add(done.paid_into_pot)
+        );
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
     /// The settlement of a dissolved subnet with `n` longs and no short: each long burns
-    /// its interest out of its share of the pot and pays both the stakers' part and its
-    /// holder, and one staker is paid what the longs owed.
+    /// its interest out of its share of the pot, leaves its debt in the pot and pays its
+    /// holder.
     #[benchmark]
     fn settle_longs_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);
         setup_market::<T>(netuid);
         open_longs::<T>(netuid, n);
-        add_stakers::<T>(netuid, 1);
         advance::<T>(1_000);
         flag_dissolution::<T>(netuid);
         let done;
 
         #[block]
         {
-            done = Pallet::<T>::dissolve_positions(netuid);
+            done = Pallet::<T>::dissolve_positions(netuid, COUNTED_ALPHA);
         }
 
         assert_eq!((done.shorts, done.longs), (0, n));
-        assert!(done.stakers >= 1 && done.stake_rows >= 1);
-        assert_eq!(done.owed_to_stakers, u64::from(n).saturating_mul(LONG_LIFT));
-        assert!(done.paid_to_stakers > done.owed_to_stakers / 2);
-        assert!(done.pot_taken > done.owed_to_stakers);
+        assert_eq!(
+            done.debts_left_in_pot,
+            u64::from(n).saturating_mul(LONG_LIFT)
+        );
+        assert!(done.pot_taken > 0 && done.long_shares > done.debts_left_in_pot);
         assert_eq!(TotalPositions::<T>::get(), 0);
-    }
-
-    /// The staker part of a settlement with `n` staking coldkeys: the walk that lists them
-    /// with their alpha value, and one transfer to each.
-    #[benchmark]
-    fn pay_stakers_on_dissolution(n: Linear<1, MAX_BENCHED_STAKERS>) {
-        let netuid = NetUid::from(1);
-        setup_market::<T>(netuid);
-        add_stakers::<T>(netuid, n);
-        // What the positions owed the stakers is on the subnet account.
-        let owed = 1_000 * RAO;
-        let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid).unwrap();
-        fund::<T>(&pot, owed);
-        let mut done = Dissolved {
-            owed_to_stakers: owed,
-            ..Dissolved::default()
-        };
-
-        #[block]
-        {
-            let stakers = pallet_subtensor::Pallet::<T>::lending_dissolution_stakers(netuid);
-            Pallet::<T>::pay_stakers(netuid, &stakers, &mut done);
-        }
-
-        // Every staker the benchmark added was paid. The runtime's own subnet setup can
-        // leave a staker of its own, which is paid too.
-        assert!(done.stakers >= n);
-        assert!(done.paid_to_stakers <= owed && done.paid_to_stakers > owed / 2);
     }
 
     /// The re-key of a coldkey swap that moves `n` shorts, each with its custody, its

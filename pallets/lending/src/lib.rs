@@ -236,7 +236,7 @@ pub mod pallet {
 
     /// The alpha locked as collateral in the open longs of a subnet, in rao: the sum of
     /// their stored `A`. A dissolution splits the subnet's pot over this alpha with the
-    /// stakers' alpha: collateral is on no stake, so the cleanup's own count misses it.
+    /// alpha the cleanup counts: collateral is on no stake, so that count misses it.
     #[pallet::storage]
     pub type LongCollateralTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -351,7 +351,7 @@ pub mod pallet {
             residual_alpha: u64,
         },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
-        /// the subnet's moving price at the settlement. `paid` went to the subnet's stakers
+        /// the subnet's moving price at the settlement. `paid` went into the subnet's pot
         /// and `refund` back to the holder.
         ShortSettledOnDissolution {
             who: T::AccountId,
@@ -434,8 +434,8 @@ pub mod pallet {
         },
         /// A long was settled when its subnet was dissolved: its collateral got the share of
         /// the subnet's pot that the same alpha gets as stake. `price` is the TAO one alpha
-        /// got in that split. Of the share, `paid` (the long's debt) went to the subnet's
-        /// stakers and `refund` went to the holder.
+        /// got in that split. Of the share, `paid` (the long's debt) stayed in the
+        /// subnet's pot and `refund` went to the holder.
         LongSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,

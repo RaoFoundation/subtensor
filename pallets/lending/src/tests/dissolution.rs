@@ -1,6 +1,6 @@
 //! Shorts at subnet dissolution: the one settlement at the frozen moving price, the edge
-//! balances it must never fail on, and what the stakers and the owner get (spec section 10;
-//! invariants 11 and 12).
+//! balances it must never fail on, and the pot that the cleanup then splits by its own
+//! rules (spec section 10; invariants 11 and 12).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -116,7 +116,18 @@ fn a_dissolution_settles_each_short_at_the_frozen_moving_price() {
         let alice_custody = custody(alice(), netuid);
         let bob_custody = custody(bob(), netuid);
         let balances = (balance(&alice()), balance(&bob()));
-        let stakers_before: u64 = stakers.iter().map(balance).sum();
+        let stakers_before: Vec<u64> = stakers.iter().map(balance).collect();
+        let pot_before = pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64();
+        let counted = counted_alpha(netuid);
+        let staked: Vec<u128> = (0..2u64)
+            .map(|index| {
+                u128::from(stake_on(
+                    U256::from(40_000 + index),
+                    U256::from(30_000 + index),
+                    netuid,
+                ))
+            })
+            .collect();
         let tao_issued = tao_issuance();
         let alpha_issued = alpha_issuance(netuid);
         // Interest accrues block by block at the spot price, not at the settlement price:
@@ -171,11 +182,17 @@ fn a_dissolution_settles_each_short_at_the_frozen_moving_price() {
         assert_eq!(Expiries::<Test>::iter().count(), 0);
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
 
-        // The stakers received all of what the shorts paid, on top of their share of the
-        // pot.
+        // What the shorts paid went into the pot. The cleanup split the pot, with that in
+        // it, over all the alpha it counts: each staker has its share by its alpha.
         let paid = owed + bob_held;
-        let stakers_gain = stakers.iter().map(balance).sum::<u64>() - stakers_before;
-        assert!(stakers_gain >= paid, "{stakers_gain} < {paid}");
+        let pot = u128::from(pot_before + paid);
+        for ((who, before), value) in stakers.iter().zip(&stakers_before).zip(&staked) {
+            let share = (pot * value / counted) as u64;
+            let gain = balance(who) - before;
+            assert!(gain.abs_diff(share) <= 2, "{gain} against {share}");
+            // It is more than the share of the pot with no payment in it.
+            assert!(gain > (u128::from(pot_before) * value / counted) as u64);
+        }
         // Only the interest was burned by lending: no settlement TAO left issuance except
         // what the cleanup recycles of the pool itself.
         assert!(tao_issuance() <= tao_issued - alice_interest - bob_interest);
@@ -262,7 +279,7 @@ fn every_short_is_settled_at_the_moving_price_the_settlement_reads() {
             done,
             Dissolved {
                 shorts: 6,
-                owed_to_stakers: 6 * value_floor(120 * RAO, frozen),
+                paid_into_pot: 6 * value_floor(120 * RAO, frozen),
                 ..Dissolved::default()
             }
         );
@@ -272,17 +289,18 @@ fn every_short_is_settled_at_the_moving_price_the_settlement_reads() {
         SubnetMovingPrice::<Test>::remove(other);
         assert_ok!(SubtensorModule::do_dissolve_network(other));
         System::reset_events();
-        assert_eq!(settle_now(other).owed_to_stakers, 0);
+        assert_eq!(settle_now(other).paid_into_pot, 0);
         let all = settled(&lending_events());
         assert_eq!((all.len(), all[0].2), (1, 0));
         assert_invariants();
     });
 }
 
-// The settlement is whole: one call settles every short of the subnet, however many, pays
-// every staker its share, and leaves no record. It has no batch and no second step.
+// The settlement is whole: one call settles every short of the subnet, however many, puts
+// what they pay into the pot, and leaves no record. It has no batch and no second step. It
+// walks no staker and pays no staker: the cleanup's own walk does, afterwards.
 #[test]
-fn one_call_settles_150_shorts_pays_40_stakers_and_leaves_nothing() {
+fn one_call_settles_150_shorts_into_the_pot_and_leaves_nothing() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         uncap(netuid);
@@ -295,8 +313,19 @@ fn one_call_settles_150_shorts_pays_40_stakers_and_leaves_nothing() {
         step_lending(100);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         let before: Vec<u64> = stakers.iter().map(balance).collect();
-        let pot = SubtensorModule::get_subnet_account_id(netuid).unwrap();
-        let pot_before = balance(&pot);
+        let account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        let account_before = balance(&account);
+        let pot_before = pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64();
+        let counted = counted_alpha(netuid);
+        let staked: u128 = (0..40u64)
+            .map(|index| {
+                u128::from(stake_on(
+                    U256::from(40_000 + index),
+                    U256::from(30_000 + index),
+                    netuid,
+                ))
+            })
+            .sum();
         System::reset_events();
 
         let done = settle_now(netuid);
@@ -311,21 +340,21 @@ fn one_call_settles_150_shorts_pays_40_stakers_and_leaves_nothing() {
         let paid: u64 = all.iter().map(|short| short.2).sum();
         assert!(paid > 1_500 * RAO);
         assert_eq!(
-            (done.shorts, done.longs, done.stakers),
-            (150, 0, stakers.len() as u32)
+            done,
+            Dissolved {
+                shorts: 150,
+                paid_into_pot: paid,
+                ..Dissolved::default()
+            }
         );
-        assert_eq!((done.owed_to_stakers, done.paid_to_stakers), (paid, paid));
-        assert_eq!(done.pot_taken, 0);
-        // Every staker has its share, and the shares are all of what the shorts paid: the
-        // subnet account holds what it held before.
-        let gains: Vec<u64> = stakers
-            .iter()
-            .zip(&before)
-            .map(|(who, before)| balance(who) - before)
-            .collect();
-        assert!(gains.iter().all(|gain| *gain > 0));
-        assert_eq!(gains.iter().sum::<u64>(), paid);
-        assert_eq!(balance(&pot), pot_before);
+        // What the shorts paid is on the subnet account and in the pot. No staker is paid
+        // by the settlement.
+        assert_eq!(balance(&account), account_before + paid);
+        assert_eq!(
+            pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64(),
+            pot_before + paid
+        );
+        assert_eq!(stakers.iter().map(balance).collect::<Vec<u64>>(), before);
         // Nothing is left for a later block.
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
@@ -336,17 +365,31 @@ fn one_call_settles_150_shorts_pays_40_stakers_and_leaves_nothing() {
         System::reset_events();
         assert_eq!(settle_now(netuid), Dissolved::default());
         assert!(lending_events().is_empty());
-        assert_eq!(gains.iter().sum::<u64>(), paid);
-        // The rest of the cleanup runs to its end and settles nothing again.
+        assert_eq!(
+            pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64(),
+            pot_before + paid
+        );
+        // The rest of the cleanup settles nothing again. Its staker walk pays the pot,
+        // with the shorts' payments in it, by alpha: the stakers get their part of it.
         System::reset_events();
         assert!(settled(&dissolve_rest(netuid)).is_empty());
+        let gains: u64 = stakers
+            .iter()
+            .zip(&before)
+            .map(|(who, before)| balance(who) - before)
+            .sum();
+        let share = (u128::from(pot_before + paid) * staked / counted) as u64;
+        assert!(
+            gains <= share && share - gains <= stakers.len() as u64,
+            "{gains} against {share}"
+        );
         assert_invariants();
     });
 }
 
-// The weight of the settlement is the measured weight of what it did: it grows in a line
-// with the shorts and with the stakers, and the cleanup charges all of it to the block
-// that runs it, whatever room that block has left.
+// The weight of the settlement is the measured weight of what it did: a line in the
+// shorts and in the longs, with no part for the stakers. The cleanup charges all of it to
+// the block that runs it, whatever room that block has left.
 #[test]
 fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
     let market = || {
@@ -366,57 +409,53 @@ fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
     new_test_ext().execute_with(|| {
         let netuid = market();
         let done = settle_now(netuid);
-        assert_eq!((done.shorts, done.stakers, done.stake_rows), (20, 5, 5));
-        assert!(done.other_rows >= 5);
+        assert_eq!((done.shorts, done.longs), (20, 0));
         expected = Lending::dissolution_weight(&done);
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             expected,
             db.reads_writes(2, 6)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(20))
-                .saturating_add(<() as WeightInfo>::pay_stakers_on_dissolution(5))
-                .saturating_add(db.reads(done.other_rows))
         );
-        // More positions and more stakers weigh more, in a line.
-        let weigh = |shorts: u32, stakers: u32| {
+        // More positions weigh more, in a line, and the stakers of the subnet weigh
+        // nothing: the settlement does not walk them.
+        let weigh = |shorts: u32, longs: u32| {
             Lending::dissolution_weight(&Dissolved {
                 shorts,
-                stakers,
-                stake_rows: u64::from(stakers),
+                longs,
                 ..Dissolved::default()
             })
             .ref_time()
         };
         assert_eq!(weigh(40, 5) - weigh(20, 5), weigh(60, 5) - weigh(40, 5));
-        assert_eq!(
-            weigh(20, 2_000) - weigh(20, 1_000),
-            weigh(20, 3_000) - weigh(20, 2_000)
-        );
-        assert!(weigh(50, 5_000) > 100 * weigh(1, 1));
+        assert_eq!(weigh(5, 40) - weigh(5, 20), weigh(5, 60) - weigh(5, 40));
+        assert!(weigh(50, 50) > 10 * weigh(1, 1));
     });
-    // The cleanup reaches the settlement on a meter with far less room than that.
+    // The cleanup reaches the settlement when it has counted the subnet's alpha, on a
+    // meter with room for that count and far less than the settlement needs.
     new_test_ext().execute_with(|| {
         let netuid = market();
         let db = <Test as frame_system::Config>::DbWeight::get();
-        let room = db.reads_writes(40, 40);
+        let room = db.reads_writes(80, 4);
         assert!(room.all_lt(expected));
         let mut status = DissolveCleanupStatus::new(netuid);
-        status.set_phase(DissolveCleanupPhase::SubnetRootDividendsRootClaimed);
+        status.set_phase(DissolveCleanupPhase::AlphaInOutStakesGetTotalAlphaValue);
         let mut meter = WeightMeter::with_limit(room);
         System::reset_events();
         let (completed, _) =
             SubtensorModule::clean_up_data_for_one_dissolved_network(&mut meter, &mut status);
-        // Every short is settled in this one step, and the step after it waits for the
-        // next block: the meter is full.
+        // Every short is settled in this one step, and the staker walk after it waits for
+        // the next block: the meter is full.
         assert!(!completed);
         assert_eq!(settled(&lending_events()).len(), 20);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
         assert_eq!(
             status.phase,
-            DissolveCleanupPhase::AlphaInOutStakesGetTotalAlphaValue
+            DissolveCleanupPhase::AlphaInOutStakesSettleStakes
         );
-        // All of the settlement is on the meter, on top of what the step before it took.
+        assert_eq!(status.subnet_total_alpha_value, Some(counted_alpha(netuid)));
+        // All of the settlement is on the meter, on top of what the count took.
         assert!(meter.consumed().all_gte(expected));
         assert!(meter.consumed().all_lte(expected.saturating_add(room)));
         assert!(meter.consumed().any_gt(room));
@@ -436,7 +475,7 @@ fn a_subnet_with_no_position_costs_a_few_reads_and_writes() {
         assert!(lending_events().is_empty());
         // No staker is walked for a subnet with nothing to settle.
         assert_eq!(
-            Lending::settle_at_dissolution(netuid),
+            Lending::settle_at_dissolution(netuid, counted_alpha(netuid)),
             <Test as frame_system::Config>::DbWeight::get().reads_writes(2, 6)
         );
         // The whole cleanup ends and leaves nothing of lending behind.
@@ -458,6 +497,7 @@ fn settle_edge(q: u64, proceeds: u64, collateral: u64, custody_tao: u64, price: 
         let held = balance(&custody_account);
         let pot = SubtensorModule::get_subnet_account_id(netuid).unwrap();
         let pot_before = balance(&pot);
+        let reserve = pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64();
         let holder_before = balance(&alice());
         let issued = tao_issuance();
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
@@ -475,8 +515,12 @@ fn settle_edge(q: u64, proceeds: u64, collateral: u64, custody_tao: u64, price: 
         assert_eq!(tao_issuance(), issued);
         assert!(position(alice(), netuid).is_none());
         assert_eq!(books(netuid), (0, 0, 0));
-        // The subnet has no staker: what the short paid stays on the subnet account.
-        assert_eq!((done.owed_to_stakers, done.paid_to_stakers), (paid, 0));
+        // What the short paid is in the pot the cleanup splits.
+        assert_eq!(done.paid_into_pot, paid);
+        assert_eq!(
+            pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64(),
+            reserve + paid
+        );
         assert_invariants();
         outcome = (paid, refund);
     });
@@ -644,7 +688,7 @@ fn settlement_edge_a_fresh_pot_account() {
         assert_eq!(bob_refund, 400 * RAO - small);
         assert_eq!(balance(&pot), owed + bob_paid);
         assert_eq!(tao_issuance(), issued - (small - bob_paid));
-        assert_eq!(done.owed_to_stakers, owed + bob_paid);
+        assert_eq!(done.paid_into_pot, owed + bob_paid);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
@@ -715,12 +759,13 @@ fn residual_alpha_and_the_books_are_dropped_with_the_subnet() {
     });
 }
 
-/// What one dissolution paid: the owner, each staker, and the settlement events; and the
-/// alpha value each staker held at the flag.
+/// What one dissolution paid: the owner, each staker, and the settlement events; the alpha
+/// value each staker held at the flag, and all the alpha the cleanup counts.
 struct Payout {
     owner: u64,
     stakers: Vec<u64>,
     staked_alpha: Vec<u64>,
+    counted_alpha: u128,
     settled: Vec<(U256, U64F64, u64, u64)>,
 }
 
@@ -768,10 +813,12 @@ fn dissolve_twin(legacy: bool, forget_lending: bool) -> Payout {
                 .to_u64()
             })
             .collect();
+        let counted_alpha = counted_alpha(netuid);
         let events = dissolve_to_completion(netuid);
         payout = Some(Payout {
             owner: balance(&owner) - owner_before,
             staked_alpha,
+            counted_alpha,
             stakers: stakers
                 .iter()
                 .zip(stakers_before)
@@ -784,8 +831,12 @@ fn dissolve_twin(legacy: bool, forget_lending: bool) -> Payout {
     payout.unwrap()
 }
 
+// Invariant 12. What the shorts paid is in the pot, and the cleanup splits the pot by its
+// own rules, which lending does not change: every staker gets its share by its alpha over
+// all the alpha the cleanup counts, and the alpha that is no stake (the protocol's, and on
+// a newer subnet the pool's own) takes its usual share.
 #[test]
-fn the_owner_and_every_holder_are_paid_as_with_no_lending_and_stakers_get_the_shorts_payments() {
+fn the_cleanup_splits_what_the_shorts_paid_with_the_pot_by_its_own_rules() {
     for legacy in [true, false] {
         let with_lending = dissolve_twin(legacy, false);
         let twin = dissolve_twin(legacy, true);
@@ -793,46 +844,50 @@ fn the_owner_and_every_holder_are_paid_as_with_no_lending_and_stakers_get_the_sh
         assert!(twin.settled.is_empty());
         let paid: u64 = with_lending.settled.iter().map(|short| short.2).sum();
         assert!(paid > 190 * RAO);
+        // The shorts did not change the alpha the cleanup counts.
+        let counted = with_lending.counted_alpha;
+        assert_eq!(counted, twin.counted_alpha);
 
-        // Invariant 12: the owner refund is the twin's, to the rao.
-        assert_eq!(with_lending.owner, twin.owner, "legacy {legacy}");
-        if legacy {
-            assert!(twin.owner >= 500 * RAO, "{}", twin.owner);
-        } else {
-            assert_eq!(twin.owner, 0);
-        }
         // Every staker gets what it gets in the twin, plus its share of what the shorts
-        // paid, by its alpha value among the stakers alone.
-        let extra: Vec<u64> = with_lending
+        // paid: the payment by its alpha over the counted alpha.
+        let mut shared = 0u64;
+        for ((with, without), alpha) in with_lending
             .stakers
             .iter()
             .zip(&twin.stakers)
-            .map(|(with, without)| {
-                assert!(with > without, "legacy {legacy}");
-                with - without
-            })
-            .collect();
-        // The shares add up to all of what the shorts paid, to the rao.
-        let shared: u64 = extra.iter().sum();
-        assert_eq!(shared, paid);
-        // The shares follow the stakers' alpha values, and nothing else: the pool's own
-        // alpha and the protocol's get none of it.
-        let staked: u128 = with_lending
-            .staked_alpha
-            .iter()
-            .map(|v| u128::from(*v))
-            .sum();
-        for (share, alpha) in extra.iter().zip(&with_lending.staked_alpha) {
-            let expected = (u128::from(paid) * u128::from(*alpha) / staked) as u64;
-            assert!(share.abs_diff(expected) <= 1, "{share} against {expected}");
+            .zip(&with_lending.staked_alpha)
+        {
+            assert!(with > without, "legacy {legacy}");
+            let extra = with - without;
+            let expected = (u128::from(paid) * u128::from(*alpha) / counted) as u64;
+            assert!(extra.abs_diff(expected) <= 2, "{extra} against {expected}");
+            shared += extra;
+        }
+        // The stakers do not hold all the counted alpha, so they do not get all of it.
+        assert!(shared < paid, "legacy {legacy}: {shared} of {paid}");
+
+        // The owner. A newer subnet refunds nothing, with lending or without. A legacy
+        // subnet refunds by the cleanup's own rule; here that is the lock, either way, to
+        // the dust of the split.
+        if legacy {
+            assert!(twin.owner >= 500 * RAO, "{}", twin.owner);
+            assert!(
+                with_lending.owner.abs_diff(twin.owner) <= 4,
+                "{} against {}",
+                with_lending.owner,
+                twin.owner
+            );
+        } else {
+            assert_eq!((with_lending.owner, twin.owner), (0, 0));
         }
     }
 }
 
 #[test]
-fn a_short_never_changes_the_owner_refund() {
+fn a_short_does_not_change_the_refund_of_the_lock() {
     // The owner's gain from dissolving a legacy subnet with a lock of 3 TAO, after the same
-    // blocks, with a short of the subnet and with none ever opened.
+    // blocks, with a short of the subnet and with none ever opened. The stakers hold all
+    // the alpha the cleanup counts, so they get all of the pot.
     let owner_gain = |with_short: bool| {
         let mut gain = 0;
         new_test_ext().execute_with(|| {
@@ -858,143 +913,6 @@ fn a_short_never_changes_the_owner_refund() {
     // the short's 100 TAO.
     assert!((3 * RAO..=3 * RAO + 10).contains(&without), "{without}");
     assert_eq!(with_short, without);
-}
-
-/// The TAO credits `who` received in the events since the last reset, in rao.
-fn credits_to(who: &U256) -> Vec<u64> {
-    System::events()
-        .into_iter()
-        .filter_map(|record| match record.event {
-            RuntimeEvent::Balances(pallet_balances::Event::Deposit { who: to, amount })
-                if to == *who =>
-            {
-                Some(amount.to_u64())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-// The settlement pays the stakers itself, in its own call: one transfer to each staking
-// coldkey, by the alpha value the cleanup counts for it. The shares are the steps of
-// `floor(paid * walked / staked)`, so they add up to exactly what the shorts paid. The
-// pool's own alpha and the protocol's get none of it.
-#[test]
-fn the_settlement_pays_each_staker_its_share_of_what_the_shorts_paid() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        let stakers = [
-            stake_external(netuid, 0, 1_000 * RAO),
-            stake_external(netuid, 1, 2_500 * RAO),
-            stake_external(netuid, 2, 40 * RAO),
-        ];
-        // One coldkey stakes on two hotkeys: it is paid once, for both.
-        let both = stakers[0];
-        let second_hotkey = U256::from(30_009);
-        assert_ok!(SubtensorModule::create_account_if_non_existent(
-            &both,
-            &second_hotkey
-        ));
-        give_stake(both, second_hotkey, netuid, 700 * RAO);
-        SubnetProtocolAlpha::<Test>::insert(netuid, AlphaBalance::from(900 * RAO));
-        open_standard(alice(), netuid);
-        open_standard(bob(), netuid);
-        step_lending(300);
-        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        // What the cleanup counts: the helper of the settlement counts the same.
-        let listed = SubtensorModule::lending_dissolution_stakers(netuid);
-        assert_eq!(listed.staked + listed.protocol, counted_alpha(netuid));
-        assert_eq!(listed.values.len(), 3);
-        let value_of = |who: &U256| {
-            listed
-                .values
-                .iter()
-                .find(|(coldkey, _)| coldkey == who)
-                .map(|(_, value)| *value)
-                .unwrap()
-        };
-        assert!(value_of(&both) > 700 * u128::from(RAO));
-        let before: Vec<u64> = stakers.iter().map(balance).collect();
-        System::reset_events();
-
-        let done = settle_now(netuid);
-
-        let paid: u64 = settled(&lending_events()).iter().map(|short| short.2).sum();
-        assert!(paid > 190 * RAO);
-        assert_eq!((done.owed_to_stakers, done.paid_to_stakers), (paid, paid));
-        assert_eq!(done.stakers, 3);
-        let mut total = 0;
-        for (who, before) in stakers.iter().zip(&before) {
-            let gain = balance(who) - before;
-            // One credit to each coldkey.
-            assert_eq!(credits_to(who), vec![gain]);
-            let exact = (u128::from(paid) * value_of(who) / listed.staked) as u64;
-            assert!(gain.abs_diff(exact) <= 1, "{gain} against {exact}");
-            total += gain;
-        }
-        assert_eq!(total, paid);
-        assert_invariants();
-    });
-}
-
-// A share that cannot be credited does not stop the settlement. A staker whose account does
-// not exist is paid a share at or above the existential deposit, which creates the account;
-// a smaller share is dust and is burned, as the chain burns any such dust.
-#[test]
-fn a_staker_share_below_the_existential_deposit_of_a_missing_account_is_burned() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        let large = stake_external(netuid, 0, 1_000 * RAO);
-        let tiny = stake_external(netuid, 1, RAO);
-        // The stakers' accounts do not exist.
-        for who in [large, tiny] {
-            assert_ok!(SubtensorModule::transfer_tao(
-                &who,
-                &U256::from(99_999),
-                TaoBalance::from(balance(&who))
-            ));
-            assert!(!frame_system::Account::<Test>::contains_key(who));
-        }
-        // A short that pays about 1,000 rao: the tiny staker's share is about a rao.
-        craft_short(alice(), netuid, 10_000, RAO, 0, RAO);
-        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        let issued = tao_issuance();
-        let done = settle_now(netuid);
-        assert!(done.owed_to_stakers > EXISTENTIAL_DEPOSIT && done.owed_to_stakers < 2_000);
-        assert_eq!(done.stakers, 2);
-        let dust = done.owed_to_stakers - done.paid_to_stakers;
-        assert!(dust > 0 && dust < EXISTENTIAL_DEPOSIT);
-        assert_eq!(balance(&large), done.paid_to_stakers);
-        assert_eq!(balance(&tiny), 0);
-        assert_eq!(tao_issuance(), issued - dust);
-        assert_invariants();
-    });
-}
-
-// The settlement never pays the stakers with the TAO that backs the pot: a subnet account
-// that holds less than its pot and the shorts' payments pays what it holds above the pot.
-#[test]
-fn the_staker_payment_never_takes_the_tao_that_backs_the_pot() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        let staker = stake_external(netuid, 0, 1_000 * RAO);
-        open_standard(alice(), netuid);
-        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        // The subnet account is short of its pot by 30 TAO.
-        let pot = SubtensorModule::get_subnet_account_id(netuid).unwrap();
-        assert_eq!(
-            SubtensorModule::burn_tao(&pot, TaoBalance::from(30 * RAO)),
-            Ok(())
-        );
-        let before = balance(&staker);
-        let done = settle_now(netuid);
-        assert!(done.owed_to_stakers > 90 * RAO);
-        assert_eq!(done.paid_to_stakers + 30 * RAO, done.owed_to_stakers);
-        assert_eq!(balance(&staker), before + done.paid_to_stakers);
-        // The account still backs the pot.
-        assert!(balance(&pot) >= pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64());
-        assert_invariants();
-    });
 }
 
 #[test]
@@ -1097,7 +1015,7 @@ fn property_settlement_never_fails_and_conserves_custody() {
             assert!(held.is_empty());
             assert_eq!(balance(&pot), pot_before + paid_total, "seed {seed}");
             assert_eq!(tao_issuance(), issued - burned_dust, "seed {seed}");
-            assert_eq!(done.owed_to_stakers, paid_total, "seed {seed}");
+            assert_eq!(done.paid_into_pot, paid_total, "seed {seed}");
             assert!(!has_lending_records(netuid));
             assert_eq!(TotalPositions::<Test>::get(), 0);
             assert_eq!(books(netuid), (0, 0, 0));

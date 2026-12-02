@@ -1,7 +1,7 @@
 //! What lending reads and runs in this pallet (`staking::lending`): the two swap legs of a
 //! short, the lift, the sale value, the interest sale and the collateral of a long, the
-//! staker yield, the emission-set and dissolution predicates, the stakers of a dissolved
-//! subnet as its cleanup counts them, and the hooks of a runtime with no lending.
+//! staker yield, the emission-set and dissolution predicates, a weight charged in full, and
+//! the hooks of a runtime with no lending.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -19,7 +19,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 use subtensor_swap_interface::{Order, SwapHandler};
 
 use super::mock::*;
-use crate::{subnets::dissolution::DissolveCleanupStatus, *};
+use crate::*;
 
 const RAO: u64 = 1_000_000_000;
 const POOL_TAO: u64 = 50_000 * RAO;
@@ -344,127 +344,6 @@ fn a_subnet_is_dissolving_from_its_flag_to_the_end_of_its_cleanup() {
     });
 }
 
-/// The alpha total the cleanup of `netuid` counts, by the cleanup's own walk.
-fn counted_by_the_cleanup(netuid: NetUid) -> u128 {
-    let mut status = DissolveCleanupStatus::new(netuid);
-    let (counted, _) = SubtensorModule::destroy_alpha_in_out_stakes_get_total_alpha_value(
-        netuid,
-        &mut WeightMeter::new(),
-        None,
-        &mut status,
-    );
-    assert!(counted);
-    status.subnet_total_alpha_value.expect("the walk ended")
-}
-
-#[test]
-fn the_stakers_of_a_dissolution_are_the_ones_the_cleanup_counts() {
-    new_test_ext(1).execute_with(|| {
-        let netuid = pool_subnet();
-        let other = add_dynamic_network(&U256::from(3), &U256::from(4));
-        let stake = |hotkey: u64, coldkey: u64, on: NetUid, alpha: u64| {
-            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
-                &U256::from(hotkey),
-                &U256::from(coldkey),
-                on,
-                AlphaBalance::from(alpha),
-            );
-        };
-        // Three coldkeys on two hotkeys. Coldkey 7,001 stakes on both hotkeys; hotkey 6,001
-        // also carries stake of another subnet.
-        stake(6_001, 7_001, netuid, 100 * RAO);
-        stake(6_001, 7_002, netuid, 250 * RAO);
-        stake(6_002, 7_001, netuid, 40 * RAO);
-        stake(6_002, 7_003, netuid, 7);
-        stake(6_001, 7_002, other, 900 * RAO);
-        stake(6_003, 7_009, other, 5 * RAO);
-        SubnetProtocolAlpha::<Test>::insert(netuid, AlphaBalance::from(33 * RAO));
-        let root = sp_io::storage::root(sp_runtime::StateVersion::V1);
-
-        let stakers = SubtensorModule::lending_dissolution_stakers(netuid);
-
-        // The walk reads only.
-        assert_eq!(sp_io::storage::root(sp_runtime::StateVersion::V1), root);
-        // One entry for each coldkey, ordered by coldkey, with its value over all its
-        // hotkeys.
-        let value = |hotkey: u64, coldkey: u64| {
-            u128::from(
-                SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
-                    &U256::from(hotkey),
-                    &U256::from(coldkey),
-                    netuid,
-                )
-                .to_u64(),
-            )
-        };
-        assert_eq!(
-            stakers.values,
-            vec![
-                (U256::from(7_001), value(6_001, 7_001) + value(6_002, 7_001)),
-                (U256::from(7_002), value(6_001, 7_002)),
-                (U256::from(7_003), value(6_002, 7_003)),
-            ]
-        );
-        assert_eq!(
-            stakers.staked,
-            stakers.values.iter().map(|(_, value)| value).sum::<u128>()
-        );
-        assert!(stakers.staked > 389 * u128::from(RAO));
-        // The total is the one the cleanup counts and splits the pot over.
-        assert_eq!(
-            stakers.staked + stakers.protocol,
-            counted_by_the_cleanup(netuid)
-        );
-        // The four stake rows of the subnet, and the other rows the walk read: every hotkey
-        // total of the chain (two hotkeys on this subnet, two on the other, and the totals
-        // the registrations made), and the other subnet's stake under a hotkey of this one.
-        assert_eq!(stakers.stake_rows, 4);
-        assert_eq!(
-            stakers.other_rows,
-            TotalHotkeyAlpha::<Test>::iter().count() as u64 + 1
-        );
-        assert!(stakers.other_rows >= 5, "{}", stakers.other_rows);
-
-        // A newer subnet counts the pool's own alpha with the protocol's; a legacy subnet
-        // counts the protocol's alone. The cleanup does the same.
-        let pool_alpha = u128::from(SubnetAlphaIn::<Test>::get(netuid).to_u64());
-        let protocol = 33 * u128::from(RAO);
-        let newer =
-            NetworkRegisteredAt::<Test>::get(netuid) > TaoInRefundDeploymentBlock::<Test>::get();
-        assert_eq!(
-            stakers.protocol,
-            if newer {
-                pool_alpha + protocol
-            } else {
-                protocol
-            }
-        );
-        TaoInRefundDeploymentBlock::<Test>::put(if newer {
-            NetworkRegisteredAt::<Test>::get(netuid)
-        } else {
-            0
-        });
-        let flipped = SubtensorModule::lending_dissolution_stakers(netuid);
-        assert_eq!(
-            flipped.protocol,
-            if newer {
-                protocol
-            } else {
-                pool_alpha + protocol
-            }
-        );
-        assert_eq!(
-            flipped.staked + flipped.protocol,
-            counted_by_the_cleanup(netuid)
-        );
-
-        // A subnet with no staker lists none.
-        let empty = SubtensorModule::lending_dissolution_stakers(NetUid::from(99));
-        assert!(empty.values.is_empty());
-        assert_eq!((empty.staked, empty.protocol, empty.stake_rows), (0, 0, 0));
-    });
-}
-
 #[test]
 fn a_weight_charged_in_full_is_counted_whatever_room_the_meter_has() {
     let unit = Weight::from_parts(1_000, 100);
@@ -511,7 +390,7 @@ fn a_runtime_with_no_lending_admits_every_swap_and_settles_nothing() {
         Weight::zero()
     );
     assert_eq!(
-        <() as LendingInterface<U256>>::on_dissolve(NetUid::from(1)),
+        <() as LendingInterface<U256>>::on_dissolve(NetUid::from(1), 1_000),
         Weight::zero()
     );
 }

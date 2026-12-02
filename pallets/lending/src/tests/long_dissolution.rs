@@ -1,8 +1,8 @@
 //! Longs at subnet dissolution (`SPEC-longs.md` section 10; invariant 10): the collateral of
 //! a long is ordinary alpha in the split of the pot. It gets the share staked alpha gets,
-//! and the long's debt comes out of that share and goes to the stakers. The interest is
+//! and the long's debt comes out of that share and stays in the pot. The interest is
 //! settled out of the share and not by a sale. The one settlement call does all of it, for
-//! every position of the subnet, and pays the stakers.
+//! every position of the subnet. The cleanup's own staker walk then pays the pot.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -97,8 +97,8 @@ fn pot(netuid: NetUid) -> u64 {
     SubnetTAO::<Test>::get(netuid).to_u64()
 }
 
-/// Flags `netuid` and returns the split its longs are settled on: the pot, and the alpha
-/// the cleanup counts plus the collateral of the longs.
+/// Flags `netuid` and returns the split its longs are settled on when no short pays into
+/// the pot: the pot, and the alpha the cleanup counts plus the collateral of the longs.
 fn begin(netuid: NetUid) -> PotSplit {
     flag(netuid);
     PotSplit {
@@ -116,6 +116,15 @@ const STAKERS: [fn() -> U256; 4] = [alice, bob, carol, dave];
 
 fn staker_balances() -> Vec<u64> {
     STAKERS.iter().map(|who| balance(&who())).collect()
+}
+
+/// What each of the four stakers gained since `before`.
+fn staker_gains(before: &[u64]) -> Vec<u64> {
+    STAKERS
+        .iter()
+        .zip(before)
+        .map(|(who, before)| balance(&who()) - before)
+        .collect()
 }
 
 #[test]
@@ -157,30 +166,26 @@ fn the_collateral_of_a_long_gets_the_pot_share_of_staked_alpha_less_its_debt() {
         assert_eq!(pool_alpha(netuid), pool_alpha_before);
         assert_eq!(tao_issuance(), issued.0 - due);
         assert_eq!(alpha_issuance(netuid), issued.1);
-        // Out of the rest of the share, the lifted TAO goes to the stakers and the holder
-        // gets what is left.
+        // Out of the rest of the share, the lifted TAO stays in the pot and the holder gets
+        // what is left.
         let refund = own - due - LIFT;
         assert_eq!(settled_longs(&events), vec![(who, price, LIFT, refund)]);
         assert_eq!(balance(&who), held + refund);
-        // The pot is lower by the whole share, and the debt is paid to the stakers in the
-        // same call: a quarter to each of the four equal stakers.
+        // The pot is lower by what left it: the interest and the holder's payment. The
+        // debt is still in it. The settlement pays no staker.
         assert_eq!(
             done,
             Dissolved {
                 shorts: 0,
                 longs: 1,
-                stakers: 4,
-                stake_rows: done.stake_rows,
-                other_rows: done.other_rows,
-                owed_to_stakers: LIFT,
-                paid_to_stakers: LIFT,
-                pot_taken: own,
+                paid_into_pot: 0,
+                debts_left_in_pot: LIFT,
+                long_shares: own,
+                pot_taken: own - LIFT,
             }
         );
-        assert_eq!(pot(netuid), split.pot - own);
-        for (who, before) in STAKERS.iter().zip(&stakers_before) {
-            assert_eq!(balance(&who()), before + LIFT / 4);
-        }
+        assert_eq!(pot(netuid), split.pot - own + LIFT);
+        assert_eq!(staker_balances(), stakers_before);
         // Every record of the long is gone, and nothing records the settlement.
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
@@ -189,10 +194,21 @@ fn the_collateral_of_a_long_gets_the_pot_share_of_staked_alpha_less_its_debt() {
         assert!(HolderPositions::<Test>::get(who).is_empty());
         assert_invariants();
 
-        // The rest of the cleanup pays the stakers their shares of the pot and drops the
-        // subnet. The holder is no staker: it is paid nothing more.
+        // The rest of the cleanup pays the stakers their shares of the pot, with the debt
+        // in it, and drops the subnet. The holder is no staker: it is paid nothing more.
+        let left = u128::from(pot(netuid));
+        let counted = split.alpha - u128::from(LONG_COLLATERAL);
         dissolve_rest(netuid);
         assert_eq!(balance(&who), held + refund);
+        for gain in staker_gains(&stakers_before) {
+            let exact = (left * u128::from(START_STAKE) / counted) as u64;
+            assert!(gain.abs_diff(exact) <= 2, "{gain} against {exact}");
+            // Per alpha that is more than the long's collateral got before its debt.
+            assert!(
+                u128::from(gain) * u128::from(LONG_COLLATERAL)
+                    > u128::from(own) * u128::from(START_STAKE)
+            );
+        }
         assert_invariants();
     });
 }
@@ -230,29 +246,25 @@ fn a_long_with_large_collateral_and_a_small_lift_takes_no_more_than_its_share() 
         assert_eq!(refund, own - LIFT);
         assert_eq!(balance(&who), held + refund);
 
-        // What is left of the pot is split over the alpha the cleanup counts. Per alpha
-        // that is what the collateral of the long got before its debt, or a little more:
-        // the share of the long is rounded down.
+        // What is left of the pot, with the debt in it, is split over the alpha the cleanup
+        // counts. Per alpha that is more than the collateral of the long got before its
+        // debt: the share of the long is rounded down, and its debt stays for the others.
         let left = pot(netuid);
-        assert_eq!(left, split.pot - own);
+        assert_eq!(left, split.pot - own + LIFT);
         let stakers_side = u128::from(left) * u128::from(collateral);
         let long_side = u128::from(own) * counted;
-        assert!(stakers_side >= long_side);
-        assert!(stakers_side - long_side < split.alpha);
+        assert!(stakers_side > long_side);
+        // Without the debt it is the same rate, to the rounding of the share.
+        let without_debt = u128::from(left - LIFT) * u128::from(collateral);
+        assert!(without_debt >= long_side && without_debt - long_side < split.alpha);
 
-        // The whole cleanup: each staker gets its share of the pot that is left, at that
-        // rate, and its share of the long's debt on top.
+        // The whole cleanup: each staker gets its share of the pot that is left.
         dissolve_rest(netuid);
-        let staked = 4 * u128::from(START_STAKE);
         let mut paid_out = u128::from(refund);
         for (who, before) in STAKERS.iter().zip(&before) {
             let gain = u128::from(balance(&who()) - before);
             let pot_share = u128::from(left) * u128::from(START_STAKE) / counted;
-            let debt_share = u128::from(LIFT) * u128::from(START_STAKE) / staked;
-            assert!(
-                gain >= pot_share + debt_share && gain <= pot_share + debt_share + 4,
-                "{gain} against {pot_share} and {debt_share}"
-            );
+            assert!(gain.abs_diff(pot_share) <= 4, "{gain} against {pot_share}");
             paid_out += gain;
         }
         // The sum of every payout is within the pot.
@@ -283,22 +295,18 @@ fn a_long_whose_share_is_below_its_debt_gets_nothing() {
 
         System::reset_events();
         let done = settle_now(netuid);
-        // All of the share goes to the stakers, the holder gets no payout, and nothing is
-        // asked of the holder beyond the collateral: the stakers take the gap.
+        // All of the share stays in the pot, the holder gets no payout, and nothing is
+        // asked of the holder beyond the collateral: the pot takes the gap.
         let price = pot_price(split.pot, split.alpha);
         assert_eq!(settled_longs(&lending_events()), vec![(who, price, own, 0)]);
         assert_eq!(balance(&who), held);
         assert_eq!(
-            (done.owed_to_stakers, done.paid_to_stakers, done.pot_taken),
-            (own, own, own)
+            (done.debts_left_in_pot, done.long_shares, done.pot_taken),
+            (own, own, 0)
         );
-        assert_eq!(pot(netuid), split.pot - own);
-        let gained: u64 = STAKERS
-            .iter()
-            .zip(&before)
-            .map(|(who, before)| balance(&who()) - before)
-            .sum();
-        assert_eq!(gained, own);
+        // The pot is as it was: nothing left it.
+        assert_eq!(pot(netuid), split.pot);
+        assert_eq!(staker_balances(), before);
         assert_invariants();
         dissolve_rest(netuid);
         assert_eq!(balance(&who), held);
@@ -325,7 +333,7 @@ fn interest_above_the_share_is_unpaid_and_takes_all_of_it() {
         let done = settle_now(netuid);
         let events = lending_events();
         // All of the share paid interest and was burned; the rest of the interest is
-        // unpaid. Nothing is left for the stakers or for the holder. The collateral that
+        // unpaid. Nothing is left for the pot or for the holder. The collateral that
         // stands for the share is all of it, to the rounding of the share.
         let price = pot_price(split.pot, split.alpha);
         let stands_for = alpha_for_tao(own, price).unwrap();
@@ -335,20 +343,20 @@ fn interest_above_the_share_is_unpaid_and_takes_all_of_it() {
         assert_eq!(settled_longs(&events), vec![(who, price, 0, 0)]);
         assert_eq!(balance(&who), held);
         assert_eq!(
-            (done.owed_to_stakers, done.paid_to_stakers, done.pot_taken),
-            (0, 0, own)
+            (done.debts_left_in_pot, done.long_shares, done.pot_taken),
+            (0, own, own)
         );
-        assert_eq!(done.stakers, 0);
+        assert_eq!(pot(netuid), split.pot - own);
         assert_eq!(collateral_total(netuid), 0);
         assert_invariants();
     });
 }
 
 // Shorts and longs of one subnet: the one call settles the shorts first, at the moving
-// price, then every long on one split of the pot, and pays the stakers what both sides
-// owed them.
+// price, and puts what they pay into the pot. It then settles every long on one split of
+// that pot. The stakers are not paid here: the cleanup's walk pays the pot.
 #[test]
-fn the_one_call_settles_the_shorts_at_the_moving_price_and_the_longs_on_one_split() {
+fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
@@ -377,15 +385,13 @@ fn the_one_call_settles_the_shorts_at_the_moving_price_and_the_longs_on_one_spli
         let frozen = moving(netuid);
         let pot_before = pot(netuid);
         let before = staker_balances();
-        let split = begin(netuid);
-        assert_eq!(split.pot, pot_before);
+        let alpha = begin(netuid).alpha;
 
         System::reset_events();
         let done = settle_now(netuid);
         let events = lending_events();
 
-        // The three shorts, at the moving price. The pot does not move for them: what they
-        // pay comes from their custody.
+        // The three shorts, at the moving price.
         let shorts = settled_shorts(&events);
         assert_eq!(shorts.len(), 3);
         assert!(shorts.iter().all(|short| short.1 == frozen));
@@ -402,7 +408,11 @@ fn the_one_call_settles_the_shorts_at_the_moving_price_and_the_longs_on_one_spli
             .unwrap();
         assert!(last_short < first_long);
 
-        // The four longs, each on the same split.
+        // The four longs, each on the same split: the pot with what the shorts paid in it.
+        let split = PotSplit {
+            pot: pot_before + from_shorts,
+            alpha,
+        };
         let seen = settled_longs(&events);
         assert_eq!(seen.len(), 4);
         let price = pot_price(split.pot, split.alpha);
@@ -417,58 +427,55 @@ fn the_one_call_settles_the_shorts_at_the_moving_price_and_the_longs_on_one_spli
             assert_eq!(*paid, (*lift).min(own));
             assert_eq!(paid + refund, own);
         }
-        // The pot is lowered once, by the shares of the longs.
-        assert_eq!(pot(netuid), pot_before - shares);
         let debts: u64 = seen.iter().map(|entry| entry.2).sum();
         assert_eq!(debts, longs.iter().map(|entry| entry.1).sum::<u64>());
+        let refunds: u64 = seen.iter().map(|entry| entry.3).sum();
         // The shares of the longs are within their part of the pot.
         let locked: u64 = longs.iter().map(|entry| entry.2).sum();
         assert!(u128::from(shares) * split.alpha <= u128::from(split.pot) * u128::from(locked));
-        // The stakers are paid what the shorts paid and the debts of the longs, to the
-        // rao, in this call.
+        // The pot got what the shorts paid and lost what the holders were paid. The debts
+        // of the longs are in it.
         assert_eq!(
             done,
             Dissolved {
                 shorts: 3,
                 longs: 4,
-                stakers: 4,
-                stake_rows: done.stake_rows,
-                other_rows: done.other_rows,
-                owed_to_stakers: from_shorts + debts,
-                paid_to_stakers: from_shorts + debts,
-                pot_taken: shares,
+                paid_into_pot: from_shorts,
+                debts_left_in_pot: debts,
+                long_shares: shares,
+                pot_taken: refunds,
             }
         );
-        let gained: u64 = STAKERS
-            .iter()
-            .zip(&before)
-            .map(|(who, before)| balance(&who()) - before)
-            .sum();
-        assert_eq!(gained, from_shorts + debts);
-        // The weight is that of three shorts, four longs and the stake rows the walk read:
-        // the four stakers at least.
-        assert!(done.stake_rows >= 4);
+        assert_eq!(pot(netuid), pot_before + from_shorts - refunds);
+        // No staker is paid by the settlement.
+        assert_eq!(staker_balances(), before);
+        // The weight is that of three shorts and four longs.
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             Lending::dissolution_weight(&done),
             db.reads_writes(2, 6)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(3))
                 .saturating_add(<() as WeightInfo>::settle_longs_on_dissolution(4))
-                .saturating_add(<() as WeightInfo>::pay_stakers_on_dissolution(
-                    done.stake_rows as u32
-                ))
-                .saturating_add(db.reads(done.other_rows))
         );
 
-        // A second call settles nothing and lowers nothing.
+        // A second call settles nothing and changes nothing.
         System::reset_events();
         assert_eq!(settle_now(netuid), Dissolved::default());
         assert!(lending_events().is_empty());
-        assert_eq!(pot(netuid), pot_before - shares);
+        assert_eq!(pot(netuid), pot_before + from_shorts - refunds);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
         assert_invariants();
+
+        // The cleanup's walk pays the pot by alpha: each of the four equal stakers gets
+        // its share of what is left, the debts and the shorts' payments with it.
+        let left = u128::from(pot(netuid));
+        let counted = alpha - u128::from(locked);
         dissolve_rest(netuid);
+        for gain in staker_gains(&before) {
+            let exact = (left * u128::from(START_STAKE) / counted) as u64;
+            assert!(gain.abs_diff(exact) <= 2, "{gain} against {exact}");
+        }
         assert_invariants();
     });
 }
@@ -502,9 +509,9 @@ fn every_long_pays_interest_up_to_the_block_of_the_settlement() {
     });
 }
 
-// The whole cleanup, with the hook called by the cleanup itself: the stakers get the pot
-// by alpha and the debts of the longs on top, a holder gets its share less its debt, and
-// the pot pays no more than it holds.
+// The whole cleanup, with the hook called by the cleanup itself: a holder gets its share
+// less its debt, the stakers get the pot that is left by alpha, and the pot pays no more
+// than it holds.
 #[test]
 fn the_cleanup_pays_stakers_and_longs_at_one_rate_and_never_more_than_the_pot() {
     new_test_ext().execute_with(|| {
@@ -522,14 +529,15 @@ fn the_cleanup_pays_stakers_and_longs_at_one_rate_and_never_more_than_the_pot() 
                 30_000 * RAO,
             ),
         ];
-        // A short on the same subnet, of an account that is no staker: its payment is the
-        // stakers' too.
+        // A short on the same subnet, of an account that is no staker: its payment goes
+        // into the pot.
         let shorter = trader(1);
         open_standard(shorter, netuid);
         step_lending(300);
         let before = staker_balances();
         let held: Vec<u64> = longs.iter().map(|entry| balance(&entry.0)).collect();
         let pot_before = pot(netuid);
+        let counted = counted_alpha(netuid);
         let issued = tao_issuance();
 
         let events = dissolve_to_completion(netuid);
@@ -538,7 +546,7 @@ fn the_cleanup_pays_stakers_and_longs_at_one_rate_and_never_more_than_the_pot() 
         let seen = settled_longs(&events);
         assert_eq!(seen.len(), 2);
         let charges = charged(&events);
-        // What each long took out of the pot: interest, debt and refund.
+        // What each long took as its share of the pot: interest, debt and refund.
         let took = |index: usize| {
             let who = longs[index].0;
             let (_, _, paid, refund) = seen.iter().find(|entry| entry.0 == who).unwrap();
@@ -548,41 +556,36 @@ fn the_cleanup_pays_stakers_and_longs_at_one_rate_and_never_more_than_the_pot() 
                 .map_or(0, |charge| charge.1);
             paid + refund + burned
         };
+        let mut left_the_pot = 0u64;
         for (index, ((who, lift, _), held)) in longs.iter().zip(&held).enumerate() {
             let (_, _, paid, refund) = seen.iter().find(|entry| entry.0 == *who).unwrap();
             // The debt is deducted in full; the holder has the rest of its share.
             assert_eq!(paid, lift);
             assert_eq!(balance(who), held + refund);
             assert!(took(index) > *lift);
+            left_the_pot += took(index) - paid;
         }
         // Each long got the same TAO per alpha before its debt, to the rounding.
         let per_alpha =
             |index: usize| u128::from(took(index)) * u128::from(RAO) / u128::from(longs[index].2);
         assert!(per_alpha(0).abs_diff(per_alpha(1)) <= 1);
 
-        // The stakers: the pot by alpha, and on top the debts of the longs and what the
-        // short paid, by alpha too.
-        let gains: Vec<u64> = STAKERS
-            .iter()
-            .zip(&before)
-            .map(|(who, before)| balance(&who()) - before)
-            .collect();
-        let debts: u64 = longs.iter().map(|entry| entry.1).sum();
-        let extra = u128::from(debts + shorts_paid) / 4;
+        // The stakers: the pot that is left, by alpha. The shorts' payment and the debts
+        // of the longs are in it.
+        let left = u128::from(pot_before + shorts_paid - left_the_pot);
+        let gains = staker_gains(&before);
         for gain in &gains {
-            // A staker's pot share per alpha is what a long got per alpha, or a little
-            // more.
-            let pot_share = u128::from(*gain) - extra;
-            let staker_rate = pot_share * u128::from(RAO) / u128::from(START_STAKE);
-            assert!(staker_rate + 1 >= per_alpha(0), "{staker_rate}");
-            assert!(staker_rate <= per_alpha(0) + 2, "{staker_rate}");
+            let exact = (left * u128::from(START_STAKE) / counted) as u64;
+            assert!(gain.abs_diff(exact) <= 2, "{gain} against {exact}");
+            // A staker's TAO per alpha is more than a long got per alpha before its debt.
+            let staker_rate = u128::from(*gain) * u128::from(RAO) / u128::from(START_STAKE);
+            assert!(staker_rate > per_alpha(0), "{staker_rate}");
         }
-        // The pot paid the shares of the longs and the pot shares of the stakers, and no
-        // more than it held. What the short paid came from its custody.
-        let from_pot = u128::from(took(0) + took(1))
-            + gains.iter().map(|gain| u128::from(*gain)).sum::<u128>()
-            - u128::from(debts + shorts_paid);
-        assert!(from_pot <= u128::from(pot_before));
+        // The pot paid the holders, the interest and the stakers, and no more than it
+        // held with the short's payment.
+        let from_pot =
+            u128::from(left_the_pot) + gains.iter().map(|gain| u128::from(*gain)).sum::<u128>();
+        assert!(from_pot <= u128::from(pot_before + shorts_paid));
         // No TAO was minted.
         assert!(tao_issuance() < issued);
         assert_eq!(TotalPositions::<Test>::get(), 0);
@@ -591,12 +594,12 @@ fn the_cleanup_pays_stakers_and_longs_at_one_rate_and_never_more_than_the_pot() 
     });
 }
 
-// A large subnet: 304 stakers on two hotkeys, 20 longs and 30 shorts. One idle step of the
-// cleanup settles every position and pays every staker what the positions owed. Nothing of
-// lending is left for a later block, and every rao of the pot and of the shorts' payments
-// is accounted for.
+// A large subnet: 304 stakers on two hotkeys, 20 longs and 30 shorts. One step of the
+// cleanup settles every position. Nothing of lending is left for a later block. The
+// cleanup's walk then pays the stakers, and every rao of the pot and of the shorts'
+// payments is accounted for.
 #[test]
-fn a_dissolution_pays_every_position_and_every_staker_in_one_block_and_the_totals_are_the_pot() {
+fn a_dissolution_settles_every_position_in_one_step_and_the_totals_are_the_pot() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
@@ -605,7 +608,8 @@ fn a_dissolution_pays_every_position_and_every_staker_in_one_block_and_the_total
             &U256::from(30_501),
             &second_hotkey
         ));
-        let mut stakers: Vec<U256> = STAKERS.iter().map(|who| who()).collect();
+        let mut stakers: Vec<(U256, U256)> =
+            STAKERS.iter().map(|who| (who(), long_hotkey())).collect();
         for index in 0..300u64 {
             let who = U256::from(50_000 + index);
             let hotkey = if index % 3 == 0 {
@@ -614,7 +618,7 @@ fn a_dissolution_pays_every_position_and_every_staker_in_one_block_and_the_total
                 long_hotkey()
             };
             give_stake(who, hotkey, netuid, (50 + index) * RAO);
-            stakers.push(who);
+            stakers.push((who, hotkey));
         }
         let longs: Vec<(U256, u64)> = (0..20u64)
             .map(|index| {
@@ -636,11 +640,16 @@ fn a_dissolution_pays_every_position_and_every_staker_in_one_block_and_the_total
 
         let pot_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
         let (account_before, pot_before) = (balance(&pot_account), pot(netuid));
-        let before: Vec<u64> = stakers.iter().map(balance).collect();
+        let before: Vec<u64> = stakers.iter().map(|staker| balance(&staker.0)).collect();
+        let values: Vec<u128> = stakers
+            .iter()
+            .map(|(who, hotkey)| u128::from(stake_on(*who, *hotkey, netuid)))
+            .collect();
+        let staked: u128 = values.iter().sum();
         let issued = tao_issuance();
-        let split = begin(netuid);
-        let staked = SubtensorModule::lending_dissolution_stakers(netuid);
-        assert_eq!(staked.values.len(), stakers.len());
+        let locked = 20 * 6_000 * u128::from(RAO);
+        let counted = begin(netuid).alpha - locked;
+        assert!(counted > staked);
 
         // One idle step of the cleanup.
         System::reset_events();
@@ -657,49 +666,38 @@ fn a_dissolution_pays_every_position_and_every_staker_in_one_block_and_the_total
         for who in longs.iter().map(|long| &long.0).chain(&shorters) {
             assert!(HolderPositions::<Test>::get(who).is_empty());
         }
-        // Every staker already holds its share of what the positions owed the stakers.
         let shorts_paid: u64 = shorts.iter().map(|short| short.2).sum();
         let debts: u64 = seen.iter().map(|long| long.2).sum();
         assert_eq!(debts, longs.iter().map(|long| long.1).sum::<u64>());
-        let owed = u128::from(shorts_paid + debts);
-        for ((who, before), (coldkey, value)) in stakers.iter().zip(&before).zip(&staked.values) {
-            // The stakers are listed by coldkey, as the test made them.
-            assert_eq!(who, coldkey);
-            let least = (owed * value / staked.staked) as u64;
-            assert!(balance(who) - before + 1 >= least, "{who:?}");
-        }
 
         // The rest of the cleanup settles nothing again.
         let later = dissolve_rest(netuid);
         assert!(settled_shorts(&later).is_empty() && settled_longs(&later).is_empty());
 
-        // The totals. The longs took their shares out of the pot: interest that was
-        // burned, debts that went to the stakers, and refunds to the holders.
+        // The totals. The longs' shares came out of the pot with the shorts' payments in
+        // it: interest that was burned, debts that stayed in the pot, and the holders'
+        // payments.
         let long_interest: u64 = charged(&events).iter().map(|charge| charge.1).sum();
         let refunds: u64 = seen.iter().map(|long| long.3).sum();
         let long_shares = long_interest + debts + refunds;
-        let locked = 20 * 6_000 * u128::from(RAO);
-        assert!(u128::from(long_shares) * split.alpha <= u128::from(split.pot) * locked);
-        // The stakers got what the positions owed them, to the rao, and their shares of
-        // the pot that was left.
-        let gains: u64 = stakers
-            .iter()
-            .zip(&before)
-            .map(|(who, before)| balance(who) - before)
-            .sum();
-        let pot_shares = gains - shorts_paid - debts;
-        let left = pot_before - long_shares;
-        let counted = split.alpha - locked;
-        let exact = (u128::from(left) * staked.staked / counted) as u64;
-        assert!(
-            pot_shares <= exact && exact - pot_shares <= stakers.len() as u64,
-            "{pot_shares} against {exact}"
-        );
+        let split_pot = u128::from(pot_before + shorts_paid);
+        assert!(u128::from(long_shares) * (counted + locked) <= split_pot * locked);
+        // The cleanup's walk paid what was left of the pot by alpha: each staker has its
+        // share.
+        let left = u128::from(pot_before + shorts_paid - long_interest - refunds);
+        let mut gains = 0u64;
+        for (((who, _), before), value) in stakers.iter().zip(&before).zip(&values) {
+            let gain = balance(who) - before;
+            let exact = (left * value / counted) as u64;
+            assert!(gain.abs_diff(exact) <= 2, "{who:?}: {gain} against {exact}");
+            gains += gain;
+        }
         // The pot paid no more than it held.
-        assert!(long_shares + pot_shares <= pot_before);
+        assert!(u128::from(long_interest + refunds + gains) <= split_pot);
         // Every rao is accounted for: what the subnet account held and what the shorts
         // paid into it went to the stakers and the holders, was burned as interest, or
-        // was recycled with the account: the share of the pool's own alpha, and dust.
+        // was recycled with the account: the share of the alpha that is no stake, and
+        // dust.
         let short_interest: u64 = events
             .iter()
             .filter_map(|event| match event {
@@ -712,11 +710,11 @@ fn a_dissolution_pays_every_position_and_every_staker_in_one_block_and_the_total
             account_before + shorts_paid,
             long_interest + refunds + gains + recycled + balance(&pot_account)
         );
-        let protocol_share = (u128::from(left) * staked.protocol / counted) as u64;
+        let no_stake_share = (left * (counted - staked) / counted) as u64;
+        let rest = recycled + balance(&pot_account);
         assert!(
-            recycled + balance(&pot_account) >= protocol_share
-                && recycled + balance(&pot_account) <= protocol_share + stakers.len() as u64 + 2,
-            "{recycled} against {protocol_share}"
+            rest >= no_stake_share && rest <= no_stake_share + stakers.len() as u64 + 2,
+            "{rest} against {no_stake_share}"
         );
         assert_invariants();
     });

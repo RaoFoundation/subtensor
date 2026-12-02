@@ -669,13 +669,15 @@ pub fn flag(netuid: NetUid) {
 }
 
 /// The settlement of the positions of a flagged subnet, as the cleanup calls it: all of it,
-/// in this one call. Returns what it did.
+/// in this one call, with the alpha the cleanup has counted for the subnet. Returns what it
+/// did.
 pub fn settle_now(netuid: NetUid) -> Dissolved {
-    Lending::dissolve_positions(netuid)
+    Lending::dissolve_positions(netuid, counted_alpha(netuid))
 }
 
 /// The alpha value the cleanup counts for `netuid` and splits the pot over: its stakers and
-/// the protocol's own alpha, without the collateral of the longs.
+/// the protocol's own alpha, without the collateral of the longs. The cleanup passes it to
+/// the settlement.
 pub fn counted_alpha(netuid: NetUid) -> u128 {
     let mut status = DissolveCleanupStatus::new(netuid);
     let (counted, _) = SubtensorModule::destroy_alpha_in_out_stakes_get_total_alpha_value(

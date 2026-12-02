@@ -825,12 +825,6 @@ impl<T: Config> Pallet<T> {
                     let done = Self::clean_up_root_claimed_for_subnet(netuid, weight_meter);
 
                     if done {
-                        // The lending positions of the subnet are settled here, before the
-                        // count of the subnet's alpha and the distribution of its pot. The
-                        // hook settles every position and pays every staker its share in
-                        // this one call: it leaves no state for a later block. Its weight is
-                        // charged in full, whatever room the meter has left.
-                        Self::charge_in_full(weight_meter, T::Lending::on_dissolve(netuid));
                         status.set_phase(DissolveCleanupPhase::AlphaInOutStakesGetTotalAlphaValue);
                         status.last_key = None;
                     }
@@ -849,6 +843,19 @@ impl<T: Config> Pallet<T> {
                         status.set_phase(DissolveCleanupPhase::AlphaInOutStakesSettleStakes);
                         status.last_key = None;
                         weight_meter.consume(T::DbWeight::get().writes(2));
+                        // The lending positions of the subnet are settled here: the alpha
+                        // of the subnet is counted and none of its pot is paid yet. The
+                        // hook settles every position in this one call and leaves no state
+                        // for a later block. What the positions owe is in the pot after it,
+                        // and the walk below pays it with the rest of the pot. The weight
+                        // of the call is charged in full.
+                        Self::charge_in_full(
+                            weight_meter,
+                            T::Lending::on_dissolve(
+                                netuid,
+                                status.subnet_total_alpha_value.unwrap_or_default(),
+                            ),
+                        );
                     } else {
                         status.last_key = new_key;
                     }

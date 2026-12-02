@@ -113,7 +113,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             .saturating_add(Self::rekey_weight(T::MaxPositionsPerHolder::get()))
     }
 
-    fn on_dissolve(netuid: NetUid) -> Weight {
-        Self::settle_at_dissolution(netuid)
+    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> Weight {
+        Self::settle_at_dissolution(netuid, counted_alpha)
     }
 }

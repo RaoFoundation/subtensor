@@ -708,32 +708,28 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
     assert_ne!(worst_on_initialize, Weight::zero());
 }
 
-/// The weight the settlement of a dissolved subnet is charged: `positions` positions, half
-/// shorts and half longs, `stake_rows` stake rows of the subnet (each weighed as a staker
-/// that is paid), and `other_rows` rows of the stake tables that the staker walk reads and
-/// that are no stake of the subnet.
-fn settlement_weight(positions: u32, stake_rows: u32, other_rows: u64) -> Weight {
+/// The weight the settlement of a dissolved subnet is charged for `shorts` shorts and
+/// `longs` longs.
+fn settlement_weight(shorts: u32, longs: u32) -> Weight {
     Lending::dissolution_weight(&Dissolved {
-        shorts: positions / 2,
-        longs: positions - positions / 2,
-        stakers: stake_rows,
-        stake_rows: u64::from(stake_rows),
-        other_rows,
+        shorts,
+        longs,
         ..Dissolved::default()
     })
 }
 
-// The settlement of a dissolved subnet runs whole, in the one block the cleanup reaches
-// it, and the cleanup charges its measured weight in full. The weight is a line in the
-// positions, in the stake rows and in the other rows the staker walk reads. This prints it
-// for subnets of mainnet, against the block limit.
+// The settlement of a dissolved subnet is one step, and the cleanup charges its measured
+// weight in full. The weight is a line in the shorts and in the longs of the subnet. It
+// does not grow with the stakers: the settlement walks none, and the cleanup's own walk
+// pays them. At launch settings it is a small part of a block on the largest pool of
+// mainnet.
 #[test]
-fn the_settlement_of_a_dissolved_subnet_is_weighed_in_full_and_in_a_line() {
+fn the_settlement_of_a_dissolved_subnet_is_a_line_in_its_positions_and_fits_a_block() {
     let block = MAXIMUM_BLOCK_WEIGHT.ref_time();
-    // A subnet with no position is not walked: a few reads and writes.
-    let nothing = settlement_weight(0, 0, 0);
+    // A subnet with no position: a few reads and writes.
+    let nothing = settlement_weight(0, 0);
     assert!(nothing.ref_time() < block / 1_000, "{nothing:?}");
-    // A line in each part.
+    // A line in each side.
     let line = |weigh: fn(u32) -> Weight| {
         let (one, two, three) = (weigh(1_000), weigh(2_000), weigh(3_000));
         assert_eq!(
@@ -742,45 +738,29 @@ fn the_settlement_of_a_dissolved_subnet_is_weighed_in_full_and_in_a_line() {
         );
         assert!(two.ref_time() > one.ref_time());
     };
-    line(|n| settlement_weight(n, 1, 0));
-    line(|n| settlement_weight(2, n, 0));
-    line(|n| settlement_weight(2, 1, u64::from(n)));
+    line(|n| settlement_weight(n, 1));
+    line(|n| settlement_weight(1, n));
 
-    // Mainnet's stake tables at block 9,631,118 (2026-12-02 UTC): 45,141 hotkey totals over
-    // all subnets and 338,363 stake rows. The walk reads every hotkey total, and every stake
-    // row under a hotkey that has alpha on the subnet. The validators' hotkeys have alpha
-    // on every subnet and carry most of the chain's stake rows. So on each of the 128
-    // subnets the walk reads 288,000 to 320,000 rows that are no stake of that subnet, as
-    // the staker walk of the cleanup itself does.
-    for (label, positions, stake_rows, other_rows) in [
+    // The caps bound the positions of a subnet. At launch settings each side holds at most
+    // 1% of the pool TAO, in positions of at least 10 TAO. Mainnet subnet 64 has the
+    // largest pool: 188,917 TAO at block 9,631,118 (2026-12-02 UTC). That is at most 188
+    // shorts and 188 longs.
+    let fifty = settlement_weight(25, 25);
+    let launch = settlement_weight(188, 188);
+    // If root raises both caps to 20% and every position is of the least size, the same
+    // pool holds about 3,150 positions on each side.
+    let raised = settlement_weight(3_150, 3_150);
+    for (label, weight) in [
+        ("50 positions", fifty),
         (
-            "50 positions and 5,000 stakers on a chain with no other stake",
-            50,
-            5_000,
-            0,
+            "mainnet subnet 64 full at the launch caps (188 shorts, 188 longs)",
+            launch,
         ),
         (
-            "50 positions on mainnet subnet 62 (5,247 stakers, 6,957 stake rows)",
-            50,
-            6_957,
-            316_128,
+            "mainnet subnet 64 full at caps of 20% (3,150 shorts, 3,150 longs)",
+            raised,
         ),
-        (
-            "50 positions on mainnet subnet 64, the most stakers (12,459 stakers, 15,757 stake \
-             rows)",
-            50,
-            15_757,
-            312_447,
-        ),
-        (
-            "50 positions on mainnet subnet 78, the fewest stakers (48 stakers, 100 stake rows)",
-            50,
-            100,
-            288_656,
-        ),
-        ("50 positions, no staker", 50, 0, 0),
     ] {
-        let weight = settlement_weight(positions, stake_rows, other_rows);
         println!(
             "settlement of a dissolved subnet, {label}: {} ms of ref time, {:.1}% of the \
              block ({weight:?})",
@@ -788,9 +768,8 @@ fn the_settlement_of_a_dissolved_subnet_is_weighed_in_full_and_in_a_line() {
             weight.ref_time() as f64 * 100.0 / block as f64,
         );
     }
-    // The positions alone are a small part of a block. The staker walk is what weighs.
-    let positions_only = settlement_weight(50, 0, 0);
-    assert!(positions_only.ref_time() < block / 10, "{positions_only:?}");
+    assert!(fifty.ref_time() < block / 50, "{fifty:?}");
+    assert!(launch.ref_time() < block / 10, "{launch:?}");
 }
 
 // A budget above its hard maximum is stored as the maximum, and zero is refused.

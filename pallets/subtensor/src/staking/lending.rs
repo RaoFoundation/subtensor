@@ -16,14 +16,10 @@
 //! (its collateral and its lifted alpha) is on no stake and in no reserve: it stays in
 //! `SubnetAlphaOut`, the alpha outside the pool, so a long never changes alpha issuance.
 //!
-//! For the settlement of a dissolved subnet the adapter lists the subnet's stakers with the
-//! alpha value the dissolution counts for each ([`Pallet::lending_dissolution_stakers`]).
-//!
 //! The second half is [`LendingInterface`], the hooks `pallet_lending` implements: the re-key
 //! of positions at a coldkey swap and the settlement of a dissolved subnet's positions. `()`
 //! is the implementation of a runtime without lending.
 
-use alloc::{collections::BTreeMap, vec::Vec};
 use frame_support::{
     dispatch::DispatchResult,
     ensure,
@@ -39,32 +35,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::{Order, SwapHandler};
 
 use crate::{
-    Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworkRegisteredAt, NetworksAdded, Pallet,
-    SubnetAlphaIn, SubnetAlphaOut, SubnetAlphaOutEmission, SubnetLifecycleState,
-    SubnetProtocolAlpha, SubnetState, TaoInRefundDeploymentBlock, TotalHotkeyAlpha, TotalStake,
+    Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaOut,
+    SubnetAlphaOutEmission, SubnetLifecycleState, SubnetState, TotalStake,
 };
-
-/// The stakers of a subnet as its dissolution counts them
-/// ([`Pallet::lending_dissolution_stakers`]).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct DissolutionStakers<AccountId> {
-    /// The alpha value of each staking coldkey on the subnet, summed over its hotkeys, in
-    /// rao, ordered by coldkey. Only coldkeys with a value above zero are listed.
-    pub values: Vec<(AccountId, u128)>,
-    /// The sum of `values`.
-    pub staked: u128,
-    /// The alpha the dissolution counts for the subnet itself: its protocol alpha, and for
-    /// a newer subnet the pool's alpha reserve too. The dissolution splits the pot over
-    /// `staked + protocol`.
-    pub protocol: u128,
-    /// The stake rows of this subnet the walk read: one for each hotkey and coldkey with
-    /// a stake entry on the subnet, whatever it is worth. Never less than the entries of
-    /// `values`.
-    pub stake_rows: u64,
-    /// The other storage rows the walk read: every hotkey total of the chain, and the
-    /// stake rows of other subnets under the hotkeys of this subnet.
-    pub other_rows: u64,
-}
 
 /// Blocks per year at 12 s: 7,200 a day for 365 days.
 pub const BLOCKS_PER_YEAR: u128 = 2_628_000;
@@ -344,63 +317,6 @@ impl<T: Config> Pallet<T> {
         SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_sub(alpha));
         Self::increase_provided_alpha_reserve(netuid, alpha);
     }
-    /// The stakers of `netuid` and the alpha value the dissolution counts for each: what
-    /// `destroy_alpha_in_out_stakes_get_total_alpha_value` sums and what
-    /// `destroy_alpha_in_out_stakes_settle_stakes` pays by. It walks the same rows with the
-    /// same valuation, all in one call: every hotkey total of the chain, and under each
-    /// hotkey with alpha on the subnet every stake row of that hotkey. Reads only.
-    ///
-    /// A row left behind by a closed pool is worth nothing. A row is worth its value in the
-    /// hotkey's share pool, or its raw share if the pool has none.
-    pub fn lending_dissolution_stakers(netuid: NetUid) -> DissolutionStakers<T::AccountId> {
-        let mut by_coldkey = BTreeMap::<T::AccountId, u128>::new();
-        let mut staked = 0u128;
-        let (mut stake_rows, mut other_rows) = (0u64, 0u64);
-        for (hot, this_netuid, _) in TotalHotkeyAlpha::<T>::iter() {
-            other_rows = other_rows.saturating_add(1);
-            if this_netuid != netuid {
-                continue;
-            }
-            for (cold, this_netuid, share) in Self::alpha_iter_single_prefix(&hot) {
-                if this_netuid != netuid {
-                    other_rows = other_rows.saturating_add(1);
-                    continue;
-                }
-                stake_rows = stake_rows.saturating_add(1);
-                if Self::alpha_share_is_retired(&hot, &cold, netuid) {
-                    continue;
-                }
-                let pool = Self::get_alpha_share_pool(hot.clone(), netuid);
-                let actual = pool.try_get_value(&cold).unwrap_or(0);
-                let value = if actual == 0 {
-                    u64::from(share)
-                } else {
-                    actual
-                };
-                if value > 0 {
-                    let value = u128::from(value);
-                    staked = staked.saturating_add(value);
-                    let total = by_coldkey.entry(cold).or_default();
-                    *total = total.saturating_add(value);
-                }
-            }
-        }
-        // Legacy subnets ignore the pool's alpha reserve; newer subnets count it.
-        let protocol_alpha = SubnetProtocolAlpha::<T>::get(netuid);
-        let protocol =
-            if NetworkRegisteredAt::<T>::get(netuid) > TaoInRefundDeploymentBlock::<T>::get() {
-                SubnetAlphaIn::<T>::get(netuid).saturating_add(protocol_alpha)
-            } else {
-                protocol_alpha
-            };
-        DissolutionStakers {
-            values: by_coldkey.into_iter().collect(),
-            staked,
-            protocol: u128::from(protocol.to_u64()),
-            stake_rows,
-            other_rows,
-        }
-    }
 
     /// Charges `weight` to `meter` whether or not the meter has room for it: work that runs
     /// whole in one block is charged in full. If the weight does not fit, the meter comes
@@ -439,21 +355,22 @@ pub trait LendingInterface<AccountId> {
     /// Upper bound of the weight of [`Self::coldkey_swap_destination_ok`] and
     /// [`Self::on_coldkey_swap`] together.
     fn coldkey_swap_weight() -> Weight;
-    /// Settles every lending position of a dissolved subnet, called by the cleanup once,
-    /// before it counts the subnet's alpha and before any of the subnet's pot is paid.
+    /// Settles every lending position of a dissolved subnet. The cleanup calls it once,
+    /// when it has counted the subnet's alpha and before it pays any of the subnet's pot.
+    /// `counted_alpha` is that count: the alpha value of the subnet's stakers and of the
+    /// protocol, which the cleanup splits the pot over.
     ///
-    /// The hook does all of it in this one call and leaves no state for a later block: it
-    /// settles every short and every long, pays every staker of the subnet its share of
-    /// what the positions owed the stakers, and drops the subnet's lending records. The
-    /// collateral of a long gets the share of the pot that the same alpha would get as
-    /// stake; the hook lowers `SubnetTAO` by those shares, so the caller's own split of
-    /// what is left pays every staker the same TAO per alpha, or a little more.
+    /// The hook does all of it in this one call and leaves no state for a later block. What
+    /// the positions owe goes into the pot (`SubnetTAO`), and the cleanup's own staker
+    /// walk pays it with the rest of the pot, by its own rules. The collateral of a long
+    /// gets the share of the pot that the same alpha would get as stake, less the long's
+    /// debt, which stays in the pot. The hook pays that to the holder and lowers
+    /// `SubnetTAO` by what it paid out.
     ///
-    /// Returns the weight it used. The work is not split over blocks, so the weight grows
-    /// with the positions and the stakers of the subnet and is not bounded by a meter; the
-    /// caller charges it in full ([`Pallet::charge_in_full`]). A subnet with no position
-    /// costs a few reads.
-    fn on_dissolve(netuid: NetUid) -> Weight;
+    /// Returns the weight it used: a line in the positions of the subnet. The caller
+    /// charges it in full ([`Pallet::charge_in_full`]). A subnet with no position costs a
+    /// few reads and writes.
+    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> Weight;
 }
 
 impl<AccountId> LendingInterface<AccountId> for () {
@@ -473,7 +390,7 @@ impl<AccountId> LendingInterface<AccountId> for () {
         Weight::zero()
     }
 
-    fn on_dissolve(_netuid: NetUid) -> Weight {
+    fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> Weight {
         Weight::zero()
     }
 }
