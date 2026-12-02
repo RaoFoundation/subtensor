@@ -9,10 +9,10 @@ import json
 import pytest
 
 from bittensor import Client
+from bittensor._transport.errors import RuntimeApiNotFound
 from bittensor.cli.context import AppContext
 from bittensor.intents import build
 from bittensor.intents._money import UNBOUNDED, gamma_amount, gamma_units
-from bittensor.reads.gamma import _GAMMA_BALANCES_SPEC
 from bittensor.result import BittensorError, ChainError, ExtrinsicResult
 from bittensor.sp_core import ss58_encode
 from tests.harness.fake_substrate import FakeSubstrate
@@ -321,14 +321,16 @@ class TestGammaReads:
         assert spent == ["3.000000001", "0"]
 
     def test_balances_read(self):
+        def missing(params):
+            raise RuntimeApiNotFound("GammaRuntimeApi.get_gamma_balances")
+
         sub = FakeSubstrate()
-        sub.runtime_spec_version = _GAMMA_BALANCES_SPEC
         sub.seed_runtime("GammaRuntimeApi", "get_gamma_balances", [(1, 1_500_000_000)])
         gamma = Client("local", substrate=sub).gamma
         assert asyncio.run(gamma.gamma_balances(coldkey_ss58=ALICE)) == [
             {"netuid": 1, "balance_gamma": "1.5"}
         ]
-        sub.runtime_spec_version = _GAMMA_BALANCES_SPEC - 1
+        sub.seed_runtime("GammaRuntimeApi", "get_gamma_balances", missing)
         assert asyncio.run(gamma.gamma_balances(coldkey_ss58=ALICE)) == []
 
 
@@ -814,7 +816,6 @@ def test_amount_flags(fake, argv, field, value):  # noqa: F811
 
 
 def test_list_shows_deposits_and_balances(fake):  # noqa: F811
-    fake.runtime_spec_version = _GAMMA_BALANCES_SPEC
     fake.seed_runtime("GammaRuntimeApi", "get_gamma_deposits_for_coldkey", [])
     fake.seed_runtime("GammaRuntimeApi", "get_gamma_balances", [(1, 1_500_000_000)])
     result = invoke("gamma", "list", "--coldkey", ALICE)
@@ -826,7 +827,6 @@ def test_json_list_reads_only_the_deposits(fake):  # noqa: F811
     def balances(params):
         raise ChainError("balances read unavailable")
 
-    fake.runtime_spec_version = _GAMMA_BALANCES_SPEC
     fake.seed_runtime("GammaRuntimeApi", "get_gamma_deposits_for_coldkey", [])
     fake.seed_runtime("GammaRuntimeApi", "get_gamma_balances", balances)
     result = invoke("--json", "gamma", "list", "--coldkey", ALICE)

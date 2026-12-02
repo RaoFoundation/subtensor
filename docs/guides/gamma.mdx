@@ -172,9 +172,10 @@ its 64 on a subnet, and not while its coldkey swap is announced or disputed, or
 while it is the reserved destination of one. Sending to a deposit that is
 already open, or to a balance, is not limited. A swap announced only by hash
 reserves no destination, so others can hold off the swap of a coldkey with more
-than 32 deposits on a subnet by opening deposits at its destination; such a
-coldkey announces with [`announce-coldkey-swap`](/docs/tx/announce-coldkey-swap),
-which reserves it.
+than 32 deposits on a subnet, or more than 96 in all, by opening deposits at its
+destination; such a coldkey announces with
+[`announce-coldkey-swap`](/docs/tx/announce-coldkey-swap), which reserves it
+until a day after the swap can be executed.
 
 ```bash
 btcli gamma transfer --netuid 1 --dest-coldkey THEIR_COLDKEY --origin-hotkey HOTKEY \
