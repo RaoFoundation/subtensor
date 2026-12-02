@@ -83,9 +83,14 @@ DESCRIPTIONS: dict[str, str] = {
         "proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds "
         "and `q` times the pool's spot price, read before the short's own sale; the "
         "`quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, "
-        "the alpha collateral would sell for less than `cover_bps` (4 times by default) of "
-        "`lifted_tao` on the pool after the lift; the `quote_open_long` runtime API gives "
-        "`sale_value` and `cover`. Pass more collateral or open a smaller position."
+        "the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of "
+        "the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that "
+        "makes the pool whole if the lifted TAO never comes back and all the subnet's "
+        "alpha is sold into the pool, plus the alpha that pays the most interest the long "
+        "can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the "
+        "two sides as `lifted_alpha` and `required_alpha`: the open needs "
+        "`collateral_alpha + lifted_alpha >= required_alpha`. Pass more collateral or "
+        "lift less TAO."
     ),
     "InsufficientStake": (
         "`open_long` names a hotkey on which the caller has less free alpha stake on this "
