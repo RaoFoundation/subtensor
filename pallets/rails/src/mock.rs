@@ -81,6 +81,8 @@ pub const SUBNET_POOL: AccountId = account(53);
 pub const NOT_LIVE: DispatchError = DispatchError::Unavailable;
 /// What it answers for a service that takes no credits.
 pub const NO_SERVICE: DispatchError = DispatchError::CannotLookup;
+/// What it answers for a stake or an unstake on root of less than the least.
+pub const TOO_LITTLE: DispatchError = DispatchError::Exhausted;
 
 /// The bridge to Base: Hyperlane domain 8453, with the portal below.
 pub const BASE: u32 = 8453;
@@ -106,7 +108,20 @@ pub const WIDE_LIMITS: ChainLimits = ChainLimits {
     chain_hourly: TusdBalance::new(u64::MAX / 4),
     netuid_hourly: TusdBalance::new(u64::MAX / 4),
     min_deposit: TusdBalance::new(0),
+    basket_hourly: TusdBalance::new(u64::MAX / 4),
+    basket_cap: TusdBalance::new(u64::MAX / 4),
 };
+
+/// Where the mock staking keeps the TAO that is staked on root.
+pub const ROOT_POOL: AccountId = account(54);
+/// The least TAO that the mock staking moves on root in one step: as the chain's.
+pub const MIN_ROOT_STAKE: u64 = 2_000_000;
+/// The smallest nomination: an unstake that leaves less at a validator pays that rest
+/// out with it, as the subtensor pallet clears a small nomination.
+pub const MIN_ROOT_NOMINATION: u64 = 10 * MIN_ROOT_STAKE;
+/// The blocks of a basket period in the mock, and of the delay of new weights.
+pub const BASKET_PERIOD: u32 = 200;
+pub const BASKET_WEIGHT_DELAY: u32 = 400;
 
 /// The payer that `address` is on Base.
 pub fn on_base(address: H160) -> Payer<AccountId> {
@@ -132,6 +147,8 @@ parameter_types! {
     pub const StaleAfter: u32 = STALE_AFTER;
     pub const ReceiptsKept: u64 = RECEIPTS_KEPT;
     pub const LimitPeriod: u32 = LIMIT_PERIOD;
+    pub const BasketPeriod: u32 = BASKET_PERIOD;
+    pub const BasketWeightDelay: u32 = BASKET_WEIGHT_DELAY;
 }
 
 // The mock staking keeps its state in storage, as the subtensor pallet does: an order that
@@ -164,6 +181,32 @@ pub type Spent = StorageMap<
     u64,
     frame_support::pallet_prelude::ValueQuery,
 >;
+/// The validators that are registered on root.
+#[storage_alias]
+pub type RootValidators = StorageMap<MockStaking, Blake2_128Concat, AccountId, ()>;
+/// The TAO that each vault has staked on root at each validator.
+#[storage_alias]
+pub type RootStaked = StorageMap<
+    MockStaking,
+    Blake2_128Concat,
+    (AccountId, AccountId),
+    u64,
+    frame_support::pallet_prelude::ValueQuery,
+>;
+/// What each vault's stake has earned at each validator and has not claimed.
+#[storage_alias]
+pub type RootEarned = StorageMap<
+    MockStaking,
+    Blake2_128Concat,
+    (AccountId, AccountId),
+    u64,
+    frame_support::pallet_prelude::ValueQuery,
+>;
+/// What a stake on root loses, in parts of a million. Root loses nothing; a test sets
+/// this to see that a rebalance holds its limit.
+#[storage_alias]
+pub type RootStakeLoss = StorageValue<MockStaking, u32, frame_support::pallet_prelude::ValueQuery>;
+
 /// The payments the mock staking saw: payer, chain and nonce.
 #[storage_alias]
 pub type Payments = StorageValue<
@@ -231,6 +274,16 @@ impl MockStaking {
     /// Moves `tao` of `payer`'s into the subnet, less what keeps the payer's account alive.
     /// Returns what moved.
     fn pay_in(payer: &AccountId, tao: TaoBalance) -> Result<TaoBalance, DispatchError> {
+        Self::pay_in_to(payer, &SUBNET_POOL, tao)
+    }
+
+    /// Moves `tao` of `payer`'s to `pool`, less what keeps the payer's account alive.
+    /// Returns what moved.
+    fn pay_in_to(
+        payer: &AccountId,
+        pool: &AccountId,
+        tao: TaoBalance,
+    ) -> Result<TaoBalance, DispatchError> {
         let tao = tao.min(Balances::reducible_balance(
             payer,
             Preservation::Preserve,
@@ -239,7 +292,7 @@ impl MockStaking {
         if tao == TaoBalance::from(0) {
             return Err(DispatchError::Token(TokenError::FundsUnavailable));
         }
-        Balances::transfer(payer, &SUBNET_POOL, tao, Preservation::Preserve)?;
+        Balances::transfer(payer, pool, tao, Preservation::Preserve)?;
         Ok(tao)
     }
 }
@@ -325,6 +378,70 @@ impl RailsStaking<AccountId> for MockStaking {
         Weight::from_parts(1_000, 0)
     }
 
+    fn is_root_validator(validator: &AccountId) -> bool {
+        RootValidators::contains_key(validator)
+    }
+
+    fn root_staked(vault: &AccountId, validator: &AccountId) -> TaoBalance {
+        RootStaked::get((vault.clone(), validator.clone())).into()
+    }
+
+    fn min_root_stake() -> TaoBalance {
+        MIN_ROOT_STAKE.into()
+    }
+
+    fn stake_root(
+        vault: &AccountId,
+        validator: &AccountId,
+        tao: TaoBalance,
+    ) -> Result<TaoBalance, DispatchError> {
+        if u64::from(tao) < MIN_ROOT_STAKE {
+            return Err(TOO_LITTLE);
+        }
+        let tao = Self::pay_in_to(vault, &ROOT_POOL, tao)?;
+        let staked = u64::from(tao) - Permill::from_parts(RootStakeLoss::get()) * u64::from(tao);
+        RootStaked::mutate((vault.clone(), validator.clone()), |stake| *stake += staked);
+        Ok(staked.into())
+    }
+
+    fn unstake_root(
+        vault: &AccountId,
+        validator: &AccountId,
+        tao: TaoBalance,
+    ) -> Result<TaoBalance, DispatchError> {
+        let key = (vault.clone(), validator.clone());
+        let left = RootStaked::get(&key)
+            .checked_sub(u64::from(tao))
+            .ok_or(DispatchError::Token(TokenError::FundsUnavailable))?;
+        // Less than the least moves only if it is all that is staked there.
+        if u64::from(tao) < MIN_ROOT_STAKE && left != 0 {
+            return Err(TOO_LITTLE);
+        }
+        // A nomination that would be too small leaves with what was asked for.
+        let (paid, left) = if left < MIN_ROOT_NOMINATION {
+            ((u64::from(tao) + left).into(), 0)
+        } else {
+            (tao, left)
+        };
+        Balances::transfer(&ROOT_POOL, vault, paid, Preservation::Expendable)?;
+        RootStaked::insert(key, left);
+        Ok(paid)
+    }
+
+    fn claim_root(
+        vault: &AccountId,
+        validator: &AccountId,
+    ) -> Result<Weight, (DispatchError, Weight)> {
+        let key = (vault.clone(), validator.clone());
+        let earned = RootEarned::take(&key);
+        RootStaked::mutate(key, |stake| *stake += earned);
+        Ok(Self::claim_root_weight(validator))
+    }
+
+    fn claim_root_weight(_validator: &AccountId) -> Weight {
+        Weight::from_parts(2_000, 0)
+    }
+
     #[cfg(feature = "runtime-benchmarks")]
     fn benchmark_subnet(index: u16) -> NetUid {
         add_subnet(index + 1, "Benchmark");
@@ -336,6 +453,13 @@ impl RailsStaking<AccountId> for MockStaking {
         let service = account(79);
         add_service(netuid.into(), service.clone());
         service
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_root_validator(index: u16) -> AccountId {
+        let validator = account(100 + index as u8);
+        add_root_validator(validator.clone());
+        validator
     }
 }
 
@@ -349,6 +473,8 @@ impl crate::Config for Test {
     type StaleAfter = StaleAfter;
     type ReceiptsKept = ReceiptsKept;
     type LimitPeriod = LimitPeriod;
+    type BasketPeriod = BasketPeriod;
+    type BasketWeightDelay = BasketWeightDelay;
     type WeightInfo = ();
 }
 
@@ -371,6 +497,36 @@ pub fn set_subnet_status(netuid: u16, status: SubnetStatus) {
 /// Lets `service` take credits on `netuid`.
 pub fn add_service(netuid: u16, service: AccountId) {
     Services::insert((NetUid::from(netuid), service), ());
+}
+
+/// Registers `validator` on root.
+pub fn add_root_validator(validator: AccountId) {
+    RootValidators::insert(validator, ());
+}
+
+/// A validator swaps its hotkey: all that `basket` has staked at `from` is at `to` now.
+pub fn swap_root_hotkey(basket: u16, from: AccountId, to: AccountId) {
+    let vault = Rails::basket_account(basket);
+    let stake = RootStaked::take((vault.clone(), from));
+    RootStaked::mutate((vault, to), |staked| *staked += stake);
+}
+
+/// Someone transfers `tao` of stake on root at `validator` to the account of `basket`.
+/// The TAO behind it exists.
+pub fn give_root_stake(basket: u16, validator: AccountId, tao: u64) {
+    RootStaked::mutate((Rails::basket_account(basket), validator), |staked| {
+        *staked += tao
+    });
+    fund_tao(ROOT_POOL, tao);
+}
+
+/// Root dividends: the stake of `basket` at `validator` earns `tao`, which a claim stakes
+/// there. The TAO to pay it out exists.
+pub fn accrue_root(basket: u16, validator: AccountId, tao: u64) {
+    RootEarned::mutate((Rails::basket_account(basket), validator), |earned| {
+        *earned += tao
+    });
+    fund_tao(ROOT_POOL, tao);
 }
 
 /// Emissions: the vault of `netuid` earns `alpha`, and the TAO to pay it out exists.

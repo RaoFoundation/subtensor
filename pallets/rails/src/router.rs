@@ -4,6 +4,8 @@
 //!
 //! ```text
 //! stablecoin <-> tUSD <-> TAO <-> subnet alpha -> service credits
+//!                          ^
+//!                          +----> stake of a validator basket
 //! ```
 //!
 //! [`Pallet::collect`] brings what the spoke took onto that line as tUSD or TAO in the hub
@@ -49,13 +51,13 @@ use sp_core::H160;
 use sp_runtime::{DispatchError, DispatchResult, traits::Zero};
 use subtensor_runtime_common::{
     GammaBalance, NetUid, TaoBalance, Token, TusdBalance,
-    rails::{BridgeId, BridgedPayment, Direction},
+    rails::{BasketId, BridgeId, BridgedPayment, Direction},
 };
 
 use crate::{
-    AlphaSupply, Config, CurrencyOf, Destination, Error, Event, Markets, Message, MessageReserve,
-    NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoCap, TaoSupply,
-    Tokens, limits::Carried,
+    AlphaSupply, BasketSupply, Config, CurrencyOf, Destination, Error, Event, Markets, Message,
+    MessageReserve, NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus,
+    TaoCap, TaoSupply, Tokens, limits::Carried,
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.
@@ -128,6 +130,7 @@ impl<T: Config> Pallet<T> {
             SpokeAsset::Stable => return Ok(()),
             SpokeAsset::Tao => TaoSupply::<T>::get(bridge).to_u64(),
             SpokeAsset::Alpha(netuid) => AlphaSupply::<T>::get(netuid, bridge),
+            SpokeAsset::Basket(basket) => BasketSupply::<T>::get(basket, bridge),
         };
         ensure!(amount <= supply, Error::<T>::Unbacked);
         Ok(())
@@ -147,16 +150,23 @@ impl<T: Config> Pallet<T> {
             (SpokeAsset::Stable, Destination::Stable { .. }) => true,
             (SpokeAsset::Tao, Destination::Tao { .. }) => true,
             (SpokeAsset::Alpha(sold), Destination::Alpha { netuid, .. }) => sold == *netuid,
+            (SpokeAsset::Basket(sold), Destination::Basket { basket, .. }) => sold == *basket,
             _ => false,
         };
         ensure!(!same_asset, Error::<T>::InvalidRoute);
         Self::ensure_payable(&order.destination)?;
         let funds = Self::collect(bridge, order.source, order.amount)?;
-        let sold = match order.source {
-            SpokeAsset::Alpha(netuid) => Some(netuid),
-            SpokeAsset::Stable | SpokeAsset::Tao => None,
+        let (sold, sold_basket) = match order.source {
+            SpokeAsset::Alpha(netuid) => (Some(netuid), None),
+            SpokeAsset::Basket(basket) => (None, Some(basket)),
+            SpokeAsset::Stable | SpokeAsset::Tao => (None, None),
         };
-        let carried = Self::carried(bridge, funds, [sold, Self::subnet_of(&order.destination)])?;
+        let carried = Self::carried(
+            bridge,
+            funds,
+            [sold, Self::subnet_of(&order.destination)],
+            [sold_basket, Self::basket_of(&order.destination)],
+        )?;
         Self::count(&carried, Direction::Inbound)?;
         Self::deliver(
             bridge,
@@ -198,16 +208,23 @@ impl<T: Config> Pallet<T> {
                 Funds::Tao(amount.into())
             }
         };
-        let carried = Self::carried(bridge, funds, [None, Self::subnet_of(destination)])?;
+        let carried = Self::carried(
+            bridge,
+            funds,
+            [None, Self::subnet_of(destination)],
+            [None, Self::basket_of(destination)],
+        )?;
         Self::deliver(bridge, funds, destination, min_out, None, &carried)
     }
 
     /// What `funds` of an order or an exit of `bridge` count as against the limits of the
-    /// bridge's chain: their dollars, and the subnets that the message names.
+    /// bridge's chain: their dollars, and the subnets and the baskets that the message
+    /// names.
     fn carried(
         bridge: BridgeId,
         funds: Funds,
         netuids: [Option<NetUid>; 2],
+        baskets: [Option<BasketId>; 2],
     ) -> Result<Carried, DispatchError> {
         Ok(Carried {
             chain: Self::chain_of(bridge)?,
@@ -216,7 +233,16 @@ impl<T: Config> Pallet<T> {
                 Funds::Tao(tao) => Self::dollars_of_tao(tao)?,
             },
             netuids,
+            baskets,
         })
+    }
+
+    /// The validator basket whose token `destination` buys, if it buys one.
+    fn basket_of(destination: &Destination<T::AccountId>) -> Option<BasketId> {
+        match destination {
+            Destination::Basket { basket, .. } => Some(*basket),
+            _ => None,
+        }
     }
 
     /// The subnet whose token or credits `destination` buys, if it buys either.
@@ -228,7 +254,8 @@ impl<T: Config> Pallet<T> {
             Destination::Stable { .. }
             | Destination::Tao { .. }
             | Destination::NativeTusd { .. }
-            | Destination::NativeTao { .. } => None,
+            | Destination::NativeTao { .. }
+            | Destination::Basket { .. } => None,
         }
     }
 
@@ -236,7 +263,10 @@ impl<T: Config> Pallet<T> {
     fn pays_on_spoke(destination: &Destination<T::AccountId>) -> bool {
         matches!(
             destination,
-            Destination::Stable { .. } | Destination::Tao { .. } | Destination::Alpha { .. }
+            Destination::Stable { .. }
+                | Destination::Tao { .. }
+                | Destination::Alpha { .. }
+                | Destination::Basket { .. }
         )
     }
 
@@ -248,7 +278,8 @@ impl<T: Config> Pallet<T> {
         let recipient = match destination {
             Destination::Stable { to }
             | Destination::Tao { to }
-            | Destination::Alpha { to, .. } => to,
+            | Destination::Alpha { to, .. }
+            | Destination::Basket { to, .. } => to,
             Destination::Credits { beneficiary, .. } => beneficiary,
             Destination::NativeTusd { .. } | Destination::NativeTao { .. } => return Ok(()),
         };
@@ -304,6 +335,10 @@ impl<T: Config> Pallet<T> {
             // The portal burned shares of a vault: the vault unstakes their alpha.
             SpokeAsset::Alpha(netuid) => {
                 Self::redeem_shares(bridge, netuid, amount).map(Funds::Tao)
+            }
+            // The portal burned shares of a basket: the basket unstakes their TAO.
+            SpokeAsset::Basket(basket) => {
+                Self::redeem_basket(bridge, basket, amount).map(Funds::Tao)
             }
         }
     }
@@ -387,6 +422,17 @@ impl<T: Config> Pallet<T> {
                 Self::enqueue(
                     bridge,
                     credit(SpokeAsset::Alpha(*netuid), *to, shares, rate),
+                )?;
+                shares
+            }
+            Destination::Basket { basket, to } => {
+                let tao = Self::as_tao(funds)?;
+                let (shares, rate) = Self::mint_basket(bridge, *basket, tao)?;
+                ensure!(shares >= min_out, Error::<T>::SlippageExceeded);
+                Self::count(carried, Direction::Outbound)?;
+                Self::enqueue(
+                    bridge,
+                    credit(SpokeAsset::Basket(*basket), *to, shares, rate),
                 )?;
                 shares
             }
@@ -580,7 +626,11 @@ impl<T: Config> Pallet<T> {
         Ok(tao)
     }
 
-    fn transfer_tao(from: &T::AccountId, to: &T::AccountId, amount: TaoBalance) -> DispatchResult {
+    pub(crate) fn transfer_tao(
+        from: &T::AccountId,
+        to: &T::AccountId,
+        amount: TaoBalance,
+    ) -> DispatchResult {
         CurrencyOf::<T>::transfer(from, to, amount, Preservation::Expendable).map(|_| ())
     }
 }

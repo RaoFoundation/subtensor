@@ -1,0 +1,1305 @@
+//! Tests of the validator baskets.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::unwrap_used
+)]
+
+use frame_support::{BoundedVec, assert_noop, assert_ok};
+use sp_core::H160;
+use sp_runtime::{DispatchError, Permill};
+use subtensor_runtime_common::{
+    TaoBalance, TusdBalance,
+    rails::{ChainLimits, Direction},
+};
+
+use crate::{
+    BasketSupply, Baskets, Constituent, Constituents, Destination, Error, Event, Message,
+    NativeAsset, Outcome, PendingBasketWeights, Receipts, SpokeAsset, TokenInfo, TokenName,
+    TokenSymbol, Tokens,
+    baskets::{Slot, plan_purchase, plan_rebalance, plan_redemption},
+    mock::*,
+    router::{RATE_SCALE, rate},
+    tests::{
+        ALICE, BOB, assert_invariants, execute, flush, order, outbox, outstanding, payer, refunded,
+        settled, wallet,
+    },
+};
+
+/// The basket of these tests.
+const BETA: u16 = 7;
+const TAO: u64 = UNIT;
+const V1: AccountId = account(111);
+const V2: AccountId = account(112);
+const V3: AccountId = account(113);
+const V4: AccountId = account(114);
+const V5: AccountId = account(115);
+
+fn name() -> TokenName {
+    BoundedVec::truncate_from(b"Bittensor Validator Basket".to_vec())
+}
+
+fn symbol() -> TokenSymbol {
+    BoundedVec::truncate_from(b"BETA".to_vec())
+}
+
+fn token() -> H160 {
+    H160::repeat_byte(0xBE)
+}
+
+/// A validator with its weight and its largest share in percent, and the most TAO.
+fn constituent(
+    validator: AccountId,
+    weight: u32,
+    max_share: u32,
+    max_stake: u64,
+) -> Constituent<AccountId> {
+    Constituent {
+        validator,
+        weight: Permill::from_percent(weight),
+        max_share: Permill::from_percent(max_share),
+        max_stake: (max_stake * TAO).into(),
+    }
+}
+
+fn list(validators: Vec<Constituent<AccountId>>) -> Constituents<AccountId> {
+    BoundedVec::truncate_from(validators)
+}
+
+/// Four validators with weights of 40, 30, 20 and 10 percent. Each may hold twenty points
+/// more than its weight, and 1,000 TAO.
+fn weights() -> Constituents<AccountId> {
+    list(vec![
+        constituent(V1, 40, 60, 1_000),
+        constituent(V2, 30, 50, 1_000),
+        constituent(V3, 20, 40, 1_000),
+        constituent(V4, 10, 30, 1_000),
+    ])
+}
+
+/// Opens the basket with `validators` and lists its token on Base.
+fn open_with(validators: Constituents<AccountId>) {
+    for validator in [V1, V2, V3, V4, V5] {
+        add_root_validator(validator);
+    }
+    assert_ok!(Rails::open_basket(
+        RuntimeOrigin::root(),
+        BETA,
+        name(),
+        symbol(),
+        (10_000 * TAO).into(),
+        validators
+    ));
+    assert_ok!(Rails::list_basket(
+        RuntimeOrigin::root(),
+        BETA,
+        BASE,
+        token()
+    ));
+    flush();
+    // The basket's account exists, so that the tests count in whole amounts.
+    fund_tao(Rails::basket_account(BETA), EXISTENTIAL_DEPOSIT);
+}
+
+fn open_beta() {
+    open_with(weights());
+}
+
+fn to_basket() -> Destination<AccountId> {
+    Destination::Basket {
+        basket: BETA,
+        to: wallet(),
+    }
+}
+
+fn stake_at(validator: AccountId) -> u64 {
+    RootStaked::get((Rails::basket_account(BETA), validator))
+}
+
+/// What the basket has staked at its first four validators.
+fn stakes() -> [u64; 4] {
+    [V1, V2, V3, V4].map(stake_at)
+}
+
+fn staked() -> u64 {
+    [V1, V2, V3, V4, V5].map(stake_at).iter().sum()
+}
+
+fn shares() -> u64 {
+    Baskets::<Test>::get(BETA).unwrap().shares
+}
+
+/// The TAO in the basket's account that is not staked.
+fn idle() -> u64 {
+    Rails::basket_idle(BETA).into()
+}
+
+fn rate_now() -> u128 {
+    Rails::basket_rate(BETA).unwrap()
+}
+
+fn pass_blocks(blocks: u32) {
+    System::set_block_number(System::block_number() + u64::from(blocks));
+}
+
+/// An account on Bittensor pays exactly `tao` for shares of the basket on Base: no pool
+/// is on the way. Returns the shares.
+fn buy(tao: u64) -> u64 {
+    fund_tao(ALICE, tao + UNIT);
+    assert_ok!(Rails::bridge_out(
+        RuntimeOrigin::signed(ALICE),
+        BASE,
+        NativeAsset::Tao,
+        tao,
+        to_basket(),
+        0
+    ));
+    let sent = flush();
+    match sent.last().map(|outbound| outbound.message.clone()) {
+        Some(Message::Credit {
+            asset: SpokeAsset::Basket(BETA),
+            amount,
+            ..
+        }) => amount,
+        other => panic!("no shares were minted: {other:?}"),
+    }
+}
+
+fn harvest(validator: AccountId) {
+    assert_ok!(Rails::harvest_basket(
+        RuntimeOrigin::signed(BOB),
+        BETA,
+        validator
+    ));
+}
+
+/// Sells `amount` shares from Base for `destination`. Returns what the hub delivered.
+fn sell(amount: u64, destination: Destination<AccountId>) -> u64 {
+    settled(SpokeAsset::Basket(BETA), amount, destination)
+}
+
+// ---------------------------------------------------------------- who opens a basket
+
+#[test]
+fn only_the_admin_opens_a_basket_and_sets_its_terms() {
+    new_test_ext().execute_with(|| {
+        for validator in [V1, V2, V3, V4] {
+            add_root_validator(validator);
+        }
+        let cap = TaoBalance::from(10_000 * TAO);
+        for who in [ALICE, GUARDIAN, GATEWAY] {
+            let origin = RuntimeOrigin::signed(who);
+            assert_noop!(
+                Rails::open_basket(origin.clone(), BETA, name(), symbol(), cap, weights()),
+                DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Rails::set_basket_weights(origin.clone(), BETA, weights()),
+                DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Rails::set_basket_cap(origin.clone(), BETA, cap),
+                DispatchError::BadOrigin
+            );
+            assert_noop!(
+                Rails::list_basket(origin, BETA, BASE, token()),
+                DispatchError::BadOrigin
+            );
+        }
+
+        let open = |validators: Vec<Constituent<AccountId>>| {
+            Rails::open_basket(
+                RuntimeOrigin::root(),
+                BETA,
+                name(),
+                symbol(),
+                cap,
+                list(validators),
+            )
+        };
+        let invalid = || Error::<Test>::InvalidBasketWeights;
+        // No validator.
+        assert_noop!(open(vec![]), invalid());
+        // Weights that do not add up to one.
+        assert_noop!(
+            open(vec![
+                constituent(V1, 40, 60, 1_000),
+                constituent(V2, 30, 50, 1_000)
+            ]),
+            invalid()
+        );
+        // A validator twice.
+        assert_noop!(
+            open(vec![
+                constituent(V1, 50, 60, 1_000),
+                constituent(V1, 50, 60, 1_000)
+            ]),
+            invalid()
+        );
+        // A weight above the validator's own largest share.
+        assert_noop!(
+            open(vec![
+                constituent(V1, 70, 60, 1_000),
+                constituent(V2, 30, 50, 1_000)
+            ]),
+            invalid()
+        );
+        // A validator that is not on root.
+        assert_noop!(
+            open(vec![
+                constituent(V1, 50, 60, 1_000),
+                constituent(V5, 50, 60, 1_000)
+            ]),
+            Error::<Test>::NotARootValidator
+        );
+        assert_ok!(open(weights().into_inner()));
+        System::assert_last_event(Event::BasketOpened { basket: BETA, cap }.into());
+        assert_noop!(open(weights().into_inner()), Error::<Test>::BasketExists);
+
+        // No such basket.
+        let unknown = || Error::<Test>::BasketUnknown;
+        assert_noop!(
+            Rails::set_basket_cap(RuntimeOrigin::root(), 8, cap),
+            unknown()
+        );
+        assert_noop!(
+            Rails::set_basket_weights(RuntimeOrigin::root(), 8, weights()),
+            unknown()
+        );
+        assert_noop!(
+            Rails::list_basket(RuntimeOrigin::root(), 8, BASE, token()),
+            unknown()
+        );
+        assert_noop!(
+            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), 8),
+            unknown()
+        );
+        assert_eq!(
+            Rails::harvest_basket(RuntimeOrigin::signed(BOB), 8, V1)
+                .unwrap_err()
+                .error,
+            unknown().into()
+        );
+
+        // The token is listed under the basket's name, and the spoke is told to create it.
+        assert_ok!(Rails::list_basket(
+            RuntimeOrigin::root(),
+            BETA,
+            BASE,
+            token()
+        ));
+        assert_eq!(
+            Tokens::<Test>::get(BASE, SpokeAsset::Basket(BETA)),
+            Some(TokenInfo {
+                address: token(),
+                name: name(),
+                symbol: symbol(),
+            })
+        );
+        assert_eq!(
+            outbox().last().unwrap().message,
+            Message::RegisterBasket {
+                basket: BETA,
+                token: token(),
+                name: name(),
+                symbol: symbol(),
+            }
+        );
+        assert_noop!(
+            Rails::list_basket(RuntimeOrigin::root(), BETA, BASE, token()),
+            Error::<Test>::BasketExists
+        );
+
+        assert_ok!(Rails::set_basket_cap(RuntimeOrigin::root(), BETA, 5.into()));
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap().cap, 5.into());
+        assert_invariants();
+    });
+}
+
+// ---------------------------------------------------------------- purchases
+
+#[test]
+fn a_purchase_is_staked_by_the_weights_and_mints_shares() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let tao: u64 = Pool::quote_tusd_for_tao((400 * UNIT).into())
+            .unwrap()
+            .into();
+
+        // 400 dollars of the stablecoin: tUSD, then TAO in the pool, then stake on root.
+        let minted = settled(SpokeAsset::Stable, 400 * UNIT, to_basket());
+
+        // The first share is one TAO.
+        assert_eq!(minted, tao);
+        assert_eq!((shares(), staked()), (tao, tao));
+        assert_eq!(BasketSupply::<Test>::get(BETA, BASE), tao);
+        assert_eq!(outstanding(BASE), 400 * UNIT);
+        // 40, 30, 20 and 10 percent: the last takes what rounding left.
+        let part = |percent: u32| Permill::from_percent(percent).mul_floor(tao);
+        let first = [part(40), part(30), part(20)];
+        assert_eq!(
+            stakes(),
+            [
+                first[0],
+                first[1],
+                first[2],
+                tao - first.iter().sum::<u64>()
+            ]
+        );
+        // The spoke mints the shares, and is told what one is worth: one TAO.
+        assert_eq!(
+            flush()[0].message,
+            Message::Credit {
+                asset: SpokeAsset::Basket(BETA),
+                to: wallet(),
+                amount: tao,
+                order: Some(0),
+                refund: false,
+                rate: RATE_SCALE,
+                order_limit: 0,
+            }
+        );
+        // Nothing rests on the way: the basket's account holds what keeps it alive.
+        assert_eq!(
+            Balances::free_balance(Rails::basket_account(BETA)),
+            TaoBalance::from(EXISTENTIAL_DEPOSIT)
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_purchase_goes_first_to_the_validator_furthest_below_its_weight() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        assert_eq!(buy(100 * TAO), 100 * TAO);
+        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 10 * TAO]);
+
+        // The last validator earns 30 TAO: it is above its weight now.
+        accrue_root(BETA, V4, 30 * TAO);
+        harvest(V4);
+        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 40 * TAO]);
+
+        // 20 TAO more make 150. The first validator is 20 below its 40 percent, the
+        // second 15 below its 30, the third 10 below its 20.
+        buy(20 * TAO);
+        assert_eq!(stakes(), [60 * TAO, 30 * TAO, 20 * TAO, 40 * TAO]);
+
+        // 3,000,000 rao cannot be staked in parts: a part is 2,000,000 at least. All of
+        // it goes to the validator that is furthest below its weight now, the second.
+        buy(3_000_000);
+        assert_eq!(
+            stakes(),
+            [60 * TAO, 30 * TAO + 3_000_000, 20 * TAO, 40 * TAO]
+        );
+        assert_invariants();
+    });
+}
+
+// ---------------------------------------------------------------- yield
+
+#[test]
+fn what_the_stake_earns_enters_the_index_over_one_basket_period() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        assert_eq!(buy(100 * TAO), 100 * TAO);
+        assert_eq!(rate_now(), RATE_SCALE);
+
+        // The stake earns at two validators. Nothing changes until someone claims it.
+        accrue_root(BETA, V1, 6 * TAO);
+        accrue_root(BETA, V2, 4 * TAO);
+        assert_eq!((staked(), rate_now()), (100 * TAO, RATE_SCALE));
+
+        // Anyone claims it for the basket. The claim stakes it where it was earned.
+        harvest(V1);
+        System::assert_last_event(
+            Event::BasketHarvested {
+                basket: BETA,
+                validator: V1,
+                tao: (6 * TAO).into(),
+            }
+            .into(),
+        );
+        harvest(V2);
+        assert_eq!(stakes(), [46 * TAO, 34 * TAO, 20 * TAO, 10 * TAO]);
+
+        // The index has none of the 10 TAO yet. A buyer who comes now pays one TAO a
+        // share, as the first did, and gets no part of what the first earned.
+        assert_eq!(rate_now(), RATE_SCALE);
+        assert_eq!(buy(100 * TAO), 100 * TAO);
+        assert_eq!(staked(), 210 * TAO);
+
+        // Half a period later half of it is in the index, and after a period all of it.
+        pass_blocks(BASKET_PERIOD / 2);
+        assert_eq!(rate_now(), rate(205 * TAO, 200 * TAO));
+        // A harvest in between locks what it stakes with what is still locked. The index
+        // does not move by a harvest.
+        accrue_root(BETA, V3, 2 * TAO);
+        harvest(V3);
+        assert_eq!(rate_now(), rate(205 * TAO, 200 * TAO));
+        assert_eq!(
+            Baskets::<Test>::get(BETA).unwrap().locked,
+            TaoBalance::from(7 * TAO)
+        );
+        pass_blocks(BASKET_PERIOD);
+        assert_eq!(rate_now(), rate(212 * TAO, 200 * TAO));
+        assert!(rate_now() > RATE_SCALE * 105 / 100);
+
+        // A claim of nothing changes nothing.
+        let before = Baskets::<Test>::get(BETA).unwrap();
+        harvest(V4);
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap(), before);
+        // Only the validators of the basket are harvested for it.
+        assert_eq!(
+            Rails::harvest_basket(RuntimeOrigin::signed(BOB), BETA, V5)
+                .unwrap_err()
+                .error,
+            Error::<Test>::NotABasketValidator.into()
+        );
+
+        // The number of shares stood still while the stake earned.
+        assert_eq!(shares(), 200 * TAO);
+        assert_invariants();
+    });
+}
+
+// ---------------------------------------------------------------- sales
+
+#[test]
+fn shares_sell_for_tao_for_tusd_and_for_the_stablecoin() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        // Bought with the stablecoin, so that the bridge has the stablecoin to pay.
+        let minted = settled(SpokeAsset::Stable, 40_000 * UNIT, to_basket());
+        flush();
+        let part = minted / 4;
+        let basket = Rails::basket_account(BETA);
+
+        // What a sale unstakes at each validator: its part of the stake there, and the
+        // first validator, which has the most, also what rounding left.
+        let unstaked = |before: [u64; 4], tao: u64| {
+            let total: u64 = before.iter().sum();
+            let mut legs = before
+                .map(|stake| (u128::from(tao) * u128::from(stake) / u128::from(total)) as u64);
+            legs[0] += tao - legs.iter().sum::<u64>();
+            [0, 1, 2, 3].map(|i| before[i] - legs[i])
+        };
+
+        // 1. Canonical TAO on the spoke. A share is one TAO, and root has no pool.
+        let before = stakes();
+        assert_eq!(sell(part, Destination::Tao { to: wallet() }), part);
+        assert_eq!(stakes(), unstaked(before, part));
+        assert_eq!(
+            flush()[0].message,
+            Message::Credit {
+                asset: SpokeAsset::Tao,
+                to: wallet(),
+                amount: part,
+                order: Some(1),
+                refund: false,
+                rate: 0,
+                order_limit: 0,
+            }
+        );
+
+        // 2. TAO at an account on Bittensor.
+        let before = (stakes(), Balances::free_balance(BOB));
+        assert_eq!(sell(part, Destination::NativeTao { to: BOB }), part);
+        assert_eq!(stakes(), unstaked(before.0, part));
+        assert_eq!(
+            Balances::free_balance(BOB),
+            before.1 + TaoBalance::from(part)
+        );
+
+        // 3. tUSD at an account on Bittensor: the TAO is sold in the canonical pool.
+        let quote: u64 = Pool::quote_tao_for_tusd(part.into()).unwrap().into();
+        assert_eq!(sell(part, Destination::NativeTusd { to: BOB }), quote);
+        assert_eq!(Tusd::balance(&BOB), TusdBalance::from(quote));
+
+        // 4. The stablecoin on the spoke, for the shares that are left.
+        let last = minted - 3 * part;
+        let quote: u64 = Pool::quote_tao_for_tusd(last.into()).unwrap().into();
+        let paid = sell(last, Destination::Stable { to: wallet() });
+        // Whole units of the stablecoin: one is a thousand of the hub's units.
+        assert_eq!(paid, quote - quote % 1_000);
+        assert_eq!(
+            flush()[0].message,
+            Message::Credit {
+                asset: SpokeAsset::Stable,
+                to: wallet(),
+                amount: paid,
+                order: Some(4),
+                refund: false,
+                rate: 0,
+                order_limit: 0,
+            }
+        );
+
+        // Every share is sold, and every TAO of the basket is unstaked.
+        assert_eq!((shares(), staked()), (0, 0));
+        assert_eq!(BasketSupply::<Test>::get(BETA, BASE), 0);
+        assert_eq!(
+            Balances::free_balance(basket),
+            TaoBalance::from(EXISTENTIAL_DEPOSIT)
+        );
+        // A spoke cannot sell shares that the hub never let it mint.
+        assert_ok!(execute(order(
+            SpokeAsset::Basket(BETA),
+            1,
+            Destination::Tao { to: wallet() }
+        )));
+        assert!(matches!(
+            Receipts::<Test>::get(BASE, 5).unwrap().outcome,
+            Outcome::Rejected { .. }
+        ));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_sale_pays_what_the_stake_earned() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let minted = buy(100 * TAO);
+        accrue_root(BETA, V1, 10 * TAO);
+        harvest(V1);
+        pass_blocks(BASKET_PERIOD);
+
+        // Half of the shares are worth half of 110 TAO, less what rounding keeps for the
+        // basket and the part of the earnings that belongs to the shares nobody holds.
+        let paid = sell(minted / 2, Destination::NativeTao { to: BOB });
+        assert!(paid > 55 * TAO - 100_000 && paid <= 55 * TAO, "{paid}");
+        assert_eq!(staked(), 110 * TAO - paid);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_small_sale_is_unstaked_where_the_most_is_staked() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        buy(100 * TAO);
+
+        // 9,000,000 rao in proportion would be 3.6, 2.7, 1.8 and 0.9 million. A part of
+        // less than 2 million cannot be unstaked on its own: the first validator, which
+        // has the most, gives the last two parts.
+        assert_eq!(
+            sell(9_000_000, Destination::NativeTao { to: BOB }),
+            9_000_000
+        );
+        assert_eq!(
+            stakes(),
+            [
+                40 * TAO - 6_300_000,
+                30 * TAO - 2_700_000,
+                20 * TAO,
+                10 * TAO
+            ]
+        );
+
+        // Less than the least stake cannot be unstaked on its own. The first validator
+        // unstakes the least stake, the sale is paid what its shares are worth, and the
+        // rest stays in the basket's account, where it counts for the basket.
+        let half = MIN_ROOT_STAKE / 2;
+        let before = (stake_at(V1), rate_now());
+        assert_eq!(sell(half, Destination::NativeTao { to: BOB }), half);
+        assert_eq!(stake_at(V1), before.0 - MIN_ROOT_STAKE);
+        assert_eq!(idle(), half);
+        assert_eq!(rate_now(), before.1);
+        // The next sale is paid from what is idle first: no validator unstakes for it.
+        let before = stakes();
+        assert_eq!(sell(half, Destination::NativeTao { to: BOB }), half);
+        assert_eq!((stakes(), idle()), (before, 0));
+        assert_invariants();
+    });
+}
+
+/// An unstake that leaves less than the smallest nomination at a validator pays that rest
+/// out too. The sale gets what its shares are worth and no more.
+#[test]
+fn what_an_unstake_frees_beyond_the_sale_stays_with_the_basket() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let minted = buy(100 * TAO);
+        let bob = Balances::free_balance(BOB);
+
+        // All but 10,000,000 rao of the shares. In proportion, the validators would keep
+        // 4, 3, 2 and 1 million: less than the smallest nomination, so all of it leaves.
+        let most = minted - 10_000_000;
+        assert_eq!(sell(most, Destination::NativeTao { to: BOB }), most);
+        assert_eq!(Balances::free_balance(BOB), bob + TaoBalance::from(most));
+        assert_eq!((staked(), idle()), (0, 10_000_000));
+        // The shares that are left are worth what they were: the rest is theirs.
+        assert_eq!((shares(), rate_now()), (10_000_000, RATE_SCALE));
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap().booked, 0.into());
+
+        // A purchase is staked as before, and what is idle waits for a rebalance.
+        assert_eq!(buy(100 * TAO), 100 * TAO);
+        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 10 * TAO]);
+        assert_eq!((idle(), rate_now()), (10_000_000, RATE_SCALE));
+        pass_blocks(BASKET_PERIOD);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        // It is staked as a purchase of that much: 4, 3, 2 and 1 million by the weights,
+        // and the last million, too little to stake on its own, with the part before it.
+        assert_eq!(
+            stakes(),
+            [
+                40 * TAO + 4_000_000,
+                30 * TAO + 3_000_000,
+                20 * TAO + 3_000_000,
+                10 * TAO
+            ]
+        );
+        assert_eq!((idle(), rate_now()), (0, RATE_SCALE));
+        System::assert_last_event(
+            Event::BasketRebalanced {
+                basket: BETA,
+                moved: 10_000_000.into(),
+            }
+            .into(),
+        );
+        assert_invariants();
+    });
+}
+
+/// A gift to the basket's account, of stake or of TAO, is a gift to the holders.
+#[test]
+fn a_gift_to_the_basket_raises_what_a_share_is_worth() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let minted = buy(100 * TAO);
+
+        give_root_stake(BETA, V1, 5 * TAO);
+        assert_eq!(rate_now(), rate(105 * TAO, 100 * TAO));
+        fund_tao(Rails::basket_account(BETA), 5 * TAO);
+        assert_eq!(rate_now(), rate(110 * TAO, 100 * TAO));
+        assert_eq!((shares(), idle()), (minted, 5 * TAO));
+
+        // A buyer pays the higher rate, and a seller is paid it.
+        let bought = buy(11 * TAO);
+        assert!(bought.abs_diff(10 * TAO) < 10_000, "{bought}");
+        let paid = sell(bought, Destination::NativeTao { to: BOB });
+        assert!(paid <= 11 * TAO && paid > 11 * TAO - 100, "{paid}");
+        assert_invariants();
+    });
+}
+
+/// Stake on root does not move by itself. A validator that swaps its hotkey takes the
+/// basket's stake to a hotkey that the basket does not list.
+#[test]
+fn a_basket_whose_stake_moved_takes_no_order_until_its_weights_follow() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let minted = buy(100 * TAO);
+        flush();
+        swap_root_hotkey(BETA, V4, V5);
+
+        // The shares must not be priced without the 10 TAO: nothing trades.
+        let impaired = || Error::<Test>::BasketImpaired;
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 400 * UNIT, to_basket()),
+            impaired().into()
+        );
+        assert_eq!(
+            refunded(
+                SpokeAsset::Basket(BETA),
+                minted / 2,
+                Destination::NativeTao { to: BOB }
+            ),
+            impaired().into()
+        );
+        assert_eq!(
+            Rails::harvest_basket(RuntimeOrigin::signed(BOB), BETA, V1)
+                .unwrap_err()
+                .error,
+            impaired().into()
+        );
+        pass_blocks(BASKET_PERIOD);
+        assert_noop!(
+            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
+            impaired()
+        );
+        assert_eq!((shares(), staked()), (minted, 100 * TAO));
+
+        // The admin lists the hotkey that holds the stake. The weights wait out their
+        // delay like any others, and a rebalance puts them in force.
+        assert_ok!(Rails::set_basket_weights(
+            RuntimeOrigin::root(),
+            BETA,
+            list(vec![
+                constituent(V1, 40, 60, 1_000),
+                constituent(V2, 30, 50, 1_000),
+                constituent(V3, 20, 40, 1_000),
+                constituent(V4, 0, 30, 1_000),
+                constituent(V5, 10, 30, 1_000),
+            ])
+        ));
+        pass_blocks(BASKET_WEIGHT_DELAY);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 0]);
+        assert_eq!(stake_at(V5), 10 * TAO);
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators.len(), 4);
+
+        // The basket trades again, and a share is worth what it was.
+        assert_eq!(rate_now(), RATE_SCALE);
+        assert_eq!(
+            sell(minted / 2, Destination::NativeTao { to: BOB }),
+            minted / 2
+        );
+        assert_eq!(buy(10 * TAO), 10 * TAO);
+        assert_invariants();
+    });
+}
+
+// ---------------------------------------------------------------- refunds
+
+#[test]
+fn an_order_below_its_minimum_is_undone_and_refunded() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let refund_of = |source: SpokeAsset, amount: u64, nonce: u64| Message::Credit {
+            asset: source,
+            to: payer(),
+            amount,
+            order: Some(nonce),
+            refund: true,
+            rate: 0,
+            order_limit: 0,
+        };
+        let slipped = Outcome::Refunded {
+            error: Error::<Test>::SlippageExceeded.into(),
+        };
+
+        // A purchase that asks for more shares than 400 dollars buy.
+        let mut dear = order(SpokeAsset::Stable, 400 * UNIT, to_basket());
+        dear.min_out = 2 * TAO;
+        assert_ok!(execute(dear));
+        assert_eq!(Receipts::<Test>::get(BASE, 0).unwrap().outcome, slipped);
+        assert_eq!((shares(), staked(), outstanding(BASE)), (0, 0, 0));
+        assert_eq!(
+            flush()[0].message,
+            refund_of(SpokeAsset::Stable, 400 * UNIT, 0)
+        );
+
+        // A sale that asks for more of the stablecoin than the shares are worth.
+        let minted = settled(SpokeAsset::Stable, 400 * UNIT, to_basket());
+        flush();
+        let before = (stakes(), shares(), outstanding(BASE));
+        let mut dear = order(
+            SpokeAsset::Basket(BETA),
+            minted,
+            Destination::Stable { to: wallet() },
+        );
+        dear.min_out = 400 * UNIT;
+        assert_ok!(execute(dear));
+        assert_eq!(Receipts::<Test>::get(BASE, 2).unwrap().outcome, slipped);
+        // The stake is where it was, and the spoke mints the shares back.
+        assert_eq!((stakes(), shares(), outstanding(BASE)), before);
+        assert_eq!(BasketSupply::<Test>::get(BETA, BASE), minted);
+        assert_eq!(
+            flush()[0].message,
+            refund_of(SpokeAsset::Basket(BETA), minted, 2)
+        );
+
+        // A sale after its deadline: the clock reads 1,000 seconds.
+        let mut late = order(
+            SpokeAsset::Basket(BETA),
+            minted,
+            Destination::Tao { to: wallet() },
+        );
+        late.deadline = 999;
+        assert_ok!(execute(late));
+        assert_eq!(
+            Receipts::<Test>::get(BASE, 3).unwrap().outcome,
+            Outcome::Refunded {
+                error: Error::<Test>::Expired.into()
+            }
+        );
+        assert_eq!((stakes(), shares()), (before.0, before.1));
+
+        // Shares of a basket are not sold for the same basket, and none are bought for
+        // the zero address or before the token is listed on the spoke.
+        assert_eq!(
+            refunded(SpokeAsset::Basket(BETA), minted, to_basket()),
+            Error::<Test>::InvalidRoute.into()
+        );
+        let nowhere = Destination::Basket {
+            basket: BETA,
+            to: H160::zero(),
+        };
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 400 * UNIT, nowhere),
+            Error::<Test>::InvalidRoute.into()
+        );
+        let unknown = Destination::Basket {
+            basket: 8,
+            to: wallet(),
+        };
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 400 * UNIT, unknown),
+            Error::<Test>::BasketUnknown.into()
+        );
+        assert_invariants();
+    });
+}
+
+// ---------------------------------------------------------------- caps
+
+#[test]
+fn the_caps_of_a_validator_bound_what_is_staked_there() {
+    new_test_ext().execute_with(|| {
+        // The first validator holds 50 TAO at most, the others 100, 40 and 20.
+        open_with(list(vec![
+            constituent(V1, 40, 60, 50),
+            constituent(V2, 30, 50, 100),
+            constituent(V3, 20, 40, 40),
+            constituent(V4, 10, 30, 20),
+        ]));
+
+        // 200 TAO by the weights would be 80, 60, 40 and 20. The first takes 50, and
+        // the second, which has room, the 30 that the first could not take.
+        buy(200 * TAO);
+        assert_eq!(stakes(), [50 * TAO, 90 * TAO, 40 * TAO, 20 * TAO]);
+
+        // The second has room for 10 more, and the others for none. A purchase of 5
+        // goes there, and a purchase of 20 is refused and refunded.
+        buy(5 * TAO);
+        assert_eq!(stakes(), [50 * TAO, 95 * TAO, 40 * TAO, 20 * TAO]);
+        let before = (stakes(), shares());
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 8_000 * UNIT, to_basket()),
+            Error::<Test>::BasketFull.into()
+        );
+        assert_eq!((stakes(), shares()), before);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_largest_share_of_a_validator_bounds_what_is_staked_there() {
+    new_test_ext().execute_with(|| {
+        // Two validators: the first may be 60 percent of the basket at most.
+        open_with(list(vec![
+            constituent(V1, 50, 60, 1_000),
+            constituent(V2, 50, 100, 10),
+        ]));
+
+        // 20 TAO: 10 each. Then the second is full, and the first takes what its share
+        // allows: 60 percent of the whole after the purchase.
+        buy(20 * TAO);
+        assert_eq!((stake_at(V1), stake_at(V2)), (10 * TAO, 10 * TAO));
+        buy(5 * TAO);
+        assert_eq!((stake_at(V1), stake_at(V2)), (15 * TAO, 10 * TAO));
+        // 16 of 26 would be more than 60 percent.
+        let before = shares();
+        fund_tao(ALICE, 2 * TAO);
+        assert_noop!(
+            Rails::bridge_out(
+                RuntimeOrigin::signed(ALICE),
+                BASE,
+                NativeAsset::Tao,
+                TAO,
+                to_basket(),
+                0
+            ),
+            Error::<Test>::BasketFull
+        );
+        assert_eq!(shares(), before);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_basket_holds_no_more_than_its_cap() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        assert_ok!(Rails::set_basket_cap(
+            RuntimeOrigin::root(),
+            BETA,
+            (150 * TAO).into()
+        ));
+        System::assert_last_event(
+            Event::BasketCapSet {
+                basket: BETA,
+                cap: (150 * TAO).into(),
+            }
+            .into(),
+        );
+        buy(100 * TAO);
+
+        // About 99 TAO more would make 199.
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 40_000 * UNIT, to_basket()),
+            Error::<Test>::BasketCapExceeded.into()
+        );
+        buy(50 * TAO);
+        assert_eq!(staked(), 150 * TAO);
+        // The cap bounds purchases. What the stake earns is not refused.
+        accrue_root(BETA, V1, 10 * TAO);
+        harvest(V1);
+        assert_eq!(staked(), 160 * TAO);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_limits_of_the_chain_bound_each_basket() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let set = |basket_hourly: u64, basket_cap: u64| {
+            assert_ok!(Rails::set_bridge_limits(
+                RuntimeOrigin::root(),
+                BASE_CHAIN,
+                ChainLimits {
+                    basket_hourly: (basket_hourly * UNIT).into(),
+                    basket_cap: (basket_cap * UNIT).into(),
+                    ..WIDE_LIMITS
+                }
+            ));
+            flush();
+        };
+        let room =
+            |direction| u64::from(Rails::basket_limit_available(BASE_CHAIN, BETA, direction));
+
+        // The chain may have 30,000 dollars of one basket outstanding. A TAO counts for
+        // 400 dollars: about 49.7 TAO of shares are within the cap, and twice that not.
+        set(1_000_000, 30_000);
+        let minted = settled(SpokeAsset::Stable, 20_000 * UNIT, to_basket());
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 20_000 * UNIT, to_basket()),
+            Error::<Test>::BasketCapExceeded.into()
+        );
+        assert_eq!(shares(), minted);
+
+        // Each basket has an hourly rate on the chain, for each direction. The purchase
+        // above used 20,000 dollars of both: it came in, and its shares went out.
+        set(25_000, 1_000_000);
+        assert_eq!(room(Direction::Inbound), 5_000 * UNIT);
+        assert_eq!(room(Direction::Outbound), 5_000 * UNIT);
+        assert_eq!(
+            refunded(SpokeAsset::Stable, 20_000 * UNIT, to_basket()),
+            Error::<Test>::RateLimited.into()
+        );
+        // A sale counts for the basket too: 5,000 dollars of shares, and no more.
+        flush();
+        let worth_6000 = 15 * TAO;
+        assert_eq!(
+            refunded(
+                SpokeAsset::Basket(BETA),
+                worth_6000,
+                Destination::NativeTao { to: BOB }
+            ),
+            Error::<Test>::RateLimited.into()
+        );
+        sell(12 * TAO, Destination::NativeTao { to: BOB });
+        assert_eq!(room(Direction::Inbound), 200 * UNIT);
+        // The window gives back what it admitted over an hour.
+        pass_blocks(LIMIT_PERIOD);
+        assert_eq!(room(Direction::Inbound), 25_000 * UNIT);
+        assert_invariants();
+    });
+}
+
+// ---------------------------------------------------------------- the rebalance
+
+#[test]
+fn anyone_rebalances_a_basket_once_in_a_basket_period() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        buy(100 * TAO);
+        accrue_root(BETA, V4, 30 * TAO);
+        harvest(V4);
+        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 40 * TAO]);
+
+        // The basket was opened less than a period ago.
+        assert_noop!(
+            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
+            Error::<Test>::RebalanceTooSoon
+        );
+        pass_blocks(BASKET_PERIOD);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+
+        // 40, 30, 20 and 10 percent of 130: 27 TAO moved from the last to the others.
+        assert_eq!(stakes(), [52 * TAO, 39 * TAO, 26 * TAO, 13 * TAO]);
+        System::assert_last_event(
+            Event::BasketRebalanced {
+                basket: BETA,
+                moved: (27 * TAO).into(),
+            }
+            .into(),
+        );
+        // No share was minted or burned, and nothing rests in the basket's account.
+        assert_eq!(shares(), 100 * TAO);
+        assert_eq!(
+            Balances::free_balance(Rails::basket_account(BETA)),
+            TaoBalance::from(EXISTENTIAL_DEPOSIT)
+        );
+
+        assert_noop!(
+            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
+            Error::<Test>::RebalanceTooSoon
+        );
+        // A basket at its weights has nothing to move.
+        pass_blocks(BASKET_PERIOD);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(ALICE), BETA));
+        assert_eq!(stakes(), [52 * TAO, 39 * TAO, 26 * TAO, 13 * TAO]);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn new_weights_wait_out_their_delay_and_come_into_force_at_a_rebalance() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        buy(100 * TAO);
+
+        // The admin replaces the fourth validator with a fifth. A validator that the
+        // basket has now cannot be left out: its weight is zero.
+        let next = list(vec![
+            constituent(V1, 40, 60, 1_000),
+            constituent(V2, 30, 50, 1_000),
+            constituent(V3, 20, 40, 1_000),
+            constituent(V4, 0, 30, 1_000),
+            constituent(V5, 10, 30, 1_000),
+        ]);
+        let without_the_fourth = list(vec![
+            constituent(V1, 40, 60, 1_000),
+            constituent(V2, 30, 50, 1_000),
+            constituent(V3, 20, 40, 1_000),
+            constituent(V5, 10, 30, 1_000),
+        ]);
+        assert_noop!(
+            Rails::set_basket_weights(RuntimeOrigin::root(), BETA, without_the_fourth),
+            Error::<Test>::InvalidBasketWeights
+        );
+        assert_ok!(Rails::set_basket_weights(
+            RuntimeOrigin::root(),
+            BETA,
+            next.clone()
+        ));
+        let effective_at = System::block_number() as u32 + BASKET_WEIGHT_DELAY;
+        System::assert_last_event(
+            Event::BasketWeightsScheduled {
+                basket: BETA,
+                effective_at,
+            }
+            .into(),
+        );
+
+        // A rebalance before the delay has passed keeps the weights that are in force,
+        // and so do purchases.
+        pass_blocks(BASKET_PERIOD);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators, weights());
+        assert!(PendingBasketWeights::<Test>::contains_key(BETA));
+        buy(100 * TAO);
+        assert_eq!(stakes(), [80 * TAO, 60 * TAO, 40 * TAO, 20 * TAO]);
+        assert_eq!(stake_at(V5), 0);
+
+        // After the delay a rebalance puts them in force: the stake of the fourth moves
+        // to the fifth, and the fourth leaves the basket.
+        pass_blocks(BASKET_WEIGHT_DELAY);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        System::assert_has_event(Event::BasketWeightsActivated { basket: BETA }.into());
+        assert_eq!(stakes(), [80 * TAO, 60 * TAO, 40 * TAO, 0]);
+        assert_eq!(stake_at(V5), 20 * TAO);
+        assert!(!PendingBasketWeights::<Test>::contains_key(BETA));
+        assert_eq!(
+            Baskets::<Test>::get(BETA).unwrap().validators,
+            list(vec![
+                constituent(V1, 40, 60, 1_000),
+                constituent(V2, 30, 50, 1_000),
+                constituent(V3, 20, 40, 1_000),
+                constituent(V5, 10, 30, 1_000),
+            ])
+        );
+        // The fourth is no validator of the basket any more.
+        assert_eq!(
+            Rails::harvest_basket(RuntimeOrigin::signed(BOB), BETA, V4)
+                .unwrap_err()
+                .error,
+            Error::<Test>::NotABasketValidator.into()
+        );
+        assert_eq!(staked(), 200 * TAO);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_validator_that_leaves_takes_no_stake_with_it() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        buy(100 * TAO);
+        // All but a little of the fourth validator's stake is at the first.
+        let basket = Rails::basket_account(BETA);
+        let dust = MIN_ROOT_STAKE / 2;
+        RootStaked::insert((basket.clone(), V4), dust);
+        RootStaked::insert((basket, V1), 50 * TAO - dust);
+
+        assert_ok!(Rails::set_basket_weights(
+            RuntimeOrigin::root(),
+            BETA,
+            list(vec![
+                constituent(V1, 50, 60, 1_000),
+                constituent(V2, 30, 50, 1_000),
+                constituent(V3, 20, 40, 1_000),
+                constituent(V4, 0, 30, 1_000),
+            ])
+        ));
+        pass_blocks(BASKET_WEIGHT_DELAY);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+
+        // What was left at the fourth is too little to move to another validator. All
+        // that is staked at a validator can always be unstaked: it is idle in the
+        // basket's account now, and counts for the basket. The fourth is gone, and no rao
+        // with it.
+        assert_eq!(stakes(), [50 * TAO - dust, 30 * TAO, 20 * TAO, 0]);
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators.len(), 3);
+        assert_eq!((staked() + idle(), rate_now()), (100 * TAO, RATE_SCALE));
+
+        // Too little to stake on its own, it waits. When there is enough, a rebalance
+        // stakes it at the validator that is furthest below its weight.
+        pass_blocks(BASKET_PERIOD);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        assert_eq!(idle(), dust);
+        fund_tao(Rails::basket_account(BETA), MIN_ROOT_STAKE);
+        pass_blocks(BASKET_PERIOD);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        assert_eq!(stakes(), [50 * TAO + MIN_ROOT_STAKE, 30 * TAO, 20 * TAO, 0]);
+        assert_eq!(idle(), 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_rebalance_that_loses_more_than_the_limit_changes_nothing() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        buy(100 * TAO);
+        accrue_root(BETA, V4, 30 * TAO);
+        harvest(V4);
+        pass_blocks(BASKET_PERIOD);
+
+        // Root loses nothing on a stake. If it ever lost one percent, a rebalance
+        // would fail as a whole: the limit is half a percent of what moves.
+        RootStakeLoss::put(10_000);
+        assert_noop!(
+            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
+            Error::<Test>::RebalanceSlippage
+        );
+        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 40 * TAO]);
+
+        // A loss within the limit goes through.
+        RootStakeLoss::put(4_000);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        let lost = 130 * TAO - staked();
+        assert_eq!(lost, Permill::from_parts(4_000) * (27 * TAO));
+    });
+}
+
+// ---------------------------------------------------------------- the plans
+
+#[test]
+fn the_plans_move_exactly_what_they_are_given_within_the_caps() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below.max(1)
+    };
+    for _ in 0..3_000 {
+        let count = 1 + next(8) as usize;
+        // Weights that add up to one: some of them zero.
+        let raw: Vec<u64> = (0..count).map(|_| next(5)).collect();
+        let sum = raw.iter().sum::<u64>().max(1);
+        let mut parts: Vec<u32> = raw.iter().map(|w| (w * 1_000_000 / sum) as u32).collect();
+        parts[0] += 1_000_000 - parts.iter().sum::<u32>();
+        let slots: Vec<Slot> = parts
+            .iter()
+            .map(|weight| Slot {
+                stake: next(3) * next(1_000 * TAO),
+                weight: Permill::from_parts(*weight),
+                max_share: Permill::from_parts((*weight + next(600_000) as u32).min(1_000_000)),
+                max_stake: next(2_000 * TAO),
+            })
+            .collect();
+        let total: u64 = slots.iter().map(|slot| slot.stake).sum();
+
+        // A purchase: all of it is staked, within every cap, and nothing at a validator
+        // of weight zero.
+        let tao = next(500 * TAO);
+        if let Some(legs) = plan_purchase(&slots, tao, MIN_ROOT_STAKE) {
+            assert_eq!(legs.iter().sum::<u64>(), tao);
+            for (slot, leg) in slots.iter().zip(&legs) {
+                assert!(slot.stake + leg <= slot.ceiling(total + tao).max(slot.stake));
+                assert!(!slot.weight.is_zero() || *leg == 0);
+            }
+        }
+
+        // A sale: all of it is unstaked, and less than the least stake more. No part is
+        // more than is staked at its validator, and none is too little to unstake.
+        let stakes: Vec<u64> = slots.iter().map(|slot| slot.stake).collect();
+        let tao = next(total + 1);
+        if let Some(legs) = plan_redemption(&stakes, tao, MIN_ROOT_STAKE) {
+            let unstaked = legs.iter().sum::<u64>();
+            assert!(unstaked >= tao && unstaked - tao < MIN_ROOT_STAKE);
+            for (leg, stake) in legs.iter().zip(&stakes) {
+                assert!(leg <= stake);
+                assert!(*leg == 0 || *leg >= MIN_ROOT_STAKE || leg == stake);
+            }
+        }
+
+        // A rebalance: no more moves than validators, each of the least stake or more,
+        // from a validator that has it to one that has room for it.
+        let moves = plan_rebalance(&slots, MIN_ROOT_STAKE);
+        assert!(moves.len() <= count);
+        let mut after = stakes.clone();
+        for (from, to, amount) in moves {
+            assert!(amount >= MIN_ROOT_STAKE && from != to);
+            after[from] = after[from].checked_sub(amount).unwrap();
+            after[to] += amount;
+            assert!(after[to] <= slots[to].ceiling(total));
+        }
+        assert_eq!(after.iter().sum::<u64>(), total);
+    }
+}
+
+#[test]
+fn the_plans_at_their_edges() {
+    let slot = |stake: u64, weight: u32, max_share: u32, max_stake: u64| Slot {
+        stake,
+        weight: Permill::from_percent(weight),
+        max_share: Permill::from_percent(max_share),
+        max_stake,
+    };
+    // Nothing to buy, nothing to sell: nothing moves.
+    let empty = [slot(0, 100, 100, 1_000)];
+    assert_eq!(plan_purchase(&empty, 0, 5), Some(vec![0]));
+    assert_eq!(plan_redemption(&[0], 0, 5), Some(vec![0]));
+    assert_eq!(plan_redemption(&[], 0, 5), None);
+    assert!(plan_rebalance(&empty, 5).is_empty());
+    // More than is staked cannot be sold.
+    assert_eq!(plan_redemption(&[10, 20], 31, 5), None);
+    // All of it can, though the parts are small.
+    assert_eq!(plan_redemption(&[3, 4], 7, 5), Some(vec![3, 4]));
+    // No room at all.
+    assert_eq!(plan_purchase(&[slot(0, 100, 100, 9)], 10, 5), None);
+    // A sale of less than the least stake unstakes the least stake where the most is
+    // staked, or all that is there.
+    assert_eq!(plan_redemption(&[10, 20], 3, 5), Some(vec![0, 5]));
+    assert_eq!(plan_redemption(&[2, 4], 3, 5), Some(vec![0, 4]));
+    // A validator of weight zero has 103, and the one furthest below its target lacks
+    // 100. The 3 that stay are too little to move: a rebalance unstakes them.
+    let leaving = [
+        slot(103, 0, 100, 1_000),
+        slot(0, 50, 100, 1_000),
+        slot(97, 50, 100, 1_000),
+    ];
+    assert_eq!(plan_rebalance(&leaving, 5), vec![(0, 1, 100)]);
+    // What is less than the least stake does not move.
+    let near = [slot(52, 50, 100, 1_000), slot(48, 50, 100, 1_000)];
+    assert!(plan_rebalance(&near, 5).is_empty());
+}

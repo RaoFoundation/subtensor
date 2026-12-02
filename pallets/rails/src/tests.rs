@@ -1530,7 +1530,8 @@ fn carried_limit(message: &Message) -> Option<u64> {
         Message::RegisterToken { .. }
         | Message::Limits { .. }
         | Message::NetuidLimit { .. }
-        | Message::MintGamma { .. } => None,
+        | Message::MintGamma { .. }
+        | Message::RegisterBasket { .. } => None,
     }
 }
 

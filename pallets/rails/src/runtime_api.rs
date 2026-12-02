@@ -1,9 +1,10 @@
 //! Read-only views of the hub for clients.
 
+use alloc::vec::Vec;
 use sp_runtime::DispatchError;
 use subtensor_runtime_common::{
     GammaBalance, NetUid, TaoBalance, TusdBalance,
-    rails::{BridgeId, ChainLimits, Direction, OriginChain},
+    rails::{BasketId, BridgeId, ChainLimits, Direction, OriginChain},
 };
 
 use crate::{Destination, NativeAsset, SpokeAsset};
@@ -61,5 +62,24 @@ sp_api::decl_runtime_apis! {
         /// The gamma of `netuid` in escrow behind wrapped gamma on `chain`. Reserved for
         /// lock-and-mint: nothing is in escrow in this version.
         fn bridge_escrow(netuid: NetUid, chain: OriginChain) -> GammaBalance;
+
+        /// The TAO that one share of the validator basket `basket` is worth now, times
+        /// 1e18. `None` if there is no such basket.
+        fn basket_rate(basket: BasketId) -> Option<u128>;
+
+        /// What each validator of `basket` holds for it, in TAO staked on root.
+        fn basket_stakes(basket: BasketId) -> Vec<(AccountId, TaoBalance)>;
+
+        /// The TAO in the account of `basket` that is not staked and counts for the
+        /// basket: a sale pays from it first, and a rebalance stakes it.
+        fn basket_idle(basket: BasketId) -> TaoBalance;
+
+        /// What the hourly rate of `basket` on `chain` admits in `direction` now, in
+        /// dollars with 9 decimals.
+        fn basket_limit_available(
+            chain: OriginChain,
+            basket: BasketId,
+            direction: Direction,
+        ) -> TusdBalance;
     }
 }

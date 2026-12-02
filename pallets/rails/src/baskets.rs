@@ -1,0 +1,682 @@
+//! Validator baskets: TAO staked on root at a weighted set of validators, and the shares
+//! that divide it.
+//!
+//! Root is the network of the validators that are paid a part of every subnet's emission.
+//! An account that stakes TAO at a root validator keeps its TAO one for one: root has no
+//! pool, so a stake and an unstake there have no price. What the stake earns is a part of
+//! the validator's basket, the fund of subnet alpha that the validator's root dividends
+//! build ("beta"). A claim sells that part for TAO and stakes it.
+//!
+//! A basket of the rails holds such stake at up to [`MAX_BASKET_VALIDATORS`] validators
+//! for the holders of its token. Its account has no key, like an index hotkey, and takes
+//! nothing. Child keys do not exist on root, so the basket cannot lend its stake through
+//! an index hotkey as the vault of a subnet does: it stakes at each validator directly.
+//!
+//! ```text
+//! a purchase   TAO is staked so that each validator comes to its weight, the one that
+//!              is furthest below first, within each validator's caps
+//! a sale       what is idle pays first; the rest is unstaked from every validator in
+//!              proportion to the stake there
+//! a harvest    what the stake earned at one validator is claimed and staked there
+//! a rebalance  stake moves from validators above their weight to those below, and what
+//!              is idle is staked
+//! ```
+//!
+//! ## The index
+//!
+//! A share is worth what the basket holds divided by its shares, with the virtual shares
+//! of every vault of the rails ([`crate::router::VIRTUAL`]). The number of shares stands
+//! still while the stake earns, so a share is worth more TAO over time: the token never
+//! rebases.
+//!
+//! Yield reaches the stake only when someone harvests it. If the index rose by a harvest
+//! at once, a buyer could come just before a harvest and leave just after with a part of
+//! what the earlier holders earned. So the stake of a harvest enters the index evenly
+//! over one basket period ([`Config::BasketPeriod`]): `locked` in [`Basket`] is the part
+//! that the shares do not divide yet. A harvest locks all that the basket holds more
+//! after the claim than before it.
+//!
+//! ## What a basket holds
+//!
+//! The hub does not trust a stake or an unstake to be exact. Staking keeps the
+//! existential deposit in the basket's account, once. An unstake that leaves less than
+//! the smallest nomination at a validator pays that rest out too. So the hub measures
+//! what the basket holds before and after each step, and counts what it finds:
+//!
+//! - the stake at the basket's validators, and
+//! - the TAO in the basket's account above the existential deposit ("idle").
+//!
+//! A sale pays from what is idle first. A rebalance stakes what is idle. A gift of stake
+//! or of TAO to the basket's account raises the index: it is a gift to the holders.
+//!
+//! Stake on root does not move by itself, so the stake at the validators is never less
+//! than what the hub left there ([`Basket::booked`]). If it is, something outside moved
+//! it: a validator that swaps its hotkey takes the stake to the new hotkey. The shares
+//! would then be priced without that stake, so the basket takes no order, harvest or
+//! rebalance ([`Error::BasketImpaired`]) until the admin's weights list the hotkey that
+//! holds the stake and a rebalance puts them in force.
+//!
+//! ## Weights, caps and the rebalance
+//!
+//! Each validator has a weight, and two caps: the largest part of the basket's stake
+//! that may be there, and the most TAO. The caps bound what a purchase or a rebalance
+//! puts at a validator. They never force stake out.
+//!
+//! The admin sets weights ([`Pallet::set_basket_weights`]). They come into force no
+//! sooner than [`Config::BasketWeightDelay`] blocks later, at a rebalance. Anyone can
+//! rebalance a basket, once in a basket period. A rebalance that loses more than
+//! [`BASKET_MAX_SLIPPAGE`] of what it moves fails as a whole. On root a move loses
+//! nothing; the limit holds if that ever changes.
+//!
+//! A validator of weight zero is on its way out: a rebalance moves its stake to the
+//! others as far as their caps have room, and it leaves the list when it holds nothing.
+
+use alloc::{vec, vec::Vec};
+use core::cmp::Reverse;
+use frame_support::{ensure, traits::fungible::Inspect, weights::Weight};
+use sp_arithmetic::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
+use sp_core::Get;
+use sp_runtime::{DispatchError, DispatchResult, Permill};
+use subtensor_runtime_common::{
+    TaoBalance, Token,
+    rails::{BasketId, BridgeId},
+};
+
+use crate::{
+    Basket, BasketSupply, Baskets, BridgeLimits, ChainPortals, Config, Constituent, CurrencyOf,
+    Error, Event, MAX_BASKET_VALIDATORS, Pallet, PendingBasketWeights, RailsStaking, SpokeAsset,
+    Tokens,
+    router::{alpha_for_shares, rate, shares_for_alpha},
+};
+
+/// The most that a rebalance may lose of what it moves.
+pub const BASKET_MAX_SLIPPAGE: Permill = Permill::from_parts(5_000);
+
+/// One validator of a basket as a plan sees it: what is staked there, and its terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot {
+    pub stake: u64,
+    pub weight: Permill,
+    pub max_share: Permill,
+    pub max_stake: u64,
+}
+
+impl Slot {
+    /// The most that may be staked here when the basket holds `total`.
+    pub fn ceiling(&self, total: u64) -> u64 {
+        self.max_stake.min(self.max_share.mul_floor(total))
+    }
+
+    /// What should be staked here when the basket holds `total`: its weight of the
+    /// whole, within its caps.
+    pub fn target(&self, total: u64) -> u64 {
+        self.weight.mul_floor(total).min(self.ceiling(total))
+    }
+}
+
+/// What a basket holds.
+struct Holdings {
+    /// The basket's validators in the order of its list, with what is staked at each.
+    slots: Vec<Slot>,
+    /// All that is staked at them.
+    staked: u64,
+    /// The TAO in the basket's account above the existential deposit.
+    idle: u64,
+}
+
+impl Holdings {
+    /// All that the basket holds for its shares.
+    fn assets(&self) -> u64 {
+        self.staked.saturating_add(self.idle)
+    }
+}
+
+/// `amount * numerator / denominator`, rounded down.
+fn part(amount: u64, numerator: u64, denominator: u64) -> Option<u64> {
+    multiply_by_rational_with_rounding(
+        amount.into(),
+        numerator.into(),
+        denominator.into(),
+        Rounding::Down,
+    )
+    .and_then(|part| u64::try_from(part).ok())
+}
+
+/// Where a purchase of `tao` is staked. First each validator is brought to its target,
+/// the one that is furthest below its weight first: a purchase of a basket that is at
+/// its weights is divided by the weights. Then, if the caps of some left a rest, the
+/// rest goes where the caps of the others have room.
+///
+/// A part of less than `min_leg` cannot be staked on its own: a rest that small goes
+/// with the part before it. `None` if the caps leave no room for all of it.
+pub fn plan_purchase(slots: &[Slot], tao: u64, min_leg: u64) -> Option<Vec<u64>> {
+    let total = slots
+        .iter()
+        .try_fold(tao, |sum, slot| sum.checked_add(slot.stake))?;
+    let mut order: Vec<(usize, &Slot)> = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| !slot.weight.is_zero())
+        .collect();
+    // Furthest below its weight first. The sort keeps the order of the list among equals.
+    order.sort_by_key(|(_, slot)| {
+        Reverse(i128::from(slot.weight.mul_floor(total)).saturating_sub(i128::from(slot.stake)))
+    });
+    let room = |slot: &Slot, leg: u64| {
+        slot.ceiling(total)
+            .saturating_sub(slot.stake)
+            .saturating_sub(leg)
+    };
+    let mut legs = vec![0u64; slots.len()];
+    let mut left = tao;
+    for (index, slot) in &order {
+        let mut leg = left.min(slot.target(total).saturating_sub(slot.stake));
+        if left.saturating_sub(leg) < min_leg {
+            leg = left.min(room(slot, 0));
+        }
+        if leg < min_leg {
+            continue;
+        }
+        if let Some(entry) = legs.get_mut(*index) {
+            *entry = leg;
+        }
+        left = left.saturating_sub(leg);
+    }
+    for (index, slot) in &order {
+        if let Some(entry) = legs.get_mut(*index) {
+            let more = left.min(room(slot, *entry));
+            *entry = entry.saturating_add(more);
+            left = left.saturating_sub(more);
+        }
+    }
+    (left == 0).then_some(legs)
+}
+
+/// What a sale that needs `tao` unstakes at each validator: a part in proportion to the
+/// stake there. A part of less than `min_leg` cannot be unstaked on its own, unless it is
+/// all that is staked there: the validator with the most stake gives it, and what
+/// rounding left. If the part of that validator is then less than `min_leg` too, it gives
+/// `min_leg`, or all that it has.
+///
+/// So the parts add up to `tao`, or to less than `min_leg` more. What a sale unstakes
+/// beyond its need stays in the basket's account, where it counts for the basket. `None`
+/// if the validators do not have `tao`.
+pub fn plan_redemption(stakes: &[u64], tao: u64, min_leg: u64) -> Option<Vec<u64>> {
+    let total = stakes
+        .iter()
+        .try_fold(0u64, |sum, stake| sum.checked_add(*stake))?;
+    if tao > total {
+        return None;
+    }
+    // The first of the validators with the most stake.
+    let largest = stakes
+        .iter()
+        .enumerate()
+        .max_by_key(|(index, stake)| (**stake, Reverse(*index)))?
+        .0;
+    let mut legs = Vec::with_capacity(stakes.len());
+    let mut planned = 0u64;
+    for (index, stake) in stakes.iter().enumerate() {
+        let share = part(tao, *stake, total.max(1))?;
+        let leg = if index != largest && share < min_leg && share != *stake {
+            0
+        } else {
+            share
+        };
+        planned = planned.checked_add(leg)?;
+        legs.push(leg);
+    }
+    let rest = tao.checked_sub(planned)?;
+    let most = *stakes.get(largest)?;
+    let entry = legs.get_mut(largest)?;
+    *entry = entry.checked_add(rest)?;
+    if *entry != 0 && *entry < min_leg {
+        *entry = min_leg.min(most);
+    }
+    (*entry <= most).then_some(legs)
+}
+
+/// The moves of a rebalance, each `(from, to, tao)`: stake goes from the validator that
+/// is furthest above its target to the one that is furthest below, until what is left to
+/// move is less than `min_leg`. Each move brings one of the two to its target, and there
+/// are no more moves than validators.
+pub fn plan_rebalance(slots: &[Slot], min_leg: u64) -> Vec<(usize, usize, u64)> {
+    let mut moves = Vec::new();
+    let Some(total) = slots
+        .iter()
+        .try_fold(0u64, |sum, slot| sum.checked_add(slot.stake))
+    else {
+        return moves;
+    };
+    let mut stakes: Vec<u64> = slots.iter().map(|slot| slot.stake).collect();
+    for _ in 0..slots.len() {
+        let furthest = |above: bool| {
+            slots
+                .iter()
+                .zip(&stakes)
+                .enumerate()
+                .map(|(index, (slot, stake))| {
+                    let target = slot.target(total);
+                    let gap = if above {
+                        stake.saturating_sub(target)
+                    } else {
+                        target.saturating_sub(*stake)
+                    };
+                    (index, gap)
+                })
+                .max_by_key(|(index, gap)| (*gap, Reverse(*index)))
+        };
+        let (Some((from, excess)), Some((to, deficit))) = (furthest(true), furthest(false)) else {
+            break;
+        };
+        let amount = excess.min(deficit);
+        if amount == 0 || amount < min_leg {
+            break;
+        }
+        if let Some(stake) = stakes.get_mut(from) {
+            *stake = stake.saturating_sub(amount);
+        }
+        if let Some(stake) = stakes.get_mut(to) {
+            *stake = stake.saturating_add(amount);
+        }
+        moves.push((from, to, amount));
+    }
+    moves
+}
+
+impl<T: Config> Pallet<T> {
+    /// The account that stakes for the basket `basket`. It has no key. Staking keeps the
+    /// existential deposit in it: its first stake uses that much less than it was given.
+    pub fn basket_account(basket: BasketId) -> T::AccountId {
+        use sp_runtime::traits::AccountIdConversion;
+        <T as Config>::PalletId::get().into_sub_account_truncating((*b"bkt/", basket))
+    }
+
+    /// What `basket` holds now: the stake at the validators of its list, and what is
+    /// idle in its account `vault`.
+    fn basket_holdings(vault: &T::AccountId, basket: &Basket<T::AccountId>) -> Holdings {
+        let slots: Vec<Slot> = basket
+            .validators
+            .iter()
+            .map(|constituent| Slot {
+                stake: T::Staking::root_staked(vault, &constituent.validator).to_u64(),
+                weight: constituent.weight,
+                max_share: constituent.max_share,
+                max_stake: constituent.max_stake.to_u64(),
+            })
+            .collect();
+        let staked = slots
+            .iter()
+            .fold(0u64, |sum, slot| sum.saturating_add(slot.stake));
+        let idle = CurrencyOf::<T>::balance(vault)
+            .to_u64()
+            .saturating_sub(CurrencyOf::<T>::minimum_balance().to_u64());
+        Holdings {
+            slots,
+            staked,
+            idle,
+        }
+    }
+
+    /// What `basket` holds now, if its validators have the stake that the hub left at
+    /// them. If they have less, something outside moved it, and the shares must not be
+    /// priced without it.
+    fn sound_holdings(
+        vault: &T::AccountId,
+        basket: &Basket<T::AccountId>,
+    ) -> Result<Holdings, DispatchError> {
+        let holdings = Self::basket_holdings(vault, basket);
+        ensure!(
+            holdings.staked >= basket.booked.to_u64(),
+            Error::<T>::BasketImpaired
+        );
+        Ok(holdings)
+    }
+
+    /// The part of the basket's harvests that the shares do not divide yet: what was
+    /// locked at the last harvest, less what one basket period has let in since. Rounded
+    /// up, so that the index never counts yield early.
+    pub fn basket_locked(basket: &Basket<T::AccountId>) -> u64 {
+        let period = T::BasketPeriod::get().max(1);
+        let left = period.saturating_sub(Self::now().saturating_sub(basket.locked_at));
+        multiply_by_rational_with_rounding(
+            basket.locked.to_u64().into(),
+            left.into(),
+            period.into(),
+            Rounding::Up,
+        )
+        .and_then(|locked| u64::try_from(locked).ok())
+        .unwrap_or(u64::MAX)
+    }
+
+    /// What the validators of `basket` hold for it, in the order of its list.
+    pub fn basket_stakes(basket: BasketId) -> Vec<(T::AccountId, TaoBalance)> {
+        let vault = Self::basket_account(basket);
+        Baskets::<T>::get(basket)
+            .map(|basket| {
+                basket
+                    .validators
+                    .iter()
+                    .map(|constituent| {
+                        let validator = constituent.validator.clone();
+                        let staked = T::Staking::root_staked(&vault, &validator);
+                        (validator, staked)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The TAO in the account of `basket` that is not staked and counts for the basket.
+    pub fn basket_idle(basket: BasketId) -> TaoBalance {
+        Baskets::<T>::get(basket)
+            .map(|record| Self::basket_holdings(&Self::basket_account(basket), &record).idle)
+            .unwrap_or_default()
+            .into()
+    }
+
+    /// The TAO that one share of `basket` is worth now, times
+    /// [`crate::router::RATE_SCALE`]. `None` if there is no such basket.
+    pub fn basket_rate(basket: BasketId) -> Option<u128> {
+        let record = Baskets::<T>::get(basket)?;
+        let holdings = Self::basket_holdings(&Self::basket_account(basket), &record);
+        let index = holdings
+            .assets()
+            .saturating_sub(Self::basket_locked(&record));
+        Some(rate(index, record.shares))
+    }
+
+    /// Passes only if `validators` can be a basket's list: one to
+    /// [`MAX_BASKET_VALIDATORS`] of them, each once, with weights that add up to one and
+    /// are each within the validator's largest share.
+    pub(crate) fn ensure_well_formed_weights(
+        validators: &[Constituent<T::AccountId>],
+    ) -> DispatchResult {
+        let invalid = Error::<T>::InvalidBasketWeights;
+        ensure!(
+            !validators.is_empty() && validators.len() <= MAX_BASKET_VALIDATORS as usize,
+            invalid
+        );
+        let mut weights = 0u32;
+        for (index, constituent) in validators.iter().enumerate() {
+            let listed_before = validators
+                .iter()
+                .take(index)
+                .any(|other| other.validator == constituent.validator);
+            ensure!(!listed_before, invalid);
+            ensure!(constituent.weight <= constituent.max_share, invalid);
+            weights = weights.saturating_add(constituent.weight.deconstruct());
+        }
+        ensure!(weights == Permill::one().deconstruct(), invalid);
+        Ok(())
+    }
+
+    /// Passes only if the admin may set `validators` for a basket whose list is
+    /// `current`. The list is well formed. A validator with a weight is registered on
+    /// root. Every validator of `current` is in the list, with a weight of zero if it
+    /// leaves: no stake of the basket is left out of its count.
+    pub(crate) fn ensure_valid_weights(
+        validators: &[Constituent<T::AccountId>],
+        current: &[Constituent<T::AccountId>],
+    ) -> DispatchResult {
+        Self::ensure_well_formed_weights(validators)?;
+        for constituent in validators {
+            ensure!(
+                constituent.weight.is_zero()
+                    || T::Staking::is_root_validator(&constituent.validator),
+                Error::<T>::NotARootValidator
+            );
+        }
+        let keeps = |validator: &T::AccountId| {
+            validators
+                .iter()
+                .any(|constituent| &constituent.validator == validator)
+        };
+        ensure!(
+            current
+                .iter()
+                .all(|constituent| keeps(&constituent.validator)),
+            Error::<T>::InvalidBasketWeights
+        );
+        Ok(())
+    }
+
+    /// Stakes each part of `legs` at the validator of `basket` in its place.
+    fn stake_legs(
+        vault: &T::AccountId,
+        basket: &Basket<T::AccountId>,
+        legs: Vec<u64>,
+    ) -> DispatchResult {
+        for (constituent, leg) in basket.validators.iter().zip(legs) {
+            if leg != 0 {
+                T::Staking::stake_root(vault, &constituent.validator, leg.into())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Stakes `tao` from the hub account in the basket `basket` and counts the shares it
+    /// buys to the spoke of `bridge`. Returns the shares and the rate after.
+    pub(crate) fn mint_basket(
+        bridge: BridgeId,
+        basket: BasketId,
+        tao: TaoBalance,
+    ) -> Result<(u64, u128), DispatchError> {
+        let mut record = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
+        ensure!(
+            Tokens::<T>::contains_key(bridge, SpokeAsset::Basket(basket)),
+            Error::<T>::TokenNotRegistered
+        );
+        let vault = Self::basket_account(basket);
+        let before = Self::sound_holdings(&vault, &record)?;
+        let index = before.assets().saturating_sub(Self::basket_locked(&record));
+        let legs = plan_purchase(
+            &before.slots,
+            tao.to_u64(),
+            T::Staking::min_root_stake().to_u64(),
+        )
+        .ok_or(Error::<T>::BasketFull)?;
+        Self::transfer_tao(&Self::hub_account(), &vault, tao)?;
+        Self::stake_legs(&vault, &record, legs)?;
+        // What the purchase added to the basket, whatever staking made of it.
+        let after = Self::basket_holdings(&vault, &record);
+        let added = after.assets().saturating_sub(before.assets());
+        let shares = shares_for_alpha(added, index, record.shares).ok_or(Error::<T>::Overflow)?;
+        ensure!(shares != 0, Error::<T>::AmountTooLow);
+        ensure!(
+            after.assets() <= record.cap.to_u64(),
+            Error::<T>::BasketCapExceeded
+        );
+        let index = index.saturating_add(added);
+        record.shares = record
+            .shares
+            .checked_add(shares)
+            .ok_or(Error::<T>::Overflow)?;
+        record.booked = after.staked.into();
+        let total_shares = record.shares;
+        Baskets::<T>::insert(basket, record);
+        BasketSupply::<T>::mutate(basket, bridge, |supply| {
+            *supply = supply.saturating_add(shares)
+        });
+        Self::ensure_basket_within_chain_cap(bridge, basket, index, total_shares)?;
+        Ok((shares, rate(index, total_shares)))
+    }
+
+    /// Passes only if the shares of `basket` on the chain of `bridge` are worth no more
+    /// dollars than the chain's cap for one basket. `index` is what the basket's
+    /// `shares` divide.
+    fn ensure_basket_within_chain_cap(
+        bridge: BridgeId,
+        basket: BasketId,
+        index: u64,
+        shares: u64,
+    ) -> DispatchResult {
+        let chain = Self::chain_of(bridge)?;
+        let on_chain = ChainPortals::<T>::get(chain)
+            .into_iter()
+            .fold(0u64, |sum, portal| {
+                sum.saturating_add(BasketSupply::<T>::get(basket, portal))
+            });
+        let worth = alpha_for_shares(on_chain, index, shares).ok_or(Error::<T>::Overflow)?;
+        ensure!(
+            Self::dollars_of_tao(worth.into())?
+                <= BridgeLimits::<T>::get(chain).basket_cap.to_u64(),
+            Error::<T>::BasketCapExceeded
+        );
+        Ok(())
+    }
+
+    /// Takes `shares` that the spoke of `bridge` burned out of the basket `basket`, and
+    /// brings what they are worth into the hub account as TAO. What is idle in the
+    /// basket's account pays first. The validators give the rest, in proportion to the
+    /// stake at each.
+    pub(crate) fn redeem_basket(
+        bridge: BridgeId,
+        basket: BasketId,
+        shares: u64,
+    ) -> Result<TaoBalance, DispatchError> {
+        let mut record = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
+        let supply = BasketSupply::<T>::get(basket, bridge)
+            .checked_sub(shares)
+            .ok_or(Error::<T>::Unbacked)?;
+        let vault = Self::basket_account(basket);
+        let before = Self::sound_holdings(&vault, &record)?;
+        let index = before.assets().saturating_sub(Self::basket_locked(&record));
+        let tao = alpha_for_shares(shares, index, record.shares).ok_or(Error::<T>::Overflow)?;
+        ensure!(tao != 0, Error::<T>::AmountTooLow);
+        let needed = tao.saturating_sub(before.idle);
+        if needed != 0 {
+            let stakes: Vec<u64> = before.slots.iter().map(|slot| slot.stake).collect();
+            let legs = plan_redemption(&stakes, needed, T::Staking::min_root_stake().to_u64())
+                .ok_or(Error::<T>::AmountTooLow)?;
+            for (constituent, leg) in record.validators.iter().zip(legs) {
+                if leg != 0 {
+                    T::Staking::unstake_root(&vault, &constituent.validator, leg.into())?;
+                }
+            }
+        }
+        // The sale is paid exactly what its shares are worth. What the validators gave
+        // beyond that stays with the basket.
+        let after = Self::basket_holdings(&vault, &record);
+        ensure!(after.idle >= tao, Error::<T>::BasketImpaired);
+        Self::transfer_tao(&vault, &Self::hub_account(), tao.into())?;
+        record.shares = record.shares.saturating_sub(shares);
+        record.booked = after.staked.into();
+        Baskets::<T>::insert(basket, record);
+        BasketSupply::<T>::insert(basket, bridge, supply);
+        Ok(tao.into())
+    }
+
+    /// Rebalances `basket`: puts the weights in force that have waited out their delay,
+    /// moves stake from the validators above their targets to those below, and stakes
+    /// what is idle. A validator of weight zero whose stake is gone leaves the basket.
+    /// Returns what moved.
+    pub(crate) fn do_rebalance_basket(basket: BasketId) -> Result<TaoBalance, DispatchError> {
+        let mut record = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
+        let now = Self::now();
+        ensure!(
+            now.saturating_sub(record.rebalanced_at) >= T::BasketPeriod::get(),
+            Error::<T>::RebalanceTooSoon
+        );
+        let due =
+            PendingBasketWeights::<T>::get(basket).filter(|pending| now >= pending.effective_at);
+        if let Some(pending) = due {
+            record.validators = pending.validators;
+            PendingBasketWeights::<T>::remove(basket);
+            Self::deposit_event(Event::BasketWeightsActivated { basket });
+        }
+        let vault = Self::basket_account(basket);
+        let min_leg = T::Staking::min_root_stake().to_u64();
+        // The stake is counted at the validators of the list that is in force now.
+        let before = Self::sound_holdings(&vault, &record)?;
+        let mut moved = 0u64;
+        for (from, to, amount) in plan_rebalance(&before.slots, min_leg) {
+            let (Some(source), Some(target)) =
+                (record.validators.get(from), record.validators.get(to))
+            else {
+                continue;
+            };
+            let freed = T::Staking::unstake_root(&vault, &source.validator, amount.into())?;
+            // No more than the plan: what the unstake freed beyond it is idle, and is
+            // staked below within the caps.
+            T::Staking::stake_root(&vault, &target.validator, freed.min(amount.into()))?;
+            moved = moved.saturating_add(amount);
+        }
+        // What is left at a validator of weight zero and is too little to move leaves at
+        // once: all that is staked at a validator can always be unstaked.
+        for constituent in record.validators.iter() {
+            let dust = T::Staking::root_staked(&vault, &constituent.validator).to_u64();
+            if constituent.weight.is_zero() && dust != 0 && dust < min_leg {
+                T::Staking::unstake_root(&vault, &constituent.validator, dust.into())?;
+                moved = moved.saturating_add(dust);
+            }
+        }
+        // What is idle is staked as a purchase is, if it is enough to stake and the caps
+        // have room for it.
+        let holdings = Self::basket_holdings(&vault, &record);
+        let legs = Some(holdings.idle)
+            .filter(|idle| *idle >= min_leg)
+            .and_then(|idle| plan_purchase(&holdings.slots, idle, min_leg));
+        if let Some(legs) = legs {
+            Self::stake_legs(&vault, &record, legs)?;
+            moved = moved.saturating_add(holdings.idle);
+        }
+        let after = Self::basket_holdings(&vault, &record);
+        let lost = before.assets().saturating_sub(after.assets());
+        ensure!(
+            lost <= BASKET_MAX_SLIPPAGE.mul_floor(moved),
+            Error::<T>::RebalanceSlippage
+        );
+        let mut slots = after.slots.iter();
+        record.validators.retain(|_| {
+            slots
+                .next()
+                .is_some_and(|slot| !slot.weight.is_zero() || slot.stake != 0)
+        });
+        record.rebalanced_at = now;
+        record.booked = after.staked.into();
+        Baskets::<T>::insert(basket, record);
+        Self::deposit_event(Event::BasketRebalanced {
+            basket,
+            moved: moved.into(),
+        });
+        Ok(moved.into())
+    }
+
+    /// Claims what the stake of `basket` has earned at `validator`, and locks what the
+    /// basket holds more after the claim: it enters the index over one basket period.
+    /// Returns that and the weight the claim used, or why it failed and the weight it
+    /// used until then.
+    pub(crate) fn do_harvest_basket(
+        basket: BasketId,
+        validator: &T::AccountId,
+    ) -> Result<(TaoBalance, Weight), (DispatchError, Weight)> {
+        let none = Weight::zero();
+        let mut record =
+            Baskets::<T>::get(basket).ok_or((Error::<T>::BasketUnknown.into(), none))?;
+        let listed = record
+            .validators
+            .iter()
+            .any(|constituent| &constituent.validator == validator);
+        if !listed {
+            return Err((Error::<T>::NotABasketValidator.into(), none));
+        }
+        let vault = Self::basket_account(basket);
+        let before = Self::sound_holdings(&vault, &record).map_err(|error| (error, none))?;
+        let used = T::Staking::claim_root(&vault, validator)?;
+        let after = Self::basket_holdings(&vault, &record);
+        let tao = after.assets().saturating_sub(before.assets());
+        if tao != 0 {
+            record.locked = Self::basket_locked(&record).saturating_add(tao).into();
+            record.locked_at = Self::now();
+        }
+        record.booked = after.staked.into();
+        Baskets::<T>::insert(basket, record);
+        Self::deposit_event(Event::BasketHarvested {
+            basket,
+            validator: validator.clone(),
+            tao: tao.into(),
+        });
+        Ok((tao.into(), used))
+    }
+}

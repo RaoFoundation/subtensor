@@ -53,6 +53,14 @@ pub trait WeightInfo {
 	fn set_bridge_netuid_limit() -> Weight;
 	fn send_bridge_limits() -> Weight;
 	fn bridge_lock_gamma() -> Weight;
+	fn open_basket() -> Weight;
+	fn set_basket_weights() -> Weight;
+	fn set_basket_cap() -> Weight;
+	fn list_basket() -> Weight;
+	fn rebalance_basket() -> Weight;
+	fn harvest_basket() -> Weight;
+	fn execute_stable_for_basket() -> Weight;
+	fn execute_basket_for_stable() -> Weight;
 }
 
 /// Weights for `pallet_rails` using the Substrate node and recommended hardware.
@@ -240,6 +248,57 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	fn bridge_lock_gamma() -> Weight {
 		Weight::from_parts(30_000_000, 0)
 	}
+	/// Whether each of eight validators is on root, and the basket.
+	fn open_basket() -> Weight {
+		Weight::from_parts(80_000_000, 12_000)
+			.saturating_add(T::DbWeight::get().reads(10_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	/// As `open_basket`, and the weights that wait.
+	fn set_basket_weights() -> Weight {
+		Weight::from_parts(80_000_000, 12_000)
+			.saturating_add(T::DbWeight::get().reads(10_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	fn set_basket_cap() -> Weight {
+		Weight::from_parts(30_000_000, 4_000)
+			.saturating_add(T::DbWeight::get().reads(1_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	/// The basket, the registry and a queued message.
+	fn list_basket() -> Weight {
+		Weight::from_parts(150_000_000, 20_000)
+			.saturating_add(T::DbWeight::get().reads(14_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
+	}
+	/// Seven moves of stake between eight validators on root: an unstake and a stake
+	/// each, and the move of what is left at one validator of weight zero.
+	fn rebalance_basket() -> Weight {
+		Weight::from_parts(3_000_000_000, 120_000)
+			.saturating_add(T::DbWeight::get().reads(360_u64))
+			.saturating_add(T::DbWeight::get().writes(200_u64))
+	}
+	/// The basket and its lock. The claim's own weight is added to this
+	/// (`RailsStaking::claim_root_weight`).
+	fn harvest_basket() -> Weight {
+		Weight::from_parts(60_000_000, 8_000)
+			.saturating_add(T::DbWeight::get().reads(4_u64))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+	}
+	/// A mint, a swap, a stake on root at each of eight validators, a queued message
+	/// and a receipt.
+	fn execute_stable_for_basket() -> Weight {
+		Weight::from_parts(3_000_000_000, 100_000)
+			.saturating_add(T::DbWeight::get().reads(260_u64))
+			.saturating_add(T::DbWeight::get().writes(130_u64))
+	}
+	/// An unstake on root at each of eight validators, a swap, a tUSD burn, a queued
+	/// message and a receipt.
+	fn execute_basket_for_stable() -> Weight {
+		Weight::from_parts(3_000_000_000, 100_000)
+			.saturating_add(T::DbWeight::get().reads(260_u64))
+			.saturating_add(T::DbWeight::get().writes(130_u64))
+	}
 }
 
 // For backwards compatibility and tests.
@@ -398,5 +457,56 @@ impl WeightInfo for () {
 	/// Reserved: the call fails before it reads storage.
 	fn bridge_lock_gamma() -> Weight {
 		Weight::from_parts(30_000_000, 0)
+	}
+	/// Whether each of eight validators is on root, and the basket.
+	fn open_basket() -> Weight {
+		Weight::from_parts(80_000_000, 12_000)
+			.saturating_add(RocksDbWeight::get().reads(10_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	/// As `open_basket`, and the weights that wait.
+	fn set_basket_weights() -> Weight {
+		Weight::from_parts(80_000_000, 12_000)
+			.saturating_add(RocksDbWeight::get().reads(10_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	fn set_basket_cap() -> Weight {
+		Weight::from_parts(30_000_000, 4_000)
+			.saturating_add(RocksDbWeight::get().reads(1_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	/// The basket, the registry and a queued message.
+	fn list_basket() -> Weight {
+		Weight::from_parts(150_000_000, 20_000)
+			.saturating_add(RocksDbWeight::get().reads(14_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
+	}
+	/// Seven moves of stake between eight validators on root: an unstake and a stake
+	/// each, and the move of what is left at one validator of weight zero.
+	fn rebalance_basket() -> Weight {
+		Weight::from_parts(3_000_000_000, 120_000)
+			.saturating_add(RocksDbWeight::get().reads(360_u64))
+			.saturating_add(RocksDbWeight::get().writes(200_u64))
+	}
+	/// The basket and its lock. The claim's own weight is added to this
+	/// (`RailsStaking::claim_root_weight`).
+	fn harvest_basket() -> Weight {
+		Weight::from_parts(60_000_000, 8_000)
+			.saturating_add(RocksDbWeight::get().reads(4_u64))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
+	}
+	/// A mint, a swap, a stake on root at each of eight validators, a queued message
+	/// and a receipt.
+	fn execute_stable_for_basket() -> Weight {
+		Weight::from_parts(3_000_000_000, 100_000)
+			.saturating_add(RocksDbWeight::get().reads(260_u64))
+			.saturating_add(RocksDbWeight::get().writes(130_u64))
+	}
+	/// An unstake on root at each of eight validators, a swap, a tUSD burn, a queued
+	/// message and a receipt.
+	fn execute_basket_for_stable() -> Weight {
+		Weight::from_parts(3_000_000_000, 100_000)
+			.saturating_add(RocksDbWeight::get().reads(260_u64))
+			.saturating_add(RocksDbWeight::get().writes(130_u64))
 	}
 }

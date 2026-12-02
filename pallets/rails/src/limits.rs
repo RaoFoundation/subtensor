@@ -1,10 +1,11 @@
 //! The limits on what the bridges of a chain carry, and how the hub counts a message
 //! against them.
 //!
-//! A chain has five limits in dollars ([`ChainLimits`]): an escrow cap, a limit for one
-//! message, an hourly rate for the chain, an hourly rate for each subnet, and the least
-//! of one deposit. The hub counts a message once, as [`Carried`]: its chain, its dollars
-//! and the subnets that it names.
+//! A chain has limits in dollars ([`ChainLimits`]): an escrow cap, a limit for one
+//! message, an hourly rate for the chain, for each subnet and for each validator basket,
+//! the least of one deposit, and the most of one basket that the chain may have
+//! outstanding. The hub counts a message once, as [`Carried`]: its chain, its dollars,
+//! and the subnets and the baskets that it names.
 //!
 //! ```text
 //! a deposit     the least of one deposit and the escrow cap, and then as every order
@@ -30,12 +31,12 @@ use sp_core::Get;
 use sp_runtime::{DispatchError, DispatchResult};
 use subtensor_runtime_common::{
     NetUid, TaoBalance, Token, TusdBalance,
-    rails::{BridgeId, ChainLimits, Direction, OriginChain, RateWindow},
+    rails::{BasketId, BridgeId, ChainLimits, Direction, OriginChain, RateWindow},
 };
 
 use crate::{
-    BridgeLimits, ChainPortals, ChainWindows, Config, Error, Event, LimitsVersion, Message,
-    NetuidLimits, NetuidWindows, Pallet,
+    BasketWindows, BridgeLimits, ChainPortals, ChainWindows, Config, Error, Event, LimitsVersion,
+    Message, NetuidLimits, NetuidWindows, Pallet,
 };
 
 /// What the hub counts a message as against the limits of its chain.
@@ -48,6 +49,9 @@ pub struct Carried {
     /// The subnets that the message names: the one whose token it sells, and the one
     /// whose token or credits it buys.
     pub netuids: [Option<NetUid>; 2],
+    /// The validator baskets that the message names: the one whose token it sells, and
+    /// the one whose token it buys.
+    pub baskets: [Option<BasketId>; 2],
 }
 
 impl<T: Config> Pallet<T> {
@@ -160,7 +164,32 @@ impl<T: Config> Pallet<T> {
                 Self::admit(window, rate, carried.dollars)
             })?;
         }
+        // An order that sells the token of a basket for the same basket is refused before
+        // it is counted, so the two are different baskets.
+        for basket in carried.baskets.into_iter().flatten() {
+            BasketWindows::<T>::try_mutate((carried.chain, basket, direction), |window| {
+                Self::admit(window, limits.basket_hourly, carried.dollars)
+            })?;
+        }
         Ok(())
+    }
+
+    /// What the hourly rate of the basket `basket` on `chain` admits in `direction` now,
+    /// in dollars.
+    pub fn basket_limit_available(
+        chain: OriginChain,
+        basket: BasketId,
+        direction: Direction,
+    ) -> TusdBalance {
+        let now = Self::now();
+        BasketWindows::<T>::get((chain, basket, direction))
+            .under_new_terms(
+                now,
+                BridgeLimits::<T>::get(chain).basket_hourly.to_u64(),
+                T::LimitPeriod::get(),
+            )
+            .available_at(now)
+            .into()
     }
 
     /// Admits `dollars` to `window` under the hourly rate `rate`, or fails. The window

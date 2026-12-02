@@ -208,6 +208,7 @@
 
 extern crate alloc;
 
+pub mod baskets;
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 pub mod limits;
@@ -218,6 +219,8 @@ pub mod runtime_api;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_baskets;
+#[cfg(test)]
 mod tests_limits;
 pub mod types;
 pub mod weights;
@@ -225,6 +228,7 @@ pub mod weights;
 use alloc::vec::Vec;
 use frame_support::{
     PalletId,
+    dispatch::DispatchErrorWithPostInfo,
     pallet_prelude::*,
     storage::with_storage_layer,
     traits::{
@@ -241,7 +245,7 @@ pub use subtensor_runtime_common::rails::{
 };
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance, Token, TusdBalance,
-    rails::{BridgeId, OriginChain, RateWindow, StableAsset},
+    rails::{BasketId, BridgeId, OriginChain, RateWindow, StableAsset},
 };
 
 pub use pallet::*;
@@ -329,6 +333,16 @@ pub mod pallet {
         /// admitted ([`ChainLimits`]).
         #[pallet::constant]
         type LimitPeriod: Get<u32>;
+
+        /// The blocks of one day. A validator basket is rebalanced at most once in that
+        /// many, and what a harvest stakes enters the basket's index evenly over them.
+        #[pallet::constant]
+        type BasketPeriod: Get<u32>;
+
+        /// How many blocks the weights that the admin sets for a validator basket wait
+        /// before a rebalance can put them in force: 48 hours.
+        #[pallet::constant]
+        type BasketWeightDelay: Get<u32>;
 
         /// Weights of this pallet's calls.
         type WeightInfo: WeightInfo;
@@ -534,6 +548,39 @@ pub mod pallet {
         ValueQuery,
     >;
 
+    /// MAP ( basket ) --> Basket | The validator baskets: their validators and weights,
+    /// their shares and their cap.
+    #[pallet::storage]
+    pub type Baskets<T: Config> =
+        StorageMap<_, Twox64Concat, BasketId, Basket<T::AccountId>, OptionQuery>;
+
+    /// DMAP ( basket, bridge ) --> shares | The shares of the basket that the spoke of the
+    /// bridge has outstanding: what the hub let it mint, less what it burned.
+    #[pallet::storage]
+    pub type BasketSupply<T> =
+        StorageDoubleMap<_, Twox64Concat, BasketId, Twox64Concat, BridgeId, u64, ValueQuery>;
+
+    /// MAP ( basket ) --> PendingWeights | The weights that the admin set for the basket
+    /// and that are not in force yet, with the first block at which a rebalance puts
+    /// them in force.
+    #[pallet::storage]
+    pub type PendingBasketWeights<T: Config> =
+        StorageMap<_, Twox64Concat, BasketId, PendingWeights<T::AccountId>, OptionQuery>;
+
+    /// NMAP ( chain, basket, direction ) --> RateWindow | What the messages that name the
+    /// basket have used of its hourly rate on the chain, for each direction.
+    #[pallet::storage]
+    pub type BasketWindows<T> = StorageNMap<
+        _,
+        (
+            NMapKey<Twox64Concat, OriginChain>,
+            NMapKey<Twox64Concat, BasketId>,
+            NMapKey<Twox64Concat, Direction>,
+        ),
+        RateWindow,
+        ValueQuery,
+    >;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -663,6 +710,25 @@ pub mod pallet {
             bridge: BridgeId,
             error: DispatchError,
         },
+        /// A validator basket was opened.
+        BasketOpened { basket: BasketId, cap: TaoBalance },
+        /// The cap on a basket's stake was set.
+        BasketCapSet { basket: BasketId, cap: TaoBalance },
+        /// The admin set weights for a basket. A rebalance puts them in force from
+        /// block `effective_at`.
+        BasketWeightsScheduled { basket: BasketId, effective_at: u32 },
+        /// A rebalance put the weights in force that the admin had set for the basket.
+        BasketWeightsActivated { basket: BasketId },
+        /// A basket was rebalanced: `moved` TAO of stake went from validators above
+        /// their targets to validators below.
+        BasketRebalanced { basket: BasketId, moved: TaoBalance },
+        /// What a basket's stake earned at `validator` was claimed: `tao` was staked
+        /// there, and enters the basket's index over one basket period.
+        BasketHarvested {
+            basket: BasketId,
+            validator: T::AccountId,
+            tao: TaoBalance,
+        },
     }
 
     #[pallet::error]
@@ -761,6 +827,32 @@ pub mod pallet {
         LockAndMintDisabled,
         /// The deposit is less than the chain's least for one deposit.
         BelowMinimumDeposit,
+        /// There is no such validator basket.
+        BasketUnknown,
+        /// The basket exists, or its token is listed on the spoke already.
+        BasketExists,
+        /// The validators of a basket are one to eight, each once, with weights that add
+        /// up to one and are within each validator's largest share, and none that the
+        /// basket has now is left out.
+        InvalidBasketWeights,
+        /// A validator that has a weight in a basket is not registered on root.
+        NotARootValidator,
+        /// The caps of the basket's validators leave no room for the purchase.
+        BasketFull,
+        /// The basket would hold more TAO than its cap, or the chain would have more of
+        /// the basket outstanding than the chain's cap for one basket.
+        BasketCapExceeded,
+        /// The basket was rebalanced less than one basket period ago.
+        RebalanceTooSoon,
+        /// The rebalance would lose more of what it moves than the limit.
+        RebalanceSlippage,
+        /// The account is not a validator of the basket.
+        NotABasketValidator,
+        /// The validators of the basket hold less for it than the hub left there:
+        /// something outside moved the stake, as a validator that swaps its hotkey does.
+        /// The basket takes no order, harvest or rebalance until the admin's weights list
+        /// the validators that hold the stake and a rebalance puts them in force.
+        BasketImpaired,
     }
 
     #[pallet::hooks]
@@ -822,6 +914,8 @@ pub mod pallet {
                 .max(<T as Config>::WeightInfo::execute_alpha_for_stable())
                 .max(<T as Config>::WeightInfo::execute_alpha_for_credits())
                 .max(<T as Config>::WeightInfo::execute_alpha_for_alpha_refunded())
+                .max(<T as Config>::WeightInfo::execute_stable_for_basket())
+                .max(<T as Config>::WeightInfo::execute_basket_for_stable())
         )]
         pub fn execute(
             origin: OriginFor<T>,
@@ -1043,7 +1137,7 @@ pub mod pallet {
                 (SpokeAsset::Stable, StableAsset::Usdt) => named(b"Tether USD", b"USDT"),
                 // A stablecoin this runtime does not know yet.
                 (SpokeAsset::Stable, _) => return Err(Error::<T>::InvalidRoute.into()),
-                (SpokeAsset::Alpha(_), _) => TokenInfo {
+                (SpokeAsset::Alpha(_) | SpokeAsset::Basket(_), _) => TokenInfo {
                     address,
                     ..Tokens::<T>::get(bridge, asset).ok_or(Error::<T>::TokenNotRegistered)?
                 },
@@ -1420,6 +1514,173 @@ pub mod pallet {
             ensure_signed(origin)?;
             Err(Error::<T>::LockAndMintDisabled.into())
         }
+
+        /// Opens the validator basket `basket`: TAO staked on root at `validators`, by
+        /// their weights and within their caps, and a token of `name` and `symbol` whose
+        /// shares divide it. The basket may hold up to `cap` TAO. Only the admin.
+        #[pallet::call_index(21)]
+        #[pallet::weight(<T as Config>::WeightInfo::open_basket())]
+        pub fn open_basket(
+            origin: OriginFor<T>,
+            basket: BasketId,
+            name: TokenName,
+            symbol: TokenSymbol,
+            cap: TaoBalance,
+            validators: Constituents<T::AccountId>,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            ensure!(
+                !Baskets::<T>::contains_key(basket),
+                Error::<T>::BasketExists
+            );
+            Self::ensure_valid_weights(&validators, &[])?;
+            let now = Self::now();
+            Baskets::<T>::insert(
+                basket,
+                Basket {
+                    name,
+                    symbol,
+                    shares: 0,
+                    cap,
+                    validators,
+                    rebalanced_at: now,
+                    locked: TaoBalance::ZERO,
+                    locked_at: now,
+                    booked: TaoBalance::ZERO,
+                },
+            );
+            Self::deposit_event(Event::BasketOpened { basket, cap });
+            Ok(())
+        }
+
+        /// Sets the validators of `basket`, with their weights and caps. They come into
+        /// force at the first rebalance that is at least [`Config::BasketWeightDelay`]
+        /// blocks from now, and replace what the admin set before and is not in force
+        /// yet. Every validator that the basket has now must be in the list: give it a
+        /// weight of zero to have a rebalance move its stake to the others. Only the
+        /// admin.
+        #[pallet::call_index(22)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_basket_weights())]
+        pub fn set_basket_weights(
+            origin: OriginFor<T>,
+            basket: BasketId,
+            validators: Constituents<T::AccountId>,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let current = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
+            Self::ensure_valid_weights(&validators, &current.validators)?;
+            let effective_at = Self::now().saturating_add(T::BasketWeightDelay::get());
+            PendingBasketWeights::<T>::insert(
+                basket,
+                PendingWeights {
+                    validators,
+                    effective_at,
+                },
+            );
+            Self::deposit_event(Event::BasketWeightsScheduled {
+                basket,
+                effective_at,
+            });
+            Ok(())
+        }
+
+        /// Sets the most TAO that `basket` may hold after a purchase. Only the admin.
+        #[pallet::call_index(23)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_basket_cap())]
+        pub fn set_basket_cap(
+            origin: OriginFor<T>,
+            basket: BasketId,
+            cap: TaoBalance,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            Baskets::<T>::try_mutate(basket, |record| {
+                record.as_mut().ok_or(Error::<T>::BasketUnknown)?.cap = cap;
+                Ok::<(), Error<T>>(())
+            })?;
+            Self::deposit_event(Event::BasketCapSet { basket, cap });
+            Ok(())
+        }
+
+        /// Lists the token of `basket` on the spoke of `bridge`: enters it in the
+        /// registry at `address`, under the basket's name, and tells the spoke to create
+        /// it. The portal creates the token at its own address for the basket
+        /// (`Portal.basketTokenAddress`). If `address` is another, the portal reports
+        /// the difference and [`Pallet::register_token`] corrects the registry. Only
+        /// the admin.
+        #[pallet::call_index(24)]
+        #[pallet::weight(<T as Config>::WeightInfo::list_basket())]
+        pub fn list_basket(
+            origin: OriginFor<T>,
+            basket: BasketId,
+            bridge: BridgeId,
+            address: H160,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            let record = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
+            Self::ensure_bridge_enabled(bridge)?;
+            let asset = SpokeAsset::Basket(basket);
+            ensure!(
+                !Tokens::<T>::contains_key(bridge, asset),
+                Error::<T>::BasketExists
+            );
+            let token = TokenInfo {
+                address,
+                name: record.name.clone(),
+                symbol: record.symbol.clone(),
+            };
+            Tokens::<T>::insert(bridge, asset, token.clone());
+            Self::enqueue(
+                bridge,
+                Message::RegisterBasket {
+                    basket,
+                    token: address,
+                    name: record.name,
+                    symbol: record.symbol,
+                },
+            )?;
+            Self::deposit_event(Event::TokenRegistered {
+                bridge,
+                asset,
+                token,
+            });
+            Ok(())
+        }
+
+        /// Rebalances `basket`: puts the weights in force that have waited out their
+        /// delay, and moves stake from the validators above their targets to those
+        /// below. Anyone may call this, once in a basket period. Fails as a whole if it
+        /// would lose more of what it moves than the limit.
+        #[pallet::call_index(25)]
+        #[pallet::weight(<T as Config>::WeightInfo::rebalance_basket())]
+        pub fn rebalance_basket(origin: OriginFor<T>, basket: BasketId) -> DispatchResult {
+            ensure_signed(origin)?;
+            with_storage_layer(|| Self::do_rebalance_basket(basket)).map(|_| ())
+        }
+
+        /// Claims what the stake of `basket` has earned at `validator`: its part of the
+        /// validator's basket of subnet alpha is sold for TAO and staked at the
+        /// validator. Anyone may call this, and pays for the claim's weight. What it
+        /// stakes enters the basket's index evenly over one basket period.
+        #[pallet::call_index(26)]
+        #[pallet::weight(
+            <T as Config>::WeightInfo::harvest_basket()
+                .saturating_add(T::Staking::claim_root_weight(validator))
+        )]
+        pub fn harvest_basket(
+            origin: OriginFor<T>,
+            basket: BasketId,
+            validator: T::AccountId,
+        ) -> DispatchResultWithPostInfo {
+            ensure_signed(origin)?;
+            let own = <T as Config>::WeightInfo::harvest_basket();
+            match Self::do_harvest_basket(basket, &validator) {
+                Ok((_, used)) => Ok(Some(own.saturating_add(used)).into()),
+                Err((error, used)) => Err(DispatchErrorWithPostInfo {
+                    post_info: Some(own.saturating_add(used)).into(),
+                    error,
+                }),
+            }
+        }
     }
 }
 
@@ -1574,6 +1835,26 @@ impl<T: Config> Pallet<T> {
             ensure!(
                 on_spokes == u128::from(market.shares),
                 "a market's shares differ from what its spokes have outstanding"
+            );
+        }
+        for (id, basket) in Baskets::<T>::iter() {
+            let on_spokes = BasketSupply::<T>::iter_prefix_values(id)
+                .fold(0u128, |sum, shares| sum.saturating_add(u128::from(shares)));
+            ensure!(
+                on_spokes == u128::from(basket.shares),
+                "a basket's shares differ from what its spokes have outstanding"
+            );
+            ensure!(
+                Self::ensure_well_formed_weights(&basket.validators).is_ok(),
+                "a basket's validators or their weights are not well formed"
+            );
+            // What the hub left staked and what is idle in the basket's account: nothing
+            // outside the hub lowers either.
+            let held = u128::from(basket.booked.to_u64())
+                .saturating_add(u128::from(Self::basket_idle(id).to_u64()));
+            ensure!(
+                u128::from(Self::basket_locked(&basket)) <= held,
+                "a basket has locked more than it holds"
             );
         }
         for (bridge, max) in MaxOrderSlots::<T>::iter() {
@@ -1765,7 +2046,8 @@ impl<T: Config> Pallet<T> {
             Message::RegisterToken { .. }
             | Message::Limits { .. }
             | Message::NetuidLimit { .. }
-            | Message::MintGamma { .. } => {}
+            | Message::MintGamma { .. }
+            | Message::RegisterBasket { .. } => {}
         }
         Outbox::<T>::insert(bridge, nonce, message);
         Self::deposit_event(Event::MessageQueued { bridge, nonce });

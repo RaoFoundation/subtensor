@@ -38,7 +38,7 @@ fn limits(escrow_cap: u64, per_message: u64, chain_hourly: u64, netuid_hourly: u
         per_message: (per_message * UNIT).into(),
         chain_hourly: (chain_hourly * UNIT).into(),
         netuid_hourly: (netuid_hourly * UNIT).into(),
-        min_deposit: 0.into(),
+        ..WIDE_LIMITS
     }
 }
 

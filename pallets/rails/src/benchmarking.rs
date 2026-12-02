@@ -32,24 +32,31 @@
     clippy::arithmetic_side_effects
 )]
 
+use alloc::vec::Vec;
 use frame_benchmarking::v2::*;
-use frame_support::traits::{
-    EnsureOrigin, Get,
-    fungible::{Inspect, Mutate},
+use frame_support::{
+    BoundedVec,
+    traits::{
+        EnsureOrigin, Get,
+        fungible::{Inspect, Mutate},
+    },
 };
 use frame_system::RawOrigin;
 use sp_core::{H160, H256};
+use sp_runtime::Permill;
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance,
-    rails::{BridgeId, BridgeRecipient, ChainLimits, OriginChain, StableAsset},
+    rails::{BasketId, BridgeId, BridgeRecipient, ChainLimits, OriginChain, StableAsset},
 };
 
 use crate::{
-    AlphaSupply, BridgeLimits, Call, ChainPortals, Config, CurrencyOf, Deferred, Destination,
-    Error, Gateway, Guardian, LimitsVersion, MAX_CHAIN_PORTALS, Market, Markets, MaxOrderSlots,
-    Message, MessageCeiling, MessageReserve, NativeAsset, NetuidLimits, NextMessage, NextOrder,
-    NextOutbound, Order, OrderLimit, Outbox, Outcome, Pallet, Paused, RailsStaking, Receipt,
-    Receipts, SpokeAsset, TaoCap, TaoSupply, Tokens,
+    AlphaSupply, BasketSupply, Baskets, BridgeLimits, Call, ChainPortals, Config, Constituent,
+    Constituents, CurrencyOf, Deferred, Destination, Error, Gateway, Guardian, LimitsVersion,
+    MAX_BASKET_VALIDATORS, MAX_CHAIN_PORTALS, Market, Markets, MaxOrderSlots, Message,
+    MessageCeiling, MessageReserve, NativeAsset, NetuidLimits, NextMessage, NextOrder,
+    NextOutbound, Order, OrderLimit, Outbox, Outcome, Pallet, Paused, PendingBasketWeights,
+    PendingWeights, RailsStaking, Receipt, Receipts, SpokeAsset, TaoCap, TaoSupply, TokenName,
+    TokenSymbol, Tokens,
 };
 
 const UNIT: u64 = 1_000_000_000;
@@ -69,6 +76,8 @@ const LIMITS: ChainLimits = ChainLimits {
     chain_hourly: TusdBalance::new(u64::MAX / 2),
     netuid_hourly: TusdBalance::new(u64::MAX / 2),
     min_deposit: TusdBalance::new(1),
+    basket_hourly: TusdBalance::new(u64::MAX / 2),
+    basket_cap: TusdBalance::new(u64::MAX / 2),
 };
 
 fn portal() -> H256 {
@@ -256,6 +265,93 @@ fn market_with_supply<T: Config>(
     }
     flush::<T>(gateway)?;
     Ok((netuid, AlphaSupply::<T>::get(netuid, BRIDGE)))
+}
+
+/// The basket of the benchmarks.
+const BASKET: BasketId = 1;
+
+fn basket_name() -> (TokenName, TokenSymbol) {
+    (
+        BoundedVec::truncate_from(b"Bittensor Validator Basket".to_vec()),
+        BoundedVec::truncate_from(b"BETA".to_vec()),
+    )
+}
+
+/// As many validators on root as a basket can have. The first has the weight
+/// `first`, and the others share the rest in equal parts. None has a cap that binds.
+fn validators<T: Config>(first: Permill) -> Constituents<T::AccountId> {
+    let others = MAX_BASKET_VALIDATORS - 1;
+    let rest = Permill::one().deconstruct() - first.deconstruct();
+    let list: Vec<_> = (0..MAX_BASKET_VALIDATORS)
+        .map(|index| {
+            let parts = match index {
+                0 => first.deconstruct(),
+                // The second takes what the division left.
+                1 => rest / others + rest % others,
+                _ => rest / others,
+            };
+            Constituent {
+                validator: T::Staking::benchmark_root_validator(index as u16),
+                weight: Permill::from_parts(parts),
+                max_share: Permill::one(),
+                max_stake: TaoBalance::from(u64::MAX / 2),
+            }
+        })
+        .collect();
+    BoundedVec::truncate_from(list)
+}
+
+/// A basket of eight validators with equal weights, with its token listed on the
+/// benchmarks' bridge.
+fn basket<T: Config>(gateway: &T::AccountId) -> Result<(), BenchmarkError> {
+    let (name, symbol) = basket_name();
+    Pallet::<T>::open_basket(
+        admin::<T>()?,
+        BASKET,
+        name,
+        symbol,
+        TaoBalance::from(u64::MAX / 2),
+        validators::<T>(Permill::from_parts(125_000)),
+    )?;
+    Pallet::<T>::list_basket(admin::<T>()?, BASKET, BRIDGE, wallet())?;
+    flush::<T>(gateway)
+}
+
+/// A basket as [`basket`] makes one, of whose token the benchmarks' spoke holds some:
+/// an order bought it with the stablecoin, and every validator holds a part of the
+/// stake. Returns those shares.
+fn basket_with_supply<T: Config>(gateway: &T::AccountId) -> Result<u64, BenchmarkError> {
+    basket::<T>(gateway)?;
+    let buy = order::<T>(
+        SpokeAsset::Stable,
+        40_000 * UNIT,
+        Destination::Basket {
+            basket: BASKET,
+            to: wallet(),
+        },
+        1,
+    );
+    let nonce = buy.nonce;
+    Pallet::<T>::execute(
+        RawOrigin::Signed(gateway.clone()).into(),
+        DOMAIN,
+        portal(),
+        buy,
+    )?;
+    if !settled::<T>(nonce) {
+        return Err(BenchmarkError::Stop("the hub did not settle the purchase"));
+    }
+    flush::<T>(gateway)?;
+    Ok(BasketSupply::<T>::get(BASKET, BRIDGE))
+}
+
+/// Whether every validator of the benchmarks' basket holds stake for it.
+fn every_validator_holds_stake<T: Config>() -> bool {
+    let stakes = Pallet::<T>::basket_stakes(BASKET);
+    stakes.len() == MAX_BASKET_VALIDATORS as usize
+        && stakes
+            .iter()
+            .all(|(_, stake)| *stake != TaoBalance::from(0))
 }
 
 #[benchmarks]
@@ -874,6 +970,183 @@ mod benchmarks {
         }
 
         assert_eq!(result, Err(Error::<T>::LockAndMintDisabled.into()));
+    }
+
+    /// The stablecoin for shares of a basket: a mint, a swap, a stake on root at each of
+    /// the basket's eight validators, a message and a receipt.
+    #[benchmark]
+    fn execute_stable_for_basket() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        basket::<T>(&gateway)?;
+        let order = order::<T>(
+            SpokeAsset::Stable,
+            40_000 * UNIT,
+            Destination::Basket {
+                basket: BASKET,
+                to: wallet(),
+            },
+            1,
+        );
+        let nonce = order.nonce;
+
+        #[extrinsic_call]
+        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+
+        assert!(settled::<T>(nonce));
+        assert!(every_validator_holds_stake::<T>());
+        Ok(())
+    }
+
+    /// Shares of a basket for the stablecoin: an unstake on root at each of the
+    /// basket's eight validators, a swap, a burn at the bridge and a message.
+    #[benchmark]
+    fn execute_basket_for_stable() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let shares = basket_with_supply::<T>(&gateway)?;
+        let stakes = Pallet::<T>::basket_stakes(BASKET);
+        let order = order::<T>(
+            SpokeAsset::Basket(BASKET),
+            shares / 2,
+            Destination::Stable { to: wallet() },
+            1,
+        );
+        let nonce = order.nonce;
+
+        #[extrinsic_call]
+        execute(RawOrigin::Signed(gateway), DOMAIN, portal(), order);
+
+        assert!(settled::<T>(nonce));
+        // Every validator gave a part.
+        let left = Pallet::<T>::basket_stakes(BASKET);
+        assert!(
+            left.iter()
+                .zip(&stakes)
+                .all(|(now, before)| now.1 < before.1)
+        );
+        Ok(())
+    }
+
+    /// A basket of eight validators.
+    #[benchmark]
+    fn open_basket() -> Result<(), BenchmarkError> {
+        let (name, symbol) = basket_name();
+        let list = validators::<T>(Permill::from_parts(125_000));
+
+        #[extrinsic_call]
+        _(
+            admin::<T>()? as T::RuntimeOrigin,
+            BASKET,
+            name,
+            symbol,
+            TaoBalance::from(UNIT),
+            list,
+        );
+
+        assert!(Baskets::<T>::contains_key(BASKET));
+        Ok(())
+    }
+
+    /// New weights for a basket of eight validators.
+    #[benchmark]
+    fn set_basket_weights() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        basket::<T>(&gateway)?;
+        let list = validators::<T>(Permill::from_parts(300_000));
+
+        #[extrinsic_call]
+        _(admin::<T>()? as T::RuntimeOrigin, BASKET, list);
+
+        assert!(PendingBasketWeights::<T>::contains_key(BASKET));
+        Ok(())
+    }
+
+    #[benchmark]
+    fn set_basket_cap() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        basket::<T>(&gateway)?;
+
+        #[extrinsic_call]
+        _(
+            admin::<T>()? as T::RuntimeOrigin,
+            BASKET,
+            TaoBalance::from(7 * UNIT),
+        );
+
+        let cap = Baskets::<T>::get(BASKET).map(|basket| basket.cap);
+        assert_eq!(cap, Some(TaoBalance::from(7 * UNIT)));
+        Ok(())
+    }
+
+    /// The token of a basket on a bridge: a registry entry and a message.
+    #[benchmark]
+    fn list_basket() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        let (name, symbol) = basket_name();
+        Pallet::<T>::open_basket(
+            admin::<T>()?,
+            BASKET,
+            name,
+            symbol,
+            TaoBalance::from(UNIT),
+            validators::<T>(Permill::from_parts(125_000)),
+        )?;
+        flush::<T>(&gateway)?;
+
+        #[extrinsic_call]
+        _(admin::<T>()? as T::RuntimeOrigin, BASKET, BRIDGE, wallet());
+
+        assert!(Tokens::<T>::contains_key(
+            BRIDGE,
+            SpokeAsset::Basket(BASKET)
+        ));
+        Ok(())
+    }
+
+    /// A rebalance at its worst: weights that waited come into force, the first of
+    /// eight validators leaves, and its stake moves to each of the seven others.
+    #[benchmark]
+    fn rebalance_basket() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        basket_with_supply::<T>(&gateway)?;
+        PendingBasketWeights::<T>::insert(
+            BASKET,
+            PendingWeights {
+                validators: validators::<T>(Permill::zero()),
+                effective_at: 0,
+            },
+        );
+        let period = T::BasketPeriod::get();
+        Baskets::<T>::mutate(BASKET, |basket| {
+            if let Some(basket) = basket {
+                basket.rebalanced_at = 0;
+            }
+        });
+        frame_system::Pallet::<T>::set_block_number(period.saturating_add(1).into());
+        let caller: T::AccountId = account("caller", 0, 0);
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller), BASKET);
+
+        // The first validator is gone, and its stake is at the others.
+        let left = Baskets::<T>::get(BASKET).map(|basket| basket.validators.len());
+        assert_eq!(left, Some(MAX_BASKET_VALIDATORS as usize - 1));
+        assert!(!PendingBasketWeights::<T>::contains_key(BASKET));
+        Ok(())
+    }
+
+    /// What the hub does around a claim: the basket, its lock and an event. The claim
+    /// has its own weight, which the call adds.
+    #[benchmark]
+    fn harvest_basket() -> Result<(), BenchmarkError> {
+        let gateway = rails::<T>()?;
+        basket_with_supply::<T>(&gateway)?;
+        let validator = T::Staking::benchmark_root_validator(0);
+        let caller: T::AccountId = account("caller", 0, 0);
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller), BASKET, validator);
+
+        Ok(())
     }
 
     impl_benchmark_test_suite!(Pallet, crate::mock::new_test_ext(), crate::mock::Test);

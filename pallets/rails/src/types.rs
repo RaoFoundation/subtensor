@@ -6,11 +6,11 @@ use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::{BoundedVec, pallet_prelude::*};
 use scale_info::TypeInfo;
 use sp_core::{ConstU32, H160};
-use sp_runtime::DispatchError;
+use sp_runtime::{DispatchError, Permill};
 use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::{
-    AlphaBalance, NetUid, TusdBalance,
-    rails::{BridgeId, ChainLimits},
+    AlphaBalance, NetUid, TaoBalance, TusdBalance,
+    rails::{BasketId, BridgeId, ChainLimits},
 };
 
 /// The longest name of a token on a spoke, in bytes.
@@ -47,6 +47,10 @@ pub enum SpokeAsset {
     /// The alpha token of a subnet: shares of the hub's vault of that subnet's staked alpha.
     #[codec(index = 2)]
     Alpha(NetUid),
+    /// The token of a validator basket: shares of the TAO that the basket has staked on
+    /// root at its validators.
+    #[codec(index = 3)]
+    Basket(BasketId),
 }
 
 /// What an order asks for, and who receives it.
@@ -85,6 +89,9 @@ pub enum Destination<AccountId> {
     /// TAO, at an account on Bittensor.
     #[codec(index = 5)]
     NativeTao { to: AccountId },
+    /// The token of the validator basket `basket`, minted on the order's spoke.
+    #[codec(index = 6)]
+    Basket { basket: BasketId, to: H160 },
 }
 
 /// An order from a spoke: its portal has locked or burned `amount` of `source` for `payer`.
@@ -249,6 +256,14 @@ pub enum Message {
         to: H160,
         amount: u64,
     },
+    /// Create the token of the validator basket `basket`. As [`Message::RegisterToken`].
+    #[codec(index = 6)]
+    RegisterBasket {
+        basket: BasketId,
+        token: H160,
+        name: TokenName,
+        symbol: TokenSymbol,
+    },
 }
 
 /// A message waiting for the gateway to hand it to the transport.
@@ -314,4 +329,95 @@ pub struct TokenInfo {
     pub address: H160,
     pub name: TokenName,
     pub symbol: TokenSymbol,
+}
+
+/// The most validators in one basket: as many as an index hotkey has children.
+pub const MAX_BASKET_VALIDATORS: u32 = 8;
+
+/// One validator of a basket, with its weight and its caps.
+#[freeze_struct("92cc9115cc122247")]
+#[derive(
+    Clone,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct Constituent<AccountId> {
+    /// The validator's hotkey on root.
+    pub validator: AccountId,
+    /// The part of the basket's stake that should be at this validator. The weights of a
+    /// basket add up to one. A validator of weight zero is on its way out: purchases
+    /// stake nothing there, and a rebalance moves its stake to the others.
+    pub weight: Permill,
+    /// The largest part of the basket's stake that may be at this validator after a
+    /// purchase or a rebalance.
+    pub max_share: Permill,
+    /// The most TAO that the basket may have at this validator after a purchase or a
+    /// rebalance.
+    pub max_stake: TaoBalance,
+}
+
+/// The validators of a basket.
+pub type Constituents<AccountId> =
+    BoundedVec<Constituent<AccountId>, ConstU32<MAX_BASKET_VALIDATORS>>;
+
+/// A validator basket: TAO staked on root at a weighted set of validators, and the shares
+/// that divide it.
+#[freeze_struct("57c1995035c744ab")]
+#[derive(
+    Clone,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct Basket<AccountId> {
+    /// The name and the symbol of the basket's token on every spoke.
+    pub name: TokenName,
+    pub symbol: TokenSymbol,
+    /// Shares outstanding, on all spokes together.
+    pub shares: u64,
+    /// The most TAO the basket may have staked after a purchase.
+    pub cap: TaoBalance,
+    /// The validators, with the weights that are in force.
+    pub validators: Constituents<AccountId>,
+    /// The block of the last rebalance, or of the opening.
+    pub rebalanced_at: u32,
+    /// What harvests staked that the shares do not divide yet, as of `locked_at`. It
+    /// enters the index evenly over one basket period from then.
+    pub locked: TaoBalance,
+    /// The block of the last harvest.
+    pub locked_at: u32,
+    /// What the validators held for the basket when the hub last left it. Stake on root
+    /// does not move by itself: if less is there, something outside moved it, and the
+    /// basket takes no order until its list names the validators that hold it.
+    pub booked: TaoBalance,
+}
+
+/// Weights that the admin set for a basket and that are not in force yet.
+#[freeze_struct("c216256533ee6cba")]
+#[derive(
+    Clone,
+    Decode,
+    DecodeWithMemTracking,
+    Encode,
+    Eq,
+    MaxEncodedLen,
+    PartialEq,
+    RuntimeDebug,
+    TypeInfo,
+)]
+pub struct PendingWeights<AccountId> {
+    pub validators: Constituents<AccountId>,
+    /// The first block at which a rebalance puts them in force.
+    pub effective_at: u32,
 }
