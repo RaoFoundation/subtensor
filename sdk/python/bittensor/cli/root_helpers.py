@@ -35,6 +35,7 @@ from .output import (
     STYLE_HINT,
     STYLE_KEY,
     STYLE_NAME,
+    _bidi_isolate,
     kv_line,
     prompt_header,
     prompt_hint,
@@ -486,18 +487,23 @@ def render_validator_detail(
         + (f"  ·  staker yield {fund_yield:.2%}" if fund_yield is not None else "")
     )
     if holdings:
+        # Each subnet's token symbol trails its row (``tails``) instead of
+        # sitting before the amounts: a right-to-left symbol (ת, ش) there lets
+        # a bidi terminal reorder the amounts that follow it.
+        # The amount's own unit: the renderer's symbol cache can lag the chain.
+        units = [app_ctx.output._amount_unit(entry["alpha"], entry["netuid"]) for entry in holdings]
         app_ctx.output.entity_list(
             f"fund holdings of {hotkey}",
             "subnet",
-            [app_ctx.output.subnet_text(entry["netuid"]) for entry in holdings],
+            [app_ctx.output.subnet_text(entry["netuid"], symbol=False) for entry in holdings],
             ["holding", "realizable (τ)", "spot (τ)"],
             [
                 [
-                    str(entry["alpha"]),
+                    str(entry["alpha"]).removeprefix(unit).removesuffix(unit),
                     str(entry["realizable_tao"]),
                     str(entry["spot_tao"]),
                 ]
-                for entry in holdings
+                for entry, unit in zip(holdings, units)
             ],
             holdings,
             footer=f"[dim]{nav_line}[/dim]",
@@ -519,6 +525,7 @@ def render_validator_detail(
                     "staked over the tracked period earned.",
                 ),
             ],
+            tails=[Text(_bidi_isolate(unit), style="dim") for unit in units],
         )
     else:
         app_ctx.output.message(nav_line)

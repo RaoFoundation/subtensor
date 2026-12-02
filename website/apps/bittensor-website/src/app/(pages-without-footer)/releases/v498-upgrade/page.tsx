@@ -5,8 +5,9 @@ import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'The V498 Upgrade',
-  description: 'How to sign transactions and recommit pending weights after a hotkey swap in V498.',
+  title: 'The V498 Upgrade: Hotkey Swaps and Python SDK',
+  description:
+    'Runtime spec 498 hotkey-swap weight-commit cleanup and Python SDK 11.3.8 with btcli overview and RTL terminal fixes.',
   alternates: {canonical: '/releases/v498-upgrade'},
 };
 
@@ -17,7 +18,7 @@ export default function Page() {
         <section className={styles.title_section}>
           <h1 className={styles.paper_title}>The V498 Upgrade</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
-            Runtime version bump and hotkey swaps · Proposed upgrade
+            Runtime spec 498 · Python SDK 11.3.8
           </p>
         </section>
 
@@ -25,8 +26,8 @@ export default function Page() {
           <h2 className={styles.subtitle}>What changes</h2>
           <p>
             V498 raises the runtime spec version from <strong>497</strong> to <strong>498</strong>.
-            The transaction version stays at <strong>2</strong>. Relative to V497, this release adds
-            no calls, storage migrations, parameter changes, or Python SDK changes.
+            The transaction version stays at <strong>2</strong>. Relative to V497, this runtime
+            release adds no calls, storage migrations, or parameter changes.
           </p>
           <p>
             Once the upgrade activates, refresh the runtime metadata and rebuild signing payloads
@@ -38,7 +39,7 @@ export default function Page() {
             <Link className={styles.inline_link} href='/releases/v497-upgrade'>
               V497 release notes
             </Link>{' '}
-            for the Python SDK release and the sudo signing safeguards carried forward.
+            for the sudo signing safeguards carried forward.
           </p>
         </section>
         <section className={styles.section} id='validator-hotkey-swaps'>
@@ -53,6 +54,22 @@ export default function Page() {
             For each affected subnet and mechanism where you still want to publish a pending update,
             submit a fresh commitment signed by the replacement hotkey. Reveal the weights during
             the new commitment’s reveal window. The old commitment cannot be revealed.
+          </p>
+        </section>
+        <section className={styles.section} id='python-sdk'>
+          <h2 className={styles.subtitle}>Python SDK 11.3.8</h2>
+          <p>
+            This package release adds the top-level <code>btcli overview</code> command, which lists
+            each registered UID’s stake, incentive, emission per tempo, dividends, validator permit,
+            and last-update age across local and owned hotkeys at a single pinned block. It also
+            fixes right-to-left subnet token symbol reordering in stake, conviction, and metagraph
+            CLI views, preserves subnet 90’s Ogham symbol, and normalizes on-chain subnet names to
+            single-line terminal text.
+          </p>
+          <p>
+            After the stable packages are published, install <code>bittensor==11.3.8</code> for the
+            CLI updates. <code>bittensor-core</code> 0.1.15 accompanies this release with no native
+            code changes.
           </p>
         </section>
       </FadeInWrapper>
