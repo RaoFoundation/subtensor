@@ -19,27 +19,31 @@ use crate::{
     router::{RATE_SCALE, VIRTUAL, alpha_for_shares, rate, shares_for_alpha},
 };
 
-const ALICE: AccountId = account(1);
-const BOB: AccountId = account(2);
-const SERVICE: AccountId = account(77);
+pub(crate) const ALICE: AccountId = account(1);
+pub(crate) const BOB: AccountId = account(2);
+pub(crate) const SERVICE: AccountId = account(77);
 /// An account that takes no credits.
-const STRANGER: AccountId = account(78);
-const CHUTES: u16 = 64;
-const LIUM: u16 = 51;
+pub(crate) const STRANGER: AccountId = account(78);
+pub(crate) const CHUTES: u16 = 64;
+pub(crate) const LIUM: u16 = 51;
 
-fn payer() -> H160 {
+pub(crate) fn payer() -> H160 {
     H160::repeat_byte(0xAA)
 }
 
-fn wallet() -> H160 {
+pub(crate) fn wallet() -> H160 {
     H160::repeat_byte(0xBB)
 }
 
-fn netuid(raw: u16) -> NetUid {
+pub(crate) fn netuid(raw: u16) -> NetUid {
     NetUid::from(raw)
 }
 
-fn order(source: SpokeAsset, amount: u64, destination: Destination<AccountId>) -> Order<AccountId> {
+pub(crate) fn order(
+    source: SpokeAsset,
+    amount: u64,
+    destination: Destination<AccountId>,
+) -> Order<AccountId> {
     Order {
         nonce: NextOrder::<Test>::get(BASE),
         payer: payer(),
@@ -51,12 +55,16 @@ fn order(source: SpokeAsset, amount: u64, destination: Destination<AccountId>) -
     }
 }
 
-fn execute(order: Order<AccountId>) -> sp_runtime::DispatchResult {
+pub(crate) fn execute(order: Order<AccountId>) -> sp_runtime::DispatchResult {
     Rails::execute(RuntimeOrigin::signed(GATEWAY), BASE, portal(BASE), order)
 }
 
 /// Settles an order from Base and returns what became of it.
-fn settle(source: SpokeAsset, amount: u64, destination: Destination<AccountId>) -> Outcome {
+pub(crate) fn settle(
+    source: SpokeAsset,
+    amount: u64,
+    destination: Destination<AccountId>,
+) -> Outcome {
     let order = order(source, amount, destination);
     let nonce = order.nonce;
     assert_ok!(execute(order));
@@ -65,7 +73,7 @@ fn settle(source: SpokeAsset, amount: u64, destination: Destination<AccountId>) 
 }
 
 /// Settles an order that must succeed and returns what it delivered.
-fn settled(source: SpokeAsset, amount: u64, destination: Destination<AccountId>) -> u64 {
+pub(crate) fn settled(source: SpokeAsset, amount: u64, destination: Destination<AccountId>) -> u64 {
     match settle(source, amount, destination) {
         Outcome::Settled { amount_out } => amount_out,
         other => panic!("order was not settled: {other:?}"),
@@ -73,7 +81,11 @@ fn settled(source: SpokeAsset, amount: u64, destination: Destination<AccountId>)
 }
 
 /// Settles an order that must be refunded and returns why.
-fn refunded(source: SpokeAsset, amount: u64, destination: Destination<AccountId>) -> DispatchError {
+pub(crate) fn refunded(
+    source: SpokeAsset,
+    amount: u64,
+    destination: Destination<AccountId>,
+) -> DispatchError {
     let queued = outbox().len();
     let nonce = NextOrder::<Test>::get(BASE);
     let outcome = settle(source, amount, destination);
@@ -102,7 +114,7 @@ fn refunded(source: SpokeAsset, amount: u64, destination: Destination<AccountId>
 const SPOKES: [u32; 2] = [BASE, ETHEREUM];
 
 /// Every message that waits for the gateway, bridge by bridge, each queue in order.
-fn outbox() -> Vec<Outbound> {
+pub(crate) fn outbox() -> Vec<Outbound> {
     SPOKES
         .into_iter()
         .flat_map(|bridge| {
@@ -118,7 +130,7 @@ fn outbox() -> Vec<Outbound> {
 }
 
 /// The gateway hands every waiting message to a transport that charges nothing.
-fn flush() -> Vec<Outbound> {
+pub(crate) fn flush() -> Vec<Outbound> {
     let mut sent = Vec::new();
     for bridge in SPOKES {
         while let Some((domain, sender, outbound)) = Rails::next_outbound(bridge) {
@@ -138,12 +150,12 @@ fn flush() -> Vec<Outbound> {
 
 /// Puts the existential deposit in the vault account of a subnet, as its first stake or
 /// spend would leave it there, so that a test can count in whole amounts.
-fn keep_vault_alive(raw: u16) {
+pub(crate) fn keep_vault_alive(raw: u16) {
     fund_tao(Rails::vault_account(netuid(raw)), EXISTENTIAL_DEPOSIT);
 }
 
 /// Opens a market for a new subnet and lists its token on Base.
-fn open_market(raw: u16, name: &str) {
+pub(crate) fn open_market(raw: u16, name: &str) {
     add_subnet(raw, name);
     keep_vault_alive(raw);
     assert_ok!(Rails::open_market(
@@ -164,7 +176,7 @@ fn hub_tao() -> u64 {
     Balances::free_balance(Rails::hub_account()).into()
 }
 
-fn assert_hub_empty() {
+pub(crate) fn assert_hub_empty() {
     assert_eq!(hub_tao(), 0, "TAO was left in the hub account");
     assert_eq!(
         Tusd::balance(&Rails::hub_account()),
@@ -173,11 +185,11 @@ fn assert_hub_empty() {
     );
 }
 
-fn outstanding(bridge: u32) -> u64 {
+pub(crate) fn outstanding(bridge: u32) -> u64 {
     pallet_tusd::BridgeOutstanding::<Test>::get(bridge).into()
 }
 
-fn assert_invariants() {
+pub(crate) fn assert_invariants() {
     assert_hub_empty();
     Tusd::do_try_state().unwrap();
     Pool::do_try_state().unwrap();
@@ -1515,7 +1527,10 @@ fn carried_limit(message: &Message) -> Option<u64> {
     match message {
         Message::Credit { order_limit, .. } => Some(*order_limit),
         Message::OrderLimit { limit } => Some(*limit),
-        Message::RegisterToken { .. } => None,
+        Message::RegisterToken { .. }
+        | Message::Limits { .. }
+        | Message::NetuidLimit { .. }
+        | Message::MintGamma { .. } => None,
     }
 }
 
@@ -2770,7 +2785,7 @@ fn alpha_purchases_respect_the_market() {
 
 // ---------------------------------------------------------------- credits
 
-fn credits(service: AccountId) -> Destination<AccountId> {
+pub(crate) fn credits(service: AccountId) -> Destination<AccountId> {
     Destination::Credits {
         netuid: netuid(LIUM),
         service,
@@ -2793,20 +2808,27 @@ fn stablecoin_buys_service_credits_for_an_address() {
         // A hundred dollars buy a little under a hundred dollars of credit: the pool's fee
         // and the price impact are the difference.
         assert!(gamma > 99 * UNIT && gamma < 100 * UNIT, "{gamma}");
-        assert_eq!(Spent::get((netuid(LIUM), SERVICE, wallet())), gamma);
+        assert_eq!(
+            Spent::get((netuid(LIUM), SERVICE, on_base(wallet()))),
+            gamma
+        );
         // Nothing is paid out anywhere: the credit is spent.
         assert!(outbox().is_empty());
         assert_eq!(
             Balances::free_balance(SUBNET_POOL),
             TaoBalance::from(UNIT + tao)
         );
-        // The service is told which address paid, on which chain and in which order.
-        assert_eq!(Payments::get(), vec![(wallet(), OriginChain::Evm(8453), 0)]);
+        // The service is told who paid: the address on the chain of the order's bridge,
+        // and the order.
+        assert_eq!(
+            Payments::get(),
+            vec![(on_base(wallet()), OriginChain::Evm(8453), 0)]
+        );
         System::assert_has_event(
             Event::CreditsPurchased {
                 bridge: BASE,
                 nonce: Some(0),
-                beneficiary: wallet(),
+                payer: on_base(wallet()),
                 netuid: netuid(LIUM),
                 service: SERVICE,
                 tao: tao.into(),

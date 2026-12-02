@@ -12,6 +12,11 @@
 //! balance that it read, so funds that someone sends to the hub account from outside
 //! change no order: they rest there.
 //!
+//! Between the two, the hub counts what it collected against the limits of the order's
+//! chain ([`crate::limits`]): once in dollars, on the way in, and again on the way out
+//! where the hub pays on the spoke. An order that does not fit fails here, and is
+//! refunded as every order that fails on this line.
+//!
 //! ## Alpha tokens
 //!
 //! The alpha token of a subnet is a share of that subnet's vault. The vault stakes at the
@@ -43,13 +48,14 @@ use sp_arithmetic::{Rounding, helpers_128bit::multiply_by_rational_with_rounding
 use sp_core::H160;
 use sp_runtime::{DispatchError, DispatchResult, traits::Zero};
 use subtensor_runtime_common::{
-    NetUid, TaoBalance, Token, TusdBalance,
-    rails::{BridgeId, BridgedPayment, Payer},
+    GammaBalance, NetUid, TaoBalance, Token, TusdBalance,
+    rails::{BridgeId, BridgedPayment, Direction},
 };
 
 use crate::{
     AlphaSupply, Config, CurrencyOf, Destination, Error, Event, Markets, Message, MessageReserve,
-    NativeAsset, Order, Pallet, RailsStaking, SpokeAsset, SubnetStatus, TaoCap, TaoSupply, Tokens,
+    NativeAsset, Order, Pallet, Payer, RailsStaking, SpokeAsset, SubnetStatus, TaoCap, TaoSupply,
+    Tokens, limits::Carried,
 };
 
 /// The virtual alpha and the virtual shares of every vault: a thousandth of a unit of each.
@@ -146,12 +152,19 @@ impl<T: Config> Pallet<T> {
         ensure!(!same_asset, Error::<T>::InvalidRoute);
         Self::ensure_payable(&order.destination)?;
         let funds = Self::collect(bridge, order.source, order.amount)?;
+        let sold = match order.source {
+            SpokeAsset::Alpha(netuid) => Some(netuid),
+            SpokeAsset::Stable | SpokeAsset::Tao => None,
+        };
+        let carried = Self::carried(bridge, funds, [sold, Self::subnet_of(&order.destination)])?;
+        Self::count(&carried, Direction::Inbound)?;
         Self::deliver(
             bridge,
             funds,
             &order.destination,
             order.min_out,
             Some(order.nonce),
+            &carried,
         )
     }
 
@@ -185,7 +198,38 @@ impl<T: Config> Pallet<T> {
                 Funds::Tao(amount.into())
             }
         };
-        Self::deliver(bridge, funds, destination, min_out, None)
+        let carried = Self::carried(bridge, funds, [None, Self::subnet_of(destination)])?;
+        Self::deliver(bridge, funds, destination, min_out, None, &carried)
+    }
+
+    /// What `funds` of an order or an exit of `bridge` count as against the limits of the
+    /// bridge's chain: their dollars, and the subnets that the message names.
+    fn carried(
+        bridge: BridgeId,
+        funds: Funds,
+        netuids: [Option<NetUid>; 2],
+    ) -> Result<Carried, DispatchError> {
+        Ok(Carried {
+            chain: Self::chain_of(bridge)?,
+            dollars: match funds {
+                Funds::Tusd(tusd) => tusd.to_u64(),
+                Funds::Tao(tao) => Self::dollars_of_tao(tao)?,
+            },
+            netuids,
+        })
+    }
+
+    /// The subnet whose token or credits `destination` buys, if it buys either.
+    fn subnet_of(destination: &Destination<T::AccountId>) -> Option<NetUid> {
+        match destination {
+            Destination::Alpha { netuid, .. } | Destination::Credits { netuid, .. } => {
+                Some(*netuid)
+            }
+            Destination::Stable { .. }
+            | Destination::Tao { .. }
+            | Destination::NativeTusd { .. }
+            | Destination::NativeTao { .. } => None,
+        }
     }
 
     /// Whether `destination` is paid out on the spoke, by a message of the hub.
@@ -231,8 +275,11 @@ impl<T: Config> Pallet<T> {
         ensure!(amount != 0, Error::<T>::AmountTooLow);
         let hub = Self::hub_account();
         match source {
-            // The portal locked the stablecoin: its bridge mints as much tUSD.
+            // The portal locked the stablecoin: its bridge mints as much tUSD, if the
+            // deposit is large enough to carry and the chain's portals may hold that much
+            // more for the hub.
             SpokeAsset::Stable => {
+                Self::ensure_deposit_fits(bridge, amount)?;
                 pallet_tusd::Pallet::<T>::mint(bridge, &hub, amount.into())?;
                 Ok(Funds::Tusd(amount.into()))
             }
@@ -263,12 +310,17 @@ impl<T: Config> Pallet<T> {
 
     /// Walks `funds` in the hub account to `destination`, and queues what the spoke of
     /// `bridge` must pay out. Returns the amount delivered, at least `min_out`.
+    ///
+    /// A payment on the spoke is counted against the limits of the way out, as `carried`:
+    /// what the order or the exit brought, in dollars. A destination on Bittensor, and
+    /// credits, send the spoke nothing.
     fn deliver(
         bridge: BridgeId,
         funds: Funds,
         destination: &Destination<T::AccountId>,
         min_out: u64,
         order: Option<u64>,
+        carried: &Carried,
     ) -> Result<u64, DispatchError> {
         let hub = Self::hub_account();
         let credit = |asset: SpokeAsset, to: H160, amount: u64, rate: u128| Message::Credit {
@@ -290,6 +342,7 @@ impl<T: Config> Pallet<T> {
                 ensure!(payout != 0, Error::<T>::AmountTooLow);
                 ensure!(payout >= min_out, Error::<T>::SlippageExceeded);
                 pallet_tusd::Pallet::<T>::burn(bridge, &hub, tusd)?;
+                Self::count(carried, Direction::Outbound)?;
                 Self::enqueue(bridge, credit(SpokeAsset::Stable, *to, payout, 0))?;
                 payout
             }
@@ -316,6 +369,7 @@ impl<T: Config> Pallet<T> {
                 );
                 Self::transfer_tao(&hub, &Self::reserve_account(), tao)?;
                 TaoSupply::<T>::insert(bridge, TaoBalance::from(supply));
+                Self::count(carried, Direction::Outbound)?;
                 Self::enqueue(bridge, credit(SpokeAsset::Tao, *to, tao.to_u64(), 0))?;
                 tao.to_u64()
             }
@@ -329,6 +383,7 @@ impl<T: Config> Pallet<T> {
                 let tao = Self::as_tao(funds)?;
                 let (shares, rate) = Self::mint_shares(bridge, *netuid, tao)?;
                 ensure!(shares >= min_out, Error::<T>::SlippageExceeded);
+                Self::count(carried, Direction::Outbound)?;
                 Self::enqueue(
                     bridge,
                     credit(SpokeAsset::Alpha(*netuid), *to, shares, rate),
@@ -341,46 +396,74 @@ impl<T: Config> Pallet<T> {
                 beneficiary,
             } => {
                 let tao = Self::as_tao(funds)?;
-                // The hub bought this TAO in the pool. It counts for no more dollars than
-                // the pool's price over time, so that a pool pushed cheap for a moment
-                // cannot turn a dollar into more than a dollar of credit.
-                let price_cap = pallet_canonical_pool::Pallet::<T>::twap_price()
-                    .ok_or(Error::<T>::TwapUnavailable)?;
-                let origin_chain = pallet_tusd::Bridges::<T>::get(bridge)
-                    .ok_or(Error::<T>::BridgeDisabled)?
-                    .route
-                    .origin;
-                // The subnet's vault pays: staking keeps the existential deposit in the
-                // account that pays, and the hub account must end empty.
-                let vault = Self::vault_account(*netuid);
-                Self::transfer_tao(&hub, &vault, tao)?;
-                let (alpha_burned, gamma) = T::Staking::spend_at_service(
-                    &vault,
-                    *netuid,
-                    service,
-                    tao,
-                    price_cap,
-                    BridgedPayment {
-                        payer: Payer::Evm(*beneficiary),
-                        origin_chain,
-                        origin_nonce: order.unwrap_or_default(),
-                    },
-                )?;
+                let gamma = Self::buy_credits(bridge, tao, *netuid, service, *beneficiary, order)?;
                 ensure!(gamma.to_u64() >= min_out, Error::<T>::SlippageExceeded);
-                Self::deposit_event(Event::CreditsPurchased {
-                    bridge,
-                    nonce: order,
-                    beneficiary: *beneficiary,
-                    netuid: *netuid,
-                    service: service.clone(),
-                    tao,
-                    alpha_burned,
-                    gamma,
-                });
                 gamma.to_u64()
             }
         };
         Ok(amount_out)
+    }
+
+    /// Buys service credits with `tao` in the hub account: gamma of `netuid`, burned at
+    /// `service` for `beneficiary` at once. No deposit opens, and nothing is left to
+    /// redeem. Returns the gamma.
+    ///
+    /// The payer is `beneficiary` on the chain of `bridge`: the chain's id and the address
+    /// together, `evm:8453:0x…` for Base. The address alone names no payer: a contract
+    /// wallet at it on another chain may be someone else's. The service credits the payer
+    /// by the growth of the payer total in the subtensor pallet.
+    ///
+    /// `order` is the order of `bridge` that pays, or `None` if an account on Bittensor
+    /// does. The caller runs this in a storage layer, and discards it if the gamma is
+    /// less than the payer accepts.
+    fn buy_credits(
+        bridge: BridgeId,
+        tao: TaoBalance,
+        netuid: NetUid,
+        service: &T::AccountId,
+        beneficiary: H160,
+        order: Option<u64>,
+    ) -> Result<GammaBalance, DispatchError> {
+        let origin_chain = Self::chain_of(bridge)?;
+        // An address is a payer only on an EVM chain.
+        let payer = Payer::Evm {
+            chain_id: origin_chain
+                .evm_chain_id()
+                .ok_or(Error::<T>::InvalidRoute)?,
+            address: beneficiary,
+        };
+        // The hub bought this TAO in the pool. It counts for no more dollars than the
+        // pool's price over time, so that a pool pushed cheap for a moment cannot turn a
+        // dollar into more than a dollar of credit.
+        let price_cap =
+            pallet_canonical_pool::Pallet::<T>::twap_price().ok_or(Error::<T>::TwapUnavailable)?;
+        // The subnet's vault pays: staking keeps the existential deposit in the account
+        // that pays, and the hub account must end empty.
+        let vault = Self::vault_account(netuid);
+        Self::transfer_tao(&Self::hub_account(), &vault, tao)?;
+        let (alpha_burned, gamma) = T::Staking::spend_at_service(
+            &vault,
+            netuid,
+            service,
+            tao,
+            price_cap,
+            BridgedPayment {
+                payer: payer.clone(),
+                origin_chain,
+                origin_nonce: order.unwrap_or_default(),
+            },
+        )?;
+        Self::deposit_event(Event::CreditsPurchased {
+            bridge,
+            nonce: order,
+            payer,
+            netuid,
+            service: service.clone(),
+            tao,
+            alpha_burned,
+            gamma,
+        });
+        Ok(gamma)
     }
 
     /// `funds` as tUSD, selling TAO in the canonical pool if that is what they are.

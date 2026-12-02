@@ -49,6 +49,10 @@ pub trait WeightInfo {
 	fn defer_outbound() -> Weight;
 	fn set_max_order_slots() -> Weight;
 	fn grant_slots() -> Weight;
+	fn set_bridge_limits() -> Weight;
+	fn set_bridge_netuid_limit() -> Weight;
+	fn send_bridge_limits() -> Weight;
+	fn bridge_lock_gamma() -> Weight;
 }
 
 /// Weights for `pallet_rails` using the Substrate node and recommended hardware.
@@ -207,6 +211,35 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(12_u64))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
+	/// The limits and their version, and a queued message for each of the chain's portals,
+	/// eight at the most. Storage: `Rails::{BridgeLimits, LimitsVersion, ChainPortals}`,
+	/// and for each portal `Rails::{MessageReserve, NextMessage, NextOutbound, Deferred,
+	/// OrderLimit, NextOrder, Outbox, HeadSince}`, `System::Account` (r:74 w:34)
+	fn set_bridge_limits() -> Weight {
+		Weight::from_parts(400_000_000, 40_000)
+			.saturating_add(T::DbWeight::get().reads(74_u64))
+			.saturating_add(T::DbWeight::get().writes(34_u64))
+	}
+	/// As `set_bridge_limits`, with `Rails::NetuidLimits` for `Rails::BridgeLimits`
+	/// (r:74 w:34)
+	fn set_bridge_netuid_limit() -> Weight {
+		Weight::from_parts(400_000_000, 40_000)
+			.saturating_add(T::DbWeight::get().reads(74_u64))
+			.saturating_add(T::DbWeight::get().writes(34_u64))
+	}
+	/// A payment into the bridge's account and a queued message. Storage:
+	/// `Tusd::Bridges`, `Rails::{MessageReserve, MessageCeiling, LimitsVersion,
+	/// BridgeLimits, NetuidLimits, NextMessage, NextOutbound, Deferred, OrderLimit,
+	/// NextOrder, Outbox, HeadSince}`, `System::Account` x2 (r:13 w:6)
+	fn send_bridge_limits() -> Weight {
+		Weight::from_parts(200_000_000, 10_000)
+			.saturating_add(T::DbWeight::get().reads(13_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
+	}
+	/// Reserved: the call fails before it reads storage.
+	fn bridge_lock_gamma() -> Weight {
+		Weight::from_parts(30_000_000, 0)
+	}
 }
 
 // For backwards compatibility and tests.
@@ -336,5 +369,34 @@ impl WeightInfo for () {
 		Weight::from_parts(200_000_000, 10_000)
 			.saturating_add(RocksDbWeight::get().reads(12_u64))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
+	}
+	/// The limits and their version, and a queued message for each of the chain's portals,
+	/// eight at the most. Storage: `Rails::{BridgeLimits, LimitsVersion, ChainPortals}`,
+	/// and for each portal `Rails::{MessageReserve, NextMessage, NextOutbound, Deferred,
+	/// OrderLimit, NextOrder, Outbox, HeadSince}`, `System::Account` (r:74 w:34)
+	fn set_bridge_limits() -> Weight {
+		Weight::from_parts(400_000_000, 40_000)
+			.saturating_add(RocksDbWeight::get().reads(74_u64))
+			.saturating_add(RocksDbWeight::get().writes(34_u64))
+	}
+	/// As `set_bridge_limits`, with `Rails::NetuidLimits` for `Rails::BridgeLimits`
+	/// (r:74 w:34)
+	fn set_bridge_netuid_limit() -> Weight {
+		Weight::from_parts(400_000_000, 40_000)
+			.saturating_add(RocksDbWeight::get().reads(74_u64))
+			.saturating_add(RocksDbWeight::get().writes(34_u64))
+	}
+	/// A payment into the bridge's account and a queued message. Storage:
+	/// `Tusd::Bridges`, `Rails::{MessageReserve, MessageCeiling, LimitsVersion,
+	/// BridgeLimits, NetuidLimits, NextMessage, NextOutbound, Deferred, OrderLimit,
+	/// NextOrder, Outbox, HeadSince}`, `System::Account` x2 (r:13 w:6)
+	fn send_bridge_limits() -> Weight {
+		Weight::from_parts(200_000_000, 10_000)
+			.saturating_add(RocksDbWeight::get().reads(13_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
+	}
+	/// Reserved: the call fails before it reads storage.
+	fn bridge_lock_gamma() -> Weight {
+		Weight::from_parts(30_000_000, 0)
 	}
 }

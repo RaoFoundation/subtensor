@@ -19,6 +19,13 @@
 //! ([`RailsStaking`]), with the hub's vault as the staker, as an order does in
 //! production. `open_market` opens an index on an empty subnet, so its call adds
 //! `RailsStaking::open_index_weight()` for a subnet at its largest.
+//!
+//! Every order and exit is counted against the limits of its chain. The benchmarks'
+//! chain has as many portals as the hub serves ([`MAX_CHAIN_PORTALS`]), so the escrow
+//! cap reads what each of them has outstanding, and each subnet that an order names has
+//! an hourly rate of its own, so the hub reads that too. A change of the limits queues a
+//! message for every portal: `set_bridge_limits` and `set_bridge_netuid_limit` queue
+//! all of them.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -33,15 +40,16 @@ use frame_support::traits::{
 use frame_system::RawOrigin;
 use sp_core::{H160, H256};
 use subtensor_runtime_common::{
-    AlphaBalance, NetUid, TaoBalance, TusdBalance,
-    rails::{BridgeId, OriginChain, StableAsset},
+    AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance,
+    rails::{BridgeId, BridgeRecipient, ChainLimits, OriginChain, StableAsset},
 };
 
 use crate::{
-    AlphaSupply, Call, Config, CurrencyOf, Deferred, Destination, Error, Gateway, Guardian, Market,
-    Markets, MaxOrderSlots, Message, MessageCeiling, MessageReserve, NativeAsset, NextMessage,
-    NextOrder, NextOutbound, Order, OrderLimit, Outbox, Outcome, Pallet, Paused, RailsStaking,
-    Receipt, Receipts, SpokeAsset, TaoCap, TaoSupply, Tokens,
+    AlphaSupply, BridgeLimits, Call, ChainPortals, Config, CurrencyOf, Deferred, Destination,
+    Error, Gateway, Guardian, LimitsVersion, MAX_CHAIN_PORTALS, Market, Markets, MaxOrderSlots,
+    Message, MessageCeiling, MessageReserve, NativeAsset, NetuidLimits, NextMessage, NextOrder,
+    NextOutbound, Order, OrderLimit, Outbox, Outcome, Pallet, Paused, RailsStaking, Receipt,
+    Receipts, SpokeAsset, TaoCap, TaoSupply, Tokens,
 };
 
 const UNIT: u64 = 1_000_000_000;
@@ -52,6 +60,16 @@ const ORDER_SLOTS: u32 = 4;
 /// A bridge that only the benchmarks use.
 const BRIDGE: BridgeId = 4_000_000_000;
 const DOMAIN: u32 = 4_000_000_000;
+/// The chain of the benchmarks' bridge, and of the other portals that share its limits.
+const CHAIN: OriginChain = OriginChain::Evm(8453);
+/// Limits that admit every order of the benchmarks.
+const LIMITS: ChainLimits = ChainLimits {
+    escrow_cap: TusdBalance::new(u64::MAX / 2),
+    per_message: TusdBalance::new(u64::MAX / 2),
+    chain_hourly: TusdBalance::new(u64::MAX / 2),
+    netuid_hourly: TusdBalance::new(u64::MAX / 2),
+    min_deposit: TusdBalance::new(1),
+};
 
 fn portal() -> H256 {
     H256::repeat_byte(0xB7)
@@ -74,7 +92,7 @@ fn rails<T: Config>() -> Result<T::AccountId, BenchmarkError> {
         origin.clone(),
         BRIDGE,
         pallet_tusd::BridgeRoute {
-            origin: OriginChain::Evm(8453),
+            origin: CHAIN,
             domain: DOMAIN,
             portal: portal(),
             asset: StableAsset::Usdc,
@@ -83,7 +101,39 @@ fn rails<T: Config>() -> Result<T::AccountId, BenchmarkError> {
         TusdBalance::from(u64::MAX / 2),
         1,
     )?;
-    pallet_tusd::Pallet::<T>::set_bridge_enabled(origin, BRIDGE, true)?;
+    pallet_tusd::Pallet::<T>::set_bridge_enabled(origin.clone(), BRIDGE, true)?;
+    // The chain has as many portals as the hub serves. Each can take a message.
+    let mut portals = ChainPortals::<T>::get(CHAIN);
+    portals.truncate(0);
+    for other in 1..MAX_CHAIN_PORTALS {
+        let bridge = BRIDGE.saturating_sub(other);
+        pallet_tusd::Pallet::<T>::set_bridge(
+            origin.clone(),
+            bridge,
+            pallet_tusd::BridgeRoute {
+                origin: CHAIN,
+                domain: DOMAIN.saturating_sub(other),
+                portal: H256::from_low_u64_be(u64::from(other)),
+                asset: StableAsset::Usdc,
+            },
+            TusdBalance::from(u64::MAX / 2),
+            TusdBalance::from(u64::MAX / 2),
+            1,
+        )?;
+        MessageReserve::<T>::insert(bridge, TaoBalance::from(MESSAGE_RESERVE));
+        CurrencyOf::<T>::set_balance(
+            &Pallet::<T>::message_account(bridge),
+            TaoBalance::from(UNIT),
+        );
+        portals
+            .try_push(bridge)
+            .map_err(|_| BenchmarkError::Stop("the chain has too many portals"))?;
+    }
+    portals
+        .try_push(BRIDGE)
+        .map_err(|_| BenchmarkError::Stop("the chain has too many portals"))?;
+    ChainPortals::<T>::insert(CHAIN, portals);
+    BridgeLimits::<T>::insert(CHAIN, LIMITS);
 
     let provider: T::AccountId = account("provider", 0, 0);
     pallet_canonical_pool::Pallet::<T>::benchmark_seed(&provider)?;
@@ -173,6 +223,8 @@ fn market<T: Config>(gateway: &T::AccountId, index: u16) -> Result<NetUid, Bench
     Pallet::<T>::open_market(admin::<T>()?, netuid, AlphaBalance::from(u64::MAX / 2))?;
     Pallet::<T>::list_market(admin::<T>()?, netuid, BRIDGE, wallet())?;
     flush::<T>(gateway)?;
+    // The subnet has an hourly rate of its own on the chain.
+    NetuidLimits::<T>::insert(CHAIN, netuid, LIMITS.netuid_hourly);
     Ok(netuid)
 }
 
@@ -639,6 +691,9 @@ mod benchmarks {
     #[benchmark]
     fn set_message_reserve() -> Result<(), BenchmarkError> {
         rails::<T>()?;
+        // The hub does not serve the bridge yet: the call enters it among its chain's
+        // portals.
+        ChainPortals::<T>::mutate(CHAIN, |portals| portals.retain(|bridge| *bridge != BRIDGE));
 
         #[extrinsic_call]
         _(
@@ -656,6 +711,7 @@ mod benchmarks {
             MessageCeiling::<T>::get(BRIDGE),
             TaoBalance::from(4 * MESSAGE_RESERVE)
         );
+        assert!(ChainPortals::<T>::get(CHAIN).contains(&BRIDGE));
         Ok(())
     }
 
@@ -712,6 +768,112 @@ mod benchmarks {
             TaoBalance::from(UNIT - 2 * MESSAGE_RESERVE)
         );
         Ok(())
+    }
+
+    /// Whether the last message in the queue of every portal of the benchmarks' chain is
+    /// one that `is` accepts.
+    fn every_portal_was_told<T: Config>(is: impl Fn(&Message) -> bool) -> bool {
+        let portals = ChainPortals::<T>::get(CHAIN);
+        portals.len() == MAX_CHAIN_PORTALS as usize
+            && portals.iter().all(|bridge| {
+                NextMessage::<T>::get(bridge)
+                    .checked_sub(1)
+                    .and_then(|nonce| Outbox::<T>::get(bridge, nonce))
+                    .is_some_and(|message| is(&message))
+            })
+    }
+
+    /// New limits for a chain with as many portals as the hub serves: a message for each.
+    #[benchmark]
+    fn set_bridge_limits() -> Result<(), BenchmarkError> {
+        rails::<T>()?;
+        let limits = ChainLimits::PHASE_ONE;
+        let version = LimitsVersion::<T>::get(CHAIN) + 1;
+
+        #[extrinsic_call]
+        _(admin::<T>()? as T::RuntimeOrigin, CHAIN, limits);
+
+        assert_eq!(BridgeLimits::<T>::get(CHAIN), limits);
+        assert_eq!(LimitsVersion::<T>::get(CHAIN), version);
+        assert!(every_portal_was_told::<T>(|message| {
+            *message == Message::Limits { version, limits }
+        }));
+        Ok(())
+    }
+
+    /// A rate of its own for one subnet, likewise.
+    #[benchmark]
+    fn set_bridge_netuid_limit() -> Result<(), BenchmarkError> {
+        rails::<T>()?;
+        let netuid = NetUid::from(1);
+        let hourly = Some(TusdBalance::from(UNIT));
+        let version = LimitsVersion::<T>::get(CHAIN) + 1;
+
+        #[extrinsic_call]
+        _(admin::<T>()? as T::RuntimeOrigin, CHAIN, netuid, hourly);
+
+        assert_eq!(NetuidLimits::<T>::get(CHAIN, netuid), hourly);
+        assert!(every_portal_was_told::<T>(|message| {
+            *message
+                == Message::NetuidLimit {
+                    version,
+                    netuid,
+                    hourly,
+                }
+        }));
+        Ok(())
+    }
+
+    /// The limits again for one portal, paid for by the caller: the rate of a subnet that
+    /// has its own.
+    #[benchmark]
+    fn send_bridge_limits() -> Result<(), BenchmarkError> {
+        rails::<T>()?;
+        let netuid = NetUid::from(1);
+        NetuidLimits::<T>::insert(CHAIN, netuid, TusdBalance::from(UNIT));
+        LimitsVersion::<T>::insert(CHAIN, 7);
+        let caller: T::AccountId = account("caller", 0, 0);
+        CurrencyOf::<T>::set_balance(&caller, TaoBalance::from(UNIT));
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller.clone()), BRIDGE, Some(netuid));
+
+        assert_eq!(
+            Outbox::<T>::get(BRIDGE, 0),
+            Some(Message::NetuidLimit {
+                version: 7,
+                netuid,
+                hourly: Some(TusdBalance::from(UNIT)),
+            })
+        );
+        // The caller paid the most that the hub pays for the message.
+        assert_eq!(
+            CurrencyOf::<T>::balance(&caller),
+            TaoBalance::from(UNIT - 2 * MESSAGE_RESERVE)
+        );
+        Ok(())
+    }
+
+    /// The reserved call: it fails for every caller, and that is all it does.
+    #[benchmark]
+    fn bridge_lock_gamma() {
+        let caller: T::AccountId = account("caller", 0, 0);
+        let origin: T::RuntimeOrigin = RawOrigin::Signed(caller.clone()).into();
+        let result;
+
+        #[block]
+        {
+            result = Pallet::<T>::bridge_lock_gamma(
+                origin,
+                caller,
+                NetUid::from(1),
+                CHAIN,
+                BridgeRecipient::Evm(wallet()),
+                GammaBalance::from(UNIT),
+            );
+        }
+
+        assert_eq!(result, Err(Error::<T>::LockAndMintDisabled.into()));
     }
 
     impl_benchmark_test_suite!(Pallet, crate::mock::new_test_ext(), crate::mock::Test);

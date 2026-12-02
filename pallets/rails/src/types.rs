@@ -8,7 +8,10 @@ use scale_info::TypeInfo;
 use sp_core::{ConstU32, H160};
 use sp_runtime::DispatchError;
 use subtensor_macros::freeze_struct;
-use subtensor_runtime_common::{AlphaBalance, NetUid, rails::BridgeId};
+use subtensor_runtime_common::{
+    AlphaBalance, NetUid, TusdBalance,
+    rails::{BridgeId, ChainLimits},
+};
 
 /// The longest name of a token on a spoke, in bytes.
 pub const MAX_TOKEN_NAME: u32 = 64;
@@ -224,6 +227,28 @@ pub enum Message {
     /// to answer them. The order limit of the bridge, in a message of its own.
     #[codec(index = 2)]
     OrderLimit { limit: u64 },
+    /// Keep these limits: they are the limits of the portal's chain on the hub. `version`
+    /// rises with every change of the chain's limits, so the portal keeps the newest that
+    /// it has seen. The portal applies them under a ceiling of its own.
+    #[codec(index = 3)]
+    Limits { version: u64, limits: ChainLimits },
+    /// Keep this hourly rate for `netuid`, or with `None` the rate that the chain's limits
+    /// give every subnet. `version` is as in [`Message::Limits`].
+    #[codec(index = 4)]
+    NetuidLimit {
+        version: u64,
+        netuid: NetUid,
+        hourly: Option<TusdBalance>,
+    },
+    /// Reserved for lock-and-mint: mint `amount` of the wrapped gamma of `netuid` to `to`,
+    /// against gamma that an account locked on the hub. The hub queues no such message,
+    /// and a portal refuses it.
+    #[codec(index = 5)]
+    MintGamma {
+        netuid: NetUid,
+        to: H160,
+        amount: u64,
+    },
 }
 
 /// A message waiting for the gateway to hand it to the transport.

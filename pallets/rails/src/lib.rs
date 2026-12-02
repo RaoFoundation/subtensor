@@ -116,6 +116,60 @@
 //! as soon as the account holds enough to spare. The gateway holds no TAO between
 //! transactions, and the messages of one bridge never use what was paid in for another.
 //!
+//! ## Limits: what the bridges of a chain may carry
+//!
+//! Each chain has limits in dollars ([`BridgeLimits`]), and the bridges of the chain share
+//! them. The admin sets them ([`Pallet::set_bridge_limits`]). A chain that has none yet
+//! has the tight ones of [`ChainLimits::PHASE_ONE`].
+//!
+//! - **The escrow cap.** The most of the stablecoin that the chain's portals may hold for
+//!   the hub: what their bridges have outstanding in tUSD. A deposit that would raise it
+//!   above the cap is refunded.
+//! - **The least of one deposit.** The protocol pays to carry a deposit and its answer:
+//!   the payer pays nothing but the stablecoin. So a deposit must be worth carrying, and
+//!   a smaller one is refunded. The portal refuses it first, before it takes the funds.
+//! - **The limit of one message.** No message carries more.
+//! - **The hourly rate of the chain**, one window for each direction
+//!   ([`ChainWindows`]), and **the hourly rate of each subnet** on the chain, likewise
+//!   ([`NetuidWindows`]). A subnet has the rate that the chain's limits give every subnet,
+//!   or one of its own ([`NetuidLimits`]). A window refills evenly over
+//!   [`Config::LimitPeriod`] blocks, one hour.
+//!
+//! The hub counts every message that carries value, in dollars: tUSD at its face, and TAO
+//! at the higher of the pool's price over time and the oracle's price. An order is counted
+//! once, when what it pays with has become tUSD or TAO in the hub account:
+//!
+//! - against the limit of one message;
+//! - against the windows of the way in: the chain's, and those of the subnets that the
+//!   order names (the subnet whose token it sells, and the subnet whose token or credits
+//!   it buys);
+//! - if the hub answers it with a payment on the spoke, against the same windows of the
+//!   way out.
+//!
+//! An order that does not fit is refunded in full, as every order that the hub cannot
+//! settle. A refund returns what the order brought, and is not counted again. A payment
+//! from Bittensor ([`Pallet::bridge_out`]) is counted against the limit of one message
+//! and the windows of the way out, and fails as a whole if it does not fit.
+//!
+//! A lower limit holds from the block that sets it. Each portal keeps a copy, so that it
+//! can refuse a deposit before it takes the funds: a change of the limits queues a message
+//! for every portal of the chain ([`Message::Limits`], [`Message::NetuidLimit`]). The
+//! messages carry a version that only rises ([`LimitsVersion`]), and a portal keeps the
+//! newest. Anyone can have the hub send a portal its limits again
+//! ([`Pallet::send_bridge_limits`]). The hub's limits are the ones that count: a portal
+//! applies them under a ceiling of its own, and knows the dollar value of the stablecoin
+//! only.
+//!
+//! ## Reserved for lock-and-mint
+//!
+//! Wrapped gamma (gamma that an account locks on the hub, minted one for one on another
+//! chain) is not in this version. Three places are kept for it, so that it can come later
+//! without a breaking change, and nothing uses them now:
+//!
+//! - [`BridgeEscrow`], the gamma in escrow for each subnet and chain. It holds nothing.
+//! - [`Pallet::bridge_lock_gamma`], a call at a fixed index that always fails.
+//! - [`Message::MintGamma`], a message that the hub never queues.
+//!
 //! ## Invariants
 //!
 //! 1. [`Pallet::reserve_account`] holds at least the sum of [`TaoSupply`].
@@ -141,6 +195,14 @@
 //! 10. The reserve of a bridge is never zero. So every message that has not left, in line
 //!     or deferred, has TAO behind it in the bridge's account, and that bounds their
 //!     number.
+//! 11. An order settles, and a payment from Bittensor leaves, only within the limits of
+//!     its chain as they are in that block: the escrow cap and the least of one deposit,
+//!     the limit of one message, and the windows of the chain and of the subnets that it
+//!     names. A window never admits more than its rate at once, and gives back what it
+//!     admitted evenly over one hour.
+//! 12. Only the admin changes the limits of a chain. The version of a chain's limits
+//!     rises with every change, and no message carries a version above it.
+//! 13. No gamma is in escrow, and the hub queues no message that mints wrapped gamma.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -148,12 +210,15 @@ extern crate alloc;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
+pub mod limits;
 #[cfg(test)]
 mod mock;
 pub mod router;
 pub mod runtime_api;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_limits;
 pub mod types;
 pub mod weights;
 
@@ -171,10 +236,12 @@ use frame_support::{
 use frame_system::pallet_prelude::*;
 use sp_core::{H160, H256};
 use sp_runtime::traits::AccountIdConversion;
-pub use subtensor_runtime_common::rails::{RailsStaking, SubnetStatus};
+pub use subtensor_runtime_common::rails::{
+    BridgeRecipient, ChainLimits, Direction, Payer, RailsStaking, SubnetStatus,
+};
 use subtensor_runtime_common::{
-    AlphaBalance, GammaBalance, NetUid, TaoBalance, Token,
-    rails::{BridgeId, StableAsset},
+    AlphaBalance, GammaBalance, NetUid, TaoBalance, Token, TusdBalance,
+    rails::{BridgeId, OriginChain, RateWindow, StableAsset},
 };
 
 pub use pallet::*;
@@ -183,6 +250,10 @@ pub use weights::WeightInfo;
 
 /// The currency the hub moves TAO in: the pool's.
 pub type CurrencyOf<T> = <T as pallet_canonical_pool::Config>::Currency;
+
+/// The most portals of one chain that the hub serves: each has a bridge of its own. A
+/// change of the chain's limits queues a message for each of them.
+pub const MAX_CHAIN_PORTALS: u32 = 8;
 
 /// Passes an origin signed by the account in [`Guardian`]. Use it, joined with the admin
 /// origin, as the pause origin of this pallet, of the pool and of tUSD.
@@ -254,8 +325,19 @@ pub mod pallet {
         #[pallet::constant]
         type ReceiptsKept: Get<u64>;
 
+        /// The blocks of one hour: over that many a rate window gives back what it
+        /// admitted ([`ChainLimits`]).
+        #[pallet::constant]
+        type LimitPeriod: Get<u32>;
+
         /// Weights of this pallet's calls.
         type WeightInfo: WeightInfo;
+    }
+
+    /// The limits of a chain that has none of its own yet.
+    #[pallet::type_value]
+    pub fn PhaseOneLimits() -> ChainLimits {
+        ChainLimits::PHASE_ONE
     }
 
     /// ITEM --> account | The account of the gateway contract: the only caller of `execute`
@@ -371,6 +453,87 @@ pub mod pallet {
     pub type AlphaSupply<T> =
         StorageDoubleMap<_, Twox64Concat, NetUid, Twox64Concat, BridgeId, u64, ValueQuery>;
 
+    /// MAP ( chain ) --> ChainLimits | The limits on what the bridges of the chain carry, in
+    /// dollars: the escrow cap, the limit of one message, and the hourly rates of the chain
+    /// and of each subnet. A chain that the admin has set none for has the tight ones of
+    /// [`ChainLimits::PHASE_ONE`].
+    #[pallet::storage]
+    pub type BridgeLimits<T> =
+        StorageMap<_, Twox64Concat, OriginChain, ChainLimits, ValueQuery, PhaseOneLimits>;
+
+    /// DMAP ( chain, netuid ) --> dollars | The hourly rate of the subnet on the chain, where
+    /// the admin gave it one of its own. Every other subnet has the rate in the chain's
+    /// limits.
+    #[pallet::storage]
+    pub type NetuidLimits<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        OriginChain,
+        Twox64Concat,
+        NetUid,
+        TusdBalance,
+        OptionQuery,
+    >;
+
+    /// MAP ( chain ) --> version | How often the admin changed the limits of the chain. A
+    /// message that takes limits to a portal says this number, and a portal keeps the
+    /// limits with the highest.
+    #[pallet::storage]
+    pub type LimitsVersion<T> = StorageMap<_, Twox64Concat, OriginChain, u64, ValueQuery>;
+
+    /// DMAP ( chain, direction ) --> RateWindow | What the messages of the chain's bridges
+    /// have used of the chain's hourly rate, for each direction.
+    #[pallet::storage]
+    pub type ChainWindows<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        OriginChain,
+        Twox64Concat,
+        Direction,
+        RateWindow,
+        ValueQuery,
+    >;
+
+    /// NMAP ( chain, netuid, direction ) --> RateWindow | What the messages that name the
+    /// subnet have used of its hourly rate on the chain, for each direction.
+    #[pallet::storage]
+    pub type NetuidWindows<T> = StorageNMap<
+        _,
+        (
+            NMapKey<Twox64Concat, OriginChain>,
+            NMapKey<Twox64Concat, NetUid>,
+            NMapKey<Twox64Concat, Direction>,
+        ),
+        RateWindow,
+        ValueQuery,
+    >;
+
+    /// MAP ( chain ) --> bridges | The bridges of the chain that the hub serves: those whose
+    /// reserve for a message the admin has set. They share the chain's limits, and each
+    /// has a portal that keeps a copy of them.
+    #[pallet::storage]
+    pub type ChainPortals<T> = StorageMap<
+        _,
+        Twox64Concat,
+        OriginChain,
+        BoundedVec<BridgeId, ConstU32<MAX_CHAIN_PORTALS>>,
+        ValueQuery,
+    >;
+
+    /// DMAP ( netuid, chain ) --> gamma | Reserved for lock-and-mint: the gamma of the
+    /// subnet in escrow behind wrapped gamma on the chain. Nothing writes it in this
+    /// version, so it holds nothing.
+    #[pallet::storage]
+    pub type BridgeEscrow<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        NetUid,
+        Twox64Concat,
+        OriginChain,
+        GammaBalance,
+        ValueQuery,
+    >;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -401,14 +564,16 @@ pub mod pallet {
         },
         /// The admin origin passed over an order.
         OrderSkipped { bridge: BridgeId, nonce: u64 },
-        /// Service credits were bought: `gamma` was burned at `service` for `beneficiary`.
-        /// The service credits the beneficiary by the growth of the payer total in the
-        /// subtensor pallet; this event tells it which total to read.
+        /// Service credits were bought: `gamma` was burned at `service` for `payer`. The
+        /// service credits the payer by the growth of the payer total in the subtensor
+        /// pallet; this event tells it which total to read.
         CreditsPurchased {
             bridge: BridgeId,
             /// The order that paid, or `None` if an account on Bittensor paid.
             nonce: Option<u64>,
-            beneficiary: H160,
+            /// Who the credit is for: the chain of the bridge, and the address there that
+            /// the order named.
+            payer: Payer<T::AccountId>,
             netuid: NetUid,
             service: T::AccountId,
             tao: TaoBalance,
@@ -476,6 +641,28 @@ pub mod pallet {
         MarketOpened { netuid: NetUid, generation: u64 },
         /// The cap on a market's vault was set.
         MarketCapSet { netuid: NetUid, cap: AlphaBalance },
+        /// The limits of `chain` were set. `version` counts the changes of the chain's
+        /// limits: a portal keeps the limits with the highest version.
+        BridgeLimitsSet {
+            chain: OriginChain,
+            limits: ChainLimits,
+            version: u64,
+        },
+        /// The hourly rate of `netuid` on `chain` was set, or with `None` it is the rate
+        /// that the chain's limits give every subnet again.
+        BridgeNetuidLimitSet {
+            chain: OriginChain,
+            netuid: NetUid,
+            hourly: Option<TusdBalance>,
+            version: u64,
+        },
+        /// The hub could not queue the limits for the portal of `bridge`: its queue or its
+        /// account has no room. The limits hold on the hub. Anyone can have them sent
+        /// when there is room ([`Pallet::send_bridge_limits`]).
+        BridgeLimitsNotSent {
+            bridge: BridgeId,
+            error: DispatchError,
+        },
     }
 
     #[pallet::error]
@@ -557,6 +744,23 @@ pub mod pallet {
         /// The reserve for a message cannot be zero: with no TAO behind each message,
         /// nothing would bound the messages that have not left.
         ZeroReserve,
+        /// The message carries more dollars than the chain's limit for one message.
+        AboveMessageLimit,
+        /// The hourly rate of the chain, or of a subnet that the message names, has no
+        /// room for the message now. The window gives back what it admitted over an hour.
+        RateLimited,
+        /// The chain's portals would hold more of the stablecoin for the hub than the
+        /// chain's escrow cap.
+        EscrowCapExceeded,
+        /// The hub has no price to count TAO in dollars with: the pool has no price over
+        /// time yet, and the oracle has no fresh one.
+        PriceUnavailable,
+        /// The hub serves no more bridges of one chain than [`MAX_CHAIN_PORTALS`].
+        TooManyPortals,
+        /// Lock-and-mint is not in this version: the call and its message are reserved.
+        LockAndMintDisabled,
+        /// The deposit is less than the chain's least for one deposit.
+        BelowMinimumDeposit,
     }
 
     #[pallet::hooks]
@@ -992,6 +1196,15 @@ pub mod pallet {
                 Self::holds_reserve(bridge, reserve, Self::backed(bridge)),
                 Error::<T>::MessagesNotFunded
             );
+            // From now the hub serves the bridge: it shares the limits of its chain.
+            ChainPortals::<T>::try_mutate(Self::chain_of(bridge)?, |portals| {
+                if portals.contains(&bridge) {
+                    return Ok(());
+                }
+                portals
+                    .try_push(bridge)
+                    .map_err(|_| Error::<T>::TooManyPortals)
+            })?;
             MessageReserve::<T>::insert(bridge, reserve);
             MessageCeiling::<T>::insert(bridge, ceiling);
             Self::deposit_event(Event::MessageReserveSet {
@@ -1087,6 +1300,125 @@ pub mod pallet {
             Self::enqueue(bridge, Message::OrderLimit { limit: 0 })?;
             ensure!(Self::order_slots(bridge) != 0, Error::<T>::NoSlotsToGrant);
             Ok(())
+        }
+
+        /// Sets the limits on what the bridges of `chain` carry, in dollars with 9
+        /// decimals: the escrow cap, the limit of one message, and the hourly rates of the
+        /// chain and of each subnet ([`ChainLimits`]). Only the admin.
+        ///
+        /// The limits hold on the hub from this block: a lower limit at once, and a window
+        /// keeps what it has admitted. The hub also queues a message that takes the
+        /// limits to every portal of the chain, so that each portal can refuse a deposit
+        /// before it takes the funds. Where a portal's queue or account has no room for
+        /// that message, the call does not fail: the limits must hold on the hub whatever
+        /// the state of a queue. It reports the bridge
+        /// ([`Event::BridgeLimitsNotSent`]), and anyone can have the limits sent later
+        /// ([`Pallet::send_bridge_limits`]).
+        #[pallet::call_index(17)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_limits())]
+        pub fn set_bridge_limits(
+            origin: OriginFor<T>,
+            chain: OriginChain,
+            limits: ChainLimits,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            BridgeLimits::<T>::insert(chain, limits);
+            let version = Self::next_limits_version(chain);
+            Self::deposit_event(Event::BridgeLimitsSet {
+                chain,
+                limits,
+                version,
+            });
+            Self::tell_portals(chain, Message::Limits { version, limits });
+            Ok(())
+        }
+
+        /// Gives the subnet at `netuid` an hourly rate of its own on `chain`, for each
+        /// direction, or with `None` the rate that the chain's limits give every subnet.
+        /// Only the admin. As [`Pallet::set_bridge_limits`], it holds on the hub at once
+        /// and goes to every portal of the chain in a message.
+        #[pallet::call_index(18)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_bridge_netuid_limit())]
+        pub fn set_bridge_netuid_limit(
+            origin: OriginFor<T>,
+            chain: OriginChain,
+            netuid: NetUid,
+            hourly: Option<TusdBalance>,
+        ) -> DispatchResult {
+            <T as Config>::AdminOrigin::ensure_origin(origin)?;
+            NetuidLimits::<T>::set(chain, netuid, hourly);
+            let version = Self::next_limits_version(chain);
+            Self::deposit_event(Event::BridgeNetuidLimitSet {
+                chain,
+                netuid,
+                hourly,
+                version,
+            });
+            Self::tell_portals(
+                chain,
+                Message::NetuidLimit {
+                    version,
+                    netuid,
+                    hourly,
+                },
+            );
+            Ok(())
+        }
+
+        /// Sends the portal of `bridge` the limits of its chain as they are now: the
+        /// chain's limits, or with `netuid` the hourly rate of that subnet. Anyone may
+        /// call this. As for a message of the order limit ([`Pallet::grant_slots`]), the
+        /// signer pays the bridge's [`MessageCeiling`] in TAO into the bridge's account, so
+        /// the message never costs the account more than it brought.
+        ///
+        /// This is for a portal that does not have the hub's limits: a new portal, or one
+        /// whose message was not queued or did not arrive. The message says the version
+        /// of the limits as it is now, so a portal that has them already changes nothing.
+        #[pallet::call_index(19)]
+        #[pallet::weight(<T as Config>::WeightInfo::send_bridge_limits())]
+        pub fn send_bridge_limits(
+            origin: OriginFor<T>,
+            bridge: BridgeId,
+            netuid: Option<NetUid>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let chain = Self::chain_of(bridge)?;
+            let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
+            let price = MessageCeiling::<T>::get(bridge).max(reserve);
+            Self::pay_for_messages(&who, bridge, price)?;
+            let version = LimitsVersion::<T>::get(chain);
+            let message = match netuid {
+                Some(netuid) => Message::NetuidLimit {
+                    version,
+                    netuid,
+                    hourly: NetuidLimits::<T>::get(chain, netuid),
+                },
+                None => Message::Limits {
+                    version,
+                    limits: BridgeLimits::<T>::get(chain),
+                },
+            };
+            Self::enqueue(bridge, message)
+        }
+
+        /// Reserved for lock-and-mint, which is not in this version: always fails.
+        ///
+        /// It will move `amount` of the signer's gamma at `hotkey` on `netuid` into the
+        /// escrow of `dest_chain` ([`BridgeEscrow`]) and have the wrapped gamma minted to
+        /// `recipient` there. The call keeps its index and its arguments until then, so
+        /// that it can be switched on without a change that breaks callers.
+        #[pallet::call_index(20)]
+        #[pallet::weight(<T as Config>::WeightInfo::bridge_lock_gamma())]
+        pub fn bridge_lock_gamma(
+            origin: OriginFor<T>,
+            _hotkey: T::AccountId,
+            _netuid: NetUid,
+            _dest_chain: OriginChain,
+            _recipient: BridgeRecipient,
+            _amount: GammaBalance,
+        ) -> DispatchResult {
+            ensure_signed(origin)?;
+            Err(Error::<T>::LockAndMintDisabled.into())
         }
     }
 }
@@ -1255,6 +1587,19 @@ impl<T: Config> Pallet<T> {
             MessageReserve::<T>::iter_values().all(|reserve| !reserve.is_zero()),
             "a bridge's reserve for a message is zero"
         );
+        for (chain, portals) in ChainPortals::<T>::iter() {
+            ensure!(
+                portals
+                    .iter()
+                    .all(|bridge| Self::chain_of(*bridge) == Ok(chain)
+                        && MessageReserve::<T>::contains_key(bridge)),
+                "a chain lists a bridge that is not one of its own, or that the hub does not serve"
+            );
+        }
+        ensure!(
+            BridgeEscrow::<T>::iter().next().is_none(),
+            "gamma is in escrow, and lock-and-mint is not in this version"
+        );
         for (bridge, tail) in NextMessage::<T>::iter() {
             let head = NextOutbound::<T>::get(bridge);
             let places = tail
@@ -1280,6 +1625,20 @@ impl<T: Config> Pallet<T> {
                 in_line == tail.saturating_sub(head)
                     && deferred == u64::from(Deferred::<T>::get(bridge)),
                 "a bridge's messages differ from the count of them"
+            );
+            // No message says more than the hub's own count of the changes of its limits,
+            // and none mints wrapped gamma.
+            let version = Self::chain_of(bridge)
+                .map(LimitsVersion::<T>::get)
+                .unwrap_or_default();
+            ensure!(
+                Outbox::<T>::iter_prefix_values(bridge).all(|message| match message {
+                    Message::Limits { version: said, .. }
+                    | Message::NetuidLimit { version: said, .. } => said <= version,
+                    Message::MintGamma { .. } => false,
+                    _ => true,
+                }),
+                "a bridge's queue holds limits of a version that the hub has not reached, or a mint of wrapped gamma"
             );
             ensure!(
                 Self::holds_reserve(
@@ -1386,6 +1745,11 @@ impl<T: Config> Pallet<T> {
     /// along, after the hub raised it as far as there is room for that too
     /// ([`Pallet::raise_order_limit`]).
     pub(crate) fn enqueue(bridge: BridgeId, mut message: Message) -> DispatchResult {
+        // Reserved for lock-and-mint: no call queues it, and none could.
+        ensure!(
+            !matches!(message, Message::MintGamma { .. }),
+            Error::<T>::LockAndMintDisabled
+        );
         Self::ensure_room(bridge)?;
         let nonce = NextMessage::<T>::get(bridge);
         if nonce == NextOutbound::<T>::get(bridge) {
@@ -1398,7 +1762,10 @@ impl<T: Config> Pallet<T> {
             Message::Credit { order_limit, .. } | Message::OrderLimit { limit: order_limit } => {
                 *order_limit = Self::raise_order_limit(bridge)
             }
-            Message::RegisterToken { .. } => {}
+            Message::RegisterToken { .. }
+            | Message::Limits { .. }
+            | Message::NetuidLimit { .. }
+            | Message::MintGamma { .. } => {}
         }
         Outbox::<T>::insert(bridge, nonce, message);
         Self::deposit_event(Event::MessageQueued { bridge, nonce });

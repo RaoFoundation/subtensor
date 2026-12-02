@@ -20,7 +20,7 @@ use sp_runtime::{
 };
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance,
-    rails::{BridgedPayment, OriginChain, Payer, StableAsset},
+    rails::{BridgedPayment, ChainLimits, OriginChain, Payer, StableAsset},
 };
 
 use crate::{EnsureGuardian, RailsStaking, SubnetStatus};
@@ -65,6 +65,8 @@ pub const MAX_OUTBOX: u32 = 8;
 /// Anyone can defer a message that has been at the head of a queue for this many blocks.
 pub const STALE_AFTER: u32 = 10;
 pub const RECEIPTS_KEPT: u64 = 4;
+/// The blocks over which a rate window of a chain's limits refills.
+pub const LIMIT_PERIOD: u32 = 100;
 
 /// The account of the gateway contract.
 pub const GATEWAY: AccountId = account(50);
@@ -92,6 +94,28 @@ pub const ALPHA_PER_TAO: u64 = 2;
 /// The oracle's TAO price in the mock: 400 dollars.
 pub const ORACLE_PRICE: u64 = 400 * UNIT;
 
+/// The chain of the bridge to Base.
+pub const BASE_CHAIN: OriginChain = OriginChain::Evm(8453);
+/// The chain of the bridge to Ethereum.
+pub const ETHEREUM_CHAIN: OriginChain = OriginChain::Evm(1);
+
+/// Limits that no test reaches by accident. The tests of the limits set their own.
+pub const WIDE_LIMITS: ChainLimits = ChainLimits {
+    escrow_cap: TusdBalance::new(u64::MAX / 4),
+    per_message: TusdBalance::new(u64::MAX / 4),
+    chain_hourly: TusdBalance::new(u64::MAX / 4),
+    netuid_hourly: TusdBalance::new(u64::MAX / 4),
+    min_deposit: TusdBalance::new(0),
+};
+
+/// The payer that `address` is on Base.
+pub fn on_base(address: H160) -> Payer<AccountId> {
+    Payer::Evm {
+        chain_id: 8453,
+        address,
+    }
+}
+
 pub fn portal(bridge: u32) -> H256 {
     H256::repeat_byte(bridge as u8)
 }
@@ -107,6 +131,7 @@ parameter_types! {
     pub const MaxOutbox: u32 = MAX_OUTBOX;
     pub const StaleAfter: u32 = STALE_AFTER;
     pub const ReceiptsKept: u64 = RECEIPTS_KEPT;
+    pub const LimitPeriod: u32 = LIMIT_PERIOD;
 }
 
 // The mock staking keeps its state in storage, as the subtensor pallet does: an order that
@@ -135,7 +160,7 @@ pub type Services = StorageMap<MockStaking, Blake2_128Concat, (NetUid, AccountId
 pub type Spent = StorageMap<
     MockStaking,
     Blake2_128Concat,
-    (NetUid, AccountId, H160),
+    (NetUid, AccountId, Payer<AccountId>),
     u64,
     frame_support::pallet_prelude::ValueQuery,
 >;
@@ -143,7 +168,7 @@ pub type Spent = StorageMap<
 #[storage_alias]
 pub type Payments = StorageValue<
     MockStaking,
-    Vec<(H160, OriginChain, u64)>,
+    Vec<(Payer<AccountId>, OriginChain, u64)>,
     frame_support::pallet_prelude::ValueQuery,
 >;
 
@@ -166,10 +191,14 @@ impl pallet_tusd::Config for Test {
     type WeightInfo = ();
 }
 
+/// Whether the oracle has no fresh price. Tests set it; the oracle has one otherwise.
+#[storage_alias]
+pub type OracleStale = StorageValue<MockOracle, bool, frame_support::pallet_prelude::ValueQuery>;
+
 pub struct MockOracle;
 impl pallet_canonical_pool::TaoUsdOracle for MockOracle {
     fn tao_usd_price() -> Option<u64> {
-        Some(ORACLE_PRICE)
+        (!OracleStale::get()).then_some(ORACLE_PRICE)
     }
 }
 
@@ -282,14 +311,13 @@ impl RailsStaking<AccountId> for MockStaking {
         if !Services::contains_key((netuid, service.clone())) {
             return Err(NO_SERVICE);
         }
-        let Payer::Evm(payer) = payment.payer else {
-            return Err(DispatchError::Other("the hub pays for addresses only"));
-        };
         let tao = Self::pay_in(funder, tao)?;
         let price = u128::from(ORACLE_PRICE.min(tao_usd_price_cap));
         let gamma = (u128::from(u64::from(tao)) * price / u128::from(UNIT)) as u64;
-        Spent::mutate((netuid, service.clone(), payer), |spent| *spent += gamma);
-        Payments::append((payer, payment.origin_chain, payment.origin_nonce));
+        Spent::mutate((netuid, service.clone(), payment.payer.clone()), |spent| {
+            *spent += gamma
+        });
+        Payments::append((payment.payer, payment.origin_chain, payment.origin_nonce));
         Ok(((u64::from(tao) * ALPHA_PER_TAO).into(), gamma.into()))
     }
 
@@ -320,6 +348,7 @@ impl crate::Config for Test {
     type MaxOutbox = MaxOutbox;
     type StaleAfter = StaleAfter;
     type ReceiptsKept = ReceiptsKept;
+    type LimitPeriod = LimitPeriod;
     type WeightInfo = ();
 }
 
@@ -365,7 +394,8 @@ pub fn fund_tusd(who: AccountId, tusd: u64) {
     assert_ok!(Tusd::mint(FAUCET, &who, tusd.into()));
 }
 
-fn open_bridge(id: u32, origin: OriginChain) {
+/// Registers and enables a bridge whose own cap and mint window no test reaches.
+pub fn open_bridge(id: u32, origin: OriginChain) {
     assert_ok!(Tusd::set_bridge(
         RuntimeOrigin::root(),
         id,
@@ -393,9 +423,17 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     ext.execute_with(|| {
         System::set_block_number(1);
         Timestamp::set_timestamp(1_000_000);
-        open_bridge(BASE, OriginChain::Evm(8453));
-        open_bridge(ETHEREUM, OriginChain::Evm(1));
+        open_bridge(BASE, BASE_CHAIN);
+        open_bridge(ETHEREUM, ETHEREUM_CHAIN);
         open_bridge(FAUCET, OriginChain::Bittensor);
+        // Before the hub serves a bridge, a change of the limits queues no message.
+        for chain in [BASE_CHAIN, ETHEREUM_CHAIN] {
+            assert_ok!(Rails::set_bridge_limits(
+                RuntimeOrigin::root(),
+                chain,
+                WIDE_LIMITS
+            ));
+        }
         // The gateway account exists and holds nothing more: the hub hands it what it pays
         // the transport.
         fund_tao(GATEWAY, EXISTENTIAL_DEPOSIT);

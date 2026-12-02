@@ -1,7 +1,10 @@
 //! Read-only views of the hub for clients.
 
 use sp_runtime::DispatchError;
-use subtensor_runtime_common::{NetUid, TaoBalance, rails::BridgeId};
+use subtensor_runtime_common::{
+    GammaBalance, NetUid, TaoBalance, TusdBalance,
+    rails::{BridgeId, ChainLimits, Direction, OriginChain},
+};
 
 use crate::{Destination, NativeAsset, SpokeAsset};
 
@@ -37,5 +40,26 @@ sp_api::decl_runtime_apis! {
         /// What that account can pay the transport now: its balance less the existential
         /// deposit, which it keeps.
         fn message_budget(bridge: BridgeId) -> TaoBalance;
+
+        /// The limits on what the bridges of `chain` carry, in dollars with 9 decimals,
+        /// and their version: how often the admin changed them. A portal should have the
+        /// limits of this version.
+        fn bridge_limits(chain: OriginChain) -> (ChainLimits, u64);
+
+        /// What the hourly rate of `chain`, or with `netuid` that of the subnet on the
+        /// chain, admits in `direction` now, in dollars with 9 decimals.
+        fn bridge_limit_available(
+            chain: OriginChain,
+            netuid: Option<NetUid>,
+            direction: Direction,
+        ) -> TusdBalance;
+
+        /// The stablecoin that the portals of `chain` hold for the hub, in dollars with 9
+        /// decimals: what the chain's escrow cap bounds.
+        fn chain_escrow(chain: OriginChain) -> TusdBalance;
+
+        /// The gamma of `netuid` in escrow behind wrapped gamma on `chain`. Reserved for
+        /// lock-and-mint: nothing is in escrow in this version.
+        fn bridge_escrow(netuid: NetUid, chain: OriginChain) -> GammaBalance;
     }
 }
