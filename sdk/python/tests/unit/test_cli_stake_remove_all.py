@@ -280,6 +280,18 @@ def test_bulk_scope_flags_require_all(fake, positions, submits, reads, args):
     assert not submits.calls and not reads
 
 
+@pytest.mark.parametrize("bt_wallet", [None, "cold_c"], ids=["no-env", "with-bt-wallet"])
+def test_conflicting_bulk_scope_flags_are_rejected(
+    fake, positions, submits, reads, monkeypatch, bt_wallet
+):
+    if bt_wallet is not None:
+        monkeypatch.setenv("BT_WALLET", bt_wallet)
+    result = invoke("--yes", "stake", "remove", "--all", "--all-positions", "--all-wallets")
+    assert result.exit_code == 2
+    assert "--all-positions and --all-wallets are mutually exclusive" in plain(result.output)
+    assert not submits.calls and not reads
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -1014,13 +1026,14 @@ def test_misplaced_sweep_flags_honour_a_trailing_json(fake, positions, submits):
 
 def test_a_failed_wallet_does_not_stop_the_others(fake, positions, submits):
     submits.fail = {"cold_b"}
-    result = invoke("--yes", "stake", "remove", "--all", "--all-wallets")
+    result = invoke("--yes", "stake", "remove", "--all", "--all-wallets", "--exclude", "cold_a")
     assert result.exit_code == 1
-    assert [call.wallet for call in submits.calls] == list(WALLETS)
+    assert [call.wallet for call in submits.calls] == ["cold_b", "cold_c"]
     output = plain(result.output)
-    assert "unstaked: cold_a, cold_c" in output
+    assert "unstaked: cold_c" in output
     assert "failed: cold_b. Check `btcli stake list --all` before retrying" in output
-    assert "re-running `btcli stake remove --all --all-wallets`" in output
+    assert "your original arguments (including any `--exclude` flags)" in output
+    assert "re-running `btcli stake remove --all --all-wallets`" not in output
     assert "a failed submission can still land" in output
 
 

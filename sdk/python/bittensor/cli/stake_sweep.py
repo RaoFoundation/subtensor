@@ -155,6 +155,9 @@ def _check_sweep_flags(
             "`--all-positions` and `--all-wallets` cannot be combined with `--hotkey` or `--netuid`"
         )
         raise typer.Exit(2)
+    if all_positions and all_wallets:
+        out.error("`--all-positions` and `--all-wallets` are mutually exclusive")
+        raise typer.Exit(2)
     if all_wallets:
         if wallet_flag_given:
             out.error("pass `-w` with `--all-positions`, or `--all-wallets` without `-w`")
@@ -574,9 +577,7 @@ def _submit_exits(
     return _DONE, None
 
 
-def _report(
-    out: Output, outcome: dict[str, list[str]], dry_run: bool, *, rerun_command: str
-) -> None:
+def _report(out: Output, outcome: dict[str, list[str]], dry_run: bool) -> None:
     done, unsent, failed = (", ".join(outcome[state]) for state in (_DONE, _UNSENT, _FAILED))
     if done:
         out.message(f"{'previewed' if dry_run else 'unstaked'}: {done}")
@@ -587,8 +588,9 @@ def _report(
     if failed:
         out.message(
             f"failed: {failed}. Check `btcli stake list --all` before retrying "
-            f"(a failed submission can still land); re-running `{rerun_command}` only "
-            "touches what is still staked. A position that keeps failing can exit alone: "
+            "(a failed submission can still land); re-running the same command with "
+            "your original arguments (including any `--exclude` flags) only touches "
+            "what is still staked. A position that keeps failing can exit alone: "
             "`btcli stake remove --hotkey H --netuid N --all`."
         )
 
@@ -634,11 +636,6 @@ def sweep(
     _note_shared_price_limits(out, plan.exits, options)
     _warn_scope(app_ctx, scope, all_wallets=all_wallets)
 
-    rerun_command = (
-        "btcli stake remove --all --all-wallets"
-        if all_wallets
-        else f"btcli stake remove --all --all-positions -w {app_ctx.wallet_name}"
-    )
     groups = [list(group) for _, group in groupby(plan.exits, key=lambda p: p.wallet)]
     outcome: dict[str, list[str]] = {_DONE: [], _UNSENT: [], _FAILED: []}
     for index, exits in enumerate(groups):
@@ -646,9 +643,9 @@ def sweep(
         outcome[state].append(exits[0].wallet)
         if stop is not None:
             outcome[_UNSENT].extend(rest[0].wallet for rest in groups[index + 1 :])
-            _report(out, outcome, app_ctx.dry_run, rerun_command=rerun_command)
+            _report(out, outcome, app_ctx.dry_run)
             raise stop
-    _report(out, outcome, app_ctx.dry_run, rerun_command=rerun_command)
+    _report(out, outcome, app_ctx.dry_run)
     if outcome[_UNSENT] or outcome[_FAILED]:
         raise typer.Exit(1)
 
