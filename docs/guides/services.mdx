@@ -67,8 +67,10 @@ are, how to reach them, and how they are paid for:
   alone, and clients offer the operations of all of them. A spec's first
   `servers` url, relative to the spec, or the spec's host without one, is where
   its operations are; an `http` service's `endpoint` does not choose it. A
-  document can name up to eight specs, with up to 16 MiB of spec data in total,
-  and a YAML spec up to 4 MiB.
+  document is up to 8 MiB and names up to eight specs, with up to 16 MiB of
+  spec data in total, and a YAML spec up to 4 MiB. A client stops reading a
+  spec after 200,000 operations, inputs and fields, counting what a `$ref`
+  shares each time it is used, and offers the operations it read by then.
 - `pricing` is the url of the prices in JSON, unless the spec states them.
   `docs` is the url of docs for people.
 - A `gamma` payment accepts the subnet's [gamma](/docs/guides/gamma), spent at
@@ -88,7 +90,9 @@ Check a document before publishing it with
 document and its spec as a client would and lists the operations a client
 offers, and why it leaves any out. Nothing ties a document read by its url to
 the hotkey it names, so btcli signs calls only when the document stays on
-this machine and the operation's endpoint is here too.
+this machine and the operation's endpoint is here too. It refuses any other
+call it would sign: with a wallet named, an `optional` operation there needs
+`--unsigned`.
 
 A `gamma` payment with `"signature": "btauth/1"` accepts
 [signed requests](/docs/guides/signed-requests). The hotkey that spent signs
@@ -150,27 +154,33 @@ Clients read any OpenAPI 3 spec, and each of these makes it easier to use:
   also works unsigned. One anyone can call has `security: []`, and needs no
   wallet. One that only a bearer token, OAuth, another API key or such
   credential meets is not offered, or, with `{}` beside it, is called unsigned.
-  Without the scheme, clients sign every other operation not marked
-  `security: []`, one marked `security: [{}]` only when the caller names a
-  hotkey.
+  Once the scheme is declared, an operation with no `security`, its own or the
+  spec's, is called unsigned too, so set the spec's `security` to it when every
+  operation is paid for. Without the scheme, clients sign every other operation
+  not marked `security: []`, one marked `security: [{}]` only when the caller
+  names a hotkey.
 - Give each operation a short, unique `operationId` and a `summary`. Clients
   call it by that name, so `rentBySpec` beats a generated
   `rent_by_spec_executors_rent_by_spec_post`; without one it is named by its
   method and path (`GET /v1/models`, `get-v1-models` in btcli).
 - Describe inputs, and use `enum`, `default`, `const` and `example`: btcli shows
-  them in an operation's help, fills a `const` or default of a required input
-  for you, and agents read them as tool arguments.
+  them in an operation's help (a schema's `example`, or the first of its
+  `examples`, for an input without a description), fills a `const` or default
+  of a required input for you, and agents read them as tool arguments.
 - Tag operations. Clients list them by their first tag, in the order of the
   spec's top-level `tags`, with the first sentence of each tag's `description`.
 - Parameters go in the path or headers in the simple style, and in the query
-  in the form style, exploded or not. Clients leave out an operation that needs
-  another style, a cookie, a `content` parameter, an `encoding` for the fields
-  of its body, or a `?` or `#` in its path. A body is JSON, a form, multipart
-  with files, or bytes or text of any type, and clients send JSON when an
+  in the form style, exploded or not. Clients do not send a parameter in
+  another style, a cookie or a `content` parameter, and leave out an operation
+  that requires one, or that needs an `encoding` for the fields of its body, or
+  a `?` or `#` in its path. A body is JSON, a form, multipart with files, or
+  bytes or text of any type, and clients send JSON when an
   operation takes several. A client takes an operation's inputs as one set of
   names, its parameters and the top-level fields of its body, so give them
-  distinct names, not even differing in case (`gpuType` and `gpu_type`): an
-  operation two of whose inputs share one is not offered. A body taken as fields
+  distinct names, not even differing in case (`gpuType` and `gpu_type`): a
+  JSON or form body with a field that shares one is taken whole, and an
+  operation two of whose parameters share one, or whose multipart body has
+  such a field, is not offered. A body taken as fields
   whose own schema, not a part of an `allOf` or `anyOf`, sets
   `additionalProperties` to `true` or a schema takes any other name as one more
   field; a body taken whole is sent as given, with `body=` or `--body`.
@@ -262,10 +272,11 @@ With `--json`, for scripts and agents:
 - An error is JSON on stderr. One about the service or the call has a `code`
   (an error reaching the chain may not): `invalid_argument` when the call does
   not fit the operation (exit code 2), and with exit code 1 `http` (with the
-  `status` and the `body` the service sent), `not_found`, `ambiguous`,
-  `unusable` (the publisher has to fix the document or spec), `unreachable`,
-  `timeout`, `limit_exceeded`, `output` and `wallet`. When the response could
-  not be written where asked, `out` is the file it was saved to instead.
+  `status`, and from `service call` the `body` the service sent), `not_found`,
+  `ambiguous`, `unusable` (the publisher has to fix the document or spec),
+  `unreachable`, `timeout`, `limit_exceeded`, `output` and `wallet`. When the
+  response could not be written where asked, `out` is the file it was saved to
+  instead.
 
 ```python
 published = await bt.services.discover(client)  # every service, or why it is unusable
@@ -286,9 +297,11 @@ auth = {op.tool_name: op.auth for op in service.operations.values()}
 `hotkey`. A file input takes bytes, a `(filename, bytes)` pair, a binary file or
 base64 text, which is how a tool's schema describes it. `into=` is a function
 that gets the response and returns a binary file to write a successful body to
-as it arrives, or None to read it into `content`. btcli checks that a call fits
-the operation, and the service checks the rest. A `ServiceError` has the same
-`code` as above, and `response.raise_for_status()` makes one of an HTTP error.
+as it arrives, or None to read it into `content`. A call is checked against the
+operation before it is sent, the names of its inputs, the required ones, and
+their types and choices, and the service checks the rest. A `ServiceError` has
+the same `code` as above, and `response.raise_for_status()` makes one of an
+HTTP error.
 
 btcli reads which url each hotkey published, and the subnet's owner, from the
 chain on every run.
@@ -296,14 +309,14 @@ chain on every run.
 A client trusts only the chain. It uses the document at the url a hotkey
 published only if `publishers` lists that hotkey and a `gamma` payment takes
 `btauth/1`. It connects only to https urls on public hosts, itself and never
-through a proxy, so the host it checked is the one it reaches (http and this
-machine too on a localnet on this machine, but not on mainnet, testnet or a
+through a proxy, so the host it checked is the one it reaches (http and private
+hosts too on a localnet on this machine, but not on mainnet, testnet or a
 devnet through a local node). It gives each request a deadline, and signs each
 request with the service's hotkey as the receiver, so a service with another
 hotkey cannot replay it; services that share a hotkey share its signatures.
 `bt.services.load_url(url)` reads a document by its url without the chain,
-under the same rules: a url on this machine counts as a localnet, and only a
-document there is signed for.
+under the same rules: a url on this machine counts as a localnet, and a request
+is signed only when the document and its endpoint are both there.
 
 A service follows these rules and still is not vetted. The subnet owner's hotkey
 can publish one, and so can any hotkey with a validator permit on the subnet,
@@ -312,9 +325,12 @@ only when named with `--service-hotkey`, and `list` and `show` say which one
 published it (`publisher` in the JSON). Its name, descriptions, messages and
 responses are the service's own words, so an agent should treat them as data,
 not instructions. btcli and tool descriptions strip their control and invisible
-characters, from `show`, `list` and `call OPERATION --help` under `--json` too;
-only a response body under `--json` and the Python API give them as the service
-wrote them, as they give text from the chain.
+characters, from `show`, `list` and `call OPERATION --help` under `--json` too.
+An input's name and schema stay as the service wrote them under `--json` and in
+a tool's schema, but for the schema's descriptions and titles: a request
+repeats the name, and a default, an enum, a pattern or an example is for a
+program to read. So do a response body under `--json` and what the Python API
+returns, as they give text from the chain.
 A signature pays only for that one request, from what the hotkey has already
 spent at that service: no call moves gamma or TAO. Only `btcli gamma spend`
 does, and it names the service's hotkey from the chain.

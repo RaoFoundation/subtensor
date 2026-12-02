@@ -12,9 +12,6 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
-import dataclasses
-import difflib
-import io
 import json
 import mimetypes
 import os
@@ -36,7 +33,18 @@ from ... import config as cfg
 from ... import http_auth, services, wallets
 from ...keyfiles import KeyfileError
 from ...result import BittensorError
-from ...services import _more_fields, _not_json, _plain
+from ...services import (
+    _did_you_mean,
+    _items,
+    _json_type,
+    _line,
+    _not_json,
+    _nullable,
+    _own_names,
+    _placeholder,
+    _plain,
+    _types,
+)
 from ...settings import DEFAULT_NETWORK, guide_docs_url
 from ...signing import WalletSigner
 from ..context import AppContext, address_cli_name, ctx_of, ss58_param_help
@@ -52,6 +60,8 @@ app = typer.Typer(
 
 # Wider records are easier to read as YAML.
 MAX_COLUMNS = 8
+# Characters of a table cell: every row is padded to its longest.
+MAX_CELL = 80
 # Characters of an error response shown; a validation error lists every field.
 MAX_ERROR = 2000
 # Operations listed as not offered; --json lists them all.
@@ -243,7 +253,7 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
                 "specs": list(service.spec_urls),
                 "balance": service.balance_url,
                 **links,
-                "tags": dict(service.tags),
+                "tags": {_plain(tag): text for tag, text in service.tags.items()},
                 "skipped": [
                     {"method": s.method, "path": s.path, "id": s.id, "reason": s.reason}
                     for s in service.skipped
@@ -257,7 +267,7 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
                 _definition(op, tool) for op, tool in zip(operations, service.tools(), strict=True)
             ]
         else:
-            record["operations"] = [_plain(_brief(op)) for op in operations]
+            record["operations"] = [_brief(op) for op in operations]
         output.value(record)
         return
     counts = _auth_counts(service)
@@ -287,7 +297,8 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
         output.columns(
             title,
             ["operation", "auth", "summary"],
-            [[_line(op.command), op.auth, _short(op.summary)] for op in ops],
+            # By its tool name, which `call` takes too and is never long.
+            [[op.tool_name, op.auth, _short(op.summary)] for op in ops],
         )
     if service.skipped:
         typer.echo()
@@ -298,7 +309,7 @@ def _show_skipped(output, skipped: tuple[services.Skipped, ...]) -> None:
     """The operations not offered: each one, or, when they are many, each reason."""
     if len(skipped) <= MAX_SKIPPED:
         rows = [
-            [_line(f"{s.method} {s.path}" + (f" ({s.id})" if s.id else "")), _short(s.reason, 100)]
+            [_short(f"{s.method} {s.path}" + (f" ({s.id})" if s.id else "")), _short(s.reason, 100)]
             for s in skipped
         ]
         output.columns("not offered", ["operation", "why"], rows)
@@ -319,12 +330,11 @@ def _show_skipped(output, skipped: tuple[services.Skipped, ...]) -> None:
 
 
 def _brief(op: services.Operation) -> dict:
-    """An operation as a line of an index: what it is, and the names of its inputs."""
-    return {
-        "operation": op.command,
-        "auth": op.auth,
-        "method": op.method,
-        "summary": op.summary,
+    """An operation as a line of an index: what it is, and the names of its inputs, which
+    stay as a request sends them."""
+    return _plain(
+        {"operation": op.command, "auth": op.auth, "method": op.method, "summary": op.summary}
+    ) | {
         "required": [item.name for item in op.inputs if item.must_supply],
         "optional": [item.name for item in op.inputs if not item.must_supply],
     }
@@ -332,16 +342,19 @@ def _brief(op: services.Operation) -> dict:
 
 def _definition(op: services.Operation, tool: dict) -> dict:
     """An operation in full: what it is, and the JSON Schema of its inputs."""
-    return _plain(
-        {
-            **_brief(op),
-            "id": op.id,
-            "path": op.path,
-            "server": op.api_url,
-            "tags": list(op.tags),
-            "description": op.description,
-        }
-    ) | {"input_schema": tool["input_schema"]}
+    return (
+        _brief(op)
+        | _plain(
+            {
+                "id": op.id,
+                "path": op.path,
+                "server": op.api_url,
+                "tags": list(op.tags),
+                "description": op.description,
+            }
+        )
+        | {"input_schema": tool["input_schema"]}
+    )
 
 
 class _CallCommand(TyperCommand):
@@ -366,16 +379,25 @@ class _CallCommand(TyperCommand):
                 joined[-1] = f"{flag}={token}"
             else:
                 joined.append(token)
-        return super().parse_args(ctx, joined)
+        typed = joined[: joined.index("--")] if "--" in joined else list(joined)
+        rest = super().parse_args(ctx, joined)
+        # Click takes the next token as the value of an option that needs one, and
+        # keeps only the last value of an option given twice, so a switch that was
+        # typed and is not set was taken as one: `--out --unsigned --out FILE`.
+        for param in [] if ctx.resilient_parsing else self.params:
+            if getattr(param, "is_flag", False) and not ctx.params.get(param.name):
+                for flag in set(param.opts).intersection(typed):
+                    ctx.fail(f"{flag} was taken as the value of the option before it")
+        return rest
 
 
 @app.command(
     "call",
     cls=_CallCommand,
     help="Call an operation of a service.\n\n"
-    "btcli service call --netuid 19 json-rpc-request --method system_health\n\n"
+    "btcli service call --netuid 19 json-rpc-request --method system_health --id 1\n\n"
     "btcli --json service call --netuid 19 json-rpc-request --inputs "
-    '\'{"method": "system_health"}\'\n\n'
+    '\'{"method": "system_health", "id": 1}\'\n\n'
     "Inputs follow the operation as flags (`max_tokens` is `--max-tokens`), or all at "
     "once as a JSON object with --inputs. `OPERATION --help` lists them, and without "
     "OPERATION the service's operations are listed. --inputs and --body read a file "
@@ -431,7 +453,11 @@ def call(
         False, "--unsigned", help="Call an optional operation without signing."
     ),
     timeout: float = typer.Option(
-        services.TIMEOUT, "--timeout", help="Seconds the call may take.", min=0.1
+        services.TIMEOUT,
+        "--timeout",
+        help="Seconds the call may take, or each wait for more of a body written out as "
+        "it arrives.",
+        min=0.1,
     ),
     url: Optional[str] = _url_option(),
 ):
@@ -453,9 +479,8 @@ def call(
     if operation is None:
         with _rendering(app_ctx):
             _show(app_ctx, service)
-        app_ctx.output.message(
-            f"call one with `{_service_command(app_ctx, service, 'call', 'OPERATION')}`"
-        )
+        command = escape(_service_command(app_ctx, service, "call", "OPERATION"))
+        app_ctx.output.message(f"call one with `{command}`")
         return
     try:
         op = service.operation(operation)
@@ -477,9 +502,8 @@ def call(
     for token in ctx.args:
         if token.partition("=")[0] in reserved:
             _usage(app_ctx, f"pass {token!r} before -- or use --inputs for provider fields")
-    resolve = op._resolver()
     with _rendering(app_ctx):
-        values = _inputs(app_ctx, service, op, ctx.args, inputs, resolve)
+        values = _inputs(app_ctx, service, op, ctx.args, inputs, reserved)
     body_kw = {}
     if body is not None:
         if op.body_kind == "raw":
@@ -497,7 +521,7 @@ def call(
             body_kw["body"] = file
         else:
             with _rendering(app_ctx):
-                multiple = _types(resolve(item.schema)) == {"array"}
+                multiple = _types(op._schemas[name]) == {"array"}
             if multiple and isinstance(values.get(name, []), list):
                 values.setdefault(name, []).append(file)
             elif name in values:
@@ -551,7 +575,7 @@ def call(
             "netuid": service.netuid,
             "service_hotkey": service.hotkey,
         }
-        app_ctx.output.detail("dry run", _plain(preview), preview)
+        app_ctx.output.detail("dry run", _shown(preview), preview)
         return
     staged = None
     cleanup = None
@@ -571,57 +595,45 @@ def call(
             return "check the outcome before retrying"
         return None
 
-    sink: Optional[_Sink] = None
+    sink: Optional[IO[bytes]] = None
 
     def into(head: services.Response) -> Optional[IO[bytes]]:
         """Where a successful body goes as it arrives: the file it was asked for, the
-        terminal for a stream of events, or None to read it whole."""
+        terminal for a stream of events, or None to read it whole, within the size
+        limit and the timeout, as --json does a stream too."""
         nonlocal sink
         if out is not None:
-            target: IO[bytes] = sys.stdout.buffer if str(out) == "-" else staged
-        elif _is_stream(head):
-            target = _Kept() if app_ctx.output.json_mode else _Echo()
-        else:
-            return None
-        sink = _Sink(target)
+            sink = sys.stdout.buffer if str(out) == "-" else staged
+        elif _is_stream(head) and not app_ctx.output.json_mode:
+            sink = _Echo()
         return sink
 
-    try:
-        response = _signing(
-            app_ctx,
-            key,
-            lambda signer: service._send_prepared(
-                op, prepared, signer=signer, timeout=timeout, into=into
-            ),
-            f"calling {_short(service.name, 40)}…",
-            explain,
-        )
-        if (
-            sink is None
-            and out is None
-            and response.ok
-            and not (response.content_type and _is_text(response))
-        ):
-            # Not text, or it says not what it is: kept in a file btcli makes, once it
-            # is read whole, so that the size limit and the timeout hold for it.
-            try:
-                target = ctx.with_resource(_temporary(_suffix(response)))
-                sink = _Sink(target, Path(target.name))
-                sink.write(response.content)
-            except OSError as error:
-                failure = services.ServiceError(
-                    f"cannot write the response from {prepared[1]}: {error}",
-                    status=response.status,
-                    code="output",
-                )
-                _fail(app_ctx, failure, explain(failure))
-    except BaseException:
-        if sink is not None:
-            sink.discard()
-        raise
-    if sink is not None and isinstance(sink.target, _Kept):
-        response = dataclasses.replace(response, content=sink.target.getvalue())
-        sink = None
+    response = _signing(
+        app_ctx,
+        key,
+        lambda signer: service.call(
+            op.id, values, signer=signer, timeout=timeout, into=into, **body_kw
+        ),
+        f"calling {_short(service.name, 40)}…",
+        explain,
+    )
+    if (
+        sink is None
+        and response.ok
+        and response.content
+        and not services._is_text(response.content_type)
+    ):
+        # Not text, or it says not what it is: kept in a file btcli makes, once it is
+        # read whole, so that the size limit and the timeout hold for it.
+        try:
+            out = _save_response(app_ctx.output, response)
+        except OSError as error:
+            failure = services.ServiceError(
+                f"cannot write the response from {prepared[1]}: {error}",
+                status=response.status,
+                code="output",
+            )
+            _fail(app_ctx, failure, explain(failure))
     if op.auth == "optional":
         app_ctx.output.message(
             f"signed by hotkey {key.ss58_address}; --unsigned sends it unsigned"
@@ -629,6 +641,9 @@ def call(
             else "sent unsigned"
             + ("" if unsigned or not service.signable else "; -w and -H sign it with your hotkey")
         )
+    if isinstance(sink, _Echo):
+        typer.echo()
+        return
     with _rendering(app_ctx):
         _show_response(
             app_ctx,
@@ -639,7 +654,6 @@ def call(
             staged,
             cleanup,
             signed=key.ss58_address if key else None,
-            sink=sink,
         )
 
 
@@ -684,20 +698,9 @@ def balance(
 
     label = f"reading {_short(service.name, 40)}…"
 
-    async def unsigned() -> Optional[dict]:
-        """The balance read openly; None when the service asks for a signature."""
-        try:
-            return await service.balance(address)
-        except services.ServiceError as error:
-            if key is not None and error.status in (401, 403):
-                return None
-            raise
-
-    record = _offline(app_ctx, unsigned(), label, explain)
-    if record is None:
-        record = _signing(
-            app_ctx, key, lambda signer: service.balance(address, signer=signer), label, explain
-        )
+    record = _signing(
+        app_ctx, key, lambda signer: service.balance(address, signer=signer), label, explain
+    )
     with _rendering(app_ctx):
         if app_ctx.output.json_mode:
             app_ctx.output.value(record)
@@ -763,21 +766,17 @@ def _signing(
 ) -> T:
     """``work(signer)``, with the chain only for a hashed hotkey, whose signing
     generation is read from it; an ordinary one, or none, signs without it."""
-    if key is not None and key.crypto_type in http_auth.CLASSICAL_HASHED_CRYPTO_TYPES:
+    if key is None or key.crypto_type not in http_auth.CLASSICAL_HASHED_CRYPTO_TYPES:
+        return _offline(app_ctx, work(key), label, explain)
 
-        async def _prepared(client) -> T:
-            try:
-                signer = await http_auth.prepare_signer(key, client=client)
-            except ValueError as error:  # a hotkey that cannot sign, as one not registered
-                raise services.ServiceError(str(error), code="wallet") from None
-            return await work(signer)
+    async def _prepared(client) -> T:
+        try:
+            signer = await http_auth.prepare_signer(key, client=client)
+        except ValueError as error:  # a hotkey that cannot sign, as one not registered
+            raise services.ServiceError(str(error), code="wallet") from None
+        return await work(signer)
 
-        return _attempt(app_ctx, _prepared, explain)
-
-    async def _without_chain() -> T:
-        return await work(None if key is None else await http_auth.prepare_signer(key, client=None))
-
-    return _offline(app_ctx, _without_chain(), label, explain)
+    return _attempt(app_ctx, _prepared, explain)
 
 
 def _offline(
@@ -793,8 +792,7 @@ def _offline(
     except services.ServiceError as error:
         _fail(app_ctx, error, explain(error) if explain else None)
     except ValueError as error:  # a hotkey that cannot sign, as a post-quantum one
-        app_ctx.output.error(str(error), data={"code": "wallet"})
-        raise typer.Exit(1) from None
+        _fail(app_ctx, services.ServiceError(str(error), code="wallet"))
 
 
 def _attempt(
@@ -862,7 +860,7 @@ def _address(app_ctx: AppContext, param: str, value: str) -> str:
         _usage(app_ctx, f"cannot resolve {address_cli_name(param)} {value!r}: {error}")
 
 
-def _inputs(app_ctx, service, op, args, inputs, resolve) -> dict[str, Any]:
+def _inputs(app_ctx, service, op, args, inputs, reserved: set[str]) -> dict[str, Any]:
     """Decode the operation's flags and combine them with named JSON inputs."""
     by_option = {_option(item): item for item in op.inputs}
     for item in op.inputs:  # the spec's own spelling works too: --gpuType, --gpu_type
@@ -877,33 +875,33 @@ def _inputs(app_ctx, service, op, args, inputs, resolve) -> dict[str, Any]:
             item = by_option.get("--" + flag[len("--no-") :])
             negated = item is not None
         if item is None:
-            close = difflib.get_close_matches(flag, [_option(i) for i in op.inputs], n=2)
+            # Never one of btcli's own flags: an input of that name goes in --inputs.
+            flags = [_option(i) for i in op.inputs if i.command and _option(i) not in reserved]
             _input_error(
                 app_ctx,
                 service,
                 op,
-                f"{op.command} has no input {_short(token, 60)!r}"
-                + (f"; did you mean {', '.join(close)}?" if close else ""),
+                f"{op.command} has no input {_short(token, 60)!r}{_did_you_mean(flag, flags)}",
             )
         if item.binary:
             _input_error(app_ctx, service, op, f"{flag} takes a file: --file {item.name}=PATH")
-        schema = resolve(item.schema)
+        schema = op._schemas[item.name]
         types = _types(schema)
         if types == {"boolean"} and not has_value:
-            value: Any = _typed(app_ctx, service, op, item, schema, not negated)
+            value: Any = not negated
         else:
             if negated:
                 _input_error(app_ctx, service, op, f"{flag} takes no value")
             if not has_value:
                 inline = _next(app_ctx, service, op, rest, flag, by_option)
-            value = _value(app_ctx, service, op, item, schema, inline, resolve)
+            value = _value(schema, inline)
         if types == {"array"} and value is not None and values.get(item.name, []) is not None:
             values.setdefault(item.name, []).extend(value)
         elif item.name in values:
             _input_error(app_ctx, service, op, f"{flag} is given twice")
         else:
             values[item.name] = value
-    return {**_given(app_ctx, service, op, inputs, by_option, resolve), **values}
+    return {**_given(app_ctx, service, op, inputs), **values}
 
 
 def _next(app_ctx, service, op, rest, flag: str, by_option: dict) -> str:
@@ -916,32 +914,17 @@ def _next(app_ctx, service, op, rest, flag: str, by_option: dict) -> str:
     return value
 
 
-def _given(app_ctx, service, op, text: Optional[str], by_option: dict, resolve) -> dict[str, Any]:
+def _given(app_ctx, service, op, text: Optional[str]) -> dict[str, Any]:
     """The inputs ``--inputs`` gives: a JSON object of them by name."""
     if text is None:
         return {}
     record = _loads(_read(app_ctx, service, op, text))
     if not isinstance(record, dict):
         _input_error(app_ctx, service, op, "--inputs takes a JSON object of the inputs by name")
-    known = {item.name: item for item in op.inputs}
-    # A body that takes other names as fields takes its inputs by their own names only.
-    closed = _more_fields(op) is False
-    values = {}
-    for key, value in record.items():
-        item = by_option.get("--" + key) if closed else known.get(key)
-        name = item.name if item is not None else key
-        if name in values:
-            _input_error(app_ctx, service, op, f"{name!r} is given twice")
-        schema = resolve(item.schema) if item is not None and not item.binary else None
-        if schema is not None and (value is not None or not _nullable(schema)):
-            if _types(schema) == {"array"} and isinstance(value, list):
-                items = resolve(schema.get("items") or {})
-                for each in value:
-                    _typed(app_ctx, service, op, item, items, each)
-            else:
-                _typed(app_ctx, service, op, item, schema, value)
-        values[name] = value
-    return values
+    try:
+        return _own_names(op, record)
+    except services.ServiceError as error:
+        _input_error(app_ctx, service, op, str(error))
 
 
 def _read(app_ctx, service, op, text: str) -> str:
@@ -1018,34 +1001,16 @@ def _preview(op: services.Operation, data: bytes) -> Any:
     return f"{len(data)} bytes"
 
 
-def _value(app_ctx, service, op, item: services.Input, schema: Any, text: str, resolve) -> Any:
+def _value(schema: Any, text: str) -> Any:
     """A flag's value: text for a text input, JSON for any other type (text when it is
-    untyped and not JSON). An array input takes one item, or a JSON array of them."""
+    not JSON, for the call to refuse). An array input takes one item, or a JSON array
+    of them."""
     if text == "null" and _nullable(schema) and "string" not in _types(schema):
         return None
     if _types(schema) != {"array"}:
-        return _typed(app_ctx, service, op, item, schema, _parse(text, schema))
-    items = resolve(schema.get("items") or {})
+        return _parse(text, schema)
     whole = _loads(text)
-    values = whole if isinstance(whole, list) else [_parse(text, items)]
-    return [_typed(app_ctx, service, op, item, items, value) for value in values]
-
-
-def _branches(schema, key):
-    value = schema.get(key)
-    return value if isinstance(value, list) else []
-
-
-def _nullable(schema: Any) -> bool:
-    if not isinstance(schema, dict):
-        return False
-    kind = schema.get("type")
-    return (
-        schema.get("nullable") is True
-        or kind == "null"
-        or (isinstance(kind, list) and "null" in kind)
-        or any(_nullable(sub) for key in ("anyOf", "oneOf") for sub in _branches(schema, key))
-    )
+    return whole if isinstance(whole, list) else [_parse(text, _items(schema))]
 
 
 _NOT_JSON = object()
@@ -1061,9 +1026,7 @@ def _parse(text: str, schema: Any) -> Any:
         if kind != "string" and value is not _NOT_JSON and kind in types:
             return value
         return text
-    if not types:  # untyped: JSON when it is, else text
-        return text if value is _NOT_JSON else value
-    return None if value is _NOT_JSON else value
+    return text if value is _NOT_JSON else value
 
 
 def _loads(text: str) -> Any:
@@ -1074,89 +1037,9 @@ def _loads(text: str) -> Any:
         return _NOT_JSON
 
 
-def _typed(app_ctx, service, op, item: services.Input, schema: Any, value: Any):
-    types = _types(schema)
-    kind = _json_type(value)
-    if types and not (kind in types or (kind == "integer" and "number" in types)):
-        _input_error(
-            app_ctx,
-            service,
-            op,
-            f"{_option(item)} takes {_placeholder(schema)}",
-        )
-    enum = _enum(schema)
-    # JSON numbers are equal by value, 1 and 1.0, but true is not 1.
-    if enum and not any(
-        value == choice and isinstance(value, bool) == isinstance(choice, bool) for choice in enum
-    ):
-        _input_error(app_ctx, service, op, f"{_option(item)} takes {_placeholder(schema)}")
-    return value
-
-
 def _input_error(app_ctx, service, op, text: str) -> NoReturn:
     command = _service_command(app_ctx, service, "call", op.command, "--help")
     _usage(app_ctx, _line(text), help=f"`{command}` lists its inputs")
-
-
-def _types(schema: Any) -> set[str]:
-    """The JSON types a schema allows, without null."""
-    if not isinstance(schema, dict):
-        return set()
-    kind = schema.get("type")
-    kinds = kind if isinstance(kind, list) else [kind]
-    types = {t for t in kinds if isinstance(t, str)}
-    for key in ("anyOf", "oneOf", "allOf"):
-        for sub in _branches(schema, key):
-            types |= _types(sub)
-    if not types and isinstance(schema.get("enum"), list):
-        types = {_json_type(v) for v in schema["enum"]}
-    if not types and "const" in schema:
-        types = {_json_type(schema["const"])}
-    if not types and isinstance(schema.get("properties"), dict):
-        types = {"object"}
-    types.discard("null")
-    return types
-
-
-def _json_type(value: Any) -> str:
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, int):
-        return "integer"
-    if isinstance(value, float):
-        return "number"
-    if isinstance(value, list):
-        return "array"
-    return "string" if isinstance(value, str) else "null" if value is None else "object"
-
-
-def _enum(schema: Any) -> list:
-    if not isinstance(schema, dict):
-        return []
-    values = list(schema["enum"]) if isinstance(schema.get("enum"), list) else []
-    if "const" in schema:
-        values.append(schema["const"])
-    for key in ("anyOf", "oneOf"):
-        branches = _branches(schema, key)
-        if branches:
-            choices = [_enum(sub) for sub in branches]
-            if not all(choices):
-                return values
-            values.extend(value for branch in choices for value in branch)
-    return [v for v in values if v is not None]
-
-
-def _placeholder(schema: Any) -> str:
-    """How an input's value is written: its choices, TEXT, or JSON of its type."""
-    types = _types(schema)
-    if types == {"array"} and isinstance(schema, dict):
-        return _placeholder(schema.get("items") or {}) + "…"
-    choices = _enum(schema)
-    if choices:
-        return "|".join(_line(_cell(v)) for v in choices)
-    if "string" in types:
-        return "TEXT"
-    return "|".join(sorted(_line(t.upper()) for t in types)) or "JSON"
 
 
 # What is shown.
@@ -1201,9 +1084,8 @@ def _help(app_ctx: AppContext, service: services.Service, op: services.Operation
     reserved = {flag for param in ctx.command.params for flag in param.opts}
     rows = []
     needed = []  # the required inputs as flags, for the usage line
-    resolve = op._resolver()
     for item in op.inputs:
-        schema = resolve(item.schema)
+        schema = op._schemas[item.name]
         schema = schema if isinstance(schema, dict) else {}
         default = schema.get("const", schema.get("default"))
         flag = _option(item)
@@ -1219,13 +1101,20 @@ def _help(app_ctx: AppContext, service: services.Service, op: services.Operation
         )
         if item.must_supply and not flag.startswith("--inputs"):
             needed.append(flag if takes_file or not value else f"{flag} {value}")
+        examples = schema.get("examples")
+        example = schema.get(
+            "example", examples[0] if isinstance(examples, list) and examples else ""
+        )
         rows.append(
             [
-                _line(flag),
-                value,
-                "yes" if item.required and default is None else "",
-                "" if default is None else _line(_cell(default)),
-                _short(item.description or _line(_cell(schema.get("example") or ""))),
+                _short(cell)
+                for cell in (
+                    flag,
+                    value,
+                    "yes" if item.required and default is None else "",
+                    "" if default is None else _cell(default),
+                    item.description or _cell(example),
+                )
             ]
         )
     command = _service_command(app_ctx, service, "call", op.command)
@@ -1278,11 +1167,10 @@ def _show_response(
     cleanup: Optional[contextlib.ExitStack],
     *,
     signed: Optional[str],
-    sink: Optional[_Sink] = None,
 ) -> None:
     """Show a response; under --json always as ``{status, content_type, signed, ...}``
-    with its ``body`` (JSON), ``text``, or the file it went ``out`` to. ``sink`` is
-    where its body already went."""
+    with its ``body`` (JSON), ``text``, or the file it went ``out`` to, which is
+    ``staged`` until it is whole."""
     output = app_ctx.output
     about = {
         "status": response.status,
@@ -1291,13 +1179,8 @@ def _show_response(
     }
     if not response.ok:
         _http_error(app_ctx, service, response, about, open_to_all=op.auth == "open")
-    if sink is not None and isinstance(sink.target, _Echo):
-        typer.echo()
-        return
     if out is not None and str(out) == "-":
         return
-    size = sink.written if sink is not None else len(response.content)
-    parsed = _parsed(response) if out is None and sink is None else _NOT_JSON
     if staged is not None and out is not None and cleanup is not None:
         path = Path(staged.name)
         try:
@@ -1320,21 +1203,9 @@ def _show_response(
                 help=f"the response was saved to {path}",
             )
             raise typer.Exit(1) from None
-    elif sink is not None and sink.temporary is not None:
-        if sink.written:
-            try:
-                sink.close()
-            except OSError as error:
-                output.error(
-                    f"cannot write to {sink.temporary}: {error}",
-                    data={"code": "output", "out": str(sink.temporary)},
-                    help=f"the response was saved to {sink.temporary}; it may be incomplete",
-                )
-                raise typer.Exit(1) from None
-            out = sink.temporary
-        else:  # nothing came, as from a 204
-            sink.discard()
+    parsed = _parsed(response) if out is None else _NOT_JSON
     if out is not None:
+        size = out.stat().st_size
         output.detail(
             "response",
             {"out": str(out), "bytes": size, "content type": _line(response.content_type)},
@@ -1382,49 +1253,6 @@ def _is_stream(response: services.Response) -> bool:
     return response.content_type in _STREAMS
 
 
-def _suffix(response: services.Response) -> str:
-    return mimetypes.guess_extension(response.content_type) or ".bin"
-
-
-class _Sink:
-    """Where a body goes, as it arrives or once it is read, counting what it wrote."""
-
-    def __init__(self, target: IO[bytes], temporary: Optional[Path] = None):
-        self.target = target
-        self.temporary = temporary  # the file btcli made for it, if it made one
-        self.written = 0
-
-    def write(self, data: bytes) -> int:
-        count = self.target.write(data)
-        self.written += count
-        return count
-
-    def flush(self) -> None:
-        self.target.flush()
-
-    def close(self) -> None:
-        if self.temporary is not None:
-            self.target.close()
-
-    def discard(self) -> None:
-        if self.temporary is not None:
-            with contextlib.suppress(OSError):  # as a write that failed, already reported
-                self.target.close()
-            self.temporary.unlink(missing_ok=True)
-
-
-class _Kept(io.BytesIO):
-    """A stream of events kept whole for --json, as large as a response may be."""
-
-    def write(self, data) -> int:
-        if self.tell() + len(data) > services.MAX_RESPONSE_BYTES:
-            raise services.ServiceError(
-                f"the response is over {services.MAX_RESPONSE_BYTES >> 20} MiB",
-                code="limit_exceeded",
-            )
-        return super().write(data)
-
-
 class _Echo:
     """A stream of events printed as it arrives, without the controls a terminal acts on."""
 
@@ -1442,27 +1270,35 @@ class _Echo:
         sys.stdout.flush()
 
 
-def _temporary(suffix: str):
-    return tempfile.NamedTemporaryFile(prefix="btcli-service-", suffix=suffix, delete=False)
-
-
-def _save_response(response: services.Response) -> Path:
-    with _temporary(_suffix(response)) as file:
+def _save_response(output: Output, response: services.Response) -> Path:
+    """A response in a file btcli makes for it. None is left when it cannot be written,
+    and one that cannot be closed is reported where it is."""
+    suffix = mimetypes.guess_extension(response.content_type) or ".bin"
+    with tempfile.NamedTemporaryFile(prefix="btcli-service-", suffix=suffix, delete=False) as file:
         path = Path(file.name)
         try:
             file.write(response.content)
-            file.flush()
         except OSError:
-            file.close()
+            with contextlib.suppress(OSError):  # as the write that failed
+                file.close()
             path.unlink(missing_ok=True)
             raise
+        try:
+            file.close()
+        except OSError as error:
+            output.error(
+                f"cannot write to {path}: {error}",
+                data={"code": "output", "out": str(path)},
+                help=f"the response was saved to {path}; it may be incomplete",
+            )
+            raise typer.Exit(1) from None
     return path
 
 
 def _recover_response(
     output, response: services.Response, target: str, error: Exception
 ) -> NoReturn:
-    backup = _save_response(response)
+    backup = _save_response(output, response)
     output.error(
         f"cannot write to {target}: {error}",
         data={"code": "output", "out": str(backup)},
@@ -1472,9 +1308,10 @@ def _recover_response(
 
 
 def _is_text(response: services.Response) -> bool:
-    kind = response.content_type
-    if kind:
-        return kind.startswith("text/") or kind.endswith(("json", "xml", "javascript"))
+    """Whether an error's body can be shown: by its content type, or, without one, as
+    it reads."""
+    if response.content_type:
+        return services._is_text(response.content_type)
     try:
         text = response.content.decode("utf-8")
     except UnicodeDecodeError:
@@ -1501,8 +1338,10 @@ def _render(output: Output, title: str, value: Any) -> None:
             )
         ):
             columns = [str(key) for key in first]
-            output.columns(title, columns, [[_cell(row[key]) for key in columns] for row in value])
-            return
+            rows = [[_cell(row[key]) for key in columns] for row in value]
+            if all(len(cell) <= MAX_CELL for row in (columns, *rows) for cell in row):
+                output.columns(title, columns, rows)
+                return
     typer.echo(_yaml(value) if isinstance(value, (dict, list)) else _plain(_cell(value)))
 
 
@@ -1515,12 +1354,7 @@ def _yaml(value: Any) -> str:
         # Values are plain already; a key keeps its characters, escaped, so that two
         # keys stay two.
         if not scalar.replace("\n", "").replace("\t", "").isprintable():
-            scalar = "".join(
-                ch.encode("unicode_escape").decode()
-                if ch not in "\n\t" and unicodedata.category(ch)[0] == "C"
-                else ch
-                for ch in scalar
-            )
+            scalar = _escaped(scalar, "\n\t")
         style = "|" if "\n" in scalar else None
         return dumper.represent_scalar("tag:yaml.org,2002:str", scalar, style=style)
 
@@ -1530,6 +1364,28 @@ def _yaml(value: Any) -> str:
         _plain(value), Dumper=dumper, allow_unicode=True, sort_keys=False, width=1 << 30
     )
     return text.rstrip("\n")
+
+
+def _shown(value: Any) -> Any:
+    """``value`` as a terminal shows it: plain, and a key's hidden characters escaped,
+    so that two keys stay two."""
+    if isinstance(value, dict):
+        return {_escaped(str(key)): _shown(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_shown(item) for item in value]
+    return _plain(value)
+
+
+def _escaped(text: str, keep: str = "") -> str:
+    """``text`` with its control and format characters, but those of ``keep``, escaped."""
+    if text.isprintable():
+        return text
+    return "".join(
+        ch.encode("unicode_escape").decode()
+        if ch not in keep and unicodedata.category(ch)[0] == "C"
+        else ch
+        for ch in text
+    )
 
 
 def _flat_record(record: dict[str, Any]) -> bool:
@@ -1564,7 +1420,7 @@ def _http_error(
     help = None
     if open_to_all:
         pass
-    elif response.status in (401, 402, 403) and not about["signed"]:
+    elif response.status in (401, 402, 403) and not about["signed"] and service.signable:
         help = "sign it with your hotkey: name it with -w and -H, without --unsigned"
     elif response.status == 402:
         help = _pay_help(app_ctx, service)
@@ -1659,7 +1515,7 @@ def _link(value: Any) -> Optional[str]:
     return value if isinstance(value, str) and value.startswith("https://") else None
 
 
-def _short(text: str, width: int = 80) -> str:
+def _short(text: str, width: int = MAX_CELL) -> str:
     """``text`` on one line, cut to ``width``: table cells never wrap."""
     line = _line(text)
     return line if len(line) <= width else line[: width - 1] + "…"
@@ -1668,9 +1524,3 @@ def _short(text: str, width: int = 80) -> str:
 def _fields(fields: dict[str, Any]) -> dict[str, str]:
     """``fields`` on one line each, without the empty ones."""
     return {key: _line(value) for key, value in fields.items() if value}
-
-
-def _line(value: Any) -> str:
-    """``value`` as one line of text a terminal shows as it is: the service writes it,
-    and a newline would pass for another row, a control character for a command."""
-    return " ".join(_plain(str(value)).split())

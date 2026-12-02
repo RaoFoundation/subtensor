@@ -121,7 +121,7 @@ class Substrate(Protocol):
         ...
 
     async def chain_type(self) -> str:
-        """The node's chain type: ``Live``, ``Development``, ``Local`` or a custom name."""
+        """The node's chain type: ``Live``, ``Development``, ``Local`` or ``Custom``."""
         ...
 
     async def block_number(self) -> int:
@@ -481,7 +481,7 @@ class RpcSubstrate:
 
     async def chain_type(self) -> str:
         kind = await self._read(lambda raw: raw.rpc_request("system_chainType"))
-        return kind.get("Custom", "") if isinstance(kind, dict) else str(kind)
+        return kind if isinstance(kind, str) else "Custom"
 
     async def block_number(self) -> int:
         return await self._read(lambda raw: raw.get_block_number(None))
