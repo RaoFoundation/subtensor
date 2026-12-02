@@ -343,6 +343,10 @@ fn a_subnet_is_dissolving_from_its_flag_to_the_end_of_its_cleanup() {
         assert!(!SubtensorModule::lending_is_dissolving(netuid));
         // The cleanup leaves no trace of a settlement the subnet never had.
         assert!(!DissolutionSettlementProgress::<Test>::contains_key(netuid));
+        assert_eq!(
+            DissolutionSettlementOwed::<Test>::iter_prefix(netuid).count(),
+            0
+        );
     });
 }
 

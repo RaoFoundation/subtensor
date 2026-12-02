@@ -11,12 +11,14 @@
 
 use frame_support::{
     assert_ok,
+    traits::Hooks,
     weights::{Weight, WeightMeter},
 };
 use pallet_subtensor::{
-    DissolutionSettlementProgress, NetworkRegisteredAt, NetworkRegistrationStartBlock,
-    SubnetMovingPrice, SubnetOwner, SubnetOwnerCutAccrued, SubnetProtocolAlpha,
-    TaoInRefundDeploymentBlock, subnets::dissolution::DissolveCleanupStatus,
+    CurrentDissolveCleanupStatus, DissolutionSettlementOwed, DissolutionSettlementProgress,
+    NetworkRegisteredAt, NetworkRegistrationStartBlock, SubnetMovingPrice, SubnetOwner,
+    SubnetOwnerCutAccrued, SubnetProtocolAlpha, TaoInRefundDeploymentBlock,
+    subnets::dissolution::{DissolveCleanupPhase, DissolveCleanupStatus},
 };
 use sp_core::U256;
 use substrate_fixed::types::U64F64;
@@ -848,8 +850,9 @@ fn transfers_to(who: &U256) -> Vec<u64> {
 
 // The shorts' payments add no transfer to the chunk that pays the stakers: each coldkey gets
 // its pot share and its share of the payments in the one transfer the walk reserves for it.
-// The chunk takes from its meter what the payments do add, the progress entry, before it
-// accepts a staker. The lookup of the settled total is charged in both cases.
+// The chunk takes from its meter what the payments do add, before it accepts a staker: the
+// stakers' part of the alpha total (up to four reads) and the progress entry (one read, one
+// write). The lookup of the settled total is charged in both cases.
 #[test]
 fn the_shorts_payments_ride_on_the_pot_transfer_of_each_coldkey() {
     let run = |forget_lending: bool| {
@@ -875,7 +878,7 @@ fn the_shorts_payments_ride_on_the_pot_transfer_of_each_coldkey() {
     let db = <Test as frame_system::Config>::DbWeight::get();
     let (with_lending, paid_with) = run(false);
     let (without, paid_without) = run(true);
-    assert_eq!(with_lending, without + db.reads_writes(1, 1));
+    assert_eq!(with_lending, without + db.reads_writes(5, 1));
     for (with, without) in paid_with.iter().zip(&paid_without) {
         // One transfer per coldkey in both cases, and a larger one with the payments.
         assert_eq!((with.len(), without.len()), (1, 1));
@@ -891,7 +894,12 @@ fn a_chunk_that_cannot_budget_the_settlement_payout_does_nothing() {
         let (netuid, stakers, mut status) = ready_to_pay_stakers(false);
         let before: Vec<u64> = stakers.iter().map(balance).collect();
         let db = <Test as frame_system::Config>::DbWeight::get();
-        for limit in [Weight::zero(), db.reads(1), db.reads_writes(2, 0)] {
+        for limit in [
+            Weight::zero(),
+            db.reads(1),
+            db.reads_writes(2, 0),
+            db.reads_writes(5, 1),
+        ] {
             let mut meter = WeightMeter::with_limit(limit);
             let (done, cursor) = SubtensorModule::destroy_alpha_in_out_stakes_settle_stakes(
                 netuid,
@@ -1007,14 +1015,15 @@ fn a_pot_share_below_the_existential_deposit_travels_with_the_settlement_share()
     );
 }
 
-// The shorts' payments never cause a transfer the walk did not reserve. A staker whose pot
-// share is zero gets its share of the payments if the meter reserved its transfer, and not
-// if the walk let it in after the meter ran out; that share is recycled with the subnet
-// account.
+// The shorts' payments never cause a transfer the walk did not reserve, and a lack of weight
+// never drops a share. A staker whose pot share is zero gets its share of the payments in
+// the walk if the meter reserved its transfer. If the walk let it in after the meter ran
+// out, the share waits in `DissolutionSettlementOwed`, and the last step of the stake cleanup
+// pays it within its own meter. Each staker is paid the same amount either way, exactly once.
 #[test]
-fn a_staker_with_no_pot_share_is_paid_only_on_a_reserved_transfer() {
+fn a_staker_with_no_pot_share_is_paid_later_when_its_transfer_was_not_reserved() {
     let run = |limit: Option<Weight>| {
-        let mut out = (Vec::new(), 0u64, 0u64);
+        let mut out = (Vec::new(), Vec::new(), 0u64, 0u64);
         new_test_ext().execute_with(|| {
             let (netuid, stakers, mut status) = ready_to_pay_stakers(false);
             // No pot: no staker has a pot share.
@@ -1039,28 +1048,153 @@ fn a_staker_with_no_pot_share_is_paid_only_on_a_reserved_transfer() {
                 meter = limit.map_or_else(WeightMeter::new, WeightMeter::with_limit);
             }
             let settled = DissolvingSubnets::<Test>::get(netuid).unwrap().settled_tao;
-            let (paid_out, _) = DissolutionSettlementProgress::<Test>::get(netuid);
-            let gains = stakers
+            let gains = |before: &[u64]| -> Vec<u64> {
+                stakers
+                    .iter()
+                    .zip(before)
+                    .map(|(who, before)| balance(who) - before)
+                    .collect()
+            };
+            let in_the_walk = gains(&before);
+            let owed: Vec<u64> = stakers
                 .iter()
-                .zip(before)
-                .map(|(who, before)| balance(who) - before)
+                .map(|who| DissolutionSettlementOwed::<Test>::get(netuid, who))
                 .collect();
-            out = (gains, paid_out, settled);
+            // What the walk paid and what waits are the whole of each share.
+            let (paid_out, _) = DissolutionSettlementProgress::<Test>::get(netuid);
+            assert_eq!(in_the_walk.iter().sum::<u64>(), paid_out);
+            assert!(settled - paid_out - owed.iter().sum::<u64>() <= 3);
+
+            // The last step of the stake cleanup pays the shares that waited, one transfer
+            // each, and only as far as its meter goes.
+            let db = <Test as frame_system::Config>::DbWeight::get();
+            let one = db.reads_writes(13, 5);
+            let waiting = owed.iter().filter(|share| **share > 0).count() as u64;
+            if waiting > 0 {
+                // A meter with no room for one transfer pays nothing and keeps every entry.
+                let mut tight = WeightMeter::with_limit(one.saturating_sub(db.reads(1)));
+                assert!(!SubtensorModule::pay_deferred_settlement_shares(
+                    netuid, &mut tight
+                ));
+                assert_eq!(tight.consumed(), Weight::zero());
+                assert_eq!(gains(&before), in_the_walk);
+                // A meter with room for one pays one and reports that more are left.
+                let mut single = WeightMeter::with_limit(one);
+                assert!(!SubtensorModule::pay_deferred_settlement_shares(
+                    netuid,
+                    &mut single
+                ));
+                assert_eq!(single.consumed(), one);
+                assert_eq!(
+                    DissolutionSettlementOwed::<Test>::iter_prefix(netuid).count() as u64,
+                    waiting - 1
+                );
+            }
+            let mut meter = WeightMeter::new();
+            assert!(SubtensorModule::pay_deferred_settlement_shares(
+                netuid, &mut meter
+            ));
+            assert_eq!(
+                meter.consumed(),
+                one.saturating_mul(waiting.saturating_sub(1)) + db.reads(1)
+            );
+            assert_eq!(
+                DissolutionSettlementOwed::<Test>::iter_prefix(netuid).count(),
+                0
+            );
+            // A second call finds nothing and pays nothing.
+            let paid_before = gains(&before);
+            assert!(SubtensorModule::pay_deferred_settlement_shares(
+                netuid,
+                &mut WeightMeter::new()
+            ));
+            assert_eq!(gains(&before), paid_before);
+            let (paid_out, _) = DissolutionSettlementProgress::<Test>::get(netuid);
+            out = (gains(&before), owed, paid_out, settled);
         });
         out
     };
-    // With room for every transfer, every staker is paid its share.
-    let (gains, paid_out, settled) = run(None);
+    // With room for every transfer, every staker is paid its share in the walk.
+    let (gains, owed, paid_out, settled) = run(None);
     assert!(gains.iter().all(|gain| *gain > 0));
+    assert_eq!(owed, vec![0, 0, 0]);
     assert_eq!(gains.iter().sum::<u64>(), paid_out);
     assert!(settled - paid_out <= 3);
     // With a meter that takes the walk's reads of one staker and no transfer, each staker
-    // is let in after the meter ran out: no transfer runs and nothing is paid.
+    // is let in after the meter ran out: the walk makes no transfer, and every share waits.
     let db = <Test as frame_system::Config>::DbWeight::get();
-    let (gains, paid_out, settled) = run(Some(db.reads_writes(8, 1)));
-    assert_eq!(gains, vec![0, 0, 0]);
-    assert_eq!(paid_out, 0);
-    assert!(settled > 0);
+    let (delayed, owed, paid_delayed, _) = run(Some(db.reads_writes(12, 2)));
+    assert_eq!(owed, gains);
+    // Every staker ends with the amount the roomy walk paid it.
+    assert_eq!(delayed, gains);
+    assert_eq!(paid_delayed, paid_out);
+}
+
+// The whole cleanup, with the staker walk and the step after it on meters that fit one
+// transfer or none: the stakers of a subnet with no pot are still paid every rao of what the
+// shorts paid, over more steps.
+#[test]
+fn a_cleanup_on_a_tight_meter_pays_the_settlement_in_full() {
+    let run = |tight: bool| {
+        let mut out = (Vec::new(), 0u64, 0usize);
+        new_test_ext().execute_with(|| {
+            // The cleanup is at the staker walk: the shorts are settled and the alpha total
+            // is counted.
+            let (netuid, stakers, mut status) = ready_to_pay_stakers(false);
+            status.set_phase(DissolveCleanupPhase::AlphaInOutStakesSettleStakes);
+            CurrentDissolveCleanupStatus::<Test>::put(status);
+            let settled = DissolvingSubnets::<Test>::get(netuid).unwrap().settled_tao;
+            // No pot: the stakers' only payout is what the shorts paid.
+            pallet_subtensor::SubnetTAO::<Test>::insert(netuid, TaoBalance::from(0));
+            let before: Vec<u64> = stakers.iter().map(balance).collect();
+            let db = <Test as frame_system::Config>::DbWeight::get();
+            let roomy = Weight::from_parts(u64::MAX, u64::MAX);
+            let waiting = || DissolutionSettlementOwed::<Test>::iter_prefix(netuid).count();
+            let mut most_waiting = 0usize;
+            let mut steps = 0u32;
+            while cleanup_pending(netuid) {
+                steps += 1;
+                assert!(steps < 512, "the cleanup stalled");
+                let phase = CurrentDissolveCleanupStatus::<Test>::get().map(|status| status.phase);
+                let limit = match phase {
+                    // The walk: the reads of one staker and no transfer. The two reads on
+                    // top are the ones the idle hook takes for itself.
+                    Some(DissolveCleanupPhase::AlphaInOutStakesSettleStakes) if tight => {
+                        db.reads_writes(14, 2)
+                    }
+                    // The step that pays the shares that waited: one transfer a block
+                    // while any waits, then the room its own work needs.
+                    Some(DissolveCleanupPhase::AlphaInOutStakes) if tight && waiting() > 0 => {
+                        db.reads_writes(15, 5)
+                    }
+                    _ => roomy,
+                };
+                SubtensorModule::on_idle(System::block_number(), limit);
+                most_waiting = most_waiting.max(waiting());
+                System::set_block_number(System::block_number() + 1);
+            }
+            assert_eq!(waiting(), 0);
+            assert!(!DissolutionSettlementProgress::<Test>::contains_key(netuid));
+            out = (
+                stakers
+                    .iter()
+                    .zip(before)
+                    .map(|(who, before)| balance(who) - before)
+                    .collect(),
+                settled,
+                most_waiting,
+            );
+        });
+        out
+    };
+    let (roomy, settled, waited) = run(false);
+    assert_eq!(waited, 0);
+    assert!(roomy.iter().all(|gain| *gain > 0));
+    assert!(settled - roomy.iter().sum::<u64>() <= 3);
+    // On the tight meters every share waited, and every staker is paid the same amount.
+    let (tight, _, waited) = run(true);
+    assert_eq!(waited, 3);
+    assert_eq!(tight, roomy);
 }
 
 #[test]
