@@ -1087,5 +1087,7 @@ mod events {
             /// Authorized account, or `None` after revocation.
             delegate: Option<T::AccountId>,
         },
+        /// The time constant of the slow price `S` was set, in blocks.
+        SlowPriceTimeConstantSet(u64),
     }
 }

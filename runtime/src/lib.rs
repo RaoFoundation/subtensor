@@ -1873,6 +1873,11 @@ type Migrations = (
     // try-runtime compares the complete result with a pre-upgrade snapshot and checks the
     // one-shot marker.
     pallet_subtensor::migrations::migrate_subnet_state::subnet_state::Migration<Runtime>,
+    // Spec 501: seed the slow price S of every live subnet from its moving price and store
+    // the default time constant. Only lending reads S. One-shot, guarded by HasMigrationRun;
+    // try-runtime checks every seed. The lending pallet writes its launch parameters, with
+    // shorting off, in its own `on_runtime_upgrade`.
+    pallet_subtensor::migrations::migrate_seed_slow_price::seed_slow_price::Migration<Runtime>,
 );
 
 // Unchecked extrinsic type as expected by this runtime.

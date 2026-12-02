@@ -7,6 +7,7 @@ pub mod leasing;
 pub mod mechanism;
 pub mod registration;
 pub mod serving;
+pub mod slow_price;
 pub mod subnet;
 pub mod symbols;
 pub mod tao_usd_price;

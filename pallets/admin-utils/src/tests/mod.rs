@@ -5085,3 +5085,36 @@ fn test_sudo_set_subnet_gamma_emission_whitelisted() {
         );
     });
 }
+
+#[test]
+fn test_sudo_set_slow_price_time_constant() {
+    new_test_ext().execute_with(|| {
+        frame_system::Pallet::<Test>::set_block_number(1);
+        assert_eq!(SlowPriceTimeConstant::<Test>::get(), 50_400);
+        // Root only.
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_slow_price_time_constant(origin, 100_000),
+                DispatchError::BadOrigin
+            );
+        }
+        // The bounds: 7,200 to 648,000 blocks (1 to 90 days).
+        for blocks in [0, 1, 7_199, 648_001, u64::MAX] {
+            assert_noop!(
+                AdminUtils::sudo_set_slow_price_time_constant(RuntimeOrigin::root(), blocks),
+                Error::<Test>::InvalidValue
+            );
+        }
+        assert_eq!(SlowPriceTimeConstant::<Test>::get(), 50_400);
+        for blocks in [7_200, 648_000, 100_000] {
+            assert_ok!(AdminUtils::sudo_set_slow_price_time_constant(
+                RuntimeOrigin::root(),
+                blocks
+            ));
+            assert_eq!(SlowPriceTimeConstant::<Test>::get(), blocks);
+            frame_system::Pallet::<Test>::assert_last_event(RuntimeEvent::SubtensorModule(
+                Event::SlowPriceTimeConstantSet(blocks),
+            ));
+        }
+    });
+}
