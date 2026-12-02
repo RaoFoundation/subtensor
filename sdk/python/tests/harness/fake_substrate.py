@@ -29,7 +29,7 @@ from typing import Any, AsyncIterator, Optional
 
 from bittensor._transport import codec as codec_mod
 from bittensor._transport.contract import HashedSigningSnapshot, MultisigAccount
-from bittensor._transport.errors import StorageFunctionNotFound
+from bittensor._transport.errors import RuntimeApiNotFound, StorageFunctionNotFound
 from bittensor.balance import Balance
 from bittensor.result import ExtrinsicResult
 from bittensor.settings import DEFAULT_ERA_PERIOD
@@ -174,6 +174,9 @@ class FakeSubstrate:
         self._constants: dict[tuple[str, str], Any] = dict(DEFAULT_CONSTANTS)
         # (api, method) -> value, or callable(params) -> value
         self._runtime: dict[tuple[str, str], Any] = dict(DEFAULT_RUNTIME)
+        # Default fixtures model a runtime from before this method; seeding
+        # it opts into a runtime that has it.
+        self.missing_runtime = {("SubnetInfoRuntimeApi", "get_subnet_emission_weights_v2")}
 
         self.fee = Balance.from_rao(124_414)
         self.weight = {"ref_time": 1_000_000, "proof_size": 3_593}
@@ -350,6 +353,8 @@ class FakeSubstrate:
     async def runtime_call(
         self, api: str, method: str, params: list, block_hash: Optional[str] = None
     ) -> Any:
+        if (api, method) not in self._runtime and (api, method) in self.missing_runtime:
+            raise RuntimeApiNotFound(f"{api}.{method}")
         value = self._runtime.get((api, method))
         return value(params) if callable(value) else value
 

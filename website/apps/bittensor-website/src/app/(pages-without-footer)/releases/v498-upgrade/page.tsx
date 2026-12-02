@@ -103,6 +103,16 @@ export default function Page() {
             the new commitment’s reveal window. The old commitment cannot be revealed.
           </p>
         </section>
+        <section className={styles.section} id='emission-weights-api'>
+          <h2 className={styles.subtitle}>Emission weights runtime API</h2>
+          <p>
+            <code>SubnetInfoRuntimeApi</code> moves to version 4 with{' '}
+            <code>get_subnet_emission_weights_v2</code>, which adds a subnet’s gamma shares to what{' '}
+            <code>get_subnet_emission_weights</code> returns. The older method is still served and
+            is now deprecated. The Python SDK reads the split through the new one, with the same
+            result.
+          </p>
+        </section>
         <section className={styles.section} id='python-sdk'>
           <h2 className={styles.subtitle}>Python SDK 11.3.8</h2>
           <p>

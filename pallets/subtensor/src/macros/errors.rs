@@ -423,13 +423,13 @@ mod errors {
         /// each uid names the slot the matching value sets.
         EmissionWeightsLengthMismatch,
         /// `set_subnet_emission_weights`: valid slots are 0 burn, 1 recycle, 2 owner,
-        /// 3 validator, 4 miner. Higher (gamma) slots are reserved and not yet settable.
+        /// 3 validator, 4 miner. Gamma shares are set with `set_subnet_emission_weights_v2`.
         EmissionWeightIndexOutOfRange,
         /// `set_subnet_emission_weights`: each slot may appear at most once per call.
         EmissionWeightIndexDuplicated,
-        /// `set_subnet_emission_weights`: after merging with the current vector the five
-        /// slots must sum to exactly one (`u64::MAX` parts). Renormalize before resubmitting;
-        /// `btcli subnets emission set-value` does this automatically.
+        /// The five slots and the gamma shares must sum to exactly one (`u64::MAX` parts): the
+        /// merged vector and the subnet's shares for `set_subnet_emission_weights`, the split
+        /// given for `_v2`. `btcli subnets emission set-value` renormalizes before submitting.
         EmissionWeightsDoNotSumToOne,
         /// Deprecated: burn may be non-zero; the combined burn+recycle cap is
         /// [`Error::BurnRecycleEmissionAboveMaximum`]. Kept so SCALE error indices stay stable.
