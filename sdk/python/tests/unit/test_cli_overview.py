@@ -512,3 +512,27 @@ def test_registrations_command_is_unchanged(seeded):
     by_wallet = {row["wallet"]: row["hotkeys"][0]["registrations"] for row in rows}
     assert by_wallet[_WALLET] == [{"netuid": 1, "uid": 3}, {"netuid": 5, "uid": 0}]
     assert by_wallet[_SECOND] == [{"netuid": 5, "uid": 1}]
+
+
+def test_overview_keeps_multiline_and_control_subnet_names_inside_cells(seeded, monkeypatch):
+    """On-chain subnet names with newlines, ANSI escapes, or bidi overrides
+    must stay on one row without breaking table boundaries, while ordinary
+    Unicode names render intact."""
+    monkeypatch.setattr(
+        "bittensor.config.load_subnet_names",
+        lambda _network: {
+            1: "Evil\n99\r\x1b[31m\u2028\u202eSpoof",
+            5: "Café 日本語",
+        },
+    )
+    result = invoke("overview")
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    data_rows = [line for line in lines if " default " in line]
+    assert len(data_rows) == 2
+    first, second = data_rows
+    assert "1 (Evil\\n99\\r\\x1b[31m\\u2028\\u202eSpoof)" in first
+    assert "\x1b" not in first
+    assert "\u202e" not in first
+    assert "5 (Café 日本語)" in second
+    assert not any(line.lstrip().startswith("99") for line in lines)
