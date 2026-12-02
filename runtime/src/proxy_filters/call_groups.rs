@@ -879,6 +879,10 @@ call_filter_group!(
         RuntimeCall::Rails(RailsCall::defer_outbound),
         RuntimeCall::Rails(RailsCall::set_max_order_slots),
         RuntimeCall::Rails(RailsCall::grant_slots),
+        RuntimeCall::Rails(RailsCall::set_bridge_limits),
+        RuntimeCall::Rails(RailsCall::set_bridge_netuid_limit),
+        RuntimeCall::Rails(RailsCall::send_bridge_limits),
+        RuntimeCall::Rails(RailsCall::bridge_lock_gamma),
     ]
 );
 

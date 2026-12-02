@@ -9,11 +9,11 @@
 use fp_evm::Context;
 use frame_support::{BoundedVec, assert_noop, assert_ok, traits::PalletInfoAccess};
 use node_subtensor_runtime::{
-    Balances, BuildStorage, CanonicalPool, EXISTENTIAL_DEPOSIT, Rails, Runtime,
+    Balances, BuildStorage, CanonicalPool, EXISTENTIAL_DEPOSIT, Rails, Runtime, RuntimeEvent,
     RuntimeGenesisConfig, RuntimeOrigin, SubtensorModule, System, Tusd,
 };
 use pallet_evm::{AddressMapping, PrecompileSet};
-use pallet_rails::{Destination, Order, SpokeAsset};
+use pallet_rails::{Destination, Message, Order, SpokeAsset};
 use precompile_utils::{
     prelude::UnboundedBytes, solidity::encode_with_selector, testing::MockHandle,
 };
@@ -23,8 +23,8 @@ use subtensor_precompiles::{PrecompileExt, Precompiles, RailsPrecompile, rails_w
 #[cfg(feature = "runtime-benchmarks")]
 use subtensor_runtime_common::rails::RailsStaking;
 use subtensor_runtime_common::{
-    AlphaBalance, NetUid, TaoBalance, TusdBalance,
-    rails::{OriginChain, Payer, StableAsset},
+    AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance,
+    rails::{ChainLimits, OriginChain, Payer, SpenderKind, StableAsset},
 };
 use subtensor_swap_interface::SwapHandler;
 
@@ -32,6 +32,7 @@ type AccountId = <Runtime as frame_system::Config>::AccountId;
 
 const UNIT: u64 = 1_000_000_000;
 const BASE: u32 = 8453;
+const BASE_CHAIN: OriginChain = OriginChain::Evm(8453);
 const NETUID: u16 = 1;
 /// A tenth of what a block has.
 const GAS_LIMIT: u64 = 7_500_000;
@@ -46,6 +47,14 @@ fn gateway() -> H160 {
 
 fn wallet() -> H160 {
     H160::repeat_byte(0xBB)
+}
+
+/// The payer that `address` is on Base.
+fn on_base(address: H160) -> Payer<AccountId> {
+    Payer::Evm {
+        chain_id: 8453,
+        address,
+    }
 }
 
 fn account(seed: u8) -> AccountId {
@@ -93,6 +102,14 @@ fn rails_ext() -> sp_io::TestExternalities {
             1,
         ));
         assert_ok!(Tusd::set_bridge_enabled(RuntimeOrigin::root(), BASE, true));
+        // Limits that these tests do not reach, unless they set their own: the pool below
+        // is funded through the bridge. The hub does not serve the bridge yet, so the
+        // change queues no message.
+        assert_ok!(Rails::set_bridge_limits(
+            RuntimeOrigin::root(),
+            BASE_CHAIN,
+            limits(u64::MAX / 4 / UNIT, 1_000_000, 1_000_000, 1_000_000)
+        ));
         // The gateway's account exists, and holds nothing to pay the transport with.
         fund(&mapped(gateway()), EXISTENTIAL_DEPOSIT);
         assert_ok!(Rails::set_gateway(
@@ -187,6 +204,17 @@ fn rails_ext() -> sp_io::TestExternalities {
         ));
     });
     ext
+}
+
+/// Limits in whole dollars.
+fn limits(escrow_cap: u64, per_message: u64, chain_hourly: u64, netuid_hourly: u64) -> ChainLimits {
+    ChainLimits {
+        escrow_cap: (escrow_cap * UNIT).into(),
+        per_message: (per_message * UNIT).into(),
+        chain_hourly: (chain_hourly * UNIT).into(),
+        netuid_hourly: (netuid_hourly * UNIT).into(),
+        min_deposit: 0.into(),
+    }
 }
 
 fn order(nonce: u64, amount: u64, destination: Destination<AccountId>) -> Order<AccountId> {
@@ -311,12 +339,301 @@ fn an_order_for_credits_spends_gamma_for_the_address() {
             u64::from(pallet_subtensor::GammaSpentByPayer::<Runtime>::get((
                 netuid,
                 account(0x5E),
-                Payer::Evm(wallet()),
+                on_base(wallet()),
             ))),
             gamma
         );
         assert!(gas < GAS_LIMIT, "{gas}");
         assert_ok!(Rails::do_try_state());
+    });
+}
+
+/// A deposit of the stablecoin for credits at the service, for the wallet.
+fn credits() -> Destination<AccountId> {
+    Destination::Credits {
+        netuid: NetUid::from(NETUID),
+        service: account(0x5E),
+        beneficiary: wallet(),
+    }
+}
+
+/// What the wallet has spent at the service, by the payer total of the staking pallet.
+fn credit() -> u64 {
+    pallet_subtensor::GammaSpentByPayer::<Runtime>::get((
+        NetUid::from(NETUID),
+        account(0x5E),
+        on_base(wallet()),
+    ))
+    .into()
+}
+
+/// The gateway takes every message that waits for Base out of the queue, as it does once
+/// the transport has them. Returns the messages.
+fn send_what_waits() -> Vec<Message> {
+    let mut sent = Vec::new();
+    while let Some((_, _, outbound)) = Rails::next_outbound(BASE) {
+        assert_ok!(Rails::ack_outbound(
+            RuntimeOrigin::signed(mapped(gateway())),
+            BASE,
+            outbound.nonce,
+            0.into()
+        ));
+        sent.push(outbound.message);
+    }
+    sent
+}
+
+/// Whether any gamma rests on the subnet: in a deposit at a hotkey, or as a balance.
+fn gamma_rests() -> bool {
+    let netuid = NetUid::from(NETUID);
+    pallet_subtensor::GammaDeposits::<Runtime>::iter_prefix(netuid)
+        .next()
+        .is_some()
+        || pallet_subtensor::GammaBalances::<Runtime>::iter_prefix(netuid)
+            .next()
+            .is_some()
+}
+
+#[test]
+fn a_deposit_becomes_credit_for_the_address_in_one_dispatch() {
+    rails_ext().execute_with(|| {
+        let netuid = NetUid::from(NETUID);
+        send_what_waits();
+        let locked = pallet_tusd::BridgeOutstanding::<Runtime>::get(BASE);
+        let issuance = pallet_tusd::TotalIssuance::<Runtime>::get();
+        let pool = CanonicalPool::reserves();
+        let alpha_burned = pallet_alpha_assets::AlphaBurned::<Runtime>::get(netuid);
+        System::reset_events();
+
+        // One call of the gateway to the precompile, as the transport's delivery makes it.
+        let (status, gamma, gas) = deliver(&order(0, 100 * UNIT, credits()));
+
+        assert_eq!(status, 1);
+        assert!(gas < GAS_LIMIT, "{gas}");
+        // The bridge minted tUSD one for one, and the pool holds all of it.
+        assert_eq!(
+            pallet_tusd::BridgeOutstanding::<Runtime>::get(BASE),
+            locked + TusdBalance::from(100 * UNIT)
+        );
+        assert_eq!(
+            pallet_tusd::TotalIssuance::<Runtime>::get(),
+            issuance + TusdBalance::from(100 * UNIT)
+        );
+        let after = CanonicalPool::reserves();
+        assert_eq!(after.tusd, pool.tusd + 100 * UNIT);
+        // The pool paid TAO, which bought alpha of the subnet, and that alpha was burned.
+        assert!(after.tao < pool.tao);
+        assert!(pallet_alpha_assets::AlphaBurned::<Runtime>::get(netuid) > alpha_burned);
+        // Its gamma was spent at the service for the address at once: a little less than
+        // a hundred dollars, after the pool's fee and the price impact.
+        assert!(gamma > 99 * UNIT && gamma < 100 * UNIT, "{gamma}");
+        assert_eq!(credit(), gamma);
+        let spends: Vec<_> = System::events()
+            .into_iter()
+            .filter_map(|record| match record.event {
+                RuntimeEvent::SubtensorModule(pallet_subtensor::Event::GammaSpentV2 {
+                    netuid,
+                    service,
+                    payer,
+                    origin_chain,
+                    spender_kind,
+                    amount,
+                    origin_nonce,
+                }) => Some((
+                    netuid,
+                    service,
+                    payer,
+                    origin_chain,
+                    spender_kind,
+                    amount,
+                    origin_nonce,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            spends,
+            vec![(
+                netuid,
+                account(0x5E),
+                on_base(wallet()),
+                BASE_CHAIN,
+                SpenderKind::Bridge { chain: BASE_CHAIN },
+                GammaBalance::from(gamma),
+                Some(0),
+            )]
+        );
+
+        // Nothing rests on the way: no gamma in a deposit or as a balance, no tUSD and no
+        // TAO in the hub's account, and no tUSD at the subnet's vault.
+        assert!(!gamma_rests());
+        assert_eq!(Tusd::balance(&Rails::hub_account()), TusdBalance::from(0));
+        assert_eq!(
+            Balances::free_balance(Rails::hub_account()),
+            TaoBalance::from(0)
+        );
+        assert_eq!(
+            Tusd::balance(&Rails::vault_account(netuid)),
+            TusdBalance::from(0)
+        );
+        // Credits pay nothing on the spoke: the hub queues no message.
+        assert_eq!(Rails::next_outbound(BASE), None);
+        assert_ok!(Rails::do_try_state());
+        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(Tusd::do_try_state());
+    });
+}
+
+#[test]
+fn a_deposit_that_cannot_become_credit_changes_nothing_and_is_refunded() {
+    rails_ext().execute_with(|| {
+        send_what_waits();
+        let locked = pallet_tusd::BridgeOutstanding::<Runtime>::get(BASE);
+        let pool = CanonicalPool::reserves();
+        // Delivers a deposit that the hub must refund for `error`, and checks that it left
+        // nothing but the message that has the spoke release the stablecoin to the payer.
+        let refused = |nonce: u64, order: Order<AccountId>, error: DispatchError| {
+            let (status, out, _) = deliver(&order);
+            assert_eq!((status, out), (2, 0), "order {nonce}");
+            assert_eq!(
+                pallet_rails::Receipts::<Runtime>::get(BASE, nonce)
+                    .unwrap()
+                    .outcome,
+                pallet_rails::Outcome::Refunded { error },
+                "order {nonce}"
+            );
+            assert_eq!(pallet_tusd::BridgeOutstanding::<Runtime>::get(BASE), locked);
+            assert_eq!(CanonicalPool::reserves(), pool);
+            assert_eq!(credit(), 0);
+            assert!(!gamma_rests());
+            assert_eq!(
+                send_what_waits(),
+                vec![Message::Credit {
+                    asset: SpokeAsset::Stable,
+                    to: order.payer,
+                    amount: order.amount,
+                    order: Some(nonce),
+                    refund: true,
+                    rate: 0,
+                    order_limit: 0,
+                }]
+            );
+        };
+        // The admin sets the limits of Base, and the portal's copy leaves the queue.
+        let set_limits = |limits: ChainLimits| {
+            assert_ok!(Rails::set_bridge_limits(
+                RuntimeOrigin::root(),
+                BASE_CHAIN,
+                limits
+            ));
+            assert!(matches!(send_what_waits()[..], [Message::Limits { .. }]));
+        };
+        let wide = limits(u64::MAX / 4 / UNIT, 1_000_000, 1_000_000, 1_000_000);
+
+        // Less credit than the payer accepts.
+        let mut dear = order(0, 100 * UNIT, credits());
+        dear.min_out = 100 * UNIT;
+        refused(
+            0,
+            dear,
+            pallet_rails::Error::<Runtime>::SlippageExceeded.into(),
+        );
+
+        // The deadline has passed: the clock reads 1,000 seconds.
+        let mut late = order(1, 100 * UNIT, credits());
+        late.deadline = 999;
+        refused(1, late, pallet_rails::Error::<Runtime>::Expired.into());
+
+        // The limits of the chain, as they are until the admin sets others. The portals
+        // of this test's chain hold far more than 50,000 dollars for the pool, so the
+        // escrow cap refuses every deposit.
+        set_limits(ChainLimits::PHASE_ONE);
+        refused(
+            2,
+            order(2, 100 * UNIT, credits()),
+            pallet_rails::Error::<Runtime>::EscrowCapExceeded.into(),
+        );
+        // A wide escrow, and the limit of one message.
+        set_limits(limits(u64::MAX / 4 / UNIT, 99, 1_000_000, 1_000_000));
+        refused(
+            3,
+            order(3, 100 * UNIT, credits()),
+            pallet_rails::Error::<Runtime>::AboveMessageLimit.into(),
+        );
+        // The hourly rate of the chain.
+        set_limits(limits(u64::MAX / 4 / UNIT, 1_000_000, 99, 1_000_000));
+        refused(
+            4,
+            order(4, 100 * UNIT, credits()),
+            pallet_rails::Error::<Runtime>::RateLimited.into(),
+        );
+        // The hourly rate of the subnet.
+        set_limits(limits(u64::MAX / 4 / UNIT, 1_000_000, 1_000_000, 99));
+        refused(
+            5,
+            order(5, 100 * UNIT, credits()),
+            pallet_rails::Error::<Runtime>::RateLimited.into(),
+        );
+        // The least of one deposit.
+        set_limits(ChainLimits {
+            min_deposit: (101 * UNIT).into(),
+            ..wide
+        });
+        refused(
+            6,
+            order(6, 100 * UNIT, credits()),
+            pallet_rails::Error::<Runtime>::BelowMinimumDeposit.into(),
+        );
+        set_limits(wide);
+
+        // The guardian stopped the pool.
+        let guardian = account(0x6D);
+        assert_ok!(Rails::set_guardian(
+            RuntimeOrigin::root(),
+            Some(guardian.clone())
+        ));
+        assert_ok!(CanonicalPool::set_enabled(
+            RuntimeOrigin::signed(guardian),
+            false
+        ));
+        refused(
+            7,
+            order(7, 100 * UNIT, credits()),
+            pallet_canonical_pool::Error::<Runtime>::PoolDisabled.into(),
+        );
+        assert_ok!(CanonicalPool::set_enabled(RuntimeOrigin::root(), true));
+
+        // Gamma is switched off on the subnet.
+        pallet_subtensor::SubnetGammaEnabled::<Runtime>::insert(NetUid::from(NETUID), false);
+        refused(
+            8,
+            order(8, 100 * UNIT, credits()),
+            pallet_subtensor::Error::<Runtime>::GammaDisabled.into(),
+        );
+        pallet_subtensor::SubnetGammaEnabled::<Runtime>::insert(NetUid::from(NETUID), true);
+
+        // No such service on the subnet.
+        refused(
+            9,
+            order(
+                9,
+                100 * UNIT,
+                Destination::Credits {
+                    netuid: NetUid::from(NETUID),
+                    service: account(0x5F),
+                    beneficiary: wallet(),
+                },
+            ),
+            pallet_subtensor::Error::<Runtime>::ServiceDoesNotExist.into(),
+        );
+
+        // After all of them the next deposit becomes credit: nothing was left behind.
+        let (status, gamma, _) = deliver(&order(10, 100 * UNIT, credits()));
+        assert_eq!(status, 1);
+        assert_eq!(credit(), gamma);
+        assert_ok!(Rails::do_try_state());
+        assert_ok!(CanonicalPool::do_try_state());
+        assert_ok!(Tusd::do_try_state());
     });
 }
 

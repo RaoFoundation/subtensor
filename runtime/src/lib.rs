@@ -1641,6 +1641,8 @@ parameter_types! {
     /// Anyone can defer a message that has been at the head of a queue for an hour.
     pub const RailsStaleAfter: u32 = prod_or_fast!(300, 40);
     pub const RailsReceiptsKept: u64 = 100_000;
+    /// The windows of a chain's hourly rates refill over an hour.
+    pub const RailsLimitPeriod: u32 = prod_or_fast!(300, 40);
 }
 
 /// Root, or the guardian account that root named: may pause the rails and nothing else.
@@ -1683,6 +1685,7 @@ impl pallet_rails::Config for Runtime {
     type MaxOutbox = RailsMaxOutbox;
     type StaleAfter = RailsStaleAfter;
     type ReceiptsKept = RailsReceiptsKept;
+    type LimitPeriod = RailsLimitPeriod;
     type WeightInfo = pallet_rails::weights::SubstrateWeight<Runtime>;
 }
 
@@ -3013,6 +3016,31 @@ impl_runtime_apis! {
 
         fn message_budget(bridge: subtensor_runtime_common::rails::BridgeId) -> TaoBalance {
             Rails::message_budget(bridge)
+        }
+
+        fn bridge_limits(
+            chain: subtensor_runtime_common::rails::OriginChain,
+        ) -> (subtensor_runtime_common::rails::ChainLimits, u64) {
+            Rails::bridge_limits(chain)
+        }
+
+        fn bridge_limit_available(
+            chain: subtensor_runtime_common::rails::OriginChain,
+            netuid: Option<NetUid>,
+            direction: subtensor_runtime_common::rails::Direction,
+        ) -> TusdBalance {
+            Rails::limit_available(chain, netuid, direction)
+        }
+
+        fn chain_escrow(chain: subtensor_runtime_common::rails::OriginChain) -> TusdBalance {
+            Rails::chain_escrow(chain)
+        }
+
+        fn bridge_escrow(
+            netuid: NetUid,
+            chain: subtensor_runtime_common::rails::OriginChain,
+        ) -> subtensor_runtime_common::GammaBalance {
+            pallet_rails::BridgeEscrow::<Runtime>::get(netuid, chain)
         }
     }
 
