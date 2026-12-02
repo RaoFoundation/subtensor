@@ -16,6 +16,9 @@ use crate::{AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance};
 /// Identifies an approved bridge: one portal contract on one origin chain.
 pub type BridgeId = u32;
 
+/// Identifies a validator basket of the rails.
+pub type BasketId = u16;
+
 /// The chain a payment was authorized on.
 #[non_exhaustive]
 #[derive(
@@ -141,7 +144,7 @@ pub enum Direction {
 /// The hub counts every message in dollars: the stablecoin and tUSD at their face, and TAO
 /// at the price of the canonical pool. A rate is what a window of one hour admits: what a
 /// message uses of it is given back evenly over the hour.
-#[freeze_struct("a82a294278862583")]
+#[freeze_struct("b234cca793267a0a")]
 #[derive(
     Clone,
     Copy,
@@ -168,18 +171,27 @@ pub struct ChainLimits {
     /// The least of the stablecoin that one deposit locks. The protocol pays to carry a
     /// deposit and its answer, so a deposit must be worth carrying.
     pub min_deposit: TusdBalance,
+    /// The hourly rate of each validator basket on the chain, for each direction.
+    pub basket_hourly: TusdBalance,
+    /// The most of one validator basket that the chain may have outstanding: the worth of
+    /// the basket's shares on the chain. A purchase that would raise it above this is
+    /// refunded.
+    pub basket_cap: TusdBalance,
 }
 
 impl ChainLimits {
     /// The limits of a chain until the admin sets others: an escrow of 50,000 dollars,
     /// 2,000 dollars a message, 5,000 dollars an hour for the chain, 2,000 dollars an
-    /// hour for each subnet, and deposits of five dollars or more.
+    /// hour for each subnet and for each basket, deposits of five dollars or more, and
+    /// 25,000 dollars of one basket outstanding.
     pub const PHASE_ONE: Self = Self {
         escrow_cap: TusdBalance::new(50_000_000_000_000),
         per_message: TusdBalance::new(2_000_000_000_000),
         chain_hourly: TusdBalance::new(5_000_000_000_000),
         netuid_hourly: TusdBalance::new(2_000_000_000_000),
         min_deposit: TusdBalance::new(5_000_000_000),
+        basket_hourly: TusdBalance::new(2_000_000_000_000),
+        basket_cap: TusdBalance::new(25_000_000_000_000),
     };
 }
 
@@ -274,6 +286,49 @@ pub trait RailsStaking<AccountId> {
     /// At least the weight of [`RailsStaking::open_index`].
     fn open_index_weight() -> Weight;
 
+    /// Whether `validator` is registered on root. Root is the network of the validators
+    /// that are paid a part of every subnet's emission. An account that stakes TAO at one
+    /// of them earns a part of that validator's basket: the fund of subnet alpha that the
+    /// validator's root dividends build.
+    fn is_root_validator(validator: &AccountId) -> bool;
+
+    /// The TAO that `vault` has staked on root at `validator`.
+    fn root_staked(vault: &AccountId, validator: &AccountId) -> TaoBalance;
+
+    /// The least TAO that one stake or one unstake on root moves. An unstake of all that
+    /// is staked at a validator may be less.
+    fn min_root_stake() -> TaoBalance;
+
+    /// Stakes `tao` of `vault`'s balance on root at `validator`: one for one, no pool.
+    /// Returns the stake that it added. That can be less than `tao`: staking keeps the
+    /// existential deposit in `vault`.
+    fn stake_root(
+        vault: &AccountId,
+        validator: &AccountId,
+        tao: TaoBalance,
+    ) -> Result<TaoBalance, DispatchError>;
+
+    /// Unstakes `tao` of `vault`'s stake on root at `validator`. Returns the TAO that
+    /// reached `vault`'s balance. That can be more than `tao`: if less than the smallest
+    /// nomination would stay at the validator, that rest is unstaked with it.
+    fn unstake_root(
+        vault: &AccountId,
+        validator: &AccountId,
+        tao: TaoBalance,
+    ) -> Result<TaoBalance, DispatchError>;
+
+    /// Claims what `vault` has earned on root at `validator`: its part of the validator's
+    /// basket is sold for TAO, and the TAO is staked on root at `validator`. Returns the
+    /// weight that the claim used, or why it failed and the weight that it used until
+    /// then.
+    fn claim_root(
+        vault: &AccountId,
+        validator: &AccountId,
+    ) -> Result<Weight, (DispatchError, Weight)>;
+
+    /// At least the weight of [`RailsStaking::claim_root`] at `validator` now.
+    fn claim_root_weight(validator: &AccountId) -> Weight;
+
     /// Benchmark setup: makes sure a subnet lives on which a vault can stake, unstake and
     /// buy credits, and returns its netuid. Each `index` is another subnet.
     #[cfg(feature = "runtime-benchmarks")]
@@ -283,6 +338,11 @@ pub trait RailsStaking<AccountId> {
     /// returns its account.
     #[cfg(feature = "runtime-benchmarks")]
     fn benchmark_service(netuid: NetUid) -> AccountId;
+
+    /// Benchmark setup: makes sure a validator is registered on root at which a vault can
+    /// stake, and returns its hotkey. Each `index` is another validator.
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_root_validator(index: u16) -> AccountId;
 }
 
 /// The stablecoin a bridge locks on its origin chain.
@@ -567,6 +627,8 @@ mod tests {
         assert_eq!(limits.chain_hourly.to_u64(), 5_000 * DOLLAR);
         assert_eq!(limits.netuid_hourly.to_u64(), 2_000 * DOLLAR);
         assert_eq!(limits.min_deposit.to_u64(), 5 * DOLLAR);
+        assert_eq!(limits.basket_hourly.to_u64(), 2_000 * DOLLAR);
+        assert_eq!(limits.basket_cap.to_u64(), 25_000 * DOLLAR);
     }
 
     #[test]
