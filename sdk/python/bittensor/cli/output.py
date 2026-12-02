@@ -689,6 +689,15 @@ class Output:
         if not self.quiet and not self.json_mode:
             self._err.print(text)
 
+    def alert(self, text: str) -> None:
+        """A warning to read before confirming: bold red, on stderr.
+
+        Unlike ``message`` it survives --quiet, which still prompts on a
+        terminal. --json sessions never prompt, and their stderr is JSON.
+        """
+        if not self.json_mode:
+            self._err.print(Text(text, style=STYLE_ERROR))
+
     @contextlib.contextmanager
     def activity(self, initial: str):
         """Transient stderr spinner with a quiet, non-TTY fallback.

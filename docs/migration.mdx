@@ -691,7 +691,7 @@ with exit code 1** instead of hanging; missing required options exit 2.
 | `wallet history` | `wallet history` (works again, mainnet indexer) |
 | `stake add --amount` | `stake add` / `tx add-stake --amount-tao` |
 | `stake remove --amount` | `stake remove` / `tx remove-stake --amount-alpha` (accepts `all`) |
-| `stake remove --all` | `tx unstake-all` / `tx unstake-all-alpha` |
+| `stake remove --all` | `stake remove --all --all-positions -w NAME` / `stake remove --all --all-wallets` (`--exclude`, `--include-small`) or `tx unstake-all` / `tx unstake-all-alpha` |
 | `stake remove --all --all-hotkeys` | `stake unstake-all --all-hotkeys` |
 | `stake list` / `move` / `transfer` / `swap` | same names (single hotkey per call; multi-hotkey selectors remain unavailable for these operations) |
 | `stake auto` / `set-auto` | same names |
