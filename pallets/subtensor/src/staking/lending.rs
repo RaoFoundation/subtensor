@@ -6,12 +6,23 @@
 //! [`Pallet::swap_alpha_for_tao`] and [`Pallet::swap_tao_for_alpha`], the swaps every stake and
 //! unstake runs, and settle the swap fee as those do.
 //!
+//! A long trades nothing. Its adapter moves reserves and stake: the simulated sale that
+//! values its collateral ([`Pallet::lending_sim_sell`]), the lift of TAO and alpha out of the
+//! pool and their return ([`Pallet::lending_lift`], [`Pallet::lending_return_lift`]), the
+//! deposit of alpha into the pool at a default ([`Pallet::lending_deposit_alpha`]), and the
+//! collateral that leaves and re-enters stake ([`Pallet::lending_take_stake`],
+//! [`Pallet::lending_return_stake`]). Alpha a long holds (its collateral and its lifted
+//! alpha) is on no stake and in no reserve: it stays in `SubnetAlphaOut`, the alpha outside
+//! the pool, so alpha issuance never changes.
+//!
 //! The second half is [`LendingInterface`], the hooks `pallet_lending` implements: the re-key
-//! of positions at a coldkey swap and the settlement of a dissolved subnet's shorts. `()` is
-//! the implementation of a runtime without lending.
+//! of positions at a coldkey swap and the settlement of a dissolved subnet's positions. `()`
+//! is the implementation of a runtime without lending.
 
 use frame_support::{
+    dispatch::DispatchResult,
     ensure,
+    traits::tokens::{Preservation, fungible::Mutate},
     weights::{Weight, WeightMeter},
 };
 use sp_runtime::{
@@ -22,8 +33,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::{Order, SwapHandler};
 
 use crate::{
-    Config, Error, GetAlphaForTao, NetworksAdded, Pallet, SubnetAlphaOut, SubnetAlphaOutEmission,
-    SubnetLifecycleState, SubnetState,
+    Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaOut,
+    SubnetAlphaOutEmission, SubnetLifecycleState, SubnetState, TotalStake,
 };
 
 /// Blocks per year at 12 s: 7,200 a day for 365 days.
@@ -157,6 +168,108 @@ impl<T: Config> Pallet<T> {
         Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
         Ok(burned)
     }
+
+    /// The TAO a sale of `alpha` into the pool would pay now, by the swap's own simulation:
+    /// after price impact and the swap fee, rounded down. Zero if the swap would refuse the
+    /// sale. A sale the pool would fill only in part (its price limit) is worth what that
+    /// part pays, and an amount above the largest input one sale accepts is priced as that
+    /// largest input: both are what the pool could really have paid.
+    pub fn lending_sim_sell(netuid: NetUid, alpha: AlphaBalance) -> TaoBalance {
+        let alpha = alpha.min(T::SwapInterface::max_swap_input::<GetTaoForAlpha<T>>(
+            netuid.into(),
+        ));
+        if alpha.is_zero() {
+            return TaoBalance::ZERO;
+        }
+        let order = GetTaoForAlpha::<T>::with_amount(alpha);
+        T::SwapInterface::sim_swap(netuid.into(), order)
+            .map_or(TaoBalance::ZERO, |swap| swap.amount_paid_out)
+    }
+
+    /// Takes `alpha` out of the stake `coldkey` holds on `hotkey` on `netuid`, for the
+    /// collateral of a long. Stake that a conviction lock or a miner collateral holds cannot
+    /// leave, as for an unstake. The alpha is not sold: it stays in the outstanding alpha
+    /// and in issuance, on the caller's books.
+    pub fn lending_take_stake(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+    ) -> DispatchResult {
+        Self::ensure_available_to_unstake(coldkey, netuid, alpha)?;
+        Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
+        let removed =
+            Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
+        ensure!(removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
+        Self::maybe_remove_staking_hotkey(hotkey, coldkey);
+        Self::cleanup_lock_if_zero(coldkey, netuid);
+        Ok(())
+    }
+
+    /// Puts `alpha` that [`Self::lending_take_stake`] took back on the stake of `coldkey` on
+    /// `hotkey`. It cannot fail. If the hotkey no longer exists (a hotkey swap removed it),
+    /// it is created for `coldkey` when the chain's hotkey rules allow, so the stake stays
+    /// within the holder's reach.
+    pub fn lending_return_stake(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+    ) {
+        if alpha.is_zero() {
+            return;
+        }
+        if !Self::hotkey_account_exists(hotkey) {
+            let _ = Self::create_account_if_non_existent(coldkey, hotkey);
+        }
+        Self::increase_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
+    }
+
+    /// The lift of a long: takes `tao` and `alpha` out of the pool's reserves and pays the
+    /// TAO to `to`. The caller chooses the two in the pool's ratio, so the price does not
+    /// move. The alpha leaves the reserve for the outstanding alpha, on the caller's books:
+    /// alpha issuance is unchanged.
+    pub fn lending_lift(
+        netuid: NetUid,
+        to: &T::AccountId,
+        tao: TaoBalance,
+        alpha: AlphaBalance,
+    ) -> DispatchResult {
+        Self::decrease_provided_tao_reserve(netuid, tao);
+        TotalStake::<T>::mutate(|total| *total = total.saturating_sub(tao));
+        Self::decrease_provided_alpha_reserve(netuid, alpha);
+        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_add(alpha));
+        Self::transfer_tao_from_subnet(netuid, to, tao)
+    }
+
+    /// The return of a lift at the close of a long: takes `tao` from `from`, which stays
+    /// alive, and puts it and `alpha` back into the pool's reserves. The amounts are the ones
+    /// lifted, not the pool's ratio now, so the price may move.
+    pub fn lending_return_lift(
+        netuid: NetUid,
+        from: &T::AccountId,
+        tao: TaoBalance,
+        alpha: AlphaBalance,
+    ) -> DispatchResult {
+        let subnet_account =
+            Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
+        <T as Config>::Currency::transfer(from, &subnet_account, tao, Preservation::Preserve)?;
+        Self::increase_provided_tao_reserve(netuid, tao);
+        TotalStake::<T>::mutate(|total| *total = total.saturating_add(tao));
+        Self::lending_deposit_alpha(netuid, alpha);
+        Ok(())
+    }
+
+    /// Moves `alpha` from the outstanding alpha into the pool's reserve: the lifted alpha
+    /// going back, and at a default the collateral the pool keeps. No TAO moves, so the price
+    /// falls. It cannot fail, and alpha issuance is unchanged.
+    pub fn lending_deposit_alpha(netuid: NetUid, alpha: AlphaBalance) {
+        if alpha.is_zero() {
+            return;
+        }
+        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_sub(alpha));
+        Self::increase_provided_alpha_reserve(netuid, alpha);
+    }
 }
 
 /// The lending hooks of this pallet.
@@ -176,15 +289,20 @@ pub trait LendingInterface<AccountId> {
     /// Upper bound of the weight of [`Self::coldkey_swap_destination_ok`] and
     /// [`Self::on_coldkey_swap`] together.
     fn coldkey_swap_weight() -> Weight;
-    /// One step of the settlement of a dissolved subnet's shorts, called by the cleanup before
-    /// any of the subnet's pot is distributed, once per cleanup step until it returns `true`.
-    /// A step settles as many shorts as `meter` and the per-step batch allow. It returns
-    /// `true` once every short of the subnet is settled; the caller must not distribute the
-    /// pot before that. The hook takes the weight it uses from `meter` itself.
+    /// One step of the settlement of a dissolved subnet's positions, called by the cleanup
+    /// before any of the subnet's pot is distributed, once per cleanup step until it returns
+    /// `true`. A step settles as many positions as `meter` and the per-step batch allow. It
+    /// returns `true` once every position of the subnet is settled; the caller must not
+    /// distribute the pot before that. The hook takes the weight it uses from `meter` itself.
+    ///
+    /// A short pays onto the subnet account from its custody. A long is paid for its
+    /// collateral out of the pot: the hook lowers `SubnetTAO` by what the longs took, before
+    /// it returns `true`.
     fn on_dissolve(netuid: NetUid, meter: &mut WeightMeter) -> bool;
-    /// The TAO the shorts paid onto the subnet account at [`Self::on_dissolve`]; final once
-    /// that has returned `true`. It is not part of `SubnetTAO`. The caller pays it to the
-    /// subnet's stakers.
+    /// The TAO on the subnet account that [`Self::on_dissolve`] set apart for the subnet's
+    /// stakers: what the shorts paid, and what the longs owed out of the value of their
+    /// collateral. Final once that has returned `true`. It is not part of `SubnetTAO`. The
+    /// caller pays it to the subnet's stakers.
     fn dissolution_settled_tao(netuid: NetUid) -> TaoBalance;
     /// The weight of [`Self::dissolution_settled_tao`]. The caller takes it from its meter
     /// before it asks.
