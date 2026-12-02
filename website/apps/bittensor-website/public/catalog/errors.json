@@ -357,8 +357,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 340,
-          "url": "/code/pallets/lending/src/lib.rs#L340",
+          "line": 351,
+          "url": "/code/pallets/lending/src/lib.rs#L351",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -779,7 +779,7 @@
     },
     "BelowMinNotional": {
       "code": "invalid_argument",
-      "description": "The short is too small: `q` times the subnet's slow price `S` (`SubtensorModule.SubnetSlowPrice`) is below `min_notional` of `Lending.LendingParamsStore`. Open a larger `q`.",
+      "description": "The short is too small: `q` times the pool's spot price, read before the short's own sale, is below `min_notional` of `Lending.LendingParamsStore`. The `quote_open_short` runtime API gives the size as `notional`. Open a larger `q`.",
       "docs_url": "/docs/errors/chain/BelowMinNotional",
       "markdown_url": "/llms.mdx/docs/errors/chain/BelowMinNotional/content.md",
       "pallets": [
@@ -789,8 +789,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 345,
-          "url": "/code/pallets/lending/src/lib.rs#L345",
+          "line": 356,
+          "url": "/code/pallets/lending/src/lib.rs#L356",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1221,8 +1221,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 354,
-          "url": "/code/pallets/lending/src/lib.rs#L354",
+          "line": 366,
+          "url": "/code/pallets/lending/src/lib.rs#L366",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1733,7 +1733,7 @@
     },
     "CoverageNotMet": {
       "code": "insufficient_balance",
-      "description": "The collateral plus the sale proceeds are below the cover: `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the slow price `S`. The `quote_open_short` runtime API gives `min_collateral` for a given `q`. Pass at least that much collateral.",
+      "description": "The collateral plus the sale proceeds are below the cover: `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price, read before the short's own sale. The `quote_open_short` runtime API gives `min_collateral` for a given `q`. Pass at least that much collateral.",
       "docs_url": "/docs/errors/chain/CoverageNotMet",
       "markdown_url": "/llms.mdx/docs/errors/chain/CoverageNotMet/content.md",
       "pallets": [
@@ -1743,8 +1743,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 350,
-          "url": "/code/pallets/lending/src/lib.rs#L350",
+          "line": 362,
+          "url": "/code/pallets/lending/src/lib.rs#L362",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -2020,8 +2020,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 327,
-          "url": "/code/pallets/lending/src/lib.rs#L327",
+          "line": 338,
+          "url": "/code/pallets/lending/src/lib.rs#L338",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3018,8 +3018,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 352,
-          "url": "/code/pallets/lending/src/lib.rs#L352",
+          "line": 364,
+          "url": "/code/pallets/lending/src/lib.rs#L364",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3134,8 +3134,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 338,
-          "url": "/code/pallets/lending/src/lib.rs#L338",
+          "line": 349,
+          "url": "/code/pallets/lending/src/lib.rs#L349",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3503,8 +3503,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 356,
-          "url": "/code/pallets/lending/src/lib.rs#L356",
+          "line": 368,
+          "url": "/code/pallets/lending/src/lib.rs#L368",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4707,8 +4707,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 336,
-          "url": "/code/pallets/lending/src/lib.rs#L336",
+          "line": 347,
+          "url": "/code/pallets/lending/src/lib.rs#L347",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5409,8 +5409,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 358,
-          "url": "/code/pallets/lending/src/lib.rs#L358",
+          "line": 370,
+          "url": "/code/pallets/lending/src/lib.rs#L370",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5553,8 +5553,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 332,
-          "url": "/code/pallets/lending/src/lib.rs#L332",
+          "line": 343,
+          "url": "/code/pallets/lending/src/lib.rs#L343",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6147,8 +6147,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 348,
-          "url": "/code/pallets/lending/src/lib.rs#L348",
+          "line": 359,
+          "url": "/code/pallets/lending/src/lib.rs#L359",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6165,8 +6165,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 324,
-          "url": "/code/pallets/lending/src/lib.rs#L324",
+          "line": 335,
+          "url": "/code/pallets/lending/src/lib.rs#L335",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6192,8 +6192,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 343,
-          "url": "/code/pallets/lending/src/lib.rs#L343",
+          "line": 354,
+          "url": "/code/pallets/lending/src/lib.rs#L354",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6462,8 +6462,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 330,
-          "url": "/code/pallets/lending/src/lib.rs#L330",
+          "line": 341,
+          "url": "/code/pallets/lending/src/lib.rs#L341",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6858,8 +6858,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 334,
-          "url": "/code/pallets/lending/src/lib.rs#L334",
+          "line": 345,
+          "url": "/code/pallets/lending/src/lib.rs#L345",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
