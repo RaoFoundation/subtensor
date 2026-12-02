@@ -8,6 +8,13 @@
 //! of a vault therefore uses that much less than it was given, once, and the hub measures
 //! what a call did by the change of the vault's stake or balance rather than by what it
 //! asked for.
+//!
+//! The hub's vault for a validator basket stakes TAO on root at the basket's validators.
+//! Root has no pool: a stake and an unstake there move TAO one for one. What the stake
+//! earns is a part of each validator's basket (the fund that the validator's root
+//! dividends build), and a claim sells that part for TAO and stakes it. Child keys do not
+//! exist on root, so a basket cannot lend its stake through an index hotkey as a subnet's
+//! vault does: it stakes at each validator directly.
 
 use frame_support::weights::Weight;
 use frame_system::RawOrigin;
@@ -100,6 +107,82 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
             .map(|(_, alpha, gamma)| (alpha, gamma))
     }
 
+    fn is_root_validator(validator: &T::AccountId) -> bool {
+        Self::is_hotkey_registered_on_network(NetUid::ROOT, validator)
+    }
+
+    fn root_staked(vault: &T::AccountId, validator: &T::AccountId) -> TaoBalance {
+        // Stake on root is TAO.
+        Self::get_stake_for_hotkey_and_coldkey_on_subnet(validator, vault, NetUid::ROOT)
+            .to_u64()
+            .into()
+    }
+
+    fn min_root_stake() -> TaoBalance {
+        DefaultMinStake::<T>::get()
+    }
+
+    fn stake_root(
+        vault: &T::AccountId,
+        validator: &T::AccountId,
+        tao: TaoBalance,
+    ) -> Result<TaoBalance, DispatchError> {
+        let before = Self::root_staked(vault, validator);
+        Self::do_add_stake(
+            RawOrigin::Signed(vault.clone()).into(),
+            validator.clone(),
+            NetUid::ROOT,
+            tao,
+        )?;
+        Ok(Self::root_staked(vault, validator).saturating_sub(before))
+    }
+
+    fn unstake_root(
+        vault: &T::AccountId,
+        validator: &T::AccountId,
+        tao: TaoBalance,
+    ) -> Result<TaoBalance, DispatchError> {
+        // `do_remove_stake` lowers a request to what is staked. The hub asked for an exact
+        // amount and must not be paid for less.
+        ensure!(
+            tao <= Self::root_staked(vault, validator),
+            Error::<T>::NotEnoughStakeToWithdraw
+        );
+        let before = Self::get_coldkey_balance(vault);
+        Self::do_remove_stake(
+            RawOrigin::Signed(vault.clone()).into(),
+            validator.clone(),
+            NetUid::ROOT,
+            tao.to_u64().into(),
+        )?;
+        // The vault is a nominator here. If the unstake left less than the smallest
+        // nomination, `do_remove_stake` unstaked that rest too: it is in the balance.
+        Ok(Self::get_coldkey_balance(vault).saturating_sub(before))
+    }
+
+    fn claim_root(
+        vault: &T::AccountId,
+        validator: &T::AccountId,
+    ) -> Result<Weight, (DispatchError, Weight)> {
+        let declared = Self::claim_root_weight(validator);
+        // The claim of the extrinsic, signed by the vault: it stakes what it realizes on
+        // root at the validator, for the vault.
+        match Self::claim_root_with_hotkey(
+            RawOrigin::Signed(vault.clone()).into(),
+            validator.clone(),
+        ) {
+            Ok(post) => Ok(post.actual_weight.unwrap_or(declared)),
+            Err(failure) => Err((
+                failure.error,
+                failure.post_info.actual_weight.unwrap_or(declared),
+            )),
+        }
+    }
+
+    fn claim_root_weight(validator: &T::AccountId) -> Weight {
+        Self::root_claim_hotkey_declared_weight_for(validator)
+    }
+
     fn open_index_weight() -> Weight {
         // Opening reads the subnet, the length of the chain's longest list of parents, the
         // owner, the owner's hotkeys and the list of index subnets. It writes the owner,
@@ -144,5 +227,22 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
         let url = BoundedVec::truncate_from(vec![b'a'; crate::MAX_SERVICE_URL_LEN as usize]);
         Services::<T>::insert(netuid, &service, ServiceInfo { url });
         service
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_root_validator(index: u16) -> T::AccountId {
+        if !Self::if_subnet_exist(NetUid::ROOT) {
+            Self::init_new_network(NetUid::ROOT, 1);
+        }
+        SubtokenEnabled::<T>::insert(NetUid::ROOT, true);
+        FirstEmissionBlockNumber::<T>::insert(NetUid::ROOT, 1);
+        let pallet = T::SubtensorPalletId::get();
+        let hotkey: T::AccountId = pallet.into_sub_account_truncating((*b"rtv/", index));
+        let coldkey: T::AccountId = pallet.into_sub_account_truncating((*b"rtc/", index));
+        if !Uids::<T>::contains_key(NetUid::ROOT, &hotkey) {
+            let _ = Self::create_account_if_non_existent(&coldkey, &hotkey);
+            Self::append_neuron(NetUid::ROOT, &hotkey, Self::get_current_block_as_u64());
+        }
+        hotkey
     }
 }

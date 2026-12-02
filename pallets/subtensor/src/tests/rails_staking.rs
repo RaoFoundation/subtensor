@@ -3,10 +3,11 @@
 use frame_support::{assert_noop, assert_ok, weights::Weight};
 use sp_core::{H160, U256};
 use subtensor_runtime_common::{
-    NetUid, TaoBalance,
+    AlphaBalance, NetUid, TaoBalance, Token,
     rails::{BridgedPayment, OriginChain, Payer, RailsStaking, SubnetStatus},
 };
 
+use super::claim_root::{flush_baskets, fund_pool, register_on_root, zero_claim_threshold};
 use super::gamma::{OWNER_COLDKEY, OWNER_HOTKEY, TAO, gamma_subnet};
 use super::mock::*;
 use crate::*;
@@ -256,5 +257,173 @@ fn the_weight_of_opening_an_index_covers_a_refresh() {
         assert!(refresh.proof_size() > 0);
         assert!(weight.all_gte(refresh));
         assert!(weight.ref_time() > refresh.ref_time());
+    });
+}
+
+// ---------------------------------------------------------------- root
+
+/// The root network, and `hotkey` as one of its validators.
+fn root_validator(hotkey: u64, uid: u16) -> U256 {
+    if !SubtensorModule::if_subnet_exist(NetUid::ROOT) {
+        add_network(NetUid::ROOT, 10, 0);
+        // A stake on root takes root alpha one for one.
+        SubnetAlphaIn::<Test>::insert(NetUid::ROOT, AlphaBalance::from(1_000_000 * TAO));
+    }
+    let hotkey = U256::from(hotkey);
+    let _ = SubtensorModule::create_account_if_non_existent(&U256::from(8_100), &hotkey);
+    register_on_root(&hotkey, uid);
+    hotkey
+}
+
+fn root_staked(validator: &U256) -> u64 {
+    <Staking as RailsStaking<U256>>::root_staked(&vault(), validator).into()
+}
+
+fn stake_root(validator: &U256, tao: u64) -> Result<u64, sp_runtime::DispatchError> {
+    <Staking as RailsStaking<U256>>::stake_root(&vault(), validator, tao.into()).map(u64::from)
+}
+
+fn unstake_root(validator: &U256, tao: u64) -> Result<u64, sp_runtime::DispatchError> {
+    <Staking as RailsStaking<U256>>::unstake_root(&vault(), validator, tao.into()).map(u64::from)
+}
+
+/// A validator basket of the rails stakes TAO at root validators. Root has no pool: a
+/// stake and an unstake there are one for one.
+#[test]
+fn the_vault_stakes_on_root_one_for_one_and_takes_it_back() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        assert!(<Staking as RailsStaking<U256>>::is_root_validator(
+            &validator
+        ));
+        assert!(!<Staking as RailsStaking<U256>>::is_root_validator(
+            &U256::from(8_002)
+        ));
+        fund_vault(100 * TAO);
+
+        // Staking keeps the existential deposit in the account that pays, once.
+        let first = 100 * TAO - existential_deposit();
+        assert_eq!(stake_root(&validator, 100 * TAO), Ok(first));
+        assert_eq!(root_staked(&validator), first);
+        assert_eq!(vault_balance(), existential_deposit());
+
+        assert_eq!(unstake_root(&validator, 30 * TAO), Ok(30 * TAO));
+        assert_eq!(root_staked(&validator), first - 30 * TAO);
+        assert_eq!(vault_balance(), existential_deposit() + 30 * TAO);
+        assert_eq!(stake_root(&validator, 30 * TAO), Ok(30 * TAO));
+
+        // The hub is never paid for less than it asked: more than is staked is refused.
+        assert_noop!(
+            unstake_root(&validator, first + 1),
+            Error::<Test>::NotEnoughStakeToWithdraw
+        );
+        assert_eq!(unstake_root(&validator, first), Ok(first));
+        assert_eq!(root_staked(&validator), 0);
+        assert_eq!(vault_balance(), 100 * TAO);
+    });
+}
+
+#[test]
+fn a_stake_on_root_is_the_least_stake_or_more() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        let least: u64 = <Staking as RailsStaking<U256>>::min_root_stake().into();
+        assert_eq!(least, DefaultMinStake::<Test>::get().to_u64());
+        fund_vault(10 * TAO);
+
+        assert_noop!(
+            stake_root(&validator, least - 1),
+            Error::<Test>::AmountTooLow
+        );
+        assert_eq!(stake_root(&validator, least), Ok(least));
+        assert_eq!(stake_root(&validator, TAO), Ok(TAO));
+        // Less than the least is unstaked only if it is all that is staked there.
+        assert_noop!(
+            unstake_root(&validator, least - 1),
+            Error::<Test>::AmountTooLow
+        );
+        assert_eq!(unstake_root(&validator, TAO + 1), Ok(TAO + 1));
+        assert_eq!(unstake_root(&validator, least - 1), Ok(least - 1));
+        assert_eq!(root_staked(&validator), 0);
+    });
+}
+
+/// The vault is a nominator at a root validator. An unstake that leaves less than the
+/// smallest nomination takes that rest too, and the hub is told all that it got.
+#[test]
+fn an_unstake_on_root_that_leaves_a_small_nomination_takes_it_too() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        // As on mainnet: the smallest nomination is ten times the least stake.
+        SubtensorModule::set_nominator_min_required_stake(10_000_000);
+        let smallest = SubtensorModule::get_nominator_min_required_stake();
+        assert_eq!(smallest, 10 * DefaultMinStake::<Test>::get().to_u64());
+        fund_vault(existential_deposit() + 2 * TAO);
+        assert_eq!(stake_root(&validator, 2 * TAO), Ok(2 * TAO));
+
+        // The smallest nomination may stay.
+        assert_eq!(unstake_root(&validator, TAO), Ok(TAO));
+        assert_eq!(root_staked(&validator), TAO);
+        assert_eq!(unstake_root(&validator, TAO - smallest), Ok(TAO - smallest));
+        assert_eq!(root_staked(&validator), smallest);
+
+        // One rao less may not: the rest leaves with what was asked for.
+        assert_eq!(stake_root(&validator, TAO), Ok(TAO));
+        assert_eq!(unstake_root(&validator, TAO + 1), Ok(TAO + smallest));
+        assert_eq!(root_staked(&validator), 0);
+        assert_eq!(vault_balance(), existential_deposit() + 2 * TAO);
+    });
+}
+
+/// What the vault's stake on root earns is a part of the validator's fund of subnet
+/// alpha. A claim sells that part for TAO and stakes it on root at the validator.
+#[test]
+fn a_claim_on_root_stakes_what_the_vault_earned() {
+    new_test_ext(1).execute_with(|| {
+        let owner_coldkey = U256::from(OWNER_COLDKEY);
+        let hotkey = U256::from(OWNER_HOTKEY);
+        // A subnet with a deep pool that the validator validates.
+        let netuid = add_dynamic_network(&hotkey, &owner_coldkey);
+        remove_owner_registration_stake(netuid);
+        fund_pool(netuid);
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &owner_coldkey,
+            netuid,
+            10_000_000u64.into(),
+        );
+        SubtensorModule::set_tao_weight(u64::MAX);
+        zero_claim_threshold();
+        let validator = root_validator(OWNER_HOTKEY, 0);
+        assert_eq!(validator, hotkey);
+
+        fund_vault(existential_deposit() + 2 * TAO);
+        assert_eq!(stake_root(&validator, 2 * TAO), Ok(2 * TAO));
+
+        // An epoch pays the validator root dividends: they are in its fund.
+        SubtensorModule::distribute_emission(
+            netuid,
+            AlphaBalance::ZERO,
+            AlphaBalance::ZERO,
+            1_000_000u64.into(),
+            AlphaBalance::ZERO,
+        );
+        flush_baskets();
+        assert!(SubtensorModule::get_basket_owed_shares(&validator, &vault()) > 0);
+
+        let declared = <Staking as RailsStaking<U256>>::claim_root_weight(&validator);
+        let used = <Staking as RailsStaking<U256>>::claim_root(&vault(), &validator).unwrap();
+        assert!(used.all_lte(declared) && !used.is_zero());
+        let earned = root_staked(&validator) - 2 * TAO;
+        assert!(earned > 0);
+        // The TAO is staked: none of it rests in the vault's balance.
+        assert_eq!(vault_balance(), existential_deposit());
+
+        // Until the stake earns again, a claim finds no more than what rounding left.
+        assert_ok!(<Staking as RailsStaking<U256>>::claim_root(
+            &vault(),
+            &validator
+        ));
+        assert!(root_staked(&validator) - (2 * TAO + earned) <= 1);
     });
 }
