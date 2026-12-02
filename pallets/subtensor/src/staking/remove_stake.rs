@@ -897,6 +897,28 @@ impl<T: Config> Pallet<T> {
         // Alpha/AlphaV2 hotkey prefix livelocks dissolution across blocks.
         let mut exhausted = false;
 
+        // The lending settlement: the TAO the subnet's shorts paid onto the subnet account when
+        // they were settled. Its payout is budgeted here, before any staker is accepted into
+        // this batch: the lookup of the total, the progress entry (one read, one write) and,
+        // in the walk below, a second transfer for every coldkey. A batch that cannot take
+        // the lookup or the progress entry does nothing and is tried again.
+        let lending_lookup = T::Lending::dissolution_settled_tao_weight();
+        if !weight_meter.can_consume(lending_lookup) {
+            return (false, last_completed_key);
+        }
+        weight_meter.consume(lending_lookup);
+        let lending_total: u64 = T::Lending::dissolution_settled_tao(netuid).into();
+        let mut weight_for_coldkey_payouts = weight_for_tansfer_tao;
+        if lending_total > 0 {
+            let lending_progress = T::DbWeight::get().reads_writes(1, 1);
+            if !weight_meter.can_consume(lending_progress) {
+                return (false, last_completed_key);
+            }
+            weight_meter.consume(lending_progress);
+            weight_for_coldkey_payouts =
+                weight_for_coldkey_payouts.saturating_add(weight_for_tansfer_tao);
+        }
+
         let iter = match last_key {
             Some(key) => TotalHotkeyAlpha::<T>::iter_from(key),
             None => TotalHotkeyAlpha::<T>::iter(),
@@ -951,10 +973,12 @@ impl<T: Config> Pallet<T> {
                 if val_u64 > 0 {
                     let mut need_to_consume_weight = w;
 
-                    // if the coldkey is not in the set, we need to consume the weight for the transfer_tao_from_subnet function call
+                    // if the coldkey is not in the set, we need to consume the weight for the
+                    // transfer_tao_from_subnet function call of the pot payout, and for the
+                    // one of the lending settlement payout if the subnet has one
                     if !coldkeys.contains(&cold) {
                         need_to_consume_weight =
-                            need_to_consume_weight.saturating_add(weight_for_tansfer_tao);
+                            need_to_consume_weight.saturating_add(weight_for_coldkey_payouts);
                         coldkeys.insert(cold.clone());
                     }
 
@@ -1055,12 +1079,12 @@ impl<T: Config> Pallet<T> {
             }
         }
 
-        // The lending settlement: the TAO the subnet's shorts paid onto the subnet account when
-        // they were settled. It is not part of `SubnetTAO`, so the pot above is the pot of the
+        // The lending settlement is not part of `SubnetTAO`, so the pot above is the pot of the
         // same subnet with no lending. It goes to the stakers alone, by their alpha value over
         // the stakers' total, so none of it reaches the protocol share or the owner refund.
-        // Only the transfers that succeed count as paid.
-        let lending_total: u64 = T::Lending::dissolution_settled_tao(netuid).into();
+        // Only the transfers that succeed count as paid. The walk above took the weight of
+        // one transfer per coldkey for it, and the start of this function the weight of the
+        // progress entry.
         if lending_total > 0 && !stakers.is_empty() {
             let staker_alpha_value: u128 = total_alpha_value_u128
                 .saturating_sub(Self::dissolution_protocol_alpha_value(netuid));
@@ -1080,9 +1104,6 @@ impl<T: Config> Pallet<T> {
             }
             let mut paid_now: u64 = 0;
             for (cold, share) in per_coldkey {
-                if weight_meter.can_consume(weight_for_tansfer_tao) {
-                    weight_meter.consume(weight_for_tansfer_tao);
-                }
                 // A failed transfer leaves its share unpaid; it is recycled, not refunded.
                 if Self::transfer_tao_from_subnet(netuid, &cold, share.into()).is_ok() {
                     paid_now = paid_now.saturating_add(share);

@@ -98,6 +98,11 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         TaoBalance::from(DissolvingSubnets::<T>::get(netuid).map_or(0, |record| record.settled_tao))
     }
 
+    /// One read: the settlement record of the subnet.
+    fn dissolution_settled_tao_weight() -> Weight {
+        T::DbWeight::get().reads(1)
+    }
+
     fn on_dissolve_done(netuid: NetUid) {
         Self::drop_subnet_records(netuid);
     }

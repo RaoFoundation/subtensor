@@ -9,10 +9,14 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_ok, weights::WeightMeter};
+use frame_support::{
+    assert_ok,
+    weights::{Weight, WeightMeter},
+};
 use pallet_subtensor::{
-    NetworkRegisteredAt, NetworkRegistrationStartBlock, SubnetOwner, SubnetOwnerCutAccrued,
-    SubnetProtocolAlpha, SubnetSlowPrice, TaoInRefundDeploymentBlock,
+    DissolutionSettlementProgress, NetworkRegisteredAt, NetworkRegistrationStartBlock, SubnetOwner,
+    SubnetOwnerCutAccrued, SubnetProtocolAlpha, SubnetSlowPrice, TaoInRefundDeploymentBlock,
+    subnets::dissolution::DissolveCleanupStatus,
 };
 use sp_core::U256;
 use substrate_fixed::types::U64F64;
@@ -788,6 +792,142 @@ fn a_short_never_changes_the_owner_refund() {
     // the short's 100 TAO.
     assert!((3 * RAO..=3 * RAO + 10).contains(&without), "{without}");
     assert_eq!(with_short, without);
+}
+
+/// A flagged subnet with three stakers, each with its own hotkey and coldkey, and Alice's
+/// short settled (or, with `forget_lending`, no short at all), ready for the chunk of the
+/// cleanup that pays the stakers. Returns the subnet, the stakers and the cleanup status.
+fn ready_to_pay_stakers(forget_lending: bool) -> (NetUid, [U256; 3], DissolveCleanupStatus) {
+    let netuid = lending_subnet();
+    let stakers = [
+        stake_external(netuid, 0, 1_000 * RAO),
+        stake_external(netuid, 1, 2_500 * RAO),
+        stake_external(netuid, 2, 40 * RAO),
+    ];
+    if !forget_lending {
+        open_standard(alice(), netuid);
+    }
+    step_lending(300);
+    assert_ok!(SubtensorModule::do_dissolve_network(netuid));
+    assert!(settle_step(netuid));
+    let mut status = DissolveCleanupStatus::new(netuid);
+    let (counted, _) = SubtensorModule::destroy_alpha_in_out_stakes_get_total_alpha_value(
+        netuid,
+        &mut WeightMeter::new(),
+        None,
+        &mut status,
+    );
+    assert!(counted);
+    status.subnet_distributed_tao = Some(0);
+    (netuid, stakers, status)
+}
+
+/// The weight the cleanup reserves for one payout transfer.
+fn payout_transfer_weight() -> Weight {
+    <Test as frame_system::Config>::DbWeight::get().reads_writes(11, 3)
+}
+
+// The chunk that pays the stakers takes the weight of the shorts' payments from its meter
+// before it accepts a staker: one more transfer per coldkey, and the progress entry. The
+// lookup of the settled total is charged in both cases.
+#[test]
+fn the_payout_of_the_shorts_payments_is_budgeted_with_the_pot_payout() {
+    let consumed = |forget_lending: bool| {
+        let mut consumed = Weight::zero();
+        new_test_ext().execute_with(|| {
+            let (netuid, _, mut status) = ready_to_pay_stakers(forget_lending);
+            let mut meter = WeightMeter::new();
+            let (done, _) = SubtensorModule::destroy_alpha_in_out_stakes_settle_stakes(
+                netuid,
+                &mut meter,
+                None,
+                &mut status,
+            );
+            assert!(done);
+            consumed = meter.consumed();
+        });
+        consumed
+    };
+    let db = <Test as frame_system::Config>::DbWeight::get();
+    let with_lending = consumed(false);
+    let without = consumed(true);
+    assert_eq!(
+        with_lending,
+        without + payout_transfer_weight() * 3 + db.reads_writes(1, 1)
+    );
+}
+
+// A meter that cannot take the lookup of the settled total, or the progress entry, pays
+// nobody and keeps the cursor: the chunk is tried again later.
+#[test]
+fn a_chunk_that_cannot_budget_the_settlement_payout_does_nothing() {
+    new_test_ext().execute_with(|| {
+        let (netuid, stakers, mut status) = ready_to_pay_stakers(false);
+        let before: Vec<u64> = stakers.iter().map(balance).collect();
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        for limit in [Weight::zero(), db.reads(1), db.reads_writes(2, 0)] {
+            let mut meter = WeightMeter::with_limit(limit);
+            let (done, cursor) = SubtensorModule::destroy_alpha_in_out_stakes_settle_stakes(
+                netuid,
+                &mut meter,
+                None,
+                &mut status,
+            );
+            assert!(!done);
+            assert_eq!(cursor, None);
+            assert!(meter.consumed().all_lte(limit));
+            assert_eq!(stakers.iter().map(balance).collect::<Vec<u64>>(), before);
+            assert!(!DissolutionSettlementProgress::<Test>::contains_key(netuid));
+        }
+    });
+}
+
+// With a meter that fits the walk and one transfer per coldkey, but not the second transfer
+// of the shorts' payments, the chunk stops early and the next chunks pay the rest: each
+// staker is paid as with an unlimited meter, exactly once.
+#[test]
+fn a_tight_meter_spreads_the_settlement_payout_over_chunks() {
+    let payouts = |limit: Option<Weight>| {
+        let mut paid = Vec::new();
+        let mut chunks = 0u32;
+        new_test_ext().execute_with(|| {
+            let (netuid, stakers, mut status) = ready_to_pay_stakers(false);
+            let before: Vec<u64> = stakers.iter().map(balance).collect();
+            let mut cursor = None;
+            loop {
+                chunks += 1;
+                assert!(chunks < 64, "the payout stalled");
+                let mut meter = limit.map_or_else(WeightMeter::new, WeightMeter::with_limit);
+                let (done, next) = SubtensorModule::destroy_alpha_in_out_stakes_settle_stakes(
+                    netuid,
+                    &mut meter,
+                    cursor,
+                    &mut status,
+                );
+                if done {
+                    break;
+                }
+                cursor = next;
+            }
+            paid = stakers
+                .iter()
+                .zip(before)
+                .map(|(who, before)| balance(who) - before)
+                .collect();
+            let settled = DissolvingSubnets::<Test>::get(netuid).unwrap().settled_tao;
+            let (paid_out, _) = DissolutionSettlementProgress::<Test>::get(netuid);
+            assert!(settled > 0 && paid_out <= settled && settled - paid_out <= 3);
+        });
+        (paid, chunks)
+    };
+    let (unlimited, one_chunk) = payouts(None);
+    assert_eq!(one_chunk, 1);
+    // Room for the overheads, the walk and four transfers: two coldkeys with both payouts.
+    let db = <Test as frame_system::Config>::DbWeight::get();
+    let tight = db.reads_writes(40, 8) + payout_transfer_weight() * 4;
+    let (chunked, chunks) = payouts(Some(tight));
+    assert!(chunks > 1, "{chunks}");
+    assert_eq!(chunked, unlimited);
 }
 
 #[test]

@@ -186,6 +186,9 @@ pub trait LendingInterface<AccountId> {
     /// that has returned `true`. It is not part of `SubnetTAO`. The caller pays it to the
     /// subnet's stakers.
     fn dissolution_settled_tao(netuid: NetUid) -> TaoBalance;
+    /// The weight of [`Self::dissolution_settled_tao`]. The caller takes it from its meter
+    /// before it asks.
+    fn dissolution_settled_tao_weight() -> Weight;
     /// Called once the owner refund of a dissolved subnet is done: drops the subnet's lending
     /// records.
     fn on_dissolve_done(netuid: NetUid);
@@ -214,6 +217,10 @@ impl<AccountId> LendingInterface<AccountId> for () {
 
     fn dissolution_settled_tao(_netuid: NetUid) -> TaoBalance {
         TaoBalance::ZERO
+    }
+
+    fn dissolution_settled_tao_weight() -> Weight {
+        Weight::zero()
     }
 
     fn on_dissolve_done(_netuid: NetUid) {}

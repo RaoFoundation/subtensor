@@ -454,5 +454,9 @@ fn a_runtime_with_no_lending_admits_every_swap_and_settles_nothing() {
         <() as LendingInterface<U256>>::dissolution_settled_tao(NetUid::from(1)),
         TaoBalance::ZERO
     );
+    assert_eq!(
+        <() as LendingInterface<U256>>::dissolution_settled_tao_weight(),
+        Weight::zero()
+    );
     <() as LendingInterface<U256>>::on_dissolve_done(NetUid::from(1));
 }
