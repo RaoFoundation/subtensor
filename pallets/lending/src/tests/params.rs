@@ -94,9 +94,45 @@ fn the_genesis_build_and_the_first_upgrade_store_every_group() {
         assert_eq!(LongParamsStore::<Test>::get(), LongParams::default());
         assert_eq!(LendingParamsStore::<Test>::get(), LendingParams::default());
         assert_eq!(WorkBudgetsStore::<Test>::get(), WorkBudgets::default());
+        // The first upgrade writes the dump cover at its launch value.
+        assert_eq!(LongParamsStore::<Test>::get().dump_cover_bps, 10_000);
         // Both switches are stored, and off, after the upgrade.
         assert!(IsShortingEnabled::<Test>::exists() && !IsShortingEnabled::<Test>::get());
         assert!(IsLongingEnabled::<Test>::exists() && !IsLongingEnabled::<Test>::get());
+    });
+}
+
+// `dump_cover_bps` is the first field of the stored long parameters. The cover multiple of
+// the first design (40,000 at launch) was in that place. A chain that stored the long
+// parameters under that design reads the old value as the dump cover until root sets it:
+// the initialisation never rewrites stored parameters. No live chain has the pallet. A
+// genesis and the first upgrade write 10,000.
+#[test]
+fn a_chain_with_the_first_long_parameters_reads_its_cover_multiple_as_the_dump_cover() {
+    new_test_ext().execute_with(|| {
+        // A genesis writes the launch value.
+        assert_eq!(LongParamsStore::<Test>::get().dump_cover_bps, 10_000);
+        // The stored bytes of the first design: the cover multiple, the lift cap and the
+        // duration, each a `u32`.
+        frame_support::storage::unhashed::put(
+            &LongParamsStore::<Test>::hashed_key(),
+            &(40_000u32, 100u32, 50_400u32),
+        );
+        Lending::on_runtime_upgrade();
+        assert_eq!(
+            LongParamsStore::<Test>::get(),
+            LongParams {
+                dump_cover_bps: 40_000,
+                max_long_share_bps: 100,
+                max_long_duration_blocks: 50_400,
+            }
+        );
+        // Root sets the launch value.
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            LongParams::default()
+        ));
+        assert_eq!(LongParamsStore::<Test>::get().dump_cover_bps, 10_000);
     });
 }
 
