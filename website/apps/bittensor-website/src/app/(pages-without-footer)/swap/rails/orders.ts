@@ -127,6 +127,14 @@ export function explainRefusal(reason: string): string {
     OutboxFull: BUSY,
     MintCapExceeded: 'The bridge is at its cap for now.',
     MintRateLimited: 'The bridge has reached its rate limit. Try again in a few minutes.',
+    BelowMinimumDeposit: 'The amount is below the smallest deposit that the bridge takes.',
+    DepositLimit:
+      'The amount is above what the bridge takes now. Its hourly limits refill over an hour: try less, or later.',
+    AboveMessageLimit: 'The amount is above what the bridge carries in one order. Try less.',
+    RateLimited:
+      'The bridge has reached its hourly limit. It refills over an hour: try less, or later.',
+    EscrowCapExceeded: 'The bridge holds as much as it may for now. Try less, or later.',
+    PriceUnavailable: 'Bittensor has no TAO price to count this order with yet. Try again later.',
     ServiceDoesNotExist: 'This service does not take credits.',
     TaoUsdPriceUnavailable: 'The TAO price feed is stale. Try again in a few minutes.',
     InsufficientLiquidity: 'The subnet pool cannot fill this amount.',

@@ -113,21 +113,39 @@ export async function loadHolding(rails: Rails, token: Token, account: string): 
   return {balance, worthAlpha: (balance * rate) / RATE_SCALE, principalAlpha: principal};
 }
 
-/** The credits that the rails have spent at a service for an address, in total. */
+/**
+ * The credits that the rails have spent at a service for an address on the spoke's
+ * chain, in total. The payer is the chain and the address together: the same address on
+ * another chain has a total of its own.
+ */
 export async function creditsOf(
   rails: Rails,
   netuid: number,
   service: string,
   account: string,
 ): Promise<bigint> {
-  return rails.hubRails.creditsOf(netuid, service, account);
+  return rails.hubRails.creditsOf(netuid, service, rails.config.spoke.chainId, account);
+}
+
+/** The least and the most of the stablecoin, in its own units, that one deposit can lock. */
+export type DepositBounds = {least: bigint; most: bigint};
+
+/**
+ * What a deposit for `target` can be now. The portal keeps a copy of the limits of its
+ * chain, in dollars, and refuses a deposit that does not fit them before the vault takes
+ * the stablecoin.
+ */
+export async function depositBounds(rails: Rails, target: Target): Promise<DepositBounds> {
+  const [least, most] = await rails.portal.depositBounds(destinationOf(target));
+  return {least, most};
 }
 
 /**
  * What the hub would deliver for an order of `amount` (9 decimals) now.
  *
  * The portal takes an order only while it holds an order slot: the hub's promise to answer
- * one order. Without a slot the portal would refuse the order, so the quote says that.
+ * one order. Without a slot the portal would refuse the order, so the quote says that. It
+ * also says when the portal would refuse a deposit for the limits of its chain.
  */
 export async function quote(
   rails: Rails,
@@ -135,20 +153,18 @@ export async function quote(
   amount: bigint,
   target: Target,
 ): Promise<Quote> {
-  const [slots, [ok, amountOut, reason]] = await Promise.all([
+  const [slots, bounds, [ok, amountOut, reason]] = await Promise.all([
     rails.portal.orderSlots() as Promise<bigint>,
+    source.kind === 'stable' ? depositBounds(rails, target) : null,
     rails.hubRails.quote(rails.config.hub.bridge, encodeOrder(source, amount, target)),
   ]);
   if (slots === ZERO) return {ok: false, reason: 'NoOrderSlot'};
+  if (bounds) {
+    // The quote counts in the hub's 9 decimals, the portal in the stablecoin's units.
+    if (amount < bounds.least * STABLE_SCALE) return {ok: false, reason: 'BelowMinimumDeposit'};
+    if (amount > bounds.most * STABLE_SCALE) return {ok: false, reason: 'DepositLimit'};
+  }
   return ok ? {ok: true, amountOut} : {ok: false, reason};
-}
-
-/**
- * What an order costs now in the spoke's coin, on top of what it pays with: the
- * transport's fee and the portal's answer fee.
- */
-export async function orderFee(rails: Rails): Promise<bigint> {
-  return rails.portal.orderFee();
 }
 
 /** The order that a transaction sent, from its receipt. */
@@ -186,10 +202,8 @@ export async function deposit(
   ttlSeconds: number,
 ): Promise<Sent> {
   const vault = new Contract(rails.config.contracts!.vault, VAULT_ABI, signer);
-  const fee = await orderFee(rails);
-  const sent = await vault.deposit(amount, destinationOf(target), minOut, deadline(ttlSeconds), {
-    value: fee,
-  });
+  // The deposit takes none of the chain's coin: the protocol pays the transport.
+  const sent = await vault.deposit(amount, destinationOf(target), minOut, deadline(ttlSeconds));
   const receipt = await sent.wait();
   return {nonce: orderOf(receipt.logs), hash: receipt.hash, block: receipt.blockNumber};
 }
@@ -205,10 +219,7 @@ export async function sell(
   ttlSeconds: number,
 ): Promise<Sent> {
   const contract = new Contract(token.address, TOKEN_ABI, signer);
-  const fee = await orderFee(rails);
-  const sent = await contract.sell(amount, destinationOf(target), minOut, deadline(ttlSeconds), {
-    value: fee,
-  });
+  const sent = await contract.sell(amount, destinationOf(target), minOut, deadline(ttlSeconds));
   const receipt = await sent.wait();
   return {nonce: orderOf(receipt.logs), hash: receipt.hash, block: receipt.blockNumber};
 }

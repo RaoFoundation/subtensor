@@ -14,12 +14,12 @@ export const ERC20_ABI = [
 export const FAUCET_ABI = ['function mint(address to, uint256 amount)'];
 
 export const VAULT_ABI = [
-  `function deposit(uint256 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) payable returns (uint64)`,
+  `function deposit(uint256 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) returns (uint64)`,
 ];
 
 export const TOKEN_ABI = [
   ...ERC20_ABI,
-  `function sell(uint64 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) payable returns (uint64)`,
+  `function sell(uint64 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) returns (uint64)`,
 ];
 
 export const ALPHA_TOKEN_ABI = [
@@ -31,8 +31,8 @@ export const ALPHA_TOKEN_ABI = [
 export const PORTAL_ABI = [
   'function tao() view returns (address)',
   'function alphaTokens(uint16 netuid) view returns (address)',
-  'function orderFee() view returns (uint256)',
   'function orderSlots() view returns (uint64)',
+  `function depositBounds(${DESTINATION} destination) view returns (uint256 least, uint256 most)`,
   'function paused() view returns (bool)',
   'function owed(address) view returns (uint256)',
   'function claim(address to) returns (uint256)',
@@ -47,5 +47,5 @@ export const RAILS_ABI = [
   'function quote(uint32 bridge, bytes order) view returns (bool ok, uint64 amountOut, string reason)',
   'function receipt(uint32 bridge, uint64 nonce) view returns (uint8 status, uint64 amountOut, uint32 blockNumber)',
   'function alphaRate(uint16 netuid) view returns (uint256)',
-  'function creditsOf(uint16 netuid, bytes32 service, address payer) view returns (uint64)',
+  'function creditsOf(uint16 netuid, bytes32 service, uint64 chainId, address payer) view returns (uint64)',
 ];

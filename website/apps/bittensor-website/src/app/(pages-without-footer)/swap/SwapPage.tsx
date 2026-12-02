@@ -18,7 +18,6 @@ import {
 import {
   useElapsed,
   useOrder,
-  useOrderFee,
   usePortfolio,
   useQuote,
   useTokens,
@@ -71,7 +70,6 @@ export default function SwapPage() {
   const tokens = useTokens(rails);
   const portfolio = usePortfolio(rails, wallet.account, tokens);
   const order = useOrder(rails, portfolio.refresh);
-  const fee = useOrderFee(rails);
 
   const [mode, setMode] = useState<Mode>('token');
   const [side, setSide] = useState<Side>('buy');
@@ -212,7 +210,8 @@ export default function SwapPage() {
         <h1 className={styles.title}>Bittensor, in the wallet you already have</h1>
         <p className={styles.lede}>
           Pay with {STABLE} on {railsConfig.spoke.name}. Get TAO, a subnet&rsquo;s alpha token or
-          service credits. Every token is backed on Bittensor, and sells back for {STABLE}.
+          service credits. Every token is backed on Bittensor, and sells back for {STABLE}. You need{' '}
+          {STABLE} and the gas of your own transaction: the bridge charges nothing.
         </p>
       </header>
 
@@ -399,13 +398,7 @@ export default function SwapPage() {
               </span>
             </span>
           </label>
-          <QuoteBox
-            trade={trade}
-            quote={quote}
-            exceeds={exceeds}
-            amountText={amountText}
-            fee={fee}
-          />
+          <QuoteBox trade={trade} quote={quote} exceeds={exceeds} amountText={amountText} />
           <button
             className={styles.primary}
             onClick={submit}
@@ -416,8 +409,8 @@ export default function SwapPage() {
           {mode === 'credits' ? (
             <p className={styles.note}>
               One credit is one dollar of the subnet&rsquo;s alpha, burned at the service. Credits
-              are spent when you buy them: they belong to your address at this service, and cannot
-              be sold or refunded afterwards.
+              are spent when you buy them: they belong to your address on {railsConfig.spoke.name}{' '}
+              at this service, and cannot be sold or refunded afterwards.
             </p>
           ) : (
             token &&
@@ -631,14 +624,11 @@ function QuoteBox({
   quote,
   exceeds,
   amountText,
-  fee,
 }: {
   trade: Trade | null;
   quote: QuoteState;
   exceeds: boolean;
   amountText: string;
-  /** What the order costs in the spoke's coin: the transport and the hub's answer. */
-  fee: bigint | null;
 }) {
   if (!trade) {
     return (
@@ -672,13 +662,7 @@ function QuoteBox({
             {minimum} {trade.receiveUnit}
           </Row>
           <Row label='Route'>{trade.route}</Row>
-          <Row label='Network fee'>
-            {fee === null
-              ? '…'
-              : `${formatAmount(fee, railsConfig.spoke.nativeCurrency.decimals, 6)} ${
-                  railsConfig.spoke.nativeCurrency.symbol
-                }`}
-          </Row>
+          <Row label='Bridge fee'>None: the protocol pays to carry the order.</Row>
           <p className={styles.note}>
             If the price moves past the minimum, the order is undone and you get back exactly what
             you paid.
