@@ -1,0 +1,172 @@
+---
+title: Run a bridge signer
+description: For validator node operators. Run the bridge signer next to your node - a separate process with its own key that attests messages between Bittensor and Base.
+---
+
+The [canonical rails](/docs/guides/rails) carry messages between Bittensor and other
+chains. A message is accepted on the other side only when enough **bridge signers**
+have signed it. Each validator node of the chain runs one signer. This page is for the
+operator of such a node.
+
+<Callout type="warning">
+The rails are not on a public chain yet. Use this page to prepare, and to run a signer
+on a test network or on the [local rig](/docs/guides/rails#try-it-on-your-machine),
+which runs one signer for each of its three validator nodes.
+</Callout>
+
+## What a signer is
+
+- The **transport** is Hyperlane. Each chain has a contract, the **Mailbox**, that
+  records every message that leaves the chain.
+- A **bridge signer** is a Hyperlane validator agent. It reads the Mailbox of one chain
+  (the **origin**) and signs a **checkpoint** for each message: a short statement that
+  says "the Mailbox of this chain sent this message". It publishes the signature in a
+  storage bucket. It sends nothing to the other chain.
+- A **relayer** collects the signatures and delivers the message to the other chain. The
+  protocol runs the relayers. You do not.
+- On the other chain, a contract called the **security module** checks the signatures.
+  The rails use Hyperlane's `messageIdMultisigIsm`: a fixed list of signer addresses and
+  a threshold.
+
+You run two signer processes: one with Bittensor as its origin, and one with Base as its
+origin. They can use the same key.
+
+## The threshold
+
+With `n` signers, a message needs the signatures of `m` of them, where `m` is the
+smallest whole number above two thirds of `n`:
+
+| Signers `n` | Signatures needed `m` |
+| --- | --- |
+| 3 | 3 |
+| 4 | 3 |
+| 7 | 5 |
+| 10 | 7 |
+| 20 | 14 |
+
+So the bridge has the same fault assumption as GRANDPA, the gadget that finalizes
+Bittensor's blocks: it holds while fewer than one third of the signers are faulty. One
+third of the signers, less one, can be offline and messages still pass.
+
+A signer that signs a false checkpoint cannot move funds alone. `m` signers that sign
+one together can: they can have the vault on Base release the stablecoin, within the
+vault's rate limit, and have the hub mint within its limits. That is why the signer's
+key needs the care that this page asks for.
+
+## When a signer signs
+
+A signer signs a message only when the block that holds it is final enough. The setting
+is `reorgPeriod` in the agent's chain configuration.
+
+| Origin | `reorgPeriod` | Meaning |
+| --- | --- | --- |
+| Bittensor | `finalized` | Only blocks that GRANDPA has finalized. |
+| Base | `10` | Ten blocks on top of the block, about 20 seconds. |
+
+For Base the signers do not wait for Ethereum to finalize the block. They trust Base's
+sequencer for amounts that the limits of the rails bound: 2,000 dollars a message and
+5,000 dollars an hour at first, and 50,000 dollars in escrow. Use the values that the
+protocol publishes. A signer that signs earlier than the others adds risk, and a signer
+that signs later only adds delay.
+
+## Requirements
+
+- A validator node of the chain, with its RPC reachable on the same host.
+- An RPC endpoint for Base. Use a provider that you trust, or your own node. Two
+  providers are better than one.
+- A place to publish signatures: an S3 bucket that everyone can read and only the signer
+  can write. A signature is public information.
+- A key for the signer, as the next section says.
+- A little of each chain's coin for one transaction on each chain: the announcement.
+
+## The signer's key
+
+The key is a secp256k1 key, as Ethereum uses. Its address goes in the security module.
+
+1. **Use a key that does nothing else.** Do not use a session key of the node (Aura,
+   GRANDPA), the node's network key, a hotkey or a coldkey. A session key lives in the
+   node's keystore. The signer's key must not: a break of the node must not give the
+   attacker the bridge, and a break of the signer must not give the attacker the node.
+2. **Keep the key in a remote signer.** The agent signs through AWS KMS, which keeps the
+   key in a hardware security module (HSM): the key cannot be exported, and every
+   signature is logged. Create an asymmetric key of type `ECC_SECG_P256K1` for signing
+   and verifying. Give the signer's role the permissions `kms:GetPublicKey` and
+   `kms:Sign` on that key, and nothing else.
+3. A key in a file (`hexKey`) is for a test network and for the local rig only.
+
+To change the key, tell the protocol the new address. The security module is a fixed
+list, so a change of signer is a new module, which the owners of the portal and of the
+gateway put in place through their timelocks.
+
+## Run it as a sidecar
+
+"Sidecar" means: on the same host as the node, as a separate process, under a separate
+operating system user. The signer reads the node's RPC on the loopback address. It does
+not share the node's data directory, keystore or user.
+
+The repository has the files for systemd in `scripts/rails/signer/`:
+
+| File | What it is |
+| --- | --- |
+| `bridge-signer@.service` | A unit template. The instance name is the origin chain: `bridge-signer@bittensor` and `bridge-signer@base`. |
+| `bridge-signer.env.example` | The settings of one instance. Copy it to `/etc/bridge-signer/<origin>.env`. |
+| `agent-config.example.json` | The two chains as the agent knows them. Copy it to `/etc/bridge-signer/agent-config.json` and fill in the addresses that the protocol publishes. |
+
+```bash
+sudo useradd --system --home /var/lib/bridge-signer --shell /usr/sbin/nologin bridge-signer
+sudo install -d -o bridge-signer -g bridge-signer -m 0750 /var/lib/bridge-signer /etc/bridge-signer
+sudo install -m 0644 scripts/rails/signer/bridge-signer@.service /etc/systemd/system/
+sudo install -o bridge-signer -m 0640 scripts/rails/signer/agent-config.example.json /etc/bridge-signer/agent-config.json
+sudo install -o bridge-signer -m 0640 scripts/rails/signer/bridge-signer.env.example /etc/bridge-signer/bittensor.env
+sudo install -o bridge-signer -m 0640 scripts/rails/signer/bridge-signer.env.example /etc/bridge-signer/base.env
+# Edit the three files, then:
+sudo systemctl daemon-reload
+sudo systemctl enable --now bridge-signer@bittensor bridge-signer@base
+```
+
+The settings of one instance:
+
+| Setting | Meaning |
+| --- | --- |
+| `HYP_ORIGINCHAINNAME` | The chain that this instance attests: `bittensor` or `base`. |
+| `HYP_VALIDATOR_TYPE`, `HYP_VALIDATOR_ID`, `HYP_VALIDATOR_REGION` | The signing key: `aws`, the alias of the KMS key, and its region. |
+| `HYP_CHAINS_<ORIGIN>_SIGNER_*` | The key that pays for the announcement on the origin chain. The same KMS key will do. |
+| `HYP_CHECKPOINTSYNCER_TYPE`, `HYP_CHECKPOINTSYNCER_BUCKET`, `HYP_CHECKPOINTSYNCER_REGION` | Where signatures are published: `s3`, the bucket, its region. |
+| `HYP_DB` | The agent's own database directory. |
+| `HYP_METRICSPORT` | The port of the Prometheus metrics. Give each instance its own. |
+
+In `agent-config.json`, the Bittensor chain's `rpcUrls` is your own node:
+`http://127.0.0.1:9944`. The names of the settings are Hyperlane's: see
+[Hyperlane's guide to validators](https://docs.hyperlane.xyz/docs/operate/validators/run-validators)
+for all of them.
+
+## Announce the signer
+
+A signer tells each origin chain where its signatures are, once, in a transaction to
+the contract `ValidatorAnnounce`. The agent sends it at its first start if the key of
+`HYP_CHAINS_<ORIGIN>_SIGNER_*` holds enough of the chain's coin for the fee. If it does
+not, the agent prints the announcement in its log, signed, and anyone can submit it.
+
+On Bittensor the coin is TAO, in the EVM account of the signer's address. Fund it with
+`btcli evm fund`. On Base it is ETH.
+
+Then give the protocol the signer's address. It becomes one of the `n`.
+
+## Check that it works
+
+- The log of each instance shows the checkpoints that it signs, by index.
+- The bucket has one file for each signed checkpoint, and an announcement file.
+- The metric `hyperlane_latest_checkpoint` of each instance grows when a message leaves
+  its origin chain.
+
+Raise an alarm when an instance stops, when its RPC does not answer, and when its
+latest checkpoint stays behind the Mailbox for more than a few minutes. A signer that is
+down does not put funds at risk. It lowers the number of signers that can be faulty at
+the same time.
+
+## If a key is lost or stolen
+
+Tell the protocol at once. The guardians of the rails can pause the hub, the gateway,
+the portal and the vault in one transaction each, and the limits bound what a forged
+message can move in an hour. The owners then put a security module without the key in
+place. Do not start a new signer with the old key.

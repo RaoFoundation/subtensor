@@ -1,0 +1,46 @@
+# A bridge signer of the canonical rails: a Hyperlane validator agent that attests the
+# messages of one chain. One instance for each origin chain:
+#
+#   systemctl enable --now bridge-signer@bittensor bridge-signer@base
+#
+# The signer is a sidecar of a validator node: the same host, a separate process, a
+# separate user. It reads the node's RPC on the loopback address. It has no access to
+# the node's data directory or keystore, and its key is not one of the node's keys.
+# See docs/guides/bridge-signers.mdx.
+
+[Unit]
+Description=Bridge signer of the canonical rails (origin: %i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bridge-signer
+Group=bridge-signer
+# The settings of this instance: the origin chain, the key in the remote signer, the
+# bucket for the signatures. See bridge-signer.env.example.
+EnvironmentFile=/etc/bridge-signer/%i.env
+Environment=CONFIG_FILES=/etc/bridge-signer/agent-config.json
+# The agent, from Hyperlane's release. Pin the version that the protocol names.
+ExecStart=/usr/local/bin/hyperlane-validator
+Restart=always
+RestartSec=5
+
+# The signer needs its own database directory and the network. Nothing else.
+StateDirectory=bridge-signer/%i
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
