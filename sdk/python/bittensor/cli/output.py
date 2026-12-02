@@ -121,25 +121,40 @@ _NETUID_REF_RE = re.compile(r"\b(?:netuid|subnet)\s+(?P<id>\d+)(?:\s+\((?P<name>
 # is idempotent and never nests parens.
 _NETUID_BARE_RE = re.compile(r"\b(netuid|subnet)\s+(\d+)\b(?!\s*[()])")
 
-# A formatted non-TAO balance string ("1,234.567890123ז", "1.000000000α₃₁"):
-# captures the trailing currency unit so renderers can strip it even if the
-# renderer's cached token symbol lags the chain.
-_BALANCE_SUFFIX_RE = re.compile(r"^[+-]?\d[\d,]*(?:\.\d+)?([^\d,.\s].*)$")
+# A formatted non-TAO balance string ("1,234.567890123ז", "1.000000000α₃₁",
+# "1.000000000 "): captures the numeric prefix and trailing currency unit so
+# renderers can strip or isolate the unit even if the cached token symbol lags
+# the chain. Exclude only ASCII whitespace (not Unicode \s, which matches
+# subnet 90's visible Ogham space mark U+1680).
+_BALANCE_SUFFIX_RE = re.compile(r"^([+-]?\d[\d,]*(?:\.\d+)?)([^\d,. \t\r\n].*)$")
 
 
 def _bidi_isolate(symbol: str) -> str:
     """Wrap a token symbol in bidi isolates when it contains a right-to-left
     character (Hebrew/Arabic subnet symbols like ת or ش), so terminals with
     bidi support cannot reorder the digits and columns that follow it on the
-    line. Some bidi terminals ignore isolates; the left-to-right mark after
-    them restores a left-to-right context for what follows in those. The
-    marks are zero-width and invisible everywhere else. Views that align
-    amounts after a symbol should still print the symbol last on the line
-    (``stake_table``, ``stake_list``, ``subnet_list``): a terminal may drop
-    zero-width marks."""
+    line. Left-to-right marks before and after the isolate lock auto-direction
+    lines (UAX #9 P2/P3) to LTR and restore LTR context for what follows in
+    terminals that ignore isolates. All marks are zero-width and invisible
+    everywhere else. Views that align amounts after a symbol should still print
+    the symbol last on the line (``stake_table``, ``stake_list``,
+    ``subnet_list``): a terminal may drop zero-width marks."""
     if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in symbol):
-        return f"\u2068{symbol}\u2069\u200e"
+        return f"\u200e\u2068{symbol}\u2069\u200e"
     return symbol
+
+
+def _isolate_balance_unit(text: str) -> str:
+    """Wrap a formatted balance string containing an RTL currency unit in
+    left-to-right marks (``\\u200e...\\u200e``) so bidi terminals cannot flip
+    auto-direction lines RTL or merge the unit with digits that follow it,
+    while keeping the balance substring contiguous."""
+    match = _BALANCE_SUFFIX_RE.match(text)
+    if not match:
+        return text
+    if any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in match.group(2)):
+        return f"\u200e{text}\u200e"
+    return text
 
 
 def _diagnostic(text: str) -> str:
@@ -396,7 +411,7 @@ class Output:
             return cached
         match = _BALANCE_SUFFIX_RE.match(text)
         if match:
-            return match.group(1)
+            return match.group(2)
         return cached
 
     def subnet_text(self, netuid: Any, *, symbol: bool = True) -> Text:
@@ -1752,13 +1767,15 @@ class Output:
                     line.append_text(cell)
                     line.append(pad)
                 line.append("  ")
-            # Last on the line, so nothing after it can be reordered.
+            # Last on the line, so nothing after it can be reordered. Avoid
+            # calling ``rstrip()`` after appending the unit: subnet 90's Ogham
+            # symbol (U+1680) is Unicode whitespace and would be stripped.
             group, position, _ = rows[index]
-            line.append(
-                _bidi_isolate(self._amount_unit(position["stake"], group["netuid"])),
-                style="dim",
-            )
-            line.rstrip()
+            unit = self._amount_unit(position["stake"], group["netuid"])
+            if unit:
+                line.append(_bidi_isolate(unit), style="dim")
+            else:
+                line.rstrip()
             self._out.print(line, soft_wrap=True)
 
         self._out.print()
@@ -1807,10 +1824,11 @@ class Output:
         if not neurons:
             self._out.print("[dim]no neurons[/dim]")
         else:
-            stake_width = max(len(str(n["stake"])) for n in neurons)
+            stakes = [_isolate_balance_unit(str(n["stake"])) for n in neurons]
+            stake_width = max(cell_len(s) for s in stakes)
             uid_width = max(len(f"uid {n['uid']}") for n in neurons)
             root = Tree(f"[dim]{escape(tree_label)}[/dim]", guide_style="bright_black")
-            for neuron in neurons:
+            for neuron, stake in zip(neurons, stakes):
                 label = Text(overflow="ignore", no_wrap=True)
                 label.append(f"uid {neuron['uid']}".ljust(uid_width), style=STYLE_KEY)
                 label.append("  ")
@@ -1830,8 +1848,8 @@ class Output:
                 if not neuron.get("active", True):
                     label.append("  inactive", style="dim italic")
                 label.append("\n")
-                label.append(str(neuron["stake"]).rjust(stake_width))
-                stats = [f"emission {neuron['emission']}"]
+                label.append(" " * (stake_width - cell_len(stake)) + stake)
+                stats = [f"emission {_isolate_balance_unit(str(neuron['emission']))}"]
                 stats.append(f"incentive {neuron['incentive']:.3f}")
                 stats.append(f"dividends {neuron['dividends']:.3f}")
                 if neuron.get("updated") is not None:
@@ -1872,7 +1890,7 @@ class Output:
 
         root_label = Text(overflow="ignore", no_wrap=True)
         root_label.append("total locked  ", style=STYLE_KEY)
-        root_label.append(str(total["locked"]))
+        root_label.append(_isolate_balance_unit(str(total["locked"])))
         root = Tree(root_label, guide_style="bright_black")
         for position in positions:
             if position.get("named"):
@@ -1891,11 +1909,11 @@ class Output:
                 label.append(f"  {position['note']}", style="dim italic")
             label.append("\n")
             label.append("locked  ", style=STYLE_KEY)
-            label.append(str(position["locked"]))
+            label.append(_isolate_balance_unit(str(position["locked"])))
             branch = root.add(label)
             leaf = Text(overflow="ignore", no_wrap=True)
             leaf.append("conviction  ", style=STYLE_KEY)
-            leaf.append(str(position["conviction"]))
+            leaf.append(_isolate_balance_unit(str(position["conviction"])))
             if position.get("detail"):
                 leaf.append(f"  {position['detail']}", style=STYLE_HINT)
             branch.add(leaf)
@@ -1904,7 +1922,7 @@ class Output:
         self._out.print()
         summary = Text(overflow="ignore", no_wrap=True)
         summary.append("total conviction ", style=STYLE_KEY)
-        summary.append(str(total["conviction"]))
+        summary.append(_isolate_balance_unit(str(total["conviction"])))
         if total.get("summary"):
             summary.append(f"  {total['summary']}", style=STYLE_HINT)
         self._out.print(summary, soft_wrap=True)
@@ -1917,7 +1935,7 @@ class Output:
                 line = Text("  ", overflow="ignore", no_wrap=True)
                 line.append(name.rjust(name_width), style=STYLE_KEY)
                 line.append("  ")
-                line.append_text(self._linked_text(str(value), ""))
+                line.append_text(self._linked_text(_isolate_balance_unit(str(value)), ""))
                 if note:
                     line.append(f"  {note}", style=STYLE_HINT)
                 self._out.print(line, soft_wrap=True)

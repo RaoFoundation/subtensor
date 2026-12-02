@@ -21,12 +21,20 @@ import re
 import unicodedata
 from types import SimpleNamespace
 
+from rich.cells import cell_len
+
 from bittensor.balance import Balance
+from bittensor.cli.helpers import annotate_stake_groups_with_locks
 from bittensor.cli.output import Output, _bidi_isolate
 from bittensor.cli.root_helpers import render_validator_detail
 from tests.harness.samples import ALICE_HOT
 
-SUBNETS = {31: ("rec4ll", "ז"), 5: ("Hone", "ε"), 80: ("OpenRoboto", "ى")}
+SUBNETS = {
+    31: ("rec4ll", "ז"),
+    5: ("Hone", "ε"),
+    80: ("OpenRoboto", "ى"),
+    90: ("Ogham", "\u1680"),
+}
 
 
 def output() -> Output:
@@ -47,11 +55,14 @@ def assert_symbol_after_every_number(line: str) -> None:
     assert min(rtl) > max(digits), f"a right-to-left symbol precedes a number: {line!r}"
 
 
-def test_isolate_adds_a_left_to_right_mark_after_rtl_symbols():
-    assert _bidi_isolate("ז") == "\u2068ז\u2069\u200e"
-    assert _bidi_isolate("ش") == "\u2068ش\u2069\u200e"
+def test_isolate_wraps_rtl_symbols_with_lrm_before_and_after():
+    assert _bidi_isolate("ז") == "\u200e\u2068ז\u2069\u200e"
+    assert _bidi_isolate("ش") == "\u200e\u2068ش\u2069\u200e"
+    assert cell_len(_bidi_isolate("ז")) == 1
+    assert cell_len(_bidi_isolate("ش")) == 1
     assert _bidi_isolate("ε") == "ε"
     assert _bidi_isolate("τ") == "τ"
+    assert _bidi_isolate("\u1680") == "\u1680"
 
 
 def test_stake_table_prints_the_symbol_after_the_amounts(capsys):
@@ -128,7 +139,7 @@ def test_stake_table_strips_the_amounts_own_symbol_when_cache_lags(capsys):
         r"31 \(rec4ll\)\s+1,234\.567890123\s+100\.000000000\s+5\.802469083\s",
         row,
     )
-    assert row.rstrip().endswith("\u2068ז\u2069\u200e")
+    assert row.rstrip().endswith("\u200e\u2068ז\u2069\u200e")
 
 
 def fund_holdings_row(out: Output, capsys, alpha) -> str:
@@ -157,7 +168,7 @@ def test_fund_holdings_print_the_symbol_after_the_amounts(capsys):
     row = fund_holdings_row(output(), capsys, Balance(1_234_567_890_123, 31, "ז"))
     assert_symbol_after_every_number(row)
     assert re.search(r"31 \(rec4ll\)\s+1,234\.567890123\s+τ5\.700000000\s+τ5\.802469083", row)
-    assert row.rstrip().endswith("\u2068ז\u2069\u200e")  # isolated, like stake_table
+    assert row.rstrip().endswith("\u200e\u2068ז\u2069\u200e")  # isolated, like stake_table
 
 
 def test_fund_holdings_strip_the_amounts_own_symbol(capsys):
@@ -167,7 +178,7 @@ def test_fund_holdings_strip_the_amounts_own_symbol(capsys):
     row = fund_holdings_row(stale, capsys, Balance(1_234_567_890_123, 31, "ז"))
     assert_symbol_after_every_number(row)
     assert re.search(r"31 \(rec4ll\)\s+1,234\.567890123\s+τ5\.700000000", row)
-    assert row.rstrip().endswith("\u2068ז\u2069\u200e")
+    assert row.rstrip().endswith("\u200e\u2068ז\u2069\u200e")
 
 
 def test_fund_holdings_without_a_balance_use_the_known_symbol(capsys):
@@ -207,7 +218,7 @@ def test_stake_table_strips_preformatted_string_symbol_when_cache_lags(capsys):
         r"31 \(rec4ll\)\s+1,234\.567890123\s+100\.000000000\s+5\.802469083\s",
         row,
     )
-    assert row.rstrip().endswith("\u2068ז\u2069\u200e")
+    assert row.rstrip().endswith("\u200e\u2068ז\u2069\u200e")
 
 
 def test_stake_list_keeps_rtl_symbols_off_amount_and_ss58_leaf_lines(capsys):
@@ -269,7 +280,7 @@ def test_stake_list_keeps_rtl_symbols_off_amount_and_ss58_leaf_lines(capsys):
     header_0 = next(line for line in lines if "└── netuid 0" in line)
     total_0 = next(line for line in lines if "τ10.000000000" in line)
 
-    assert "netuid 31 (rec4ll) \u2068ז\u2069\u200e  lock → " in header_31
+    assert "netuid 31 (rec4ll) \u200e\u2068ז\u2069\u200e  lock → " in header_31
     assert not rtl_indexes(total_31)
     assert re.search(r"1,234\.567890123\s+τ5\.802469083", total_31)
     assert not rtl_indexes(leaf_31)
@@ -306,7 +317,150 @@ def test_stake_list_strips_preformatted_string_symbol_when_cache_lags(capsys):
     lines = capsys.readouterr().out.splitlines()
     header_31 = next(line for line in lines if "netuid 31 (rec4ll)" in line)
     leaf_31 = next(line for line in lines if ALICE_HOT in line)
-    assert header_31.rstrip().endswith("\u2068ז\u2069\u200e")
+    assert header_31.rstrip().endswith("\u200e\u2068ז\u2069\u200e")
     assert not rtl_indexes(leaf_31)
     assert "ז" not in leaf_31
     assert "ى" not in leaf_31
+
+
+def test_stake_table_preserves_subnet_90_ogham_space_symbol(capsys):
+    """Subnet 90's token symbol is U+1680 (OGHAM SPACE MARK, category Zs).
+    `str.rstrip()` and regex `\\s` both match U+1680, so stake_table must not
+    strip it from the end of the row and `_amount_unit` must still detect it
+    on a stale cache."""
+    stale = output()
+    stale.update_token_symbols({90: "α₉₀"})
+    position = {
+        "stake": str(Balance(1_234_567_890_123, 90, "\u1680")),
+        "value": str(Balance(5_802_469_083, 0)),
+        "value_tao": 5.802469083,
+        "hotkey": ALICE_HOT,
+        "label": "validator",
+        "named": True,
+        "identity": False,
+    }
+    group = {
+        "wallet": "cold_a",
+        "netuid": 90,
+        "stake": position["stake"],
+        "value": position["value"],
+        "value_tao": position["value_tao"],
+        "positions": [position],
+    }
+
+    stale.stake_table("stake", [group], [], Balance(5_802_469_083, 0))
+
+    row = next(line for line in capsys.readouterr().out.splitlines() if "Ogham" in line)
+    assert re.search(r"90 \(Ogham\)[ ]+1,234\.567890123[ ]+5\.802469083[ ]", row)
+    assert "\u1680" not in row.split("validator")[0]
+    assert row.rstrip(" \t\r\n").endswith("\u1680")
+
+
+def test_stake_list_availability_note_uses_bare_amounts(capsys):
+    """`availability_note` starts with digits before `locked · <free> free`;
+    an RTL unit there flips the entire line RTL under auto-direction bidi."""
+    groups = [
+        {
+            "netuid": 31,
+            "stake": str(Balance(1_234_567_890_123, 31, "ז")),
+            "value": str(Balance(5_802_469_083, 0)),
+            "value_tao": 5.802469083,
+            "positions": [
+                {
+                    "stake": str(Balance(1_234_567_890_123, 31, "ז")),
+                    "value": str(Balance(5_802_469_083, 0)),
+                    "value_tao": 5.802469083,
+                    "hotkey": ALICE_HOT,
+                    "label": ALICE_HOT,
+                    "named": False,
+                    "identity": False,
+                }
+            ],
+        }
+    ]
+    annotate_stake_groups_with_locks(
+        groups,
+        locks_by_netuid={31: {"hotkey": ALICE_HOT}},
+        availability_by_netuid={
+            31: {
+                "locked": Balance(100_000_000_000, 31, "ז"),
+                "available": Balance(1_134_567_890_123, 31, "ז"),
+            }
+        },
+        hotkey_names={},
+    )
+    assert groups[0]["availability_note"] == "100.000000000 locked · 1,134.567890123 free"
+
+    out = output()
+    out._out = out._out.__class__(width=140, color_system=None)
+    out.stake_list("stake", groups, [], Balance(5_802_469_083, 0))
+
+    lines = capsys.readouterr().out.splitlines()
+    avail_line = next(line for line in lines if "locked ·" in line)
+    assert not rtl_indexes(avail_line)
+    assert "100.000000000 locked · 1,134.567890123 free" in avail_line
+
+
+def test_conviction_list_and_metagraph_isolate_rtl_balance_units(capsys):
+    out = output()
+    out._out = out._out.__class__(width=140, color_system=None)
+
+    out.conviction_list(
+        "conviction",
+        total={
+            "locked": str(Balance(1_234_567_890_123, 31, "ז")),
+            "conviction": str(Balance(1_234_567_890_123, 31, "ז")),
+            "summary": "context only",
+        },
+        positions=[
+            {
+                "hotkey": ALICE_HOT,
+                "label": ALICE_HOT,
+                "named": False,
+                "identity": False,
+                "locked": str(Balance(1_234_567_890_123, 31, "ז")),
+                "conviction": str(Balance(1_234_567_890_123, 31, "ז")),
+                "detail": "= 12.34% of threshold · ready",
+            }
+        ],
+        parameters=[
+            (
+                "takeover threshold",
+                str(Balance(10_000_000_000_000, 31, "ז")),
+                "18% of eligible alpha",
+            )
+        ],
+        explanation=[],
+        json_payload={},
+    )
+    conv_lines = capsys.readouterr().out.splitlines()
+    conv_leaf = next(line for line in conv_lines if "= 12.34%" in line)
+    threshold_line = next(line for line in conv_lines if "takeover threshold" in line)
+    assert "\u200e1,234.567890123ז\u200e  = 12.34%" in conv_leaf
+    assert "\u200e10,000.000000000ז\u200e  18% of eligible alpha" in threshold_line
+
+    out.metagraph(
+        "metagraph netuid 31",
+        sections=[],
+        tree_label="neurons 1",
+        neurons=[
+            {
+                "uid": 0,
+                "hotkey": ALICE_HOT,
+                "label": ALICE_HOT,
+                "named": False,
+                "identity": False,
+                "validator": True,
+                "active": True,
+                "stake": str(Balance(1_234_567_890_123, 31, "ז")),
+                "emission": str(Balance(1_500_000_000, 31, "ז")),
+                "incentive": 0.123,
+                "dividends": 0.456,
+            }
+        ],
+        records={},
+        summary="1 uids",
+    )
+    meta_lines = capsys.readouterr().out.splitlines()
+    metric_line = next(line for line in meta_lines if "emission" in line)
+    assert "\u200e1,234.567890123ז\u200e  emission \u200e1.500000000ז\u200e" in metric_line
