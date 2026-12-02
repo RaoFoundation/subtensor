@@ -25,10 +25,11 @@ const releases: Release[] = [
   {
     tag: 'v498',
     date: 'Proposed',
-    title: 'Hotkey Swaps and Python SDK',
+    title: 'Gamma Balances, Hotkey Swaps and Python SDK',
     summary:
-      'Raises the runtime spec to 498 and discards unrevealable weight commits after hotkey swaps. ' +
-      'Python SDK 11.3.8 adds btcli overview and fixes RTL subnet symbol terminal rendering.',
+      'Coldkeys can hold gamma outside a deposit and send it to each other, and a hotkey swap ' +
+      'discards unrevealable weight commits. Python SDK 11.3.8 adds btcli overview and fixes ' +
+      'RTL subnet symbol terminal rendering.',
     href: '/releases/v498-upgrade',
   },
   {

@@ -473,7 +473,7 @@ mod errors {
         TaoUsdPriceUnavailable,
         /// Gamma minting is disabled network-wide or on this subnet.
         GammaDisabled,
-        /// The coldkey would hold more than 64 gamma deposits on this subnet.
+        /// The coldkey would exceed 64 gamma deposits on this subnet, or 32 in all if another opens one.
         TooManyGammaDeposits,
         /// The hotkey holds no gamma deposit on this subnet.
         GammaDepositDoesNotExist,
@@ -481,11 +481,12 @@ mod errors {
         GammaDepositNotEmpty,
         /// Deprecated: deposits have no spender. Kept so SCALE error indices stay stable.
         GammaDepositSpenderMismatch,
-        /// A mint named a daily spend cap other than its gamma deposit's.
+        /// A mint or deposit named a daily spend cap other than its gamma deposit's, or a move
+        /// would put gamma under a looser cap than its deposit's.
         GammaDepositDailySpendCapMismatch,
         /// Deprecated: deposits have no spender. Kept so SCALE error indices stay stable.
         NotGammaDepositSpender,
-        /// The gamma deposit's balance is below the amount.
+        /// The gamma deposit's balance, or the coldkey's gamma balance, is below the amount.
         InsufficientGammaBalance,
         /// The amount is above what the gamma deposit's daily spend cap allows now.
         GammaDepositDailySpendCapExceeded,

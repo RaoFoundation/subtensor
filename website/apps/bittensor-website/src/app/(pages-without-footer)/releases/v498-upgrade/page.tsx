@@ -5,9 +5,9 @@ import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'The V498 Upgrade: Hotkey Swaps and Python SDK',
+  title: 'The V498 Upgrade: Gamma Balances, Hotkey Swaps and Python SDK',
   description:
-    'Runtime spec 498 hotkey-swap weight-commit cleanup and Python SDK 11.3.8 with btcli overview and RTL terminal fixes.',
+    'Runtime spec 498 gamma balances and transfers, hotkey-swap weight-commit cleanup, and Python SDK 11.3.8 with btcli overview and RTL terminal fixes.',
   alternates: {canonical: '/releases/v498-upgrade'},
 };
 
@@ -25,14 +25,45 @@ export default function Page() {
         <section className={styles.section} id='compatibility'>
           <h2 className={styles.subtitle}>What changes</h2>
           <p>
-            V498 raises the runtime spec version from <strong>497</strong> to <strong>498</strong>.
-            The transaction version stays at <strong>2</strong>. Relative to V497, this runtime
-            release adds no calls, storage migrations, or parameter changes.
+            V498 lets a coldkey hold gamma outside a deposit and send it to other coldkeys. Gamma
+            sent to a coldkey lands in its gamma balance on the subnet unless the sender names a
+            destination hotkey; no key can spend a balance until it is moved into a deposit, and
+            gamma sent into a deposit is spent by its hotkey within the deposit&apos;s daily spend
+            cap. <code>deposit_gamma</code> and <code>withdraw_gamma</code> move gamma between a
+            balance and a deposit, and <code>transfer_gamma</code> sends an exact amount from a
+            balance or deposit to another coldkey&apos;s balance or deposit.{' '}
+            <code>deposit_gamma</code> can name the daily spend cap of a deposit it opens, as{' '}
+            <code>mint_gamma</code> does. Another coldkey can open a deposit for a coldkey only at a
+            hotkey no other coldkey owns, and only while it holds fewer than 32 across subnets and
+            has no coldkey swap underway. A <code>Transfer</code> proxy can send gamma with{' '}
+            <code>transfer_gamma</code>. A coldkey swap now moves gamma balances too and is refused,
+            at announcement with <code>announce_coldkey_swap_v2</code>, when the two coldkeys would
+            hold more than 64 deposits on one subnet; a gamma balance at its destination counts as
+            funds, as TAO does.
           </p>
           <p>
-            Once the upgrade activates, refresh the runtime metadata and rebuild signing payloads
-            prepared under earlier versions. Regenerate and review any pending root parameter
-            proposals before continuing approvals.
+            A <code>move_gamma</code> from a capped deposit into one with a looser daily spend cap,
+            or with none, now fails with <code>GammaDepositDailySpendCapMismatch</code>, and a
+            hotkey swap gives such a deposit the moved deposit&apos;s cap.{' '}
+            <code>withdraw_gamma</code> takes gamma out from under a cap.
+          </p>
+          <p>
+            SDK users run them with <code>btcli gamma deposit</code>,{' '}
+            <code>btcli gamma withdraw</code> and <code>btcli gamma transfer</code>.
+          </p>
+          <p>
+            Minting is unchanged. The release adds the <code>GammaBalances</code> storage item, the{' '}
+            <code>GammaDeposited</code>, <code>GammaWithdrawn</code> and{' '}
+            <code>GammaTransferred</code> events, and moves <code>GammaRuntimeApi</code> to version
+            3 with <code>get_gamma_balances</code>. A hotkey swap can emit{' '}
+            <code>GammaDepositDailySpendCapSet</code> for a deposit it tightens. It has no storage
+            migrations or parameter changes.
+          </p>
+          <p>
+            V498 raises the runtime spec version from <strong>497</strong> to <strong>498</strong>.
+            The transaction version stays at <strong>2</strong>. Once the upgrade activates, refresh
+            the runtime metadata and rebuild signing payloads prepared under earlier versions.
+            Regenerate and review any pending root parameter proposals before continuing approvals.
           </p>
           <p>
             See the{' '}
