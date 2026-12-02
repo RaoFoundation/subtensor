@@ -34,9 +34,9 @@ Prefer the narrowest type that covers the job:
   coldkey swaps, basket trading, gamma mints, moves, deposits, withdrawals,
   transfers, spends and daily spend caps, and `set_service`. Notably it can
   manage the account's other proxies.
-- **Transfer** — balance transfers and stake transfers (`transfer_stake` /
-  `transfer_stake_and_hotkey`) only.
-  **SmallTransfer** is the same but caps each transfer below 0.5 TAO
+- **Transfer** — balance transfers, stake transfers (`transfer_stake` /
+  `transfer_stake_and_hotkey`) and gamma transfers (`transfer_gamma`) only.
+  **SmallTransfer** covers balance and stake transfers, each below 0.5 TAO
   (0.5 alpha for stake transfers).
 - **Staking** — stake operations (add / remove / move / swap / unstake-all and
   their limit variants) plus `claim_root` and `claim_root_with_hotkey`. The
