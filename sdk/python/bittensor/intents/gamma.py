@@ -13,6 +13,7 @@ from .._generated.runtime_apis import GammaRuntimeApi, StakeInfoRuntimeApi
 from ..balance import Balance
 from ..hyperparams import U64_MAX
 from ..result import BittensorError, chain_error_from_dispatch
+from ..signing import as_ss58
 from ..sp_core import ss58_decode
 from ._money import (
     ALL,
@@ -354,7 +355,9 @@ class MoveGamma(Intent):
     amount_gamma: Money = field(metadata={"help": "Gamma moved."})
 
     def __post_init__(self):
-        if self.origin_hotkey_ss58 == self.destination_hotkey_ss58:
+        if as_ss58(self.origin_hotkey_ss58, "origin_hotkey_ss58") == as_ss58(
+            self.destination_hotkey_ss58, "destination_hotkey_ss58"
+        ):
             raise BittensorError("move_gamma: the origin and destination hotkeys are the same")
         self.amount_gamma = gamma_amount(self.amount_gamma, allow_all=True)
         if self.amount_gamma != ALL and not gamma_units(self.amount_gamma):
