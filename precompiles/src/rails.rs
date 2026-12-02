@@ -529,6 +529,8 @@ mod tests {
                     chain_hourly: wide,
                     netuid_hourly: wide,
                     min_deposit: 0.into(),
+                    basket_hourly: wide,
+                    basket_cap: wide,
                 }
             ));
             // The gateway's account exists, and holds nothing to pay the transport with.

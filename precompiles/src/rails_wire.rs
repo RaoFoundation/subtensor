@@ -11,14 +11,18 @@
 //!     uint8   version,            // ORDER_VERSION
 //!     uint64  nonce,              // the portal's sequence number of the order
 //!     address payer,              // who paid on the spoke; a refund returns to it
-//!     uint8   source,             // 0 stablecoin, 1 canonical TAO, 2 alpha token
-//!     uint16  sourceNetuid,       // the subnet of an alpha token, else 0
+//!     uint8   source,             // 0 stablecoin, 1 canonical TAO, 2 alpha token,
+//!                                 // 3 basket token
+//!     uint16  sourceNetuid,       // the subnet of an alpha token, the id of a basket,
+//!                                 // else 0
 //!     uint64  amount,             // of the source, with 9 decimals
 //!     uint8   destination,        // 0 stablecoin, 1 canonical TAO, 2 alpha token,
-//!                                 // 3 service credits, 4 tUSD on Bittensor, 5 TAO on Bittensor
-//!     uint16  destinationNetuid,  // the subnet of an alpha token or of credits, else 0
-//!     bytes32 recipient,          // 0..2: an address, left-padded; 3: the service's
-//!                                 // account; 4, 5: an account on Bittensor
+//!                                 // 3 service credits, 4 tUSD on Bittensor, 5 TAO on
+//!                                 // Bittensor, 6 basket token
+//!     uint16  destinationNetuid,  // the subnet of an alpha token or of credits, the id
+//!                                 // of a basket, else 0
+//!     bytes32 recipient,          // 0..2 and 6: an address, left-padded; 3: the
+//!                                 // service's account; 4, 5: an account on Bittensor
 //!     address beneficiary,        // 3: the address the credits are for, else 0
 //!     uint64  minOut,             // the least of the destination the payer accepts
 //!     uint64  deadline            // Unix seconds after which the order is refunded
@@ -38,10 +42,13 @@
 //!            string name, string symbol)
 //! abi.encode(uint8 kind = 3, uint64 nonce, uint64 orderLimit)
 //! abi.encode(uint8 kind = 4, uint64 nonce, uint64 version, uint64 escrowCap,
-//!            uint64 perMessage, uint64 chainHourly, uint64 netuidHourly)
+//!            uint64 perMessage, uint64 chainHourly, uint64 netuidHourly,
+//!            uint64 minDeposit, uint64 basketHourly)
 //! abi.encode(uint8 kind = 5, uint64 nonce, uint64 version, uint16 netuid, bool own,
 //!            uint64 hourly)
 //! abi.encode(uint8 kind = 6, uint64 nonce, uint16 netuid, address to, uint64 amount)
+//! abi.encode(uint8 kind = 7, uint64 nonce, uint16 basket, address token,
+//!            string name, string symbol)
 //! ```
 //!
 //! `kind` 1 pays `amount` of an asset to `to`; `kind` 2 creates a subnet's alpha token.
@@ -55,8 +62,10 @@
 //! `kind` 5 the hourly rate of one subnet: its own if `own` is set, and otherwise the
 //! rate that the chain's limits give every subnet (`hourly` is then zero). `version`
 //! counts the changes of the chain's limits on the hub, so the portal keeps what has the
-//! highest. `kind` 6 is reserved for lock-and-mint: the hub sends none, and a portal
-//! refuses it.
+//! highest. The hub's cap on what a chain has outstanding of one basket is not in the
+//! message: a portal cannot value shares, so only the hub applies it. `kind` 6 is
+//! reserved for lock-and-mint: the hub sends none, and a portal refuses it. `kind` 7
+//! creates the token of a validator basket, as `kind` 2 creates a subnet's alpha token.
 
 use alloc::vec::Vec;
 
@@ -80,6 +89,8 @@ pub const KIND_LIMITS: u8 = 4;
 pub const KIND_NETUID_LIMIT: u8 = 5;
 /// The `kind` of a message that mints wrapped gamma. Reserved: the hub sends none.
 pub const KIND_MINT_GAMMA: u8 = 6;
+/// The `kind` of a message that creates the token of a validator basket.
+pub const KIND_REGISTER_BASKET: u8 = 7;
 
 const WORD: usize = 32;
 
@@ -127,6 +138,8 @@ fn asset(kind: u64, netuid: u16) -> Option<SpokeAsset> {
         (0, 0) => Some(SpokeAsset::Stable),
         (1, 0) => Some(SpokeAsset::Tao),
         (2, netuid) => Some(SpokeAsset::Alpha(NetUid::from(netuid))),
+        // For a basket the second field is the basket's id.
+        (3, basket) => Some(SpokeAsset::Basket(basket)),
         _ => None,
     }
 }
@@ -136,6 +149,7 @@ fn asset_code(asset: SpokeAsset) -> (u8, u16) {
         SpokeAsset::Stable => (0, 0),
         SpokeAsset::Tao => (1, 0),
         SpokeAsset::Alpha(netuid) => (2, netuid.into()),
+        SpokeAsset::Basket(basket) => (3, basket),
     }
 }
 
@@ -181,6 +195,12 @@ pub fn decode_order<AccountId: From<[u8; 32]>>(body: &[u8]) -> Option<Order<Acco
         },
         (5, 0, true) => Destination::NativeTao {
             to: recipient.into(),
+        },
+        // The product "Basket": an order with this destination is the message that
+        // buys a basket. The netuid field carries the basket's id.
+        (6, basket, true) => Destination::Basket {
+            basket,
+            to: address(&recipient)?,
         },
         _ => return None,
     };
@@ -247,6 +267,7 @@ pub fn encode_order<AccountId: Into<[u8; 32]> + Clone>(order: &Order<AccountId>)
         } => (3, u16::from(*netuid), service.clone().into(), *beneficiary),
         Destination::NativeTusd { to } => (4, 0, to.clone().into(), H160::zero()),
         Destination::NativeTao { to } => (5, 0, to.clone().into(), H160::zero()),
+        Destination::Basket { basket, to } => (6, *basket, padded(to), H160::zero()),
     };
     Encoder::default()
         .uint(ORDER_VERSION.into())
@@ -328,6 +349,7 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .uint(limits.chain_hourly.to_u64().into())
                 .uint(limits.netuid_hourly.to_u64().into())
                 .uint(limits.min_deposit.to_u64().into())
+                .uint(limits.basket_hourly.to_u64().into())
                 .0
         }
         Message::NetuidLimit {
@@ -351,6 +373,26 @@ pub fn encode_message(outbound: &Outbound) -> Vec<u8> {
                 .uint(u16::from(*netuid).into())
                 .address(*to)
                 .uint((*amount).into())
+                .0
+        }
+        Message::RegisterBasket {
+            basket,
+            token,
+            name,
+            symbol,
+        } => {
+            // As a token registration: six words of head, and the two strings.
+            let name_at = WORD.saturating_mul(6);
+            let symbol_at = name_at.saturating_add(string_len(name.len()));
+            Encoder::default()
+                .uint(KIND_REGISTER_BASKET.into())
+                .uint(outbound.nonce.into())
+                .uint((*basket).into())
+                .address(*token)
+                .uint(name_at as u128)
+                .uint(symbol_at as u128)
+                .string(name)
+                .string(symbol)
                 .0
         }
     }
@@ -397,6 +439,11 @@ mod tests {
             },
             Destination::NativeTusd { to: [0xDD; 32] },
             Destination::NativeTao { to: [0xEE; 32] },
+            Destination::Basket { basket: 7, to },
+            Destination::Basket {
+                basket: u16::MAX,
+                to,
+            },
         ]
     }
 
@@ -408,6 +455,8 @@ mod tests {
                 SpokeAsset::Tao,
                 SpokeAsset::Alpha(NetUid::from(1)),
                 SpokeAsset::Alpha(NetUid::from(u16::MAX)),
+                SpokeAsset::Basket(0),
+                SpokeAsset::Basket(u16::MAX),
             ] {
                 let mut order = order(destination.clone());
                 order.source = source;
@@ -513,8 +562,13 @@ mod tests {
         wide[8 * 32] = 1;
         assert_eq!(decode_order::<Account>(&wide), None);
         // Kinds that do not exist.
-        assert_eq!(decode_order::<Account>(&set(&stable, 3, 3)), None);
-        assert_eq!(decode_order::<Account>(&set(&stable, 6, 6)), None);
+        assert_eq!(decode_order::<Account>(&set(&stable, 3, 4)), None);
+        assert_eq!(decode_order::<Account>(&set(&stable, 6, 7)), None);
+        // A basket's id is any number, zero too.
+        assert_eq!(
+            decode_order::<Account>(&set(&stable, 3, 3)).map(|order| order.source),
+            Some(SpokeAsset::Basket(0))
+        );
         // An account on Bittensor may be any 32 bytes; an address may not.
         for kind in [4u8, 5] {
             let mut native = set(&stable, 6, kind);
@@ -723,6 +777,7 @@ mod tests {
                 "0000000000000000000000000000000000000000000000000000048c27395000",
                 "000000000000000000000000000000000000000000000000000001d1a94a2000",
                 "000000000000000000000000000000000000000000000000000000012a05f200",
+                "000000000000000000000000000000000000000000000000000001d1a94a2000",
             )
         );
         let netuid_limit = Outbound {
@@ -755,6 +810,9 @@ mod tests {
             chain_hourly: TusdBalance::new(2),
             netuid_hourly: TusdBalance::new(3),
             min_deposit: TusdBalance::new(4),
+            basket_hourly: TusdBalance::new(5),
+            // Not on the wire: only the hub applies it.
+            basket_cap: TusdBalance::new(6),
         };
         let outbound = |message| Outbound {
             bridge: 8453,
@@ -774,7 +832,8 @@ mod tests {
                 1u64,
                 2u64,
                 3u64,
-                4u64
+                4u64,
+                5u64
             ))
         );
         // A rate of the subnet's own, and none: the rate of the chain's limits.
@@ -819,6 +878,85 @@ mod tests {
                 9u64
             ))
         );
+    }
+
+    /// A basket is named as a subnet is: the asset is 3, and the netuid field carries the
+    /// basket's id. The contracts' tests decode the same bytes of the registration.
+    #[test]
+    fn a_basket_is_on_the_wire_as_an_asset_with_its_id() {
+        let credit = Outbound {
+            bridge: 8453,
+            nonce: 16,
+            message: Message::Credit {
+                asset: SpokeAsset::Basket(7),
+                to: H160::repeat_byte(0xBB),
+                amount: 123_456_789,
+                order: Some(4),
+                refund: false,
+                rate: 1_050_000_000_000_000_000,
+                order_limit: 9,
+            },
+        };
+        assert_eq!(
+            encode_message(&credit),
+            encode_arguments((
+                KIND_CREDIT,
+                16u64,
+                3u8,
+                7u16,
+                Address(H160::repeat_byte(0xBB)),
+                123_456_789u64,
+                true,
+                4u64,
+                false,
+                1_050_000_000_000_000_000u128,
+                9u64
+            ))
+        );
+        let register = Outbound {
+            bridge: 8453,
+            nonce: 15,
+            message: Message::RegisterBasket {
+                basket: 7,
+                token: H160::repeat_byte(0xBE),
+                name: b"Bittensor Validator Basket".to_vec().try_into().unwrap(),
+                symbol: b"BETA".to_vec().try_into().unwrap(),
+            },
+        };
+        assert_eq!(
+            encode_message(&register),
+            encode_arguments((
+                KIND_REGISTER_BASKET,
+                15u64,
+                7u16,
+                Address(H160::repeat_byte(0xBE)),
+                UnboundedString::from("Bittensor Validator Basket"),
+                UnboundedString::from("BETA"),
+            ))
+        );
+        assert_eq!(
+            hex::encode(encode_message(&register)),
+            concat!(
+                "0000000000000000000000000000000000000000000000000000000000000007",
+                "000000000000000000000000000000000000000000000000000000000000000f",
+                "0000000000000000000000000000000000000000000000000000000000000007",
+                "000000000000000000000000bebebebebebebebebebebebebebebebebebebebe",
+                "00000000000000000000000000000000000000000000000000000000000000c0",
+                "0000000000000000000000000000000000000000000000000000000000000100",
+                "000000000000000000000000000000000000000000000000000000000000001a",
+                "42697474656e736f722056616c696461746f72204261736b6574000000000000",
+                "0000000000000000000000000000000000000000000000000000000000000004",
+                "4245544100000000000000000000000000000000000000000000000000000000",
+            )
+        );
+        // An order that buys a basket is no order for anything else: its beneficiary
+        // field is not used.
+        let mut body = encode_order(&order(Destination::Basket {
+            basket: 7,
+            to: H160::repeat_byte(0xBB),
+        }));
+        body[9 * 32 + 31] = 1;
+        assert_eq!(decode_order::<Account>(&body), None);
     }
 
     #[test]

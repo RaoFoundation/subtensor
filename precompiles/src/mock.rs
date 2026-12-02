@@ -461,6 +461,8 @@ impl pallet_rails::Config for Runtime {
     type StaleAfter = ConstU32<10>;
     type ReceiptsKept = ConstU64<8>;
     type LimitPeriod = ConstU32<100>;
+    type BasketPeriod = ConstU32<200>;
+    type BasketWeightDelay = ConstU32<400>;
     type WeightInfo = ();
 }
 
