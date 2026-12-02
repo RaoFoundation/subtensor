@@ -1,16 +1,25 @@
-# The transport's core contracts on each local chain. One validator signs for each chain
-# and one signature passes: a rig, not a security model. A production deployment sets the
-# rails' own security module on the portal and the gateway.
+# The transport's core contracts on each local chain.
+#
+# The security module is the one of production: a multisig of the bridge signers
+# (messageIdMultisigIsm), one signer for each validator node of the hub, and a message
+# passes with the signatures of more than two thirds of them. The localnet has three
+# validator nodes, so three signers and a threshold of three. The addresses are the
+# SIGNERS of env.sh. The rig makes this module the default of its own Mailboxes. A
+# deployment on a public network deploys the module itself and names it in the portal
+# and the gateway.
 owner: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 defaultIsm:
   type: messageIdMultisigIsm
   validators:
     - "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
-  threshold: 1
+    - "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955"
+    - "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f"
+  threshold: 3
 defaultHook:
   type: merkleTreeHook
-# The transport charges for every message, on both chains, so that the rig pays as
-# production does: an order pays on the spoke, and the spoke's account pays on the hub.
+# The transport charges for every message, on both chains, so that the rig shows who
+# pays: the portal on the spoke, from the coin that the protocol keeps there, and the
+# spoke's account on the hub. A payer pays neither.
 # 0.000001 of the chain's coin: on Bittensor that is 1,000 rao, TRANSPORT_FEE in env.sh.
 requiredHook:
   type: protocolFee

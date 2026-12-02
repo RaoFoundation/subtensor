@@ -24,9 +24,14 @@ hyperlane() { "$HYPERLANE_CLI_DIR/node_modules/.bin/hyperlane" "$@"; }
 
 rpc_of() { [[ "$1" == "$HUB_NAME" ]] && echo "$HUB_RPC" || echo "$SPOKE_RPC"; }
 
+# When a signer attests a block of each chain: see env.sh.
+reorg_of() { [[ "$1" == "$HUB_NAME" ]] && echo "$HUB_REORG_PERIOD" || echo "$SPOKE_REORG_PERIOD"; }
+
 for chain in "$HUB_NAME" "$SPOKE_NAME"; do
     mkdir -p "$RAILS_REGISTRY/chains/$chain"
-    cp "$RAILS_SCRIPT_DIR/hyperlane/$chain.metadata.yaml" "$RAILS_REGISTRY/chains/$chain/metadata.yaml"
+    sed -e "s/^  reorgPeriod: .*/  reorgPeriod: $(reorg_of "$chain")/" \
+        "$RAILS_SCRIPT_DIR/hyperlane/$chain.metadata.yaml" \
+        >"$RAILS_REGISTRY/chains/$chain/metadata.yaml"
 done
 
 for chain in "$HUB_NAME" "$SPOKE_NAME"; do

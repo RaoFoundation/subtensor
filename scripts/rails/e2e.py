@@ -6,12 +6,15 @@ person does and checks what the two chains say after each step:
 1. buy a subnet's alpha token: deposit -> stake -> the token is in the wallet;
 2. sell it: the stake is released -> the stablecoin is back;
 3. buy and sell canonical TAO;
-4. buy service credits: the gamma is burned at the service, and the gateway emits the
-   event, keyed by the buyer's address, that the service watches;
+4. buy service credits: one deposit becomes credit at the service in one step on
+   Bittensor. The gamma is burned at the service for the payer, which is the address on
+   the spoke's chain, and the gateway emits the event that the service watches;
 5. an order that cannot meet its minimum returns in full, in the stablecoin;
 6. a holder of TAO on Bittensor leaves through the bridge;
-7. who paid for the messages: each order on the spoke, each exit on the hub, and the
-   spoke's account on the hub for exactly what the transport charged;
+7. who paid for the messages: the protocol. The portal paid the transport for each order
+   from the coin that the protocol keeps at it, the spoke's account on the hub paid
+   exactly what the transport charged for each of the hub's messages, and a payer paid
+   nothing but what its order paid with;
 8. the transport charges more than the hub pays for a message: orders still settle, and
    their answers are deferred. A newer one leaves first, when its receiver pays the
    difference. The older one leaves by itself when the hub may pay the difference from
@@ -25,7 +28,15 @@ person does and checks what the two chains say after each step:
     payments arrive later, and give the portal no slot twice;
 11. the gateway cannot hand a message to the transport: the keeper raises an alert, and
     when the message has been at the head of its queue for long enough the keeper defers
-    it on the hub, as anyone can. The message leaves when the gateway can send it.
+    it on the hub, as anyone can. The message leaves when the gateway can send it;
+12. the limits of the spoke's chain: the portal refuses a deposit that is too small or
+    too large before it takes the stablecoin; the hub's root lowers a limit and the
+    portal has the new one when the hub's message arrives; the portal's ceiling holds
+    against a limit that the hub raises above it; an hourly rate fills and refills;
+13. a contract wallet pays: its deposit becomes credit for the wallet on the spoke's
+    chain, a refund returns to the wallet, and the service verifies the wallet's requests
+    by asking the wallet on the spoke (ERC-1271), a key's without a chain, and those of
+    a wallet that is not deployed yet through its factory (EIP-6492).
 
 It ends with the invariants that hold between the chains at any time.
 """
@@ -34,23 +45,26 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from dataclasses import dataclass, replace
 
 from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
+from eth_account import Account
+from eth_account.messages import encode_defunct
 from eth_utils import keccak
 from rig import (
-    ANSWER_FEE,
     DEPLOYMENTS,
+    FIRST_LIMITS,
     GUARDIAN_KEY,
     HUB_RPC,
     MESSAGE_CEILING,
     MESSAGE_RESERVE,
-    MULTISIG,
-    MULTISIG_KEY,
     ORDER_SLOTS,
     RESERVE_ACCOUNT,
     SPOKE_BRIDGE,
+    SPOKE_CHAIN,
+    SPOKE_CHAIN_ID,
     SPOKE_DOMAIN,
     TRANSPORT_FEE,
     UNIT,
@@ -67,13 +81,16 @@ from rig import (
     manifest,
     mirror,
     send,
+    set_limits,
+    setting,
     submit,
+    timelocked,
     vault_account,
     wait_for,
 )
 
 import bittensor as bt
-from bittensor import rails
+from bittensor import http_auth, http_auth_evm, rails
 from bittensor.evm.addresses import ss58_to_pubkey
 from bittensor.evm.rpc import EvmRpc, EvmRpcError
 
@@ -121,6 +138,7 @@ class Rig:
         self.hub_evm = EvmRpc(HUB_RPC)
         self.gateway = facts["hub"]["gateway"]
         self.markets = facts["markets"]
+        self.helpers = facts["helpers"]
 
     async def answer(self, order: int) -> dict:
         """The portal's payment in answer to `order`, once it arrives."""
@@ -188,11 +206,14 @@ class Rig:
                 )
         return events
 
-    def credits_of(self, netuid: int, service: str, address: str) -> int:
-        """The precompile's running total of gamma spent at `service` for `address`."""
-        data = keccak(text="creditsOf(uint16,bytes32,address)")[:4] + abi_encode(
-            ["uint16", "bytes32", "address"],
-            [netuid, bytes.fromhex(ss58_to_pubkey(service)[2:]), address],
+    def credits_of(
+        self, netuid: int, service: str, address: str, chain_id: int = SPOKE_CHAIN_ID
+    ) -> int:
+        """The precompile's running total of gamma spent at `service` for the payer that
+        `address` is on the chain `chain_id`: by default the spoke's."""
+        data = keccak(text="creditsOf(uint16,bytes32,uint64,address)")[:4] + abi_encode(
+            ["uint16", "bytes32", "uint64", "address"],
+            [netuid, bytes.fromhex(ss58_to_pubkey(service)[2:]), chain_id, address],
         )
         return rails.decode_uint(
             self.hub_evm.eth_call({"to": RAILS_PRECOMPILE, "data": "0x" + data.hex()})
@@ -307,11 +328,19 @@ async def buy_credits(rig: Rig, market: dict) -> None:
     # subnet's price climbs by the minute, the slow price is well below the spot price.
     assert 0 < gamma <= paid * STABLE_SCALE, units(gamma)
     assert rig.credits_of(netuid, service, USER) == before + gamma
-    total = await rig.chain.rails.credits_spent(netuid, service, USER)
+    total = await rig.chain.rails.credits_spent(netuid, service, SPOKE_CHAIN_ID, USER)
     assert float(total) * UNIT >= gamma
+    # The payer is the address on the spoke's chain. The same address on another chain
+    # is another payer, with no credit.
+    assert rig.credits_of(netuid, service, USER, chain_id=1) == 0
+    assert await rig.chain.rails.credits_spent(netuid, service, 1, USER) == "0"
+    # Nothing rests on the way: the hub's account holds no tUSD and no TAO, and nothing
+    # is paid out on the spoke for credits.
+    assert not spoke.answers(order)
     show(
         f"bought {market['name']} credits",
-        f"{units(paid, 6)} USDC -> {units(gamma)} gamma burned at the service for {USER}",
+        f"{units(paid, 6)} USDC -> {units(gamma)} gamma burned at the service for "
+        f"evm:{SPOKE_CHAIN_ID}:{USER.lower()}, in one step on the hub",
     )
 
 
@@ -373,13 +402,25 @@ async def leave_from_bittensor(rig: Rig) -> None:
     )
 
 
-async def who_paid(rig: Rig, first_order: int, fees_before: int, start: Transport) -> None:
-    """Each order paid for its answer on the spoke. On the hub, the spoke's account paid
-    exactly what the transport charged for each message, and the gateway kept nothing."""
+async def who_paid(rig: Rig, first_order: int, coin_before: int, start: Transport) -> None:
+    """The protocol paid for every message. On the spoke, the portal paid the transport's
+    charge for each order from the coin that the protocol keeps at it. On the hub, the
+    spoke's account paid exactly what the transport charged for each message, and the
+    gateway kept nothing. A payer paid nothing but what its order paid with: a deposit
+    and a sale take no coin."""
     spoke = rig.spoke
     orders = spoke.next_order() - first_order
-    collected = spoke.native_balance(spoke.portal) - fees_before
-    assert orders > 0 and collected == orders * ANSWER_FEE, (orders, collected)
+    spent = coin_before - spoke.native_balance(spoke.portal)
+    assert orders > 0 and spent == orders * TRANSPORT_FEE * WEI_PER_RAO, (orders, spent)
+    # A deposit that brings coin is refused: there is nothing for a payer to pay.
+    destination = rails.to_tao(USER)
+    data = rails.encode_deposit(10 * USDC, destination, 0, 2**63)
+    try:
+        spoke.send(USER_KEY, spoke.vault, data, value=1)
+        took = True
+    except (EvmRpcError, RuntimeError):
+        took = False
+    assert not took, "the vault took coin with a deposit"
 
     end = await rig.transport()
     sent = end.sent - start.sent
@@ -390,19 +431,13 @@ async def who_paid(rig: Rig, first_order: int, fees_before: int, start: Transpor
     # The hub handed the gateway that much, and the gateway paid all of it on: it holds
     # what it held before.
     assert end.gateway == start.gateway, (start, end)
-
-    recipient_before = spoke.native_balance(MULTISIG)
-    waiting = spoke.native_balance(spoke.portal)
-    # Anyone may send them on. They can only go to the recipient.
-    spoke.send(USER_KEY, spoke.portal, calldata("sweepFees()", [], []))
-    assert spoke.native_balance(spoke.portal) == 0
-    assert spoke.native_balance(MULTISIG) == recipient_before + waiting
     show(
         "who paid for the messages",
-        f"{orders} orders paid {units(collected, 18)} ETH for their answers, swept to the "
-        f"fee recipient; the spoke's account on the hub paid the transport "
-        f"{units(charged)} TAO for {sent} messages and can pay {units(end.budget)} TAO "
-        f"more; the gateway holds {end.gateway} rao, as before",
+        f"the protocol: the portal paid the transport {units(spent, 18)} ETH for {orders} "
+        f"orders and holds {units(spoke.native_balance(spoke.portal), 18)} ETH for more; "
+        f"the spoke's account on the hub paid {units(charged)} TAO for {sent} messages "
+        f"and can pay {units(end.budget)} TAO more; the gateway holds {end.gateway} rao, "
+        f"as before; a payer paid nothing but what its order paid with",
     )
 
 
@@ -666,13 +701,7 @@ async def a_message_that_the_gateway_cannot_hand_over(rig: Rig) -> None:
     finally:
         # The owner resumes the gateway: on the rig, a multisig through a timelock with
         # no delay.
-        resume = bytes.fromhex(calldata("unpause()", [], [])[2:])
-        types = ["address", "uint256", "bytes", "bytes32", "bytes32"]
-        values = [rig.gateway, 0, resume, bytes(32), bytes(32)]
-        schedule = "schedule(address,uint256,bytes,bytes32,bytes32,uint256)"
-        send(hub, MULTISIG_KEY, timelock, calldata(schedule, [*types, "uint256"], [*values, 0]))
-        execute = "execute(address,uint256,bytes,bytes32,bytes32)"
-        send(hub, MULTISIG_KEY, timelock, calldata(execute, types, values))
+        timelocked(hub, timelock, rig.gateway, calldata("unpause()", [], []))
 
     async def arrived():
         return spoke.balance(spoke.tao, USER) - tokens
@@ -690,6 +719,239 @@ async def a_message_that_the_gateway_cannot_hand_over(rig: Rig) -> None:
     )
 
 
+def refused(spoke: Spoke, amount: int, destination: rails.Destination) -> bool:
+    """Whether the portal refuses a deposit of `amount` of the user's stablecoin for
+    `destination`. A refused deposit takes nothing and sends no order."""
+    held = spoke.balance(spoke.stable, USER)
+    sent = spoke.next_order()
+    try:
+        spoke.deposit(USER_KEY, amount, destination)
+    except (EvmRpcError, RuntimeError):
+        assert spoke.balance(spoke.stable, USER) == held, "a refused deposit took funds"
+        assert spoke.next_order() == sent, "a refused deposit sent an order"
+        return True
+    return False
+
+
+async def the_limits_of_the_chain(rig: Rig, market: dict) -> None:
+    """The spoke's chain has limits in dollars, which the hub's root sets and the hub
+    enforces. The portal keeps a copy and refuses a deposit that does not fit before it
+    takes the stablecoin. No limit of the hub passes the portal's own ceiling."""
+    chain, spoke, alice = rig.chain, rig.spoke, dev_wallet()
+    netuid = market["netuid"]
+    to_tao, to_alpha = rails.to_tao(USER), rails.to_alpha(netuid, USER)
+    ceiling = {name: int(setting(f"CEILING_{name}")) for name in ("MESSAGE", "CHAIN_HOURLY")}
+    spoke.mint_stable(USER_KEY, USER, 30_000 * USDC)
+
+    # The rig runs under the limits that a chain starts with: the hub and the portal
+    # hold the same ones.
+    assert await chain.query(bt.storage.Rails.BridgeLimits, [SPOKE_CHAIN]) == FIRST_LIMITS
+    assert spoke.limits() == FIRST_LIMITS
+    least, most = spoke.deposit_bounds(to_tao)
+    assert least == 5 * USDC and 0 < most <= 2_000 * USDC, (least, most)
+
+    # Too small and too large: the portal takes neither.
+    assert refused(spoke, 5 * USDC - 1, to_tao)
+    assert refused(spoke, 2_000 * USDC + 1, to_tao)
+
+    # Root lowers the most of one message to 50 dollars. The hub tells the portal, and
+    # the portal holds the new limit.
+    await set_limits(chain, spoke, alice, {**FIRST_LIMITS, "per_message": 50 * UNIT})
+    assert spoke.limits()["per_message"] == 50 * UNIT
+    assert refused(spoke, 50 * USDC + 1, to_tao)
+    answer = await rig.answer(spoke.deposit(USER_KEY, 50 * USDC, to_tao))
+    assert not answer["refund"], answer
+
+    # Root raises two limits far above the portal's ceiling. The portal keeps to its
+    # ceiling, which only its owner moves.
+    wide = {**FIRST_LIMITS, "per_message": 10**6 * UNIT, "chain_hourly": 10**6 * UNIT}
+    await set_limits(chain, spoke, alice, wide)
+    applied = spoke.limits()
+    assert applied["per_message"] == ceiling["MESSAGE"] * UNIT, applied
+    assert applied["chain_hourly"] == ceiling["CHAIN_HOURLY"] * UNIT, applied
+    assert refused(spoke, ceiling["MESSAGE"] * USDC + 1, to_tao)
+    await set_limits(chain, spoke, alice, FIRST_LIMITS)
+    assert spoke.limits() == FIRST_LIMITS
+
+    # Root gives the subnet an hourly rate of its own: 60 dollars. A deposit of 50 for
+    # the subnet's token fits, and the next 20 do not, until the hour has given them back.
+    async def subnet_rate(hourly):
+        call = bt.calls.Rails.set_bridge_netuid_limit(
+            chain=SPOKE_CHAIN, netuid=netuid, hourly=hourly
+        )
+        await submit(chain, call, alice, root=True)
+        expected = FIRST_LIMITS["netuid_hourly"] if hourly is None else hourly
+
+        async def copied():
+            rate = spoke.call(spoke.portal, "netuidHourly(uint16)", ["uint16"], [netuid])
+            return rails.decode_uint(rate) == expected
+
+        await wait_for(f"the hourly rate of subnet {netuid} to reach the portal", copied)
+
+    await subnet_rate(60 * UNIT)
+    try:
+        answer = await rig.answer(spoke.deposit(USER_KEY, 50 * USDC, to_alpha))
+        assert not answer["refund"], answer
+        assert refused(spoke, 20 * USDC, to_alpha)
+        _, most = spoke.deposit_bounds(to_alpha)
+        assert most == 10 * USDC, most
+        # A deposit that names no subnet uses the chain's rate alone.
+        assert not refused(spoke, 20 * USDC, to_tao)
+        spoke.pass_time(3_600)
+        answer = await rig.answer(spoke.deposit(USER_KEY, 20 * USDC, to_alpha))
+        assert not answer["refund"], answer
+    finally:
+        await subnet_rate(None)
+
+    hub = await chain.rails.bridge_limits(SPOKE_BRIDGE, netuid)
+    show(
+        "the limits of the chain",
+        f"the portal refused a deposit under {units(least, 6)} USDC and one over 2,000 "
+        f"before it took a cent. Root lowered the most of one message to 50 dollars, and "
+        f"the portal held that limit when the hub's message arrived. Root raised two "
+        f"limits to a million dollars, and the portal kept to its ceiling of "
+        f"{ceiling['MESSAGE']:,} a message. A subnet's own rate of 60 dollars an hour let "
+        f"50 through, refused 20, and took them an hour later. The hub holds version "
+        f"{hub['version']} of the limits, with ${hub['escrow']} of ${hub['escrow_cap']} in "
+        f"escrow",
+    )
+
+
+async def a_contract_wallet_pays(rig: Rig, market: dict) -> None:
+    """A payer need not have a key. A contract wallet deposits for credits, and the credit
+    is for the wallet on the spoke's chain. A refund returns to the wallet. The service
+    then verifies requests: a key's without any chain, the wallet's by asking the wallet
+    on the spoke (ERC-1271), and those of a wallet that is not deployed yet through its
+    factory, in one read-only call (EIP-6492)."""
+    chain, spoke = rig.chain, rig.spoke
+    netuid, service = market["netuid"], market["service"]
+    factory, multicall = rig.helpers["walletFactory"], rig.helpers["multicall3"]
+    deploy = "deploy(address)"
+
+    def wallet_of(owner: str) -> str:
+        return rails.decode_address(spoke.call(factory, "walletOf(address)", ["address"], [owner]))
+
+    # The user's contract wallet: the user's key owns it, and it has an address of its own.
+    wallet = wallet_of(USER)
+    if spoke.code(wallet) == "0x":
+        spoke.send(USER_KEY, factory, calldata(deploy, ["address"], [USER]))
+    assert spoke.code(wallet) != "0x" and wallet.lower() != USER.lower()
+
+    def through_wallet(target: str, data: str) -> dict:
+        call = calldata(
+            "execute(address,bytes)", ["address", "bytes"], [target, bytes.fromhex(data[2:])]
+        )
+        return spoke.send(USER_KEY, wallet, call)
+
+    def wallet_deposit(destination: rails.Destination, min_out: int = 0) -> int:
+        data = rails.encode_deposit(paid, destination, min_out, int(time.time()) + 3_600)
+        return rails.order_nonce(through_wallet(spoke.vault, data), spoke.portal)
+
+    paid = 40 * USDC
+    spoke.mint_stable(USER_KEY, wallet, 2 * paid)
+    through_wallet(spoke.stable, rails.encode_approve(spoke.vault, 2**256 - 1))
+    before = rig.credits_of(netuid, service, wallet)
+    owners_before = rig.credits_of(netuid, service, USER)
+
+    # The wallet deposits for credits for itself: it holds the stablecoin and no coin.
+    order = wallet_deposit(rails.to_credits(netuid, service, wallet))
+    receipt = await rig.receipt(order)
+    assert receipt["status"] == "settled", receipt
+    gamma = rig.credits_of(netuid, service, wallet) - before
+    assert gamma > 0
+    # The credit is for the wallet on the spoke's chain: not for its owner's address,
+    # and not for the wallet's address on another chain.
+    assert rig.credits_of(netuid, service, USER) == owners_before
+    assert rig.credits_of(netuid, service, wallet, chain_id=1) == 0
+    payer = {"Evm": {"chain_id": SPOKE_CHAIN_ID, "address": wallet}}
+    total = await chain.query(
+        bt.storage.SubtensorModule.GammaSpentByPayer, [netuid, service, payer]
+    )
+    assert int(total) == before + gamma
+
+    # An order of the wallet that the hub cannot settle returns to the wallet.
+    held = spoke.balance(spoke.stable, wallet)
+    refund = await rig.answer(wallet_deposit(rails.to_alpha(netuid, wallet), min_out=10**18))
+    assert refund["refund"] and refund["to"].lower() == wallet.lower(), refund
+    assert spoke.balance(spoke.stable, wallet) == held
+
+    # The service verifies who signs a request.
+    body = b'{"prompt": "hello"}'
+    request = {"method": "POST", "path": "/generate", "self_hotkey_ss58": service}
+
+    def eth_call(chain_id: int, call: dict) -> str:
+        assert chain_id == SPOKE_CHAIN_ID, "the service asks the payer's chain"
+        return spoke.rpc.eth_call(call)
+
+    def signed(address: str, key, wrap=lambda signature: signature) -> dict:
+        """A request of the payer that `address` is on the spoke, signed with `key`."""
+        payer, nonce = http_auth_evm.credit_key(SPOKE_CHAIN_ID, address), time.time_ns()
+        payload = http_auth_evm.build_payload(
+            method="POST",
+            path="/generate",
+            body=body,
+            nonce_ns=nonce,
+            payer=payer,
+            receiver_ss58=service,
+        )
+        signature = bytes(Account.sign_message(encode_defunct(primitive=payload), key).signature)
+        return http_auth_evm.headers_for(
+            payer=payer, receiver_ss58=service, nonce_ns=nonce, signature=wrap(signature)
+        )
+
+    # A key: the service asks no chain.
+    caller = http_auth_evm.verify(signed(USER, USER_KEY), body, **request)
+    assert caller.payer == f"evm:{SPOKE_CHAIN_ID}:{USER.lower()}" and not caller.contract_wallet
+    # The wallet: its owner signs, and the wallet on the spoke says that the signature
+    # is its own.
+    caller = http_auth_evm.verify(signed(wallet, USER_KEY), body, eth_call=eth_call, **request)
+    assert caller.payer == f"evm:{SPOKE_CHAIN_ID}:{wallet.lower()}" and caller.contract_wallet
+    # Not the signature of another key, and not without the payer's chain.
+    stranger = Account.create()
+    for headers, read in (
+        (signed(wallet, stranger.key), eth_call),
+        (signed(wallet, USER_KEY), None),
+    ):
+        try:
+            http_auth_evm.verify(headers, body, eth_call=read, **request)
+            verified = True
+        except http_auth.BadSignature:
+            verified = False
+        assert not verified, "a request verified that the wallet did not sign"
+
+    # A wallet that is not deployed yet. Someone buys credits for its address, and its
+    # owner signs a request: the signature carries the factory's call that deploys the
+    # wallet, and the service has the spoke run that call and the question in one read.
+    owner = Account.create()
+    unborn = wallet_of(owner.address)
+    assert spoke.code(unborn) == "0x"
+    order = spoke.deposit(USER_KEY, 10 * USDC, rails.to_credits(netuid, service, unborn))
+    receipt = await rig.receipt(order)
+    assert receipt["status"] == "settled", receipt
+    assert rig.credits_of(netuid, service, unborn) > 0
+
+    def wrap(signature: bytes) -> bytes:
+        deployment = bytes.fromhex(calldata(deploy, ["address"], [owner.address])[2:])
+        wrapped = abi_encode(["address", "bytes", "bytes"], [factory, deployment, signature])
+        return wrapped + bytes.fromhex("6492" * 16)
+
+    caller = http_auth_evm.verify(
+        signed(unborn, owner.key, wrap), body, eth_call=eth_call, multicall3=multicall, **request
+    )
+    assert caller.payer == f"evm:{SPOKE_CHAIN_ID}:{unborn.lower()}" and caller.contract_wallet
+    # The read deployed nothing.
+    assert spoke.code(unborn) == "0x"
+    show(
+        "a contract wallet pays",
+        f"the wallet {wallet} deposited {units(paid, 6)} USDC with no coin: "
+        f"{units(gamma)} gamma were burned at the service for "
+        f"evm:{SPOKE_CHAIN_ID}:{wallet.lower()}, and none for its owner's address. A "
+        f"deposit that the hub refused returned to the wallet. The service verified a "
+        f"key's request with no chain, the wallet's by asking the wallet on the spoke, "
+        f"and that of a wallet that is not deployed yet through its factory",
+    )
+
+
 async def invariants(rig: Rig) -> None:
     chain, spoke = rig.chain, rig.spoke
     storage = bt.storage
@@ -698,6 +960,17 @@ async def invariants(rig: Rig) -> None:
     outstanding = int(await chain.query(storage.Tusd.BridgeOutstanding, [SPOKE_BRIDGE]) or 0)
     locked = spoke.balance(spoke.stable, spoke.vault)
     assert locked * STABLE_SCALE >= outstanding, (locked, outstanding)
+    # The portal counts as in escrow what the hub counts as locked at it, and the vault
+    # holds the escrow and what it still owes.
+    escrowed = spoke.escrowed()
+    owed = rails.decode_uint(spoke.call(spoke.portal, "totalOwed()", [], []))
+    assert escrowed * STABLE_SCALE >= outstanding, (escrowed, outstanding)
+    assert locked == escrowed + owed, (locked, escrowed, owed)
+    # The escrow is within the cap of the chain, on the hub and at the portal.
+    cap = FIRST_LIMITS["escrow_cap"]
+    hub_escrow = await chain.runtime(bt.runtime_api.RailsApi.chain_escrow, [SPOKE_CHAIN])
+    assert int(hub_escrow) == outstanding <= cap, (hub_escrow, outstanding)
+    assert escrowed * STABLE_SCALE <= cap, escrowed
 
     # Canonical TAO on the spoke is what the hub minted, and the hub's reserve covers it.
     supply = int(await chain.query(storage.Rails.TaoSupply, [SPOKE_BRIDGE]) or 0)
@@ -724,7 +997,7 @@ async def main() -> None:
         rig = Rig(chain)
         chutes, lium = rig.markets
         first_order = rig.spoke.next_order()
-        fees_before = rig.spoke.native_balance(rig.spoke.portal)
+        coin_before = rig.spoke.native_balance(rig.spoke.portal)
         start = await rig.transport()
         rig.spoke.mint_stable(USER_KEY, USER, 1_000 * USDC)
         show("faucet", f"1,000 USDC for {USER}")
@@ -734,11 +1007,13 @@ async def main() -> None:
         await buy_credits(rig, lium)
         await refund(rig, chutes)
         await leave_from_bittensor(rig)
-        await who_paid(rig, first_order, fees_before, start)
+        await who_paid(rig, first_order, coin_before, start)
         await a_charge_that_is_not_paid_for(rig)
         await no_order_without_a_slot(rig)
         await a_payment_that_the_spoke_cannot_make(rig)
         await a_message_that_the_gateway_cannot_hand_over(rig)
+        await the_limits_of_the_chain(rig, chutes)
+        await a_contract_wallet_pays(rig, lium)
         await invariants(rig)
     show("passed")
 

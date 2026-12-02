@@ -3,9 +3,11 @@
 # machine, the transport between them, and well-known development keys that hold nothing.
 #
 # The rig is:
-#   - a subtensor localnet built from this tree (fast runtime), the hub;
+#   - a subtensor localnet built from this tree (fast runtime), the hub: three validator
+#     nodes;
 #   - an anvil chain that plays Base, the spoke;
-#   - Hyperlane core contracts on both, and the agents that carry messages between them;
+#   - Hyperlane core contracts on both, and the agents that carry messages between them:
+#     one bridge signer for each of the hub's validator nodes, and one relayer;
 #   - the rails contracts: the gateway on the hub, the vault and the portal on the spoke.
 
 RAILS_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
@@ -36,6 +38,15 @@ SPOKE_RPC="http://127.0.0.1:$SPOKE_PORT"
 # The bridge id the hub knows the spoke's portal by.
 SPOKE_BRIDGE=8453
 
+# When a signer attests a block.
+# - On the spoke: when this many blocks are on top of it. Base's sequencer confirms a
+#   block at once, and the buffer covers a reorganisation of the sequencer's chain. The
+#   signers do not wait for Ethereum to finalize the block. Set SPOKE_REORG_PERIOD to
+#   change the buffer: fewer blocks make the rig faster.
+# - On the hub: when GRANDPA has finalized it.
+SPOKE_REORG_PERIOD="${SPOKE_REORG_PERIOD:-10}"
+HUB_REORG_PERIOD="finalized"
+
 # The transport's agents run in containers and reach the chains on the host. On Linux they
 # share the host's network. Elsewhere (Docker Desktop) they go through host.docker.internal.
 if [[ "$(uname -s)" == "Linux" ]]; then
@@ -51,8 +62,23 @@ fi
 # Anvil's development accounts. Public keys of no value: never use them elsewhere.
 DEPLOYER_KEY="0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 DEPLOYER="0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
-VALIDATOR_KEY="0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
-VALIDATOR="0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+# The bridge signers: one for each validator node of the hub, as in production. Signer n
+# is the sidecar of node n: it reads the hub from that node's own RPC. A message passes
+# with the signatures of more than two thirds of them: here all three. The security
+# module in hyperlane/core-config.yaml names the same three addresses.
+SIGNER_KEYS=(
+    "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
+    "0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356"
+    "0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97"
+)
+SIGNERS=(
+    "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+    "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955"
+    "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f"
+)
+# The RPC of each validator node of the localnet (scripts/localnet.sh).
+SIGNER_HUB_RPCS=("http://127.0.0.1:9944" "http://127.0.0.1:9945" "http://127.0.0.1:9946")
+SIGNER_ADDRESSES="$(IFS=,; echo "${SIGNERS[*]}")"
 RELAYER_KEY="0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a"
 RELAYER="0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
 # The multisig and the guardian of the rig: plain accounts, so the e2e can act as both.
@@ -67,10 +93,13 @@ KEEPER="0x976EA74026E726554dB657fA54763abd0C3a0aa9"
 USER_KEY="0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba"
 USER_ADDRESS="0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc"
 
-# Who pays for the hub's messages to the spoke.
-# - ANSWER_FEE: what each order pays on the spoke for the hub's answer, in wei.
+# Who pays for the messages: the protocol, on both chains. A payer pays nothing but what
+# its order pays with.
+# - PORTAL_TRANSPORT_FUND: the coin that the rig pays into the portal at the start, in
+#   wei. The portal pays the transport's charge for each order from it.
 # - TRANSPORT_FEE: what the rig's transport charges for one message, in rao. It is the
-#   protocol fee in hyperlane/core-config.yaml: keep the two the same.
+#   protocol fee in hyperlane/core-config.yaml: keep the two the same. On the spoke the
+#   same number of wei times 10^9.
 # - MESSAGE_RESERVE: what the hub sets aside for one message to the spoke, in rao. The
 #   spoke's account on the hub holds this for each queued message, and an exit pays it in.
 # - MESSAGE_CEILING: the most the hub pays for one message to the spoke, in rao. Above the
@@ -81,13 +110,22 @@ USER_ADDRESS="0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc"
 #   so that the e2e can use them all up.
 # - LIMIT_PATIENCE: how many seconds the keeper gives the transport to carry the hub's
 #   order limit to the portal before it has the hub send the limit again.
-ANSWER_FEE=100000000000000
+PORTAL_TRANSPORT_FUND=1000000000000000000
 TRANSPORT_FEE=1000
 MESSAGE_RESERVE=1000000
 MESSAGE_CEILING=2000000
 MESSAGE_BUDGET=1000000000
 ORDER_SLOTS=4
 LIMIT_PATIENCE=15
+
+# The portal's hard ceiling, in whole dollars: the most that it lets the hub's limits be.
+# Ten times the limits that a chain starts with on the hub. The hub's root widens the
+# hub's limits under this ceiling while the pool's first liquidity crosses the bridge,
+# and then sets the first limits again: the e2e runs under them.
+CEILING_ESCROW=500000
+CEILING_MESSAGE=20000
+CEILING_CHAIN_HOURLY=50000
+CEILING_NETUID_HOURLY=20000
 
 # Pinned versions of the transport's tooling. The CLI is pinned by the lockfile in
 # hyperlane/package-lock.json. The image of the agents is pinned by its digest: a tag can
@@ -103,10 +141,11 @@ mkdir -p "$RAILS_STATE" "$RAILS_LOGS" "$RAILS_REGISTRY" "$RAILS_AGENTS"
 
 # The rig's Python scripts read these settings from the environment.
 export RAILS_STATE RAILS_MANIFEST HUB_WS HUB_RPC HUB_CHAIN_ID HUB_DOMAIN \
-    SPOKE_NAME SPOKE_RPC SPOKE_BRIDGE SPOKE_DOMAIN SPOKE_CHAIN_ID \
-    DEPLOYER_KEY DEPLOYER VALIDATOR RELAYER MULTISIG_KEY MULTISIG GUARDIAN_KEY GUARDIAN \
-    KEEPER_KEY KEEPER USER_KEY USER_ADDRESS ANSWER_FEE TRANSPORT_FEE MESSAGE_RESERVE \
-    MESSAGE_CEILING MESSAGE_BUDGET ORDER_SLOTS LIMIT_PATIENCE
+    SPOKE_NAME SPOKE_RPC SPOKE_BRIDGE SPOKE_DOMAIN SPOKE_CHAIN_ID SPOKE_REORG_PERIOD \
+    DEPLOYER_KEY DEPLOYER SIGNER_ADDRESSES RELAYER MULTISIG_KEY MULTISIG GUARDIAN_KEY GUARDIAN \
+    KEEPER_KEY KEEPER USER_KEY USER_ADDRESS PORTAL_TRANSPORT_FUND TRANSPORT_FEE MESSAGE_RESERVE \
+    MESSAGE_CEILING MESSAGE_BUDGET ORDER_SLOTS LIMIT_PATIENCE \
+    CEILING_ESCROW CEILING_MESSAGE CEILING_CHAIN_HOURLY CEILING_NETUID_HOURLY
 
 # Runs one of the rig's Python scripts in the SDK's environment.
 rails_python() { # script [arguments]

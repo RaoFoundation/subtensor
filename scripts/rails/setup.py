@@ -5,8 +5,9 @@ funds the accounts that deploy and carry messages.
 
 ``configure`` runs when the contracts are deployed and the transport's agents run. It does
 what the owner of the rails does at a launch, in the same order: approve the bridge, name
-the gateway, create the subnets, open the pool, register the tokens, open the markets.
-Then it writes the manifest that btcli, the e2e and the swap page read.
+the gateway, set the limits of the spoke's chain, create the subnets, open the pool,
+register the tokens, open the markets. Then it writes the manifest that btcli, the e2e
+and the swap page read.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from rig import (
     DEPLOYER,
     DEPLOYER_KEY,
     DEPLOYMENTS,
+    FIRST_LIMITS,
     GUARDIAN,
     HUB_CHAIN_ID,
     HUB_RPC,
@@ -30,7 +32,9 @@ from rig import (
     MESSAGE_RESERVE,
     MULTISIG,
     ORDER_SLOTS,
+    PORTAL_TRANSPORT_FUND,
     RELAYER,
+    SIGNERS,
     SPOKE_BRIDGE,
     SPOKE_CHAIN_ID,
     SPOKE_DOMAIN,
@@ -44,7 +48,6 @@ from rig import (
     USER,
     USER_KEY,
     VALIDATED,
-    VALIDATOR,
     VALIDATORS,
     Spoke,
     client,
@@ -56,6 +59,8 @@ from rig import (
     mirror,
     oracle_wallet,
     score_miner,
+    send,
+    set_limits,
     submit,
     validator_wallets,
     wait_for,
@@ -69,9 +74,16 @@ from bittensor.evm.addresses import ss58_to_pubkey
 SUBNET_POOL = 100_000
 VALIDATOR_STAKE = 10_000
 
-# What the first liquidity provider puts in the pool: 2,500 TAO and 1,000,000 tUSD.
-POOL_TUSD = 1_000_000
+# What the first liquidity provider puts in the pool: 100 TAO and 40,000 tUSD. Every tUSD
+# is a dollar of the stablecoin in escrow on the spoke, and a chain's escrow starts with
+# a cap of 50,000 dollars: the pool of a launch is of this size.
+POOL_TUSD = 40_000
 POOL_TAO = POOL_TUSD // TAO_PRICE
+# The first liquidity crosses the bridge in deposits of this size, under limits that the
+# hub's root widens for it: 20,000 dollars a message and 50,000 an hour for the chain,
+# which is what the portal's ceiling allows.
+SEED_DEPOSIT = 20_000
+SEED_LIMITS = {**FIRST_LIMITS, "per_message": 20_000 * UNIT, "chain_hourly": 50_000 * UNIT}
 
 # What `just rails-page` gives the swap page: the rig's addresses.
 PAGE_ENV = STATE / "page.env"
@@ -97,8 +109,10 @@ async def prepare() -> None:
         )
         await submit(chain, bt.calls.EVM.disable_whitelist(disabled=True), alice, root=True)
         # The accounts that pay gas on the hub's EVM, the account that feeds the price, and
-        # the account that signs the keeper's calls of the hub.
-        payers = (DEPLOYER, VALIDATOR, RELAYER, KEEPER, USER, GUARDIAN, MULTISIG)
+        # the account that signs the keeper's calls of the hub. A bridge signer pays gas
+        # once on each chain, to announce where its signatures are. The relayer pays the
+        # gas of every message that it delivers: the protocol funds it, the payers do not.
+        payers = (DEPLOYER, *SIGNERS, RELAYER, KEEPER, USER, GUARDIAN, MULTISIG)
         for account in map(mirror, payers):
             await submit(
                 chain,
@@ -270,17 +284,26 @@ async def open_pool(chain: bt.Client, spoke: Spoke, alice) -> None:
 
     tUSD exists only against the stablecoin a vault holds, so the first liquidity
     provider does what anyone does: deposits the stablecoin on the spoke, receives tUSD
-    on Bittensor, and adds it to the pool with TAO.
+    on Bittensor, and adds it to the pool with TAO. The deposits are larger than a chain's
+    first limits allow, so root widens the limits for them, and sets the first limits
+    again when the pool is funded.
     """
     await submit(chain, bt.calls.CanonicalPool.set_enabled(enabled=True), alice, root=True)
     address = alice.coldkey.ss58_address
+    await set_limits(chain, spoke, alice, SEED_LIMITS)
     spoke.mint_stable(DEPLOYER_KEY, DEPLOYER, POOL_TUSD * USDC)
-    spoke.deposit(DEPLOYER_KEY, POOL_TUSD * USDC, rails.to_native_tusd(address))
+    for _ in range(POOL_TUSD // SEED_DEPOSIT):
+        spoke.deposit(DEPLOYER_KEY, SEED_DEPOSIT * USDC, rails.to_native_tusd(address))
 
     async def arrived():
         return await chain.query(bt.storage.Tusd.Balances, [address]) >= POOL_TUSD * UNIT
 
     await wait_for("the first tUSD to cross the bridge", arrived)
+    await set_limits(chain, spoke, alice, FIRST_LIMITS)
+    # The portal's hourly window holds the deposits of the first liquidity, and gives
+    # them back at the rate of the first limits: over eight hours. The rig does not
+    # wait: it moves the spoke's clock.
+    spoke.pass_time(12 * 3_600)
     await submit(
         chain,
         bt.calls.CanonicalPool.add_liquidity(
@@ -352,6 +375,9 @@ def write_manifest(hub: dict, addresses: dict, subnets: list[dict]) -> None:
             }
         },
         "markets": subnets,
+        # What only a local rig has: a factory of test contract wallets, and the
+        # multicall that a public chain already has.
+        "helpers": load_json(DEPLOYMENTS / "helpers.local.json"),
     }
     MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n")
 
@@ -426,8 +452,7 @@ async def configure() -> None:
         await submit(chain, bt.calls.Rails.set_gateway(gateway=gateway), alice, root=True)
         # The spoke's account on the hub pays the transport for every message to the spoke.
         # The hub takes an order only while that account holds the reserve for each queued
-        # message. In production the account is paid from the answer fees that the portal
-        # collects.
+        # message. The protocol pays into it: no payer does.
         await submit(
             chain,
             bt.calls.Rails.set_message_reserve(
@@ -439,6 +464,9 @@ async def configure() -> None:
         await submit(
             chain, bt.calls.Rails.fund_messages(bridge=SPOKE_BRIDGE, amount=MESSAGE_BUDGET), alice
         )
+        # On the spoke the portal pays the transport's charge for each order, from the
+        # coin that the protocol keeps at it. A payer sends none.
+        send(spoke.rpc, DEPLOYER_KEY, spoke.portal, "0x", value=PORTAL_TRANSPORT_FUND)
         # The portal takes an order only if it holds an order slot: the hub's promise to
         # answer it. Root says how many the portal may hold. The keeper has the hub send
         # the portal its order limit, as anyone can (`Rails.grant_slots`), and hands the

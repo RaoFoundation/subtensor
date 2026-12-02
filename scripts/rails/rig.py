@@ -56,7 +56,8 @@ SPOKE_CHAIN_ID = int(setting("SPOKE_CHAIN_ID"))
 # Anvil's development accounts.
 DEPLOYER_KEY = setting("DEPLOYER_KEY")
 DEPLOYER = setting("DEPLOYER")
-VALIDATOR = setting("VALIDATOR")
+# The bridge signers: one for each validator node of the hub.
+SIGNERS = setting("SIGNER_ADDRESSES").split(",")
 RELAYER = setting("RELAYER")
 KEEPER_KEY = setting("KEEPER_KEY")
 KEEPER = setting("KEEPER")
@@ -66,10 +67,10 @@ MULTISIG_KEY = setting("MULTISIG_KEY")
 USER_KEY = setting("USER_KEY")
 USER = setting("USER_ADDRESS")
 MULTISIG = setting("MULTISIG")
-# What an order pays on the spoke for its answer (wei). What the transport charges for a
-# message, what the hub sets aside for one, the most it pays for one, and what the rig
-# pays into the spoke's account on the hub (rao).
-ANSWER_FEE = int(setting("ANSWER_FEE"))
+# What the rig pays into the portal for the transport's charge on orders (wei). What the
+# transport charges for a message, what the hub sets aside for one, the most it pays for
+# one, and what the rig pays into the spoke's account on the hub (rao).
+PORTAL_TRANSPORT_FUND = int(setting("PORTAL_TRANSPORT_FUND"))
 TRANSPORT_FEE = int(setting("TRANSPORT_FEE"))
 MESSAGE_RESERVE = int(setting("MESSAGE_RESERVE"))
 MESSAGE_CEILING = int(setting("MESSAGE_CEILING"))
@@ -81,6 +82,21 @@ UNIT = 10**9
 USDC = 10**6
 # The TAO price the rig's oracle feeds, in dollars.
 TAO_PRICE = 400
+
+# The chain of the spoke, as the hub names it: its limits are kept under this key, and a
+# payer on the spoke is this chain's id and an address.
+SPOKE_CHAIN = {"Evm": SPOKE_CHAIN_ID}
+# The limits that every chain starts with on the hub (`ChainLimits::PHASE_ONE`), in
+# dollars with 9 decimals.
+FIRST_LIMITS = {
+    "escrow_cap": 50_000 * UNIT,
+    "per_message": 2_000 * UNIT,
+    "chain_hourly": 5_000 * UNIT,
+    "netuid_hourly": 2_000 * UNIT,
+    "min_deposit": 5 * UNIT,
+}
+# The fields of the portal's `Wire.Limits`, in order.
+LIMIT_FIELDS = ("escrow_cap", "per_message", "chain_hourly", "netuid_hourly", "min_deposit")
 
 # The subnets the rig creates, by the name each publishes on chain.
 SUBNET_NAMES = ("Chutes", "lium.io")
@@ -253,11 +269,34 @@ class Spoke:
             self.rpc.eth_call({"to": self.portal, "data": rails.encode_order_limit()})
         )
 
-    def order_fee(self) -> int:
-        """What an order costs now on top of what it pays with, in wei."""
-        return rails.decode_uint(
-            self.rpc.eth_call({"to": self.portal, "data": rails.encode_order_fee()})
+    def limits(self) -> dict:
+        """The limits that the portal applies to a deposit now: the hub's, under the
+        portal's ceiling. In dollars with 9 decimals."""
+        values = abi_decode(
+            ["uint64"] * 5, bytes.fromhex(self.call(self.portal, "limits()", [], [])[2:])
         )
+        return dict(zip(LIMIT_FIELDS, values))
+
+    def limits_version(self) -> int:
+        """The version of the hub's limits that the portal holds."""
+        return rails.decode_uint(self.call(self.portal, "limitsVersion()", [], []))
+
+    def deposit_bounds(self, destination: rails.Destination) -> tuple[int, int]:
+        """The least and the most of the stablecoin that a deposit for `destination` can
+        lock now, in the stablecoin's units."""
+        return rails.decode_deposit_bounds(
+            self.rpc.eth_call({"to": self.portal, "data": rails.encode_deposit_bounds(destination)})
+        )
+
+    def escrowed(self) -> int:
+        """The stablecoin in escrow at the portal, in the stablecoin's units."""
+        return rails.decode_uint(self.call(self.portal, "escrowed()", [], []))
+
+    def pass_time(self, seconds: int) -> None:
+        """Moves the spoke's clock forward. The portal's hourly rates refill by the clock
+        of its chain, and the rig cannot wait an hour."""
+        self.rpc.call("evm_increaseTime", [hex(seconds)])
+        self.rpc.call("evm_mine", [])
 
     def native_balance(self, holder: str) -> int:
         return int(self.rpc.call("eth_getBalance", [holder, "latest"]), 16)
@@ -322,7 +361,6 @@ class Spoke:
             rails.encode_deposit(
                 amount, destination, min_out, deadline or int(time.time()) + 3_600
             ),
-            value=self.order_fee(),
         )
         nonce = rails.order_nonce(receipt, self.portal)
         assert nonce is not None, "the deposit sent no order"
@@ -342,13 +380,49 @@ class Spoke:
             key,
             token,
             rails.encode_sell(amount, destination, min_out, int(time.time()) + 3_600),
-            value=self.order_fee(),
         )
         nonce = rails.order_nonce(receipt, self.portal)
         assert nonce is not None, "the sale sent no order"
         return nonce
 
+    def code(self, address: str) -> str:
+        return self.rpc.call("eth_getCode", [address, "latest"])
+
     def answers(self, order: int) -> list[dict]:
         """The portal's payments in answer to `order`."""
         logs = self.rpc.call("eth_getLogs", [rails.credited_filter(self.portal, order, 0)])
         return [answer for answer in map(rails.decode_credited, logs) if answer["answers_order"]]
+
+
+async def set_limits(chain: bt.Client, spoke: Spoke, wallet, limits: dict) -> int:
+    """Root sets the limits of the spoke's chain, and the portal's copy arrives.
+
+    The hub queues a message for the portal with each change. The keeper hands it to the
+    transport, the signers sign it, and the relayer delivers it. Returns the version of
+    the limits.
+    """
+    await submit(
+        chain, bt.calls.Rails.set_bridge_limits(chain=SPOKE_CHAIN, limits=limits), wallet, root=True
+    )
+    version = int(await chain.query(bt.storage.Rails.LimitsVersion, [SPOKE_CHAIN]) or 0)
+
+    async def copied():
+        return spoke.limits_version() == version
+
+    await wait_for(f"version {version} of the limits to reach the portal", copied)
+    return version
+
+
+def timelocked(rpc: EvmRpc, timelock: str, target: str, data: str) -> None:
+    """The rig's owner has `timelock` call `target` with `data`: a multisig through a
+    timelock. The rig's timelock has no delay; production waits 48 hours."""
+    types = ["address", "uint256", "bytes", "bytes32", "bytes32"]
+    values = [target, 0, bytes.fromhex(data[2:]), bytes(32), bytes(32)]
+    schedule = "schedule(address,uint256,bytes,bytes32,bytes32,uint256)"
+    send(rpc, MULTISIG_KEY, timelock, calldata(schedule, [*types, "uint256"], [*values, 0]))
+    send(
+        rpc,
+        MULTISIG_KEY,
+        timelock,
+        calldata("execute(address,uint256,bytes,bytes32,bytes32)", types, values),
+    )

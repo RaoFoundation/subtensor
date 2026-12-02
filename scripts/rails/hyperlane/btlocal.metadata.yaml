@@ -12,7 +12,8 @@ rpcUrls:
   - http: http://127.0.0.1:9944
 blocks:
   confirmations: 1
-  reorgPeriod: 1
+  # The signers attest only blocks that GRANDPA has finalized.
+  reorgPeriod: finalized
   estimateBlockTime: 1
 technicalStack: other
 isTestnet: true
