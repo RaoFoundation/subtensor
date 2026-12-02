@@ -706,9 +706,10 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "Overflow": (
         "A checked arithmetic operation overflowed, e.g. incrementing `NextSubnetLeaseId` when "
-        "registering a leased network, or adding to a crowdloan's `raised` amount or "
-        "contributor count. Internal guard; inspect the amounts involved as this should not "
-        "occur with realistic values."
+        "registering a leased network, adding to a crowdloan's `raised` amount or "
+        "contributor count, or adding the collateral of a lending short to its proceeds. "
+        "Internal guard; inspect the amounts involved as this should not occur with realistic "
+        "values."
     ),
     "ProportionOverflow": (
         "The child proportions passed to `set_children` sum to more than u64::MAX. Reduce the "
@@ -1136,5 +1137,16 @@ DESCRIPTIONS: dict[str, str] = {
         "No live coldkey-swap destination reservation exists for this account, so "
         "`release_own_coldkey_swap_destination_reservation` has nothing to free. Confirm "
         "the account is the reserved destination of an in-flight announcement."
+    ),
+    "ColdkeySwapDestinationHasLendingPositions": (
+        "The source coldkey holds lending shorts and the destination coldkey holds shorts of "
+        "its own. A swap moves every short of the source, one per subnet, so such a "
+        "destination is refused. Read `Lending.HolderPositions` for both coldkeys. Close the "
+        "destination's shorts, or choose a destination that holds none."
+    ),
+    "LendingSwapNotFilled": (
+        "A lending trade (the sale of an open or the buy-back of a close) was filled only in "
+        "part by the pool, which refuses to trade past its price limit. The whole call is "
+        "rolled back. Open or close a smaller amount, or wait for more pool liquidity."
     ),
 }

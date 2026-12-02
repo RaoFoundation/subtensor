@@ -34,6 +34,7 @@ FixedU128 = Any
 GammaBalance = Any
 H160 = Any
 H256 = Any
+LendingParams = Any
 MechId = Any
 MultiAddress = Any
 NetUid = Any
@@ -48,6 +49,7 @@ PulsesPayload = Any
 RecycleOrBurnEnum = Any
 RegistrationDescriptor = Any
 RuntimeCall = Any
+ShortParams = Any
 TaoBalance = Any
 TickIndex = Any
 Timepoint = Any
@@ -56,6 +58,7 @@ U256 = Any
 VersionedOrder = Any
 Void = Any
 Weight = Any
+WorkBudgets = Any
 i16 = int
 i64 = int
 u128 = int
@@ -1462,6 +1465,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_serving_rate_limit', {'netuid': netuid, 'serving_rate_limit': serving_rate_limit})
 
     @staticmethod
+    def sudo_set_slow_price_time_constant(blocks: 'u64') -> Call:
+        "Sets the time constant of the slow price `S` in blocks, within `[MIN_SLOW_PRICE_TIME_CONSTANT, MAX_SLOW_PRICE_TIME_CONSTANT]` (1 to 90 days). The new value applies from the next block's step. `pallet_subtensor` emits `SlowPriceTimeConstantSet`."
+        return Call('AdminUtils', 'sudo_set_slow_price_time_constant', {'blocks': blocks})
+
+    @staticmethod
     def sudo_set_sn_owner_hotkey(netuid: 'NetUid', hotkey: 'AccountId32') -> Call:
         'Sets or updates the hotkey account associated with the owner of a specific subnet.  This function allows either the root origin or the current subnet owner to set or update the hotkey for a given subnet. The subnet must already exist. To prevent abuse, the call is rate-limited to once per configured interval (default: one week) per subnet.  # Arguments * `origin`: The dispatch origin of the call. Must be either root or the current owner of the subnet. * `netuid`: The unique identifier of the subnet whose owner hotkey is being set. * `hotkey`: The new hotkey account to associate with the subnet owner.  # Returns * `DispatchResult`: Returns `Ok(())` if the hotkey was successfully set, or an appropriate error otherwise.  # Errors * `Error::SubnetNotExists`: If the specified subnet does not exist. * `Error::TxRateLimitExceeded`: If the function is called more frequently than the allowed rate limit.  # Access Control Only callable by: * Root origin, or * The coldkey account that owns the subnet.  # Storage * Updates [`SubnetOwnerHotkey`] for the given `netuid`. * Reads and updates [`LastRateLimitedBlock`] for rate-limiting. * Reads [`DefaultSetSNOwnerHotkeyRateLimit`] to determine the interval between allowed updates.  # Rate Limiting This function is rate-limited to one call per subnet per interval (e.g., one week).'
         return Call('AdminUtils', 'sudo_set_sn_owner_hotkey', {'netuid': netuid, 'hotkey': hotkey})
@@ -1978,3 +1986,42 @@ class HashedAccounts:
     def register_derived_sponsored(descriptor: 'DerivedDescriptor', deposit_payer: 'AccountId32') -> Call:
         "Register through the derived account's own authority while an explicitly consenting outer signer pays the permanent deposit."
         return Call('HashedAccounts', 'register_derived_sponsored', {'descriptor': descriptor, 'deposit_payer': deposit_payer})
+
+
+class Lending:
+    """Call builders for the Lending pallet."""
+
+    @staticmethod
+    def add_collateral(netuid: 'NetUid', amount: 'u64') -> Call:
+        "Adds `amount` to the collateral of the caller's short on `netuid`. The accrued interest is settled first. Collateral is never withdrawn."
+        return Call('Lending', 'add_collateral', {'netuid': netuid, 'amount': amount})
+
+    @staticmethod
+    def close_short(netuid: 'NetUid', max_tao_in: 'u64') -> Call:
+        "Closes the caller's whole short on `netuid`: settles the accrued interest, buys the minted alpha back for at most `max_tao_in`, burns it and refunds the rest of the custody."
+        return Call('Lending', 'close_short', {'netuid': netuid, 'max_tao_in': max_tao_in})
+
+    @staticmethod
+    def open_short(netuid: 'NetUid', q: 'u64', collateral: 'u64', min_tao_out: 'u64') -> Call:
+        "Opens a short on `netuid`: mints `q` alpha, sells it into the pool for at least `min_tao_out` and locks the proceeds with `collateral` in the position's custody."
+        return Call('Lending', 'open_short', {'netuid': netuid, 'q': q, 'collateral': collateral, 'min_tao_out': min_tao_out})
+
+    @staticmethod
+    def set_is_shorting_enabled(enabled: 'bool') -> Call:
+        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, taking collateral, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_shorting_enabled', {'enabled': enabled})
+
+    @staticmethod
+    def set_lending_params(params: 'LendingParams') -> Call:
+        'Replaces `LendingParams`. A call that tightens the live group (a higher `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, or a shorter `rate_delay_blocks`) is live only after the `rate_delay_blocks` in force at the call, and emits `LendingParamsScheduled`; any other call is live at once.'
+        return Call('Lending', 'set_lending_params', {'params': params})
+
+    @staticmethod
+    def set_short_params(params: 'ShortParams') -> Call:
+        'Replaces `ShortParams` at once.'
+        return Call('Lending', 'set_short_params', {'params': params})
+
+    @staticmethod
+    def set_work_budgets(budgets: 'WorkBudgets') -> Call:
+        'Replaces the per-block work budgets at once. A budget above its hard maximum is stored as that maximum.'
+        return Call('Lending', 'set_work_budgets', {'budgets': budgets})

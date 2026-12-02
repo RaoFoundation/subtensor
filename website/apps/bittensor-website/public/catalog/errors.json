@@ -345,6 +345,24 @@
         }
       ]
     },
+    "AlphaSupplyCap": {
+      "code": "limit_exceeded",
+      "description": "The mint of `open_short` would take the subnet's alpha issuance past 21,000,000 alpha. Compare `q` with the room left under the cap (`SubnetAlphaIn` plus `SubnetAlphaOut` plus the protocol alpha) and open a smaller short.",
+      "docs_url": "/docs/errors/chain/AlphaSupplyCap",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AlphaSupplyCap/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 340,
+          "url": "/code/pallets/lending/src/lib.rs#L340",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "AlreadyApproved": {
       "code": "already_exists",
       "description": "The sender has already approved this multisig call, so a repeat approval is redundant. Check the `Multisigs` entry for the call hash: the sender's account already appears in its `approvals` list.",
@@ -756,6 +774,24 @@
           "line": 402,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L402",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "BelowMinNotional": {
+      "code": "invalid_argument",
+      "description": "The short is too small: `q` times the subnet's slow price `S` (`SubtensorModule.SubnetSlowPrice`) is below `min_notional` of `Lending.LendingParamsStore`. Open a larger `q`.",
+      "docs_url": "/docs/errors/chain/BelowMinNotional",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BelowMinNotional/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 345,
+          "url": "/code/pallets/lending/src/lib.rs#L345",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -1173,6 +1209,24 @@
         }
       ]
     },
+    "CloseInsolvent": {
+      "code": "insufficient_balance",
+      "description": "The proceeds and collateral of the short cannot pay for the buy-back of its alpha at the current pool price. Add collateral with `add_collateral` and close again, or leave the short to its expiry, which buys back what its funds can.",
+      "docs_url": "/docs/errors/chain/CloseInsolvent",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CloseInsolvent/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 354,
+          "url": "/code/pallets/lending/src/lib.rs#L354",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "CodeInUse": {
       "code": "invalid_argument",
       "description": "`remove_code` was refused because at least one contract instance still references the code hash. Check the code's reference count and terminate or `set_code` the contracts using it before removal.",
@@ -1340,6 +1394,24 @@
           "path": "pallets/subtensor/src/macros/errors.rs",
           "line": 297,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L297",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "ColdkeySwapDestinationHasLendingPositions": {
+      "code": "already_exists",
+      "description": "The source coldkey holds lending shorts and the destination coldkey holds shorts of its own. A swap moves every short of the source, one per subnet, so such a destination is refused. Read `Lending.HolderPositions` for both coldkeys. Close the destination's shorts, or choose a destination that holds none.",
+      "docs_url": "/docs/errors/chain/ColdkeySwapDestinationHasLendingPositions",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationHasLendingPositions/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 514,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L514",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -1659,6 +1731,24 @@
         }
       ]
     },
+    "CoverageNotMet": {
+      "code": "insufficient_balance",
+      "description": "The collateral plus the sale proceeds are below the cover: `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the slow price `S`. The `quote_open_short` runtime API gives `min_collateral` for a given `q`. Pass at least that much collateral.",
+      "docs_url": "/docs/errors/chain/CoverageNotMet",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CoverageNotMet/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 350,
+          "url": "/code/pallets/lending/src/lib.rs#L350",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "CreateOriginNotAllowed": {
       "code": "not_authorized",
       "description": "A CREATE, or a CALL that performs a nested CREATE, was attempted from an EVM address not permitted to deploy contracts. Check whether the deploying address is in the chain's allowed-deployers list.",
@@ -1915,6 +2005,24 @@
           "line": 299,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L299",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "DissolutionInProgress": {
+      "code": "disabled",
+      "description": "The subnet is being dissolved (`SubtensorModule.SubnetState` is `PendingDissolution` or `Dissolving`). From that flag on, the dissolution alone settles the subnet's shorts, so none opens, closes or takes collateral. Wait for the `ShortSettledOnDissolution` event of the position.",
+      "docs_url": "/docs/errors/chain/DissolutionInProgress",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DissolutionInProgress/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 327,
+          "url": "/code/pallets/lending/src/lib.rs#L327",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -2883,13 +2991,14 @@
     },
     "InsufficientBalance": {
       "code": "insufficient_balance",
-      "description": "The caller's spendable balance is below what the operation needs, whether a plain transfer, a crowdloan deposit or contribution, or a swap. Compare the account's free balance in `System.Account` (net of holds, freezes, and fees) against the amount being moved.",
+      "description": "The caller's spendable balance is below what the operation needs, whether a plain transfer, a crowdloan deposit or contribution, a swap, or the collateral of a lending short (`open_short`, `add_collateral`), which must leave the account's existential deposit. Compare the account's free balance in `System.Account` (net of holds, freezes, and fees) against the amount being moved.",
       "docs_url": "/docs/errors/chain/InsufficientBalance",
       "markdown_url": "/llms.mdx/docs/errors/chain/InsufficientBalance/content.md",
       "pallets": [
         "Balances",
         "Crowdloan",
-        "Swap"
+        "Swap",
+        "Lending"
       ],
       "sources": [
         {
@@ -2905,6 +3014,13 @@
           "line": 158,
           "url": "/code/pallets/swap/src/pallet/mod.rs#L158",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
+        },
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 352,
+          "url": "/code/pallets/lending/src/lib.rs#L352",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3003,6 +3119,24 @@
           "line": 225,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L225",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "InvalidAmount": {
+      "code": "invalid_argument",
+      "description": "An amount is zero: the alpha `q` of `open_short` or the `amount` of `add_collateral`. Pass a value above zero, in rao.",
+      "docs_url": "/docs/errors/chain/InvalidAmount",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidAmount/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 338,
+          "url": "/code/pallets/lending/src/lib.rs#L338",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3354,6 +3488,24 @@
           "line": 265,
           "url": "/code/pallets/crowdloan/src/lib.rs#L265",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        }
+      ]
+    },
+    "InvalidParams": {
+      "code": "invalid_argument",
+      "description": "A root parameter call (`set_short_params`, `set_lending_params` or `set_work_budgets`) carries a value outside its bounds, a rate cap below `apr_bps`, or a work budget of zero. Nothing was written. Check each field against the bounds in `docs/lending/SPEC-v2.3.md`, section 12.",
+      "docs_url": "/docs/errors/chain/InvalidParams",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidParams/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 356,
+          "url": "/code/pallets/lending/src/lib.rs#L356",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3749,6 +3901,24 @@
           "path": "pallets/subtensor/src/macros/errors.rs",
           "line": 446,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L446",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "LendingSwapNotFilled": {
+      "code": "insufficient_liquidity",
+      "description": "A lending trade (the sale of an open or the buy-back of a close) was filled only in part by the pool, which refuses to trade past its price limit. The whole call is rolled back. Open or close a smaller amount, or wait for more pool liquidity.",
+      "docs_url": "/docs/errors/chain/LendingSwapNotFilled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/LendingSwapNotFilled/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 517,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L517",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4525,6 +4695,24 @@
         }
       ]
     },
+    "NoPosition": {
+      "code": "not_found",
+      "description": "`add_collateral`, `close_short` or a close quote names a subnet on which the caller has no open short. Read `Lending.Positions` for the subnet and the coldkey. A short that expired, defaulted or was settled at a dissolution is already removed.",
+      "docs_url": "/docs/errors/chain/NoPosition",
+      "markdown_url": "/llms.mdx/docs/errors/chain/NoPosition/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 336,
+          "url": "/code/pallets/lending/src/lib.rs#L336",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "NoSelfProxy": {
       "code": "invalid_argument",
       "description": "An account attempted to register itself as its own proxy, which is not allowed. Check the `delegate` argument to `add_proxy` and ensure it differs from the calling (delegator) account.",
@@ -5195,12 +5383,13 @@
     },
     "Overflow": {
       "code": "internal",
-      "description": "A checked arithmetic operation overflowed, e.g. incrementing `NextSubnetLeaseId` when registering a leased network, or adding to a crowdloan's `raised` amount or contributor count. Internal guard; inspect the amounts involved as this should not occur with realistic values.",
+      "description": "A checked arithmetic operation overflowed, e.g. incrementing `NextSubnetLeaseId` when registering a leased network, adding to a crowdloan's `raised` amount or contributor count, or adding the collateral of a lending short to its proceeds. Internal guard; inspect the amounts involved as this should not occur with realistic values.",
       "docs_url": "/docs/errors/chain/Overflow",
       "markdown_url": "/llms.mdx/docs/errors/chain/Overflow/content.md",
       "pallets": [
         "SubtensorModule",
-        "Crowdloan"
+        "Crowdloan",
+        "Lending"
       ],
       "sources": [
         {
@@ -5216,6 +5405,13 @@
           "line": 255,
           "url": "/code/pallets/crowdloan/src/lib.rs#L255",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        },
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 358,
+          "url": "/code/pallets/lending/src/lib.rs#L358",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -5343,6 +5539,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/PaymentOverflow/content.md",
       "pallets": [
         "EVM"
+      ]
+    },
+    "PositionExists": {
+      "code": "already_exists",
+      "description": "The caller already has a short on this subnet, and a coldkey holds one short per subnet. Read `Lending.Positions` for the subnet and the coldkey. Close the short before opening another one.",
+      "docs_url": "/docs/errors/chain/PositionExists",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PositionExists/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 332,
+          "url": "/code/pallets/lending/src/lib.rs#L332",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
       ]
     },
     "PreLogExists": {
@@ -5921,6 +6135,42 @@
         }
       ]
     },
+    "ShortInterestCapExceeded": {
+      "code": "limit_exceeded",
+      "description": "The open would take the proceeds of the subnet's open shorts (`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's live TAO after the sale. The `market` runtime API gives the room left as `cap_room`. Open a smaller short or wait for other shorts to end.",
+      "docs_url": "/docs/errors/chain/ShortInterestCapExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ShortInterestCapExceeded/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 348,
+          "url": "/code/pallets/lending/src/lib.rs#L348",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
+    "ShortingDisabled": {
+      "code": "disabled",
+      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, takes collateral, pays interest, expires and settles.",
+      "docs_url": "/docs/errors/chain/ShortingDisabled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ShortingDisabled/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 324,
+          "url": "/code/pallets/lending/src/lib.rs#L324",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "SignatoriesOutOfOrder": {
       "code": "invalid_argument",
       "description": "The `other_signatories` list is not sorted in strictly ascending account order, which the multisig pallet requires for a canonical account derivation. Sort the list and remove duplicates before resubmitting.",
@@ -5928,6 +6178,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/SignatoriesOutOfOrder/content.md",
       "pallets": [
         "Multisig"
+      ]
+    },
+    "SlippageExceeded": {
+      "code": "insufficient_liquidity",
+      "description": "The trade is worse than the caller's bound. For `open_short`, the sale of the minted alpha pays less than `min_tao_out`. For `close_short`, the buy-back of the alpha costs more than `max_tao_in`, or the pool cannot sell that much alpha at any price. Call the `quote_open_short` or `quote_close_short` runtime API for the current amounts and set the bound from them.",
+      "docs_url": "/docs/errors/chain/SlippageExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SlippageExceeded/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 343,
+          "url": "/code/pallets/lending/src/lib.rs#L343",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
       ]
     },
     "SlippageTooHigh": {
@@ -6179,6 +6447,24 @@
           "line": 178,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L178",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "SubnetNotInEmission": {
+      "code": "disabled",
+      "description": "`open_short` targets a subnet the coinbase does not emit to now: it does not exist, it has no first emission block, its subtoken is disabled, or its registrations are closed. Check `FirstEmissionBlockNumber`, `SubtokenEnabled` and `NetworkRegistrationAllowed` of the subnet.",
+      "docs_url": "/docs/errors/chain/SubnetNotInEmission",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SubnetNotInEmission/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 330,
+          "url": "/code/pallets/lending/src/lib.rs#L330",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -6557,6 +6843,24 @@
           "line": 242,
           "url": "/code/pallets/shield/src/lib.rs#L242",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
+        }
+      ]
+    },
+    "TooManyPositions": {
+      "code": "limit_exceeded",
+      "description": "The caller already holds the most shorts one coldkey may hold, the `Lending.MaxPositionsPerHolder` constant. Read `Lending.HolderPositions` for the coldkey and close a short first.",
+      "docs_url": "/docs/errors/chain/TooManyPositions",
+      "markdown_url": "/llms.mdx/docs/errors/chain/TooManyPositions/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 334,
+          "url": "/code/pallets/lending/src/lib.rs#L334",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },

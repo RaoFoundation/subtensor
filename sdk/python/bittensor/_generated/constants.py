@@ -195,3 +195,10 @@ class HashedAccounts:
     DerivedRegistrationDeposit = Item('HashedAccounts', 'DerivedRegistrationDeposit')
     MldsaAccountProfiles = Item('HashedAccounts', 'MldsaAccountProfiles')
     FalconAccountProfiles = Item('HashedAccounts', 'FalconAccountProfiles')
+
+class Lending:
+    PalletId = Item('Lending', 'PalletId')
+    MaxPositionsPerHolder = Item('Lending', 'MaxPositionsPerHolder')
+    MaxChargesPerBlockLimit = Item('Lending', 'MaxChargesPerBlockLimit')
+    MaxExpiriesPerBlockLimit = Item('Lending', 'MaxExpiriesPerBlockLimit')
+    MaxSettlementBatchLimit = Item('Lending', 'MaxSettlementBatchLimit')
