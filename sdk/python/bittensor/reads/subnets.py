@@ -333,7 +333,10 @@ async def emission_weights_info_v1(runtime, query, netuid: int) -> Optional[dict
     info = await runtime(api.SubnetInfoRuntimeApi.get_subnet_emission_weights, [netuid])
     if info is None:
         return None
-    shares = await query(st.SubtensorModule.SubnetGammaEmission, [netuid])
+    try:
+        shares = await query(st.SubtensorModule.SubnetGammaEmission, [netuid])
+    except StorageFunctionNotFound:
+        shares = []
     return {**info, "gamma_shares": shares or []}
 
 
@@ -346,10 +349,13 @@ def gamma_emission_shares(info: dict) -> dict[int, int]:
 async def gamma_emission_targets(query_map) -> dict[int, bool]:
     """Every subnet root whitelisted for gamma emission, by netuid, and whether gamma
     is enabled there. ``query_map(item, keys)`` is an async storage map read."""
-    whitelisted, enabled = await asyncio.gather(
-        query_map(st.SubtensorModule.SubnetGammaEmissionWhitelisted, []),
-        query_map(st.SubtensorModule.SubnetGammaEnabled, []),
-    )
+    try:
+        whitelisted, enabled = await asyncio.gather(
+            query_map(st.SubtensorModule.SubnetGammaEmissionWhitelisted, []),
+            query_map(st.SubtensorModule.SubnetGammaEnabled, []),
+        )
+    except StorageFunctionNotFound:
+        return {}
     on = {int(netuid) for netuid, value in enabled if value}
     return {n: n in on for n in sorted(int(netuid) for netuid, value in whitelisted if value)}
 

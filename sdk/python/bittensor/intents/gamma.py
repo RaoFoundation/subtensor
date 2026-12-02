@@ -412,8 +412,9 @@ class MoveGamma(Intent):
             _deposit(substrate, self.netuid, self.origin_hotkey_ss58),
             _deposit(substrate, self.netuid, self.destination_hotkey_ss58),
         )
-        blocks = _own_deposit_blocks(origin, signer_address, self.origin_hotkey_ss58)
-        if not blocks and origin:
+        origin_blocks = _own_deposit_blocks(origin, signer_address, self.origin_hotkey_ss58)
+        blocks = list(origin_blocks)
+        if not origin_blocks and origin:
             balance = int(origin["balance"])
             amount = balance if self.amount_gamma == ALL else gamma_units(self.amount_gamma)
             source = f"the gamma deposit at {self.origin_hotkey_ss58}"
@@ -422,8 +423,14 @@ class MoveGamma(Intent):
             return blocks + await _new_deposit_blocks(
                 substrate, self.destination_hotkey_ss58, signer_address
             )
-        blocks += _own_deposit_blocks(destination, signer_address, self.destination_hotkey_ss58)
-        if origin and _looser(_cap(destination), _cap(origin)):
+        dest_blocks = _own_deposit_blocks(destination, signer_address, self.destination_hotkey_ss58)
+        blocks += dest_blocks
+        if (
+            not origin_blocks
+            and not dest_blocks
+            and origin
+            and _looser(_cap(destination), _cap(origin))
+        ):
             blocks.append(
                 f"the gamma deposit at {self.destination_hotkey_ss58} has "
                 f"{_cap_text(_cap(destination))}, looser than the origin's "

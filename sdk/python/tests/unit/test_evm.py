@@ -190,6 +190,22 @@ class TestPrecompileEncoding:
         with pytest.raises(ValueError, match="ture"):
             precompiles.encode_call(cap, [BOB_HOT, 1, "ture", 1_000_000_000])
 
+    def test_integer_coercion_checks_bounds_and_nine_decimals_handles_negatives(self):
+        assert precompiles.coerce_argument("uint64", "0") == 0
+        assert precompiles.coerce_argument("uint8", "255") == 255
+        assert precompiles.coerce_argument("int8", "-128") == -128
+        assert precompiles.coerce_argument("int8", "127") == 127
+        for abi_type, bad in (
+            ("uint64", "-1"),
+            ("uint8", "256"),
+            ("int8", "-129"),
+            ("int8", "128"),
+        ):
+            with pytest.raises(ValueError, match=abi_type):
+                precompiles.coerce_argument(abi_type, bad)
+        assert precompiles._nine_decimals(-1) == "-0.000000001"
+        assert precompiles._nine_decimals(-1_000_000_001) == "-1.000000001"
+
 
 # The vendored ABIs in bittensor/evm/abi must stay in sync with the canonical
 # .abi artifacts in precompiles/src/solidity (see the bittensor.evm.precompiles

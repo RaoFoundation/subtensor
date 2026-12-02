@@ -1494,3 +1494,28 @@ def test_cli_show_reports_the_chain_rate_limit(emission_cli):
     assert record["rate_limit"]["next_allowed_block"] == 450
     human = invoke("subnets", "emission", "show", "--netuid", "1")
     assert "next owner change  block 450" in human.output
+
+
+def test_v1_and_gamma_targets_tolerate_pre_gamma_storage_absence():
+    from bittensor.reads.subnets import emission_weights_info_v1, gamma_emission_targets
+
+    _, fake = _client()
+    fake.missing_storage.update(
+        {
+            ("SubtensorModule", "SubnetGammaEmission"),
+            ("SubtensorModule", "SubnetGammaEmissionWhitelisted"),
+            ("SubtensorModule", "SubnetGammaEnabled"),
+        }
+    )
+    info = asyncio.run(
+        emission_weights_info_v1(
+            lambda method, params: fake.runtime_call(*method, params),
+            lambda item, keys: fake.query(*item, keys),
+            1,
+        )
+    )
+    assert info is not None
+    assert info["gamma_shares"] == []
+
+    targets = asyncio.run(gamma_emission_targets(lambda item, keys: fake.query_map(*item, keys)))
+    assert targets == {}

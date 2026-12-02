@@ -933,3 +933,23 @@ async def test_own_deposit_compares_account_ids_across_ss58_prefixes():
     sub.seed("SubtensorModule", "GammaDeposits", [1, BOB_HOT], _deposit(coldkey=owner, balance=RAO))
     assert not await build("withdraw_gamma", {**DEPOSIT, "amount_gamma": 1}).blocks(sub, SIGNER)
     assert not (await build("mint_gamma", MINT).preflight(sub, SIGNER, SIGNER)).blocks
+
+
+@pytest.mark.asyncio
+async def test_move_gamma_does_not_report_cap_mismatch_when_ownership_fails():
+    sub = FakeSubstrate()
+    sub.seed(
+        "SubtensorModule",
+        "GammaDeposits",
+        [1, ALICE_HOT],
+        _deposit(coldkey=SIGNER, balance=RAO, daily_spend_cap=RAO),
+    )
+    sub.seed(
+        "SubtensorModule",
+        "GammaDeposits",
+        [1, BOB_HOT],
+        _deposit(coldkey=BOB, balance=RAO, daily_spend_cap=None),
+    )
+    blocks = await build("move_gamma", {**MOVE, "amount_gamma": 1}).blocks(sub, SIGNER)
+    assert any("belongs to another coldkey" in b for b in blocks)
+    assert not any("looser than" in b for b in blocks)
