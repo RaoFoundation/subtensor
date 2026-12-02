@@ -36,7 +36,11 @@ person does and checks what the two chains say after each step:
 13. a contract wallet pays: its deposit becomes credit for the wallet on the spoke's
     chain, a refund returns to the wallet, and the service verifies the wallet's requests
     by asking the wallet on the spoke (ERC-1271), a key's without a chain, and those of
-    a wallet that is not deployed yet through its factory (EIP-6492).
+    a wallet that is not deployed yet through its factory (EIP-6492);
+14. a validator basket: a deposit buys its token, and the TAO is staked on the root
+    network at the basket's validators by their weights. Anyone claims what the stake
+    earned. The token sells for the stablecoin and for canonical TAO, and a sale below
+    its minimum returns the tokens.
 
 It ends with the invariants that hold between the chains at any time.
 """
@@ -80,6 +84,7 @@ from rig import (
     load_json,
     manifest,
     mirror,
+    portal_limits,
     send,
     set_limits,
     setting,
@@ -138,6 +143,7 @@ class Rig:
         self.hub_evm = EvmRpc(HUB_RPC)
         self.gateway = facts["hub"]["gateway"]
         self.markets = facts["markets"]
+        (self.basket,) = facts["baskets"]
         self.helpers = facts["helpers"]
 
     async def answer(self, order: int) -> dict:
@@ -609,6 +615,8 @@ async def a_payment_that_the_spoke_cannot_make(rig: Rig) -> None:
     await wait_for("the portal's order slots", slots_are_back)
     before = await rig.transport()
     limit = spoke.order_limit()
+    # What the address holds from an earlier run of this script on the same rig.
+    held = spoke.balance(spoke.stable, BLOCKED)
     spoke.send(USER_KEY, spoke.stable, calldata(block, ["address", "bool"], [BLOCKED, True]))
     try:
         orders = [spoke.sell(USER_KEY, spoke.tao, sold, rails.to_stable(BLOCKED)) for _ in range(2)]
@@ -637,7 +645,7 @@ async def a_payment_that_the_spoke_cannot_make(rig: Rig) -> None:
         await wait_for("the hub's order limit to reach the portal", slots_are_back)
         assert spoke.order_limit() == limit + len(orders)
         assert not any(spoke.answers(order) for order in orders)
-        assert spoke.balance(spoke.stable, BLOCKED) == 0
+        assert spoke.balance(spoke.stable, BLOCKED) == held
         after = await rig.transport()
         resent = after.sent - before.sent - len(orders)
         assert resent >= 1 and not after.deferred, (before, after)
@@ -652,7 +660,7 @@ async def a_payment_that_the_spoke_cannot_make(rig: Rig) -> None:
     # The issuer lifted the block. The transport tries again, and the payments arrive.
     answers = [await rig.answer(order) for order in orders]
     assert all(a["asset"] == "stable" and not a["refund"] for a in answers), answers
-    arrived = spoke.balance(spoke.stable, BLOCKED)
+    arrived = spoke.balance(spoke.stable, BLOCKED) - held
     assert arrived == sum(a["amount"] // STABLE_SCALE for a in answers) > 0, answers
     # Their limits are below what the portal holds: no slot counts twice.
     assert spoke.order_limit() == limit + len(orders)
@@ -742,11 +750,16 @@ async def the_limits_of_the_chain(rig: Rig, market: dict) -> None:
     to_tao, to_alpha = rails.to_tao(USER), rails.to_alpha(netuid, USER)
     ceiling = {name: int(setting(f"CEILING_{name}")) for name in ("MESSAGE", "CHAIN_HOURLY")}
     spoke.mint_stable(USER_KEY, USER, 30_000 * USDC)
+    # The steps before used the portal's windows, which refill by the spoke's clock. When
+    # a rate falls, a window gives back what is in use at the lower rate. The lowest rate
+    # of this step is 60 dollars an hour, and no step before had more than 100 dollars
+    # of one subnet in use: two hours give all of it back.
+    spoke.pass_time(2 * 3_600)
 
     # The rig runs under the limits that a chain starts with: the hub and the portal
     # hold the same ones.
     assert await chain.query(bt.storage.Rails.BridgeLimits, [SPOKE_CHAIN]) == FIRST_LIMITS
-    assert spoke.limits() == FIRST_LIMITS
+    assert spoke.limits() == portal_limits(FIRST_LIMITS)
     least, most = spoke.deposit_bounds(to_tao)
     assert least == 5 * USDC and 0 < most <= 2_000 * USDC, (least, most)
 
@@ -771,7 +784,7 @@ async def the_limits_of_the_chain(rig: Rig, market: dict) -> None:
     assert applied["chain_hourly"] == ceiling["CHAIN_HOURLY"] * UNIT, applied
     assert refused(spoke, ceiling["MESSAGE"] * USDC + 1, to_tao)
     await set_limits(chain, spoke, alice, FIRST_LIMITS)
-    assert spoke.limits() == FIRST_LIMITS
+    assert spoke.limits() == portal_limits(FIRST_LIMITS)
 
     # Root gives the subnet an hourly rate of its own: 60 dollars. A deposit of 50 for
     # the subnet's token fits, and the next 20 do not, until the hour has given them back.
@@ -793,8 +806,10 @@ async def the_limits_of_the_chain(rig: Rig, market: dict) -> None:
         answer = await rig.answer(spoke.deposit(USER_KEY, 50 * USDC, to_alpha))
         assert not answer["refund"], answer
         assert refused(spoke, 20 * USDC, to_alpha)
+        # The window has 10 dollars left, and what the seconds since the deposit gave
+        # back: a dollar a minute.
         _, most = spoke.deposit_bounds(to_alpha)
-        assert most == 10 * USDC, most
+        assert 10 * USDC <= most < 12 * USDC, most
         # A deposit that names no subnet uses the chain's rate alone.
         assert not refused(spoke, 20 * USDC, to_tao)
         spoke.pass_time(3_600)
@@ -952,6 +967,86 @@ async def a_contract_wallet_pays(rig: Rig, market: dict) -> None:
     )
 
 
+async def a_validator_basket(rig: Rig) -> None:
+    """A deposit buys the token of a validator basket: TAO staked on the root network at
+    the basket's validators, by their weights. The token sells for the stablecoin and
+    for canonical TAO, and a sale below its minimum returns the tokens."""
+    chain, spoke, api = rig.chain, rig.spoke, bt.runtime_api.RailsApi
+    basket, token = rig.basket["basket"], rig.basket["token"]
+    weights = [validator["weight"] for validator in rig.basket["validators"]]
+    # The portal's windows refill by the spoke's clock: the steps before used them.
+    spoke.pass_time(3_600)
+    paid = 400 * USDC
+    spoke.mint_stable(USER_KEY, USER, paid)
+
+    async def stakes() -> list[int]:
+        return [int(stake) for _, stake in await chain.runtime(api.basket_stakes, [basket])]
+
+    before, held_before = await stakes(), spoke.balance(token, USER)
+    order = spoke.deposit(USER_KEY, paid, rails.to_basket(basket, USER))
+    answer = await rig.answer(order)
+    assert not answer["refund"], f"the hub refunded the purchase: {await rig.receipt(order)}"
+    assert answer["asset"] == "basket" and answer["basket"] == basket, answer
+    held = spoke.balance(token, USER) - held_before
+    assert held == answer["amount"] > 0, "the basket's token is not in the wallet"
+    # Root has no pool: a TAO staked there is a TAO. So the new shares are worth what
+    # was staked for them, at the rate of the basket.
+    staked = await stakes()
+    added = sum(staked) - sum(before)
+    rate = int(await chain.runtime(api.basket_rate, [basket]))
+    assert rate >= 10**18 and abs(held * rate // 10**18 - added) <= 1_000, (held, rate, added)
+    # The stake is at the validators by their weights. Staking kept the existential
+    # deposit in the basket's account, out of the last part of the first purchase.
+    for stake, weight in zip(staked, weights):
+        assert abs(stake - sum(staked) * weight // 10**6) <= 1_000_000, (staked, weights)
+    show(
+        "bought a validator basket",
+        f"{units(paid, 6)} USDC -> {units(held)} {spoke.symbol(token)}: "
+        + ", ".join(f"{units(stake)} TAO" for stake in staked)
+        + " staked on root",
+    )
+
+    # Anyone claims what the stake earned at a validator. It is staked there, and counts
+    # for the tokens over one basket period.
+    alice = dev_wallet()
+    for validator in rig.basket["validators"]:
+        call = bt.calls.Rails.harvest_basket(basket=basket, validator=validator["validator"])
+        await submit(chain, call, alice)
+    assert sum(await stakes()) >= sum(staked)
+
+    # Half of the tokens for the stablecoin: the TAO is unstaked from every validator and
+    # sold in the canonical pool.
+    stable_before = spoke.balance(spoke.stable, USER)
+    order = spoke.sell(USER_KEY, token, held // 2, rails.to_stable(USER))
+    answer = await rig.answer(order)
+    assert not answer["refund"], f"the hub refunded the sale: {await rig.receipt(order)}"
+    returned = spoke.balance(spoke.stable, USER) - stable_before
+    assert answer["asset"] == "stable" and returned == answer["amount"] // STABLE_SCALE
+    # The pool's fee and the price impact, each way.
+    assert returned > paid // 2 * 9 // 10, f"only {units(returned, 6)} USDC came back"
+
+    # A quarter for canonical TAO: one for one.
+    tao_before = spoke.balance(spoke.tao, USER)
+    order = spoke.sell(USER_KEY, token, held // 4, rails.to_tao(USER))
+    answer = await rig.answer(order)
+    assert not answer["refund"], f"the hub refunded the sale: {await rig.receipt(order)}"
+    received = spoke.balance(spoke.tao, USER) - tao_before
+    assert received == answer["amount"] and held // 4 - 1 <= received, (received, held // 4)
+
+    # A sale that asks for more TAO than the tokens are worth is refunded: the portal
+    # mints the tokens back.
+    left = spoke.balance(token, USER)
+    order = spoke.sell(USER_KEY, token, left // 2, rails.to_tao(USER), min_out=10 * left)
+    answer = await rig.answer(order)
+    assert answer["refund"] and answer["asset"] == "basket", answer
+    assert spoke.balance(token, USER) == left
+    show(
+        "sold a validator basket",
+        f"{units(held // 2)} -> {units(returned, 6)} USDC, {units(held // 4)} -> "
+        f"{units(received)} canonical TAO, and a sale below its minimum came back",
+    )
+
+
 async def invariants(rig: Rig) -> None:
     chain, spoke = rig.chain, rig.spoke
     storage = bt.storage
@@ -985,6 +1080,13 @@ async def invariants(rig: Rig) -> None:
         )
         assert spoke.total_supply(market["token"]) == shares, market
 
+    # The basket token's supply on the spoke is the shares the hub minted for the spoke.
+    basket = rig.basket
+    shares = int(
+        await chain.query(storage.Rails.BasketSupply, [basket["basket"], SPOKE_BRIDGE]) or 0
+    )
+    assert spoke.total_supply(basket["token"]) == shares, basket
+
     show(
         "invariants hold",
         f"{units(locked, 6)} USDC locked for {units(outstanding)} tUSD; "
@@ -1014,6 +1116,7 @@ async def main() -> None:
         await a_message_that_the_gateway_cannot_hand_over(rig)
         await the_limits_of_the_chain(rig, chutes)
         await a_contract_wallet_pays(rig, lium)
+        await a_validator_basket(rig)
         await invariants(rig)
     show("passed")
 

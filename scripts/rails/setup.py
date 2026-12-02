@@ -17,6 +17,9 @@ import json
 import sys
 
 from rig import (
+    BASKET,
+    BASKET_NAME,
+    BASKET_SYMBOL,
     DEPLOYER,
     DEPLOYER_KEY,
     DEPLOYMENTS,
@@ -84,6 +87,13 @@ POOL_TAO = POOL_TUSD // TAO_PRICE
 # which is what the portal's ceiling allows.
 SEED_DEPOSIT = 20_000
 SEED_LIMITS = {**FIRST_LIMITS, "per_message": 20_000 * UNIT, "chain_hourly": 50_000 * UNIT}
+
+# The rig's basket has three validators of the root network, with these weights in parts
+# of a million. Each may hold 30 points more than its weight, and 10,000 TAO. They are
+# hotkeys of their own: a hotkey that registers on root lends its stake weight on every
+# subnet to the subnet's owner, so a validator of one of the rig's subnets would lose its
+# permit there.
+BASKET_WEIGHTS = (500_000, 300_000, 200_000)
 
 # What `just rails-page` gives the swap page: the rig's addresses.
 PAGE_ENV = STATE / "page.env"
@@ -353,7 +363,76 @@ async def open_markets(chain: bt.Client, spoke: Spoke, alice, subnets: list[dict
         print(f"[rails] subnet {netuid}: token at {subnet['token']}")
 
 
-def write_manifest(hub: dict, addresses: dict, subnets: list[dict]) -> None:
+async def open_basket(chain: bt.Client, spoke: Spoke, alice) -> dict:
+    """Opens the rig's validator basket and lists its token on the spoke.
+
+    A basket stakes TAO on the root network, so its validators are registered there
+    first. Root sets the validators, their weights and their caps.
+    """
+    # A localnet starts with staking on root switched off. Mainnet has it on.
+    await submit(
+        chain,
+        bt.calls.AdminUtils.sudo_set_subtoken_enabled(netuid=0, subtoken_enabled=True),
+        alice,
+        root=True,
+    )
+    validators = [
+        dev_wallet("//Alice", f"//Alice//rails//root//{number}").hotkey.ss58_address
+        for number in range(len(BASKET_WEIGHTS))
+    ]
+    for hotkey in validators:
+        if await chain.query(bt.storage.SubtensorModule.Uids, [0, hotkey]) is None:
+            await submit(chain, bt.calls.SubtensorModule.root_register(hotkey=hotkey), alice)
+    constituents = [
+        {
+            "validator": hotkey,
+            "weight": weight,
+            "max_share": weight + 300_000,
+            "max_stake": 10_000 * UNIT,
+        }
+        for hotkey, weight in zip(validators, BASKET_WEIGHTS)
+    ]
+    await submit(
+        chain,
+        bt.calls.Rails.open_basket(
+            basket=BASKET,
+            name=BASKET_NAME,
+            symbol=BASKET_SYMBOL,
+            cap=10_000 * UNIT,
+            validators=constituents,
+        ),
+        alice,
+        root=True,
+    )
+    await submit(
+        chain,
+        bt.calls.Rails.list_basket(
+            basket=BASKET, bridge=SPOKE_BRIDGE, address=spoke.basket_token_address(BASKET)
+        ),
+        alice,
+        root=True,
+    )
+
+    # Listing a basket tells the portal to create its token.
+    async def created():
+        token = spoke.basket_token(BASKET)
+        return token if int(token, 16) else None
+
+    token = await wait_for("the token of the validator basket", created)
+    print(f"[rails] basket {BASKET}: token at {token}")
+    return {
+        "basket": BASKET,
+        "name": BASKET_NAME,
+        "symbol": BASKET_SYMBOL,
+        "token": token,
+        "validators": [
+            {"validator": hotkey, "weight": weight}
+            for hotkey, weight in zip(validators, BASKET_WEIGHTS)
+        ],
+    }
+
+
+def write_manifest(hub: dict, addresses: dict, subnets: list[dict], basket: dict) -> None:
     manifest = {
         "hub": {
             "ws": HUB_WS,
@@ -375,6 +454,7 @@ def write_manifest(hub: dict, addresses: dict, subnets: list[dict]) -> None:
             }
         },
         "markets": subnets,
+        "baskets": [basket],
         # What only a local rig has: a factory of test contract wallets, and the
         # multicall that a public chain already has.
         "helpers": load_json(DEPLOYMENTS / "helpers.local.json"),
@@ -490,6 +570,7 @@ async def configure() -> None:
         subnets = await create_subnets(chain, alice)
         await open_pool(chain, spoke, alice)
         await open_markets(chain, spoke, alice, subnets)
+        basket = await open_basket(chain, spoke, alice)
 
         for subnet in subnets:
             listed = await chain.query(
@@ -498,7 +579,7 @@ async def configure() -> None:
             assert listed, f"subnet {subnet['netuid']} has no token on the hub"
             subnet["symbol"] = spoke.symbol(subnet["token"])
 
-    write_manifest(hub, addresses, subnets)
+    write_manifest(hub, addresses, subnets, basket)
 
 
 if __name__ == "__main__":

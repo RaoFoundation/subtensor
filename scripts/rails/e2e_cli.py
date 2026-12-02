@@ -152,17 +152,61 @@ def deposit_and_sell(spoke: Spoke, market: dict) -> None:
     show("bridge sell", f"{bought / 1e9:.6f} {market['symbol']} -> {returned / USDC:.6f} USDC")
 
 
+def basket(spoke: Spoke) -> None:
+    """Buys the token of the rig's validator basket and sells it for canonical TAO."""
+    (listed,) = btcli("bridge", "baskets")
+    (fact,) = manifest()["baskets"]
+    number = str(listed["basket"])
+    assert listed["basket"] == fact["basket"] and listed["symbol"] == fact["symbol"], listed
+    assert [v["validator"] for v in listed["validators"]] == [
+        v["validator"] for v in fact["validators"]
+    ]
+    assert not listed["impaired"] and listed["rate"] >= 1.0, listed
+    limits = btcli("bridge", "limits", "--bridge", str(SPOKE_BRIDGE), "--basket", number)
+    assert float(limits["basket_room_in"]) > 20, limits
+
+    token = fact["token"]
+    before = spoke.balance(token, USER)
+    sent = btcli(
+        "bridge", "deposit", "--amount", "20", "--receive", "basket",
+        "--basket", number, "--spoke", SPOKE_NAME, "--yes",
+    )  # fmt: skip
+    record = wait_for_order(sent["order"])
+    assert record["status"] == "settled", record
+    bought = spoke.balance(token, USER) - before
+    assert bought > 0
+
+    tao = spoke.balance(spoke.tao, USER)
+    sent = btcli(
+        "bridge", "sell", "--token", "basket", "--basket", number,
+        "--amount", f"{bought / 1e9:.9f}", "--receive", "tao", "--spoke", SPOKE_NAME, "--yes",
+    )  # fmt: skip
+    record = wait_for_order(sent["order"])
+    assert record["status"] == "settled", record
+    received = spoke.balance(spoke.tao, USER) - tao
+    # A share of the basket is a TAO staked on root, and what it has earned since.
+    assert received >= bought - 1, (received, bought)
+    assert spoke.balance(token, USER) == before
+    show(
+        "bridge baskets, bridge limits --basket, bridge deposit, bridge sell",
+        f"20 USDC -> {bought / 1e9:.6f} {fact['symbol']} -> {received / 1e9:.6f} canonical TAO",
+    )
+
+
 def pool() -> None:
     alice = dev_wallet().coldkey.ss58_address
-    quote = btcli("pool", "quote", "--sell", "tao", "--amount", "2")
-    result = btcli("pool", "swap", "--sell", "tao", "--amount", "2", "--yes", *CLEAR)
+    # One swap pays in at most 2% of a reserve, and the rig's pool holds about 100 TAO:
+    # one TAO is well within that, whatever the steps before did to the reserve.
+    quote = btcli("pool", "quote", "--sell", "tao", "--amount", "1")
+    result = btcli("pool", "swap", "--sell", "tao", "--amount", "1", "--yes", *CLEAR)
     assert result["success"], result
     held = float(btcli("bridge", "balance", "--coldkey", alice)["tusd"])
-    assert held > 0
-    show("pool quote, pool swap", f"2 TAO -> {quote['receive']} tUSD quoted, {held} held")
+    # The rest of this script pays 320 tUSD: into the pool, to Bob, and through the bridge.
+    assert held > 320, held
+    show("pool quote, pool swap", f"1 TAO -> {quote['receive']} tUSD quoted, {held} held")
 
     shares = btcli("pool", "show", "--coldkey", alice)["shares"]["shares"]
-    result = btcli("pool", "add", "--amount-tao", "1", "--amount-tusd", "400", "--yes")
+    result = btcli("pool", "add", "--amount-tao", "0.5", "--amount-tusd", "200", "--yes")
     assert result["success"], result
     added = btcli("pool", "show", "--coldkey", alice)["shares"]["shares"] - shares
     assert added > 0
@@ -267,6 +311,7 @@ def main() -> None:
         make_wallet(Path(directory))
         market = listing()
         deposit_and_sell(spoke, market)
+        basket(spoke)
         pool()
         exit_and_transfer(spoke)
         send_a_deferred_message(spoke)

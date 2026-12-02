@@ -16,6 +16,10 @@ The keys file names eleven test accounts, each `{"address": ..., "private_key": 
 Nothing here prints a key or puts one in a command line. The keys are test keys: never
 use them on a network with real funds.
 
+On Base Sepolia the deployer needs 0.05 ETH. It pays the gas of the deployment, and it
+gives the guardian, the two relayers and the four signers the gas that they need
+(0.02 ETH in all) and the portal its coin for the transport (0.001 ETH).
+
 What it does:
 
 1. creates the Safe and the security module (`messageIdMultisigIsm`) with Hyperlane's and
@@ -76,6 +80,17 @@ OWNER_THRESHOLD = 2
 USDC = 10**6
 DOLLAR = 10**9
 ETHER = 10**18
+# What the deployer gives each account that sends transactions, for its gas.
+GAS = {
+    "pause-guardian": ETHER // 500,
+    "relayer-1": ETHER // 200,
+    "relayer-2": ETHER // 200,
+    **{name: ETHER // 500 for name in SIGNERS},
+}
+# What the portal holds to pay the transport's charge for its orders.
+TRANSPORT_FUND = ETHER // 1_000
+# What the deployer needs: the coin that it gives out, and the gas of the deployment.
+NEEDED = ETHER // 20
 ZERO = "0x" + "00" * 20
 PROXY_CREATION = keccak(text="ProxyCreation(address,address)")
 ORDER_SENT = keccak(
@@ -468,14 +483,21 @@ def main() -> None:
                 time.sleep(1)
         else:
             raise SystemExit(f"{url} is not Base Sepolia")
+        deployer = chain.address("deployer")
         if arguments.fork:
-            for name in keys:
-                chain.rpc.call("anvil_setBalance", [chain.address(name), hex(ETHER)])
-        elif chain.balance(chain.address("deployer")) < ETHER // 20:
+            chain.rpc.call("anvil_setBalance", [deployer, hex(ETHER)])
+        elif chain.balance(deployer) < NEEDED:
             raise SystemExit(
-                f"the deployer {chain.address('deployer')} needs 0.05 ETH on Base Sepolia. "
-                "Rehearse on a fork with --fork."
+                f"the deployer {deployer} needs {NEEDED / ETHER} ETH on Base Sepolia, and "
+                f"holds {chain.balance(deployer) / ETHER}. Rehearse on a fork with --fork."
             )
+        start = chain.balance(deployer)
+        # The deployer gives the accounts that send transactions their gas: the guardian
+        # pauses, the relayers deliver, and each signer announces where its signatures
+        # are. The owners send nothing: they sign, and anyone sends for the Safe.
+        for name, coin in GAS.items():
+            if chain.balance(chain.address(name)) < coin:
+                chain.send("deployer", chain.address(name), value=coin)
 
         safe = create_safe(chain)
         say(f"the admin multisig, a 2-of-3 Safe: {safe}")
@@ -505,10 +527,12 @@ def main() -> None:
         output = "base-sepolia.fork.json" if arguments.fork else "base-sepolia.json"
         addresses = deploy_spoke(chain, url, settings, output)
         # The coin that pays the transport's charge for the portal's orders.
-        chain.send("deployer", addresses["portal"], value=ETHER // 1_000)
+        chain.send("deployer", addresses["portal"], value=TRANSPORT_FUND)
         addresses.update({"safe": safe, "securityModule": module, "mailbox": MAILBOX})
         for name, address in sorted(addresses.items()):
             say(f"{name}: {address}")
+        spent = (start - chain.balance(deployer)) / ETHER
+        say(f"the deployer spent {spent:.6f} ETH: gas, and the coin that it gave out")
         if arguments.fork:
             rehearse(chain, addresses, safe, signers, settings)
             say("the rehearsal passed")

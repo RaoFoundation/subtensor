@@ -94,9 +94,29 @@ FIRST_LIMITS = {
     "chain_hourly": 5_000 * UNIT,
     "netuid_hourly": 2_000 * UNIT,
     "min_deposit": 5 * UNIT,
+    "basket_hourly": 2_000 * UNIT,
+    "basket_cap": 25_000 * UNIT,
 }
-# The fields of the portal's `Wire.Limits`, in order.
-LIMIT_FIELDS = ("escrow_cap", "per_message", "chain_hourly", "netuid_hourly", "min_deposit")
+# The fields of the portal's `Wire.Limits`, in order. The portal has every limit of the
+# hub but the cap of a basket: it cannot value a basket's shares.
+LIMIT_FIELDS = (
+    "escrow_cap",
+    "per_message",
+    "chain_hourly",
+    "netuid_hourly",
+    "min_deposit",
+    "basket_hourly",
+)
+# The validator basket that the rig opens: its id, its name and its symbol.
+BASKET = 1
+BASKET_NAME = "Bittensor Validator Basket"
+BASKET_SYMBOL = "BETA"
+
+
+def portal_limits(limits: dict) -> dict:
+    """The part of the hub's `limits` that a portal keeps a copy of."""
+    return {name: limits[name] for name in LIMIT_FIELDS}
+
 
 # The subnets the rig creates, by the name each publishes on chain.
 SUBNET_NAMES = ("Chutes", "lium.io")
@@ -273,7 +293,8 @@ class Spoke:
         """The limits that the portal applies to a deposit now: the hub's, under the
         portal's ceiling. In dollars with 9 decimals."""
         values = abi_decode(
-            ["uint64"] * 5, bytes.fromhex(self.call(self.portal, "limits()", [], [])[2:])
+            ["uint64"] * len(LIMIT_FIELDS),
+            bytes.fromhex(self.call(self.portal, "limits()", [], [])[2:]),
         )
         return dict(zip(LIMIT_FIELDS, values))
 
@@ -328,6 +349,18 @@ class Spoke:
         """Where the portal creates the alpha token of `netuid`."""
         return rails.decode_address(
             self.call(self.portal, "alphaTokenAddress(uint16)", ["uint16"], [netuid])
+        )
+
+    def basket_token(self, basket: int) -> str:
+        """The token of the validator basket `basket`, or the zero address."""
+        return rails.decode_address(
+            self.rpc.eth_call({"to": self.portal, "data": rails.encode_basket_token(basket)})
+        )
+
+    def basket_token_address(self, basket: int) -> str:
+        """Where the portal creates the token of the validator basket `basket`."""
+        return rails.decode_address(
+            self.call(self.portal, "basketTokenAddress(uint16)", ["uint16"], [basket])
         )
 
     def mint_stable(self, key: str, to: str, amount: int) -> None:

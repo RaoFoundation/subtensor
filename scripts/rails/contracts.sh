@@ -56,6 +56,7 @@ else
         CEILING_ESCROW="$CEILING_ESCROW" CEILING_MESSAGE="$CEILING_MESSAGE" \
         CEILING_CHAIN_HOURLY="$CEILING_CHAIN_HOURLY" \
         CEILING_NETUID_HOURLY="$CEILING_NETUID_HOURLY" \
+        CEILING_BASKET_HOURLY="$CEILING_BASKET_HOURLY" \
         OUTPUT=spoke.local.json \
         forge script script/DeploySpoke.s.sol:DeploySpoke \
         --rpc-url "$SPOKE_RPC" --private-key "$DEPLOYER_KEY" \
