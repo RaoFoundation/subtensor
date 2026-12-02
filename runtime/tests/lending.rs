@@ -1,0 +1,470 @@
+//! `pallet_lending` in the real runtime: its place in the runtime, the initialisation at
+//! genesis and at the upgrade, a short end to end, the coldkey swap, the runtime API and the
+//! weight of the block hook at the hard maxima of the work budgets.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::unwrap_used
+)]
+
+use codec::Encode;
+use frame_support::{assert_noop, assert_ok, traits::Hooks, weights::Weight};
+use node_subtensor_runtime::{
+    BuildStorage, Lending, MAXIMUM_BLOCK_WEIGHT, Runtime, RuntimeCall, RuntimeGenesisConfig,
+    RuntimeOrigin, SubtensorModule, System,
+};
+use pallet_lending::{
+    IsShortingEnabled, LendingParamsStore, ShortParamsStore, WorkBudgetsStore,
+    interest::MAX_DUE_BUCKETS_PER_BLOCK,
+    params::{LendingParams, ShortParams, WorkBudgets},
+    weights::{SubstrateWeight, WeightInfo},
+};
+use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV1;
+use pallet_subtensor::{
+    FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
+    SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalStake,
+};
+use pallet_subtensor_swap::{FeeRate, PalSwapInitialized};
+use substrate_fixed::types::I96F32;
+use subtensor_runtime_common::{AccountId, AlphaBalance, NetUid, TaoBalance, Token};
+
+type Api = Runtime;
+type Weights = SubstrateWeight<Runtime>;
+
+const RAO: u64 = 1_000_000_000;
+const POOL_TAO: u64 = 50_000 * RAO;
+const POOL_ALPHA: u64 = 500_000 * RAO;
+const START: u64 = 100_000 * RAO;
+const Q: u64 = 1_000 * RAO;
+const COLLATERAL: u64 = 400 * RAO;
+
+fn alice() -> AccountId {
+    AccountId::new([0xA1; 32])
+}
+
+fn bob() -> AccountId {
+    AccountId::new([0xB0; 32])
+}
+
+fn new_test_ext() -> sp_io::TestExternalities {
+    let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig::default()
+        .build_storage()
+        .expect("runtime genesis builds")
+        .into();
+    ext.execute_with(|| System::set_block_number(1));
+    ext
+}
+
+fn fund(who: &AccountId, tao: u64) {
+    let credit = SubtensorModule::mint_tao(tao.into());
+    let _ = SubtensorModule::spend_tao(who, credit, tao.into());
+}
+
+fn balance(who: &AccountId) -> u64 {
+    SubtensorModule::get_coldkey_balance(who).to_u64()
+}
+
+fn alpha_issuance(netuid: NetUid) -> u64 {
+    SubtensorModule::get_alpha_issuance(netuid).to_u64()
+}
+
+/// A dynamic subnet in the emission set, with a 50,000 TAO / 500,000 alpha constant-product
+/// pool backed by the subnet account and its slow and moving prices at the pool's spot.
+fn pool_subnet(netuid: u16) -> NetUid {
+    let netuid = NetUid::from(netuid);
+    SubtensorModule::init_new_network(netuid, 100);
+    SubnetMechanism::<Runtime>::insert(netuid, 1u16);
+    SubtokenEnabled::<Runtime>::insert(netuid, true);
+    FirstEmissionBlockNumber::<Runtime>::insert(netuid, 0);
+    NetworkRegistrationAllowed::<Runtime>::insert(netuid, true);
+    SubnetTAO::<Runtime>::insert(netuid, TaoBalance::from(POOL_TAO));
+    SubnetAlphaIn::<Runtime>::insert(netuid, AlphaBalance::from(POOL_ALPHA));
+    SubnetAlphaOut::<Runtime>::insert(netuid, AlphaBalance::from(1_000_000 * RAO));
+    let subnet_account = SubtensorModule::get_subnet_account_id(netuid).expect("subnet account");
+    fund(&subnet_account, POOL_TAO);
+    TotalStake::<Runtime>::mutate(|total| *total += TaoBalance::from(POOL_TAO));
+    PalSwapInitialized::<Runtime>::insert(netuid, true);
+    FeeRate::<Runtime>::insert(netuid, 33);
+    SubtensorModule::seed_slow_price(netuid);
+    SubnetMovingPrice::<Runtime>::insert(
+        netuid,
+        I96F32::saturating_from_num(SubtensorModule::get_slow_alpha_price(netuid)),
+    );
+    netuid
+}
+
+/// A chain with one deep subnet and shorting switched on by root; Alice holds 100,000 TAO.
+fn enabled_market() -> NetUid {
+    let netuid = pool_subnet(7);
+    assert_ok!(Lending::set_is_shorting_enabled(
+        RuntimeOrigin::root(),
+        true
+    ));
+    fund(&alice(), START);
+    netuid
+}
+
+fn open(who: &AccountId, netuid: NetUid) {
+    assert_ok!(Lending::open_short(
+        RuntimeOrigin::signed(who.clone()),
+        netuid,
+        Q,
+        COLLATERAL,
+        0
+    ));
+}
+
+/// The launch budgets, as the runtime's hard maxima leave them.
+fn launch_budgets() -> WorkBudgets {
+    let launch = WorkBudgets::default();
+    WorkBudgets {
+        max_charges_per_block: launch
+            .max_charges_per_block
+            .min(<Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get()),
+        max_expiries_per_block: launch
+            .max_expiries_per_block
+            .min(<Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get()),
+        settlement_batch_size: launch
+            .settlement_batch_size
+            .min(<Runtime as pallet_lending::Config>::MaxSettlementBatchLimit::get()),
+    }
+}
+
+#[test]
+fn the_pallet_keeps_its_index_and_its_call_indices() {
+    let netuid = NetUid::from(1);
+    let calls: [(RuntimeCall, u8); 7] = [
+        (
+            pallet_lending::Call::open_short {
+                netuid,
+                q: 1,
+                collateral: 1,
+                min_tao_out: 1,
+            }
+            .into(),
+            0,
+        ),
+        (
+            pallet_lending::Call::add_collateral { netuid, amount: 1 }.into(),
+            1,
+        ),
+        (
+            pallet_lending::Call::close_short {
+                netuid,
+                max_tao_in: 1,
+            }
+            .into(),
+            2,
+        ),
+        (
+            pallet_lending::Call::set_is_shorting_enabled { enabled: true }.into(),
+            10,
+        ),
+        (
+            pallet_lending::Call::set_short_params {
+                params: ShortParams::default(),
+            }
+            .into(),
+            11,
+        ),
+        (
+            pallet_lending::Call::set_lending_params {
+                params: LendingParams::default(),
+            }
+            .into(),
+            12,
+        ),
+        (
+            pallet_lending::Call::set_work_budgets {
+                budgets: WorkBudgets::default(),
+            }
+            .into(),
+            13,
+        ),
+    ];
+    for (call, index) in calls {
+        assert_eq!(call.encode()[..2], [34, index]);
+    }
+}
+
+#[test]
+fn genesis_starts_with_the_launch_parameters_and_shorting_off() {
+    new_test_ext().execute_with(|| {
+        let params = Api::params();
+        assert!(!params.is_shorting_enabled);
+        assert_eq!(params.short, ShortParams::default());
+        assert_eq!(params.lending, LendingParams::default());
+        assert_eq!(params.pending_lending, None);
+        assert_eq!(params.budgets, launch_budgets());
+        // The launch values of the spec.
+        assert_eq!(
+            params.short,
+            ShortParams {
+                cover_bps: 40_000,
+                max_short_share_bps: 100,
+                max_short_duration_blocks: 50_400,
+            }
+        );
+        assert_eq!(
+            params.lending,
+            LendingParams {
+                min_notional: 10 * RAO,
+                apr_bps: 2_000,
+                yield_margin_bps: 500,
+                rate_cap_bps: 20_000,
+                rate_delay_blocks: 21_600,
+                charge_interval_blocks: 1_800,
+            }
+        );
+        assert_eq!(params.budgets.settlement_batch_size, 64);
+        assert_eq!(
+            pallet_subtensor::SlowPriceTimeConstant::<Runtime>::get(),
+            50_400
+        );
+    });
+}
+
+#[test]
+fn the_upgrade_initialises_a_chain_without_lending_and_never_rewrites_it() {
+    new_test_ext().execute_with(|| {
+        // The chain as it is before the upgrade that adds the pallet: no lending storage.
+        let _ = frame_support::storage::unhashed::clear_prefix(
+            &sp_io::hashing::twox_128(b"Lending"),
+            None,
+            None,
+        );
+        assert!(!ShortParamsStore::<Runtime>::exists());
+        assert!(!LendingParamsStore::<Runtime>::exists());
+        assert!(!WorkBudgetsStore::<Runtime>::exists());
+        assert!(!IsShortingEnabled::<Runtime>::exists());
+
+        <Lending as Hooks<u32>>::on_runtime_upgrade();
+
+        assert!(IsShortingEnabled::<Runtime>::exists());
+        assert!(!IsShortingEnabled::<Runtime>::get());
+        assert_eq!(ShortParamsStore::<Runtime>::get(), ShortParams::default());
+        assert_eq!(
+            LendingParamsStore::<Runtime>::get(),
+            LendingParams::default()
+        );
+        assert_eq!(WorkBudgetsStore::<Runtime>::get(), launch_budgets());
+
+        // A later upgrade keeps what root has set since.
+        let short = ShortParams {
+            max_short_share_bps: 250,
+            ..ShortParams::default()
+        };
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            short.clone()
+        ));
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        <Lending as Hooks<u32>>::on_runtime_upgrade();
+        assert_eq!(ShortParamsStore::<Runtime>::get(), short);
+        assert!(IsShortingEnabled::<Runtime>::get());
+    });
+}
+
+#[test]
+fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
+    new_test_ext().execute_with(|| {
+        let netuid = pool_subnet(7);
+        fund(&alice(), START);
+        // Shorting is off at launch.
+        assert_noop!(
+            Lending::open_short(RuntimeOrigin::signed(alice()), netuid, Q, COLLATERAL, 0),
+            pallet_lending::Error::<Runtime>::ShortingDisabled
+        );
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        let issued = alpha_issuance(netuid);
+
+        open(&alice(), netuid);
+
+        let view = Api::position(alice(), netuid).expect("the short is open");
+        assert_eq!(view.position.q, Q);
+        assert_eq!(view.position.collateral, COLLATERAL);
+        assert_eq!(balance(&view.custody), COLLATERAL + view.position.proceeds);
+        assert_eq!(alpha_issuance(netuid), issued + Q);
+        assert_eq!(balance(&alice()), START - COLLATERAL);
+        let market = Api::market(netuid).expect("the subnet is live");
+        assert_eq!(market.synthetic_outstanding, Q);
+        assert_eq!(market.short_proceeds_total, view.position.proceeds);
+        assert_eq!(Api::positions_of(alice()).len(), 1);
+
+        // The first scheduled charge burns interest from the collateral.
+        let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
+        let tao_issued = pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
+        System::set_block_number(1 + interval);
+        <Lending as Hooks<u32>>::on_initialize(1 + interval);
+        let charged = COLLATERAL - Api::position(alice(), netuid).unwrap().position.collateral;
+        assert!(charged > 0);
+        assert_eq!(
+            pallet_balances::Pallet::<Runtime>::total_issuance().to_u64(),
+            tao_issued - charged
+        );
+
+        // The quote of a close is what the close does.
+        let quote = Api::quote_close_short(alice(), netuid).expect("the close is quotable");
+        let before = balance(&alice());
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            quote.cost
+        ));
+        assert_eq!(balance(&alice()), before + quote.refund);
+        assert_eq!(alpha_issuance(netuid), issued);
+        assert!(Api::position(alice(), netuid).is_none());
+        assert_eq!(Api::market(netuid).unwrap().synthetic_outstanding, 0);
+        assert_ok!(Lending::do_try_state());
+    });
+}
+
+#[test]
+fn the_open_quote_is_what_the_open_needs() {
+    new_test_ext().execute_with(|| {
+        let netuid = enabled_market();
+        let quote = Api::quote_open_short(netuid, Q).expect("the open is quotable");
+        assert!(quote.cover >= 4 * quote.proceeds);
+        assert_eq!(quote.min_collateral, quote.cover - quote.proceeds);
+        // One rao less than the quoted collateral is refused; the quoted collateral opens.
+        assert_noop!(
+            Lending::open_short(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                Q,
+                quote.min_collateral - 1,
+                0
+            ),
+            pallet_lending::Error::<Runtime>::CoverageNotMet
+        );
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            Q,
+            quote.min_collateral,
+            quote.proceeds
+        ));
+        assert_eq!(
+            Api::position(alice(), netuid).unwrap().position.proceeds,
+            quote.proceeds
+        );
+    });
+}
+
+#[test]
+fn a_coldkey_swap_moves_the_short_to_the_new_coldkey() {
+    new_test_ext().execute_with(|| {
+        let netuid = enabled_market();
+        open(&alice(), netuid);
+        let before = Api::position(alice(), netuid).unwrap();
+        let held = balance(&before.custody);
+
+        assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &bob()));
+
+        assert!(Api::position(alice(), netuid).is_none());
+        let after = Api::position(bob(), netuid).expect("the short moved");
+        assert_eq!(after.position, before.position);
+        assert_ne!(after.custody, before.custody);
+        assert_eq!(balance(&after.custody), held);
+        assert_eq!(balance(&before.custody), 0);
+        assert_ok!(Lending::do_try_state());
+
+        // The new coldkey closes it.
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(bob()),
+            netuid,
+            u64::MAX
+        ));
+        assert!(Api::position(bob(), netuid).is_none());
+    });
+}
+
+#[test]
+fn a_coldkey_swap_onto_a_holder_of_shorts_is_refused() {
+    new_test_ext().execute_with(|| {
+        let netuid = enabled_market();
+        fund(&bob(), START);
+        open(&alice(), netuid);
+        open(&bob(), netuid);
+        assert_noop!(
+            SubtensorModule::do_swap_coldkey(&alice(), &bob()),
+            pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationHasLendingPositions
+        );
+    });
+}
+
+// The hard maxima of the work budgets are runtime constants. With every budget at its hard
+// maximum, the block hook stays within a tenth of the block and one settlement step within
+// a twentieth, by the measured weights.
+#[test]
+fn the_hard_maxima_keep_the_hooks_within_the_block() {
+    let charges = <Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get();
+    let expiries = <Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get();
+    let batch = <Runtime as pallet_lending::Config>::MaxSettlementBatchLimit::get();
+    let worst_on_initialize = Weights::on_initialize_idle()
+        + Weights::apply_pending_lending_params()
+        + Weights::expire_shorts(expiries)
+        + Weights::charge_due(charges)
+        + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);
+    assert!(
+        worst_on_initialize.ref_time() <= MAXIMUM_BLOCK_WEIGHT.ref_time() / 10,
+        "on_initialize at the hard maxima: {worst_on_initialize:?}"
+    );
+    let worst_step = Weights::settle_on_dissolution(batch);
+    assert!(
+        worst_step.ref_time() <= MAXIMUM_BLOCK_WEIGHT.ref_time() / 20,
+        "one settlement step at the hard maximum: {worst_step:?}"
+    );
+    // The launch budgets are within the hard maxima, and the spec's batch of 64 fits.
+    let launch = WorkBudgets::default();
+    assert!(launch.max_charges_per_block <= charges);
+    assert!(launch.max_expiries_per_block <= expiries);
+    assert!(launch.settlement_batch_size <= batch);
+    assert_eq!(launch.settlement_batch_size, 64);
+    assert_ne!(worst_on_initialize, Weight::zero());
+}
+
+// A budget above its hard maximum is stored as the maximum, and zero is refused.
+#[test]
+fn the_work_budgets_are_clamped_to_the_runtime_maxima() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Lending::set_work_budgets(
+            RuntimeOrigin::root(),
+            WorkBudgets {
+                max_charges_per_block: u32::MAX,
+                max_expiries_per_block: u32::MAX,
+                settlement_batch_size: u32::MAX,
+            }
+        ));
+        assert_eq!(
+            Api::params().budgets,
+            WorkBudgets {
+                max_charges_per_block:
+                    <Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get(),
+                max_expiries_per_block:
+                    <Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get(),
+                settlement_batch_size:
+                    <Runtime as pallet_lending::Config>::MaxSettlementBatchLimit::get(),
+            }
+        );
+        assert_noop!(
+            Lending::set_work_budgets(
+                RuntimeOrigin::root(),
+                WorkBudgets {
+                    max_charges_per_block: 0,
+                    max_expiries_per_block: 1,
+                    settlement_batch_size: 1,
+                }
+            ),
+            pallet_lending::Error::<Runtime>::InvalidParams
+        );
+    });
+}

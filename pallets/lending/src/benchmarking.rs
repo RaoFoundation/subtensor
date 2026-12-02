@@ -1,0 +1,472 @@
+//! Benchmarks of every call and of the work the hooks run: the scheduled charges, the due
+//! bucket scan, the expiries, the dissolution settlement and the coldkey-swap re-key.
+//!
+//! The pool is a real subnet pool and every trade is the swap the chain runs. The hook
+//! benchmarks measure the costliest kind of each unit of work: a charge that defaults its
+//! short (interest, buy-back, burn, refund), an expiry that closes in full, a settlement that
+//! pays both the pot and the holder. Every charge and every expiry of a block is on a subnet
+//! of its own, so each one reads and writes its own pool: the most storage a block's budget
+//! can touch.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing
+)]
+
+use alloc::vec::Vec;
+use frame_benchmarking::v2::*;
+use frame_support::{
+    BoundedVec,
+    traits::{Get, Hooks},
+    weights::WeightMeter,
+};
+use frame_system::{RawOrigin, pallet_prelude::BlockNumberFor};
+use pallet_subtensor::{
+    DissolveCleanupQueue, FirstEmissionBlockNumber, LendingInterface, NetworkRegistrationAllowed,
+    NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetAlphaOutEmission, SubnetLifecycleState,
+    SubnetMechanism, SubnetState, SubnetTAO, SubtokenEnabled, TotalStake,
+};
+use sp_runtime::traits::Saturating;
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
+
+use crate::{
+    BenchmarkHelper, Call, Config, DissolvingSubnets, Due, Expiries, HolderPositions,
+    IsShortingEnabled, LendingParamsStore, NextDue, Pallet, PendingLendingParams, Positions,
+    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    interest::MAX_DUE_BUCKETS_PER_BLOCK,
+    math::RAO,
+    migrations,
+    params::{LendingParams, ShortParams, WorkBudgets},
+    types::Position,
+};
+
+/// The benchmark pool: 50,000 TAO against 500,000 alpha. One pool per subnet, and a benchmark
+/// with one subnet per short stays far below the TAO supply.
+const POOL_TAO: u64 = 50_000 * RAO;
+const POOL_ALPHA: u64 = 500_000 * RAO;
+/// One benchmark short: 100 alpha, about 10 TAO, with 40 TAO of collateral.
+const SHORT_Q: u64 = 100 * RAO;
+const SHORT_COLLATERAL: u64 = 40 * RAO;
+
+fn fund<T: Config>(who: &T::AccountId, tao: u64) {
+    let credit = pallet_subtensor::Pallet::<T>::mint_tao(TaoBalance::from(tao));
+    let _ = pallet_subtensor::Pallet::<T>::spend_tao(who, credit, TaoBalance::from(tao));
+}
+
+fn holder<T: Config>(index: u32) -> T::AccountId {
+    let who: T::AccountId = account("holder", index, 0);
+    fund::<T>(&who, 1_000 * RAO);
+    who
+}
+
+/// The chain the benchmarks run on: the parameters stored, a known block author, shorting
+/// on, room under the open-interest cap for every short a benchmark opens, and every work
+/// budget at its hard maximum.
+fn setup_chain<T: Config>() {
+    migrations::initialize::<T>();
+    <T as Config>::BenchmarkHelper::setup_block_author();
+    IsShortingEnabled::<T>::put(true);
+    ShortParamsStore::<T>::put(ShortParams {
+        max_short_share_bps: 10_000,
+        ..ShortParams::default()
+    });
+    LendingParamsStore::<T>::put(LendingParams {
+        min_notional: RAO,
+        ..LendingParams::default()
+    });
+    WorkBudgetsStore::<T>::put(WorkBudgets {
+        max_charges_per_block: T::MaxChargesPerBlockLimit::get(),
+        max_expiries_per_block: T::MaxExpiriesPerBlockLimit::get(),
+        settlement_batch_size: T::MaxSettlementBatchLimit::get(),
+    });
+}
+
+/// A live subnet in the emission set with the benchmark pool and a staker yield above the
+/// base APR.
+fn setup_subnet<T: Config>(netuid: NetUid) {
+    pallet_subtensor::Pallet::<T>::init_new_network(netuid, 100);
+    SubnetMechanism::<T>::insert(netuid, 1u16);
+    SubtokenEnabled::<T>::insert(netuid, true);
+    FirstEmissionBlockNumber::<T>::insert(netuid, 0);
+    NetworkRegistrationAllowed::<T>::insert(netuid, true);
+    SubnetTAO::<T>::insert(netuid, TaoBalance::from(POOL_TAO));
+    SubnetAlphaIn::<T>::insert(netuid, AlphaBalance::from(POOL_ALPHA));
+    SubnetAlphaOut::<T>::insert(netuid, AlphaBalance::from(POOL_ALPHA));
+    // 0.3 alpha a block to the outside: a yield that puts the base rate above the APR.
+    SubnetAlphaOutEmission::<T>::insert(netuid, AlphaBalance::from(300_000_000u64));
+    if let Some(subnet_account) = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid) {
+        fund::<T>(&subnet_account, POOL_TAO);
+    }
+    TotalStake::<T>::mutate(|total| *total = total.saturating_add(TaoBalance::from(POOL_TAO)));
+    pallet_subtensor_swap::PalSwapInitialized::<T>::insert(netuid, true);
+    pallet_subtensor_swap::FeeRate::<T>::insert(netuid, 33);
+    pallet_subtensor::Pallet::<T>::seed_slow_price(netuid);
+}
+
+/// [`setup_chain`] with one subnet.
+fn setup_market<T: Config>(netuid: NetUid) {
+    setup_chain::<T>();
+    setup_subnet::<T>(netuid);
+}
+
+/// The subnet of the benchmark short number `index`.
+fn subnet_of(index: u32) -> NetUid {
+    NetUid::from(index.saturating_add(1) as u16)
+}
+
+/// Opens `count` benchmark shorts in the current block, each by its own holder on a subnet of
+/// its own (see [`subnet_of`]).
+fn open_shorts_on_own_subnets<T: Config>(count: u32) -> Vec<T::AccountId> {
+    setup_chain::<T>();
+    (0..count)
+        .map(|index| {
+            let netuid = subnet_of(index);
+            setup_subnet::<T>(netuid);
+            let who = holder::<T>(index);
+            Pallet::<T>::do_open_short(&who, netuid, SHORT_Q, SHORT_COLLATERAL, 0)
+                .expect("the benchmark short opens");
+            who
+        })
+        .collect()
+}
+
+/// Opens `count` benchmark shorts on `netuid`, one per holder, in the current block.
+fn open_shorts<T: Config>(netuid: NetUid, count: u32) -> Vec<T::AccountId> {
+    (0..count)
+        .map(|index| {
+            let who = holder::<T>(index);
+            Pallet::<T>::do_open_short(&who, netuid, SHORT_Q, SHORT_COLLATERAL, 0)
+                .expect("the benchmark short opens");
+            who
+        })
+        .collect()
+}
+
+/// Leaves the short of `who` one rao of collateral, in its books and in its custody, so its
+/// next scheduled charge defaults it.
+fn drain_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
+    let mut pos = Positions::<T>::get(netuid, who).expect("the short is open");
+    let custody = Pallet::<T>::custody_of(who, netuid, pos.opened_at);
+    Pallet::<T>::burn(&custody, pos.collateral.saturating_sub(1));
+    pos.collateral = 1;
+    Positions::<T>::insert(netuid, who, pos);
+}
+
+/// Stores a short of `who` on `netuid` with its custody funded and its index entries, without
+/// a pool: what the re-key of a coldkey swap moves.
+fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
+    let now = frame_system::Pallet::<T>::block_number();
+    let charge_at = now.saturating_add(1_800u32.into());
+    let pos = Position::open(SHORT_Q, 10 * RAO, SHORT_COLLATERAL, now, charge_at);
+    fund::<T>(
+        &Pallet::<T>::custody_of(who, netuid, now),
+        pos.proceeds.saturating_add(pos.collateral),
+    );
+    Positions::<T>::insert(netuid, who, pos);
+    Pallet::<T>::schedule_charge(netuid, who, charge_at);
+    Expiries::<T>::insert((Pallet::<T>::block_key(now), netuid, who.clone()), ());
+    HolderPositions::<T>::try_append(who, netuid).expect("the holder has room");
+    TotalPositions::<T>::mutate(|count| *count = count.saturating_add(1));
+    SyntheticOutstanding::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.q));
+    ShortProceedsTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.proceeds));
+}
+
+fn set_block<T: Config>(block: BlockNumberFor<T>) {
+    frame_system::Pallet::<T>::set_block_number(block);
+}
+
+#[benchmarks]
+mod benchmarks {
+    use super::*;
+
+    #[benchmark]
+    fn open_short() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        let caller = holder::<T>(0);
+        // The holder's list is one short of full: the longest list an open appends to.
+        let held: Vec<NetUid> = (2..=T::MaxPositionsPerHolder::get().saturating_sub(1))
+            .map(|raw| NetUid::from(raw as u16))
+            .collect();
+        HolderPositions::<T>::insert(&caller, BoundedVec::truncate_from(held));
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(caller.clone()),
+            netuid,
+            SHORT_Q,
+            SHORT_COLLATERAL,
+            0,
+        );
+
+        assert!(Positions::<T>::contains_key(netuid, &caller));
+    }
+
+    #[benchmark]
+    fn add_collateral() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        let caller = open_shorts::<T>(netuid, 1).remove(0);
+        let before = Positions::<T>::get(netuid, &caller).unwrap().collateral;
+        // Interest has accrued, so the call burns it.
+        set_block::<T>(frame_system::Pallet::<T>::block_number().saturating_add(1_000u32.into()));
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller.clone()), netuid, RAO);
+
+        let after = Positions::<T>::get(netuid, &caller).unwrap().collateral;
+        assert!(after > before && after < before.saturating_add(RAO));
+    }
+
+    #[benchmark]
+    fn close_short() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        let caller = open_shorts::<T>(netuid, 1).remove(0);
+        set_block::<T>(frame_system::Pallet::<T>::block_number().saturating_add(1_000u32.into()));
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller.clone()), netuid, u64::MAX);
+
+        assert!(!Positions::<T>::contains_key(netuid, &caller));
+    }
+
+    #[benchmark]
+    fn set_is_shorting_enabled() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, true);
+
+        assert!(IsShortingEnabled::<T>::get());
+    }
+
+    #[benchmark]
+    fn set_short_params() {
+        migrations::initialize::<T>();
+        let params = ShortParams {
+            cover_bps: 50_000,
+            max_short_share_bps: 200,
+            max_short_duration_blocks: 100_000,
+        };
+
+        #[extrinsic_call]
+        _(RawOrigin::Root, params.clone());
+
+        assert_eq!(ShortParamsStore::<T>::get(), params);
+    }
+
+    #[benchmark]
+    fn set_lending_params() {
+        migrations::initialize::<T>();
+        let live = LendingParamsStore::<T>::get();
+        // A tightened group is waiting; the call loosens the live group, so it clears the
+        // pending entry and writes the live one.
+        PendingLendingParams::<T>::put((
+            LendingParams {
+                apr_bps: 3_000,
+                ..live.clone()
+            },
+            frame_system::Pallet::<T>::block_number().saturating_add(100u32.into()),
+        ));
+        let params = LendingParams {
+            apr_bps: 1_000,
+            ..live
+        };
+
+        #[extrinsic_call]
+        _(RawOrigin::Root, params.clone());
+
+        assert_eq!(LendingParamsStore::<T>::get(), params);
+        assert!(PendingLendingParams::<T>::get().is_none());
+    }
+
+    #[benchmark]
+    fn set_work_budgets() {
+        let budgets = WorkBudgets {
+            max_charges_per_block: 1,
+            max_expiries_per_block: 1,
+            settlement_batch_size: 1,
+        };
+
+        #[extrinsic_call]
+        _(RawOrigin::Root, budgets.clone());
+
+        assert_eq!(WorkBudgetsStore::<T>::get(), budgets);
+    }
+
+    /// The hook of a block with shorts open and nothing to do: no pending parameters, no
+    /// expiry due and no charge due.
+    #[benchmark]
+    fn on_initialize_idle() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        open_shorts::<T>(netuid, 1);
+        let now = frame_system::Pallet::<T>::block_number().saturating_add(1u32.into());
+        set_block::<T>(now);
+
+        #[block]
+        {
+            Pallet::<T>::on_initialize(now);
+        }
+
+        assert_eq!(TotalPositions::<T>::get(), 1);
+    }
+
+    /// A pending parameter group that reached its block becomes live.
+    #[benchmark]
+    fn apply_pending_lending_params() {
+        migrations::initialize::<T>();
+        let now = frame_system::Pallet::<T>::block_number();
+        let params = LendingParams {
+            apr_bps: 3_000,
+            ..LendingParamsStore::<T>::get()
+        };
+        PendingLendingParams::<T>::put((params.clone(), now));
+        let applied;
+
+        #[block]
+        {
+            applied = Pallet::<T>::apply_pending_lending_params(now);
+        }
+
+        assert!(applied);
+        assert_eq!(LendingParamsStore::<T>::get(), params);
+    }
+
+    /// `n` scheduled charges in one block, each of them the costliest kind: it burns the last
+    /// of the collateral and defaults the short, which buys its alpha back, burns it and
+    /// refunds the holder. Each short is on a subnet of its own.
+    #[benchmark]
+    fn charge_due(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
+        let holders = open_shorts_on_own_subnets::<T>(n);
+        for (index, who) in (0u32..).zip(&holders) {
+            drain_collateral::<T>(subnet_of(index), who);
+        }
+        let now = frame_system::Pallet::<T>::block_number()
+            .saturating_add(LendingParamsStore::<T>::get().charge_interval_blocks.into());
+        set_block::<T>(now);
+        let collected;
+
+        #[block]
+        {
+            collected = Pallet::<T>::collect_due(now);
+        }
+
+        assert_eq!((collected.charges, collected.defaults), (n, n));
+        assert_eq!(TotalPositions::<T>::get(), 0);
+    }
+
+    /// `b` empty due buckets read while the cursor catches up.
+    #[benchmark]
+    fn collect_due_buckets(b: Linear<1, MAX_DUE_BUCKETS_PER_BLOCK>) {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        open_shorts::<T>(netuid, 1);
+        let now = frame_system::Pallet::<T>::block_number().saturating_add(b.into());
+        // The cursor is `b` buckets behind and every one of them is empty.
+        NextDue::<T>::put(now.saturating_sub(b.saturating_sub(1).into()));
+        set_block::<T>(now);
+        let collected;
+
+        #[block]
+        {
+            collected = Pallet::<T>::collect_due(now);
+        }
+
+        assert_eq!((collected.charges, collected.buckets), (0, b));
+    }
+
+    /// `n` expiries in one block, each a full close: interest burned, all of `q` bought back
+    /// and burned, the rest of custody refunded. Each short is on a subnet of its own.
+    #[benchmark]
+    fn expire_shorts(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
+        open_shorts_on_own_subnets::<T>(n);
+        let now = frame_system::Pallet::<T>::block_number().saturating_add(
+            ShortParamsStore::<T>::get()
+                .max_short_duration_blocks
+                .into(),
+        );
+        set_block::<T>(now);
+        let taken;
+
+        #[block]
+        {
+            taken = Pallet::<T>::expire_due(now);
+        }
+
+        assert_eq!(taken, n);
+        assert_eq!(TotalPositions::<T>::get(), 0);
+    }
+
+    /// One step of a dissolution settlement that settles `n` shorts, each paying its interest,
+    /// the pot and its holder.
+    #[benchmark]
+    fn settle_on_dissolution(n: Linear<1, { T::MaxSettlementBatchLimit::get() }>) {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        open_shorts::<T>(netuid, n);
+        set_block::<T>(frame_system::Pallet::<T>::block_number().saturating_add(1_000u32.into()));
+        // The dissolution flag.
+        NetworksAdded::<T>::remove(netuid);
+        SubnetState::<T>::insert(netuid, SubnetLifecycleState::PendingDissolution);
+        DissolveCleanupQueue::<T>::mutate(|queue| queue.push(netuid));
+        let mut meter = WeightMeter::new();
+        let done;
+
+        #[block]
+        {
+            done = Pallet::<T>::settle_shorts_at_dissolution(netuid, &mut meter);
+        }
+
+        assert!(done);
+        assert_eq!(TotalPositions::<T>::get(), 0);
+        assert!(DissolvingSubnets::<T>::get(netuid).is_some_and(|record| record.settled_tao > 0));
+    }
+
+    /// The re-key of a coldkey swap that moves `n` shorts, each with its custody, its
+    /// scheduled charge and its expiry entry.
+    #[benchmark]
+    fn rekey_positions(n: Linear<1, { T::MaxPositionsPerHolder::get() }>) {
+        let old: T::AccountId = account("old", 0, 0);
+        let new: T::AccountId = account("new", 0, 0);
+        for raw in 1..=n {
+            insert_position::<T>(&old, NetUid::from(raw as u16));
+        }
+
+        #[block]
+        {
+            Pallet::<T>::rekey_positions(&old, &new);
+        }
+
+        assert_eq!(HolderPositions::<T>::get(&new).len(), n as usize);
+        assert!(HolderPositions::<T>::get(&old).is_empty());
+        assert!(!Due::<T>::iter().any(|(_, (_, who), ())| who == old));
+    }
+
+    /// The admission check of a coldkey swap, with both holders' lists full.
+    #[benchmark]
+    fn coldkey_swap_destination_ok() {
+        let old: T::AccountId = account("old", 0, 0);
+        let new: T::AccountId = account("new", 0, 0);
+        for raw in 1..=T::MaxPositionsPerHolder::get() {
+            insert_position::<T>(&old, NetUid::from(raw as u16));
+            insert_position::<T>(&new, NetUid::from(raw as u16));
+        }
+        let ok;
+
+        #[block]
+        {
+            ok = <Pallet<T> as LendingInterface<T::AccountId>>::coldkey_swap_destination_ok(
+                &old, &new,
+            );
+        }
+
+        assert!(!ok);
+    }
+
+    impl_benchmark_test_suite!(
+        Pallet,
+        crate::tests::setup::new_test_ext(),
+        crate::tests::mock::Test
+    );
+}
