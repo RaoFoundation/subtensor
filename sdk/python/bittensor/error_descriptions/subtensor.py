@@ -1139,10 +1139,10 @@ DESCRIPTIONS: dict[str, str] = {
         "the account is the reserved destination of an in-flight announcement."
     ),
     "ColdkeySwapDestinationHasLendingPositions": (
-        "The source coldkey holds lending shorts and the destination coldkey holds shorts of "
-        "its own. A swap moves every short of the source, one per subnet, so such a "
-        "destination is refused. Read `Lending.HolderPositions` for both coldkeys. Close the "
-        "destination's shorts, or choose a destination that holds none."
+        "The source coldkey holds lending positions (shorts or longs) and the destination "
+        "coldkey holds positions of its own. A swap moves every position of the source, so "
+        "such a destination is refused. Read `Lending.HolderPositions` for both coldkeys. "
+        "Close the destination's positions, or choose a destination that holds none."
     ),
     "LendingSwapNotFilled": (
         "A lending trade (the sale of an open or the buy-back of a close) was filled only in "

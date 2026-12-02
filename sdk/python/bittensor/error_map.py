@@ -543,6 +543,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "RegistrationDepositTooHigh": _C.LIMIT_EXCEEDED,
     # ── Lending ─────────────────────────────────────────────────────────
     "ShortingDisabled": _C.DISABLED,
+    "LongingDisabled": _C.DISABLED,
     "DissolutionInProgress": _C.DISABLED,
     "SubnetNotInEmission": _C.DISABLED,
     "PositionExists": _C.ALREADY_EXISTS,
@@ -553,7 +554,9 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "SlippageExceeded": _C.INSUFFICIENT_LIQUIDITY,
     "BelowMinNotional": _C.INVALID_ARGUMENT,
     "ShortInterestCapExceeded": _C.LIMIT_EXCEEDED,
+    "LongInterestCapExceeded": _C.LIMIT_EXCEEDED,
     "CoverageNotMet": _C.INSUFFICIENT_BALANCE,
+    "InsufficientStake": _C.INSUFFICIENT_BALANCE,
     "CloseInsolvent": _C.INSUFFICIENT_BALANCE,
     "InvalidParams": _C.INVALID_ARGUMENT,
 }

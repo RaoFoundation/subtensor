@@ -6,38 +6,46 @@ DESCRIPTIONS: dict[str, str] = {
     "ShortingDisabled": (
         "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root "
         "sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still "
-        "closes, takes collateral, pays interest, expires and settles."
+        "closes, pays interest, expires and settles. Longs have their own switch."
+    ),
+    "LongingDisabled": (
+        "`open_long` was called while the `Lending.IsLongingEnabled` switch is off. Root "
+        "sets it with `set_is_longing_enabled`. Only new opens stop: an open long still "
+        "closes, pays interest, expires and settles. Shorts have their own switch."
     ),
     "DissolutionInProgress": (
         "The subnet is being dissolved (`SubtensorModule.SubnetState` is `PendingDissolution` "
         "or `Dissolving`). From that flag on, the dissolution alone settles the subnet's "
-        "shorts, so none opens, closes or takes collateral. Wait for the "
-        "`ShortSettledOnDissolution` event of the position."
+        "shorts and longs, so none opens or closes. Wait for the `ShortSettledOnDissolution` "
+        "or `LongSettledOnDissolution` event of the position."
     ),
     "SubnetNotInEmission": (
-        "`open_short` targets a subnet the coinbase does not emit to now: it does not exist, "
-        "it has no first emission block, its subtoken is disabled, or its registrations are "
-        "closed. Check `FirstEmissionBlockNumber`, `SubtokenEnabled` and "
+        "`open_short` or `open_long` targets a subnet the coinbase does not emit to now: it "
+        "does not exist, it has no first emission block, its subtoken is disabled, or its "
+        "registrations are closed. Check `FirstEmissionBlockNumber`, `SubtokenEnabled` and "
         "`NetworkRegistrationAllowed` of the subnet."
     ),
     "PositionExists": (
-        "The caller already has a short on this subnet, and a coldkey holds one short per "
-        "subnet. Read `Lending.Positions` for the subnet and the coldkey. Close the short "
-        "before opening another one."
+        "The caller already has a position of this side on this subnet. A coldkey holds at "
+        "most one short and one long per subnet. Read `Lending.Positions` (shorts) or "
+        "`Lending.LongPositions` (longs) for the subnet and the coldkey. Close the position "
+        "before opening another one of the same side."
     ),
     "TooManyPositions": (
-        "The caller already holds the most shorts one coldkey may hold, the "
-        "`Lending.MaxPositionsPerHolder` constant. Read `Lending.HolderPositions` for the "
-        "coldkey and close a short first."
+        "The caller already holds the most positions one coldkey may hold, shorts and longs "
+        "together: the `Lending.MaxPositionsPerHolder` constant. Read "
+        "`Lending.HolderPositions` for the coldkey and close a position first."
     ),
     "NoPosition": (
-        "`add_collateral`, `close_short` or a close quote names a subnet on which the caller "
-        "has no open short. Read `Lending.Positions` for the subnet and the coldkey. A short "
-        "that expired, defaulted or was settled at a dissolution is already removed."
+        "`close_short`, `close_long` or a close quote names a subnet on which the caller has "
+        "no open position of that side. Read `Lending.Positions` (shorts) or "
+        "`Lending.LongPositions` (longs) for the subnet and the coldkey. A position that "
+        "expired, defaulted or was settled at a dissolution is already removed."
     ),
     "InvalidAmount": (
-        "An amount is zero: the alpha `q` of `open_short` or the `amount` of "
-        "`add_collateral`. Pass a value above zero, in rao."
+        "An amount is zero or too large for the pool: the alpha `q` of `open_short` is zero, "
+        "the `lifted_tao` of `open_long` is zero, or the lift would take all of the pool's "
+        "TAO or alpha. Pass a value above zero, in rao, and below the pool's reserves."
     ),
     "AlphaSupplyCap": (
         "The mint of `open_short` would take the subnet's alpha issuance past 21,000,000 "
@@ -52,9 +60,11 @@ DESCRIPTIONS: dict[str, str] = {
         "amounts and set the bound from them."
     ),
     "BelowMinNotional": (
-        "The short is too small: `q` times the pool's spot price, read before the short's "
-        "own sale, is below `min_notional` of `Lending.LendingParamsStore`. The "
-        "`quote_open_short` runtime API gives the size as `notional`. Open a larger `q`."
+        "The position is too small. For a short, `q` times the pool's spot price, read "
+        "before the short's own sale, is below `min_notional` of "
+        "`Lending.LendingParamsStore`; the `quote_open_short` runtime API gives the size as "
+        "`notional`. For a long, `lifted_tao` is below `min_notional`. Open a larger "
+        "position."
     ),
     "ShortInterestCapExceeded": (
         "The open would take the proceeds of the subnet's open shorts "
@@ -62,21 +72,39 @@ DESCRIPTIONS: dict[str, str] = {
         "after the sale. The `market` runtime API gives the room left as `cap_room`. Open a "
         "smaller short or wait for other shorts to end."
     ),
+    "LongInterestCapExceeded": (
+        "The open would take the lifted TAO of the subnet's open longs "
+        "(`Lending.LongLiftTotal`) past `max_long_share_bps` of the pool's live TAO after "
+        "the lift. The `market` runtime API gives the room left as `long_cap_room`. Lift "
+        "less TAO or wait for other longs to end."
+    ),
     "CoverageNotMet": (
-        "The collateral plus the sale proceeds are below the cover: `cover_bps` (4 times by "
-        "default) of the larger of the proceeds and `q` times the pool's spot price, read "
-        "before the short's own sale. The `quote_open_short` runtime API gives "
-        "`min_collateral` for a given `q`. Pass at least that much collateral."
+        "The cover of the open is not met. For a short, the collateral plus the sale "
+        "proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds "
+        "and `q` times the pool's spot price, read before the short's own sale; the "
+        "`quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, "
+        "the alpha collateral would sell for less than `cover_bps` (4 times by default) of "
+        "`lifted_tao` on the pool after the lift; the `quote_open_long` runtime API gives "
+        "`sale_value` and `cover`. Pass more collateral or open a smaller position."
+    ),
+    "InsufficientStake": (
+        "`open_long` names a hotkey on which the caller has less free alpha stake on this "
+        "subnet than `collateral_alpha`. Stake that a conviction lock or a miner collateral "
+        "holds does not count. Check the coldkey's stake on the hotkey and the subnet, e.g. "
+        "via `btcli stake list`, and pass less collateral or stake more first."
     ),
     "CloseInsolvent": (
-        "The proceeds and collateral of the short cannot pay for the buy-back of its alpha at "
-        "the current pool price. Add collateral with `add_collateral` and close again, or "
-        "leave the short to its expiry, which buys back what its funds can."
+        "The position cannot pay for its close. For a short, the proceeds and collateral "
+        "cannot pay for the buy-back of its alpha at the current pool price; the short runs "
+        "to its expiry, which buys back what its funds can. For a long, the whole collateral "
+        "sells for less than the accrued interest; the next scheduled charge defaults the "
+        "long. Collateral is fixed at the open and cannot be added."
     ),
     "InvalidParams": (
-        "A root parameter call (`set_short_params`, `set_lending_params` or "
-        "`set_work_budgets`) carries a value outside its bounds, a rate cap below "
+        "A root parameter call (`set_short_params`, `set_long_params`, `set_lending_params` "
+        "or `set_work_budgets`) carries a value outside its bounds, a rate cap below "
         "`apr_bps`, or a work budget of zero. Nothing was written. Check each field against "
-        "the bounds in `docs/lending/SPEC-v2.3.md`, section 12."
+        "the bounds in `docs/lending/SPEC-v2.3.md`, section 12, and "
+        "`docs/lending/SPEC-longs.md`, section 14."
     ),
 }
