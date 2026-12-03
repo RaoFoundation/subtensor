@@ -1483,9 +1483,9 @@
         "container": "LendingRuntimeApi",
         "name": "longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 305,
-        "end_line": 311,
-        "url": "/code/pallets/lending/src/views.rs#L305-L311",
+        "line": 306,
+        "end_line": 312,
+        "url": "/code/pallets/lending/src/views.rs#L306-L312",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1990,9 +1990,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 332,
-        "end_line": 346,
-        "url": "/code/pallets/lending/src/views.rs#L332-L346",
+        "line": 333,
+        "end_line": 347,
+        "url": "/code/pallets/lending/src/views.rs#L333-L347",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2019,9 +2019,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 376,
-        "end_line": 388,
-        "url": "/code/pallets/lending/src/views.rs#L376-L388",
+        "line": 377,
+        "end_line": 392,
+        "url": "/code/pallets/lending/src/views.rs#L377-L392",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2108,9 +2108,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 317,
-        "end_line": 328,
-        "url": "/code/pallets/lending/src/views.rs#L317-L328",
+        "line": 318,
+        "end_line": 329,
+        "url": "/code/pallets/lending/src/views.rs#L318-L329",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2137,9 +2137,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 351,
-        "end_line": 372,
-        "url": "/code/pallets/lending/src/views.rs#L351-L372",
+        "line": 352,
+        "end_line": 373,
+        "url": "/code/pallets/lending/src/views.rs#L352-L373",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2447,7 +2447,7 @@
   {
     "name": "short_position",
     "summary": "The short a coldkey holds on a subnet, or None.",
-    "description": "The short a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the\nshort owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are\nlocked in the `custody` account; interest is taken from the collateral, so it\nfalls. `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is\nits yearly rate now, in bps. `opened_at`, `next_charge_at` (its next interest\ncharge) and `expires_at` (the chain closes it then) are block numbers.",
+    "description": "The short a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the\nshort owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are\nlocked in the `custody` account; interest is taken from the collateral, so it\nfalls. `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is\nits yearly rate now, in bps. `opened_at`, `next_charge_at` (its next interest\ncharge) and `expires_at` are block numbers. At `expires_at` the chain closes\nthe short in full, if the locked TAO can pay for the whole buy-back. If it\ncannot, the short stays open and `overdue` is true: the short then pays the\nhighest rate, and the chain tries the close again at each `next_charge_at`,\nuntil the close goes through or the short defaults.",
     "params": {
       "netuid": "integer",
       "coldkey_ss58": "string"
@@ -2493,9 +2493,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 273,
-        "end_line": 279,
-        "url": "/code/pallets/lending/src/views.rs#L273-L279",
+        "line": 274,
+        "end_line": 280,
+        "url": "/code/pallets/lending/src/views.rs#L274-L280",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]

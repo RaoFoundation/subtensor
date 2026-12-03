@@ -12,14 +12,15 @@ refunds what is left to the coldkey's free balance.
 
 The close fails rather than paying more for the buy-back than the quote plus
 `rate_tolerance`. It fails with `CloseInsolvent` when the locked TAO
-cannot pay the buy-back; such a short ends at its default or its expiry. The
+cannot pay the buy-back; such a short stays open until a close can be paid
+or until it defaults. The
 `quote_close_short` read gives the cost and the refund now. A plan's
 `preview` holds `interest_tao`, `buyback_cost_tao`, `max_tao_in` and
 `refund_tao` as exact decimal strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L612-L621) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L616-L625) |
 
 ## Parameters
 
@@ -69,7 +70,7 @@ result = sub.execute_tool("close_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_short` — [`pallets/lending/src/lib.rs#L614`](/code/pallets/lending/src/lib.rs#L612-L621):
+`Lending.close_short` — [`pallets/lending/src/lib.rs#L618`](/code/pallets/lending/src/lib.rs#L616-L625):
 
 ```rust
 #[pallet::call_index(1)]
@@ -80,10 +81,10 @@ pub fn close_short(
     max_tao_in: u64,
 ) -> DispatchResult {
     let who = ensure_signed(origin)?;
-    Self::do_close_short(&who, netuid, max_tao_in).map(|_| ())
+    Self::do_close_short(&who, netuid, max_tao_in, CloseBy::Holder).map(|_| ())
 }
 ```
 
-Delegates to [`do_close_short`](/code/pallets/lending/src/positions.rs#L477).
+Delegates to [`do_close_short`](/code/pallets/lending/src/positions.rs#L489).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

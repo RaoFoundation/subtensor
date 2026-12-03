@@ -111,8 +111,10 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "CloseInsolvent": (
         "The position cannot pay for its close. For a short, the proceeds and collateral "
-        "cannot pay for the buy-back of its alpha at the current pool price; the short runs "
-        "to its expiry, which buys back what its funds can. For a long, the whole collateral "
+        "cannot pay for the buy-back of its alpha at the current pool price; the short stays "
+        "open. After its expiry it pays the highest rate, and the chain tries the full close "
+        "again at each interest charge, until the close can be paid or the short defaults. "
+        "For a long, the whole collateral "
         "sells for less than the accrued interest; the next scheduled charge defaults the "
         "long. Collateral is fixed at the open and cannot be added."
     ),

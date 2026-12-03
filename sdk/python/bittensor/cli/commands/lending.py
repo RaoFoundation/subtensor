@@ -69,6 +69,13 @@ def _at_block(block: int, now: int, seconds_per_block: float) -> str:
     return f"block {block:,} (in {_duration(block - now, seconds_per_block)})"
 
 
+def _short_expiry(short: dict, now: int, seconds_per_block: float) -> str:
+    """The expiry of a short, or that the chain could not close it at its expiry."""
+    if short["overdue"]:
+        return f"overdue since block {short['expires_at']:,}"
+    return _at_block(short["expires_at"], now, seconds_per_block)
+
+
 def _switch(enabled: bool) -> str:
     return "on" if enabled else "off"
 
@@ -228,7 +235,7 @@ def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_op
             str(short["amount_alpha"]),
             str(short["collateral_tao"]),
             _yearly(short["rate_bps"]),
-            _at_block(short["expires_at"], now, seconds),
+            _short_expiry(short, now, seconds),
         ]
         for short in shorts
     ] + [
@@ -283,7 +290,7 @@ def _short_fields(short: dict, close: Any, now: int, seconds: float) -> dict[str
         ),
         "rate": _yearly(short["rate_bps"]),
         "next charge": _at_block(short["next_charge_at"], now, seconds),
-        "expires": _at_block(short["expires_at"], now, seconds),
+        "expires": _short_expiry(short, now, seconds),
         "a close now": closing,
     }
 
@@ -319,7 +326,10 @@ def show_position(
     """Show a coldkey's short and long on a subnet, and what a close would do now.
 
     A short that is not closed before its expiry is closed by the chain with no
-    price bound. A long that is not closed before its expiry defaults.
+    price bound, if its locked TAO can pay for the whole buy-back. If it cannot,
+    the short stays open, is shown as overdue and pays the highest rate, and the
+    chain tries the close again at each interest charge. A long that is not
+    closed before its expiry defaults.
     """
     app_ctx: AppContext = ctx_of(ctx)
     coldkey = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)

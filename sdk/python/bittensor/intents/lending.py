@@ -115,7 +115,10 @@ class OpenShort(Intent):
     charge defaults: the chain buys the alpha back with the proceeds, as far as
     they reach, refunds any TAO that is left, and the position ends. A short
     that is still open after the longest duration (7 days at launch) expires:
-    the chain closes it with no price bound. Close it yourself before that.
+    the chain closes it in full with no price bound. If the locked TAO cannot
+    pay for the whole buy-back, the short stays open and pays the highest rate,
+    and the chain tries the close again at each interest charge until the close
+    goes through or the short defaults. Close it yourself before the expiry.
 
     A coldkey holds at most one short on a subnet. The open fails rather than
     selling for less than the quote less ``rate_tolerance``. A plan's
@@ -242,7 +245,8 @@ class CloseShort(Intent):
 
     The close fails rather than paying more for the buy-back than the quote plus
     ``rate_tolerance``. It fails with ``CloseInsolvent`` when the locked TAO
-    cannot pay the buy-back; such a short ends at its default or its expiry. The
+    cannot pay the buy-back; such a short stays open until a close can be paid
+    or until it defaults. The
     ``quote_close_short`` read gives the cost and the refund now. A plan's
     ``preview`` holds ``interest_tao``, ``buyback_cost_tao``, ``max_tao_in`` and
     ``refund_tao`` as exact decimal strings.

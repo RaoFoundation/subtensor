@@ -15,7 +15,7 @@ Verify the effect afterwards with the `lending_params` read (`long`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_long_params`](/code/pallets/lending/src/lib.rs#L705-L710), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_long_params`](/code/pallets/lending/src/lib.rs#L709-L714), `Sudo.sudo` |
 
 ## Verify
 
@@ -75,7 +75,7 @@ result = sub.execute_tool("set_long_params", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_long_params` — [`pallets/lending/src/lib.rs#L707`](/code/pallets/lending/src/lib.rs#L705-L710):
+`Lending.set_long_params` — [`pallets/lending/src/lib.rs#L711`](/code/pallets/lending/src/lib.rs#L709-L714):
 
 ```rust
 #[pallet::call_index(15)]
@@ -86,7 +86,7 @@ pub fn set_long_params(origin: OriginFor<T>, params: LongParams) -> DispatchResu
 }
 ```
 
-Delegates to [`do_set_long_params`](/code/pallets/lending/src/params.rs#L279).
+Delegates to [`do_set_long_params`](/code/pallets/lending/src/params.rs#L281).
 
 `Sudo.sudo` is implemented by Substrate's `pallet_sudo`, outside this repository's pallets.
 

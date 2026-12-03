@@ -31,7 +31,7 @@ covers the amount) as exact decimal strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L626-L637) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L630-L641) |
 
 ## Parameters
 
@@ -89,7 +89,7 @@ result = sub.execute_tool("open_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_long` — [`pallets/lending/src/lib.rs#L628`](/code/pallets/lending/src/lib.rs#L626-L637):
+`Lending.open_long` — [`pallets/lending/src/lib.rs#L632`](/code/pallets/lending/src/lib.rs#L630-L641):
 
 ```rust
 #[pallet::call_index(2)]

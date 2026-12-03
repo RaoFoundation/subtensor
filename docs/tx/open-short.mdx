@@ -22,7 +22,10 @@ taken from the collateral and burned. A short whose collateral cannot pay a
 charge defaults: the chain buys the alpha back with the proceeds, as far as
 they reach, refunds any TAO that is left, and the position ends. A short
 that is still open after the longest duration (7 days at launch) expires:
-the chain closes it with no price bound. Close it yourself before that.
+the chain closes it in full with no price bound. If the locked TAO cannot
+pay for the whole buy-back, the short stays open and pays the highest rate,
+and the chain tries the close again at each interest charge until the close
+goes through or the short defaults. Close it yourself before the expiry.
 
 A coldkey holds at most one short on a subnet. The open fails rather than
 selling for less than the quote less `rate_tolerance`. A plan's
@@ -31,7 +34,7 @@ selling for less than the quote less `rate_tolerance`. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L596-L607) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L600-L611) |
 
 ## Parameters
 
@@ -87,7 +90,7 @@ result = sub.execute_tool("open_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_short` — [`pallets/lending/src/lib.rs#L598`](/code/pallets/lending/src/lib.rs#L596-L607):
+`Lending.open_short` — [`pallets/lending/src/lib.rs#L602`](/code/pallets/lending/src/lib.rs#L600-L611):
 
 ```rust
 #[pallet::call_index(0)]
@@ -104,6 +107,6 @@ pub fn open_short(
 }
 ```
 
-Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L368).
+Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L378).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

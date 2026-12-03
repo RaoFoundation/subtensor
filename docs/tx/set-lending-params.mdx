@@ -20,7 +20,7 @@ and `pending_lending`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_lending_params`](/code/pallets/lending/src/lib.rs#L676-L681), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_lending_params`](/code/pallets/lending/src/lib.rs#L680-L685), `Sudo.sudo` |
 
 ## Verify
 
@@ -83,7 +83,7 @@ result = sub.execute_tool("set_lending_params", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_lending_params` — [`pallets/lending/src/lib.rs#L678`](/code/pallets/lending/src/lib.rs#L676-L681):
+`Lending.set_lending_params` — [`pallets/lending/src/lib.rs#L682`](/code/pallets/lending/src/lib.rs#L680-L685):
 
 ```rust
 #[pallet::call_index(12)]
@@ -94,7 +94,7 @@ pub fn set_lending_params(origin: OriginFor<T>, params: LendingParams) -> Dispat
 }
 ```
 
-Delegates to [`do_set_lending_params`](/code/pallets/lending/src/params.rs#L298).
+Delegates to [`do_set_lending_params`](/code/pallets/lending/src/params.rs#L300).
 
 `Sudo.sudo` is implemented by Substrate's `pallet_sudo`, outside this repository's pallets.
 

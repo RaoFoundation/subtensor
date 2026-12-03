@@ -68,6 +68,7 @@ def _short_record(view, coldkey: str, info: dict) -> dict:
         "opened_at": int(position["opened_at"]),
         "next_charge_at": int(position["charge_at"]),
         "expires_at": int(info["expires_at"]),
+        "overdue": bool(position["overdue"]),
         "custody": str(info["custody"]),
     }
 
@@ -196,7 +197,11 @@ async def short_position(view, netuid: int, coldkey_ss58: str) -> Optional[dict]
     locked in the `custody` account; interest is taken from the collateral, so it
     falls. `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is
     its yearly rate now, in bps. `opened_at`, `next_charge_at` (its next interest
-    charge) and `expires_at` (the chain closes it then) are block numbers.
+    charge) and `expires_at` are block numbers. At `expires_at` the chain closes
+    the short in full, if the locked TAO can pay for the whole buy-back. If it
+    cannot, the short stays open and `overdue` is true: the short then pays the
+    highest rate, and the chain tries the close again at each `next_charge_at`,
+    until the close goes through or the short defaults.
     """
     info = await lending_runtime(view, api.LendingRuntimeApi.position, [coldkey_ss58, netuid])
     return _short_record(view, coldkey_ss58, info) if info else None

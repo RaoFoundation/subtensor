@@ -514,7 +514,11 @@ class Lending(_ReadNamespace):
         locked in the `custody` account; interest is taken from the collateral, so it
         falls. `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is
         its yearly rate now, in bps. `opened_at`, `next_charge_at` (its next interest
-        charge) and `expires_at` (the chain closes it then) are block numbers.
+        charge) and `expires_at` are block numbers. At `expires_at` the chain closes
+        the short in full, if the locked TAO can pay for the whole buy-back. If it
+        cannot, the short stays open and `overdue` is true: the short then pays the
+        highest rate, and the chain tries the close again at each `next_charge_at`,
+        until the close goes through or the short defaults.
         """
 
     async def short_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
