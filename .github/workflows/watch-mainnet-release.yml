@@ -275,8 +275,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   # Independently re-export V15 and V16 metadata from the finalized runtime WASM
-  # inside a hardened, credential-free container and compare byte-for-byte with
-  # the archive's metadata before the privileged `release` job publishes assets.
+  # inside a hardened, credential-free container and resolve the newest eligible
+  # archive whose metadata matches byte-for-byte before the privileged `release`
+  # job publishes assets.
   verify-metadata:
     name: Verify runtime metadata against finalized WASM
     needs: check
@@ -287,7 +288,8 @@ jobs:
       contents: read
       actions: read
     outputs:
-      has_metadata: ${{ steps.inspect.outputs.has_metadata }}
+      artifact_id: ${{ steps.bind.outputs.artifact_id }}
+      has_metadata: ${{ steps.bind.outputs.has_metadata }}
       metadata_v15_sha256: ${{ steps.bind.outputs.metadata_v15_sha256 }}
       metadata_v16_sha256: ${{ steps.bind.outputs.metadata_v16_sha256 }}
       metadata_manifest_sha256: ${{ steps.bind.outputs.metadata_manifest_sha256 }}
@@ -302,83 +304,40 @@ jobs:
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
 
-      - name: Download artifact and extract finalized WASM
-        id: inspect
+      - name: Resolve eligible artifact with isolated WASM metadata binding
+        id: bind
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SPEC: ${{ needs.check.outputs.spec_version }}
           RELEASE_SHA: ${{ needs.check.outputs.sha }}
           CODE_HASH: ${{ needs.check.outputs.code_hash }}
-          ARTIFACT_ID: ${{ needs.check.outputs.artifact_id }}
         run: |
           set -euo pipefail
-          : "${ARTIFACT_ID:?check job did not resolve a release artifact}"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${ARTIFACT_ID}/zip" > artifact.zip
-          summary=$(python3 .github/scripts/verify-release-artifact.py artifact.zip \
-            --spec "$SPEC" \
-            --commit "$RELEASE_SHA" \
-            --code-hash "$CODE_HASH" \
-            --repo "$GITHUB_REPOSITORY" \
-            --defer-metadata-binding \
-            --extract-verified-wasm wasm-in/subtensor.wasm)
-          has_metadata=$(jq -r 'has("metadata")' <<<"$summary")
-          echo "has_metadata=$has_metadata" >> "$GITHUB_OUTPUT"
-
-      - name: Export V15 and V16 metadata from verified WASM in isolated container
-        if: steps.inspect.outputs.has_metadata == 'true'
-        env:
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-          SPEC: ${{ needs.check.outputs.spec_version }}
-          RELEASE_SHA: ${{ needs.check.outputs.sha }}
-        run: |
-          set -euo pipefail
-          ./scripts/metadata-exporter/export.sh \
-            --source . \
-            --wasm wasm-in/subtensor.wasm \
-            --out-dir expected-metadata \
-            --commit "$RELEASE_SHA" \
-            --expected-spec-version "$SPEC" \
-            --image-tag "subtensor-metadata-exporter:${GITHUB_SHA}"
-
-      - name: Bind archive metadata byte-for-byte to isolated WASM export
-        id: bind
-        env:
-          SPEC: ${{ needs.check.outputs.spec_version }}
-          RELEASE_SHA: ${{ needs.check.outputs.sha }}
-          CODE_HASH: ${{ needs.check.outputs.code_hash }}
-          HAS_METADATA: ${{ steps.inspect.outputs.has_metadata }}
-        run: |
-          set -euo pipefail
-          if [ "$HAS_METADATA" = "true" ]; then
-            python3 .github/scripts/verify-release-artifact.py artifact.zip \
-              --spec "$SPEC" \
-              --commit "$RELEASE_SHA" \
-              --code-hash "$CODE_HASH" \
-              --repo "$GITHUB_REPOSITORY" \
-              --require-metadata \
-              --expected-metadata-dir expected-metadata
+          result_env="$RUNNER_TEMP/resolved-metadata-artifact.env"
+          artifact_id=$(.github/scripts/resolve-release-artifact.sh \
+            --bind-metadata-dir expected-metadata \
+            --result-env "$result_env" \
+            "$SPEC" "$RELEASE_SHA" "$CODE_HASH")
+          : "${artifact_id:?no eligible artifact matched finalized runtime and isolated metadata export}"
+          has_metadata=$(sed -n 's/^has_metadata=//p' "$result_env")
+          [ "$has_metadata" = "true" ] || [ "$has_metadata" = "false" ] \
+            || { echo "unexpected has_metadata value: $has_metadata"; exit 1; }
+          if [ "$has_metadata" = "true" ]; then
             v15_sha=$(sha256sum expected-metadata/metadata-v15.scale | awk '{print $1}')
             v16_sha=$(sha256sum expected-metadata/metadata-v16.scale | awk '{print $1}')
             manifest_sha=$(sha256sum expected-metadata/metadata-manifest.json | awk '{print $1}')
-            {
-              echo "metadata_v15_sha256=$v15_sha"
-              echo "metadata_v16_sha256=$v16_sha"
-              echo "metadata_manifest_sha256=$manifest_sha"
-            } >> "$GITHUB_OUTPUT"
           else
-            # Legacy archive without metadata: verify fail-closed with no binding override.
-            python3 .github/scripts/verify-release-artifact.py artifact.zip \
-              --spec "$SPEC" \
-              --commit "$RELEASE_SHA" \
-              --code-hash "$CODE_HASH" \
-              --repo "$GITHUB_REPOSITORY"
-            {
-              echo "metadata_v15_sha256="
-              echo "metadata_v16_sha256="
-              echo "metadata_manifest_sha256="
-            } >> "$GITHUB_OUTPUT"
+            v15_sha=""
+            v16_sha=""
+            manifest_sha=""
           fi
+          {
+            echo "artifact_id=$artifact_id"
+            echo "has_metadata=$has_metadata"
+            echo "metadata_v15_sha256=$v15_sha"
+            echo "metadata_v16_sha256=$v16_sha"
+            echo "metadata_manifest_sha256=$manifest_sha"
+          } >> "$GITHUB_OUTPUT"
 
   release:
     name: Cut GitHub release v${{ needs.check.outputs.spec_version }}
@@ -418,6 +377,7 @@ jobs:
       - name: Fetch release-train artifact
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_ID: ${{ needs.verify-metadata.outputs.artifact_id }}
           HAS_METADATA: ${{ needs.verify-metadata.outputs.has_metadata }}
           EXPECTED_V15_SHA: ${{ needs.verify-metadata.outputs.metadata_v15_sha256 }}
           EXPECTED_V16_SHA: ${{ needs.verify-metadata.outputs.metadata_v16_sha256 }}
@@ -425,8 +385,8 @@ jobs:
         run: |
           set -euo pipefail
           spec="${{ needs.check.outputs.spec_version }}"
-          artifact_id="${{ needs.check.outputs.artifact_id }}"
-          : ${artifact_id:?check job did not resolve a release artifact}
+          artifact_id="$ARTIFACT_ID"
+          : "${artifact_id:?verify-metadata job did not resolve a verified release artifact}"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${artifact_id}/zip" > artifact.zip
           verify_args=()
           if [ "$HAS_METADATA" = "true" ]; then

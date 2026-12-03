@@ -6,6 +6,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -844,6 +847,120 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     extract_verified_dir=failed_dir,
                 )
             self.assertFalse(failed_dir.exists())
+
+    def test_resolver_continues_to_next_eligible_artifact_on_metadata_mismatch(
+        self,
+    ) -> None:
+        """If newest artifact fails metadata binding, reuse the isolated export on older candidates."""
+        resolver_src = SCRIPT_PATH.parent / "resolve-release-artifact.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Build two eligible archives with the exact same genuine WASM:
+            # id=200 (newer) has tampered metadata; id=100 (older) has valid metadata.
+            bad_dir = root / "bad"
+            good_dir = root / "good"
+            bad_dir.mkdir()
+            good_dir.mkdir()
+            bad_archive = _write_archive(
+                bad_dir,
+                include_metadata=True,
+                v15=b"meta\x0f\x99\x99tampered-v15",
+                v16=b"meta\x10\x99\x99tampered-v16",
+            )
+            good_archive = _write_archive(good_dir, include_metadata=True)
+            expected_src = _write_expected_metadata_dir(root)
+
+            # Set up isolated working tree with real scripts + stub gh + stub exporter.
+            work = root / "work"
+            (work / ".github" / "scripts").mkdir(parents=True)
+            (work / "scripts" / "metadata-exporter").mkdir(parents=True)
+            shutil.copy2(SCRIPT_PATH, work / ".github" / "scripts" / "verify-release-artifact.py")
+            shutil.copy2(resolver_src, work / ".github" / "scripts" / "resolve-release-artifact.sh")
+
+            export_count_file = root / "export-count.txt"
+            exporter_stub = work / "scripts" / "metadata-exporter" / "export.sh"
+            exporter_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'if [[ -n "${GH_TOKEN:-}" || -n "${GITHUB_TOKEN:-}" ]]; then exit 99; fi\n'
+                f'echo x >> "{export_count_file}"\n'
+                'out_dir=""\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  if [[ "$1" == "--out-dir" ]]; then out_dir="$2"; shift 2; else shift; fi\n'
+                'done\n'
+                'mkdir -p "$out_dir"\n'
+                f'cp "{expected_src}"/* "$out_dir/"\n'
+            )
+            exporter_stub.chmod(exporter_stub.stat().st_mode | stat.S_IXUSR)
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            gh_stub = bin_dir / "gh"
+            gh_stub.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "endpoint = next(a for a in args[1:] if not a.startswith('-'))\n"
+                f"repo = {REPO!r}\n"
+                f"commit = {COMMIT!r}\n"
+                f"spec = {SPEC_VERSION!r}\n"
+                "if endpoint == f'repos/{repo}':\n"
+                "    print('42' if '--jq' in args else json.dumps({'id': 42}))\n"
+                "elif endpoint.startswith(f'repos/{repo}/actions/artifacts?name=mainnet-upgrade-{spec}'):\n"
+                "    print(json.dumps({'artifacts': [\n"
+                "        {'id': 200, 'expired': False, 'created_at': '2026-12-03T12:00:00Z',\n"
+                "         'workflow_run': {'id': 2, 'head_branch': 'main', 'head_repository_id': 42, 'head_sha': commit}},\n"
+                "        {'id': 100, 'expired': False, 'created_at': '2026-12-03T11:00:00Z',\n"
+                "         'workflow_run': {'id': 1, 'head_branch': 'main', 'head_repository_id': 42, 'head_sha': commit}},\n"
+                "    ]}))\n"
+                "elif endpoint in (f'repos/{repo}/actions/runs/1', f'repos/{repo}/actions/runs/2'):\n"
+                "    print(json.dumps({'event': 'push', 'path': '.github/workflows/release-train.yml',\n"
+                "                      'head_sha': commit, 'head_repository': {'id': 42}}))\n"
+                "elif endpoint == f'repos/{repo}/compare/{commit}...main':\n"
+                "    print('identical')\n"
+                "elif endpoint == f'repos/{repo}/actions/artifacts/200/zip':\n"
+                f"    sys.stdout.buffer.write(Path({str(bad_archive)!r}).read_bytes())\n"
+                "elif endpoint == f'repos/{repo}/actions/artifacts/100/zip':\n"
+                f"    sys.stdout.buffer.write(Path({str(good_archive)!r}).read_bytes())\n"
+                "else:\n"
+                "    sys.stderr.write(f'unexpected endpoint: {endpoint}\\n')\n"
+                "    sys.exit(1)\n"
+            )
+            gh_stub.chmod(gh_stub.stat().st_mode | stat.S_IXUSR)
+
+            bind_dir = root / "bound-out"
+            result_env = root / "result.env"
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env["GITHUB_REPOSITORY"] = REPO
+            env["GH_TOKEN"] = "dummy-test-token"
+            env["GITHUB_SHA"] = COMMIT
+
+            proc = subprocess.run(
+                [
+                    "bash",
+                    ".github/scripts/resolve-release-artifact.sh",
+                    "--bind-metadata-dir",
+                    str(bind_dir),
+                    "--result-env",
+                    str(result_env),
+                    str(SPEC_VERSION),
+                    COMMIT,
+                    WASM_CODE_HASH,
+                ],
+                cwd=work,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "100")
+            self.assertIn("skip artifact 200: metadata does not match isolated WASM export", proc.stderr)
+            self.assertEqual(export_count_file.read_text().splitlines(), ["x"])
+            self.assertIn("artifact_id=100\n", result_env.read_text())
+            self.assertIn("has_metadata=true\n", result_env.read_text())
 
 
 if __name__ == "__main__":

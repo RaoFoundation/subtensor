@@ -22,9 +22,41 @@
 #   * built from a commit on main          — head_sha is an ancestor of main
 #   * the exact finalized runtime          — BLAKE2b-256(wasm) == :code hash
 #
+# When `--bind-metadata-dir <dir>` is supplied, the resolver also binds archive
+# metadata byte-for-byte against an isolated container export from the verified
+# finalized WASM (reused across candidates since all eligible candidates share
+# the exact same finalized code hash), continuing to the next eligible artifact
+# if a candidate's metadata does not match.
+#
 # Prints the resolved artifact id to stdout on success; exits non-zero if no
 # trustworthy artifact exists.
 set -euo pipefail
+
+bind_metadata_dir=""
+result_env=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --bind-metadata-dir)
+      bind_metadata_dir="${2:?--bind-metadata-dir requires a directory}"
+      shift 2
+      ;;
+    --result-env)
+      result_env="${2:?--result-env requires a file path}"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "unknown option: $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 spec="${1:?spec_version required}"
 expected_commit="${2:?expected commit required}"
@@ -41,6 +73,16 @@ expected_code_hash="${3:?expected finalized code hash required}"
 repo_id=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.id')
 temp_dir=$(mktemp -d)
 trap 'rm -rf "$temp_dir"' EXIT
+
+exported_metadata=false
+image_tag="subtensor-metadata-exporter:local"
+if [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+  image_tag="subtensor-metadata-exporter:${GITHUB_SHA}"
+fi
+if [[ -n "$bind_metadata_dir" ]]; then
+  rm -rf "$bind_metadata_dir"
+  mkdir -p "$bind_metadata_dir"
+fi
 
 # Newest-first so that, among equally-trusted artifacts, we take the latest.
 artifacts=$(gh api \
@@ -91,18 +133,79 @@ while (( i < count )); do
     echo "skip artifact $art_id: could not download archive" >&2
     continue
   fi
-  # Candidate selection only: validates WASM against the finalized code hash
-  # and checks archive structure. watch-mainnet-release.yml's isolated
-  # verify-metadata job independently exports V15/V16 from the verified WASM
-  # and binds exact digests before the release job publishes any metadata.
-  if ! python3 .github/scripts/verify-release-artifact.py "$archive" \
-      --spec "$spec" \
-      --commit "$expected_commit" \
-      --code-hash "$expected_code_hash" \
-      --repo "$GITHUB_REPOSITORY" \
-      --defer-metadata-binding >&2; then
-    echo "skip artifact $art_id: contents do not match finalized release" >&2
-    continue
+
+  if [[ -n "$bind_metadata_dir" ]]; then
+    verified_wasm="$temp_dir/verified-${art_id}.wasm"
+    rm -f "$verified_wasm"
+    if ! summary=$(python3 .github/scripts/verify-release-artifact.py "$archive" \
+        --spec "$spec" \
+        --commit "$expected_commit" \
+        --code-hash "$expected_code_hash" \
+        --repo "$GITHUB_REPOSITORY" \
+        --defer-metadata-binding \
+        --extract-verified-wasm "$verified_wasm"); then
+      echo "skip artifact $art_id: contents do not match finalized release" >&2
+      continue
+    fi
+    has_metadata=$(jq -r 'has("metadata")' <<<"$summary")
+    if [[ "$has_metadata" == "true" ]]; then
+      if [[ "$exported_metadata" != "true" ]]; then
+        env -u GITHUB_TOKEN -u GH_TOKEN -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+          ./scripts/metadata-exporter/export.sh \
+            --source . \
+            --wasm "$verified_wasm" \
+            --out-dir "$bind_metadata_dir" \
+            --commit "$expected_commit" \
+            --expected-spec-version "$spec" \
+            --image-tag "$image_tag" >&2
+        exported_metadata=true
+      fi
+      if ! python3 .github/scripts/verify-release-artifact.py "$archive" \
+          --spec "$spec" \
+          --commit "$expected_commit" \
+          --code-hash "$expected_code_hash" \
+          --repo "$GITHUB_REPOSITORY" \
+          --require-metadata \
+          --expected-metadata-dir "$bind_metadata_dir" >&2; then
+        echo "skip artifact $art_id: metadata does not match isolated WASM export" >&2
+        continue
+      fi
+    else
+      # Legacy archive without metadata: re-verify fail-closed with no binding override.
+      if ! python3 .github/scripts/verify-release-artifact.py "$archive" \
+          --spec "$spec" \
+          --commit "$expected_commit" \
+          --code-hash "$expected_code_hash" \
+          --repo "$GITHUB_REPOSITORY" >&2; then
+        echo "skip artifact $art_id: legacy archive failed fail-closed verification" >&2
+        continue
+      fi
+      rm -rf "$bind_metadata_dir"
+      mkdir -p "$bind_metadata_dir"
+    fi
+    if [[ -n "$result_env" ]]; then
+      {
+        echo "artifact_id=$art_id"
+        echo "has_metadata=$has_metadata"
+      } > "$result_env"
+    fi
+  else
+    # Candidate selection only: validates WASM against the finalized code hash
+    # and checks archive structure. watch-mainnet-release.yml's isolated
+    # verify-metadata job independently exports V15/V16 from the verified WASM
+    # and binds exact digests across eligible candidates before publication.
+    if ! python3 .github/scripts/verify-release-artifact.py "$archive" \
+        --spec "$spec" \
+        --commit "$expected_commit" \
+        --code-hash "$expected_code_hash" \
+        --repo "$GITHUB_REPOSITORY" \
+        --defer-metadata-binding >&2; then
+      echo "skip artifact $art_id: contents do not match finalized release" >&2
+      continue
+    fi
+    if [[ -n "$result_env" ]]; then
+      echo "artifact_id=$art_id" > "$result_env"
+    fi
   fi
 
   echo "$art_id"
