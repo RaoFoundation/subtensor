@@ -42,7 +42,7 @@ import {MockStable} from "../src/mocks/MockStable.sol";
 /// - `NAME_PREFIX`, `SYMBOL_PREFIX`: the deployment's label: what the portal puts before
 ///   the name and before the symbol of every token that it creates. Leave both unset at
 ///   the canonical deployment. Any other deployment on a public network names itself:
-///   a test sets "TEST unofficial " and "TEST-".
+///   a test sets "TEST unofficial" and "TEST-". A space follows the name's prefix.
 /// - `OUTPUT`: where to write the addresses, under `deployments/`.
 contract DeploySpoke is Script {
     function run() external {
@@ -108,13 +108,20 @@ contract DeploySpoke is Script {
                 bytes32(uint256(uint160(vm.envAddress("GATEWAY")))),
                 vault,
                 _ceiling(),
-                Portal.Label({
-                    name: vm.envOr("NAME_PREFIX", string("")),
-                    symbol: vm.envOr("SYMBOL_PREFIX", string(""))
-                })
+                _label()
             )
         );
         return Portal(payable(address(new ERC1967Proxy(address(implementation), initialize))));
+    }
+
+    /// @dev Foundry drops the spaces at the ends of a variable, so the space between the
+    /// name's prefix and a token's name is put here.
+    function _label() private view returns (Portal.Label memory) {
+        string memory name = vm.envOr("NAME_PREFIX", string(""));
+        return Portal.Label({
+            name: bytes(name).length == 0 ? name : string.concat(name, " "),
+            symbol: vm.envOr("SYMBOL_PREFIX", string(""))
+        });
     }
 
     /// @dev The ceiling is given in whole dollars; the portal counts with 9 decimals.
