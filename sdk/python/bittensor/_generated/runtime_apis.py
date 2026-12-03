@@ -125,6 +125,19 @@ class NeuronInfoRuntimeApi:
 class OffchainWorkerApi:
     offchain_worker = Method('OffchainWorkerApi', 'offchain_worker')
 
+class PqAuraApi:
+    slot_duration = Method('PqAuraApi', 'slot_duration')
+    is_pq_aura_active = Method('PqAuraApi', 'is_pq_aura_active')
+    pq_aura_authorities = Method('PqAuraApi', 'pq_aura_authorities')
+    pq_aura_authority = Method('PqAuraApi', 'pq_aura_authority')
+
+class PqGrandpaApi:
+    is_pq_grandpa_active = Method('PqGrandpaApi', 'is_pq_grandpa_active')
+    pq_grandpa_set_id = Method('PqGrandpaApi', 'pq_grandpa_set_id')
+    pq_grandpa_pk_merkle_root = Method('PqGrandpaApi', 'pq_grandpa_pk_merkle_root')
+    pq_grandpa_authorities = Method('PqGrandpaApi', 'pq_grandpa_authorities')
+    submit_pq_grandpa_equivocation = Method('PqGrandpaApi', 'submit_pq_grandpa_equivocation')
+
 class ProxyFilterRuntimeApi:
     get_proxy_types = Method('ProxyFilterRuntimeApi', 'get_proxy_types')
     get_proxy_filters = Method('ProxyFilterRuntimeApi', 'get_proxy_filters')

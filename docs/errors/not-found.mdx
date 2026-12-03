@@ -44,5 +44,6 @@ The exact chain error names (from the extrinsic receipt) that classify to `not_f
 | [`OrderAccountMissing`](/docs/errors/chain/OrderAccountMissing) | The approval owner has no live System account. Fund the owner with the normal existential balance before approving an order; no registration or extra deposit is required. |
 | [`ServiceDoesNotExist`](/docs/errors/chain/ServiceDoesNotExist) | Gamma is spent only at a hotkey listed as a service on the deposit's subnet, and this one is not. List the subnet's services with the `services` read. |
 | [`SymbolDoesNotExist`](/docs/errors/chain/SymbolDoesNotExist) | The requested token symbol is not in the chain's predefined symbol table, so it cannot be assigned to a subnet. Check the symbol argument against the chain's built-in `SYMBOLS` list and choose a valid entry. |
+| [`UnknownAuthority`](/docs/errors/chain/UnknownAuthority) | The target 32-byte authority_id is not registered in the active PqConsensus authority set. Query PqConsensus.AuraRecords or PqConsensus.GrandpaRecords to verify active IDs. |
 
 The same explanation is available in the terminal: `btcli explain not_found` (or `btcli explain <ChainErrorName>` for one exact chain error).

@@ -24,7 +24,9 @@ BasketTradePriceReference = Any
 BeaconConfigurationPayload = Any
 BoundedVec = Any
 CommitmentInfo = Any
+ConsensusDescriptor = Any
 ConsensusMode = Any
+ConsensusRole = Any
 DerivedDescriptor = Any
 Determinism = Any
 EpochConsensus = Any
@@ -42,7 +44,9 @@ PerU16 = Any
 Percent = Any
 Permill = Any
 PositionId = Any
+PqGrandpaEquivocationProof = Any
 PrecompileEnum = Any
+ProofOfPossession = Any
 ProxyType = Any
 PulsesPayload = Any
 RecycleOrBurnEnum = Any
@@ -1993,3 +1997,37 @@ class HashedAccounts:
     def register_derived_sponsored(descriptor: 'DerivedDescriptor', deposit_payer: 'AccountId32') -> Call:
         "Register through the derived account's own authority while an explicitly consenting outer signer pays the permanent deposit."
         return Call('HashedAccounts', 'register_derived_sponsored', {'descriptor': descriptor, 'deposit_payer': deposit_payer})
+
+
+class PqConsensus:
+    """Call builders for the PqConsensus pallet."""
+
+    @staticmethod
+    def advance_grandpa_key_generation(authority_id: 'Any', pop: 'ProofOfPossession') -> Call:
+        "Advance a rotating GRANDPA authority to its next committed key generation.  Callable by the authority's registered controller wallet (including quantum and rotating wallets). Reveals the pre-committed `generation + 1` public key, verifies its Proof of Possession, commits `generation + 2`, and schedules an immediate GRANDPA `set_id` increment so peers seamlessly transition verification keys."
+        return Call('PqConsensus', 'advance_grandpa_key_generation', {'authority_id': authority_id, 'pop': pop})
+
+    @staticmethod
+    def report_pq_grandpa_equivocation(proof: 'PqGrandpaEquivocationProof') -> Call:
+        'Submit an unsigned PQ/rotating GRANDPA equivocation proof verified in Wasm.'
+        return Call('PqConsensus', 'report_pq_grandpa_equivocation', {'proof': proof})
+
+    @staticmethod
+    def rotate_controller_consensus_key(role: 'ConsensusRole', old_authority_id: 'Any', new_descriptor: 'ConsensusDescriptor', pop: 'ProofOfPossession') -> Call:
+        "Rotate a validator's Aura or GRANDPA key to a new descriptor/profile (e.g. upgrading from rotating classical to fixed/rotating ML-DSA-65 or Falcon-1024).  Callable by the authority's registered controller wallet with a valid Proof of Possession."
+        return Call('PqConsensus', 'rotate_controller_consensus_key', {'role': role, 'old_authority_id': old_authority_id, 'new_descriptor': new_descriptor, 'pop': pop})
+
+    @staticmethod
+    def schedule_pq_grandpa_change(next_authorities: 'BoundedVec', delay: 'u32', activate: 'bool') -> Call:
+        'Schedule a PQ/rotating GRANDPA authority set change (Root only).  Pass `delay = 0` to enact at the end of the current block.'
+        return Call('PqConsensus', 'schedule_pq_grandpa_change', {'next_authorities': next_authorities, 'delay': delay, 'activate': activate})
+
+    @staticmethod
+    def set_pq_aura_authorities(authorities: 'BoundedVec', activate: 'bool') -> Call:
+        'Set the active PQ/rotating Aura authority set (Root only).  Supports mixed or homogeneous sets across fixed quantum (`ML-DSA-65`, `Falcon-512`, `Falcon-1024`), quantum rotating, and classical rotating profiles.'
+        return Call('PqConsensus', 'set_pq_aura_authorities', {'authorities': authorities, 'activate': activate})
+
+    @staticmethod
+    def set_validator_controller(authority_id: 'Any', controller: 'AccountId32') -> Call:
+        'Bind a validator authority ID (Aura or GRANDPA) to a controlling wallet account.  The controller may be any Subtensor account, including a fixed/rotating ML-DSA-65, Falcon-512/1024, or classical rotating wallet from `pallet-hashed-accounts`.'
+        return Call('PqConsensus', 'set_validator_controller', {'authority_id': authority_id, 'controller': controller})

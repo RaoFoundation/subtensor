@@ -195,3 +195,8 @@ class HashedAccounts:
     DerivedRegistrationDeposit = Item('HashedAccounts', 'DerivedRegistrationDeposit')
     MldsaAccountProfiles = Item('HashedAccounts', 'MldsaAccountProfiles')
     FalconAccountProfiles = Item('HashedAccounts', 'FalconAccountProfiles')
+
+class PqConsensus:
+    MaxAuraAuthorities = Item('PqConsensus', 'MaxAuraAuthorities')
+    MaxGrandpaAuthorities = Item('PqConsensus', 'MaxGrandpaAuthorities')
+    SlotDurationMs = Item('PqConsensus', 'SlotDurationMs')
