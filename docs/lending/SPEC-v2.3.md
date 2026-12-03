@@ -141,6 +141,8 @@ Why: borrowing alpha must always cost more than holding it earns.
 
 The rate is linear above `u = 1` and has no exponent parameter. The rate rule is final and has no other terms.
 
+One exception: an **overdue** short (section 9) is at the cap, `rate = cap`, whatever its utilisation.
+
 **Accrual and charge.**
 
 * Interest accrues per block on the debt value `q × spot`, at the rate read from that block's spot, `C`, `P` and `y`. The spot of a block is the pool price at the start of the block, after the chain's own block step.
@@ -162,6 +164,7 @@ The rate is linear above `u = 1` and has no exponent parameter. The rate rule is
   `q × min(Δ(cap × spot), max(Δ(base × spot), q / (C + P) × Δ(base × spot²))) / (10,000 × 2,628,000)`
 
 * `C` and `P` do not change between two accruals. The three terms are the three branches of the rate rule, summed over the blocks: the base rate, `base × u`, and the cap.
+* For an overdue short (section 9) the interest is the cap branch alone: `q × Δ(cap × spot) / (10,000 × 2,628,000)`.
 * The result is the exact per-block sum when the position is in one branch for every block between two accruals. The usual case is `u ≤ 1` in every block: the rate is the base rate, and the interest is the base rate on the debt value of each block.
 * When the blocks between two accruals are in different branches, the debt value and the base rate of each block still count in full. The `max(1, u)` step and the cap are then applied to the blocks as a whole, not block by block. The result is never below the base-rate interest and never above the cap interest of those blocks.
 * The work per block is one step per subnet with open shorts. It does not grow with the number of positions. A charge or a close costs the same after one block as after a thousand.
@@ -173,7 +176,7 @@ The rate is linear above `u = 1` and has no exponent parameter. The rate rule is
 
 ## 8. Default
 
-A short defaults only at a scheduled charge that leaves `C = 0` with interest still due. Then:
+A short defaults only at a scheduled charge that leaves `C = 0` with interest still due. This is also the only way an overdue short (section 9) defaults. Then:
 
 1. `P` is used to buy alpha back from the pool with the normal swap (fees included), up to `q`, and the bought alpha is **burned**.
    * Alpha issuance and `SyntheticOutstanding` fall by the alpha bought, `b`.
@@ -188,16 +191,33 @@ Nothing is credited to `SubnetTAO` directly. The pool gains TAO only through the
 
 A short expires at `opened_at + max_short_duration_blocks`. The default duration is **50,400 (7 days)**, with bounds 7,200 to 2,628,000.
 
-* Expiry uses the **current** parameter value. Raising it extends open shorts, and lowering it makes older shorts overdue at once.
-* At expiry the chain closes the short exactly like a full close (section 6), with no slippage bound: settle interest, buy `q` back paying from `P` then `C`, burn it, refund the rest.
-* If `P + C` cannot buy all of `q`, it is handled like a default (section 8): buy what `P + C` can, burn it, and move the rest to `ResidualAlpha`.
-* Expiries run in `on_initialize`, oldest `opened_at` first, using an index ordered by `opened_at`. Because every short uses the same duration, that order is also the order of expiry.
-* There is a bounded per-block budget, and the rest carries over. A sudo cut that makes thousands of shorts overdue is processed over many blocks and never overruns block weight.
+* Expiry uses the **current** parameter value. Raising it extends open shorts, and lowering it makes older shorts expire at once.
+* **At expiry the chain closes the short exactly like a full close by its holder** (section 6), with no slippage bound: settle interest, buy all of `q` back paying from `P` then `C`, burn it, refund the rest.
+* **The close is all or nothing** (update 12 of section 17). The chain never buys a part of `q` at an expiry, and it writes off no alpha at an expiry.
+* **If the chain cannot close the short in full, the short stays open and is overdue:**
+  * nothing is bought, nothing is burned, and no part of `q` moves to `ResidualAlpha`;
+  * the interest up to the block of the expiry is charged at the short's own rate;
+  * from the next block the rate of the short is the rate cap `cap` (launch value 200%), whatever its utilisation;
+  * the chain tries the same full close again at each scheduled interest charge of the short: every `charge_interval_blocks` (launch value 1,800 blocks, 4 times a day), on the short's own grid, within the per-block charge budget. The charge runs first, at the rate cap. If it leaves `C = 0` with interest still due, the short defaults (section 8). If not, the chain tries the full close. If the close goes through, the short has ended. If it does not, nothing of it is left and the short waits for its next charge;
+  * the holder can still close the short with `close_short`;
+  * the short ends when a retry or the holder's close goes through, when a scheduled charge leaves `C = 0` with interest still due (the normal default of section 8: `P` buys back what it can, and only then does the rest of `q` become residual), or at deregistration;
+  * the short stays overdue until it ends, also if sudo raises the duration.
+* The usual reason for a close that fails is a short under water: `P + C` cannot pay for all of `q`. A close that fails for any other reason is handled the same way, for example on a pool that cannot sell `q` at any price.
+* The failed expiry itself never defaults a short. If the interest it charges takes all of `C` and more, the next scheduled charge of the short defaults it.
+* Expiries run in `on_initialize`, oldest `opened_at` first, using an index ordered by `opened_at`. Because every short uses the same duration, that order is also the order of expiry. An overdue short has left the index: its scheduled charges carry the retries.
+* There is a bounded per-block budget, and the rest carries over. A sudo cut that makes thousands of shorts expire is processed over many blocks and never overruns block weight. An expiry that fails counts as one expiry of the budget. A retry is part of a scheduled charge: the charge and its retry count as one charge of the charge budget.
 * Shorts on a subnet being dissolved are skipped. The dissolution settles them.
 
-Event: `ShortExpired { who, netuid, alpha_bought, tao_spent, refund, residual_alpha }`. People can time trades around a known expiry block. That is accepted.
+Events:
 
-Holders should close their own short a few blocks before its expiry, with their own slippage limit. A short that is left to expire can be squeezed by a pump in the block before. That is accepted.
+* `ShortExpired { who, netuid, alpha_bought, tao_spent, refund }`: the chain closed the short, at its expiry or at a retry. `alpha_bought` is all of `q`.
+* `ShortOverdue { who, netuid }`: the chain could not close the short at its expiry.
+
+People can time trades around a known expiry block. That is accepted.
+
+Holders should close their own short a few blocks before its expiry, with their own slippage limit. A short that is left to expire can be squeezed by a pump in the block before: the chain's close then pays the pumped price, or, if the pump puts the short under water, the short becomes overdue and pays the rate cap until it ends. That is accepted.
+
+With the launch settings the expiry block of a short is also a block of its charge grid (50,400 is 28 times 1,800). The scheduled charge of that block retries the close in the same block, on the same pool. The next retry is 1,800 blocks later.
 
 ## 10. Deregistration settlement
 
@@ -276,7 +296,7 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 **Events:**
 
 * switch and parameters: `IsShortingEnabledSet`, `ShortParamsSet`, `LendingParamsSet`, `LendingParamsScheduled`;
-* positions: `PositionOpened`, `PositionClosed`, `InterestCharged`, `ShortDefaulted`, `ShortExpired`, `ShortSettledOnDissolution`, `PositionRekeyed` (coldkey swap).
+* positions: `PositionOpened`, `PositionClosed`, `InterestCharged`, `ShortDefaulted`, `ShortExpired`, `ShortOverdue`, `ShortSettledOnDissolution`, `PositionRekeyed` (coldkey swap).
 
 **Errors:**
 
@@ -290,12 +310,12 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 
 * `IsShortingEnabled`;
 * `ShortParamsStore`, `LendingParamsStore`, `PendingLendingParams`;
-* `Positions` (holder, netuid) → \{`q`, `P`, `C`, `opened_at`, accrual, `charge_at`\};
+* `Positions` (holder, netuid) → \{`q`, `P`, `C`, `opened_at`, accrual, `charge_at`, `overdue`\};
 * `HolderPositions`, `TotalPositions`;
 * `SyntheticOutstanding[netuid]`, `ResidualAlpha[netuid]`, `ShortProceedsTotal[netuid]`;
 * `DebtIndexes[netuid]`, the debt index that interest accrues on (section 7);
 * interest index `Due` / `NextDue`;
-* expiry index (ordered by `opened_at`).
+* expiry index (ordered by `opened_at`). An overdue short has no entry.
 
 No storage records a deregistration settlement: it is whole in one call.
 
@@ -310,11 +330,11 @@ Each of these is checked in try-state and in tests.
 3. Custody TAO of each position = its `C + P`.
 4. Every open ends with `C + P ≥ M × max(P, q × spot)` for that position, with spot read before its sale.
 5. Every open ends with `ShortProceedsTotal ≤ max_short_share_bps × T / 10,000`, measured right after the open.
-6. Alpha issuance changes only by `+q` at an open and by `−bought` at a close, expiry or default. Residual alpha is never burned.
+6. Alpha issuance changes only by `+q` at an open and by `−bought` at a close, expiry or default. A close and an expiry buy all of `q` or nothing. Residual alpha comes only from a default and is never burned.
 7. Interest charged = TAO burned. No interest reaches `SubnetTAO` or any account.
-8. After a scheduled charge, no position has `C = 0` with interest due; such a position has defaulted.
+8. After a scheduled charge, no position has `C = 0` with interest due; such a position has defaulted. Only an overdue short can be stored in that state, from its expiry to its next scheduled charge.
 9. `apr ≤ base ≤ rate ≤ cap` at every accrual.
-10. No open short is older than `max_short_duration_blocks` plus the expiry backlog. The backlog is bounded by the per-block budget.
+10. No open short that is not overdue is older than `max_short_duration_blocks` plus the expiry backlog. The backlog is bounded by the per-block budget. An overdue short is one the chain could not close in full at its expiry: it is out of the expiry index, it accrues at the rate cap, and each of its scheduled charges retries the close.
 11. A dissolution settles each of its shorts exactly once, in the one settlement call of the subnet, at `S_dereg`, with `paid + refund = custody`, and never fails. After the call the subnet has no position, no lending book and no record of the settlement.
 12. What the shorts pay goes into the subnet's pot, and the cleanup splits the pot by its own rules, which lending does not change. Every staker gets what it gets with no lending, plus its share of the shorts' payments by its alpha over all the alpha the cleanup counts.
 13. Parameters are within bounds, live and pending. A tightening is never applied before its block.
@@ -331,18 +351,26 @@ Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-bl
 3. **Work budgets:** sudo-settable, each clamped to a benchmarked hard maximum.
 4. **`IsShortingEnabled` at launch:** false. Sudo switches it on.
 
-## 17. Updates (Jacob, 2026-12-02 UTC)
+## 17. Updates (Jacob, 2026-12-02 and 2026-12-03 UTC)
 
 These updates are applied in the sections above.
 
 1. **No slow price.** The 7-day slow price is dropped. There is no new price average anywhere, and no new price storage in pallet-subtensor. Lending uses the pool's spot price: before the short's own sale for the minimum size and the cover, and block by block for the utilisation and the interest (sections 2, 3, 4 and 7).
 2. **Efficient accrual.** Interest is accrued with per-subnet running sums, with no work per position per block (section 7).
 3. **Deregistration settlement price.** `S_dereg` is the frozen `SubnetMovingPrice`, the price that the deregistration ranking reads (section 10).
-4. **Expiry.** Unchanged: an automatic full close with no slippage bound. Holders should close before expiry with their own limit (section 9).
+4. **Expiry.** Unchanged: an automatic full close with no slippage bound. Holders should close before expiry with their own limit (section 9). Update 12 changes what happens when the full close cannot be paid.
 5. **Cap.** No new rule. The cap is shared by every short on a subnet, and 1% is the size of the experiment at launch (section 5).
 6. **Deregistration ranking and emission.** Unchanged from `main`, with a diff of zero.
 7. **No top-ups (2026-12-02 14:14 UTC).** `add_collateral` and its event `CollateralAdded` are removed. Collateral is fixed at open. Interest is still charged from `C` and burned (sections 4, 6 and 7).
-8. **Longs (2026-12-02 12:58 UTC).** Longs are added to the same pallet and the same runtime upgrade, behind their own sudo switch `IsLongingEnabled`, which starts off. `SPEC-longs.md` specifies them. Nothing in the rules of a short changes. Shorts and longs share the per-holder position limit, the work budgets, the interest and expiry indexes, the debt index of a subnet (it also carries the rate sums of the longs) and the deregistration settlement call. Invariant 12 is stated for a subnet with no open longs. The collateral of a long is ordinary alpha in the split of the pot: it gets the share staked alpha gets, and the long's debt is deducted from that share and stays in the pot (`SPEC-longs.md` section 10; update 11).
+8. **Longs (2026-12-02 12:58 UTC).** Longs are added to the same pallet and the same runtime upgrade, behind their own sudo switch `IsLongingEnabled`, which starts off. `SPEC-longs.md` specifies them. Nothing in the rules of a short changes. Shorts and longs share the per-holder position limit, the work budgets, the interest and expiry indexes, the debt index of a subnet (it also carries the rate sums of the longs) and the deregistration settlement call. Invariant 12 is stated for a subnet with no open longs. The collateral of a long is ordinary alpha in the split of the pot: it gets the share staked alpha gets, and the long's debt is deducted from that share (`SPEC-longs.md` section 10; updates 11 and 13).
 9. **One settlement, in one block (2026-12-02).** Lending's part of a dissolution is atomic. One call settles every short and every long, in the block the cleanup reaches it. There is no batch (`settlement_batch_size` and its hard maximum are removed), no share that waits and no progress record. The full measured weight is charged. Mainnet's own cleanup loop is not rewritten (section 10).
 10. **Dust interest of a long (2026-12-02).** The fee alpha of an interest sale that cannot be settled for the block author goes into the pool, and the sale stands (`SPEC-longs.md` section 7). Shorts are not affected.
 11. **What the positions owe goes into the pot (2026-12-02).** The settlement call walks no staker and pays no staker. What the shorts pay goes into the subnet's pot, and mainnet's existing staker walk pays the pot as it does today; the alpha that is no stake takes its usual share. This replaces the rule that the shorts' payments go to the stakers alone, and the rule that the owner refund equals that of the same subnet with no lending (section 10, invariant 12). The reason is weight: to find the stakers of one subnet the chain reads about 300,000 stake rows on mainnet, which is more than a block.
+12. **Expiry is all or nothing (2026-12-03).** The 7-day maximum duration stays. At expiry the chain does a normal full close, exactly like a close by the holder: it buys back all of the shorted alpha, or nothing. It writes off no residual alpha at an expiry; the partial buy-back with a write-off is removed. If the full close cannot be paid, the short stays open, its rate goes to the rate cap, and the chain retries the full close until it goes through or the short defaults by the normal default of section 8 (section 9). Jacob did not state these parts; each is the simplest choice and is written into section 9:
+    * The retries run at the short's scheduled interest charges: every `charge_interval_blocks` on its own grid, within `max_charges_per_block`. There is no new schedule and no new parameter. The charge runs first; a charge that defaults the short has no retry.
+    * The interest up to the expiry block is charged at the short's own rate, at the failed expiry. The rate cap applies from the next block.
+    * A failed expiry never defaults the short by itself. Only a scheduled charge does.
+    * A close that fails for any reason makes the short overdue, not only a short under water.
+    * A short stays overdue until it ends, also if sudo raises the duration. The holder can still close it.
+    * The stored position has a new field, `overdue`. `ShortExpired` no longer has `residual_alpha`. A new event, `ShortOverdue`, marks the failed expiry.
+13. **Deregistration share of a long (2026-12-03).** The share of a long is computed on the pot with the lifted TAO of the subnet's longs in it, and the long's own debt is then deducted (`SPEC-longs.md` section 10, decision 23). The settlement of the shorts is not changed.
