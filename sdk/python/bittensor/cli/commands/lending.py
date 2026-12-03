@@ -23,6 +23,10 @@ app = typer.Typer(
         "falls. A long locks alpha from your stake and borrows TAO from the subnet "
         "pool. Both pay interest, take no top-up, and end after a fixed number of "
         "blocks.\n\n"
+        "Every amount option names its unit. A short borrows alpha and locks TAO:\n\n"
+        "btcli lending open-short --netuid 1 --amount-alpha 1 --collateral-tao 5\n\n"
+        "A long borrows TAO and locks alpha:\n\n"
+        "btcli lending open-long --netuid 1 --amount-tao 10 --collateral-alpha 500\n\n"
         f"Docs: {tx_docs_url('open_short')}"
     ),
 )

@@ -131,15 +131,18 @@ class OpenShort(Intent):
 
     netuid: int = field(metadata={"help": SHORT_NETUID_HELP})
     amount_alpha: Money = field(
-        metadata={"help": "Alpha to short: the chain mints it and sells it into the pool."}
+        metadata={
+            "help": "How much to short, in alpha: the chain mints it and sells it into the pool.",
+            "cli_aliases": ("--alpha-amount",),
+        }
     )
     collateral_tao: Money = field(
         metadata={
             "help": (
-                "TAO to lock as collateral, from the free balance. With the proceeds of "
+                "Collateral to lock, in TAO, from the free balance. With the proceeds of "
                 "the sale it must reach the cover. Interest is taken from it."
             ),
-            "cli_aliases": ("--collateral",),
+            "cli_aliases": ("--tao-collateral",),
         }
     )
     rate_tolerance: float = field(
@@ -349,15 +352,18 @@ class OpenLong(Intent):
 
     netuid: int = field(metadata={"help": LONG_NETUID_HELP})
     amount_tao: Money = field(
-        metadata={"help": "TAO to borrow: the pool pays it to the coldkey's free balance."}
+        metadata={
+            "help": "How much to borrow, in TAO: the pool pays it to the coldkey's free balance.",
+            "cli_aliases": ("--tao-amount",),
+        }
     )
     collateral_alpha: Money = field(
         metadata={
             "help": (
-                "Alpha to lock as collateral, from your stake on the hotkey. Interest is "
+                "Collateral to lock, in alpha, from your stake on the hotkey. Interest is "
                 "paid by sales of it."
             ),
-            "cli_aliases": ("--collateral",),
+            "cli_aliases": ("--alpha-collateral",),
         }
     )
     hotkey_ss58: str = field(
