@@ -2103,7 +2103,7 @@ class Rails:
 
     @staticmethod
     def harvest_basket(basket: 'u16', validator: 'AccountId32') -> Call:
-        "Claims what the stake of `basket` has earned at `validator`: its part of the validator's basket of subnet alpha is sold for TAO and staked at the validator. If the validator is not in the basket's list, as one that left it, that stake is unstaked to the basket's account, where it counts. Anyone may call this while the hub is not paused, and pays for the weight of the claim and of that unstake. What the basket holds more enters its index evenly over one basket period.  At a validator of the basket's list, a claim that would bring less than [`Config::MinHarvest`] fails with [`Error::HarvestTooSmall`] and changes nothing. A claim that brings nothing succeeds: the staking pallet does not carry out a claim below its own least."
+        "Claims what the stake of `basket` has earned at `validator`: its part of the validator's basket of subnet alpha is sold for TAO and staked at the validator. If the validator is not in the basket's list, as one that left it, that stake is unstaked to the basket's account, where it counts. Anyone may call this while the hub is not paused, and pays for the weight of the claim and of that unstake. What the basket holds more enters its index evenly over one basket period.  At a validator of the basket's list, a claim that would bring less than [`Config::MinHarvest`] fails with [`Error::HarvestTooSmall`] and changes nothing. A claim that the staking pallet does not carry out, because it is below the pallet's own least, uses up nothing: the harvest succeeds and brings nothing."
         return Call('Rails', 'harvest_basket', {'basket': basket, 'validator': validator})
 
     @staticmethod
