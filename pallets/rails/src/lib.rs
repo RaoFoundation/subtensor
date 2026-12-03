@@ -1042,19 +1042,9 @@ pub mod pallet {
         ///
         /// The weight is that of the heavier of two routes: a swap and a burn at the
         /// bridge, or a swap and a stake. Every other route does a part of one of them,
-        /// but a purchase of a validator basket, which stakes at up to eight validators:
-        /// it has the weight of the order that does the same and more
-        /// ([`WeightInfo::execute_stable_for_basket`]).
+        /// but a purchase of a validator basket ([`Pallet::bridge_out_weight`]).
         #[pallet::call_index(2)]
-        #[pallet::weight({
-            let weight = <T as Config>::WeightInfo::bridge_out()
-                .max(<T as Config>::WeightInfo::bridge_out_for_alpha());
-            if matches!(destination, Destination::Basket { .. }) {
-                weight.max(<T as Config>::WeightInfo::execute_stable_for_basket())
-            } else {
-                weight
-            }
-        })]
+        #[pallet::weight(Pallet::<T>::bridge_out_weight(destination))]
         pub fn bridge_out(
             origin: OriginFor<T>,
             bridge: BridgeId,
@@ -1733,6 +1723,20 @@ impl<T: Config> Pallet<T> {
     /// uses that much less than it was given, once.
     pub fn vault_account(netuid: NetUid) -> T::AccountId {
         <T as Config>::PalletId::get().into_sub_account_truncating((*b"vlt/", netuid))
+    }
+
+    /// At least the weight of an exit to `destination`: the heavier of the two routes that
+    /// the benchmarks of [`Pallet::bridge_out`] measure. A purchase of a validator basket
+    /// stakes at up to eight validators, which neither does: it has the weight of the
+    /// order that does the same and more ([`WeightInfo::execute_stable_for_basket`]).
+    pub fn bridge_out_weight(destination: &Destination<T::AccountId>) -> Weight {
+        let weight = <T as Config>::WeightInfo::bridge_out()
+            .max(<T as Config>::WeightInfo::bridge_out_for_alpha());
+        if matches!(destination, Destination::Basket { .. }) {
+            weight.max(<T as Config>::WeightInfo::execute_stable_for_basket())
+        } else {
+            weight
+        }
     }
 
     /// At least the weight of what the unstakes of an order that sells `source` do on top
