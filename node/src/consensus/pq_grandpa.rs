@@ -52,7 +52,7 @@ pub const MAX_JUSTIFICATION_PRECOMMITS: usize = 256;
 pub const MAX_ANCESTRY_HEADERS: usize = 64;
 
 /// `AuxStore` key for the durable PQ GRANDPA voter write-ahead log (WAL).
-pub const PQ_GRANDPA_WAL_KEY: &[u8] = b"pq-grandpa-voter-wal-v2";
+pub const PQ_GRANDPA_WAL_KEY: &[u8] = b"pq-grandpa-voter-wal-v3";
 
 /// Maximum duration to wait for a round to finalize before signing an authenticated round-change
 /// vote (`PrimaryPropose` for `round + 1`) and requesting catch-up.
@@ -61,6 +61,25 @@ const ROUND_TIMEOUT: Duration = Duration::from_secs(12);
 /// Number of voter ticks between periodic rebroadcasts of our durably persisted votes in the
 /// active round so peers reconnecting or restarting at different rounds synchronize quickly.
 const REBROADCAST_INTERVAL_TICKS: u64 = 3;
+
+/// Per-peer minimum interval between outbound `CatchUpRequest`s (coalescing) and between
+/// inbound `CatchUpRequest` responses (rate-limiting peer-triggered encoding work).
+const CATCH_UP_COOLDOWN: Duration = Duration::from_secs(2);
+
+/// Maximum time window during which a `CatchUpVotes` reply is accepted from a peer after we
+/// sent an outbound `CatchUpRequest` to that peer (drops unsolicited `CatchUpVotes` spam).
+const CATCH_UP_RESPONSE_WINDOW: Duration = Duration::from_secs(30);
+
+/// Hard upper bound on votes carried inside a single `CatchUpVotes` notification.
+pub const MAX_CATCH_UP_VOTES: usize = MAX_JUSTIFICATION_PRECOMMITS;
+
+/// Byte budget for votes inside a single `CatchUpVotes` notification, leaving headroom for the
+/// SCALE message envelope so large PQ signatures never exceed `MAX_PQ_GRANDPA_NOTIFICATION_SIZE`.
+const MAX_CATCH_UP_PAYLOAD_BYTES: usize =
+    (MAX_PQ_GRANDPA_NOTIFICATION_SIZE as usize).saturating_sub(1024);
+
+/// Maximum number of peers tracked in catch-up rate-limiting maps.
+const MAX_RATE_LIMIT_PEERS: usize = 256;
 
 /// Register the `/bittensor/pq-grandpa/1` notification protocol configuration.
 pub fn pq_grandpa_peers_set_config<B, N>(
@@ -289,6 +308,15 @@ pub enum PqGrandpaMessage<H> {
         /// Signed PQ/rotating `PrimaryPropose` vote for `(round, set_id)`.
         vote: SignedPqGrandpaVote<H256, u32>,
     },
+    /// Bounded batch of verified catch-up votes (retained `> 2/3` round-change quorum
+    /// certificate and/or active-round votes) sent in a single notification in response to
+    /// `CatchUpRequest`, preventing per-vote catch-up amplification loops.
+    CatchUpVotes {
+        /// Authority set identifier.
+        set_id: SetId,
+        /// Bounded verified `(round, signed_vote)` items (`<= MAX_CATCH_UP_VOTES`).
+        votes: Vec<(RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+    },
 }
 
 /// Outcome of feeding a peer or local vote into [`PqGrandpaVoterState`].
@@ -304,10 +332,23 @@ pub enum VoteIngestOutcome {
     Equivocation(PqGrandpaEquivocationProof<H256, u32>),
 }
 
+/// Outcome of observing an authenticated future-round vote (`round > self.round`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FutureVoteOutcome {
+    /// Vote belonged to a different set, was not in a future round, or was already superseded.
+    Ignored,
+    /// Vote failed authority membership or PQ signature verification.
+    Invalid,
+    /// Vote was newly verified and stored, but round-sync threshold is not yet satisfied.
+    AcceptedPendingSync,
+    /// Newly verified vote satisfied `f + 1` active-vote or `> 2/3` round-change synchronization.
+    SyncToRound(RoundNumber),
+}
+
 /// Deterministic two-phase BFT round state machine for PQ/rotating GRANDPA finality,
 /// with `O(|authorities|)`-bounded authenticated cross-round synchronization (`f + 1`
-/// active-round catch-up and `> 2/3` quorum round-change) capable of bridging arbitrary
-/// round gaps without a pre-existing commit.
+/// active-round catch-up and retained `> 2/3` round-change quorum certificates) capable of
+/// bridging arbitrary round gaps without a pre-existing commit.
 pub struct PqGrandpaVoterState {
     set_id: SetId,
     round: RoundNumber,
@@ -323,6 +364,12 @@ pub struct PqGrandpaVoterState {
         BTreeMap<AuthorityIdHash, (RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
     latest_future_precommits:
         BTreeMap<AuthorityIdHash, (RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+    latest_future_round_changes:
+        BTreeMap<AuthorityIdHash, (RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+    last_round_change_cert: Option<(
+        RoundNumber,
+        Vec<(RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+    )>,
 }
 
 impl PqGrandpaVoterState {
@@ -368,6 +415,8 @@ impl PqGrandpaVoterState {
             highest_round_change_by_auth: BTreeMap::new(),
             latest_future_prevotes: BTreeMap::new(),
             latest_future_precommits: BTreeMap::new(),
+            latest_future_round_changes: BTreeMap::new(),
+            last_round_change_cert: None,
         })
     }
 
@@ -398,49 +447,238 @@ impl PqGrandpaVoterState {
         self.f_plus_one_threshold
     }
 
-    /// Return bounded, verified active votes (`(round, signed_vote)`) held for `self.round` and
-    /// any higher rounds (at most `2 * |authorities|` entries) to answer peer `CatchUpRequest`
-    /// messages even before a commit exists and across arbitrary round gaps.
-    pub fn catch_up_active_votes(
+    /// Restore a previously persisted round-sync certificate (`> 2/3` round-change quorum or
+    /// `>= f + 1` active-vote sync proof) from WAL after verifying every contained vote against
+    /// the active authority set.
+    pub fn restore_round_change_cert(
+        &mut self,
+        cert: Option<(
+            RoundNumber,
+            Vec<(RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+        )>,
+    ) {
+        let Some((cert_round, votes)) = cert else {
+            return;
+        };
+        if votes.len() > MAX_CATCH_UP_VOTES {
+            return;
+        }
+        let mut seen = BTreeSet::new();
+        let mut any_weight: u128 = 0;
+        let mut active_weight: u128 = 0;
+        let mut verified = Vec::with_capacity(votes.len());
+        for (vote_round, signed) in votes {
+            if vote_round < cert_round || !seen.insert(signed.authority_id) {
+                continue;
+            }
+            let Some((record, w)) = self.authority_map.get(&signed.authority_id) else {
+                continue;
+            };
+            if verify_grandpa_vote(record, vote_round, self.set_id, &signed) {
+                let w_u128 = u128::from(*w);
+                any_weight = any_weight.saturating_add(w_u128);
+                if matches!(
+                    signed.vote.kind,
+                    PqGrandpaVoteKind::Prevote | PqGrandpaVoteKind::Precommit
+                ) {
+                    active_weight = active_weight.saturating_add(w_u128);
+                }
+                verified.push((vote_round, signed));
+            }
+        }
+        if any_weight >= self.threshold || active_weight >= self.f_plus_one_threshold {
+            self.last_round_change_cert = Some((cert_round, verified));
+        }
+    }
+
+    /// Return the retained round-sync certificate (if any) for durable WAL persistence or
+    /// catch-up relaying.
+    #[cfg(test)]
+    pub fn last_round_change_cert(
+        &self,
+    ) -> Option<&(
+        RoundNumber,
+        Vec<(RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+    )> {
+        self.last_round_change_cert.as_ref()
+    }
+
+    /// Assemble a minimal verifiable round-sync certificate justifying `target_round` from
+    /// verified future-round votes currently buffered in memory:
+    /// 1. Prefers a minimal `> 2/3` (`>= self.threshold`) round-change certificate,
+    /// 2. Falls back to an already-retained certificate covering `>= target_round`,
+    /// 3. Otherwise builds a minimal `>= f + 1` active-vote (`Prevote`/`Precommit`) proof.
+    pub fn build_round_change_cert_for(
+        &self,
+        target_round: RoundNumber,
+    ) -> Option<(
+        RoundNumber,
+        Vec<(RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+    )> {
+        let mut rc_candidates: Vec<(u64, RoundNumber, &SignedPqGrandpaVote<H256, u32>)> = self
+            .latest_future_round_changes
+            .iter()
+            .filter_map(|(auth_id, (vote_round, signed))| {
+                if *vote_round < target_round {
+                    return None;
+                }
+                let (_, w) = self.authority_map.get(auth_id)?;
+                Some((*w, *vote_round, signed))
+            })
+            .collect();
+        rc_candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let mut cert_votes = Vec::new();
+        let mut total_weight: u128 = 0;
+        let mut used_bytes: usize = 0;
+        for (w, vote_round, signed) in rc_candidates {
+            let entry_bytes = 8usize.saturating_add(signed.encoded_size());
+            if cert_votes.len() >= MAX_CATCH_UP_VOTES
+                || used_bytes.saturating_add(entry_bytes) > MAX_CATCH_UP_PAYLOAD_BYTES
+            {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(entry_bytes);
+            total_weight = total_weight.saturating_add(u128::from(w));
+            cert_votes.push((vote_round, signed.clone()));
+            if total_weight >= self.threshold {
+                return Some((target_round, cert_votes));
+            }
+        }
+
+        if let Some(existing) = self
+            .last_round_change_cert
+            .as_ref()
+            .filter(|(r, _)| *r >= target_round)
+        {
+            return Some(existing.clone());
+        }
+
+        // Fall back to a minimal `>= f + 1` active-vote proof so validators that synced via
+        // active votes can also heal lagging peers after a restart.
+        let mut best_active_by_auth: BTreeMap<
+            AuthorityIdHash,
+            (u64, RoundNumber, &SignedPqGrandpaVote<H256, u32>),
+        > = BTreeMap::new();
+        for (auth_id, (vote_round, signed)) in self
+            .latest_future_prevotes
+            .iter()
+            .chain(self.latest_future_precommits.iter())
+        {
+            if *vote_round < target_round {
+                continue;
+            }
+            let Some((_, w)) = self.authority_map.get(auth_id) else {
+                continue;
+            };
+            let replace = best_active_by_auth
+                .get(auth_id)
+                .is_none_or(|(_, prev_r, _)| *vote_round > *prev_r);
+            if replace {
+                best_active_by_auth.insert(*auth_id, (*w, *vote_round, signed));
+            }
+        }
+        let mut active_candidates: Vec<_> = best_active_by_auth.into_values().collect();
+        active_candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let mut active_cert = Vec::new();
+        let mut active_weight: u128 = 0;
+        let mut active_bytes: usize = 0;
+        for (w, vote_round, signed) in active_candidates {
+            let entry_bytes = 8usize.saturating_add(signed.encoded_size());
+            if active_cert.len() >= MAX_CATCH_UP_VOTES
+                || active_bytes.saturating_add(entry_bytes) > MAX_CATCH_UP_PAYLOAD_BYTES
+            {
+                break;
+            }
+            active_bytes = active_bytes.saturating_add(entry_bytes);
+            active_weight = active_weight.saturating_add(u128::from(w));
+            active_cert.push((vote_round, signed.clone()));
+            if active_weight >= self.f_plus_one_threshold {
+                return Some((target_round, active_cert));
+            }
+        }
+        None
+    }
+
+    /// Return a single bounded, byte-budgeted batch (`<= MAX_CATCH_UP_VOTES` and strictly within
+    /// `MAX_CATCH_UP_PAYLOAD_BYTES`) of verified catch-up votes for peers behind
+    /// `min_round_exclusive`:
+    /// 1. First includes the retained round-sync certificate (if `cert_round > min_round_exclusive`)
+    ///    so even a single advanced honest validator heals a round-change minority split without a commit.
+    /// 2. Then appends verified active votes (`Prevote`/`Precommit`) from `self.round` and any
+    ///    higher rounds, deduplicated by `(round, authority_id, kind)`.
+    pub fn catch_up_votes(
         &self,
         min_round_exclusive: RoundNumber,
     ) -> Vec<(RoundNumber, SignedPqGrandpaVote<H256, u32>)> {
         let mut out = Vec::new();
-        let cap = MAX_JUSTIFICATION_PRECOMMITS.saturating_mul(2);
+        let mut used_bytes: usize = 0;
+        let mut seen: BTreeSet<(RoundNumber, AuthorityIdHash, u8)> = BTreeSet::new();
+        let mut push_unique = |r: RoundNumber, v: &SignedPqGrandpaVote<H256, u32>| {
+            if out.len() >= MAX_CATCH_UP_VOTES {
+                return;
+            }
+            let entry_bytes = 8usize.saturating_add(v.encoded_size());
+            if used_bytes.saturating_add(entry_bytes) > MAX_CATCH_UP_PAYLOAD_BYTES {
+                return;
+            }
+            let kind_tag = match v.vote.kind {
+                PqGrandpaVoteKind::Prevote => 0u8,
+                PqGrandpaVoteKind::Precommit => 1u8,
+                PqGrandpaVoteKind::PrimaryPropose => 2u8,
+            };
+            if seen.insert((r, v.authority_id, kind_tag)) {
+                used_bytes = used_bytes.saturating_add(entry_bytes);
+                out.push((r, v.clone()));
+            }
+        };
+
+        if let Some((cert_round, cert_votes)) = &self.last_round_change_cert
+            && *cert_round > min_round_exclusive
+        {
+            for (r, v) in cert_votes {
+                push_unique(*r, v);
+            }
+        }
         if self.round > min_round_exclusive {
             for v in self.prevotes.values() {
-                if out.len() >= cap {
-                    return out;
-                }
-                out.push((self.round, v.clone()));
+                push_unique(self.round, v);
             }
             for v in self.precommits.values() {
-                if out.len() >= cap {
-                    return out;
-                }
-                out.push((self.round, v.clone()));
+                push_unique(self.round, v);
             }
         }
         for (r, v) in self.latest_future_prevotes.values() {
-            if *r > min_round_exclusive && out.len() < cap {
-                out.push((*r, v.clone()));
+            if *r > min_round_exclusive {
+                push_unique(*r, v);
             }
         }
         for (r, v) in self.latest_future_precommits.values() {
-            if *r > min_round_exclusive && out.len() < cap {
-                out.push((*r, v.clone()));
+            if *r > min_round_exclusive {
+                push_unique(*r, v);
             }
         }
         out
     }
 
-    /// Advance to `next_round` under the same authority set, replaying any previously verified
-    /// buffered `Prevote` / `Precommit` messages for `next_round` and returning any detected
-    /// equivocations.
+    /// Advance to `next_round` under the same authority set, retaining any `> 2/3` round-change
+    /// certificate that justified `next_round`, replaying any previously verified buffered
+    /// `Prevote` / `Precommit` messages for `next_round`, and returning any detected equivocations.
     pub fn advance_round(
         &mut self,
         next_round: RoundNumber,
     ) -> Vec<PqGrandpaEquivocationProof<H256, u32>> {
+        if let Some(cert) = self.build_round_change_cert_for(next_round) {
+            let should_replace = self
+                .last_round_change_cert
+                .as_ref()
+                .is_none_or(|(prev_r, _)| cert.0 >= *prev_r);
+            if should_replace {
+                self.last_round_change_cert = Some(cert);
+            }
+        }
+
         self.round = next_round;
         self.prevotes.clear();
         self.precommits.clear();
@@ -448,6 +686,8 @@ impl PqGrandpaVoterState {
             .retain(|_, r| *r > next_round);
         self.highest_round_change_by_auth
             .retain(|_, r| *r > next_round);
+        self.latest_future_round_changes
+            .retain(|_, (r, _)| *r > next_round);
 
         let mut replayed = Vec::new();
         self.latest_future_prevotes.retain(|_, (r, v)| {
@@ -481,30 +721,24 @@ impl PqGrandpaVoterState {
     /// Verify and record an authenticated future-round `Prevote`, `Precommit`, or
     /// `PrimaryPropose` (`RoundChange`) vote for ANY `round > self.round`.
     ///
-    /// Memory is strictly `O(|authorities|)` regardless of round gap (at most one latest verified
-    /// `Prevote` and one latest verified `Precommit` per authority), allowing resumed validators
-    /// arbitrarily far behind to recover quorum before any commit exists while rejecting stale or
-    /// unauthorized votes before PQ signature verification.
-    ///
-    /// Returns `Some(target_round)` when authenticated peer evidence justifies synchronizing
-    /// immediately to `target_round > self.round`:
-    /// - Either cumulative weight of authorities actively voting (`Prevote`/`Precommit`) in
-    ///   rounds `>= target_round` reaches `f + 1` (`> 1/3`, guaranteeing at least one honest
-    ///   authority is already at `>= target_round`), OR
-    /// - Cumulative weight of authorities proposing/voting in rounds `>= target_round`
-    ///   (including `PrimaryPropose` timeout votes) reaches `> 2/3` (`threshold`).
+    /// Memory is strictly `O(|authorities|)` regardless of round gap. Membership and monotonicity
+    /// checks strictly precede PQ signature verification so stale, duplicate, or unauthorized
+    /// votes return [`FutureVoteOutcome::Ignored`] without triggering catch-up requests or
+    /// verification work.
     pub fn observe_future_vote(
         &mut self,
         round: RoundNumber,
         set_id: SetId,
         signed: SignedPqGrandpaVote<H256, u32>,
-    ) -> Option<RoundNumber> {
+    ) -> FutureVoteOutcome {
         if set_id != self.set_id || round <= self.round {
-            return None;
+            return FutureVoteOutcome::Ignored;
         }
         let auth_id = signed.authority_id;
         // Membership check and monotonicity filter strictly precede PQ signature verification.
-        let (record, _weight) = self.authority_map.get(&auth_id)?;
+        let Some((record, _weight)) = self.authority_map.get(&auth_id) else {
+            return FutureVoteOutcome::Invalid;
+        };
         let already_at_or_above = match signed.vote.kind {
             PqGrandpaVoteKind::Prevote => self
                 .latest_future_prevotes
@@ -520,10 +754,10 @@ impl PqGrandpaVoterState {
                 .is_some_and(|r| *r >= round),
         };
         if already_at_or_above {
-            return None;
+            return FutureVoteOutcome::Ignored;
         }
         if !verify_grandpa_vote(record, round, set_id, &signed) {
-            return None;
+            return FutureVoteOutcome::Invalid;
         }
 
         let rc_entry = self
@@ -532,6 +766,8 @@ impl PqGrandpaVoterState {
             .or_insert(0);
         if round > *rc_entry {
             *rc_entry = round;
+            self.latest_future_round_changes
+                .insert(auth_id, (round, signed.clone()));
         }
 
         match signed.vote.kind {
@@ -559,7 +795,10 @@ impl PqGrandpaVoterState {
             PqGrandpaVoteKind::PrimaryPropose => {}
         }
 
-        self.authenticated_sync_round()
+        match self.authenticated_sync_round() {
+            Some(target) => FutureVoteOutcome::SyncToRound(target),
+            None => FutureVoteOutcome::AcceptedPendingSync,
+        }
     }
 
     /// Compute the highest round `r* > self.round` justified by either:
@@ -1031,7 +1270,7 @@ where
 
 /// Durable write-ahead log persisted to `AuxStore` before broadcasting any local
 /// PQ GRANDPA prevote, precommit, or round-change vote, preventing restart-induced
-/// equivocation and preserving cross-round BFT locks across restarts.
+/// equivocation and preserving cross-round BFT locks and round-change certificates across restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct PersistedVoterState {
     /// Active authority set ID.
@@ -1040,6 +1279,12 @@ pub struct PersistedVoterState {
     pub round: RoundNumber,
     /// Cross-round BFT lock (persisted atomically before any precommit is broadcast).
     pub lock: Option<VoterLock>,
+    /// Retained `> 2/3` round-change quorum certificate justifying entry into `round`
+    /// so even a single advanced honest validator can heal lagging peers after a restart.
+    pub round_change_cert: Option<(
+        RoundNumber,
+        Vec<(RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+    )>,
     /// Local prevotes durably persisted for `(set_id, round)`.
     pub own_prevotes: Vec<SignedPqGrandpaVote<H256, u32>>,
     /// Local precommits durably persisted for `(set_id, round)`.
@@ -1055,18 +1300,21 @@ impl PersistedVoterState {
             set_id,
             round,
             lock: None,
+            round_change_cert: None,
             own_prevotes: Vec::new(),
             own_precommits: Vec::new(),
             own_round_changes: Vec::new(),
         }
     }
 
-    /// Build a candidate WAL for `next_round > self.round` that preserves any active `VoterLock`.
+    /// Build a candidate WAL for `next_round > self.round` that preserves any active `VoterLock`
+    /// and retains any `> 2/3` round-change certificate justifying `next_round`.
     pub fn advance_to_round(&self, next_round: RoundNumber) -> Self {
         Self {
             set_id: self.set_id,
             round: next_round,
             lock: self.lock.clone(),
+            round_change_cert: self.round_change_cert.clone(),
             own_prevotes: Vec::new(),
             own_precommits: Vec::new(),
             own_round_changes: Vec::new(),
@@ -1903,6 +2151,108 @@ pub struct PqGrandpaVoterParams<C> {
     pub round_interval: Duration,
 }
 
+/// Per-peer coalescing and rate-limiting gate for outbound `CatchUpRequest`s, inbound
+/// `CatchUpRequest` responses, and expected `CatchUpVotes` replies, preventing catch-up
+/// amplification loops, unsolicited batch verification DoS, and repeated peer-driven encoding work.
+pub struct CatchUpRateLimiter {
+    cooldown: Duration,
+    outbound_requests: BTreeMap<PeerId, (RoundNumber, tokio::time::Instant)>,
+    pending_catch_up: BTreeMap<PeerId, tokio::time::Instant>,
+    inbound_responses: BTreeMap<PeerId, tokio::time::Instant>,
+}
+
+impl CatchUpRateLimiter {
+    /// Create a new rate limiter with the specified per-peer `cooldown`.
+    pub fn new(cooldown: Duration) -> Self {
+        Self {
+            cooldown,
+            outbound_requests: BTreeMap::new(),
+            pending_catch_up: BTreeMap::new(),
+            inbound_responses: BTreeMap::new(),
+        }
+    }
+
+    /// Return `true` if we may send a `CatchUpRequest` for `round` to `peer` at `now`
+    /// (coalescing repeated triggers for the same peer within `cooldown`) and record a
+    /// pending response slot so that peer's `CatchUpVotes` reply will be accepted.
+    pub fn allow_outbound_request(
+        &mut self,
+        peer: PeerId,
+        round: RoundNumber,
+        now: tokio::time::Instant,
+    ) -> bool {
+        if let Some(&(last_round, last_at)) = self.outbound_requests.get(&peer)
+            && last_round == round
+            && now.saturating_duration_since(last_at) < self.cooldown
+        {
+            return false;
+        }
+        if self.outbound_requests.len() >= MAX_RATE_LIMIT_PEERS
+            && !self.outbound_requests.contains_key(&peer)
+        {
+            self.outbound_requests
+                .retain(|_, &mut (_, t)| now.saturating_duration_since(t) < self.cooldown);
+            if self.outbound_requests.len() >= MAX_RATE_LIMIT_PEERS {
+                return false;
+            }
+        }
+        if self.pending_catch_up.len() >= MAX_RATE_LIMIT_PEERS
+            && !self.pending_catch_up.contains_key(&peer)
+        {
+            self.pending_catch_up
+                .retain(|_, &mut t| now.saturating_duration_since(t) < CATCH_UP_RESPONSE_WINDOW);
+            if self.pending_catch_up.len() >= MAX_RATE_LIMIT_PEERS {
+                return false;
+            }
+        }
+        self.outbound_requests.insert(peer, (round, now));
+        self.pending_catch_up.insert(peer, now);
+        true
+    }
+
+    /// Consume a pending outbound catch-up expectation for `peer`, returning `true` only if we
+    /// recently requested catch-up from `peer` within `CATCH_UP_RESPONSE_WINDOW`.
+    /// Unsolicited `CatchUpVotes` messages are dropped before any signature verification.
+    pub fn allow_inbound_catch_up_votes(
+        &mut self,
+        peer: &PeerId,
+        now: tokio::time::Instant,
+    ) -> bool {
+        let Some(sent_at) = self.pending_catch_up.remove(peer) else {
+            return false;
+        };
+        now.saturating_duration_since(sent_at) < CATCH_UP_RESPONSE_WINDOW
+    }
+
+    /// Return `true` if we may encode and send a catch-up response to `peer` at `now`
+    /// (rate-limiting repeated inbound `CatchUpRequest` work per peer).
+    pub fn allow_inbound_response(&mut self, peer: PeerId, now: tokio::time::Instant) -> bool {
+        if let Some(&last_at) = self.inbound_responses.get(&peer)
+            && now.saturating_duration_since(last_at) < self.cooldown
+        {
+            return false;
+        }
+        if self.inbound_responses.len() >= MAX_RATE_LIMIT_PEERS
+            && !self.inbound_responses.contains_key(&peer)
+        {
+            self.inbound_responses
+                .retain(|_, &mut t| now.saturating_duration_since(t) < self.cooldown);
+            if self.inbound_responses.len() >= MAX_RATE_LIMIT_PEERS {
+                return false;
+            }
+        }
+        self.inbound_responses.insert(peer, now);
+        true
+    }
+
+    /// Remove rate-limit entries for a disconnected peer.
+    pub fn remove_peer(&mut self, peer: &PeerId) {
+        self.outbound_requests.remove(peer);
+        self.pending_catch_up.remove(peer);
+        self.inbound_responses.remove(peer);
+    }
+}
+
 struct VoterContext {
     connected_peers: HashSet<PeerId>,
     voter_state: Option<PqGrandpaVoterState>,
@@ -1913,6 +2263,7 @@ struct VoterContext {
     round_changed_round: Option<(SetId, RoundNumber)>,
     round_started_at: tokio::time::Instant,
     ticks_in_round: u64,
+    catch_up_limiter: CatchUpRateLimiter,
 }
 
 impl VoterContext {
@@ -1927,11 +2278,13 @@ impl VoterContext {
             round_changed_round: None,
             round_started_at: tokio::time::Instant::now(),
             ticks_in_round: 0,
+            catch_up_limiter: CatchUpRateLimiter::new(CATCH_UP_COOLDOWN),
         }
     }
 
     /// Advance to `next_round > state.round()` transactionally: persist the new round WAL
-    /// (strictly preserving any active `VoterLock` unless `clear_lock` is true) BEFORE updating
+    /// (strictly preserving any active `VoterLock` unless `clear_lock` is true, and persisting
+    /// any `> 2/3` round-change quorum certificate justifying `next_round`) BEFORE updating
     /// in-memory state, then replay any verified buffered votes for `next_round`.
     fn advance_round<C>(
         &mut self,
@@ -1955,6 +2308,19 @@ impl VoterContext {
         let mut next_wal = current_wal.advance_to_round(next_round);
         if clear_lock {
             next_wal.lock = None;
+        }
+        if let Some(cert) = self
+            .voter_state
+            .as_ref()
+            .and_then(|s| s.build_round_change_cert_for(next_round))
+        {
+            let should_update = next_wal
+                .round_change_cert
+                .as_ref()
+                .is_none_or(|(prev_r, _)| cert.0 >= *prev_r);
+            if should_update {
+                next_wal.round_change_cert = Some(cert);
+            }
         }
         if let Err(e) = next_wal.save(&**client) {
             log::error!(target: LOG_TARGET, "Failed to persist PQ GRANDPA round advance: {e}");
@@ -2067,6 +2433,7 @@ where
                     }
                     NotificationEvent::NotificationStreamClosed { peer } => {
                         ctx.connected_peers.remove(&peer);
+                        ctx.catch_up_limiter.remove_peer(&peer);
                     }
                     NotificationEvent::NotificationReceived { peer, notification } => {
                         if notification.len() as u64 > MAX_PQ_GRANDPA_NOTIFICATION_SIZE {
@@ -2137,6 +2504,9 @@ where
                         Ok(mut state) => {
                             let wal = match recovered_wal {
                                 Some(existing) => {
+                                    state.restore_round_change_cert(
+                                        existing.round_change_cert.clone(),
+                                    );
                                     for vote in &existing.own_prevotes {
                                         let _ = state.ingest_vote(initial_round, set_id, vote.clone());
                                     }
@@ -2407,14 +2777,21 @@ where
                 // for `current_round + 1`) + `CatchUpRequest`. Only advance once `> 2/3` authorities
                 // confirm `RoundChange` (or `>= f + 1` authorities actively vote in a higher round).
                 if ctx.round_started_at.elapsed() >= ROUND_TIMEOUT {
-                    broadcast_message(
-                        &mut *notification_service,
-                        &ctx.connected_peers,
-                        &PqGrandpaMessage::<Header>::CatchUpRequest {
-                            round: current_round,
-                            set_id,
-                        },
-                    );
+                    let now = tokio::time::Instant::now();
+                    let req = PqGrandpaMessage::<Header>::CatchUpRequest {
+                        round: current_round,
+                        set_id,
+                    }
+                    .encode();
+                    let peers: Vec<PeerId> = ctx.connected_peers.iter().copied().collect();
+                    for peer in peers {
+                        if ctx
+                            .catch_up_limiter
+                            .allow_outbound_request(peer, current_round, now)
+                        {
+                            notification_service.send_sync_notification(&peer, req.clone());
+                        }
+                    }
                     let next_round = current_round.saturating_add(1);
                     if is_authority && ctx.round_changed_round != Some((set_id, current_round)) {
                         let mut all_persisted = true;
@@ -2467,7 +2844,7 @@ where
                                 }
                             };
                             if let Some(state) = ctx.voter_state.as_mut()
-                                && let Some(r) =
+                                && let FutureVoteOutcome::SyncToRound(r) =
                                     state.observe_future_vote(next_round, set_id, signed.clone())
                             {
                                 sync_target = Some(sync_target.map_or(r, |prev| prev.max(r)));
@@ -2601,37 +2978,47 @@ fn handle_network_message<C, BE>(
                 return;
             };
             if set_id == cur_set_id && round > cur_round {
-                let req = PqGrandpaMessage::<Header>::CatchUpRequest {
-                    round: cur_round,
-                    set_id,
-                }
-                .encode();
-                notification_service.send_sync_notification(&peer, req);
-
-                // Authenticate & buffer future-round votes (`O(|authorities|)` bounded for any
-                // round gap); synchronize immediately once `>= f + 1` distinct authorities are
-                // proven active in rounds `>= sync_round` (recovers arbitrary restart round gaps
-                // before any commit exists while strictly preserving persisted locks).
-                let sync_round = ctx
+                // Authenticate and deduplicate the future-round vote BEFORE deciding whether to
+                // request catch-up, preventing unauthenticated or duplicate messages from driving
+                // outbound CatchUpRequest amplification.
+                let outcome = ctx
                     .voter_state
                     .as_mut()
-                    .and_then(|state| state.observe_future_vote(round, set_id, vote));
-                if let Some(target_round) = sync_round
-                    && ctx.advance_round(client, target_round, false)
-                {
-                    let justification = ctx.voter_state.as_ref().and_then(|state| {
-                        state.try_build_justification_with_ancestry(|h| {
-                            client.header(h).ok().flatten()
-                        })
-                    });
-                    if let Some(justification) = justification {
-                        finalize_with_justification(
-                            client,
-                            notification_service,
-                            ctx,
-                            justification,
-                            true,
-                        );
+                    .map(|state| state.observe_future_vote(round, set_id, vote))
+                    .unwrap_or(FutureVoteOutcome::Ignored);
+                match outcome {
+                    FutureVoteOutcome::Ignored | FutureVoteOutcome::Invalid => {}
+                    FutureVoteOutcome::AcceptedPendingSync => {
+                        let now = tokio::time::Instant::now();
+                        if ctx
+                            .catch_up_limiter
+                            .allow_outbound_request(peer, cur_round, now)
+                        {
+                            let req = PqGrandpaMessage::<Header>::CatchUpRequest {
+                                round: cur_round,
+                                set_id,
+                            }
+                            .encode();
+                            notification_service.send_sync_notification(&peer, req);
+                        }
+                    }
+                    FutureVoteOutcome::SyncToRound(target_round) => {
+                        if ctx.advance_round(client, target_round, false) {
+                            let justification = ctx.voter_state.as_ref().and_then(|state| {
+                                state.try_build_justification_with_ancestry(|h| {
+                                    client.header(h).ok().flatten()
+                                })
+                            });
+                            if let Some(justification) = justification {
+                                finalize_with_justification(
+                                    client,
+                                    notification_service,
+                                    ctx,
+                                    justification,
+                                    true,
+                                );
+                            }
+                        }
                     }
                 }
                 return;
@@ -2677,12 +3064,103 @@ fn handle_network_message<C, BE>(
             if vote.vote.kind != PqGrandpaVoteKind::PrimaryPropose {
                 return;
             }
-            let sync_round = ctx
+            let Some((cur_set_id, cur_round)) = ctx
+                .voter_state
+                .as_ref()
+                .map(|state| (state.set_id(), state.round()))
+            else {
+                return;
+            };
+            if set_id != cur_set_id {
+                return;
+            }
+            match ctx
                 .voter_state
                 .as_mut()
-                .and_then(|state| state.observe_future_vote(round, set_id, vote));
-            if let Some(target_round) = sync_round {
-                ctx.advance_round(client, target_round, false);
+                .map(|state| state.observe_future_vote(round, set_id, vote))
+                .unwrap_or(FutureVoteOutcome::Ignored)
+            {
+                FutureVoteOutcome::SyncToRound(target_round) => {
+                    ctx.advance_round(client, target_round, false);
+                }
+                FutureVoteOutcome::AcceptedPendingSync => {
+                    let now = tokio::time::Instant::now();
+                    if ctx
+                        .catch_up_limiter
+                        .allow_outbound_request(peer, cur_round, now)
+                    {
+                        let req = PqGrandpaMessage::<Header>::CatchUpRequest {
+                            round: cur_round,
+                            set_id,
+                        }
+                        .encode();
+                        notification_service.send_sync_notification(&peer, req);
+                    }
+                }
+                FutureVoteOutcome::Ignored | FutureVoteOutcome::Invalid => {}
+            }
+        }
+        PqGrandpaMessage::CatchUpVotes { set_id, votes } => {
+            // Bounded single-batch catch-up response: only accept from peers we recently
+            // requested catch-up from, abort immediately on any invalid signature, and never
+            // emit follow-up CatchUpRequests (eliminates amplification loops and unsolicited
+            // batch verification DoS).
+            let now = tokio::time::Instant::now();
+            if !ctx
+                .catch_up_limiter
+                .allow_inbound_catch_up_votes(&peer, now)
+            {
+                return;
+            }
+            if votes.len() > MAX_CATCH_UP_VOTES {
+                return;
+            }
+            let Some(cur_set_id) = ctx.voter_state.as_ref().map(|s| s.set_id()) else {
+                return;
+            };
+            if set_id != cur_set_id {
+                return;
+            }
+            let mut sync_target: Option<RoundNumber> = None;
+            for (vote_round, vote) in votes {
+                let Some(cur_round) = ctx.voter_state.as_ref().map(|s| s.round()) else {
+                    return;
+                };
+                if vote_round > cur_round {
+                    if let Some(state) = ctx.voter_state.as_mut() {
+                        match state.observe_future_vote(vote_round, set_id, vote) {
+                            FutureVoteOutcome::SyncToRound(r) => {
+                                sync_target = Some(sync_target.map_or(r, |prev| prev.max(r)));
+                            }
+                            FutureVoteOutcome::Invalid => break,
+                            FutureVoteOutcome::Ignored | FutureVoteOutcome::AcceptedPendingSync => {
+                            }
+                        }
+                    }
+                } else if vote_round == cur_round
+                    && vote.vote.kind != PqGrandpaVoteKind::PrimaryPropose
+                    && let Some(state) = ctx.voter_state.as_mut()
+                {
+                    match state.ingest_vote(vote_round, set_id, vote) {
+                        VoteIngestOutcome::Equivocation(proof) => {
+                            let best_hash = client.info().best_hash;
+                            let _ = client
+                                .runtime_api()
+                                .submit_pq_grandpa_equivocation(best_hash, proof);
+                        }
+                        VoteIngestOutcome::Rejected(_) => break,
+                        VoteIngestOutcome::Accepted | VoteIngestOutcome::Duplicate => {}
+                    }
+                }
+            }
+            if let Some(target_round) = sync_target {
+                let _ = ctx.advance_round(client, target_round, false);
+            }
+            let justification = ctx.voter_state.as_ref().and_then(|state| {
+                state.try_build_justification_with_ancestry(|h| client.header(h).ok().flatten())
+            });
+            if let Some(justification) = justification {
+                finalize_with_justification(client, notification_service, ctx, justification, true);
             }
         }
         PqGrandpaMessage::Commit(justification)
@@ -2703,6 +3181,11 @@ fn handle_network_message<C, BE>(
             }
         }
         PqGrandpaMessage::CatchUpRequest { round, set_id } => {
+            // Per-peer response rate-limiting prevents repeated peer-triggered encoding work.
+            let now = tokio::time::Instant::now();
+            if !ctx.catch_up_limiter.allow_inbound_response(peer, now) {
+                return;
+            }
             if let Some(commit) = ctx.last_commit.as_ref()
                 && commit.set_id == set_id
                 && commit.round >= round
@@ -2710,27 +3193,18 @@ fn handle_network_message<C, BE>(
                 let encoded = PqGrandpaMessage::CatchUpResponse(commit.clone()).encode();
                 notification_service.send_sync_notification(&peer, encoded);
             }
-            // Even when no commit covers `round` (or after sending an older commit), share
-            // bounded verified active votes (`<= 2 * |authorities|`) from higher rounds so a
-            // lagging peer arbitrarily far behind can verify `>= f + 1` evidence in one round trip.
+            // Send retained round-sync certificate + verified active votes coalesced inside ONE
+            // bounded, byte-budgeted `CatchUpVotes` notification (zero per-vote feedback loop).
             if let Some(state) = ctx.voter_state.as_ref()
                 && state.set_id() == set_id
             {
-                for (vote_round, vote) in state.catch_up_active_votes(round) {
-                    let msg = match vote.vote.kind {
-                        PqGrandpaVoteKind::Prevote => PqGrandpaMessage::<Header>::Prevote {
-                            round: vote_round,
-                            set_id,
-                            vote,
-                        },
-                        PqGrandpaVoteKind::Precommit => PqGrandpaMessage::<Header>::Precommit {
-                            round: vote_round,
-                            set_id,
-                            vote,
-                        },
-                        PqGrandpaVoteKind::PrimaryPropose => continue,
-                    };
-                    notification_service.send_sync_notification(&peer, msg.encode());
+                let votes = state.catch_up_votes(round);
+                if !votes.is_empty() {
+                    let encoded =
+                        PqGrandpaMessage::<Header>::CatchUpVotes { set_id, votes }.encode();
+                    if (encoded.len() as u64) <= MAX_PQ_GRANDPA_NOTIFICATION_SIZE {
+                        notification_service.send_sync_notification(&peer, encoded);
+                    }
                 }
             }
         }
@@ -3594,7 +4068,10 @@ mod tests {
                 &[(i as u8) + 1; 32],
             )
             .unwrap();
-            assert_eq!(state.observe_future_vote(2, 1, rc), None);
+            assert_eq!(
+                state.observe_future_vote(2, 1, rc),
+                FutureVoteOutcome::AcceptedPendingSync
+            );
         }
         // Third authenticated RoundChange vote crosses >2/3 quorum and authorizes round 2!
         let rc3 = sign_grandpa_vote(
@@ -3611,7 +4088,10 @@ mod tests {
             &[3u8; 32],
         )
         .unwrap();
-        assert_eq!(state.observe_future_vote(2, 1, rc3), Some(2));
+        assert_eq!(
+            state.observe_future_vote(2, 1, rc3),
+            FutureVoteOutcome::SyncToRound(2)
+        );
     }
 
     #[test]
@@ -3656,7 +4136,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             state_v4.observe_future_vote(5, set_id, v1_pv_r5.clone()),
-            None
+            FutureVoteOutcome::AcceptedPendingSync
         );
 
         // Forged signature from V2 at round 4 is rejected and CANNOT trigger sync.
@@ -3677,7 +4157,10 @@ mod tests {
         let mut bad_sig = forged_v2.signature.clone().into_inner();
         bad_sig[0] ^= 0xff;
         forged_v2.signature = bad_sig.try_into().unwrap();
-        assert_eq!(state_v4.observe_future_vote(4, set_id, forged_v2), None);
+        assert_eq!(
+            state_v4.observe_future_vote(4, set_id, forged_v2),
+            FutureVoteOutcome::Invalid
+        );
 
         // Valid authenticated Prevote from V2 at round 4 brings cumulative weight at >= 4
         // to V1 (round 5) + V2 (round 4) = 2 >= f + 1 -> immediately synchronizes V4 to round 4!
@@ -3697,15 +4180,21 @@ mod tests {
         .unwrap();
         assert_eq!(
             state_v4.observe_future_vote(4, set_id, v2_pv_r4.clone()),
-            Some(4)
+            FutureVoteOutcome::SyncToRound(4)
         );
         // Advancing V4 to round 4 automatically replays V2's buffered round-4 Prevote!
         assert!(state_v4.advance_round(4).is_empty());
         assert_eq!(state_v4.round(), 4);
 
         // V3 (at round 3) similarly syncs to round 4 upon observing V1 (round 5) + V2 (round 4)!
-        assert_eq!(state_v3.observe_future_vote(5, set_id, v1_pv_r5), None);
-        assert_eq!(state_v3.observe_future_vote(4, set_id, v2_pv_r4), Some(4));
+        assert_eq!(
+            state_v3.observe_future_vote(5, set_id, v1_pv_r5),
+            FutureVoteOutcome::AcceptedPendingSync
+        );
+        assert_eq!(
+            state_v3.observe_future_vote(4, set_id, v2_pv_r4),
+            FutureVoteOutcome::SyncToRound(4)
+        );
         assert!(state_v3.advance_round(4).is_empty());
 
         // Now V2 (replayed), V3, and V4 converge in round 4 and achieve >2/3 Prevote quorum
@@ -3839,16 +4328,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             lagging_v4.observe_future_vote(999_999, set_id, byz_vote),
-            None
+            FutureVoteOutcome::AcceptedPendingSync
         );
 
         // Peer responds to CatchUpRequest(round=2) with bounded verified active votes from round 10,005.
-        let catch_up_votes = peer_state.catch_up_active_votes(2);
+        let catch_up_votes = peer_state.catch_up_votes(2);
         assert_eq!(catch_up_votes.len(), 2);
 
         let mut synced_round = None;
         for (vote_round, vote) in catch_up_votes {
-            if let Some(r) = lagging_v4.observe_future_vote(vote_round, set_id, vote) {
+            if let FutureVoteOutcome::SyncToRound(r) =
+                lagging_v4.observe_future_vote(vote_round, set_id, vote)
+            {
                 synced_round = Some(r);
             }
         }
@@ -4090,5 +4581,258 @@ mod tests {
             is_finished: true,
         };
         assert!(verify_pq_warp_sync_proof(0, &set0, &premature_set1_proof).is_err());
+    }
+
+    #[test]
+    fn minority_honest_round_change_cert_relayed_via_catchup_heals_split_without_commit() {
+        let s1 = [91u8; 32];
+        let s2 = [92u8; 32];
+        let s3_byz = [93u8; 32];
+        let s4 = [94u8; 32];
+        let p1 = ConsensusKeyProfile::RotatingMlDsa65;
+        let p2 = ConsensusKeyProfile::FixedFalcon1024;
+        let p3 = ConsensusKeyProfile::RotatingSr25519;
+        let p4 = ConsensusKeyProfile::RotatingEd25519;
+        let authorities = vec![
+            make_record(&s1, p1, 1),
+            make_record(&s2, p2, 1),
+            make_record(&s3_byz, p3, 1),
+            make_record(&s4, p4, 1),
+        ];
+
+        let set_id = 1u64;
+        let target_hash = H256::repeat_byte(0x77);
+        let lock_hash = H256::repeat_byte(0x33);
+
+        // Only V1 (weight 1 < f + 1 = 2) receives Byzantine V3's RoundChange for round 2 alongside
+        // V1 and V2's RoundChange votes (weight 3 >= threshold 3) — then Byzantine V3 goes silent!
+        let mut v1_state = PqGrandpaVoterState::new(set_id, 1, authorities.clone()).unwrap();
+        let rc_vote = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::PrimaryPropose,
+            target_hash,
+            target_number: 50,
+        };
+        let v1_rc = sign_grandpa_vote(&s1, p1, 0, rc_vote, 2, set_id, &[1u8; 32]).unwrap();
+        let v2_rc = sign_grandpa_vote(&s2, p2, 0, rc_vote, 2, set_id, &[2u8; 32]).unwrap();
+        let v3_byz_rc = sign_grandpa_vote(&s3_byz, p3, 0, rc_vote, 2, set_id, &[3u8; 32]).unwrap();
+
+        assert_eq!(
+            v1_state.observe_future_vote(2, set_id, v1_rc),
+            FutureVoteOutcome::AcceptedPendingSync
+        );
+        assert_eq!(
+            v1_state.observe_future_vote(2, set_id, v2_rc),
+            FutureVoteOutcome::AcceptedPendingSync
+        );
+        assert_eq!(
+            v1_state.observe_future_vote(2, set_id, v3_byz_rc),
+            FutureVoteOutcome::SyncToRound(2)
+        );
+
+        // V1 persists the >2/3 round-change certificate in WAL and advances to round 2.
+        let mut v1_wal = PersistedVoterState::new(set_id, 1).advance_to_round(2);
+        v1_wal.round_change_cert = v1_state.build_round_change_cert_for(2);
+        assert!(v1_wal.round_change_cert.is_some());
+        assert!(v1_state.advance_round(2).is_empty());
+        assert!(v1_state.last_round_change_cert().is_some());
+
+        // Simulate V1 restarting and reloading from WAL (zero in-memory peer votes remain!).
+        let encoded_wal = v1_wal.encode();
+        let decoded_wal = PersistedVoterState::decode(&mut &encoded_wal[..]).unwrap();
+        let mut v1_restarted = PqGrandpaVoterState::new(set_id, 2, authorities.clone()).unwrap();
+        v1_restarted.restore_round_change_cert(decoded_wal.round_change_cert);
+        assert!(
+            v1_restarted.last_round_change_cert().is_some(),
+            "persisted >2/3 round-change cert must survive restart"
+        );
+
+        // V1 casts its own round-2 Prevote (weight 1 < f + 1 = 2, NOT enough alone to pull peers!).
+        let pv_vote = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::Prevote,
+            target_hash,
+            target_number: 50,
+        };
+        let v1_pv_r2 = sign_grandpa_vote(&s1, p1, 0, pv_vote, 2, set_id, &[4u8; 32]).unwrap();
+        assert_eq!(
+            v1_restarted.ingest_vote(2, set_id, v1_pv_r2),
+            VoteIngestOutcome::Accepted
+        );
+
+        // V1 answers lagging V2 & V4's CatchUpRequest(round=1) with ONE bounded CatchUpVotes batch.
+        let batch = v1_restarted.catch_up_votes(1);
+        assert_eq!(
+            batch.len(),
+            4,
+            "3-vote round-change cert + 1 active prevote"
+        );
+        let encoded_msg = PqGrandpaMessage::<Header>::CatchUpVotes {
+            set_id,
+            votes: batch.clone(),
+        }
+        .encode();
+        assert!(
+            (encoded_msg.len() as u64) <= MAX_PQ_GRANDPA_NOTIFICATION_SIZE,
+            "CatchUpVotes payload must fit strictly under MAX_PQ_GRANDPA_NOTIFICATION_SIZE"
+        );
+
+        // Both lagging honest validators V2 and V4 (still at round 1, with locks preserved)
+        // ingest the CatchUpVotes batch from single-validator V1 and synchronize to round 2!
+        let mut v2_lagging = PqGrandpaVoterState::new(set_id, 1, authorities.clone()).unwrap();
+        let mut v4_lagging = PqGrandpaVoterState::new(set_id, 1, authorities).unwrap();
+        let mut v2_wal = PersistedVoterState::new(set_id, 1);
+        let lock = VoterLock {
+            round: 1,
+            target_hash: lock_hash,
+            target_number: 49,
+        };
+        v2_wal.lock = Some(lock.clone());
+
+        let mut v2_sync = None;
+        let mut v4_sync = None;
+        for (vote_round, vote) in batch {
+            if let FutureVoteOutcome::SyncToRound(r) =
+                v2_lagging.observe_future_vote(vote_round, set_id, vote.clone())
+            {
+                v2_sync = Some(r);
+            }
+            if let FutureVoteOutcome::SyncToRound(r) =
+                v4_lagging.observe_future_vote(vote_round, set_id, vote)
+            {
+                v4_sync = Some(r);
+            }
+        }
+        assert_eq!(v2_sync, Some(2));
+        assert_eq!(v4_sync, Some(2));
+
+        let v2_next_wal = v2_wal.advance_to_round(2);
+        assert_eq!(v2_next_wal.lock, Some(lock));
+        assert!(v2_lagging.advance_round(2).is_empty());
+        assert!(v4_lagging.advance_round(2).is_empty());
+        assert!(
+            v2_lagging.last_round_change_cert().is_some(),
+            "synchronized peer must also retain cert to heal any remaining lagging peers"
+        );
+
+        // V2 (having automatically replayed V1's round-2 Prevote) adds V2 and V4's round-2 Prevotes
+        // and achieves >2/3 Prevote quorum WITHOUT Byzantine V3 and WITHOUT any pre-existing commit!
+        let v2_pv_r2 = sign_grandpa_vote(&s2, p2, 0, pv_vote, 2, set_id, &[5u8; 32]).unwrap();
+        let v4_pv_r2 = sign_grandpa_vote(&s4, p4, 0, pv_vote, 2, set_id, &[6u8; 32]).unwrap();
+        assert_eq!(
+            v2_lagging.ingest_vote(2, set_id, v2_pv_r2),
+            VoteIngestOutcome::Accepted
+        );
+        assert_eq!(
+            v2_lagging.ingest_vote(2, set_id, v4_pv_r2),
+            VoteIngestOutcome::Accepted
+        );
+        assert_eq!(
+            v2_lagging.supermajority_prevote_target(),
+            Some((target_hash, 50))
+        );
+    }
+
+    #[test]
+    fn catch_up_rate_limiter_coalesces_requests_and_blocks_amplification_and_unsolicited_batches() {
+        let s1 = [95u8; 32];
+        let s2 = [96u8; 32];
+        let s3 = [97u8; 32];
+        let s4 = [98u8; 32];
+        let p1 = ConsensusKeyProfile::RotatingMlDsa65;
+        let p2 = ConsensusKeyProfile::FixedFalcon1024;
+        let p3 = ConsensusKeyProfile::RotatingSr25519;
+        let p4 = ConsensusKeyProfile::RotatingEd25519;
+        let authorities = vec![
+            make_record(&s1, p1, 1),
+            make_record(&s2, p2, 1),
+            make_record(&s3, p3, 1),
+            make_record(&s4, p4, 1),
+        ];
+        let set_id = 1u64;
+        let target_hash = H256::repeat_byte(0xab);
+        let mut state = PqGrandpaVoterState::new(set_id, 1, authorities).unwrap();
+
+        // 1. Unauthorized / forged / duplicate future votes NEVER trigger AcceptedPendingSync.
+        let mut forged = sign_grandpa_vote(
+            &s1,
+            p1,
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 10,
+            },
+            5,
+            set_id,
+            &[1u8; 32],
+        )
+        .unwrap();
+        let mut bad_sig = forged.signature.clone().into_inner();
+        bad_sig[0] ^= 0xff;
+        forged.signature = bad_sig.try_into().unwrap();
+        assert_eq!(
+            state.observe_future_vote(5, set_id, forged),
+            FutureVoteOutcome::Invalid
+        );
+
+        let valid_v1 = sign_grandpa_vote(
+            &s1,
+            p1,
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 10,
+            },
+            5,
+            set_id,
+            &[2u8; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            state.observe_future_vote(5, set_id, valid_v1.clone()),
+            FutureVoteOutcome::AcceptedPendingSync
+        );
+        // Duplicate or lower-round replay of same authority is Ignored (no catch-up trigger).
+        assert_eq!(
+            state.observe_future_vote(5, set_id, valid_v1),
+            FutureVoteOutcome::Ignored
+        );
+
+        // 2. CatchUpRateLimiter coalesces outbound CatchUpRequests, blocks unsolicited CatchUpVotes,
+        //    and rate-limits inbound CatchUpRequest responses per peer.
+        let cooldown = Duration::from_secs(2);
+        let mut limiter = CatchUpRateLimiter::new(cooldown);
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        let t0 = tokio::time::Instant::now();
+
+        // Unsolicited CatchUpVotes from peer_a is dropped immediately (zero crypto work).
+        assert!(!limiter.allow_inbound_catch_up_votes(&peer_a, t0));
+
+        // First outbound CatchUpRequest to peer_a for round 1 succeeds and opens ONE reply slot.
+        assert!(limiter.allow_outbound_request(peer_a, 1, t0));
+        // Repeated trigger for same (peer_a, round 1) within cooldown is coalesced.
+        assert!(!limiter.allow_outbound_request(peer_a, 1, t0 + Duration::from_millis(500)));
+        // Different peer is allowed independently.
+        assert!(limiter.allow_outbound_request(peer_b, 1, t0 + Duration::from_millis(500)));
+        // Advancing our local round to 2 allows an immediate new request to peer_a.
+        assert!(limiter.allow_outbound_request(peer_a, 2, t0 + Duration::from_millis(600)));
+        // Once cooldown expires for the same round, another request is allowed.
+        assert!(limiter.allow_outbound_request(peer_a, 2, t0 + Duration::from_secs(3)));
+
+        // Exactly ONE CatchUpVotes reply is accepted for peer_a; second unsolicited reply is dropped.
+        assert!(limiter.allow_inbound_catch_up_votes(&peer_a, t0 + Duration::from_secs(4)));
+        assert!(!limiter.allow_inbound_catch_up_votes(&peer_a, t0 + Duration::from_secs(4)));
+
+        // Inbound CatchUpRequest responses are rate-limited per peer within cooldown.
+        assert!(limiter.allow_inbound_response(peer_a, t0));
+        assert!(!limiter.allow_inbound_response(peer_a, t0 + Duration::from_secs(1)));
+        assert!(limiter.allow_inbound_response(peer_b, t0 + Duration::from_secs(1)));
+        assert!(limiter.allow_inbound_response(peer_a, t0 + Duration::from_secs(3)));
+
+        // Disconnecting a peer cleans up all rate-limit & pending slots.
+        limiter.remove_peer(&peer_b);
+        assert!(!limiter.allow_inbound_catch_up_votes(&peer_b, t0 + Duration::from_secs(1)));
+        assert!(limiter.allow_inbound_response(peer_b, t0 + Duration::from_secs(1)));
     }
 }
