@@ -91,6 +91,35 @@ pub enum Subcommand {
     // Build a patched test chainspec from synced network state.
     #[command(name = "build-patched-spec")]
     CloneState(CloneStateCmd),
+
+    // Export versioned SCALE metadata directly from a compiled runtime WASM blob.
+    #[command(name = "export-wasm-metadata")]
+    ExportWasmMetadata(ExportWasmMetadataCmd),
+}
+
+/// Export versioned SCALE runtime metadata (`metadata-v<N>.scale` + `metadata-manifest.json`)
+/// by executing `Metadata_metadata_at_version` directly against a compiled runtime WASM blob.
+#[derive(Debug, Clone, clap::Args)]
+pub struct ExportWasmMetadataCmd {
+    /// Path to the compiled runtime WASM file (raw or Substrate zstd-compressed).
+    #[arg(long, value_name = "FILE")]
+    pub wasm: PathBuf,
+
+    /// Directory where `metadata-v<N>.scale` and `metadata-manifest.json` are written.
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: PathBuf,
+
+    /// Metadata versions to export (defaults to 15 and 16).
+    #[arg(long = "version", default_values_t = [15u32, 16u32])]
+    pub versions: Vec<u32>,
+
+    /// Optional 40-character lowercase Git commit SHA recorded in `metadata-manifest.json`.
+    #[arg(long, value_name = "SHA")]
+    pub commit: Option<String>,
+
+    /// Optional expected runtime `spec_version`; fails if the WASM reports a different version.
+    #[arg(long, value_name = "SPEC")]
+    pub expected_spec_version: Option<u32>,
 }
 
 /// Build a patched clone chainspec by syncing state, exporting raw state, and applying test patch.

@@ -91,10 +91,15 @@ while (( i < count )); do
     echo "skip artifact $art_id: could not download archive" >&2
     continue
   fi
+  # Candidate selection only: validates WASM against the finalized code hash
+  # and checks archive structure. watch-mainnet-release.yml's isolated
+  # verify-metadata job independently exports V15/V16 from the verified WASM
+  # and binds exact digests before the release job publishes any metadata.
   if ! python3 .github/scripts/verify-release-artifact.py "$archive" \
       --spec "$spec" \
       --commit "$expected_commit" \
-      --code-hash "$expected_code_hash" >&2; then
+      --code-hash "$expected_code_hash" \
+      --defer-metadata-binding >&2; then
     echo "skip artifact $art_id: contents do not match finalized release" >&2
     continue
   fi

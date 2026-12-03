@@ -6,5 +6,6 @@ pub mod conditional_evm_block_import;
 pub mod consensus;
 pub mod dev_keystore;
 pub mod ethereum;
+pub mod export_metadata;
 pub mod rpc;
 pub mod service;

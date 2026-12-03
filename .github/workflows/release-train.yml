@@ -112,10 +112,14 @@ jobs:
     name: Srtool build (once per train)
     runs-on: [self-hosted, fireactions-turbo-8]
     timeout-minutes: 120
+    permissions:
+      contents: read
     outputs:
       spec_version: ${{ steps.spec.outputs.spec_version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Read spec_version
         id: spec
@@ -154,6 +158,88 @@ jobs:
         with:
           name: runtime-${{ steps.spec.outputs.spec_version }}
           path: wasm/
+          if-no-files-found: error
+          retention-days: 90
+
+  # Export V15 and V16 SCALE metadata from the exact srtool WASM in a separate,
+  # credential-free job where Cargo and native execution stay inside a hardened
+  # Docker container (read-only WASM mount, dedicated output dir, --network=none).
+  export-metadata:
+    name: Export runtime metadata (V15/V16)
+    needs: build
+    runs-on: [self-hosted, fireactions-turbo-8]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      wasm_sha256: ${{ steps.export.outputs.wasm_sha256 }}
+      wasm_code_hash: ${{ steps.export.outputs.wasm_code_hash }}
+      metadata_v15_sha256: ${{ steps.export.outputs.metadata_v15_sha256 }}
+      metadata_v16_sha256: ${{ steps.export.outputs.metadata_v16_sha256 }}
+      metadata_manifest_sha256: ${{ steps.export.outputs.metadata_manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-${{ needs.build.outputs.spec_version }}
+          path: wasm-in
+
+      - name: Export V15 and V16 metadata in isolated container
+        id: export
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+          SPEC: ${{ needs.build.outputs.spec_version }}
+        run: |
+          set -euo pipefail
+          ./scripts/metadata-exporter/export.sh \
+            --source . \
+            --wasm wasm-in/subtensor.wasm \
+            --out-dir metadata-out \
+            --commit "$GITHUB_SHA" \
+            --expected-spec-version "$SPEC" \
+            --image-tag "subtensor-metadata-exporter:${GITHUB_SHA}"
+
+          digest_sha=$(jq -er '.sha256' wasm-in/subtensor-digest.json | tr '[:upper:]' '[:lower:]' | sed 's/^0x//')
+          wasm_sha=$(sha256sum wasm-in/subtensor.wasm | awk '{print $1}')
+          wasm_code_hash=0x$(python3 -c 'import hashlib,sys; print(hashlib.blake2b(open(sys.argv[1],"rb").read(), digest_size=32).hexdigest())' wasm-in/subtensor.wasm)
+          [ "$wasm_sha" = "$digest_sha" ] \
+            || { echo "subtensor.wasm sha256 ($wasm_sha) != digest ($digest_sha)"; exit 1; }
+
+          meta_wasm_sha=$(jq -er '.wasm_sha256' metadata-out/metadata-manifest.json)
+          meta_code_hash=$(jq -er '.wasm_code_hash' metadata-out/metadata-manifest.json)
+          [ "$meta_wasm_sha" = "$wasm_sha" ] \
+            || { echo "metadata manifest wasm_sha256 ($meta_wasm_sha) != wasm ($wasm_sha)"; exit 1; }
+          [ "$meta_code_hash" = "$wasm_code_hash" ] \
+            || { echo "metadata manifest wasm_code_hash ($meta_code_hash) != wasm ($wasm_code_hash)"; exit 1; }
+
+          v15_sha=$(sha256sum metadata-out/metadata-v15.scale | awk '{print $1}')
+          v16_sha=$(sha256sum metadata-out/metadata-v16.scale | awk '{print $1}')
+          manifest_sha=$(sha256sum metadata-out/metadata-manifest.json | awk '{print $1}')
+          [ "$v15_sha" = "$(jq -er '.metadata.v15.sha256' metadata-out/metadata-manifest.json)" ] \
+            || { echo "metadata-v15.scale sha256 mismatch"; exit 1; }
+          [ "$v16_sha" = "$(jq -er '.metadata.v16.sha256' metadata-out/metadata-manifest.json)" ] \
+            || { echo "metadata-v16.scale sha256 mismatch"; exit 1; }
+
+          cat metadata-out/metadata-manifest.json
+          {
+            echo "wasm_sha256=$wasm_sha"
+            echo "wasm_code_hash=$wasm_code_hash"
+            echo "metadata_v15_sha256=$v15_sha"
+            echo "metadata_v16_sha256=$v16_sha"
+            echo "metadata_manifest_sha256=$manifest_sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-metadata-${{ needs.build.outputs.spec_version }}
+          path: |
+            metadata-out/metadata-v15.scale
+            metadata-out/metadata-v16.scale
+            metadata-out/metadata-manifest.json
           if-no-files-found: error
           retention-days: 90
 
@@ -666,7 +752,7 @@ jobs:
   # ------------------------------------------------------------------
   propose-mainnet:
     name: Propose mainnet upgrade (multisig)
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, export-metadata, check-testnet, check-runtime-notes]
     runs-on: [self-hosted, fireactions-turbo-8]
     environment: mainnet
     timeout-minutes: 30
@@ -680,6 +766,10 @@ jobs:
         with:
           name: runtime-${{ needs.build.outputs.spec_version }}
           path: wasm
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-metadata-${{ needs.build.outputs.spec_version }}
+          path: metadata
       - name: Check whether an upgrade is needed
         id: guard
         run: |
@@ -693,6 +783,31 @@ jobs:
             echo "mainnet already on $chain; skipping."
             echo "should_propose=false" >> $GITHUB_OUTPUT
           fi
+
+      # Fail before reserving the immutable tag or submitting any on-chain
+      # proposal if either artifact differs from export-metadata's outputs.
+      - name: Verify exported metadata digests against export-metadata job
+        if: steps.guard.outputs.should_propose == 'true'
+        env:
+          EXPECTED_WASM_SHA: ${{ needs.export-metadata.outputs.wasm_sha256 }}
+          EXPECTED_CODE_HASH: ${{ needs.export-metadata.outputs.wasm_code_hash }}
+          EXPECTED_V15_SHA: ${{ needs.export-metadata.outputs.metadata_v15_sha256 }}
+          EXPECTED_V16_SHA: ${{ needs.export-metadata.outputs.metadata_v16_sha256 }}
+          EXPECTED_MANIFEST_SHA: ${{ needs.export-metadata.outputs.metadata_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          wasm_sha=$(sha256sum wasm/subtensor.wasm | awk '{print $1}')
+          wasm_code_hash=0x$(python3 -c 'import hashlib,sys; print(hashlib.blake2b(open(sys.argv[1],"rb").read(), digest_size=32).hexdigest())' wasm/subtensor.wasm)
+          [ "$wasm_sha" = "$EXPECTED_WASM_SHA" ] \
+            || { echo "wasm sha256 ($wasm_sha) != export-metadata ($EXPECTED_WASM_SHA)"; exit 1; }
+          [ "$wasm_code_hash" = "$EXPECTED_CODE_HASH" ] \
+            || { echo "wasm code hash ($wasm_code_hash) != export-metadata ($EXPECTED_CODE_HASH)"; exit 1; }
+          [ "$(sha256sum metadata/metadata-v15.scale | awk '{print $1}')" = "$EXPECTED_V15_SHA" ] \
+            || { echo "metadata-v15.scale sha256 mismatch"; exit 1; }
+          [ "$(sha256sum metadata/metadata-v16.scale | awk '{print $1}')" = "$EXPECTED_V16_SHA" ] \
+            || { echo "metadata-v16.scale sha256 mismatch"; exit 1; }
+          [ "$(sha256sum metadata/metadata-manifest.json | awk '{print $1}')" = "$EXPECTED_MANIFEST_SHA" ] \
+            || { echo "metadata-manifest.json sha256 mismatch"; exit 1; }
       - name: Install uv
         if: steps.guard.outputs.should_propose == 'true'
         run: |
@@ -800,6 +915,7 @@ jobs:
             --arg network "finney" \
             --slurpfile pending wasm/pending-release.json \
             --slurpfile digest wasm/subtensor-digest.json \
+            --slurpfile metadata metadata/metadata-manifest.json \
             --slurpfile sudo .github/scripts/deploy/sudo-signatories.json \
             '{
               kind: "runtime-upgrade-proposal",
@@ -817,27 +933,31 @@ jobs:
               wasm_sha256: $digest[0].sha256,
               srtool_rustc: ($digest[0].rustc // null),
               max_weight: {ref_time: 50000000000, proof_size: 0},
+              metadata: $metadata[0].metadata,
               assets: {
                 wasm: ($base + "/subtensor.wasm"),
                 digest: ($base + "/subtensor-digest.json"),
                 call_data: ($base + "/proxy_proxy_blob.hex"),
                 pending_release: ($base + "/pending-release.json"),
-                manifest: ($base + "/upgrade-manifest.json")
+                manifest: ($base + "/upgrade-manifest.json"),
+                metadata_v15: ($base + "/metadata-v15.scale"),
+                metadata_v16: ($base + "/metadata-v16.scale"),
+                metadata_manifest: ($base + "/metadata-manifest.json")
               }
             }' > wasm/upgrade-manifest.json
           cat wasm/upgrade-manifest.json
+          mkdir -p release-bundle
+          cp -- wasm/subtensor.wasm wasm/subtensor-digest.json wasm/proxy_proxy_blob.hex \
+            wasm/pending-release.json wasm/upgrade-manifest.json \
+            metadata/metadata-v15.scale metadata/metadata-v16.scale metadata/metadata-manifest.json \
+            release-bundle/
 
       - name: Upload runtime + call data artifacts
         if: steps.guard.outputs.should_propose == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: mainnet-upgrade-${{ needs.build.outputs.spec_version }}
-          path: |
-            wasm/subtensor.wasm
-            wasm/subtensor-digest.json
-            wasm/proxy_proxy_blob.hex
-            wasm/pending-release.json
-            wasm/upgrade-manifest.json
+          path: release-bundle/
           if-no-files-found: error
           retention-days: 90
 
@@ -854,7 +974,7 @@ jobs:
           tag="v${spec}"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
 
-          commit=$(jq -r '.commit' wasm/pending-release.json)
+          commit=$(jq -r '.commit' release-bundle/pending-release.json)
           tag_json=$(gh api \
             "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")
           tag_type=$(jq -er '.object.type' <<<"$tag_json")
@@ -863,12 +983,14 @@ jobs:
           tag_sha=$(jq -er '.object.sha' <<<"$tag_json")
           [ "$tag_sha" = "$commit" ] \
             || { echo "immutable tag $tag points at $tag_sha, expected $commit"; exit 1; }
-          call_hash=$(jq -r '.proposal.callHash' wasm/pending-release.json)
-          height=$(jq -r '.proposal.blockHeight' wasm/pending-release.json)
-          index=$(jq -r '.proposal.extrinsicIndex' wasm/pending-release.json)
-          ci_address=$(jq -r '.proposal.ciAddress' wasm/pending-release.json)
-          deploy_ms=$(jq -r '.proposal.multisigAddress' wasm/pending-release.json)
-          sha256=$(jq -r '.sha256' wasm/subtensor-digest.json)
+          call_hash=$(jq -r '.proposal.callHash' release-bundle/pending-release.json)
+          height=$(jq -r '.proposal.blockHeight' release-bundle/pending-release.json)
+          index=$(jq -r '.proposal.extrinsicIndex' release-bundle/pending-release.json)
+          ci_address=$(jq -r '.proposal.ciAddress' release-bundle/pending-release.json)
+          deploy_ms=$(jq -r '.proposal.multisigAddress' release-bundle/pending-release.json)
+          sha256=$(jq -r '.sha256' release-bundle/subtensor-digest.json)
+          meta_v15_sha256=$(jq -er '.metadata.v15.sha256' release-bundle/metadata-manifest.json)
+          meta_v16_sha256=$(jq -er '.metadata.v16.sha256' release-bundle/metadata-manifest.json)
 
           cat > release-body.md <<EOF
           ## Proposed runtime upgrade to spec ${spec} (awaiting signatures)
@@ -916,14 +1038,19 @@ jobs:
           | CI key | \`${ci_address}\` |
           | deployment multisig | \`${deploy_ms}\` |
           | wasm sha256 | \`${sha256}\` |
+          | metadata v15 sha256 | \`${meta_v15_sha256}\` |
+          | metadata v16 sha256 | \`${meta_v16_sha256}\` |
           EOF
 
           assets=(
-            wasm/subtensor.wasm
-            wasm/subtensor-digest.json
-            wasm/proxy_proxy_blob.hex
-            wasm/pending-release.json
-            wasm/upgrade-manifest.json
+            release-bundle/subtensor.wasm
+            release-bundle/subtensor-digest.json
+            release-bundle/proxy_proxy_blob.hex
+            release-bundle/pending-release.json
+            release-bundle/upgrade-manifest.json
+            release-bundle/metadata-v15.scale
+            release-bundle/metadata-v16.scale
+            release-bundle/metadata-manifest.json
           )
           if release_json=$(gh api \
               "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null); then
@@ -1035,7 +1162,7 @@ jobs:
   # ------------------------------------------------------------------
   publish-python-on-enactment:
     name: Publish stable Python once mainnet runs this upgrade
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, export-metadata, check-testnet, check-runtime-notes]
     runs-on: [self-hosted, fireactions-turbo-8]
     # PyPI trusted publishing (OIDC). `bittensor` and bittensor-core need a
     # trusted-publisher row for release-train.yml on the mainnet environment.
@@ -1220,7 +1347,7 @@ jobs:
 
   deploy-docs-on-enactment:
     name: Deploy production docs once mainnet runs this upgrade
-    needs: [build, check-testnet, check-runtime-notes]
+    needs: [build, export-metadata, check-testnet, check-runtime-notes]
     runs-on: [self-hosted, fireactions-turbo-8]
     # The production Vercel credentials live in the mainnet environment.
     # deploy-docs.yml can redeploy production manually if this is missed.

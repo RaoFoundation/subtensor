@@ -34,10 +34,41 @@ pre-release** — `v<spec_version>`, tagged at the exact commit being deployed �
 whose page carries the signer instructions and these assets:
 
 - `subtensor.wasm` and `subtensor-digest.json` — CI's deterministic srtool build
+- `metadata-v15.scale` and `metadata-v16.scale` — raw SCALE-encoded
+  `RuntimeMetadataPrefixed` (`MetadataVersioned`, beginning with the 4-byte
+  `meta` magic and version byte `0x0f` / `0x10`) extracted directly by executing
+  `Metadata_metadata_at_version(15)` and `Metadata_metadata_at_version(16)` on
+  the published `subtensor.wasm` and unwrapping `Option<OpaqueMetadata>`
+- `metadata-manifest.json` — machine-readable manifest (`kind:
+  "runtime-metadata-manifest"`) binding `spec_version`, `spec_name`,
+  `impl_version`, `transaction_version`, `commit`, `wasm_sha256`,
+  `wasm_code_hash`, and each exported metadata file's `file`, `version`,
+  `bytes`, and `sha256` checksum
 - `proxy_proxy_blob.hex` — the call data being signed
 - `pending-release.json` — machine-readable proposal record (timepoint etc.)
 - `upgrade-manifest.json` — everything btcli needs (call hash, commit, signer
-  set, asset URLs)
+  set, metadata checksums, asset URLs)
+
+You can reproduce `metadata-v15.scale`, `metadata-v16.scale`, and
+`metadata-manifest.json` locally from any built `subtensor.wasm` inside the
+same hardened, network-disabled container CI uses:
+
+```
+./scripts/metadata-exporter/export.sh \
+  --wasm <path/to/subtensor.wasm> --out-dir <out-dir>
+```
+
+Or directly via the node CLI:
+
+```
+SKIP_WASM_BUILD=1 cargo run --locked -p node-subtensor -- export-wasm-metadata \
+  --wasm <path/to/subtensor.wasm> --out-dir <out-dir>
+```
+
+Before promoting a release, `watch-mainnet-release.yml` independently
+re-exports `metadata-v15.scale` and `metadata-v16.scale` from the finalized
+`subtensor.wasm` inside that isolated container and verifies the archive's
+metadata byte-for-byte against the export.
 
 The **URL of that pre-release page is the one thing signers need**. Once the
 final approval lands and the upgrade executes on chain, the release watcher

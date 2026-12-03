@@ -1,0 +1,34 @@
+# Deny-by-default build context for the isolated metadata exporter image.
+# Prevents credentials (.git, .aws, .local, env files), caches, build outputs,
+# and unrelated directories from ever entering the Docker build context.
+**
+
+# Root workspace manifests, build script, and toolchain/cargo config
+!/Cargo.toml
+!/Cargo.lock
+!/build.rs
+!/rust-toolchain.toml
+!/.cargo/**
+
+# Rust workspace members, chainspecs, and vendored crates required to compile node-subtensor
+!/chain-extensions/**
+!/chainspecs/**
+!/common/**
+!/node/**
+!/pallets/**
+!/precompiles/**
+!/primitives/**
+!/runtime/**
+!/sdk/bittensor-core/**
+!/sdk/bittensor-core-py/**
+!/sdk/bittensor-core-wasm/**
+!/src/**
+!/support/**
+!/vendor/**
+
+# Strip any nested build artifacts, VCS metadata, or environments inside allowed trees
+**/target
+**/.git
+**/.venv
+**/node_modules
+**/__pycache__

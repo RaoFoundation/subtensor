@@ -250,6 +250,7 @@ pub fn run() -> sc_cli::Result<()> {
             let cmd = cmd.clone();
             runner.sync_run(move |_| crate::clone_spec::run(&cmd, skip_history_backfill))
         }
+        Some(Subcommand::ExportWasmMetadata(cmd)) => crate::export_metadata::run(cmd),
         // Start with the initial consensus type asked.
         None => match cli.initial_consensus {
             SupportedConsensusMechanism::Babe => {

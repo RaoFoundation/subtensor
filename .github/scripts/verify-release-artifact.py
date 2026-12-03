@@ -19,6 +19,18 @@ MAX_ARCHIVE_SIZE = 100 * 1024 * 1024
 MAX_JSON_SIZE = 2 * 1024 * 1024
 MAX_WASM_SIZE = 50 * 1024 * 1024
 MAX_CALL_DATA_SIZE = 20 * 1024 * 1024
+MAX_METADATA_SIZE = 16 * 1024 * 1024
+METADATA_MAGIC = b"meta"
+METADATA_MANIFEST = "metadata-manifest.json"
+METADATA_SPECS = (
+    ("v15", 15, "metadata-v15.scale"),
+    ("v16", 16, "metadata-v16.scale"),
+)
+METADATA_ASSET_KEYS = (
+    ("metadata_v15", "metadata-v15.scale"),
+    ("metadata_v16", "metadata-v16.scale"),
+    ("metadata_manifest", METADATA_MANIFEST),
+)
 
 
 class ValidationError(ValueError):
@@ -49,12 +61,124 @@ def _require_equal(actual: object, expected: object, name: str) -> None:
         raise ValidationError(f"{name} is {actual!r}, expected {expected!r}")
 
 
+def _read_regular_file(path: Path, *, max_size: int, name: str) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise ValidationError(f"{name} must be a regular non-symlink file")
+    size = path.stat().st_size
+    if not 0 < size <= max_size:
+        raise ValidationError(f"{name} has an invalid size")
+    return path.read_bytes()
+
+
+def _verify_expected_metadata_dir(
+    expected_dir: Path,
+    *,
+    expected_spec: int,
+    expected_commit: str,
+    wasm_sha256: str,
+    wasm_code_hash: str,
+    metadata_blobs: dict[str, bytes],
+    archive_manifest: dict[str, Any],
+) -> None:
+    """Compare archive metadata byte-for-byte against an isolated WASM export."""
+    if expected_dir.is_symlink() or not expected_dir.is_dir():
+        raise ValidationError(
+            "expected metadata directory must be a non-symlink directory"
+        )
+    ref_manifest = _object(
+        _read_regular_file(
+            expected_dir / METADATA_MANIFEST,
+            max_size=MAX_JSON_SIZE,
+            name=f"expected {METADATA_MANIFEST}",
+        ),
+        f"expected {METADATA_MANIFEST}",
+    )
+    _require_equal(
+        ref_manifest.get("kind"),
+        "runtime-metadata-manifest",
+        "expected metadata manifest kind",
+    )
+    _require_equal(
+        ref_manifest.get("spec_version"),
+        expected_spec,
+        "expected metadata manifest spec_version",
+    )
+    if ref_manifest.get("commit") is not None:
+        _require_equal(
+            ref_manifest.get("commit"),
+            expected_commit,
+            "expected metadata manifest commit",
+        )
+    _require_equal(
+        _hash(
+            str(ref_manifest.get("wasm_sha256", "")),
+            "expected metadata manifest wasm_sha256",
+        ),
+        wasm_sha256,
+        "expected metadata manifest wasm_sha256",
+    )
+    _require_equal(
+        _hash(
+            str(ref_manifest.get("wasm_code_hash", "")),
+            "expected metadata manifest wasm_code_hash",
+        ),
+        wasm_code_hash,
+        "expected metadata manifest wasm_code_hash",
+    )
+    ref_entries = ref_manifest.get("metadata")
+    if not isinstance(ref_entries, dict):
+        raise ValidationError("expected metadata manifest missing 'metadata' object")
+
+    for key, version, filename in METADATA_SPECS:
+        ref_raw = _read_regular_file(
+            expected_dir / filename,
+            max_size=MAX_METADATA_SIZE,
+            name=f"expected {filename}",
+        )
+        if len(ref_raw) <= 5 or ref_raw[:4] != METADATA_MAGIC or ref_raw[4] != version:
+            raise ValidationError(
+                f"expected {filename} does not start with SCALE 'meta' V{version} header"
+            )
+        ref_entry = ref_entries.get(key)
+        if not isinstance(ref_entry, dict):
+            raise ValidationError(f"expected metadata manifest missing {key!r} entry")
+        _require_equal(ref_entry.get("file"), filename, f"expected metadata {key} file")
+        _require_equal(
+            ref_entry.get("version"), version, f"expected metadata {key} version"
+        )
+        _require_equal(
+            ref_entry.get("bytes"), len(ref_raw), f"expected metadata {key} bytes"
+        )
+        ref_sha256 = hashlib.sha256(ref_raw).hexdigest()
+        _require_equal(
+            _hash(str(ref_entry.get("sha256", "")), f"expected metadata {key} sha256"),
+            ref_sha256,
+            f"expected metadata {key} sha256",
+        )
+        if metadata_blobs[filename] != ref_raw:
+            raise ValidationError(
+                f"{filename} does not match independently exported metadata for verified WASM"
+            )
+
+    _require_equal(
+        archive_manifest,
+        ref_manifest,
+        "archive metadata-manifest.json vs isolated WASM export",
+    )
+
+
 def verify_archive(
     archive: Path,
     *,
     expected_spec: int,
     expected_commit: str,
     expected_code_hash: str,
+    require_metadata: bool = False,
+    expected_metadata_dir: Path | None = None,
+    expected_metadata_hashes: dict[str, str] | None = None,
+    expected_metadata_manifest_sha256: str | None = None,
+    defer_metadata_binding: bool = False,
+    extract_verified_wasm: Path | None = None,
 ) -> dict[str, object]:
     """Validate an Actions artifact zip and return its verified identity."""
     if expected_spec < 0:
@@ -63,11 +187,50 @@ def verify_archive(
         raise ValidationError("expected commit must be a lowercase 40-byte Git SHA")
     code_hash = _hash(expected_code_hash, "expected code hash")
 
+    if defer_metadata_binding and (
+        expected_metadata_dir is not None
+        or expected_metadata_hashes is not None
+        or expected_metadata_manifest_sha256 is not None
+    ):
+        raise ValidationError(
+            "defer_metadata_binding cannot be combined with expected metadata bindings"
+        )
+
+    normalized_expected_hashes: dict[str, str] | None = None
+    if expected_metadata_hashes is not None:
+        expected_keys = {key for key, _, _ in METADATA_SPECS}
+        if set(expected_metadata_hashes.keys()) != expected_keys:
+            raise ValidationError(
+                f"expected_metadata_hashes must define exactly {sorted(expected_keys)}"
+            )
+        normalized_expected_hashes = {
+            key: _hash(str(expected_metadata_hashes[key]), f"expected metadata {key} sha256")
+            for key in sorted(expected_keys)
+        }
+
+    normalized_expected_manifest_sha256: str | None = None
+    if expected_metadata_manifest_sha256 is not None:
+        normalized_expected_manifest_sha256 = _hash(
+            expected_metadata_manifest_sha256,
+            "expected metadata manifest sha256",
+        )
+
+    # Explicit expected metadata bindings always require metadata in the archive.
+    if (
+        expected_metadata_dir is not None
+        or normalized_expected_hashes is not None
+        or normalized_expected_manifest_sha256 is not None
+    ):
+        require_metadata = True
+
     try:
         artifact = zipfile.ZipFile(archive)
     except (OSError, zipfile.BadZipFile) as error:
         raise ValidationError("artifact is not a readable zip file") from error
 
+    metadata_manifest: dict[str, Any] | None = None
+    metadata_manifest_bytes: bytes | None = None
+    metadata_blobs: dict[str, bytes] = {}
     with artifact:
         files: dict[str, zipfile.ZipInfo] = {}
         total_size = 0
@@ -120,6 +283,34 @@ def verify_archive(
             artifact.read(files["upgrade-manifest.json"]), "upgrade-manifest.json"
         )
 
+        metadata_members = {
+            METADATA_MANIFEST,
+            *(filename for _, _, filename in METADATA_SPECS),
+        }
+        manifest_assets = manifest.get("assets")
+        has_metadata_assets = isinstance(manifest_assets, dict) and any(
+            key.startswith("metadata_") for key in manifest_assets
+        )
+        has_metadata = (
+            require_metadata
+            or bool(metadata_members & files.keys())
+            or "metadata" in manifest
+            or has_metadata_assets
+        )
+        if has_metadata:
+            missing_meta = sorted(metadata_members - files.keys())
+            if missing_meta:
+                raise ValidationError(
+                    f"artifact is missing metadata files: {', '.join(missing_meta)}"
+                )
+            metadata_manifest_bytes = artifact.read(files[METADATA_MANIFEST])
+            metadata_manifest = _object(metadata_manifest_bytes, METADATA_MANIFEST)
+            for _, _, filename in METADATA_SPECS:
+                info = files[filename]
+                if not 0 < info.file_size <= MAX_METADATA_SIZE:
+                    raise ValidationError(f"{filename} has an invalid size")
+                metadata_blobs[filename] = artifact.read(info)
+
     _require_equal(
         pending.get("expected_spec_version"),
         expected_spec,
@@ -144,12 +335,136 @@ def verify_archive(
         "manifest wasm_sha256",
     )
 
-    return {
+    result: dict[str, object] = {
         "spec_version": expected_spec,
         "commit": expected_commit,
         "code_hash": f"0x{wasm_code_hash}",
         "wasm_sha256": wasm_sha256,
     }
+
+    if metadata_manifest is not None:
+        _require_equal(
+            metadata_manifest.get("kind"),
+            "runtime-metadata-manifest",
+            "metadata manifest kind",
+        )
+        _require_equal(
+            metadata_manifest.get("spec_version"),
+            expected_spec,
+            "metadata manifest spec_version",
+        )
+        _require_equal(
+            metadata_manifest.get("commit"),
+            expected_commit,
+            "metadata manifest commit",
+        )
+        _require_equal(
+            _hash(
+                str(metadata_manifest.get("wasm_sha256", "")),
+                "metadata manifest wasm_sha256",
+            ),
+            wasm_sha256,
+            "metadata manifest wasm_sha256",
+        )
+        _require_equal(
+            _hash(
+                str(metadata_manifest.get("wasm_code_hash", "")),
+                "metadata manifest wasm_code_hash",
+            ),
+            wasm_code_hash,
+            "metadata manifest wasm_code_hash",
+        )
+        entries = metadata_manifest.get("metadata")
+        if not isinstance(entries, dict):
+            raise ValidationError("metadata manifest missing 'metadata' object")
+
+        verified_metadata: dict[str, dict[str, object]] = {}
+        for key, version, filename in METADATA_SPECS:
+            raw = metadata_blobs[filename]
+            if len(raw) <= 5 or raw[:4] != METADATA_MAGIC or raw[4] != version:
+                raise ValidationError(
+                    f"{filename} does not start with SCALE 'meta' V{version} header"
+                )
+            entry = entries.get(key)
+            if not isinstance(entry, dict):
+                raise ValidationError(f"metadata manifest missing {key!r} entry")
+            _require_equal(entry.get("file"), filename, f"metadata {key} file")
+            _require_equal(entry.get("version"), version, f"metadata {key} version")
+            _require_equal(entry.get("bytes"), len(raw), f"metadata {key} bytes")
+            meta_sha256 = hashlib.sha256(raw).hexdigest()
+            _require_equal(
+                _hash(str(entry.get("sha256", "")), f"metadata {key} sha256"),
+                meta_sha256,
+                f"metadata {key} sha256",
+            )
+            verified_metadata[key] = {
+                "file": filename,
+                "version": version,
+                "bytes": len(raw),
+                "sha256": meta_sha256,
+            }
+
+        _require_equal(
+            manifest.get("metadata"),
+            entries,
+            "upgrade manifest metadata",
+        )
+        manifest_assets = manifest.get("assets")
+        if not isinstance(manifest_assets, dict):
+            raise ValidationError("upgrade manifest missing 'assets' object")
+        for asset_key, expected_name in METADATA_ASSET_KEYS:
+            url = manifest_assets.get(asset_key)
+            if not isinstance(url, str) or not url.endswith(f"/{expected_name}"):
+                raise ValidationError(
+                    f"upgrade manifest assets.{asset_key} has unexpected URL {url!r}"
+                )
+
+        # Bind the archive's metadata bytes to an independent isolated export
+        # from the verified WASM. Fail closed if no independent binding was
+        # supplied (unless explicitly deferred for candidate selection only).
+        bound = False
+        if expected_metadata_dir is not None:
+            _verify_expected_metadata_dir(
+                expected_metadata_dir,
+                expected_spec=expected_spec,
+                expected_commit=expected_commit,
+                wasm_sha256=wasm_sha256,
+                wasm_code_hash=wasm_code_hash,
+                metadata_blobs=metadata_blobs,
+                archive_manifest=metadata_manifest,
+            )
+            bound = True
+        if normalized_expected_hashes is not None:
+            for key, _, _ in METADATA_SPECS:
+                _require_equal(
+                    verified_metadata[key]["sha256"],
+                    normalized_expected_hashes[key],
+                    f"verified metadata {key} sha256",
+                )
+            bound = True
+        if normalized_expected_manifest_sha256 is not None:
+            assert metadata_manifest_bytes is not None
+            _require_equal(
+                hashlib.sha256(metadata_manifest_bytes).hexdigest(),
+                normalized_expected_manifest_sha256,
+                "verified metadata-manifest.json sha256",
+            )
+        if not bound and not defer_metadata_binding:
+            raise ValidationError(
+                "archive contains metadata that is not bound to the verified runtime; "
+                "supply --expected-metadata-dir or --expected-v15-sha256/--expected-v16-sha256"
+            )
+
+        result["metadata"] = verified_metadata
+        result["metadata_bound"] = bound
+
+    if extract_verified_wasm is not None:
+        if extract_verified_wasm.is_symlink():
+            raise ValidationError("extract_verified_wasm target must not be a symlink")
+        extract_verified_wasm.parent.mkdir(parents=True, exist_ok=True)
+        extract_verified_wasm.write_bytes(wasm)
+
+    return result
 
 
 def main() -> int:
@@ -158,13 +473,69 @@ def main() -> int:
     parser.add_argument("--spec", type=int, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--code-hash", required=True)
+    parser.add_argument("--require-metadata", action="store_true")
+    parser.add_argument(
+        "--expected-metadata-dir",
+        type=Path,
+        default=None,
+        help="Directory containing metadata independently exported from the verified WASM.",
+    )
+    parser.add_argument(
+        "--expected-v15-sha256",
+        default=None,
+        help="Expected SHA-256 of metadata-v15.scale from an isolated WASM export.",
+    )
+    parser.add_argument(
+        "--expected-v16-sha256",
+        default=None,
+        help="Expected SHA-256 of metadata-v16.scale from an isolated WASM export.",
+    )
+    parser.add_argument(
+        "--expected-manifest-sha256",
+        default=None,
+        help="Expected SHA-256 of metadata-manifest.json from an isolated WASM export.",
+    )
+    parser.add_argument(
+        "--defer-metadata-binding",
+        action="store_true",
+        help=(
+            "Candidate-selection only: validate archive structure before an isolated "
+            "export binds metadata to the finalized WASM. Never use for publication."
+        ),
+    )
+    parser.add_argument(
+        "--extract-verified-wasm",
+        type=Path,
+        default=None,
+        help="Write the verified subtensor.wasm bytes to this path after validation succeeds.",
+    )
     arguments = parser.parse_args()
+
+    expected_hashes: dict[str, str] | None = None
+    if arguments.expected_v15_sha256 is not None or arguments.expected_v16_sha256 is not None:
+        if arguments.expected_v15_sha256 is None or arguments.expected_v16_sha256 is None:
+            print(
+                "invalid release artifact: --expected-v15-sha256 and --expected-v16-sha256 must be supplied together",
+                file=sys.stderr,
+            )
+            return 1
+        expected_hashes = {
+            "v15": arguments.expected_v15_sha256,
+            "v16": arguments.expected_v16_sha256,
+        }
+
     try:
         result = verify_archive(
             arguments.archive,
             expected_spec=arguments.spec,
             expected_commit=arguments.commit,
             expected_code_hash=arguments.code_hash,
+            require_metadata=arguments.require_metadata,
+            expected_metadata_dir=arguments.expected_metadata_dir,
+            expected_metadata_hashes=expected_hashes,
+            expected_metadata_manifest_sha256=arguments.expected_manifest_sha256,
+            defer_metadata_binding=arguments.defer_metadata_binding,
+            extract_verified_wasm=arguments.extract_verified_wasm,
         )
     except ValidationError as error:
         print(f"invalid release artifact: {error}", file=sys.stderr)

@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""Unit tests for .github/scripts/verify-release-artifact.py."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve().parent / "verify-release-artifact.py"
+SPEC = importlib.util.spec_from_file_location("verify_release_artifact", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+
+COMMIT = "850f2755bb05a3851f948489f0ab27b0645cebce"
+SPEC_VERSION = 499
+WASM = b"\x00asm\x01\x00\x00\x00subtensor-test-wasm"
+WASM_SHA256 = hashlib.sha256(WASM).hexdigest()
+WASM_CODE_HASH = f"0x{hashlib.blake2b(WASM, digest_size=32).hexdigest()}"
+META_V15 = b"meta\x0f\x01\x02\x03v15-metadata"
+META_V16 = b"meta\x10\x01\x02\x03v16-metadata"
+META_V15_SHA256 = hashlib.sha256(META_V15).hexdigest()
+META_V16_SHA256 = hashlib.sha256(META_V16).hexdigest()
+
+
+def _make_metadata_entries(
+    v15: bytes = META_V15, v16: bytes = META_V16
+) -> dict[str, dict[str, object]]:
+    return {
+        "v15": {
+            "file": "metadata-v15.scale",
+            "version": 15,
+            "bytes": len(v15),
+            "sha256": hashlib.sha256(v15).hexdigest(),
+        },
+        "v16": {
+            "file": "metadata-v16.scale",
+            "version": 16,
+            "bytes": len(v16),
+            "sha256": hashlib.sha256(v16).hexdigest(),
+        },
+    }
+
+
+def _make_metadata_manifest(
+    v15: bytes = META_V15,
+    v16: bytes = META_V16,
+    *,
+    spec_version: int = SPEC_VERSION,
+    commit: str = COMMIT,
+    wasm_sha256: str = WASM_SHA256,
+    wasm_code_hash: str = WASM_CODE_HASH,
+) -> dict[str, object]:
+    return {
+        "kind": "runtime-metadata-manifest",
+        "spec_version": spec_version,
+        "spec_name": "node-subtensor",
+        "impl_version": 1,
+        "transaction_version": 1,
+        "commit": commit,
+        "wasm_sha256": wasm_sha256,
+        "wasm_code_hash": wasm_code_hash,
+        "metadata": _make_metadata_entries(v15, v16),
+    }
+
+
+def _write_expected_metadata_dir(
+    directory: Path,
+    *,
+    v15: bytes = META_V15,
+    v16: bytes = META_V16,
+    manifest_mutator=None,
+) -> Path:
+    out = directory / "expected-metadata"
+    out.mkdir(parents=True, exist_ok=True)
+    meta_manifest = _make_metadata_manifest(v15, v16)
+    if manifest_mutator is not None:
+        manifest_mutator(meta_manifest)
+    (out / "metadata-v15.scale").write_bytes(v15)
+    (out / "metadata-v16.scale").write_bytes(v16)
+    (out / "metadata-manifest.json").write_text(json.dumps(meta_manifest))
+    return out
+
+
+def _write_archive(
+    directory: Path,
+    *,
+    include_metadata: bool = True,
+    v15: bytes = META_V15,
+    v16: bytes = META_V16,
+    overrides: dict[str, bytes | None] | None = None,
+    manifest_mutator=None,
+    meta_manifest_mutator=None,
+) -> Path:
+    entries = _make_metadata_entries(v15, v16)
+    base = f"https://github.com/RaoFoundation/subtensor/releases/download/v{SPEC_VERSION}"
+    manifest: dict[str, object] = {
+        "kind": "runtime-upgrade-proposal",
+        "spec_version": SPEC_VERSION,
+        "commit": COMMIT,
+        "wasm_sha256": WASM_SHA256,
+        "assets": {
+            "wasm": f"{base}/subtensor.wasm",
+            "digest": f"{base}/subtensor-digest.json",
+            "call_data": f"{base}/proxy_proxy_blob.hex",
+            "pending_release": f"{base}/pending-release.json",
+            "manifest": f"{base}/upgrade-manifest.json",
+        },
+    }
+    if include_metadata:
+        manifest["metadata"] = entries
+        assert isinstance(manifest["assets"], dict)
+        manifest["assets"].update(
+            {
+                "metadata_v15": f"{base}/metadata-v15.scale",
+                "metadata_v16": f"{base}/metadata-v16.scale",
+                "metadata_manifest": f"{base}/metadata-manifest.json",
+            }
+        )
+    if manifest_mutator is not None:
+        manifest_mutator(manifest)
+
+    meta_manifest = _make_metadata_manifest(v15, v16)
+    if meta_manifest_mutator is not None:
+        meta_manifest_mutator(meta_manifest)
+
+    members: dict[str, bytes] = {
+        "subtensor.wasm": WASM,
+        "subtensor-digest.json": json.dumps({"sha256": WASM_SHA256}).encode(),
+        "proxy_proxy_blob.hex": b"0xdeadbeef",
+        "pending-release.json": json.dumps(
+            {"commit": COMMIT, "expected_spec_version": SPEC_VERSION}
+        ).encode(),
+        "upgrade-manifest.json": json.dumps(manifest).encode(),
+    }
+    if include_metadata:
+        members["metadata-v15.scale"] = v15
+        members["metadata-v16.scale"] = v16
+        members["metadata-manifest.json"] = json.dumps(meta_manifest).encode()
+
+    if overrides:
+        for name, payload in overrides.items():
+            if payload is None:
+                members.pop(name, None)
+            else:
+                members[name] = payload
+
+    archive = directory / "artifact.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name, payload in members.items():
+            zf.writestr(name, payload)
+    return archive
+
+
+class VerifyReleaseArtifactTests(unittest.TestCase):
+    def test_accepts_valid_archive_bound_by_expected_metadata_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(root, include_metadata=True)
+            expected_dir = _write_expected_metadata_dir(root)
+            result = MODULE.verify_archive(
+                archive,
+                expected_spec=SPEC_VERSION,
+                expected_commit=COMMIT,
+                expected_code_hash=WASM_CODE_HASH,
+                require_metadata=True,
+                expected_metadata_dir=expected_dir,
+            )
+            self.assertEqual(result["spec_version"], SPEC_VERSION)
+            self.assertEqual(result["commit"], COMMIT)
+            self.assertEqual(result["code_hash"], WASM_CODE_HASH)
+            self.assertEqual(result["wasm_sha256"], WASM_SHA256)
+            self.assertEqual(result["metadata"], _make_metadata_entries())
+            self.assertTrue(result["metadata_bound"])
+
+    def test_accepts_valid_archive_bound_by_expected_metadata_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = _write_archive(Path(tmp), include_metadata=True)
+            result = MODULE.verify_archive(
+                archive,
+                expected_spec=SPEC_VERSION,
+                expected_commit=COMMIT,
+                expected_code_hash=WASM_CODE_HASH,
+                expected_metadata_hashes={
+                    "v15": META_V15_SHA256,
+                    "v16": META_V16_SHA256,
+                },
+            )
+            self.assertEqual(result["metadata"], _make_metadata_entries())
+            self.assertTrue(result["metadata_bound"])
+
+    def test_fails_closed_when_archive_metadata_has_no_independent_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = _write_archive(Path(tmp), include_metadata=True)
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                )
+
+    def test_rejects_self_consistent_substituted_metadata_for_real_wasm(self) -> None:
+        """Keep the genuine WASM but swap metadata + all self-referential hashes."""
+        poisoned_v15 = b"meta\x0f\x99\x99poisoned-v15-metadata"
+        poisoned_v16 = b"meta\x10\x99\x99poisoned-v16-metadata"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(
+                root, include_metadata=True, v15=poisoned_v15, v16=poisoned_v16
+            )
+            expected_dir = _write_expected_metadata_dir(root)
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_dir=expected_dir,
+                )
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_hashes={
+                        "v15": META_V15_SHA256,
+                        "v16": META_V16_SHA256,
+                    },
+                )
+
+    def test_rejects_expected_metadata_dir_with_wrong_wasm_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(root, include_metadata=True)
+            bad_dir = _write_expected_metadata_dir(
+                root,
+                manifest_mutator=lambda m: m.update({"wasm_code_hash": "0x" + "0" * 64}),
+            )
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_dir=bad_dir,
+                )
+
+    def test_accepts_legacy_archive_without_metadata_unless_required_or_bound(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(root, include_metadata=False)
+            result = MODULE.verify_archive(
+                archive,
+                expected_spec=SPEC_VERSION,
+                expected_commit=COMMIT,
+                expected_code_hash=WASM_CODE_HASH,
+            )
+            self.assertNotIn("metadata", result)
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    require_metadata=True,
+                )
+            expected_dir = _write_expected_metadata_dir(root)
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_dir=expected_dir,
+                )
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_hashes={
+                        "v15": META_V15_SHA256,
+                        "v16": META_V16_SHA256,
+                    },
+                )
+
+    def test_defer_metadata_binding_allows_candidate_lookup_and_rejects_conflict(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(root, include_metadata=True)
+            result = MODULE.verify_archive(
+                archive,
+                expected_spec=SPEC_VERSION,
+                expected_commit=COMMIT,
+                expected_code_hash=WASM_CODE_HASH,
+                defer_metadata_binding=True,
+            )
+            self.assertFalse(result["metadata_bound"])
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_hashes={
+                        "v15": META_V15_SHA256,
+                        "v16": META_V16_SHA256,
+                    },
+                    defer_metadata_binding=True,
+                )
+
+    def test_rejects_partial_expected_metadata_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = _write_archive(Path(tmp), include_metadata=True)
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_hashes={"v15": META_V15_SHA256},
+                )
+
+    def test_rejects_missing_metadata_member_when_partially_present(self) -> None:
+        for dropped in (
+            "metadata-v15.scale",
+            "metadata-v16.scale",
+            "metadata-manifest.json",
+        ):
+            with self.subTest(dropped=dropped), tempfile.TemporaryDirectory() as tmp:
+                archive = _write_archive(
+                    Path(tmp), include_metadata=True, overrides={dropped: None}
+                )
+                with self.assertRaises(MODULE.ValidationError):
+                    MODULE.verify_archive(
+                        archive,
+                        expected_spec=SPEC_VERSION,
+                        expected_commit=COMMIT,
+                        expected_code_hash=WASM_CODE_HASH,
+                        defer_metadata_binding=True,
+                    )
+
+    def test_rejects_tampered_metadata_bytes_or_wrong_version_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_hash = _write_archive(
+                Path(tmp),
+                include_metadata=True,
+                overrides={"metadata-v15.scale": b"meta\x0f\xffcorrupted"},
+            )
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    bad_hash,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    defer_metadata_binding=True,
+                )
+
+        wrong_ver = b"meta\x0e\x01\x02\x03v14-not-v15"
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = _write_archive(
+                Path(tmp),
+                include_metadata=True,
+                overrides={"metadata-v15.scale": wrong_ver},
+                manifest_mutator=lambda m: m["metadata"]["v15"].update(
+                    {
+                        "bytes": len(wrong_ver),
+                        "sha256": hashlib.sha256(wrong_ver).hexdigest(),
+                    }
+                ),
+                meta_manifest_mutator=lambda m: m["metadata"]["v15"].update(
+                    {
+                        "bytes": len(wrong_ver),
+                        "sha256": hashlib.sha256(wrong_ver).hexdigest(),
+                    }
+                ),
+            )
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    defer_metadata_binding=True,
+                )
+
+    def test_rejects_mismatched_metadata_manifest_or_upgrade_manifest_identity(
+        self,
+    ) -> None:
+        mutations = [
+            lambda m: m.update({"spec_version": SPEC_VERSION + 1}),
+            lambda m: m.update({"commit": "0" * 40}),
+            lambda m: m.update({"wasm_sha256": "0" * 64}),
+            lambda m: m.update({"wasm_code_hash": "0x" + "0" * 64}),
+            lambda m: m.update({"kind": "wrong-kind"}),
+        ]
+        for idx, mutator in enumerate(mutations):
+            with self.subTest(case=idx), tempfile.TemporaryDirectory() as tmp:
+                archive = _write_archive(
+                    Path(tmp), include_metadata=True, meta_manifest_mutator=mutator
+                )
+                with self.assertRaises(MODULE.ValidationError):
+                    MODULE.verify_archive(
+                        archive,
+                        expected_spec=SPEC_VERSION,
+                        expected_commit=COMMIT,
+                        expected_code_hash=WASM_CODE_HASH,
+                        defer_metadata_binding=True,
+                    )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = _write_archive(
+                Path(tmp),
+                include_metadata=True,
+                manifest_mutator=lambda m: m["metadata"]["v16"].update(
+                    {"sha256": "0" * 64}
+                ),
+            )
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    defer_metadata_binding=True,
+                )
+
+    def test_extract_verified_wasm_writes_only_on_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(root, include_metadata=True)
+            out_wasm = root / "extracted" / "subtensor.wasm"
+            MODULE.verify_archive(
+                archive,
+                expected_spec=SPEC_VERSION,
+                expected_commit=COMMIT,
+                expected_code_hash=WASM_CODE_HASH,
+                defer_metadata_binding=True,
+                extract_verified_wasm=out_wasm,
+            )
+            self.assertEqual(out_wasm.read_bytes(), WASM)
+
+            failed_wasm = root / "failed" / "subtensor.wasm"
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash="0x" + "0" * 64,
+                    defer_metadata_binding=True,
+                    extract_verified_wasm=failed_wasm,
+                )
+            self.assertFalse(failed_wasm.exists())
+
+    def test_binds_metadata_manifest_fields_and_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(
+                root,
+                include_metadata=True,
+                meta_manifest_mutator=lambda m: m.update({"spec_name": "spoofed-runtime"}),
+            )
+            expected_dir = _write_expected_metadata_dir(root)
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_dir=expected_dir,
+                )
+
+            good_archive = _write_archive(root, include_metadata=True)
+            manifest_sha = hashlib.sha256(
+                json.dumps(_make_metadata_manifest()).encode()
+            ).hexdigest()
+            result = MODULE.verify_archive(
+                good_archive,
+                expected_spec=SPEC_VERSION,
+                expected_commit=COMMIT,
+                expected_code_hash=WASM_CODE_HASH,
+                expected_metadata_hashes={
+                    "v15": META_V15_SHA256,
+                    "v16": META_V16_SHA256,
+                },
+                expected_metadata_manifest_sha256=manifest_sha,
+            )
+            self.assertTrue(result["metadata_bound"])
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    good_archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_metadata_hashes={
+                        "v15": META_V15_SHA256,
+                        "v16": META_V16_SHA256,
+                    },
+                    expected_metadata_manifest_sha256="0" * 64,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
