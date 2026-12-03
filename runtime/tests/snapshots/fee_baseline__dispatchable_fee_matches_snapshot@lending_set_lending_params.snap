@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: lending_set_lending_params
 expression: fee
 ---
-101429
+76239

@@ -196,10 +196,10 @@ pub struct WorkBudgets {
 
 impl Default for WorkBudgets {
     /// The launch budgets, from the benchmarks, each at its worst. 32 charges take about
-    /// 104 ms: each one on a subnet of its own, a short that defaults, an overdue short
+    /// 93 ms: each one on a subnet of its own, a short that defaults, an overdue short
     /// that is charged and then closed, or a long with its search at its limit. 16 expiries
-    /// take about 92 ms: each one a long on a subnet of its own (16 shorts take about
-    /// 49 ms). The settlement of a dissolved subnet has no
+    /// take about 84 ms: each one a long on a subnet of its own (16 shorts take about
+    /// 45 ms). The settlement of a dissolved subnet has no
     /// budget: it runs whole in one block.
     fn default() -> Self {
         Self {
