@@ -722,8 +722,9 @@ pub mod pallet {
         /// A basket was rebalanced: `moved` TAO of stake went from validators above
         /// their targets to validators below.
         BasketRebalanced { basket: BasketId, moved: TaoBalance },
-        /// What a basket's stake earned at `validator` was claimed: `tao` was staked
-        /// there, and enters the basket's index over one basket period.
+        /// What a basket's stake earned at `validator` was claimed. The basket holds
+        /// `tao` more: staked there, or in the basket's account if the validator is not
+        /// in the basket's list. It enters the basket's index over one basket period.
         BasketHarvested {
             basket: BasketId,
             validator: T::AccountId,
