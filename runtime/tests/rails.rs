@@ -7,13 +7,17 @@
 #![allow(clippy::indexing_slicing)]
 
 use fp_evm::Context;
-use frame_support::{BoundedVec, assert_noop, assert_ok, traits::PalletInfoAccess};
+use frame_support::{
+    BoundedVec, assert_noop, assert_ok,
+    dispatch::{DispatchClass, GetDispatchInfo},
+    traits::PalletInfoAccess,
+};
 use node_subtensor_runtime::{
     Balances, BuildStorage, CanonicalPool, EXISTENTIAL_DEPOSIT, Rails, Runtime, RuntimeEvent,
     RuntimeGenesisConfig, RuntimeOrigin, SubtensorModule, System, Tusd,
 };
-use pallet_evm::{AddressMapping, PrecompileSet};
-use pallet_rails::{Constituent, Destination, Message, Order, SpokeAsset};
+use pallet_evm::{AddressMapping, GasWeightMapping, PrecompileSet};
+use pallet_rails::{Constituent, Destination, Message, Order, SpokeAsset, WeightInfo};
 use precompile_utils::{
     prelude::UnboundedBytes, solidity::encode_with_selector, testing::MockHandle,
 };
@@ -24,7 +28,9 @@ use subtensor_precompiles::{PrecompileExt, Precompiles, RailsPrecompile, rails_w
 use subtensor_runtime_common::rails::RailsStaking;
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance,
-    rails::{ChainLimits, OriginChain, Payer, SpenderKind, StableAsset},
+    rails::{
+        BASKET_MAX_STAKING_HOTKEYS, ChainLimits, OriginChain, Payer, SpenderKind, StableAsset,
+    },
 };
 use subtensor_swap_interface::SwapHandler;
 
@@ -871,6 +877,67 @@ fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() 
         assert_ok!(Rails::do_try_state());
         assert_ok!(CanonicalPool::do_try_state());
         assert_ok!(Tusd::do_try_state());
+    });
+}
+
+/// A call that declares more weight than one extrinsic may have never enters a block. The
+/// calls of a basket declare what their unstakes read of the list of the hotkeys that the
+/// basket's account stakes at, and a harvest declares the claim of the staking pallet on
+/// top. This holds them to the limits of a block at their worst: the longest list that
+/// the account can come to have, and the largest fund that one claim may handle.
+#[test]
+fn the_heaviest_calls_of_a_basket_fit_in_a_block() {
+    rails_ext().execute_with(|| {
+        let most = <Runtime as frame_system::Config>::BlockWeights::get()
+            .get(DispatchClass::Normal)
+            .max_extrinsic
+            .expect("an extrinsic has a largest weight");
+        let validators: Vec<AccountId> = (0..8).map(|index| root_validator(0xD0 + index)).collect();
+        open_basket(&validators);
+        let vault = Rails::basket_account(BASKET);
+        let longest: Vec<AccountId> = (0..BASKET_MAX_STAKING_HOTKEYS)
+            .map(|place| AccountId::from([place as u8 + 1; 32]))
+            .collect();
+        pallet_subtensor::StakingHotkeys::<Runtime>::insert(&vault, longest);
+
+        // A harvest at a validator whose fund is as large as one claim may handle.
+        let heaviest_harvest = <Runtime as pallet_rails::Config>::WeightInfo::harvest_basket()
+            .saturating_add(SubtensorModule::root_claim_hotkey_declared_weight())
+            .saturating_add(Rails::sweep_weight_bound());
+        assert!(heaviest_harvest.all_lte(most), "{heaviest_harvest:?}");
+        let harvest = pallet_rails::Call::<Runtime>::harvest_basket {
+            basket: BASKET,
+            validator: validators[0].clone(),
+        };
+        assert!(
+            harvest
+                .get_dispatch_info()
+                .call_weight
+                .all_lte(heaviest_harvest)
+        );
+
+        // A rebalance, with the most unstakes that one can do.
+        let rebalance = pallet_rails::Call::<Runtime>::rebalance_basket { basket: BASKET }
+            .get_dispatch_info()
+            .call_weight;
+        assert!(rebalance.all_lte(most), "{rebalance:?}");
+
+        // A sale. The gateway delivers it through the EVM: it takes less than a quarter
+        // of the gas of a block.
+        let sale = pallet_rails::Call::<Runtime>::execute {
+            domain: BASE,
+            sender: portal(),
+            order: Order {
+                source: SpokeAsset::Basket(BASKET),
+                ..order(0, UNIT, Destination::Stable { to: wallet() })
+            },
+        }
+        .get_dispatch_info()
+        .call_weight;
+        assert!(sale.all_lte(most), "{sale:?}");
+        let gas = <Runtime as pallet_evm::Config>::GasWeightMapping::weight_to_gas(sale);
+        let block_gas = <Runtime as pallet_evm::Config>::BlockGasLimit::get().low_u64();
+        assert!(gas < block_gas / 4, "{gas}");
     });
 }
 
