@@ -52,11 +52,28 @@ def _hash(value: str, name: str) -> str:
     return match.group(1)
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]], name: str) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValidationError(f"{name} contains duplicate JSON key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _reject_json_constant(token: str, name: str) -> Any:
+    raise ValidationError(f"{name} contains non-standard JSON constant {token!r}")
+
+
 def _object(data: bytes, name: str) -> dict[str, Any]:
     if len(data) > MAX_JSON_SIZE:
         raise ValidationError(f"{name} is unexpectedly large")
     try:
-        value = json.loads(data)
+        value = json.loads(
+            data,
+            object_pairs_hook=lambda pairs: _no_duplicate_keys(pairs, name),
+            parse_constant=lambda token: _reject_json_constant(token, name),
+        )
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValidationError(f"{name} is not valid JSON") from error
     if not isinstance(value, dict):
@@ -65,7 +82,7 @@ def _object(data: bytes, name: str) -> dict[str, Any]:
 
 
 def _require_equal(actual: object, expected: object, name: str) -> None:
-    if actual != expected:
+    if type(actual) is not type(expected) or actual != expected:
         raise ValidationError(f"{name} is {actual!r}, expected {expected!r}")
 
 

@@ -596,6 +596,71 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_metadata_manifest_sha256="0" * 64,
                 )
 
+    def test_rejects_duplicate_json_keys_at_any_nesting_level(self) -> None:
+        base = f"https://github.com/{REPO}/releases/download/v{SPEC_VERSION}"
+        entries_json = json.dumps(_make_metadata_entries())
+        dup_nested_assets = (
+            "{"
+            '"kind":"runtime-upgrade-proposal",'
+            f'"repo":"{REPO}",'
+            f'"tag":"v{SPEC_VERSION}",'
+            f'"spec_version":{SPEC_VERSION},'
+            f'"commit":"{COMMIT}",'
+            f'"wasm_sha256":"{WASM_SHA256}",'
+            f'"metadata":{entries_json},'
+            '"assets":{'
+            f'"wasm":"{base}/subtensor.wasm",'
+            f'"digest":"{base}/subtensor-digest.json",'
+            f'"call_data":"{base}/proxy_proxy_blob.hex",'
+            f'"pending_release":"{base}/pending-release.json",'
+            f'"manifest":"{base}/upgrade-manifest.json",'
+            '"metadata_v15":"https://attacker.example/evil/metadata-v15.scale",'
+            f'"metadata_v15":"{base}/metadata-v15.scale",'
+            f'"metadata_v16":"{base}/metadata-v16.scale",'
+            f'"metadata_manifest":"{base}/metadata-manifest.json"'
+            "}"
+            "}"
+        ).encode()
+        dup_top_level = (
+            "{"
+            '"repo":"evil/subtensor",'
+            f'"repo":"{REPO}",'
+            f'"tag":"v{SPEC_VERSION}",'
+            f'"spec_version":{SPEC_VERSION},'
+            f'"commit":"{COMMIT}",'
+            f'"wasm_sha256":"{WASM_SHA256}",'
+            f'"metadata":{entries_json},'
+            '"assets":{'
+            f'"metadata_v15":"{base}/metadata-v15.scale",'
+            f'"metadata_v16":"{base}/metadata-v16.scale",'
+            f'"metadata_manifest":"{base}/metadata-manifest.json"'
+            "}"
+            "}"
+        ).encode()
+        for label, payload in (
+            ("nested_assets", dup_nested_assets),
+            ("top_level", dup_top_level),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = _write_archive(
+                    root,
+                    include_metadata=True,
+                    overrides={"upgrade-manifest.json": payload},
+                )
+                expected_dir = _write_expected_metadata_dir(root)
+                with self.assertRaisesRegex(
+                    MODULE.ValidationError, "duplicate JSON key"
+                ):
+                    MODULE.verify_archive(
+                        archive,
+                        expected_spec=SPEC_VERSION,
+                        expected_commit=COMMIT,
+                        expected_code_hash=WASM_CODE_HASH,
+                        expected_repo=REPO,
+                        expected_metadata_dir=expected_dir,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
