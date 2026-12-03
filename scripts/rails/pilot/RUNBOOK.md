@@ -228,7 +228,7 @@ On your machine:
 cd ~/subtensor && scripts/rails/pilot/pilot.sh smoke --key-file ~/rails-pilot/funded.key
 ```
 
-It sends five orders, and checks on both chains what each one did:
+It does five steps, and checks on both chains what each order did:
 
 | Step | What moves | What you see |
 | --- | --- | --- |
