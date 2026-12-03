@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 499,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v499-upgrade/page.tsx",
+  "public_path": "/releases/v499-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V499 raises the runtime spec version from 498 to 499 and keeps transaction version 2. Relative to V498 there are no new runtime calls, storage migrations, or parameter changes yet. Refresh runtime metadata and rebuild signing payloads after activation. Regenerate and review pending root parameter proposals before approving."
+}

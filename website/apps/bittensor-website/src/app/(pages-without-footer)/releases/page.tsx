@@ -23,6 +23,15 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v499',
+    date: 'Proposed',
+    title: 'Runtime and Python SDK',
+    summary:
+      'Raises the runtime spec to 499 and bumps Python SDK 11.3.9 and bittensor-core 0.1.16 ' +
+      'for the V499 release branch.',
+    href: '/releases/v499-upgrade',
+  },
+  {
     tag: 'v498',
     date: 'Proposed',
     title: 'Transferable Gamma, Gamma EVM Precompile, and Subnet Services',

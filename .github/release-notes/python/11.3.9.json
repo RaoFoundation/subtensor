@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.9"},
+    {"name": "bittensor-core", "version": "0.1.16"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v499-upgrade/page.tsx",
+  "public_path": "/releases/v499-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.9 and bittensor-core 0.1.16 prepare the paired Python SDK release for runtime spec 499."
+}
