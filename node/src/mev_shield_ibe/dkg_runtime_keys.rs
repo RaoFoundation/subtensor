@@ -23,24 +23,23 @@ pub const BABE_KEY_TYPE: KeyTypeId = KeyTypeId(*b"babe");
 /// during a still-active DKG round.
 pub fn load_or_generate_x25519_secret(path: impl AsRef<Path>) -> Result<[u8; 32], String> {
     let path = path.as_ref();
-    if let Ok(bytes) = fs::read(path) {
+    if let Ok(mut bytes) = fs::read(path) {
         if bytes.len() == 32 {
             let mut out = [0u8; 32];
             out.copy_from_slice(&bytes);
+            super::crypto::zeroize_bytes(&mut bytes);
             return Ok(out);
         }
+        super::crypto::zeroize_bytes(&mut bytes);
         return Err(format!(
             "invalid X25519 secret length in {}",
             path.display()
         ));
     }
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create DKG key directory: {e}"))?;
-    }
     let mut out = [0u8; 32];
     OsRng.fill_bytes(&mut out);
-    fs::write(path, out).map_err(|e| format!("write X25519 DKG secret: {e}"))?;
+    super::dkg::ProductionDkgKeySource::atomic_write_with_mode(path, &out, true)?;
     Ok(out)
 }
 

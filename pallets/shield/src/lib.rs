@@ -34,11 +34,11 @@ use sp_runtime::{
     },
 };
 use stp_mev_shield_ibe::{
-    BoundedDkgPublicShareAtoms, BoundedIdentityKey, BoundedMasterPublicKey,
+    BoundedDkgPublicShareAtoms, BoundedMasterPublicKey, COMPRESSED_MASTER_PUBLIC_KEY_LEN,
     IBE_BLOCK_DECRYPTION_KEYS_ENGINE_ID, IbeBlockDecryptionKeyPreRuntimeDigestData,
-    IbeBlockDecryptionKeyShareBundleV1, IbeBlockDecryptionKeyV1, IbeEncryptedExtrinsicV1,
-    IbeEpochPublicKey, IbePendingIdentity, KEY_ID_LEN, MEV_SHIELD_IBE_VERSION,
-    block_key_storage_key,
+    IbeBlockDecryptionKeyV1, IbeEncryptedExtrinsicV1, IbeEpochPublicKey, IbePendingIdentity,
+    KEY_ID_LEN, MAX_DKG_AUTHORITIES, MEV_SHIELD_IBE_VERSION, block_key_storage_key,
+    ceil_two_thirds, expected_dkg_atom_weights, threshold_atoms_for_active_stake,
 };
 use stp_shield::{
     INHERENT_IDENTIFIER, InherentType, LOG_TARGET, MLKEM768_ENC_KEY_LEN, ShieldEncKey,
@@ -99,6 +99,13 @@ pub const CONDITIONAL_IBE_EVAL_WEIGHT_REF_TIME: u64 = 1_000_000;
 pub const CONDITIONAL_IBE_STORAGE_RENT_WEIGHT_PER_BYTE_BLOCK: u64 = 128;
 /// Per-block committee compensation premium reserved by conditional entries.
 pub const CONDITIONAL_IBE_COMMITTEE_PREMIUM_WEIGHT_REF_TIME: u64 = 5_000_000;
+/// Conservative verification weight per BLS12-381 pairing check during pre-runtime digest import.
+pub const IBE_PAIRING_VERIFY_WEIGHT_REF_TIME: u64 = 10_000_000;
+/// Conservative decryption weight per threshold-IBE ciphertext in on_initialize.
+pub const IBE_DECRYPT_WEIGHT_REF_TIME: u64 = 10_000_000;
+/// Maximum number of blocks a fired conditional entry with a missing key may block
+/// plaintext non-operational transactions before plaintext liveness resumes.
+pub const MAX_CONDITIONAL_PREEMPTION_GRACE_BLOCKS: u64 = 4;
 
 pub trait IbeDkgAuthorityProvider {
     fn authorities_for_epoch(epoch: u64) -> Vec<DkgAuthorityInfo>;
@@ -205,7 +212,12 @@ impl<InnerExtrinsic> IbeEncryptedTxDecryptor<InnerExtrinsic> for () {
 
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub struct IbeAppliedExtrinsic {
+    /// Total execution weight counted against `OnInitializeWeight`.
     pub consumed_weight: Weight,
+    /// Portion of `consumed_weight` not already recorded in `frame_system::BlockWeight`
+    /// by the inner extrinsic's own `CheckWeight` extension. Returning only this portion
+    /// from `on_initialize` prevents double-counting signed inner extrinsics in `BlockWeight`.
+    pub unaccounted_weight: Weight,
     pub success: bool,
 }
 
@@ -231,32 +243,29 @@ impl<AccountId, InnerExtrinsic> DecryptedExtrinsicExecutor<AccountId, InnerExtri
     fn apply(_inner: InnerExtrinsic) -> IbeAppliedExtrinsic {
         IbeAppliedExtrinsic {
             consumed_weight: Weight::zero(),
+            unaccounted_weight: Weight::zero(),
             success: false,
         }
     }
 }
 
 pub trait IbeKeyVerifier<HashT> {
+    /// Validates that `point_bytes` is a valid, non-identity compressed BLS12-381 G2 point.
+    fn validate_public_key_point(point_bytes: &[u8]) -> bool;
+
     fn verify_block_identity_key(
         genesis_hash: HashT,
         epoch_key: &IbeEpochPublicKey,
         target_block: u64,
         identity_decryption_key: &[u8],
     ) -> bool;
-
-    fn verify_partial_identity_key(
-        genesis_hash: HashT,
-        epoch_key: &IbeEpochPublicKey,
-        share: &stp_mev_shield_ibe::IbePartialDecryptionKeyShareV1,
-    ) -> bool;
-
-    fn combine_partial_identity_key_shares(
-        epoch_key: &IbeEpochPublicKey,
-        shares: &[stp_mev_shield_ibe::IbePartialDecryptionKeyShareV1],
-    ) -> Option<BoundedIdentityKey>;
 }
 
 impl<HashT> IbeKeyVerifier<HashT> for () {
+    fn validate_public_key_point(point_bytes: &[u8]) -> bool {
+        point_bytes.len() == COMPRESSED_MASTER_PUBLIC_KEY_LEN && point_bytes.iter().any(|&b| b != 0)
+    }
+
     fn verify_block_identity_key(
         _genesis_hash: HashT,
         _epoch_key: &IbeEpochPublicKey,
@@ -265,26 +274,13 @@ impl<HashT> IbeKeyVerifier<HashT> for () {
     ) -> bool {
         false
     }
-
-    fn verify_partial_identity_key(
-        _genesis_hash: HashT,
-        _epoch_key: &IbeEpochPublicKey,
-        _share: &stp_mev_shield_ibe::IbePartialDecryptionKeyShareV1,
-    ) -> bool {
-        false
-    }
-
-    fn combine_partial_identity_key_shares(
-        _epoch_key: &IbeEpochPublicKey,
-        _shares: &[stp_mev_shield_ibe::IbePartialDecryptionKeyShareV1],
-    ) -> Option<BoundedIdentityKey> {
-        None
-    }
 }
 
 enum PendingProcess {
-    Continue(Weight),
-    Break(Weight),
+    /// `(budget_weight, reported_weight)`
+    Continue(Weight, Weight),
+    /// `(budget_weight, reported_weight)`
+    Break(Weight, Weight),
 }
 mod conditional;
 mod deposits;
@@ -322,10 +318,7 @@ pub mod pallet {
         type IbeEncryptedTxDecryptor: IbeEncryptedTxDecryptor<Self::InnerExtrinsic>;
 
         /// Applies decrypted signed inner extrinsics.
-        type DecryptedExtrinsicExecutor: DecryptedExtrinsicExecutor<
-            Self::AccountId,
-            Self::InnerExtrinsic,
-        >;
+        type DecryptedExtrinsicExecutor: DecryptedExtrinsicExecutor<Self::AccountId, Self::InnerExtrinsic>;
 
         /// Verifies a reconstructed IBE block identity key against the epoch master public key.
         type IbeKeyVerifier: IbeKeyVerifier<Self::Hash>;
@@ -453,6 +446,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type NextPendingExtrinsicIndex<T: Config> = StorageValue<_, u32, ValueQuery>;
 
+    /// Lowest active pending queue index (prevents gap-induced stranding when
+    /// entries are removed out of strict index order).
+    #[pallet::storage]
+    pub type HeadPendingExtrinsicIndex<T: Config> = StorageValue<_, u32, ValueQuery>;
+
     /// MEVShield v2 threshold-IBE epoch master public keys.
 
     #[freeze_struct("5a9a72dffce049d7")]
@@ -473,7 +471,7 @@ pub mod pallet {
         StorageMap<_, Identity, u32, PendingIbeMeta<T>, OptionQuery>;
     #[pallet::storage]
     pub type PendingIbeCommitments<T: Config> =
-        StorageMap<_, Blake2_128Concat, sp_core::H256, u32, OptionQuery>;
+        StorageMap<_, Blake2_128Concat, (T::AccountId, sp_core::H256), u32, OptionQuery>;
     #[pallet::storage]
     pub type PendingIbeBySubmitter<T: Config> =
         StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
@@ -531,6 +529,18 @@ pub mod pallet {
     /// encrypted entry remains behind it in the queue.
     #[pallet::storage]
     pub type IbeQueueDrainInProgress<T: Config> = StorageValue<_, bool, ValueQuery>;
+
+    /// O(1) cached no-preemption flag set by `on_initialize` when at least one due
+    /// regular threshold-IBE queue entry could not be drained this block.
+    #[pallet::storage]
+    pub type HasDueIbeQueueHeadPending<T: Config> = StorageValue<_, bool, ValueQuery>;
+
+    /// O(1) cached no-preemption flag set by `on_initialize` when at least one fired
+    /// conditional threshold-IBE entry within its preemption grace window could not
+    /// be drained this block.
+    #[pallet::storage]
+    pub type HasFiredConditionalIbePending<T: Config> = StorageValue<_, bool, ValueQuery>;
+
     /// Section 8 conditional encrypted transaction condition.
     ///
     /// MVP supports only block-height conditions. The variant has an explicit
@@ -542,6 +552,7 @@ pub mod pallet {
     )]
     pub enum ConditionalIbeCondition {
         /// Fire once the current block is at least `block`.
+        #[codec(index = 0)]
         AtBlock { block: u64 },
     }
 
@@ -591,7 +602,7 @@ pub mod pallet {
 
     #[pallet::storage]
     pub type PendingConditionalIbeCommitments<T: Config> =
-        StorageMap<_, Blake2_128Concat, sp_core::H256, u32, OptionQuery>;
+        StorageMap<_, Blake2_128Concat, (T::AccountId, sp_core::H256), u32, OptionQuery>;
 
     #[pallet::storage]
     pub type PendingConditionalIbeBySubmitter<T: Config> =
@@ -792,17 +803,31 @@ pub mod pallet {
         ConditionalIbeExpired,
         /// `MevShield::shieldable` cannot wrap another `MevShield` call.
         NestedShieldCallNotAllowed,
+        /// `MevShield::shieldable` may only execute when decrypted from the MEV Shield queue.
+        ShieldableCallMustBeEncrypted,
     }
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn on_initialize(_block_number: BlockNumberFor<T>) -> Weight {
-            let mut weight = Self::ensure_epoch_ahead_dkg_snapshots();
-            weight = weight.saturating_add(Self::ensure_ibe_dkg_liveness());
-            weight = weight.saturating_add(Self::ingest_ibe_block_key_preruntime_digests());
-            weight = weight.saturating_add(Self::process_pending_extrinsics());
-            weight = weight.saturating_add(Self::process_conditional_ibe_queue_after(weight));
-            weight
+            let mut budget_weight = Self::ensure_epoch_ahead_dkg_snapshots();
+            budget_weight = budget_weight.saturating_add(Self::ensure_ibe_dkg_liveness());
+            budget_weight =
+                budget_weight.saturating_add(Self::ingest_ibe_block_key_preruntime_digests());
+            let mut reported_weight = budget_weight;
+
+            let (regular_budget, regular_reported) =
+                Self::process_pending_extrinsics_after(budget_weight);
+            budget_weight = budget_weight.saturating_add(regular_budget);
+            reported_weight = reported_weight.saturating_add(regular_reported);
+
+            let (_cond_budget, cond_reported) =
+                Self::process_conditional_ibe_queue_after(budget_weight);
+            reported_weight = reported_weight.saturating_add(cond_reported);
+
+            reported_weight =
+                reported_weight.saturating_add(Self::prune_stale_ibe_block_decryption_keys());
+            reported_weight
         }
 
         fn on_runtime_upgrade() -> frame_support::weights::Weight {
@@ -907,6 +932,14 @@ pub mod pallet {
                 return Self::submit_encrypted_v2_inner(who, ciphertext);
             }
 
+            let now: u64 = frame_system::Pallet::<T>::block_number().saturated_into::<u64>();
+            if Self::ibe_v2_submission_bootstrap_ready(now)
+                && PendingKey::<T>::get().is_none()
+                && NextKey::<T>::get().is_none()
+            {
+                return Err(Error::<T>::BadIbeEnvelope.into());
+            }
+
             let id: T::Hash = T::Hashing::hash_of(&(who.clone(), &ciphertext));
             Self::deposit_event(Event::EncryptedSubmitted { id, who });
             Ok(())
@@ -992,12 +1025,34 @@ pub mod pallet {
         /// In production this should be called by the DKG output pipeline or governance/root
         /// after epoch-ahead DKG completes.
         #[pallet::call_index(7)]
-        #[pallet::weight(T::WeightInfo::set_max_pending_extrinsics_number())]
+        #[pallet::weight(T::WeightInfo::set_max_pending_extrinsics_number().saturating_add(T::DbWeight::get().writes(2)))]
         pub fn set_ibe_epoch_public_key(
             origin: OriginFor<T>,
             epoch_key: IbeEpochPublicKey,
         ) -> DispatchResult {
             ensure_root(origin)?;
+            ensure!(
+                epoch_key.threshold_weight > 0
+                    && epoch_key.threshold_weight <= epoch_key.total_weight
+                    && epoch_key.first_block <= epoch_key.last_block,
+                Error::<T>::BadIbeDkgPublication
+            );
+            ensure!(
+                T::IbeKeyVerifier::validate_public_key_point(
+                    epoch_key.master_public_key.as_slice()
+                ),
+                Error::<T>::BadIbeDkgPublication
+            );
+            for atom in epoch_key.public_atoms.iter() {
+                ensure!(
+                    atom.share_id > 0
+                        && atom.weight > 0
+                        && T::IbeKeyVerifier::validate_public_key_point(
+                            atom.public_share.as_slice()
+                        ),
+                    Error::<T>::BadIbeDkgPublication
+                );
+            }
             let epoch = epoch_key.epoch;
             let key_id = epoch_key.key_id;
             IbeEpochKeys::<T>::insert(epoch, epoch_key);
@@ -1007,7 +1062,7 @@ pub mod pallet {
         }
 
         #[pallet::call_index(9)]
-        #[pallet::weight(T::WeightInfo::set_max_pending_extrinsics_number())]
+        #[pallet::weight(Pallet::<T>::publish_ibe_epoch_public_key_weight(publication))]
         pub fn publish_ibe_epoch_public_key(
             origin: OriginFor<T>,
             publication: EpochDkgPublication,
@@ -1047,7 +1102,11 @@ pub mod pallet {
         /// is checked each block, and it decrypts/executes once the block gate
         /// fires and the threshold IBE key is available.
         #[pallet::call_index(8)]
-        #[pallet::weight(Pallet::<T>::conditional_encrypted_submission_weight(condition, *lifetime_blocks))]
+        #[pallet::weight(Pallet::<T>::conditional_encrypted_submission_weight_for_len(
+            ciphertext.len(),
+            condition,
+            *lifetime_blocks
+        ))]
         pub fn submit_conditional_encrypted(
             origin: OriginFor<T>,
             ciphertext: BoundedVec<u8, MaxEncryptedCallSize>,
@@ -1071,11 +1130,12 @@ pub mod pallet {
         #[pallet::weight({
             let dispatch_info = call.get_dispatch_info();
             (
-                dispatch_info.call_weight,
-                frame_support::dispatch::DispatchClass::Normal,
+                dispatch_info.call_weight.saturating_add(T::DbWeight::get().reads(1)),
+                dispatch_info.class,
                 dispatch_info.pays_fee,
             )
         })]
+        #[allow(clippy::useless_conversion)]
         pub fn shieldable(
             origin: OriginFor<T>,
             relayer: Option<T::AccountId>,
@@ -1085,6 +1145,10 @@ pub mod pallet {
             ensure!(
                 IsSubType::<Call<T>>::is_sub_type(call.as_ref()).is_none(),
                 Error::<T>::NestedShieldCallNotAllowed
+            );
+            ensure!(
+                IbeQueueDrainInProgress::<T>::get(),
+                Error::<T>::ShieldableCallMustBeEncrypted
             );
             let _ = relayer;
             (*call).dispatch(origin)
@@ -1240,7 +1304,7 @@ impl<T: Config> Pallet<T> {
                 submitter: who.clone(),
             },
         );
-        PendingIbeCommitments::<T>::insert(envelope.commitment, index);
+        PendingIbeCommitments::<T>::insert((who.clone(), envelope.commitment), index);
         PendingIbeBySubmitter::<T>::mutate(who, |n| *n = n.saturating_add(1));
         Ok(())
     }
@@ -1251,13 +1315,43 @@ impl<T: Config> Pallet<T> {
         if next == index.saturating_add(1) {
             NextPendingExtrinsicIndex::<T>::put(index);
         }
+        if PendingExtrinsics::<T>::count() == 0 {
+            HeadPendingExtrinsicIndex::<T>::put(NextPendingExtrinsicIndex::<T>::get());
+        }
     }
 
     pub fn remove_pending_index(index: u32) {
         PendingExtrinsics::<T>::remove(index);
         if let Some(meta) = PendingIbeMetadata::<T>::take(index) {
-            PendingIbeCommitments::<T>::remove(meta.commitment);
-            PendingIbeBySubmitter::<T>::mutate(meta.submitter, |n| *n = n.saturating_sub(1));
+            PendingIbeCommitments::<T>::remove((&meta.submitter, meta.commitment));
+            let remaining = PendingIbeBySubmitter::<T>::get(&meta.submitter).saturating_sub(1);
+            if remaining == 0 {
+                PendingIbeBySubmitter::<T>::remove(&meta.submitter);
+            } else {
+                PendingIbeBySubmitter::<T>::insert(&meta.submitter, remaining);
+            }
+        }
+        let next_index = NextPendingExtrinsicIndex::<T>::get();
+        if PendingExtrinsics::<T>::count() == 0 {
+            HeadPendingExtrinsicIndex::<T>::put(next_index);
+        } else {
+            let mut head = HeadPendingExtrinsicIndex::<T>::get();
+            if index <= head {
+                while head < next_index && !PendingExtrinsics::<T>::contains_key(head) {
+                    head = head.saturating_add(1);
+                }
+                HeadPendingExtrinsicIndex::<T>::put(head);
+            }
+        }
+    }
+
+    pub(crate) fn pending_queue_start_index(next_index: u32, count: u32) -> u32 {
+        let head = HeadPendingExtrinsicIndex::<T>::get();
+        let fallback = next_index.saturating_sub(count);
+        if head < next_index {
+            head.min(fallback)
+        } else {
+            fallback
         }
     }
 
@@ -1293,6 +1387,7 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn validate_v2_envelope_for_submission(
+        who: Option<&T::AccountId>,
         envelope: &IbeEncryptedExtrinsicV1,
     ) -> DispatchResult {
         ensure!(
@@ -1306,11 +1401,16 @@ impl<T: Config> Pallet<T> {
             envelope.target_block > current_block_u64 && envelope.target_block <= max_target_block,
             Error::<T>::InvalidIbeTargetWindow
         );
-        ensure!(
-            !PendingIbeCommitments::<T>::contains_key(envelope.commitment)
-                && !PendingConditionalIbeCommitments::<T>::contains_key(envelope.commitment),
-            Error::<T>::DuplicateIbeCommitment
-        );
+        if let Some(submitter) = who {
+            ensure!(
+                !PendingIbeCommitments::<T>::contains_key((submitter, envelope.commitment))
+                    && !PendingConditionalIbeCommitments::<T>::contains_key((
+                        submitter,
+                        envelope.commitment,
+                    )),
+                Error::<T>::DuplicateIbeCommitment
+            );
+        }
         let epoch_key =
             IbeEpochKeys::<T>::get(envelope.epoch).ok_or(Error::<T>::UnknownIbeEpoch)?;
         ensure!(
@@ -1351,6 +1451,13 @@ impl<T: Config> Pallet<T> {
         );
 
         let index = NextPendingExtrinsicIndex::<T>::get();
+        let next_index = index
+            .checked_add(1)
+            .ok_or(Error::<T>::TooManyPendingExtrinsics)?;
+
+        if pending_count == 0 {
+            HeadPendingExtrinsicIndex::<T>::put(index);
+        }
 
         let pending = PendingExtrinsic::<T> {
             who,
@@ -1359,66 +1466,140 @@ impl<T: Config> Pallet<T> {
         };
 
         PendingExtrinsics::<T>::insert(index, pending);
-        NextPendingExtrinsicIndex::<T>::put(index.saturating_add(1));
+        NextPendingExtrinsicIndex::<T>::put(next_index);
 
         Ok(index)
     }
 
     pub fn process_pending_extrinsics() -> Weight {
+        Self::process_pending_extrinsics_after(Weight::zero()).1
+    }
+
+    /// Drain pending regular extrinsics while tracking `(budget_weight, reported_weight)`.
+    ///
+    /// - `budget_weight` tracks total work (including signed inner extrinsics) against
+    ///   `OnInitializeWeight`.
+    /// - `reported_weight` excludes signed inner-extrinsic weight already recorded into
+    ///   `frame_system::BlockWeight` by `CheckWeight`, preventing double-counting.
+    pub(crate) fn process_pending_extrinsics_after(base_weight: Weight) -> (Weight, Weight) {
         let next_index = NextPendingExtrinsicIndex::<T>::get();
         let count: u32 = PendingExtrinsics::<T>::count();
-        let mut weight = T::DbWeight::get().reads(2);
+        let mut budget_weight = T::DbWeight::get().reads(3);
+        let mut reported_weight = budget_weight;
 
         if count == 0 {
-            return weight;
+            HasDueIbeQueueHeadPending::<T>::put(false);
+            let w = T::DbWeight::get().writes(1);
+            return (
+                budget_weight.saturating_add(w),
+                reported_weight.saturating_add(w),
+            );
         }
 
-        let start_index = next_index.saturating_sub(count);
+        let start_index = Self::pending_queue_start_index(next_index, count);
         let current_block = frame_system::Pallet::<T>::block_number();
+        let current_block_u64: u64 = current_block.saturated_into();
+
+        // Separate due v2 entries (ordered by `(target_block, index)` so a `B+2`
+        // entry ahead of a `B+1` entry cannot head-of-line block or invert priority)
+        // from legacy non-v2 entries (ordered by `index`).
+        let mut legacy_indices = Vec::<u32>::new();
+        let mut due_v2_entries = Vec::<(u64, u32)>::new();
 
         for index in start_index..next_index {
+            if !PendingExtrinsics::<T>::contains_key(index) {
+                let r = T::DbWeight::get().reads(1);
+                budget_weight = budget_weight.saturating_add(r);
+                reported_weight = reported_weight.saturating_add(r);
+                continue;
+            }
+            if let Some(meta) = PendingIbeMetadata::<T>::get(index) {
+                let r = T::DbWeight::get().reads(1);
+                budget_weight = budget_weight.saturating_add(r);
+                reported_weight = reported_weight.saturating_add(r);
+                if meta.target_block <= current_block_u64 {
+                    due_v2_entries.push((meta.target_block, index));
+                }
+            } else {
+                legacy_indices.push(index);
+            }
+        }
+
+        due_v2_entries.sort_unstable();
+
+        // Drain due MEV Shield v2 entries in strict `(target_block, insertion_index)` order.
+        for (_target_block, index) in due_v2_entries {
             let Some(pending) = PendingExtrinsics::<T>::get(index) else {
-                weight = weight.saturating_add(T::DbWeight::get().reads(1));
+                continue;
+            };
+            let remove_weight = T::DbWeight::get().reads_writes(1, 3);
+            match Self::process_pending_ibe_extrinsic(
+                index,
+                pending,
+                base_weight.saturating_add(budget_weight),
+                budget_weight,
+                reported_weight,
+                remove_weight,
+            ) {
+                PendingProcess::Continue(new_budget, new_reported) => {
+                    budget_weight = new_budget;
+                    reported_weight = new_reported;
+                }
+                PendingProcess::Break(new_budget, new_reported) => {
+                    budget_weight = new_budget;
+                    reported_weight = new_reported;
+                    break;
+                }
+            }
+        }
+
+        // Legacy/non-v2 deferred RuntimeCall queue behavior.
+        for index in legacy_indices {
+            let Some(pending) = PendingExtrinsics::<T>::get(index) else {
+                let r = T::DbWeight::get().reads(1);
+                budget_weight = budget_weight.saturating_add(r);
+                reported_weight = reported_weight.saturating_add(r);
                 continue;
             };
 
             let remove_weight = T::DbWeight::get().reads_writes(1, 2);
 
             if IbeEncryptedExtrinsicV1::is_v2_prefixed(pending.encrypted_call.as_slice()) {
-                if let Some(meta) = PendingIbeMetadata::<T>::get(index) {
-                    weight = weight.saturating_add(T::DbWeight::get().reads(1));
-                    let current_block_u64: u64 = current_block.saturated_into();
-                    if meta.target_block > current_block_u64 {
-                        break;
-                    }
-                }
-
-                match Self::process_pending_ibe_extrinsic(index, pending, weight, remove_weight) {
-                    PendingProcess::Continue(new_weight) => {
-                        weight = new_weight;
+                match Self::process_pending_ibe_extrinsic(
+                    index,
+                    pending,
+                    base_weight.saturating_add(budget_weight),
+                    budget_weight,
+                    reported_weight,
+                    remove_weight,
+                ) {
+                    PendingProcess::Continue(new_budget, new_reported) => {
+                        budget_weight = new_budget;
+                        reported_weight = new_reported;
                         continue;
                     }
-                    PendingProcess::Break(new_weight) => {
-                        weight = new_weight;
+                    PendingProcess::Break(new_budget, new_reported) => {
+                        budget_weight = new_budget;
+                        reported_weight = new_reported;
                         break;
                     }
                 }
             }
 
-            // Legacy/non-v2 deferred RuntimeCall queue behavior.
-            // v2 entries do not expire here; missing keys postpone the queue head.
             let age = current_block.saturating_sub(pending.submitted_at);
 
             if age > ExtrinsicLifetime::<T>::get().into() {
                 Self::remove_pending_index(index);
-                weight = weight.saturating_add(remove_weight);
+                budget_weight = budget_weight.saturating_add(remove_weight);
+                reported_weight = reported_weight.saturating_add(remove_weight);
                 Self::deposit_event(Event::ExtrinsicExpired { index });
                 continue;
             }
 
             let Ok(call) = T::ExtrinsicDecryptor::decrypt(pending.encrypted_call.as_slice()) else {
                 Self::remove_pending_index(index);
-                weight = weight.saturating_add(remove_weight);
+                budget_weight = budget_weight.saturating_add(remove_weight);
+                reported_weight = reported_weight.saturating_add(remove_weight);
                 Self::deposit_event(Event::ExtrinsicDecodeFailed { index });
                 continue;
             };
@@ -1428,26 +1609,29 @@ impl<T: Config> Pallet<T> {
                 .writes(2)
                 .saturating_add(info.call_weight);
 
-            // MaxExtrinsicWeight is a ref_time-only storage limit. Do not compare
-            // against Weight::from_parts(limit, 0), because that creates a zero
-            // proof-size ceiling and rejects ordinary calls with non-zero proof_size.
             if info.call_weight.ref_time() > MaxExtrinsicWeight::<T>::get() {
                 Self::remove_pending_index(index);
-                weight = weight.saturating_add(remove_weight);
+                budget_weight = budget_weight.saturating_add(remove_weight);
+                reported_weight = reported_weight.saturating_add(remove_weight);
 
                 Self::deposit_event(Event::ExtrinsicWeightExceeded { index });
 
                 continue;
             }
 
-            // OnInitializeWeight is also stored as a ref_time-only budget.
-            if weight.saturating_add(dispatch_weight).ref_time() > OnInitializeWeight::<T>::get() {
+            if base_weight
+                .saturating_add(budget_weight)
+                .saturating_add(dispatch_weight)
+                .ref_time()
+                > OnInitializeWeight::<T>::get()
+            {
                 Self::deposit_event(Event::ExtrinsicPostponed { index });
                 break;
             }
 
             Self::remove_pending_index(index);
-            weight = weight.saturating_add(remove_weight);
+            budget_weight = budget_weight.saturating_add(remove_weight);
+            reported_weight = reported_weight.saturating_add(remove_weight);
 
             let origin: T::RuntimeOrigin = frame_system::RawOrigin::Signed(pending.who).into();
             let result = call.dispatch(origin);
@@ -1455,12 +1639,14 @@ impl<T: Config> Pallet<T> {
             match result {
                 Ok(post_info) => {
                     let actual_weight = post_info.actual_weight.unwrap_or(info.call_weight);
-                    weight = weight.saturating_add(actual_weight);
+                    budget_weight = budget_weight.saturating_add(actual_weight);
+                    reported_weight = reported_weight.saturating_add(actual_weight);
 
                     Self::deposit_event(Event::ExtrinsicDispatched { index });
                 }
                 Err(e) => {
-                    weight = weight.saturating_add(info.call_weight);
+                    budget_weight = budget_weight.saturating_add(info.call_weight);
+                    reported_weight = reported_weight.saturating_add(info.call_weight);
 
                     Self::deposit_event(Event::ExtrinsicDispatchFailed {
                         index,
@@ -1470,7 +1656,13 @@ impl<T: Config> Pallet<T> {
             }
         }
 
-        weight
+        let has_due = Self::due_ibe_queue_head_at(current_block_u64).is_some();
+        HasDueIbeQueueHeadPending::<T>::put(has_due);
+        let flag_write = T::DbWeight::get().writes(1);
+        (
+            budget_weight.saturating_add(flag_write),
+            reported_weight.saturating_add(flag_write),
+        )
     }
 
     pub fn pending_encrypted_queue_len() -> u32 {

@@ -12,14 +12,14 @@ use std::{
     collections::BTreeSet, future::Future, marker::PhantomData, pin::Pin, sync::Arc, time::Duration,
 };
 use stp_mev_shield_ibe::{
-    IBE_BLOCK_DECRYPTION_KEYS_ENGINE_ID, IbeBlockDecryptionKeyPreRuntimeDigestData,
-    IbeBlockDecryptionKeyShareBundleV1,
+    BoundedIbeBlockDecryptionKeys, IBE_BLOCK_DECRYPTION_KEYS_ENGINE_ID,
+    IbeBlockDecryptionKeyPreRuntimeDigestData, IbeBlockDecryptionKeyV1,
+    MAX_IBE_BLOCK_KEYS_PER_DIGEST,
 };
 
 use super::MevShieldIbeSharePool;
 
 const LOG_TARGET: &str = "mev-shield-ibe";
-const MAX_IBE_BLOCK_KEY_BUNDLES_PER_PRERUNTIME_DIGEST: usize = 32;
 const MAX_IBE_BLOCK_KEY_PRERUNTIME_DIGEST_BYTES: usize = 128 * 1024;
 
 /// Proposer-factory wrapper that injects threshold-IBE block-key release
@@ -143,21 +143,23 @@ where
     Client: HeaderBackend<Block> + ProvideRuntimeApi<Block>,
     Client::Api: MevShieldIbeApi<Block>,
 {
-    let bundles = collect_ready_ibe_block_key_bundles_for_child::<Block, Client>(
+    let keys = collect_ready_ibe_block_keys_for_child::<Block, Client>(
         share_pool,
         client,
         parent_hash,
         parent_number,
     );
 
-    if bundles.is_empty() {
+    if keys.is_empty() {
         return None;
     }
 
-    let payload = IbeBlockDecryptionKeyPreRuntimeDigestData {
-        share_bundles: bundles,
-    }
-    .encode();
+    let bounded_keys: BoundedIbeBlockDecryptionKeys = match keys.try_into() {
+        Ok(k) => k,
+        Err(_) => return None,
+    };
+
+    let payload = IbeBlockDecryptionKeyPreRuntimeDigestData { keys: bounded_keys }.encode();
 
     if payload.len() > MAX_IBE_BLOCK_KEY_PRERUNTIME_DIGEST_BYTES {
         log::warn!(
@@ -174,12 +176,12 @@ where
     ))
 }
 
-pub fn collect_ready_ibe_block_key_bundles_for_child<Block, Client>(
+pub fn collect_ready_ibe_block_keys_for_child<Block, Client>(
     share_pool: Option<MevShieldIbeSharePool>,
     client: Arc<Client>,
     parent_hash: <Block as BlockT>::Hash,
     parent_number: u64,
-) -> Vec<IbeBlockDecryptionKeyShareBundleV1>
+) -> Vec<IbeBlockDecryptionKeyV1>
 where
     Block: BlockT,
     <Block as BlockT>::Hash: Copy,
@@ -235,27 +237,14 @@ where
     }
 
     let mut seen = BTreeSet::new();
-    let mut bundles: Vec<_> = share_pool
-        .try_combine_ready_key_bundles()
+    let mut keys: Vec<_> = share_pool
+        .try_combine_ready_keys()
         .into_iter()
-        .filter(|bundle| bundle.key.target_block <= child_block)
-        .filter(|bundle| {
-            wanted_identities.contains(&(
-                bundle.key.epoch,
-                bundle.key.target_block,
-                bundle.key.key_id,
-            ))
-        })
-        .filter(|bundle| {
-            seen.insert((bundle.key.epoch, bundle.key.target_block, bundle.key.key_id))
-        })
-        .filter(|bundle| {
-            match api.has_ibe_block_key(
-                parent_hash,
-                bundle.key.epoch,
-                bundle.key.target_block,
-                bundle.key.key_id,
-            ) {
+        .filter(|key| key.target_block <= child_block)
+        .filter(|key| wanted_identities.contains(&(key.epoch, key.target_block, key.key_id)))
+        .filter(|key| seen.insert((key.epoch, key.target_block, key.key_id)))
+        .filter(|key| {
+            match api.has_ibe_block_key(parent_hash, key.epoch, key.target_block, key.key_id) {
                 Ok(already_present) => !already_present,
                 Err(error) => {
                     log::warn!(
@@ -269,32 +258,28 @@ where
         })
         .collect();
 
-    bundles.sort_by_key(|bundle| {
-        let id = (bundle.key.epoch, bundle.key.target_block, bundle.key.key_id);
+    keys.sort_by_key(|key| {
+        let id = (key.epoch, key.target_block, key.key_id);
         let due_rank = match due_identity {
             Some(due) if due == id => 0u8,
             _ => 1u8,
         };
-        (
-            due_rank,
-            bundle.key.target_block,
-            bundle.key.epoch,
-            bundle.key.key_id,
-        )
+        (due_rank, key.target_block, key.epoch, key.key_id)
     });
 
-    if bundles.len() > MAX_IBE_BLOCK_KEY_BUNDLES_PER_PRERUNTIME_DIGEST {
-        bundles.truncate(MAX_IBE_BLOCK_KEY_BUNDLES_PER_PRERUNTIME_DIGEST);
+    let max_keys = usize::try_from(MAX_IBE_BLOCK_KEYS_PER_DIGEST).unwrap_or(32);
+    if keys.len() > max_keys {
+        keys.truncate(max_keys);
     }
 
-    if !bundles.is_empty() {
+    if !keys.is_empty() {
         log::debug!(
             target: LOG_TARGET,
-            "prepared {} due/past-due IBE block-key release bundle(s) for pre-runtime digest at child block {}",
-            bundles.len(),
+            "prepared {} due/past-due self-verifying IBE block key(s) for pre-runtime digest at child block {}",
+            keys.len(),
             child_block,
         );
     }
 
-    bundles
+    keys
 }

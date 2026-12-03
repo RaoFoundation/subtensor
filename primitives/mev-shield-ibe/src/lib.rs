@@ -3,11 +3,11 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
+use codec::{Decode, DecodeAll, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sp_core::H256;
-use sp_runtime::traits::ConstU32;
 use sp_runtime::BoundedVec;
+use sp_runtime::traits::ConstU32;
 
 pub const MEV_SHIELD_IBE_VERSION: u16 = 1;
 pub const MEV_SHIELD_IBE_MAGIC: [u8; 4] = *b"MSI2";
@@ -73,8 +73,9 @@ impl IbeEncryptedExtrinsicV1 {
         bytes.starts_with(&MEV_SHIELD_IBE_MAGIC)
     }
 
+    #[allow(clippy::result_unit_err)]
     pub fn decode_v2(bytes: &[u8]) -> Result<Self, ()> {
-        let envelope = Self::decode(&mut &bytes[..]).map_err(|_| ())?;
+        let envelope = Self::decode_all(&mut &bytes[..]).map_err(|_| ())?;
 
         if envelope.magic != MEV_SHIELD_IBE_MAGIC || envelope.version != MEV_SHIELD_IBE_VERSION {
             return Err(());
@@ -142,19 +143,126 @@ pub struct IbeBlockDecryptionKeyV1 {
     pub finalized_ordering_block_hash: H256,
 }
 
-#[subtensor_macros::freeze_struct("79906af083610d1f")]
-#[derive(Clone, Eq, PartialEq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
-pub struct IbeBlockDecryptionKeyShareBundleV1 {
-    /// Runtime-combined identity decryption key for the target block.
-    pub key: IbeBlockDecryptionKeyV1,
-    /// Public partial shares used as the chain-visible threshold-release proof.
-    pub shares: Vec<IbePartialDecryptionKeyShareV1>,
-}
-#[subtensor_macros::freeze_struct("882e735cbb91413")]
-#[derive(Clone, Eq, PartialEq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+/// Maximum number of self-verifying combined block decryption keys allowed in a
+/// single pre-runtime digest item.
+pub const MAX_IBE_BLOCK_KEYS_PER_DIGEST: u32 = 32;
+
+/// Maximum number of DKG authorities/attestations accepted in one epoch publication.
+pub const MAX_DKG_AUTHORITIES: u32 = 1024;
+
+pub type BoundedIbeBlockDecryptionKeys =
+    BoundedVec<IbeBlockDecryptionKeyV1, ConstU32<MAX_IBE_BLOCK_KEYS_PER_DIGEST>>;
+
+#[subtensor_macros::freeze_struct("2307705f10021331")]
+#[derive(
+    Clone, Eq, PartialEq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+)]
 pub struct IbeBlockDecryptionKeyPreRuntimeDigestData {
-    /// Threshold-release bundles supplied in the header pre-runtime digest.
-    pub share_bundles: Vec<IbeBlockDecryptionKeyShareBundleV1>,
+    /// Self-verifying threshold-combined identity decryption keys supplied in the
+    /// header pre-runtime digest. Each key is verified on-chain against the epoch
+    /// master public key via a single BLS12-381 pairing check.
+    pub keys: BoundedIbeBlockDecryptionKeys,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub enum DkgWeightingError {
+    NoActiveValidators,
+    NoEligibleValidators,
+    ExcludedStakeTooLarge,
+    TooManyAtoms,
+    ArithmeticOverflow,
+}
+
+/// Exact `ceil(numerator / denominator)` with overflow protection.
+pub fn ceil_div_u128(numerator: u128, denominator: u128) -> Result<u128, DkgWeightingError> {
+    if denominator == 0 {
+        return Err(DkgWeightingError::ArithmeticOverflow);
+    }
+    numerator
+        .checked_add(denominator.saturating_sub(1))
+        .ok_or(DkgWeightingError::ArithmeticOverflow)
+        .map(|x| x / denominator)
+}
+
+/// Exact `ceil(2 * total_weight / 3)` quorum threshold (matching >= 2/3 of active stake).
+pub fn ceil_two_thirds(total_weight: u128) -> Result<u128, DkgWeightingError> {
+    total_weight
+        .checked_mul(2)
+        .and_then(|x| x.checked_add(2))
+        .map(|x| x / 3)
+        .ok_or(DkgWeightingError::ArithmeticOverflow)
+}
+
+/// Minimum atom quorum required so that reconstructed shares represent >= 2/3
+/// of total active stake even after zero-share cutoff excludes small validators.
+pub fn threshold_atoms_for_active_stake(
+    total_stake: u128,
+    eligible_stake: u128,
+    total_atoms: u128,
+) -> Result<u128, DkgWeightingError> {
+    if total_stake == 0 || eligible_stake == 0 || total_atoms == 0 {
+        return Err(DkgWeightingError::NoEligibleValidators);
+    }
+    let numerator = total_stake
+        .checked_mul(2)
+        .and_then(|x| x.checked_mul(total_atoms))
+        .ok_or(DkgWeightingError::ArithmeticOverflow)?;
+    let denominator = eligible_stake
+        .checked_mul(3)
+        .ok_or(DkgWeightingError::ArithmeticOverflow)?;
+    let threshold = ceil_div_u128(numerator, denominator)?;
+    if threshold == 0 {
+        return Err(DkgWeightingError::NoEligibleValidators);
+    }
+    if threshold > total_atoms {
+        return Err(DkgWeightingError::ExcludedStakeTooLarge);
+    }
+    Ok(threshold)
+}
+
+/// Canonical `(total_atoms, threshold_atoms)` shared by runtime validation and node DKG.
+pub fn expected_dkg_atom_weights(
+    stakes: &[u128],
+    max_atoms: u32,
+) -> Result<(u128, u128), DkgWeightingError> {
+    if max_atoms == 0 {
+        return Err(DkgWeightingError::TooManyAtoms);
+    }
+    let total_atoms = u128::from(max_atoms);
+    let mut total_stake = 0u128;
+    let mut has_active = false;
+    for &stake in stakes {
+        if stake == 0 {
+            continue;
+        }
+        has_active = true;
+        total_stake = total_stake
+            .checked_add(stake)
+            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
+    }
+    if !has_active || total_stake == 0 {
+        return Err(DkgWeightingError::NoActiveValidators);
+    }
+    let mut eligible_stake = 0u128;
+    for &stake in stakes {
+        if stake == 0 {
+            continue;
+        }
+        let scaled = stake
+            .checked_mul(total_atoms)
+            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
+        if scaled / total_stake == 0 {
+            continue;
+        }
+        eligible_stake = eligible_stake
+            .checked_add(stake)
+            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
+    }
+    if eligible_stake == 0 {
+        return Err(DkgWeightingError::NoEligibleValidators);
+    }
+    let threshold = threshold_atoms_for_active_stake(total_stake, eligible_stake, total_atoms)?;
+    Ok((total_atoms, threshold))
 }
 
 #[subtensor_macros::freeze_struct("637a2b7834d1086")]
@@ -273,5 +381,22 @@ mod mev_shield_ibe_primitive_unit_tests {
     fn plaintext_commitment_changes_with_plaintext() {
         assert_ne!(plaintext_commitment(b"a"), plaintext_commitment(b"b"));
         assert_eq!(plaintext_commitment(b"same"), plaintext_commitment(b"same"));
+    }
+
+    #[test]
+    fn decode_v2_rejects_trailing_bytes() {
+        let mut encoded = envelope().encode();
+        encoded.push(0xFF);
+        assert!(IbeEncryptedExtrinsicV1::decode_v2(&encoded).is_err());
+    }
+
+    #[test]
+    fn expected_dkg_atom_weights_handles_excluded_stake_without_overflow() {
+        // 64 eligible validators + 10% excluded dust stake at max_atoms = 4096
+        let mut stakes = vec![1_000_000u128; 64]; // 64M eligible
+        stakes.extend(vec![10_000u128; 700]); // 7M excluded (~9.86%)
+        let (total, threshold) = expected_dkg_atom_weights(&stakes, 4096).unwrap();
+        assert_eq!(total, 4096);
+        assert!(threshold > 2731 && threshold < 4096);
     }
 }

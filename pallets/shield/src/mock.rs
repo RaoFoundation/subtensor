@@ -80,7 +80,8 @@ impl pallet_subtensor_utility::Config for Test {
 }
 
 thread_local! {
-    static MOCK_DKG_AUTHORITIES: RefCell<Vec<mev_shield_ibe_runtime_api::DkgAuthorityInfo>> = RefCell::new(Vec::new());
+    static MOCK_DKG_AUTHORITIES: RefCell<Vec<mev_shield_ibe_runtime_api::DkgAuthorityInfo>> =
+        const { RefCell::new(Vec::new()) };
     static MOCK_CURRENT: RefCell<Option<AuraId>> = const { RefCell::new(None) };
     static MOCK_NEXT_NEXT: RefCell<Option<Option<AuraId>>> = const { RefCell::new(None) };
 }
@@ -231,6 +232,7 @@ impl pallet_shield::DecryptedExtrinsicExecutor<u64, MockInnerExtrinsic>
             .unwrap_or(info.call_weight);
         pallet_shield::IbeAppliedExtrinsic {
             consumed_weight,
+            unaccounted_weight: consumed_weight,
             success,
         }
     }

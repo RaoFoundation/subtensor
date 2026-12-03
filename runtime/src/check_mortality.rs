@@ -88,9 +88,14 @@ where
         inherited_implication: &impl Implication,
         source: TransactionSource,
     ) -> ValidateResult<Self::Val, <T as frame_system::Config>::RuntimeCall> {
-        if let Some(ShieldCall::submit_encrypted { .. }) =
-            IsSubType::<ShieldCall<T>>::is_sub_type(call)
-        {
+        if matches!(
+            IsSubType::<ShieldCall<T>>::is_sub_type(call),
+            Some(
+                ShieldCall::submit_encrypted { .. }
+                    | ShieldCall::store_encrypted { .. }
+                    | ShieldCall::submit_conditional_encrypted { .. }
+            )
+        ) {
             let era_too_long = match self.0 {
                 Era::Immortal => true,
                 Era::Mortal(period, _) => period > MAX_SHIELD_ERA_PERIOD,

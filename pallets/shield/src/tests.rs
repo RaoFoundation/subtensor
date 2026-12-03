@@ -407,42 +407,30 @@ fn publish_ibe_epoch_public_key_requires_worker_public_atoms() {
             dkg_x25519_public_key: [9u8; 32],
         }]);
 
-        let public_atom = IbeDkgPublicShareAtomV1 {
-            share_id: 1,
-            weight: 64,
-            public_share: BoundedVec::truncate_from(vec![0x44; 48]),
-        };
+        let public_atoms: Vec<IbeDkgPublicShareAtomV1> = (1u32..=64)
+            .map(|share_id| IbeDkgPublicShareAtomV1 {
+                share_id,
+                weight: 1,
+                public_share: BoundedVec::truncate_from(vec![
+                    0x44;
+                    stp_mev_shield_ibe::COMPRESSED_MASTER_PUBLIC_KEY_LEN
+                ]),
+            })
+            .collect();
         let mut publication = EpochDkgPublication {
             epoch: 0,
             key_id: [3u8; stp_mev_shield_ibe::KEY_ID_LEN],
             first_block: 0,
             last_block: 99,
             consensus_source: DkgConsensusSource::PoaAuraRootValidators,
-            master_public_key: vec![0x55; 48],
+            master_public_key: vec![0x55; stp_mev_shield_ibe::COMPRESSED_MASTER_PUBLIC_KEY_LEN],
             total_weight: 64,
             threshold_weight: 43,
-            public_atoms: vec![public_atom],
+            public_atoms,
             public_output_hash: sp_core::H256::default(),
             attestations: Vec::new(),
         };
-        let hash_publication = |publication: &EpochDkgPublication| {
-            sp_core::H256::from(sp_core::hashing::blake2_256(
-                &(
-                    b"bittensor.mev-shield.v2.dkg.public-output",
-                    publication.epoch,
-                    publication.key_id,
-                    publication.first_block,
-                    publication.last_block,
-                    publication.consensus_source,
-                    &publication.master_public_key,
-                    publication.total_weight,
-                    publication.threshold_weight,
-                    &publication.public_atoms,
-                )
-                    .encode(),
-            ))
-        };
-        publication.public_output_hash = hash_publication(&publication);
+        publication.public_output_hash = MevShield::dkg_public_output_hash(&publication);
         publication.attestations = vec![DkgOutputAttestation {
             authority_id: authority_id.clone(),
             stake: 1,
@@ -452,7 +440,7 @@ fn publish_ibe_epoch_public_key_requires_worker_public_atoms() {
 
         let mut missing_atoms = publication.clone();
         missing_atoms.public_atoms = Vec::new();
-        missing_atoms.public_output_hash = hash_publication(&missing_atoms);
+        missing_atoms.public_output_hash = MevShield::dkg_public_output_hash(&missing_atoms);
         missing_atoms.attestations[0].public_output_hash = missing_atoms.public_output_hash;
         assert_noop!(
             MevShield::publish_ibe_epoch_public_key(RuntimeOrigin::none(), missing_atoms),
@@ -464,7 +452,7 @@ fn publish_ibe_epoch_public_key_requires_worker_public_atoms() {
             publication
         ));
         let stored = crate::IbeEpochKeys::<Test>::get(0).expect("epoch key stored");
-        assert_eq!(stored.public_atoms.len(), 1);
+        assert_eq!(stored.public_atoms.len(), 64);
     });
 }
 
@@ -1371,10 +1359,16 @@ fn ibe_v2_commitments_are_unique_across_regular_and_conditional_queues() {
             crate::ConditionalIbeCondition::AtBlock { block: 12 },
             8,
         ));
+        // Same submitter cannot duplicate commitment across conditional and regular queues.
         frame_support::assert_noop!(
-            MevShield::submit_encrypted(RuntimeOrigin::signed(2), envelope),
+            MevShield::submit_encrypted(RuntimeOrigin::signed(1), envelope.clone()),
             Error::<Test>::DuplicateIbeCommitment
         );
+        // Different submitter is NOT blocked (prevents permissionless mempool commitment griefing).
+        frame_support::assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(2),
+            envelope
+        ));
     });
 
     new_test_ext().execute_with(|| {
@@ -1390,15 +1384,23 @@ fn ibe_v2_commitments_are_unique_across_regular_and_conditional_queues() {
             RuntimeOrigin::signed(1),
             envelope.clone(),
         ));
+        // Same submitter cannot duplicate commitment across regular and conditional queues.
         frame_support::assert_noop!(
             MevShield::submit_conditional_encrypted(
-                RuntimeOrigin::signed(2),
-                envelope,
+                RuntimeOrigin::signed(1),
+                envelope.clone(),
                 crate::ConditionalIbeCondition::AtBlock { block: 12 },
                 8,
             ),
             Error::<Test>::DuplicateIbeCommitment
         );
+        // Different submitter is NOT blocked.
+        frame_support::assert_ok!(MevShield::submit_conditional_encrypted(
+            RuntimeOrigin::signed(2),
+            envelope,
+            crate::ConditionalIbeCondition::AtBlock { block: 12 },
+            8,
+        ));
     });
 }
 
@@ -1621,36 +1623,21 @@ fn ibe_block_key_release_bundle_requires_exact_predecessor_finality_point_before
         let mut too_old = base_key.clone();
         too_old.finalized_ordering_block_number = 18;
         assert!(matches!(
-            MevShield::validate_ibe_block_decryption_key_release_bundle(
-                &stp_mev_shield_ibe::IbeBlockDecryptionKeyShareBundleV1 {
-                    key: too_old,
-                    shares: Vec::new(),
-                },
-            ),
+            MevShield::validate_ibe_block_decryption_key_release(&too_old),
             Err(Error::<Test>::InvalidIbeFinalityPoint)
         ));
 
         let mut too_late = base_key.clone();
         too_late.finalized_ordering_block_number = 20;
         assert!(matches!(
-            MevShield::validate_ibe_block_decryption_key_release_bundle(
-                &stp_mev_shield_ibe::IbeBlockDecryptionKeyShareBundleV1 {
-                    key: too_late,
-                    shares: Vec::new(),
-                },
-            ),
+            MevShield::validate_ibe_block_decryption_key_release(&too_late),
             Err(Error::<Test>::InvalidIbeFinalityPoint)
         ));
 
         // The exact predecessor finality point passes timing validation and then
         // reaches the mock verifier, which is deliberately configured to fail.
         assert!(matches!(
-            MevShield::validate_ibe_block_decryption_key_release_bundle(
-                &stp_mev_shield_ibe::IbeBlockDecryptionKeyShareBundleV1 {
-                    key: base_key,
-                    shares: Vec::new(),
-                },
-            ),
+            MevShield::validate_ibe_block_decryption_key_release(&base_key),
             Err(Error::<Test>::InvalidIbeBlockDecryptionKey)
         ));
     });
@@ -2373,7 +2360,11 @@ fn shieldable_rejects_nested_mev_shield_calls() {
             ciphertext: BoundedVec::truncate_from(vec![0u8; 4]),
         });
         assert_noop!(
-            MevShield::shieldable(RuntimeOrigin::signed(1), None, Box::new(inner_shield.clone())),
+            MevShield::shieldable(
+                RuntimeOrigin::signed(1),
+                None,
+                Box::new(inner_shield.clone())
+            ),
             Error::<Test>::NestedShieldCallNotAllowed
         );
 
@@ -2395,5 +2386,130 @@ fn shieldable_rejects_nested_mev_shield_calls() {
                 call: Box::new(inner_shield),
             }),
         ));
+
+        // Direct plaintext execution of `shieldable` outside IBE queue drain is forbidden.
+        let valid_inner = RuntimeCall::System(frame_system::Call::remark { remark: vec![7] });
+        assert_noop!(
+            MevShield::shieldable(RuntimeOrigin::signed(1), None, Box::new(valid_inner)),
+            Error::<Test>::ShieldableCallMustBeEncrypted
+        );
+    });
+}
+
+#[test]
+fn v2_future_target_ahead_of_due_target_cannot_invert_fifo_or_disable_preemption() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x71; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(71, key_id, 1, 100),
+        ));
+
+        // Attacker inserts target_block = 12 (index 0) ahead of victim's target_block = 11 (index 1).
+        assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(1),
+            test_ibe_envelope(71, 12, key_id, 0xAA),
+        ));
+        assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(2),
+            test_ibe_envelope(71, 11, key_id, 0xAA),
+        ));
+
+        // At block 11, `due_ibe_queue_head_at(11)` MUST still see index 1 (target 11).
+        let due = MevShield::due_ibe_queue_head_at(11).expect("victim at target 11 must be due");
+        assert_eq!(due.target_block, 11);
+        assert_eq!(due.first_queue_index, 1);
+
+        // Drainage at block 11 executes index 1 while leaving index 0 (target 12) queued.
+        run_mev_shield_on_initialize_at(11);
+        assert!(PendingExtrinsics::<Test>::get(1).is_none());
+        assert!(PendingExtrinsics::<Test>::get(0).is_some());
+        assert!(!MevShield::has_due_ibe_queue_head());
+    });
+}
+
+#[test]
+fn conditional_atblock_is_discoverable_at_predecessor_block_for_key_release() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x72; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(72, key_id, 1, 100),
+        ));
+        assert_ok!(MevShield::submit_conditional_encrypted(
+            RuntimeOrigin::signed(1),
+            test_ibe_envelope(72, 12, key_id, 0xAA),
+            crate::ConditionalIbeCondition::AtBlock { block: 12 },
+            5,
+        ));
+
+        // At block 11 (T - 1 finality), the AtBlock(12) entry must already be exposed to
+        // `pending_ibe_identities` so validators unlock partial keys before block 12 builds.
+        System::set_block_number(11);
+        let identities = MevShield::pending_ibe_identities(16);
+        assert!(
+            identities
+                .iter()
+                .any(|id| id.epoch == 72 && id.target_block == 12)
+        );
+    });
+}
+
+#[test]
+fn ensure_ibe_dkg_liveness_extends_epoch_zero_and_active_epoch_in_place() {
+    new_test_ext().execute_with(|| {
+        // EpochLength = 100 -> Epoch 0 covers 0..=99.
+        let key_id_0 = [0x80; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(0, key_id_0, 0, 99),
+        ));
+        System::set_block_number(98);
+        let _ = MevShield::ensure_ibe_dkg_liveness();
+        let extended_0 = crate::IbeEpochKeys::<Test>::get(0).expect("epoch 0 key exists");
+        assert_eq!(extended_0.last_block, 100);
+
+        // Now install Epoch 1 (100..=199) and advance to block 198: must extend Epoch 1, NOT Epoch 0!
+        let key_id_1 = [0x81; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(1, key_id_1, 100, 199),
+        ));
+        System::set_block_number(198);
+        let _ = MevShield::ensure_ibe_dkg_liveness();
+        let extended_1 = crate::IbeEpochKeys::<Test>::get(1).expect("epoch 1 key exists");
+        let untouched_0 = crate::IbeEpochKeys::<Test>::get(0).expect("epoch 0 key exists");
+        assert_eq!(extended_1.last_block, 200);
+        assert_eq!(untouched_0.last_block, 100);
+    });
+}
+
+#[test]
+fn missing_conditional_key_releases_plaintext_preemption_after_grace_window() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x82; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(82, key_id, 1, 100),
+        ));
+        assert_ok!(MevShield::submit_conditional_encrypted(
+            RuntimeOrigin::signed(1),
+            test_ibe_envelope(82, 12, key_id, 0xCC),
+            crate::ConditionalIbeCondition::AtBlock { block: 12 },
+            50,
+        ));
+
+        // Within grace window (blocks 12..=16), plaintext preemption is blocked.
+        run_mev_shield_on_initialize_at(12);
+        assert!(MevShield::has_fired_conditional_ibe());
+        run_mev_shield_on_initialize_at(12 + crate::MAX_CONDITIONAL_PREEMPTION_GRACE_BLOCKS);
+        assert!(MevShield::has_fired_conditional_ibe());
+
+        // Past grace window, plaintext traffic is no longer halted indefinitely.
+        run_mev_shield_on_initialize_at(12 + crate::MAX_CONDITIONAL_PREEMPTION_GRACE_BLOCKS + 1);
+        assert!(!MevShield::has_fired_conditional_ibe());
     });
 }

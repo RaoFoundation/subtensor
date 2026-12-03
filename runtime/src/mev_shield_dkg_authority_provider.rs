@@ -66,11 +66,15 @@ impl RuntimeIbeDkgAuthorityProvider {
         let authority_ids = Self::aura_authority_ids();
         let mut out = Vec::new();
 
-        for (ordinal, authority_id) in authority_ids.into_iter().enumerate() {
+        for authority_id in authority_ids {
+            // Only bind a root validator's stake when its hotkey matches the Aura
+            // authority key directly; never zip unrelated Root UID ordinals onto
+            // lexicographically sorted Aura keys (which could misassign stake and
+            // collapse threshold security to 1-of-N). Unmatched PoA Aura authorities
+            // receive equal weight `1`.
             let (hotkey_account_id, stake) = root_entries
                 .iter()
                 .find(|root| root.hotkey_id.as_slice() == authority_id.as_slice())
-                .or_else(|| root_entries.get(ordinal))
                 .map(|root| (root.hotkey_id.clone(), root.stake))
                 .unwrap_or_else(|| (authority_id.clone(), 1));
 

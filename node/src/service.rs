@@ -16,8 +16,8 @@ use sc_service::{Configuration, PartialComponents, TaskManager, error::Error as 
 use sc_telemetry::{Telemetry, TelemetryHandle, TelemetryWorker, log};
 use sc_transaction_pool::TransactionPoolHandle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
+use sp_core::H256;
 use sp_core::crypto::KeyTypeId;
-use sp_core::{H256, Pair};
 use sp_keystore::Keystore;
 use sp_runtime::key_types;
 use sp_runtime::traits::{Block as BlockT, NumberFor};
@@ -102,17 +102,11 @@ pub fn new_partial(
             executor,
         )?;
 
-    // Prepare keystore for authoring Babe blocks.
+    // Prepare keystore for authoring Aura/Babe blocks in dev/localnet modes.
     ensure_dev_authority_keys(
         &keystore_container.local_keystore(),
         config.dev_key_seed.as_deref(),
     );
-
-    if let Some(seed) = config.dev_key_seed.as_deref() {
-        ensure_dev_sr25519_key(&keystore_container.local_keystore(), key_types::AURA, seed);
-
-        ensure_dev_sr25519_key(&keystore_container.local_keystore(), key_types::BABE, seed);
-    }
 
     copy_keys(
         &keystore_container.local_keystore(),
@@ -425,14 +419,10 @@ where
                 &keystore_container.keystore(),
             );
         if local_authorities.is_empty() {
-            log::error!(
+            log::warn!(
                 target: "mev-shield-ibe",
-                "authority node has no local Aura or BABE keys visible to MEV Shield DKG"
+                "authority node currently has no local Aura or BABE keys; MEV Shield DKG will discover keys dynamically once inserted or rotated"
             );
-            return Err(ServiceError::Other(
-                "MEV Shield DKG authority node is missing local Aura/BABE consensus keys"
-                    .to_string(),
-            ));
         }
 
         let authority_signer = Arc::new(
@@ -440,8 +430,6 @@ where
                 keystore_container.keystore(),
             ),
         );
-        // It is no longer the authority source of truth; it is retained to keep
-        // older share-pool consumers operational during the transition.
         let mev_shield_epoch_ahead_dkg_guard =
             crate::mev_shield_ibe::dkg_worker::spawn_epoch_ahead_dkg_worker::<Block, FullClient>(
                 client.clone(),
@@ -449,7 +437,8 @@ where
                 crate::mev_shield_ibe::dkg_worker::DkgWorkerConfig {
                     poll_interval: std::time::Duration::from_secs(12),
                     max_atoms: 4096,
-                    local_authorities: local_authorities.clone(),
+                    keystore: Some(keystore_container.keystore()),
+                    local_authorities,
                     x25519_static_secret_bytes: x25519_secret,
                 },
                 authority_signer.clone(),
@@ -474,6 +463,12 @@ where
 
         Some(ibe_share_pool)
     } else {
+        // Non-authority full/sentry nodes participate in multi-hop gossip relay so
+        // validators connected via sentry topologies remain reachable for DKG and share gossip.
+        crate::mev_shield_ibe::network::spawn_relay_network_task(
+            &task_manager.spawn_handle(),
+            ibe_notification_service,
+        );
         None
     };
 
@@ -700,10 +695,7 @@ where
             shield_keystore.clone(),
         );
 
-        // New MEVShield v2 threshold-IBE tasks.
-        //
-        // These run beside v1. They do not modify proposer construction and do not
-        // insert any pre-runtime decryption digest.
+        // MEVShield v2 threshold-IBE finality gate & pre-runtime digest proposer wrapper.
         if let Some(ibe_share_pool) = maybe_ibe_share_pool.clone() {
             crate::mev_shield_ibe::finality::spawn_finality_gate::<Block, FullClient>(
                 &task_manager.spawn_handle(),
@@ -967,15 +959,6 @@ fn run_manual_seal_authorship(
     Ok(())
 }
 
-/// Copy `from_key_type` keys to also exist as `to_key_type`.
-///
-/// Used for the Aura to Babe migration, where Aura validators need their keystore to copy their
-/// Aura keys over to Babe. This works because Aura and Babe keys use identical crypto.
-///
-/// While not required to retain beyond the initial Aura to Babe migration, it is nice to leave it
-/// so the node always retains the ability to perform Aura to Babe migrations in the future, in case
-/// there is a requirement to do something like regenesis testnet.
-
 fn ensure_dev_authority_keys(keystore: &LocalKeystore, dev_key_seed: Option<&str>) {
     let Some(seed) = dev_key_seed else {
         return;
@@ -985,6 +968,15 @@ fn ensure_dev_authority_keys(keystore: &LocalKeystore, dev_key_seed: Option<&str
     if seed.is_empty() {
         return;
     }
+
+    let seed = match seed {
+        "one" => "One",
+        "two" => "Two",
+        "three" => "Three",
+        "four" => "Four",
+        "five" => "Five",
+        other => other,
+    };
 
     let suri = if seed.starts_with("//") {
         seed.to_string()
@@ -1030,61 +1022,15 @@ fn ensure_dev_authority_keys(keystore: &LocalKeystore, dev_key_seed: Option<&str
         }
     }
 }
-fn ensure_dev_sr25519_key(keystore: &LocalKeystore, key_type: KeyTypeId, seed: &str) {
-    let seed = match seed {
-        "one" => "One",
-        "two" => "Two",
-        "three" => "Three",
-        "four" => "Four",
-        "five" => "Five",
-        other => other,
-    };
 
-    let suri = if seed.starts_with("//") {
-        seed.to_string()
-    } else {
-        format!("//{seed}")
-    };
-
-    let pair = match sp_core::sr25519::Pair::from_string(&suri, None) {
-        Ok(pair) => pair,
-        Err(error) => {
-            log::warn!(
-                target: "mev-shield-ibe",
-                "failed to derive local dev sr25519 key for {key_type:?} from seed {seed:?}: {error:?}"
-            );
-            return;
-        }
-    };
-
-    let public = pair.public();
-    let public_bytes: &[u8] = public.as_ref();
-    let existing = match keystore.raw_public_keys(key_type) {
-        Ok(keys) => keys,
-        Err(error) => {
-            log::warn!(
-                target: "mev-shield-ibe",
-                "failed reading local dev sr25519 keys for {key_type:?}: {error:?}"
-            );
-            return;
-        }
-    };
-
-    if existing
-        .iter()
-        .any(|known| known.as_slice() == public_bytes)
-    {
-        return;
-    }
-
-    if let Err(error) = keystore.insert(key_type, &suri, public_bytes) {
-        log::warn!(
-            target: "mev-shield-ibe",
-            "failed inserting local dev sr25519 key for {key_type:?}: {error:?}"
-        );
-    }
-}
-
+/// Copy `from_key_type` keys to also exist as `to_key_type`.
+///
+/// Used for the Aura to Babe migration, where Aura validators need their keystore to copy their
+/// Aura keys over to Babe. This works because Aura and Babe keys use identical crypto.
+///
+/// While not required to retain beyond the initial Aura to Babe migration, it is nice to leave it
+/// so the node always retains the ability to perform Aura to Babe migrations in the future, in case
+/// there is a requirement to do something like regenesis testnet.
 fn copy_keys(
     keystore: &LocalKeystore,
     from_key_type: KeyTypeId,

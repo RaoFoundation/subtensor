@@ -1,5 +1,6 @@
 use codec::{Decode, Encode};
 use sp_runtime::RuntimeDebug;
+pub use stp_mev_shield_ibe::DkgWeightingError;
 
 #[subtensor_macros::freeze_struct("36db5a8053b1591e")]
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Encode, Decode, RuntimeDebug)]
@@ -26,56 +27,8 @@ pub struct DkgAtomPlan<AuthorityId> {
     pub threshold_weight: u128,
 }
 
-#[derive(Clone, Eq, PartialEq, RuntimeDebug)]
-pub enum DkgWeightingError {
-    NoActiveValidators,
-    NoEligibleValidators,
-    ExcludedStakeTooLarge,
-    TooManyAtoms,
-    ArithmeticOverflow,
-}
-
-fn ceil_div_u128(numerator: u128, denominator: u128) -> Result<u128, DkgWeightingError> {
-    if denominator == 0 {
-        return Err(DkgWeightingError::ArithmeticOverflow);
-    }
-    numerator
-        .checked_add(denominator.saturating_sub(1))
-        .ok_or(DkgWeightingError::ArithmeticOverflow)
-        .map(|x| x / denominator)
-}
-
-fn threshold_atoms_for_active_stake(
-    total_stake: u128,
-    eligible_stake: u128,
-    total_atoms: u128,
-) -> Result<u128, DkgWeightingError> {
-    if total_stake == 0 || eligible_stake == 0 || total_atoms == 0 {
-        return Err(DkgWeightingError::NoEligibleValidators);
-    }
-    let numerator = total_stake
-        .checked_mul(2)
-        .and_then(|x| x.checked_mul(total_atoms))
-        .ok_or(DkgWeightingError::ArithmeticOverflow)?;
-    let denominator = eligible_stake
-        .checked_mul(3)
-        .ok_or(DkgWeightingError::ArithmeticOverflow)?;
-    let threshold = ceil_div_u128(numerator, denominator)?;
-    if threshold == 0 {
-        return Err(DkgWeightingError::NoEligibleValidators);
-    }
-    if threshold > total_atoms {
-        return Err(DkgWeightingError::ExcludedStakeTooLarge);
-    }
-    Ok(threshold)
-}
-
 pub fn two_thirds_plus_one(total_weight: u128) -> Result<u128, DkgWeightingError> {
-    total_weight
-        .checked_mul(2)
-        .and_then(|x| x.checked_add(2))
-        .map(|x| x / 3)
-        .ok_or(DkgWeightingError::ArithmeticOverflow)
+    stp_mev_shield_ibe::ceil_two_thirds(total_weight)
 }
 
 pub fn plan_stake_weighted_atoms<AuthorityId: Clone + Ord>(
@@ -98,43 +51,68 @@ pub fn plan_stake_weighted_atoms<AuthorityId: Clone + Ord>(
         .ok_or(DkgWeightingError::ArithmeticOverflow)?;
     let total_atoms = u128::from(max_atoms);
 
-    let mut allocation: Vec<(AuthorityId, [u8; 32], u32, u128, u128)> = Vec::new();
-    let mut assigned = 0u32;
+    // Phase 1: apply zero-share sybil cutoff against total active stake.
+    let mut eligible: Vec<ActiveValidatorStake<AuthorityId>> = Vec::new();
     let mut eligible_stake = 0u128;
-    for validator in &active {
+    for validator in active {
+        let scaled_total = validator
+            .stake
+            .checked_mul(total_atoms)
+            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
+        let eligibility_quotient = scaled_total
+            .checked_div(total_stake)
+            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
+        if eligibility_quotient == 0 {
+            continue;
+        }
+        eligible_stake = eligible_stake
+            .checked_add(validator.stake)
+            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
+        eligible.push(validator);
+    }
+
+    if eligible.is_empty() || eligible_stake == 0 {
+        return Err(DkgWeightingError::NoEligibleValidators);
+    }
+
+    let threshold_weight = stp_mev_shield_ibe::threshold_atoms_for_active_stake(
+        total_stake,
+        eligible_stake,
+        total_atoms,
+    )?;
+
+    // Phase 2: allocate `max_atoms` proportionally across `eligible` validators using
+    // `eligible_stake` as denominator. Because `sum(eligible.stake) == eligible_stake`,
+    // `max_atoms - sum(base) < eligible.len()` always holds, preventing overflow under
+    // any valid excluded stake (`<= 1/3`).
+    let mut allocation: Vec<(AuthorityId, [u8; 32], u32, u128, u128)> =
+        Vec::with_capacity(eligible.len());
+    let mut assigned = 0u32;
+    for validator in eligible {
         let scaled = validator
             .stake
             .checked_mul(total_atoms)
             .ok_or(DkgWeightingError::ArithmeticOverflow)?;
-        let base_u128 = scaled / total_stake;
-        if base_u128 == 0 {
-            continue;
-        }
+        let base_u128 = scaled
+            .checked_div(eligible_stake)
+            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
         let base: u32 = base_u128
             .try_into()
             .map_err(|_| DkgWeightingError::TooManyAtoms)?;
-        let remainder = scaled % total_stake;
+        let remainder = scaled
+            .checked_rem(eligible_stake)
+            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
         assigned = assigned
             .checked_add(base)
             .ok_or(DkgWeightingError::ArithmeticOverflow)?;
-        eligible_stake = eligible_stake
-            .checked_add(validator.stake)
-            .ok_or(DkgWeightingError::ArithmeticOverflow)?;
         allocation.push((
-            validator.authority_id.clone(),
+            validator.authority_id,
             validator.dkg_x25519_public_key,
             base,
             remainder,
             validator.stake,
         ));
     }
-
-    if allocation.is_empty() {
-        return Err(DkgWeightingError::NoEligibleValidators);
-    }
-
-    let threshold_weight =
-        threshold_atoms_for_active_stake(total_stake, eligible_stake, total_atoms)?;
 
     let mut extra_order: Vec<usize> = (0..allocation.len()).collect();
     extra_order.sort_by(|a, b| {
@@ -195,6 +173,12 @@ pub fn plan_stake_weighted_atoms<AuthorityId: Clone + Ord>(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::unwrap_used
+)]
 mod mev_shield_dkg_weighting_unit_tests {
     use super::*;
     use std::collections::BTreeMap;
@@ -307,5 +291,29 @@ mod mev_shield_dkg_weighting_unit_tests {
             plan_stake_weighted_atoms(&validators, 10).unwrap_err(),
             DkgWeightingError::ExcludedStakeTooLarge
         );
+    }
+
+    #[test]
+    fn plan_handles_excluded_stake_exceeding_eligible_validator_count_without_overflow() {
+        // 64 eligible validators + 10% excluded dust stake at max_atoms = 4096.
+        // Previously failed with `ArithmeticOverflow` because base divided by `total_stake`.
+        let mut validators: Vec<ActiveValidatorStake<Vec<u8>>> = (0u16..64)
+            .map(|id| ActiveValidatorStake {
+                authority_id: id.to_be_bytes().to_vec(),
+                stake: 1_000_000,
+                dkg_x25519_public_key: [1u8; 32],
+            })
+            .collect();
+        for id in 64u16..764 {
+            validators.push(ActiveValidatorStake {
+                authority_id: id.to_be_bytes().to_vec(),
+                stake: 10_000,
+                dkg_x25519_public_key: [2u8; 32],
+            });
+        }
+        let plan = plan_stake_weighted_atoms(&validators, 4096).expect("plan succeeds");
+        assert_eq!(plan.atoms.len(), 4096);
+        assert_eq!(plan.total_weight, 4096);
+        assert!(plan.threshold_weight > 2731 && plan.threshold_weight < 4096);
     }
 }

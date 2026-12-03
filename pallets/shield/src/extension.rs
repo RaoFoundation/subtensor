@@ -28,14 +28,18 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
         CustomTransactionError::FailedShieldedTxParsing.into()
     }
 
-    fn validate_v2_regular_envelope(ciphertext: &[u8]) -> Result<(), TransactionValidityError> {
+    fn validate_v2_regular_envelope(
+        who: Option<&<T as frame_system::Config>::AccountId>,
+        ciphertext: &[u8],
+    ) -> Result<(), TransactionValidityError> {
         let envelope = IbeEncryptedExtrinsicV1::decode_v2(ciphertext)
             .map_err(|_| Self::shield_validation_error())?;
-        crate::Pallet::<T>::validate_v2_envelope_for_submission(&envelope)
+        crate::Pallet::<T>::validate_v2_envelope_for_submission(who, &envelope)
             .map_err(|_| Self::shield_validation_error())
     }
 
     fn validate_v2_conditional_envelope(
+        who: Option<&<T as frame_system::Config>::AccountId>,
         ciphertext: &[u8],
         condition: &crate::ConditionalIbeCondition,
         lifetime_blocks: u32,
@@ -44,6 +48,7 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
             .map_err(|_| Self::shield_validation_error())?;
         let now = frame_system::Pallet::<T>::block_number().saturated_into::<u64>();
         crate::Pallet::<T>::validate_conditional_ibe_envelope(
+            who,
             &envelope,
             condition,
             now,
@@ -55,18 +60,21 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
     fn ensure_allowed(
         origin: &<<T as Config>::RuntimeCall as Dispatchable>::RuntimeOrigin,
         call: &<T as Config>::RuntimeCall,
+        source: Option<TransactionSource>,
     ) -> Result<(), TransactionValidityError>
     where
         <T as Config>::RuntimeCall: Dispatchable + GetDispatchInfo + IsSubType<Call<T>>,
         <<T as Config>::RuntimeCall as Dispatchable>::RuntimeOrigin:
             AsSystemOriginSigner<<T as frame_system::Config>::AccountId>,
     {
+        let signer = origin.as_system_origin_signer();
+
         // Encrypted-admission calls are not plaintext preemption. Keep the
         // existing ciphertext sanity checks for them, then allow them through.
         if let Some(Call::submit_encrypted { ciphertext }) = IsSubType::<Call<T>>::is_sub_type(call)
         {
             if IbeEncryptedExtrinsicV1::is_v2_prefixed(ciphertext.as_slice()) {
-                Self::validate_v2_regular_envelope(ciphertext.as_slice())?;
+                Self::validate_v2_regular_envelope(signer, ciphertext.as_slice())?;
             } else {
                 let Some(ShieldedTransaction { .. }) = ShieldedTransaction::parse(ciphertext)
                 else {
@@ -80,7 +88,7 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
             IsSubType::<Call<T>>::is_sub_type(call)
         {
             if IbeEncryptedExtrinsicV1::is_v2_prefixed(encrypted_call.as_slice()) {
-                Self::validate_v2_regular_envelope(encrypted_call.as_slice())?;
+                Self::validate_v2_regular_envelope(signer, encrypted_call.as_slice())?;
             }
             return Ok(());
         }
@@ -92,6 +100,7 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
         }) = IsSubType::<Call<T>>::is_sub_type(call)
         {
             Self::validate_v2_conditional_envelope(
+                signer,
                 ciphertext.as_slice(),
                 condition,
                 *lifetime_blocks,
@@ -100,7 +109,8 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
         }
 
         if let Some(Call::shieldable { call: inner, .. }) = IsSubType::<Call<T>>::is_sub_type(call)
-            && IsSubType::<Call<T>>::is_sub_type(inner.as_ref()).is_some()
+            && (IsSubType::<Call<T>>::is_sub_type(inner.as_ref()).is_some()
+                || !crate::Pallet::<T>::is_ibe_queue_drain_in_progress())
         {
             return Err(InvalidTransaction::Call.into());
         }
@@ -109,15 +119,20 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
         // priority extension. Shield admission calls above are still validated
         // without relying on the origin signer because transaction-pool
         // validation may not expose the signed origin yet.
-        if origin.as_system_origin_signer().is_none() {
+        if signer.is_none() {
             return Ok(());
         }
 
-        // Runtime-level no-preemption invariant. If on_initialize left a due
-        // threshold-IBE queue head behind, ordinary non-operational plaintext
-        // transactions are invalid for this block. The drain-in-progress guard
-        // lets decrypted encrypted inner extrinsics apply in FIFO order even
-        // while additional due entries remain behind them.
+        // Enforce the runtime no-preemption invariant only during block execution
+        // (`prepare` or `validate(InBlock)`). During `External`/`Local` transaction-pool
+        // validation, `on_initialize` for `B + 1` has not run yet, so rejecting plaintext
+        // transactions there would flush/freeze the entire plaintext mempool whenever any
+        // v2 transaction is scheduled for the next block.
+        let is_block_execution = matches!(source, None | Some(TransactionSource::InBlock));
+        if !is_block_execution {
+            return Ok(());
+        }
+
         let dispatch_class = call.get_dispatch_info().class;
         if !crate::Pallet::<T>::is_ibe_queue_drain_in_progress()
             && dispatch_class != DispatchClass::Operational
@@ -164,7 +179,7 @@ where
         _info: &DispatchInfoOf<<T as Config>::RuntimeCall>,
         _len: usize,
     ) -> Result<Self::Pre, TransactionValidityError> {
-        Self::ensure_allowed(origin, call)?;
+        Self::ensure_allowed(origin, call, None)?;
         Ok(())
     }
 
@@ -176,9 +191,9 @@ where
         _len: usize,
         _self_implicit: Self::Implicit,
         _inherited_implication: &impl Implication,
-        _source: TransactionSource,
+        source: TransactionSource,
     ) -> ValidateResult<(), <T as Config>::RuntimeCall> {
-        Self::ensure_allowed(&origin, call)?;
+        Self::ensure_allowed(&origin, call, Some(source))?;
         Ok((Default::default(), (), origin))
     }
 }
@@ -463,6 +478,7 @@ mod tests {
             },
         );
         crate::NextPendingExtrinsicIndex::<Test>::put(1);
+        crate::HasDueIbeQueueHeadPending::<Test>::put(target_block <= current_block);
     }
 
     fn seed_fired_conditional_ibe(current_block: u64, fire_block: u64) {
@@ -481,6 +497,7 @@ mod tests {
                 commitment: sp_core::H256::repeat_byte(0x22),
             },
         );
+        crate::HasFiredConditionalIbePending::<Test>::put(fire_block <= current_block);
     }
 
     #[test]
@@ -591,6 +608,44 @@ mod tests {
                 prepare_ext(Some(1), &nested),
                 Err(InvalidTransaction::Call.into())
             );
+        });
+    }
+
+    #[test]
+    fn plaintext_tx_pool_validation_is_not_blocked_by_due_ibe_head() {
+        new_test_ext().execute_with(|| {
+            seed_ibe_queue_head(10, 10);
+            let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+            assert!(validate_ext(Some(1), &call, TransactionSource::External).is_ok());
+            assert!(validate_ext(Some(1), &call, TransactionSource::Local).is_ok());
+            assert_eq!(
+                validate_ext(Some(1), &call, TransactionSource::InBlock),
+                Err(InvalidTransaction::ExhaustsResources.into())
+            );
+        });
+    }
+
+    #[test]
+    fn shieldable_call_is_rejected_outside_ibe_drain_and_allowed_during_drain() {
+        new_test_ext().execute_with(|| {
+            let wrapped = RuntimeCall::MevShield(crate::Call::shieldable {
+                relayer: Some(99),
+                call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+                    remark: vec![1],
+                })),
+            });
+            assert_eq!(
+                validate_ext(Some(1), &wrapped, TransactionSource::External),
+                Err(InvalidTransaction::Call.into())
+            );
+            assert_eq!(
+                prepare_ext(Some(1), &wrapped),
+                Err(InvalidTransaction::Call.into())
+            );
+
+            crate::IbeQueueDrainInProgress::<Test>::put(true);
+            assert!(validate_ext(Some(1), &wrapped, TransactionSource::InBlock).is_ok());
+            assert!(prepare_ext(Some(1), &wrapped).is_ok());
         });
     }
 }

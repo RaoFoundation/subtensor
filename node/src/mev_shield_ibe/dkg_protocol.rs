@@ -15,9 +15,12 @@ use std::{
 };
 
 use ark_ec::Group;
-use ark_ff::{One, UniformRand, Zero};
+use ark_ff::{PrimeField, UniformRand, Zero};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
-use chacha20poly1305::{AeadCore, KeyInit, XChaCha20Poly1305, XNonce, aead::Aead};
+use chacha20poly1305::{
+    AeadCore, KeyInit, XChaCha20Poly1305, XNonce,
+    aead::{Aead, Payload},
+};
 use codec::{Decode, Encode};
 use mev_shield_ibe_runtime_api::DkgConsensusSource;
 use rand_core::{CryptoRng, RngCore};
@@ -30,7 +33,7 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
 use super::crypto::{
     EpochDkgPublicOutput, EpochSecretShareBundle, PublicShare, PublicShareAtom, Scalar,
-    WeightedSecretShareAtom,
+    WeightedSecretShareAtom, zeroize_bytes,
 };
 use super::dkg_weighting::{ActiveValidatorStake, DkgAtomPlan, plan_stake_weighted_atoms};
 
@@ -44,7 +47,7 @@ pub struct DkgRoundId {
     pub genesis_hash: H256,
 }
 
-#[subtensor_macros::freeze_struct("12be3e6460dcd90d")]
+#[subtensor_macros::freeze_struct("75383659b93a31b6")]
 #[derive(Clone, Debug, Encode, Decode)]
 pub struct DkgDealerCommitmentV1 {
     pub version: u16,
@@ -53,6 +56,10 @@ pub struct DkgDealerCommitmentV1 {
     pub dealer_stake: u128,
     /// Compressed g2^{a_i}, one item per polynomial coefficient.
     pub coefficient_commitments: Vec<Vec<u8>>,
+    /// Schnorr PoK commitment `R = g2^k` proving knowledge of `a_{d,0}` (defeats rogue-key attacks).
+    pub pok_commitment: Vec<u8>,
+    /// Schnorr PoK scalar response `z = k + c * a_{d,0}`.
+    pub pok_response: Vec<u8>,
     /// SCALE encoded encrypted shares. Broadcast; only recipient can decrypt its entry.
     pub encrypted_shares: Vec<DkgEncryptedShareV1>,
     /// Signature by the consensus/session authority over `dkg_dealer_commitment_payload_hash`.
@@ -95,11 +102,14 @@ pub struct DkgAcceptanceVoteV1 {
     pub authority_signature: Vec<u8>,
 }
 
-#[subtensor_macros::freeze_struct("517ca57d032e750a")]
+#[subtensor_macros::freeze_struct("12daef498bb7e0c7")]
 #[derive(Clone, Debug, Encode, Decode)]
 pub struct DkgOutputAttestationV1 {
     pub version: u16,
     pub round: DkgRoundId,
+    pub consensus_source: DkgConsensusSource,
+    /// Output key_id uniquely binding the finalized `(master_public_key, QUAL)` output.
+    pub output_key_id: [u8; KEY_ID_LEN],
     pub authority_id: Vec<u8>,
     pub stake: u128,
     pub public_output_hash: H256,
@@ -131,7 +141,8 @@ pub struct DkgRoundAccumulator {
     pub commitments: BTreeMap<Vec<u8>, DkgDealerCommitmentV1>,
     pub accepted_votes: BTreeMap<(Vec<u8>, Vec<u8>), DkgAcceptanceVoteV1>,
     pub local_verified_shares: BTreeMap<(Vec<u8>, u32), VerifiedDealerShare>,
-    pub output_attestations: BTreeMap<Vec<u8>, DkgOutputAttestationV1>,
+    /// Keyed by `(public_output_hash, authority_id)` so competing QUAL views never clobber each other.
+    pub output_attestations: BTreeMap<(H256, Vec<u8>), DkgOutputAttestationV1>,
 }
 
 pub fn derive_key_id(
@@ -157,6 +168,51 @@ pub fn derive_key_id(
     key_id
 }
 
+/// Derive the canonical published epoch `key_id` binding `master_public_key` and `QUAL`,
+/// ensuring distinct qualified dealer sets never collide or overwrite bundles on disk.
+pub fn derive_output_key_id(
+    genesis_hash: H256,
+    epoch: u64,
+    consensus_source: DkgConsensusSource,
+    first_block: u64,
+    last_block: u64,
+    master_public_key: &[u8],
+    qual_hash: H256,
+) -> [u8; KEY_ID_LEN] {
+    let h = blake2_256(
+        &(
+            b"bittensor.mev-shield.v2.dkg.output-key-id",
+            genesis_hash,
+            epoch,
+            consensus_source,
+            first_block,
+            last_block,
+            master_public_key,
+            qual_hash,
+        )
+            .encode(),
+    );
+    let mut key_id = [0u8; KEY_ID_LEN];
+    key_id.copy_from_slice(&h[..KEY_ID_LEN]);
+    key_id
+}
+
+pub fn qual_dealers_hash(accepted_dealers: &[DkgDealerCommitmentV1]) -> H256 {
+    let mut items: Vec<(Vec<u8>, H256)> = accepted_dealers
+        .iter()
+        .map(|d| {
+            (
+                d.dealer_authority_id.clone(),
+                dealer_commitment_payload_hash(d),
+            )
+        })
+        .collect();
+    items.sort();
+    H256::from(blake2_256(
+        &(b"bittensor.mev-shield.v2.dkg.qual", items).encode(),
+    ))
+}
+
 pub fn dealer_commitment_payload_hash(msg: &DkgDealerCommitmentV1) -> H256 {
     H256::from(blake2_256(
         &(
@@ -165,6 +221,8 @@ pub fn dealer_commitment_payload_hash(msg: &DkgDealerCommitmentV1) -> H256 {
             &msg.dealer_authority_id,
             msg.dealer_stake,
             &msg.coefficient_commitments,
+            &msg.pok_commitment,
+            &msg.pok_response,
             &msg.encrypted_shares,
         )
             .encode(),
@@ -184,7 +242,9 @@ pub fn acceptance_vote_payload_hash(msg: &DkgAcceptanceVoteV1) -> H256 {
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn epoch_publication_payload_hash(
+    genesis_hash: H256,
     epoch: u64,
     key_id: [u8; KEY_ID_LEN],
     first_block: u64,
@@ -195,35 +255,30 @@ pub fn epoch_publication_payload_hash(
     threshold_weight: u128,
     public_atoms: &[IbeDkgPublicShareAtomV1],
 ) -> H256 {
-    H256::from(blake2_256(
-        &(
-            b"bittensor.mev-shield.v2.dkg.public-output",
-            epoch,
-            key_id,
-            first_block,
-            last_block,
-            consensus_source,
-            master_public_key,
-            total_weight,
-            threshold_weight,
-            public_atoms,
-        )
-            .encode(),
-    ))
+    mev_shield_ibe_runtime_api::dkg_public_output_hash(
+        genesis_hash,
+        epoch,
+        key_id,
+        first_block,
+        last_block,
+        consensus_source,
+        master_public_key,
+        total_weight,
+        threshold_weight,
+        public_atoms,
+    )
 }
 
 pub fn output_attestation_payload_hash(msg: &DkgOutputAttestationV1) -> H256 {
-    H256::from(blake2_256(
-        &(
-            b"bittensor.mev-shield.v2.dkg.output-attestation",
-            msg.round.epoch,
-            msg.round.key_id,
-            msg.public_output_hash,
-            &msg.authority_id,
-            msg.stake,
-        )
-            .encode(),
-    ))
+    mev_shield_ibe_runtime_api::dkg_attestation_payload_hash(
+        msg.round.genesis_hash,
+        msg.round.epoch,
+        msg.output_key_id,
+        msg.consensus_source,
+        msg.public_output_hash,
+        &msg.authority_id,
+        msg.stake,
+    )
 }
 
 pub fn verify_sr25519_authority_signature(
@@ -266,6 +321,7 @@ fn public_share_from_bytes(bytes: &[u8]) -> Result<PublicShare, String> {
         .map_err(|e| format!("deserialize public share: {e:?}"))
 }
 
+#[allow(clippy::arithmetic_side_effects)]
 fn evaluate_poly(coefficients: &[Scalar], x: Scalar) -> Scalar {
     let mut acc = Scalar::zero();
     for coeff in coefficients.iter().rev() {
@@ -275,14 +331,65 @@ fn evaluate_poly(coefficients: &[Scalar], x: Scalar) -> Scalar {
     acc
 }
 
+#[allow(clippy::arithmetic_side_effects)]
 fn commitment_eval(commitments: &[PublicShare], x: Scalar) -> PublicShare {
+    // Horner's method minimizes group operations.
     let mut acc = PublicShare::zero();
-    let mut pow = Scalar::one();
-    for c in commitments {
-        acc += c.mul(pow);
-        pow *= x;
+    for c in commitments.iter().rev() {
+        acc = acc.mul(x);
+        acc += *c;
     }
     acc
+}
+
+fn schnorr_pok_challenge(
+    round: &DkgRoundId,
+    dealer_authority_id: &[u8],
+    c0_bytes: &[u8],
+    pok_r_bytes: &[u8],
+) -> Scalar {
+    let hash = blake2_256(
+        &(
+            b"bittensor.mev-shield.v2.dkg.schnorr-pok",
+            round,
+            dealer_authority_id,
+            c0_bytes,
+            pok_r_bytes,
+        )
+            .encode(),
+    );
+    Scalar::from_le_bytes_mod_order(&hash)
+}
+
+/// Returns `true` iff `pk` is a contributory (non-low-order, non-zero) Curve25519 point.
+pub fn is_valid_x25519_public_key(pk: &[u8; 32]) -> bool {
+    if pk == &[0u8; 32] {
+        return false;
+    }
+    let probe = StaticSecret::from([7u8; 32]);
+    probe
+        .diffie_hellman(&X25519PublicKey::from(*pk))
+        .was_contributory()
+}
+
+fn share_aead_aad(
+    round: &DkgRoundId,
+    sender_authority_id: &[u8],
+    recipient_authority_id: &[u8],
+    share_id: u32,
+    sender_x25519_public_key: &[u8; 32],
+    recipient_x25519_public_key: &[u8; 32],
+) -> Vec<u8> {
+    (
+        b"bittensor.mev-shield.v2.dkg.share-aad",
+        round,
+        sender_authority_id,
+        recipient_authority_id,
+        share_id,
+        sender_x25519_public_key,
+        recipient_x25519_public_key,
+    )
+        .encode()
 }
 
 fn hpke_key(
@@ -290,9 +397,12 @@ fn hpke_key(
     remote_public: [u8; 32],
     round: &DkgRoundId,
     share_id: u32,
-) -> [u8; 32] {
+) -> Result<[u8; 32], String> {
     let shared = local_secret.diffie_hellman(&X25519PublicKey::from(remote_public));
-    blake2_256(
+    if !shared.was_contributory() {
+        return Err("non-contributory X25519 shared secret (low-order public key)".into());
+    }
+    Ok(blake2_256(
         &(
             b"bittensor.mev-shield.v2.dkg.hpke",
             shared.as_bytes(),
@@ -300,7 +410,7 @@ fn hpke_key(
             share_id,
         )
             .encode(),
-    )
+    ))
 }
 
 pub fn encrypt_share<R: RngCore + CryptoRng>(
@@ -312,12 +422,30 @@ pub fn encrypt_share<R: RngCore + CryptoRng>(
     round: &DkgRoundId,
     plain: &DkgPlainShareV1,
 ) -> Result<DkgEncryptedShareV1, String> {
-    let key = hpke_key(sender_secret, recipient_public, round, plain.share_id);
+    let mut key = hpke_key(sender_secret, recipient_public, round, plain.share_id)?;
     let cipher = XChaCha20Poly1305::new((&key).into());
+    zeroize_bytes(&mut key);
     let nonce = XChaCha20Poly1305::generate_nonce(rng);
+    let mut plaintext_bytes = plain.encode();
+    let aad = share_aead_aad(
+        round,
+        &sender_authority_id,
+        &plain.recipient_authority_id,
+        plain.share_id,
+        &sender_public,
+        &recipient_public,
+    );
     let ciphertext = cipher
-        .encrypt(&nonce, plain.encode().as_ref())
-        .map_err(|_| "encrypt DKG share".to_string())?;
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: plaintext_bytes.as_ref(),
+                aad: aad.as_ref(),
+            },
+        )
+        .map_err(|_| "encrypt DKG share".to_string());
+    zeroize_bytes(&mut plaintext_bytes);
+    let ciphertext = ciphertext?;
     let mut nonce_bytes = [0u8; 24];
     nonce_bytes.copy_from_slice(&nonce);
     Ok(DkgEncryptedShareV1 {
@@ -333,30 +461,100 @@ pub fn encrypt_share<R: RngCore + CryptoRng>(
 
 pub fn decrypt_share(
     local_secret: &StaticSecret,
+    expected_sender_x25519_public: [u8; 32],
     round: &DkgRoundId,
     encrypted: &DkgEncryptedShareV1,
 ) -> Result<DkgPlainShareV1, String> {
-    let key = hpke_key(
+    if encrypted.sender_x25519_public_key != expected_sender_x25519_public {
+        return Err("encrypted share sender X25519 key does not match authenticated key".into());
+    }
+    let mut key = hpke_key(
         local_secret,
-        encrypted.sender_x25519_public_key,
+        expected_sender_x25519_public,
         round,
         encrypted.share_id,
-    );
+    )?;
     let cipher = XChaCha20Poly1305::new((&key).into());
-    let plaintext = cipher
+    zeroize_bytes(&mut key);
+    let aad = share_aead_aad(
+        round,
+        &encrypted.sender_authority_id,
+        &encrypted.recipient_authority_id,
+        encrypted.share_id,
+        &expected_sender_x25519_public,
+        &encrypted.recipient_x25519_public_key,
+    );
+    let mut plaintext = cipher
         .decrypt(
             XNonce::from_slice(&encrypted.nonce),
-            encrypted.ciphertext.as_ref(),
+            Payload {
+                msg: encrypted.ciphertext.as_ref(),
+                aad: aad.as_ref(),
+            },
         )
         .map_err(|_| "decrypt DKG share".to_string())?;
-    let plain = DkgPlainShareV1::decode(&mut &plaintext[..])
-        .map_err(|e| format!("decode DKG plain share: {e:?}"))?;
-    if plain.round != *round || plain.share_id != encrypted.share_id {
+    let plain_res = DkgPlainShareV1::decode(&mut &plaintext[..])
+        .map_err(|e| format!("decode DKG plain share: {e:?}"));
+    zeroize_bytes(&mut plaintext);
+    let plain = plain_res?;
+    if plain.round != *round
+        || plain.share_id != encrypted.share_id
+        || plain.dealer_authority_id != encrypted.sender_authority_id
+        || plain.recipient_authority_id != encrypted.recipient_authority_id
+    {
         return Err("decrypted DKG share does not match envelope".into());
     }
     Ok(plain)
 }
 
+#[allow(clippy::arithmetic_side_effects)]
+pub fn verify_dealer_commitment_structure_and_pok(
+    commitment: &DkgDealerCommitmentV1,
+    expected_threshold_atoms: usize,
+) -> Result<(), String> {
+    if expected_threshold_atoms == 0 {
+        return Err("expected threshold is zero".into());
+    }
+    if commitment.coefficient_commitments.len() != expected_threshold_atoms {
+        return Err(format!(
+            "dealer polynomial commitment count {} != threshold {}",
+            commitment.coefficient_commitments.len(),
+            expected_threshold_atoms
+        ));
+    }
+    let c0_bytes = commitment
+        .coefficient_commitments
+        .first()
+        .ok_or_else(|| "empty dealer commitment".to_string())?;
+    let c0 = public_share_from_bytes(c0_bytes)?;
+    if c0.is_zero() {
+        return Err("dealer constant commitment C_0 is point at infinity".into());
+    }
+    for coeff_bytes in commitment.coefficient_commitments.iter().skip(1) {
+        let _ = public_share_from_bytes(coeff_bytes)?;
+    }
+
+    // Verify Schnorr Proof of Knowledge of a_{d,0} against C_0 = g2^{a_{d,0}}.
+    let pok_r = public_share_from_bytes(&commitment.pok_commitment)?;
+    if pok_r.is_zero() {
+        return Err("dealer Schnorr PoK commitment is point at infinity".into());
+    }
+    let pok_z = scalar_from_bytes_for_worker(&commitment.pok_response)?;
+    let challenge = schnorr_pok_challenge(
+        &commitment.round,
+        &commitment.dealer_authority_id,
+        c0_bytes,
+        &commitment.pok_commitment,
+    );
+    let lhs = <PublicShare as Group>::generator().mul(pok_z);
+    let rhs = pok_r + c0.mul(challenge);
+    if lhs != rhs {
+        return Err("dealer Schnorr PoK verification failed".into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::arithmetic_side_effects)]
 pub fn build_dealer_commitment<R: RngCore + CryptoRng>(
     rng: &mut R,
     round: DkgRoundId,
@@ -373,38 +571,61 @@ pub fn build_dealer_commitment<R: RngCore + CryptoRng>(
         return Err("threshold is zero".into());
     }
 
-    let coefficients: Vec<Scalar> = (0..threshold_atoms).map(|_| Scalar::rand(rng)).collect();
+    let mut coefficients: Vec<Scalar> = (0..threshold_atoms).map(|_| Scalar::rand(rng)).collect();
+    if let Some(c0) = coefficients.first_mut() {
+        while c0.is_zero() {
+            *c0 = Scalar::rand(rng);
+        }
+    }
     let generator = <PublicShare as Group>::generator();
     let coefficient_commitments: Vec<Vec<u8>> = coefficients
         .iter()
         .map(|c| public_share_to_bytes(generator.mul(*c)))
         .collect::<Result<_, _>>()?;
 
-    let encrypted_shares = atom_plan
-        .atoms
-        .iter()
-        .map(|atom| {
-            let x = Scalar::from(u64::from(atom.share_id));
-            let y = evaluate_poly(&coefficients, x);
-            let plain = DkgPlainShareV1 {
-                version: MEV_SHIELD_IBE_VERSION,
-                round: round.clone(),
-                dealer_authority_id: local.authority_id.clone(),
-                recipient_authority_id: atom.authority_id.clone(),
-                share_id: atom.share_id,
-                secret_scalar: scalar_to_bytes(y)?,
-            };
-            encrypt_share(
-                rng,
-                local.authority_id.clone(),
-                &local.x25519_secret,
-                local.x25519_public,
-                atom.dkg_x25519_public_key,
-                &round,
-                &plain,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    // Schnorr PoK of a_{d,0} bound to (round, dealer_authority_id, C_0, R).
+    let a0 = *coefficients
+        .first()
+        .ok_or_else(|| "empty dealer polynomial".to_string())?;
+    let c0_bytes = coefficient_commitments
+        .first()
+        .ok_or_else(|| "empty dealer commitments".to_string())?;
+    let mut pok_nonce = Scalar::rand(rng);
+    while pok_nonce.is_zero() {
+        pok_nonce = Scalar::rand(rng);
+    }
+    let pok_commitment = public_share_to_bytes(generator.mul(pok_nonce))?;
+    let challenge = schnorr_pok_challenge(&round, &local.authority_id, c0_bytes, &pok_commitment);
+    let pok_response = scalar_to_bytes(pok_nonce + challenge * a0)?;
+
+    let mut encrypted_shares = Vec::with_capacity(atom_plan.atoms.len());
+    for atom in &atom_plan.atoms {
+        if !is_valid_x25519_public_key(&atom.dkg_x25519_public_key) {
+            continue;
+        }
+        let x = Scalar::from(u64::from(atom.share_id));
+        let y = evaluate_poly(&coefficients, x);
+        let mut secret_scalar = scalar_to_bytes(y)?;
+        let plain = DkgPlainShareV1 {
+            version: MEV_SHIELD_IBE_VERSION,
+            round: round.clone(),
+            dealer_authority_id: local.authority_id.clone(),
+            recipient_authority_id: atom.authority_id.clone(),
+            share_id: atom.share_id,
+            secret_scalar: secret_scalar.clone(),
+        };
+        zeroize_bytes(&mut secret_scalar);
+        let encrypted = encrypt_share(
+            rng,
+            local.authority_id.clone(),
+            &local.x25519_secret,
+            local.x25519_public,
+            atom.dkg_x25519_public_key,
+            &round,
+            &plain,
+        )?;
+        encrypted_shares.push(encrypted);
+    }
 
     Ok(DkgDealerCommitmentV1 {
         version: MEV_SHIELD_IBE_VERSION,
@@ -412,6 +633,8 @@ pub fn build_dealer_commitment<R: RngCore + CryptoRng>(
         dealer_authority_id: local.authority_id.clone(),
         dealer_stake: local_stake,
         coefficient_commitments,
+        pok_commitment,
+        pok_response,
         encrypted_shares,
         authority_signature,
     })
@@ -420,6 +643,7 @@ pub fn build_dealer_commitment<R: RngCore + CryptoRng>(
 pub fn verify_plain_share(
     dealer: &DkgDealerCommitmentV1,
     share: &DkgPlainShareV1,
+    expected_threshold_atoms: usize,
 ) -> Result<(), String> {
     if dealer.version != MEV_SHIELD_IBE_VERSION || share.version != MEV_SHIELD_IBE_VERSION {
         return Err("bad DKG version".into());
@@ -429,6 +653,13 @@ pub fn verify_plain_share(
     }
     if share.share_id == 0 {
         return Err("share_id 0 is invalid".into());
+    }
+    if dealer.coefficient_commitments.len() != expected_threshold_atoms {
+        return Err(format!(
+            "dealer commitment degree mismatch: {} != {}",
+            dealer.coefficient_commitments.len(),
+            expected_threshold_atoms
+        ));
     }
     let commitments: Vec<PublicShare> = dealer
         .coefficient_commitments
@@ -444,13 +675,22 @@ pub fn verify_plain_share(
     Ok(())
 }
 
+#[allow(clippy::arithmetic_side_effects)]
 pub fn finalize_local_output(
     round: &DkgRoundId,
+    consensus_source: DkgConsensusSource,
     atom_plan: &DkgAtomPlan<Vec<u8>>,
     local_authority: &[u8],
     accepted_dealers: &[DkgDealerCommitmentV1],
     local_verified_shares: &[VerifiedDealerShare],
 ) -> Result<EpochSecretShareBundle, String> {
+    let threshold_atoms: usize = atom_plan
+        .threshold_weight
+        .try_into()
+        .map_err(|_| "threshold too large")?;
+    if threshold_atoms == 0 {
+        return Err("threshold is zero".into());
+    }
     let accepted_ids: BTreeSet<Vec<u8>> = accepted_dealers
         .iter()
         .map(|d| d.dealer_authority_id.clone())
@@ -459,17 +699,40 @@ pub fn finalize_local_output(
         return Err("no accepted DKG dealers".into());
     }
 
-    let mut master_public = PublicShare::zero();
+    // Validate every dealer's polynomial degree and Schnorr PoK, and pre-sum coefficient
+    // commitments ONCE (`O(D * t)` G2 decompressions instead of `O(N * D * t)`).
+    let mut summed_commitments = vec![PublicShare::zero(); threshold_atoms];
     for dealer in accepted_dealers {
-        let c0 = dealer
-            .coefficient_commitments
-            .first()
-            .ok_or_else(|| "empty dealer commitment".to_string())?;
-        master_public += public_share_from_bytes(c0)?;
+        verify_dealer_commitment_structure_and_pok(dealer, threshold_atoms)?;
+        for (acc, coeff_bytes) in summed_commitments
+            .iter_mut()
+            .zip(dealer.coefficient_commitments.iter())
+        {
+            *acc += public_share_from_bytes(coeff_bytes)?;
+        }
     }
-    let master_public_key: BoundedMasterPublicKey = public_share_to_bytes(master_public)?
+    let master_public = *summed_commitments
+        .first()
+        .ok_or_else(|| "empty summed commitments".to_string())?;
+    if master_public.is_zero() {
+        return Err("combined master public key is point at infinity".into());
+    }
+    let master_public_bytes = public_share_to_bytes(master_public)?;
+    let master_public_key: BoundedMasterPublicKey = master_public_bytes
+        .clone()
         .try_into()
         .map_err(|_| "master public key has wrong length".to_string())?;
+
+    let qual_hash = qual_dealers_hash(accepted_dealers);
+    let output_key_id = derive_output_key_id(
+        round.genesis_hash,
+        round.epoch,
+        consensus_source,
+        round.first_block,
+        round.last_block,
+        &master_public_bytes,
+        qual_hash,
+    );
 
     let mut by_share: BTreeMap<u32, Scalar> = BTreeMap::new();
     let mut local_share_ids = BTreeSet::<u32>::new();
@@ -494,15 +757,7 @@ pub fn finalize_local_output(
     let generator = <PublicShare as Group>::generator();
 
     for atom in &atom_plan.atoms {
-        let mut public = PublicShare::zero();
-        for dealer in accepted_dealers {
-            let commitments: Vec<PublicShare> = dealer
-                .coefficient_commitments
-                .iter()
-                .map(|c| public_share_from_bytes(c))
-                .collect::<Result<_, _>>()?;
-            public += commitment_eval(&commitments, Scalar::from(u64::from(atom.share_id)));
-        }
+        let public = commitment_eval(&summed_commitments, Scalar::from(u64::from(atom.share_id)));
         let public_atom = PublicShareAtom {
             share_id: atom.share_id,
             weight: atom.weight,
@@ -547,7 +802,7 @@ pub fn finalize_local_output(
         .map_err(|_| "too many DKG public atoms".to_string())?;
     let epoch_key = IbeEpochPublicKey {
         epoch: round.epoch,
-        key_id: round.key_id,
+        key_id: output_key_id,
         master_public_key,
         total_weight: atom_plan.total_weight,
         threshold_weight: atom_plan.threshold_weight,
@@ -591,15 +846,23 @@ pub fn plan_from_runtime_authorities(
     Ok(plan)
 }
 
-pub fn dkg_transport_key_payload_hash(
-    round: &DkgRoundId,
+pub fn round_id_hash(round: &DkgRoundId) -> H256 {
+    H256::from(blake2_256(
+        &(b"bittensor.mev-shield.v2.dkg.round-id".as_slice(), round).encode(),
+    ))
+}
+
+pub fn dkg_transport_key_payload_hash_raw(
+    epoch: u64,
+    round_hash: H256,
     authority_id: &[u8],
     dkg_x25519_public_key: &[u8; 32],
 ) -> H256 {
     H256::from(blake2_256(
         &(
             b"mev-shield-ibe:dkg-transport-key:v2".as_slice(),
-            round,
+            epoch,
+            round_hash,
             authority_id,
             dkg_x25519_public_key,
         )
@@ -607,7 +870,21 @@ pub fn dkg_transport_key_payload_hash(
     ))
 }
 
+pub fn dkg_transport_key_payload_hash(
+    round: &DkgRoundId,
+    authority_id: &[u8],
+    dkg_x25519_public_key: &[u8; 32],
+) -> H256 {
+    dkg_transport_key_payload_hash_raw(
+        round.epoch,
+        round_id_hash(round),
+        authority_id,
+        dkg_x25519_public_key,
+    )
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod mev_shield_dkg_protocol_unit_tests {
     use super::*;
 
@@ -663,6 +940,8 @@ mod mev_shield_dkg_protocol_unit_tests {
             dealer_authority_id: b"dealer".to_vec(),
             dealer_stake: 10,
             coefficient_commitments: vec![vec![1, 2, 3]],
+            pok_commitment: vec![4, 5, 6],
+            pok_response: vec![7, 8, 9],
             encrypted_shares: vec![encrypted_share(1)],
             authority_signature: vec![1; 64],
         };
@@ -696,8 +975,10 @@ mod mev_shield_dkg_protocol_unit_tests {
 
     #[test]
     fn output_publication_hash_binds_all_public_parameters() {
+        let genesis = H256::repeat_byte(0xAA);
         let key_id = [1; KEY_ID_LEN];
         let hash = epoch_publication_payload_hash(
+            genesis,
             7,
             key_id,
             70,
@@ -712,6 +993,22 @@ mod mev_shield_dkg_protocol_unit_tests {
         assert_ne!(
             hash,
             epoch_publication_payload_hash(
+                H256::repeat_byte(0xBB),
+                7,
+                key_id,
+                70,
+                79,
+                DkgConsensusSource::PoaAuraRootValidators,
+                &[8; 96],
+                100,
+                67,
+                &[]
+            )
+        );
+        assert_ne!(
+            hash,
+            epoch_publication_payload_hash(
+                genesis,
                 7,
                 key_id,
                 70,
@@ -726,6 +1023,7 @@ mod mev_shield_dkg_protocol_unit_tests {
         assert_ne!(
             hash,
             epoch_publication_payload_hash(
+                genesis,
                 7,
                 key_id,
                 70,
@@ -737,5 +1035,46 @@ mod mev_shield_dkg_protocol_unit_tests {
                 &[]
             )
         );
+    }
+
+    #[test]
+    fn low_order_x25519_public_keys_are_rejected() {
+        // All-zero and u=1 (order-4 low-order point on Curve25519).
+        assert!(!is_valid_x25519_public_key(&[0u8; 32]));
+        let mut u_one = [0u8; 32];
+        u_one[0] = 1;
+        assert!(!is_valid_x25519_public_key(&u_one));
+
+        let secret = StaticSecret::from([42u8; 32]);
+        let valid_pk = X25519PublicKey::from(&secret).to_bytes();
+        assert!(is_valid_x25519_public_key(&valid_pk));
+    }
+
+    #[test]
+    fn rogue_key_without_valid_pok_and_wrong_degree_are_rejected() {
+        let r = round();
+        let g = <PublicShare as Group>::generator();
+        let secret_a = Scalar::from(7u64);
+        let secret_b = Scalar::from(11u64);
+        let c0 = public_share_to_bytes(g.mul(secret_a)).unwrap();
+        let c1 = public_share_to_bytes(g.mul(secret_b)).unwrap();
+
+        let bogus = DkgDealerCommitmentV1 {
+            version: MEV_SHIELD_IBE_VERSION,
+            round: r.clone(),
+            dealer_authority_id: b"rogue".to_vec(),
+            dealer_stake: 100,
+            coefficient_commitments: vec![c0.clone(), c1.clone()],
+            pok_commitment: c1.clone(),
+            pok_response: scalar_to_bytes(Scalar::from(123u64)).unwrap(),
+            encrypted_shares: Vec::new(),
+            authority_signature: Vec::new(),
+        };
+        assert!(verify_dealer_commitment_structure_and_pok(&bogus, 2).is_err());
+
+        // Wrong polynomial degree (3 != threshold 2) rejected.
+        let mut wrong_degree = bogus.clone();
+        wrong_degree.coefficient_commitments.push(c0);
+        assert!(verify_dealer_commitment_structure_and_pok(&wrong_degree, 2).is_err());
     }
 }

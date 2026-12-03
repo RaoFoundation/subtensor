@@ -153,18 +153,79 @@ pub struct EpochDkgPublication {
 }
 
 /// Signed P2P DKG transport-key announcement for one consensus authority.
-#[subtensor_macros::freeze_struct("b6db37b5af3d4028")]
+#[subtensor_macros::freeze_struct("6c82aa26bd214588")]
 #[derive(Clone, Eq, PartialEq, Encode, Decode, DecodeWithMemTracking, RuntimeDebug, TypeInfo)]
 pub struct DkgTransportKeyRegistration {
+    pub epoch: u64,
+    pub round_hash: H256,
     pub authority_id: Vec<u8>,
     pub dkg_x25519_public_key: [u8; 32],
     pub signature: Vec<u8>,
 }
 
+/// Canonical domain-separated hash of an epoch DKG public output.
+#[allow(clippy::too_many_arguments)]
+pub fn dkg_public_output_hash(
+    genesis_hash: H256,
+    epoch: u64,
+    key_id: [u8; KEY_ID_LEN],
+    first_block: u64,
+    last_block: u64,
+    consensus_source: DkgConsensusSource,
+    master_public_key: &[u8],
+    total_weight: u128,
+    threshold_weight: u128,
+    public_atoms: &[IbeDkgPublicShareAtomV1],
+) -> H256 {
+    H256::from(sp_core::blake2_256(
+        &(
+            b"bittensor.mev-shield.v2.dkg.public-output",
+            genesis_hash,
+            epoch,
+            key_id,
+            first_block,
+            last_block,
+            consensus_source,
+            master_public_key,
+            total_weight,
+            threshold_weight,
+            public_atoms,
+        )
+            .encode(),
+    ))
+}
+
+/// Canonical domain-separated hash signed by validators attesting to a DKG output.
+pub fn dkg_attestation_payload_hash(
+    genesis_hash: H256,
+    epoch: u64,
+    key_id: [u8; KEY_ID_LEN],
+    consensus_source: DkgConsensusSource,
+    public_output_hash: H256,
+    authority_id: &[u8],
+    stake: u128,
+) -> H256 {
+    H256::from(sp_core::blake2_256(
+        &(
+            b"bittensor.mev-shield.v2.dkg.output-attestation",
+            genesis_hash,
+            epoch,
+            key_id,
+            consensus_source,
+            public_output_hash,
+            authority_id,
+            stake,
+        )
+            .encode(),
+    ))
+}
+
 sp_api::decl_runtime_apis! {
     pub trait MevShieldIbeApi {
-        fn pending_ibe_identities(limit: u32) -> Vec<IbePendingIdentity>; fn active_ibe_key_for_target_block(target_block: u64) -> Option<IbeEpochPublicKey>;
-    fn ibe_v2_submission_bootstrap_ready(current_block: u64) -> bool;
+        fn pending_ibe_identities(limit: u32) -> Vec<IbePendingIdentity>;
+        fn active_ibe_key_for_target_block(target_block: u64) -> Option<IbeEpochPublicKey>;
+        fn ibe_epoch_public_key(epoch: u64) -> Option<IbeEpochPublicKey>;
+        fn ibe_v2_submission_bootstrap_ready(current_block: u64) -> bool;
         fn due_ibe_queue_head(block_number: u64) -> Option<IbePendingIdentity>;
         fn has_ibe_block_key(epoch: u64, target_block: u64, key_id: [u8; KEY_ID_LEN]) -> bool;
         fn pending_encrypted_queue_len() -> u32;

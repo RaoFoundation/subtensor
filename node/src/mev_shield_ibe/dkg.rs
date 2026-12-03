@@ -3,15 +3,22 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use codec::{Decode, Encode};
 use parking_lot::RwLock;
 use sp_core::H256;
-use stp_mev_shield_ibe::{IbePendingIdentity, KEY_ID_LEN};
+use stp_mev_shield_ibe::{IbeEpochPublicKey, IbePendingIdentity, KEY_ID_LEN};
 
-use super::crypto::{EpochDkgPublicOutput, EpochSecretShareBundle, PublicShareAtom};
+use super::crypto::{
+    EpochDkgPublicOutput, EpochSecretShareBundle, PublicShareAtom, verify_secret_atom,
+};
+
+static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[subtensor_macros::freeze_struct("c8a8482c3e91353d")]
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Encode, Decode)]
@@ -70,6 +77,11 @@ pub trait DkgKeySource: Send + Sync {
         self.public_output_for_identity(identity)
             .and_then(|output| output.public_atom(share_id).cloned())
     }
+
+    /// Cache an on-chain `IbeEpochPublicKey` in memory so authorities without a local
+    /// secret bundle (below zero-share cutoff or newly elected) can still verify remote
+    /// shares and assemble combined block keys when authoring blocks.
+    fn cache_runtime_epoch_public_key(&self, _epoch_key: IbeEpochPublicKey) {}
 }
 
 /// The real DKG task writes completed epoch outputs through this trait.
@@ -112,6 +124,10 @@ impl ProductionDkgKeySource {
         Ok(source)
     }
 
+    pub fn root_dir(&self) -> &Path {
+        &self.inner.root_dir
+    }
+
     pub fn public_dir(&self) -> PathBuf {
         self.inner.root_dir.join("public")
     }
@@ -124,6 +140,12 @@ impl ProductionDkgKeySource {
         fs::create_dir_all(self.public_dir()).map_err(|e| format!("create public DKG dir: {e}"))?;
 
         fs::create_dir_all(self.secret_dir()).map_err(|e| format!("create secret DKG dir: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(self.secret_dir(), fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod secret DKG dir: {e}"))?;
+        }
 
         Ok(())
     }
@@ -140,18 +162,37 @@ impl ProductionDkgKeySource {
         self.secret_dir().join(Self::file_name(key))
     }
 
-    fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    pub(crate) fn atomic_write_with_mode(
+        path: &Path,
+        bytes: &[u8],
+        secret_mode: bool,
+    ) -> Result<(), String> {
         let parent = path
             .parent()
             .ok_or_else(|| format!("path has no parent: {}", path.display()))?;
 
         fs::create_dir_all(parent)
             .map_err(|e| format!("create parent dir {}: {e}", parent.display()))?;
+        #[cfg(unix)]
+        if secret_mode {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod parent dir {}: {e}", parent.display()))?;
+        }
 
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
 
         {
-            let mut file = fs::File::create(&tmp)
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            if secret_mode {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts
+                .open(&tmp)
                 .map_err(|e| format!("create temp file {}: {e}", tmp.display()))?;
 
             file.write_all(bytes)
@@ -162,6 +203,7 @@ impl ProductionDkgKeySource {
         }
 
         fs::rename(&tmp, path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
             format!(
                 "rename temp file {} to {}: {e}",
                 tmp.display(),
@@ -291,6 +333,13 @@ impl ProductionDkgKeySource {
                     atom.public.share_id
                 ));
             }
+
+            if !verify_secret_atom(atom) {
+                return Err(format!(
+                    "local share_id {} failed g2^s == public_share integrity check",
+                    atom.public.share_id
+                ));
+            }
         }
 
         Ok(())
@@ -397,6 +446,36 @@ impl DkgKeySource for ProductionDkgKeySource {
             .get(&key)
             .map(|bundle| Arc::new(bundle.public.clone()))
     }
+
+    fn cache_runtime_epoch_public_key(&self, epoch_key: IbeEpochPublicKey) {
+        let key = DkgRoundKey {
+            epoch: epoch_key.epoch,
+            key_id: epoch_key.key_id,
+        };
+        if self.inner.public_outputs.read().contains_key(&key) {
+            return;
+        }
+        let public_atoms: Vec<PublicShareAtom> = epoch_key
+            .public_atoms
+            .iter()
+            .map(|atom| PublicShareAtom {
+                share_id: atom.share_id,
+                weight: atom.weight,
+                public_share: atom.public_share.to_vec(),
+            })
+            .collect();
+        let output = EpochDkgPublicOutput {
+            epoch_key,
+            public_atoms,
+        };
+        if Self::validate_public_output(&output).is_ok() {
+            self.inner
+                .public_outputs
+                .write()
+                .entry(key)
+                .or_insert_with(|| Arc::new(output));
+        }
+    }
 }
 
 impl DkgOutputSink for ProductionDkgKeySource {
@@ -404,9 +483,18 @@ impl DkgOutputSink for ProductionDkgKeySource {
         Self::validate_public_output(&output)?;
 
         let key = Self::round_key_from_public(&output);
+        if let Some(existing) = self.inner.public_outputs.read().get(&key) {
+            if existing.epoch_key.master_public_key == output.epoch_key.master_public_key {
+                return Ok(());
+            }
+            return Err(format!(
+                "refusing to overwrite existing DKG public output for epoch {} key_id {:?}",
+                key.epoch, key.key_id
+            ));
+        }
         let path = self.public_path(&key);
 
-        Self::atomic_write(&path, &output.encode())?;
+        Self::atomic_write_with_mode(&path, &output.encode(), false)?;
 
         self.inner
             .public_outputs
@@ -420,12 +508,23 @@ impl DkgOutputSink for ProductionDkgKeySource {
         Self::validate_secret_bundle(&bundle)?;
 
         let key = Self::round_key_from_secret(&bundle);
+        if let Some(existing) = self.inner.secret_bundles.read().get(&key) {
+            if existing.public.epoch_key.master_public_key
+                == bundle.public.epoch_key.master_public_key
+            {
+                return Ok(());
+            }
+            return Err(format!(
+                "refusing to overwrite existing DKG secret bundle for epoch {} key_id {:?}",
+                key.epoch, key.key_id
+            ));
+        }
 
         let public_path = self.public_path(&key);
         let secret_path = self.secret_path(&key);
 
-        Self::atomic_write(&public_path, &bundle.public.encode())?;
-        Self::atomic_write(&secret_path, &bundle.encode())?;
+        Self::atomic_write_with_mode(&public_path, &bundle.public.encode(), false)?;
+        Self::atomic_write_with_mode(&secret_path, &bundle.encode(), true)?;
 
         self.inner
             .public_outputs

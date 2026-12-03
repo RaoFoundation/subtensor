@@ -32,6 +32,7 @@ where
     <T as frame_system::Config>::RuntimeCall: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
         + IsSubType<Call<T>>
         + IsSubType<pallet_shield::Call<T>>,
+    <T as pallet_shield::Config>::RuntimeCall: IsSubType<Call<T>>,
     DispatchableOriginOf<T>: OriginTrait<AccountId = T::AccountId>,
 {
     type Pre = ();
@@ -55,19 +56,34 @@ where
                 return Err(Error::<T>::ColdkeySwapDisputed.into());
             }
 
-            let is_allowed_direct = matches!(
-                call.is_sub_type(),
-                Some(
-                    Call::announce_coldkey_swap { .. }
-                        | Call::swap_coldkey_announced { .. }
-                        | Call::dispute_coldkey_swap { .. }
-                        | Call::clear_coldkey_swap_announcement { .. }
-                )
-            );
+            let is_allowed_direct = match IsSubType::<pallet_shield::Call<T>>::is_sub_type(call) {
+                Some(pallet_shield::Call::shieldable { call: inner, .. }) => matches!(
+                    IsSubType::<Call<T>>::is_sub_type(inner.as_ref()),
+                    Some(
+                        Call::announce_coldkey_swap { .. }
+                            | Call::swap_coldkey_announced { .. }
+                            | Call::dispute_coldkey_swap { .. }
+                            | Call::clear_coldkey_swap_announcement { .. }
+                    )
+                ),
+                _ => matches!(
+                    IsSubType::<Call<T>>::is_sub_type(call),
+                    Some(
+                        Call::announce_coldkey_swap { .. }
+                            | Call::swap_coldkey_announced { .. }
+                            | Call::dispute_coldkey_swap { .. }
+                            | Call::clear_coldkey_swap_announcement { .. }
+                    )
+                ),
+            };
 
             let is_mev_protected = matches!(
                 IsSubType::<pallet_shield::Call<T>>::is_sub_type(call),
-                Some(pallet_shield::Call::submit_encrypted { .. })
+                Some(
+                    pallet_shield::Call::submit_encrypted { .. }
+                        | pallet_shield::Call::store_encrypted { .. }
+                        | pallet_shield::Call::submit_conditional_encrypted { .. }
+                )
             );
 
             if !is_allowed_direct && !is_mev_protected {

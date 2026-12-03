@@ -1,3 +1,9 @@
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing
+)]
+
 use std::{fs, path::PathBuf};
 
 use ark_ec::Group;
@@ -102,7 +108,8 @@ fn main() {
     //
     // Production must replace this with stake-proportional quantization.
     let total_weight = total_atoms as u128;
-    let threshold_weight = ((total_weight * 2) / 3) + 1;
+    let threshold_weight =
+        stp_mev_shield_ibe::ceil_two_thirds(total_weight).expect("valid threshold weight");
 
     let degree = threshold_weight as usize - 1;
 
@@ -126,7 +133,7 @@ fn main() {
     let mut all_public_atoms = Vec::<PublicShareAtom>::new();
     let mut validator_local_atoms = vec![Vec::<WeightedSecretShareAtom>::new(); args.validators];
 
-    for validator_index in 0..args.validators {
+    for (validator_index, local_atoms) in validator_local_atoms.iter_mut().enumerate() {
         for local_atom in 0..args.atoms_per_validator {
             let global_atom_index = validator_index * args.atoms_per_validator + local_atom;
 
@@ -157,7 +164,7 @@ fn main() {
 
             all_public_atoms.push(public_atom.clone());
 
-            validator_local_atoms[validator_index].push(WeightedSecretShareAtom {
+            local_atoms.push(WeightedSecretShareAtom {
                 public: public_atom,
                 secret_scalar: secret_scalar_bytes,
             });
@@ -208,11 +215,11 @@ fn main() {
         public_output.clone(),
     );
 
-    for validator_index in 0..args.validators {
+    for (validator_index, local_atoms) in validator_local_atoms.iter().enumerate() {
         let bundle = EpochSecretShareBundle {
             public: public_output.clone(),
             validator_authority: validator_index.to_be_bytes().to_vec(),
-            local_atoms: validator_local_atoms[validator_index].clone(),
+            local_atoms: local_atoms.clone(),
         };
 
         let validator_dkg_dir = args

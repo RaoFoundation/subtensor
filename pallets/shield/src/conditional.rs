@@ -5,23 +5,39 @@ impl<T: Config> Pallet<T> {
         condition: &ConditionalIbeCondition,
         lifetime_blocks: u32,
     ) -> Weight {
+        Self::conditional_encrypted_submission_weight_for_len(0, condition, lifetime_blocks)
+    }
+
+    pub fn conditional_encrypted_submission_weight_for_len(
+        ciphertext_len: usize,
+        condition: &ConditionalIbeCondition,
+        lifetime_blocks: u32,
+    ) -> Weight {
         let lifetime = u64::from(lifetime_blocks);
-        let eval_ref_time = condition
-            .condition_eval_weight_ref_time()
+        let db_read_per_block = T::DbWeight::get().reads(1);
+        let eval_weight = Weight::from_parts(condition.condition_eval_weight_ref_time(), 0)
+            .saturating_add(db_read_per_block)
             .saturating_mul(lifetime);
-        let storage_rent_ref_time = condition
-            .encoded_condition_len()
+        let stored_entry_bytes = u64::try_from(ciphertext_len)
+            .unwrap_or(u64::MAX)
+            .saturating_add(condition.encoded_condition_len())
+            .saturating_add(128);
+        let storage_rent_ref_time = stored_entry_bytes
             .saturating_mul(lifetime)
             .saturating_mul(CONDITIONAL_IBE_STORAGE_RENT_WEIGHT_PER_BYTE_BLOCK);
         let committee_premium_ref_time =
             CONDITIONAL_IBE_COMMITTEE_PREMIUM_WEIGHT_REF_TIME.saturating_mul(lifetime);
-        let variable_ref_time = eval_ref_time
-            .saturating_add(storage_rent_ref_time)
-            .saturating_add(committee_premium_ref_time);
-        let base = Self::current_ibe_queue_depth_priced_weight(
+        let variable_weight = eval_weight.saturating_add(Weight::from_parts(
+            storage_rent_ref_time.saturating_add(committee_premium_ref_time),
+            stored_entry_bytes.saturating_mul(lifetime),
+        ));
+        let base = queue_depth_priced_weight(
             Self::ibe_encrypted_submission_base_weight(),
-        );
-        base.saturating_add(Weight::from_parts(variable_ref_time, 0))
+            PendingConditionalIbeQueue::<T>::count(),
+            MaxPendingExtrinsicsLimit::<T>::get(),
+        )
+        .saturating_add(T::DbWeight::get().reads(2));
+        base.saturating_add(variable_weight)
     }
 
     pub(crate) fn reserve_conditional_ibe_submission_deposit(
@@ -69,12 +85,18 @@ impl<T: Config> Pallet<T> {
 
     pub(crate) fn remove_conditional_ibe_entry(index: u32) -> Option<PendingConditionalIbe<T>> {
         let entry = PendingConditionalIbeQueue::<T>::take(index)?;
-        PendingConditionalIbeCommitments::<T>::remove(entry.commitment);
-        PendingConditionalIbeBySubmitter::<T>::mutate(&entry.who, |n| *n = n.saturating_sub(1));
+        PendingConditionalIbeCommitments::<T>::remove((&entry.who, entry.commitment));
+        let remaining = PendingConditionalIbeBySubmitter::<T>::get(&entry.who).saturating_sub(1);
+        if remaining == 0 {
+            PendingConditionalIbeBySubmitter::<T>::remove(&entry.who);
+        } else {
+            PendingConditionalIbeBySubmitter::<T>::insert(&entry.who, remaining);
+        }
         Some(entry)
     }
 
     pub(crate) fn validate_conditional_ibe_envelope(
+        who: Option<&T::AccountId>,
         envelope: &IbeEncryptedExtrinsicV1,
         condition: &ConditionalIbeCondition,
         now: u64,
@@ -89,8 +111,11 @@ impl<T: Config> Pallet<T> {
             Error::<T>::BadIbeEnvelope
         );
         let target_block = condition.target_block();
+        let min_target_block = now
+            .checked_add(IBE_TARGET_LOOKAHEAD_BLOCKS)
+            .ok_or(Error::<T>::InvalidConditionalIbeCondition)?;
         ensure!(
-            target_block > now,
+            target_block >= min_target_block,
             Error::<T>::InvalidConditionalIbeCondition
         );
         let expires_at = now
@@ -104,10 +129,19 @@ impl<T: Config> Pallet<T> {
             envelope.target_block == target_block,
             Error::<T>::InvalidIbeTargetWindow
         );
+        if let Some(submitter) = who {
+            ensure!(
+                !PendingIbeCommitments::<T>::contains_key((submitter, envelope.commitment))
+                    && !PendingConditionalIbeCommitments::<T>::contains_key((
+                        submitter,
+                        envelope.commitment,
+                    )),
+                Error::<T>::DuplicateIbeCommitment
+            );
+        }
         ensure!(
-            !PendingIbeCommitments::<T>::contains_key(envelope.commitment)
-                && !PendingConditionalIbeCommitments::<T>::contains_key(envelope.commitment),
-            Error::<T>::DuplicateIbeCommitment
+            Self::ibe_v2_submission_bootstrap_ready(now),
+            Error::<T>::UnknownIbeEpoch
         );
         let epoch_key = Self::active_ibe_key_for_target_block(target_block)
             .ok_or(Error::<T>::UnknownIbeEpoch)?;
@@ -152,7 +186,13 @@ impl<T: Config> Pallet<T> {
         let envelope = IbeEncryptedExtrinsicV1::decode_v2(encrypted_call.as_slice())
             .map_err(|_| Error::<T>::BadIbeEnvelope)?;
         let now_block: u64 = frame_system::Pallet::<T>::block_number().saturated_into::<u64>();
-        Self::validate_conditional_ibe_envelope(&envelope, &condition, now_block, lifetime_blocks)?;
+        Self::validate_conditional_ibe_envelope(
+            Some(&who),
+            &envelope,
+            &condition,
+            now_block,
+            lifetime_blocks,
+        )?;
         let expires_at = now_block
             .checked_add(u64::from(lifetime_blocks))
             .ok_or(Error::<T>::InvalidConditionalIbeCondition)?;
@@ -177,7 +217,7 @@ impl<T: Config> Pallet<T> {
             },
         );
         NextPendingConditionalIbeIndex::<T>::put(next_index);
-        PendingConditionalIbeCommitments::<T>::insert(envelope.commitment, index);
+        PendingConditionalIbeCommitments::<T>::insert((who.clone(), envelope.commitment), index);
         PendingConditionalIbeBySubmitter::<T>::mutate(&who, |n| *n = n.saturating_add(1));
         Self::deposit_event(Event::ConditionalIbeEncryptedSubmitted {
             index,
@@ -189,18 +229,19 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
+    /// O(1) runtime-enforced no-preemption guard for the conditional queue.
+    /// Updated deterministically by `process_conditional_ibe_queue_after` in `on_initialize`.
     pub fn has_fired_conditional_ibe() -> bool {
-        let now: u64 = frame_system::Pallet::<T>::block_number().saturated_into::<u64>();
-        PendingConditionalIbeQueue::<T>::iter()
-            .any(|(_, entry)| now <= entry.expires_at && entry.condition.is_fired(now))
+        HasFiredConditionalIbePending::<T>::get()
     }
 
     pub fn process_conditional_ibe_queue() -> Weight {
-        Self::process_conditional_ibe_queue_after(Weight::zero())
+        Self::process_conditional_ibe_queue_after(Weight::zero()).1
     }
 
-    pub(crate) fn process_conditional_ibe_queue_after(base_weight: Weight) -> Weight {
-        let mut consumed = Weight::zero();
+    pub(crate) fn process_conditional_ibe_queue_after(base_weight: Weight) -> (Weight, Weight) {
+        let mut budget_consumed = Weight::zero();
+        let mut reported_consumed = Weight::zero();
         let now: u64 = frame_system::Pallet::<T>::block_number().saturated_into::<u64>();
         let mut indices: Vec<u32> = PendingConditionalIbeQueue::<T>::iter_keys().collect();
         indices.sort_unstable();
@@ -208,22 +249,24 @@ impl<T: Config> Pallet<T> {
         for index in indices {
             let eval_weight = Weight::from_parts(CONDITIONAL_IBE_EVAL_WEIGHT_REF_TIME, 0);
             if base_weight
-                .saturating_add(consumed)
+                .saturating_add(budget_consumed)
                 .saturating_add(eval_weight)
                 .ref_time()
                 > OnInitializeWeight::<T>::get()
             {
                 break;
             }
-            consumed = consumed.saturating_add(eval_weight);
+            budget_consumed = budget_consumed.saturating_add(eval_weight);
+            reported_consumed = reported_consumed.saturating_add(eval_weight);
 
             let Some(entry) = PendingConditionalIbeQueue::<T>::get(index) else {
                 continue;
             };
-            let remove_weight = T::DbWeight::get().reads_writes(1, 2);
+            let remove_weight = T::DbWeight::get().reads_writes(1, 3);
             if now > entry.expires_at {
                 let _ = Self::remove_conditional_ibe_entry(index);
-                consumed = consumed.saturating_add(remove_weight);
+                budget_consumed = budget_consumed.saturating_add(remove_weight);
+                reported_consumed = reported_consumed.saturating_add(remove_weight);
                 Self::refund_conditional_ibe_submission_deposit(index);
                 Self::deposit_event(Event::ConditionalIbeExpired { index });
                 continue;
@@ -231,6 +274,19 @@ impl<T: Config> Pallet<T> {
             if !entry.condition.is_fired(now) {
                 continue;
             }
+            let decrypt_weight = Weight::from_parts(IBE_DECRYPT_WEIGHT_REF_TIME, 0);
+            if base_weight
+                .saturating_add(budget_consumed)
+                .saturating_add(decrypt_weight)
+                .ref_time()
+                > OnInitializeWeight::<T>::get()
+            {
+                Self::deposit_event(Event::ExtrinsicPostponed { index });
+                break;
+            }
+            budget_consumed = budget_consumed.saturating_add(decrypt_weight);
+            reported_consumed = reported_consumed.saturating_add(decrypt_weight);
+
             match T::IbeEncryptedTxDecryptor::decrypt(entry.encrypted_call.as_slice()) {
                 IbeDecryptOutcome::NotReady => {
                     Self::deposit_event(Event::IbeBlockKeyUnavailable {
@@ -240,18 +296,21 @@ impl<T: Config> Pallet<T> {
                         key_id: entry.key_id,
                     });
                     Self::deposit_event(Event::ExtrinsicPostponed { index });
-                    continue;
+                    // Preserve strict FIFO ordering among fired conditional entries.
+                    break;
                 }
                 IbeDecryptOutcome::InvalidAfterKeyAvailable => {
                     let _ = Self::remove_conditional_ibe_entry(index);
-                    consumed = consumed.saturating_add(remove_weight);
+                    budget_consumed = budget_consumed.saturating_add(remove_weight);
+                    reported_consumed = reported_consumed.saturating_add(remove_weight);
                     Self::forfeit_conditional_ibe_submission_deposit(index);
                     Self::deposit_event(Event::ConditionalIbeInvalid { index });
                 }
                 IbeDecryptOutcome::Ready(inner) => {
                     if !T::DecryptedExtrinsicExecutor::is_authorized_submitter(&entry.who, &inner) {
                         let _ = Self::remove_conditional_ibe_entry(index);
-                        consumed = consumed.saturating_add(remove_weight);
+                        budget_consumed = budget_consumed.saturating_add(remove_weight);
+                        reported_consumed = reported_consumed.saturating_add(remove_weight);
                         Self::forfeit_conditional_ibe_submission_deposit(index);
                         Self::deposit_event(Event::ConditionalIbeInvalid { index });
                         continue;
@@ -259,14 +318,16 @@ impl<T: Config> Pallet<T> {
 
                     let Some(info) = T::DecryptedExtrinsicExecutor::dispatch_info(&inner) else {
                         let _ = Self::remove_conditional_ibe_entry(index);
-                        consumed = consumed.saturating_add(remove_weight);
+                        budget_consumed = budget_consumed.saturating_add(remove_weight);
+                        reported_consumed = reported_consumed.saturating_add(remove_weight);
                         Self::forfeit_conditional_ibe_submission_deposit(index);
                         Self::deposit_event(Event::ConditionalIbeInvalid { index });
                         continue;
                     };
                     if info.call_weight.ref_time() > MaxExtrinsicWeight::<T>::get() {
                         let _ = Self::remove_conditional_ibe_entry(index);
-                        consumed = consumed.saturating_add(remove_weight);
+                        budget_consumed = budget_consumed.saturating_add(remove_weight);
+                        reported_consumed = reported_consumed.saturating_add(remove_weight);
                         Self::forfeit_conditional_ibe_submission_deposit(index);
                         Self::deposit_event(Event::ExtrinsicWeightExceeded { index });
                         continue;
@@ -276,7 +337,7 @@ impl<T: Config> Pallet<T> {
                         .writes(2)
                         .saturating_add(info.call_weight);
                     if base_weight
-                        .saturating_add(consumed)
+                        .saturating_add(budget_consumed)
                         .saturating_add(dispatch_weight)
                         .ref_time()
                         > OnInitializeWeight::<T>::get()
@@ -285,14 +346,24 @@ impl<T: Config> Pallet<T> {
                         break;
                     }
 
+                    // Remove before dispatch (matching regular queue) so inner calls
+                    // at `MaxPendingPerSender` / queue cap can self-chain atomically.
+                    let _ = Self::remove_conditional_ibe_entry(index);
+                    budget_consumed = budget_consumed.saturating_add(remove_weight);
+                    reported_consumed = reported_consumed.saturating_add(remove_weight);
+
                     IbeQueueDrainInProgress::<T>::put(true);
-                    consumed = consumed.saturating_add(T::DbWeight::get().writes(1));
+                    let flag_w = T::DbWeight::get().writes(1);
+                    budget_consumed = budget_consumed.saturating_add(flag_w);
+                    reported_consumed = reported_consumed.saturating_add(flag_w);
                     let applied = T::DecryptedExtrinsicExecutor::apply(inner);
                     IbeQueueDrainInProgress::<T>::kill();
-                    consumed = consumed.saturating_add(T::DbWeight::get().writes(1));
-                    consumed = consumed.saturating_add(applied.consumed_weight);
-                    let _ = Self::remove_conditional_ibe_entry(index);
-                    consumed = consumed.saturating_add(remove_weight);
+                    budget_consumed = budget_consumed
+                        .saturating_add(flag_w)
+                        .saturating_add(applied.consumed_weight);
+                    reported_consumed = reported_consumed
+                        .saturating_add(flag_w)
+                        .saturating_add(applied.unaccounted_weight);
                     if applied.success {
                         Self::refund_conditional_ibe_submission_deposit(index);
                     } else {
@@ -305,6 +376,23 @@ impl<T: Config> Pallet<T> {
                 }
             }
         }
-        consumed
+
+        // Cache O(1) preemption status for this block, bounded by
+        // `MAX_CONDITIONAL_PREEMPTION_GRACE_BLOCKS` so an entry whose decryption key
+        // is permanently missing cannot freeze plaintext traffic for 5,000 blocks.
+        let has_fired = PendingConditionalIbeQueue::<T>::iter().any(|(_, entry)| {
+            now <= entry.expires_at
+                && entry.condition.is_fired(now)
+                && now
+                    <= entry
+                        .target_block
+                        .saturating_add(MAX_CONDITIONAL_PREEMPTION_GRACE_BLOCKS)
+        });
+        HasFiredConditionalIbePending::<T>::put(has_fired);
+        let flag_write = T::DbWeight::get().writes(1);
+        (
+            budget_consumed.saturating_add(flag_write),
+            reported_consumed.saturating_add(flag_write),
+        )
     }
 }

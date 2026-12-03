@@ -333,6 +333,12 @@ pub struct NoNestingCallFilter;
 
 impl Contains<RuntimeCall> for NoNestingCallFilter {
     fn contains(call: &RuntimeCall) -> bool {
+        if let RuntimeCall::MevShield(pallet_shield::Call::shieldable { call: inner, .. }) = call {
+            if matches!(inner.as_ref(), RuntimeCall::MevShield(..)) {
+                return false;
+            }
+            return Self::contains(inner.as_ref());
+        }
         match call {
             RuntimeCall::Utility(inner) => {
                 let calls = match inner {
@@ -343,8 +349,24 @@ impl Contains<RuntimeCall> for NoNestingCallFilter {
                 };
 
                 !calls.iter().any(|call| {
-					matches!(call, RuntimeCall::Utility(inner) if matches!(inner, pallet_utility::Call::force_batch { .. } | pallet_utility::Call::batch_all { .. } | pallet_utility::Call::batch { .. }))
-				})
+                    let unwrapped = match call {
+                        RuntimeCall::MevShield(pallet_shield::Call::shieldable {
+                            call: inner,
+                            ..
+                        }) => inner.as_ref(),
+                        other => other,
+                    };
+                    matches!(
+                        unwrapped,
+                        RuntimeCall::Utility(inner)
+                            if matches!(
+                                inner,
+                                pallet_utility::Call::force_batch { .. }
+                                    | pallet_utility::Call::batch_all { .. }
+                                    | pallet_utility::Call::batch { .. }
+                            )
+                    )
+                })
             }
             _ => true,
         }
@@ -488,6 +510,12 @@ parameter_types! {
 pub struct SafeModeWhitelistedCalls;
 impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
     fn contains(call: &RuntimeCall) -> bool {
+        if let RuntimeCall::MevShield(pallet_shield::Call::shieldable { call: inner, .. }) = call {
+            if matches!(inner.as_ref(), RuntimeCall::MevShield(..)) {
+                return false;
+            }
+            return Self::contains(inner.as_ref());
+        }
         matches!(
             call,
             RuntimeCall::Sudo(_)
@@ -649,6 +677,11 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
             ProxyType::NonTransfer => !matches!(
                 c,
                 RuntimeCall::Balances(..)
+                    | RuntimeCall::MevShield(
+                        pallet_shield::Call::submit_encrypted { .. }
+                            | pallet_shield::Call::store_encrypted { .. }
+                            | pallet_shield::Call::submit_conditional_encrypted { .. }
+                    )
                     | RuntimeCall::SubtensorModule(pallet_subtensor::Call::transfer_stake { .. })
                     | RuntimeCall::SubtensorModule(
                         pallet_subtensor::Call::schedule_swap_coldkey { .. }
@@ -658,6 +691,11 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
             ProxyType::NonFungible => !matches!(
                 c,
                 RuntimeCall::Balances(..)
+                    | RuntimeCall::MevShield(
+                        pallet_shield::Call::submit_encrypted { .. }
+                            | pallet_shield::Call::store_encrypted { .. }
+                            | pallet_shield::Call::submit_conditional_encrypted { .. }
+                    )
                     | RuntimeCall::SubtensorModule(pallet_subtensor::Call::add_stake { .. })
                     | RuntimeCall::SubtensorModule(pallet_subtensor::Call::add_stake_limit { .. })
                     | RuntimeCall::SubtensorModule(pallet_subtensor::Call::remove_stake { .. })
@@ -1545,9 +1583,9 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
     ) -> Option<TransactionValidity> {
         match self {
             RuntimeCall::Ethereum(call) => {
-                if let Err(error) = ensure_self_contained_not_plaintext_preemption(dispatch_info) {
-                    return Some(Err(error));
-                }
+                // Do not enforce block-level IBE queue preemption during transaction-pool
+                // validation (where `on_initialize` for `B + 1` has not run yet). Preemption
+                // is enforced in `pre_dispatch_self_contained` during actual block execution.
                 call.validate_self_contained(info, dispatch_info, len)
             }
             _ => None,
@@ -2768,20 +2806,28 @@ impl mev_shield_ibe_runtime_api::MevShieldDkgApi<Block> for Runtime {
 
 impl mev_shield_ibe_runtime_api::MevShieldIbeApi<Block> for Runtime {
     fn pending_ibe_identities(limit: u32) -> Vec<stp_mev_shield_ibe::IbePendingIdentity> {
-            MevShield::pending_ibe_identities(limit)
-        }
+        MevShield::pending_ibe_identities(limit)
+    }
 
-        fn active_ibe_key_for_target_block(target_block: u64) -> Option<stp_mev_shield_ibe::IbeEpochPublicKey> {
+    fn active_ibe_key_for_target_block(
+        target_block: u64,
+    ) -> Option<stp_mev_shield_ibe::IbeEpochPublicKey> {
         MevShield::active_ibe_key_for_target_block(target_block)
     }
+
+    fn ibe_epoch_public_key(epoch: u64) -> Option<stp_mev_shield_ibe::IbeEpochPublicKey> {
+        MevShield::ibe_epoch_public_key(epoch)
+    }
+
     fn ibe_v2_submission_bootstrap_ready(current_block: u64) -> bool {
         MevShield::ibe_v2_submission_bootstrap_ready(current_block)
     }
-    fn due_ibe_queue_head(block_number: u64) -> Option<stp_mev_shield_ibe::IbePendingIdentity> {
-            MevShield::due_ibe_queue_head_at(block_number)
-        }
 
-        fn has_ibe_block_key(
+    fn due_ibe_queue_head(block_number: u64) -> Option<stp_mev_shield_ibe::IbePendingIdentity> {
+        MevShield::due_ibe_queue_head_at(block_number)
+    }
+
+    fn has_ibe_block_key(
         epoch: u64,
         target_block: u64,
         key_id: [u8; stp_mev_shield_ibe::KEY_ID_LEN],
@@ -2793,42 +2839,43 @@ impl mev_shield_ibe_runtime_api::MevShieldIbeApi<Block> for Runtime {
         MevShield::pending_encrypted_queue_len()
     }
 
-            fn classify_ibe_block_key_preruntime_digest(
-                encoded_payload: Vec<u8>,
-            ) -> mev_shield_ibe_runtime_api::MevShieldExtrinsicClass {
-                use codec::Decode;
-                use mev_shield_ibe_runtime_api::MevShieldExtrinsicClass;
+    fn classify_ibe_block_key_preruntime_digest(
+        encoded_payload: Vec<u8>,
+    ) -> mev_shield_ibe_runtime_api::MevShieldExtrinsicClass {
+        use codec::DecodeAll;
+        use mev_shield_ibe_runtime_api::MevShieldExtrinsicClass;
 
-                let Ok(data) = stp_mev_shield_ibe::IbeBlockDecryptionKeyPreRuntimeDigestData::decode(
-                    &mut encoded_payload.as_slice(),
-                ) else {
-                    return MevShieldExtrinsicClass::SubmitBlockDecryptionKeyInherent {
-                        finality_proofs: Vec::new(),
-                        invalid_key_count: 1,
-                    };
-                };
+        let Ok(data) =
+            stp_mev_shield_ibe::IbeBlockDecryptionKeyPreRuntimeDigestData::decode_all(
+                &mut encoded_payload.as_slice(),
+            )
+        else {
+            return MevShieldExtrinsicClass::SubmitBlockDecryptionKeyInherent {
+                finality_proofs: Vec::new(),
+                invalid_key_count: 1,
+            };
+        };
 
-                let mut finality_proofs = Vec::new();
-                let mut invalid_key_count = 0u32;
+        let mut finality_proofs = Vec::new();
+        let mut invalid_key_count = 0u32;
 
-                for bundle in data.share_bundles.iter() {
-                    if !MevShield::verify_ibe_block_decryption_key_release_bundle(bundle) {
-                        invalid_key_count = invalid_key_count.saturating_add(1);
-                        continue;
-                    }
-                    let key = &bundle.key;
-                    finality_proofs.push((
-                        key.target_block,
-                        key.finalized_ordering_block_number,
-                        key.finalized_ordering_block_hash,
-                    ));
-                }
-
-                MevShieldExtrinsicClass::SubmitBlockDecryptionKeyInherent {
-                    finality_proofs,
-                    invalid_key_count,
-                }
+        for key in data.keys.iter() {
+            if !MevShield::verify_ibe_block_decryption_key_material(key) {
+                invalid_key_count = invalid_key_count.saturating_add(1);
+                continue;
             }
+            finality_proofs.push((
+                key.target_block,
+                key.finalized_ordering_block_number,
+                key.finalized_ordering_block_hash,
+            ));
+        }
+
+        MevShieldExtrinsicClass::SubmitBlockDecryptionKeyInherent {
+            finality_proofs,
+            invalid_key_count,
+        }
+    }
 
     fn classify_extrinsic(
         encoded_xt: Vec<u8>,
@@ -2844,26 +2891,36 @@ impl mev_shield_ibe_runtime_api::MevShieldIbeApi<Block> for Runtime {
 
         let call = &xt.0.function;
         match call {
-            RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted { ciphertext }) => {
-                if IbeEncryptedExtrinsicV1::is_v2_prefixed(ciphertext.as_slice()) {
-                    if let Ok(envelope) = IbeEncryptedExtrinsicV1::decode_v2(ciphertext.as_slice()) {
-                        return MevShieldExtrinsicClass::SubmitEncryptedV2 {
-                            epoch: envelope.epoch,
-                            target_block: envelope.target_block,
-                            key_id: envelope.key_id,
-                            queue_commitment: envelope.commitment
-};
-                    }
+            RuntimeCall::MevShield(
+                pallet_shield::Call::submit_encrypted { ciphertext }
+                | pallet_shield::Call::store_encrypted {
+                    encrypted_call: ciphertext,
+                }
+                | pallet_shield::Call::submit_conditional_encrypted { ciphertext, .. },
+            ) => {
+                if IbeEncryptedExtrinsicV1::is_v2_prefixed(ciphertext.as_slice())
+                    && let Ok(envelope) = IbeEncryptedExtrinsicV1::decode_v2(ciphertext.as_slice())
+                {
+                    return MevShieldExtrinsicClass::SubmitEncryptedV2 {
+                        epoch: envelope.epoch,
+                        target_block: envelope.target_block,
+                        key_id: envelope.key_id,
+                        queue_commitment: envelope.commitment,
+                    };
                 }
                 MevShieldExtrinsicClass::UnencryptedNonOperational
             }
-            RuntimeCall::MevShield(pallet_shield::Call::provide_mev_shield_inherent { .. }) => MevShieldExtrinsicClass::Operational, _ => {
-                if call.get_dispatch_info().class == DispatchClass::Operational {
+            RuntimeCall::MevShield(
+                pallet_shield::Call::provide_mev_shield_inherent { .. }
+                | pallet_shield::Call::announce_next_key { .. }
+                | pallet_shield::Call::publish_ibe_epoch_public_key { .. },
+            ) => MevShieldExtrinsicClass::Operational,
+            _ => match call.get_dispatch_info().class {
+                DispatchClass::Operational | DispatchClass::Mandatory => {
                     MevShieldExtrinsicClass::Operational
-                } else {
-                    MevShieldExtrinsicClass::UnencryptedNonOperational
                 }
-            }
+                DispatchClass::Normal => MevShieldExtrinsicClass::UnencryptedNonOperational,
+            },
         }
     }
 
@@ -2873,7 +2930,14 @@ impl mev_shield_ibe_runtime_api::MevShieldIbeApi<Block> for Runtime {
         use codec::Decode;
         use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
         use mev_shield_ibe_runtime_api::{MevShieldBlockComposition, MevShieldExtrinsicClass};
-        use stp_mev_shield_ibe::IbeEncryptedExtrinsicV1;
+
+        let block_weights = BlockWeights::get();
+        let max_normal_weight = block_weights
+            .per_class
+            .get(DispatchClass::Normal)
+            .max_total
+            .unwrap_or(block_weights.max_block)
+            .ref_time();
 
         let mut out = MevShieldBlockComposition {
             pending_queue_len_at_parent: MevShield::pending_encrypted_queue_len(),
@@ -2881,53 +2945,26 @@ impl mev_shield_ibe_runtime_api::MevShieldIbeApi<Block> for Runtime {
             contains_plaintext_non_operational: false,
             contains_only_operational_or_encrypted: true,
             block_weight_ref_time: 0,
-            max_normal_block_weight_ref_time: BlockWeights::get().max_block.ref_time(),
+            max_normal_block_weight_ref_time: max_normal_weight,
             block_len: 0,
-            max_normal_block_len: *BlockLength::get()
-                .max
-                .get(frame_support::dispatch::DispatchClass::Normal)
-};
+            max_normal_block_len: *BlockLength::get().max.get(DispatchClass::Normal),
+        };
 
         for encoded in encoded_xts {
             let encoded_len = u32::try_from(encoded.len()).unwrap_or(u32::MAX);
             out.block_len = out.block_len.saturating_add(encoded_len);
 
-            let class = if let Ok(xt) = UncheckedExtrinsic::decode(&mut &encoded[..]) {
-                let call = &xt.0.function;
+            if let Ok(xt) = UncheckedExtrinsic::decode(&mut &encoded[..]) {
+                let dispatch_info = xt.0.function.get_dispatch_info();
                 out.block_weight_ref_time = out.block_weight_ref_time.saturating_add(
-                    { let dispatch_info = call.get_dispatch_info(); dispatch_info.call_weight.ref_time().saturating_add(dispatch_info.extension_weight.ref_time()) },
+                    dispatch_info
+                        .call_weight
+                        .ref_time()
+                        .saturating_add(dispatch_info.extension_weight.ref_time()),
                 );
+            }
 
-                match call {
-                    RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted { ciphertext }) => {
-                        if IbeEncryptedExtrinsicV1::is_v2_prefixed(ciphertext.as_slice()) {
-                            if let Ok(envelope) =
-                                IbeEncryptedExtrinsicV1::decode_v2(ciphertext.as_slice())
-                            {
-                                MevShieldExtrinsicClass::SubmitEncryptedV2 {
-                                    epoch: envelope.epoch,
-                                    target_block: envelope.target_block,
-                                    key_id: envelope.key_id,
-                                    queue_commitment: envelope.commitment,
-                                }
-                            } else {
-                                MevShieldExtrinsicClass::UnencryptedNonOperational
-                            }
-                        } else {
-                            MevShieldExtrinsicClass::UnencryptedNonOperational
-                        }
-                    }
-                    RuntimeCall::MevShield(pallet_shield::Call::provide_mev_shield_inherent { .. }) => MevShieldExtrinsicClass::Operational, _ => {
-                        if call.get_dispatch_info().class == DispatchClass::Operational {
-                            MevShieldExtrinsicClass::Operational
-                        } else {
-                            MevShieldExtrinsicClass::UnencryptedNonOperational
-                        }
-                    }
-                }
-            } else {
-                MevShieldExtrinsicClass::UnencryptedNonOperational
-            };
+            let class = <Self as mev_shield_ibe_runtime_api::runtime_decl_for_mev_shield_ibe_api::MevShieldIbeApiV1<Block>>::classify_extrinsic(encoded);
 
             match class {
                 MevShieldExtrinsicClass::SubmitEncryptedV2 { .. } => {

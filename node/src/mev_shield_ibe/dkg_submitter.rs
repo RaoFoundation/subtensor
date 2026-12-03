@@ -1,9 +1,13 @@
 //! Local unsigned submission of finalized epoch DKG public outputs.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use codec::Encode;
-use mev_shield_ibe_runtime_api::EpochDkgPublication;
+use mev_shield_ibe_runtime_api::{EpochDkgPublication, MevShieldIbeApi};
 use node_subtensor_runtime::{
     RuntimeCall, UncheckedExtrinsic,
     opaque::{Block, UncheckedExtrinsic as OpaqueExtrinsic},
@@ -12,9 +16,19 @@ use sc_client_api::HeaderBackend;
 use sc_service::SpawnTaskHandle;
 use sc_transaction_pool::TransactionPoolHandle;
 use sc_transaction_pool_api::{TransactionPool, TransactionSource};
+use sp_api::ProvideRuntimeApi;
 use sp_runtime::OpaqueExtrinsic as SpOpaqueExtrinsic;
 
 use crate::client::FullClient;
+
+const MAX_PENDING_PUBLICATIONS: usize = 16;
+const MAX_SUBMISSION_ATTEMPTS: u32 = 32;
+
+struct QueuedPublication {
+    publication: EpochDkgPublication,
+    attempts: u32,
+    next_retry_at: Instant,
+}
 
 fn build_unsigned_publish_epoch_key_extrinsic(
     publication: EpochDkgPublication,
@@ -33,17 +47,18 @@ fn publication_attestation_weight(publication: &EpochDkgPublication) -> u128 {
 }
 
 fn queue_epoch_publication(
-    pending_publications: &mut VecDeque<EpochDkgPublication>,
+    pending_publications: &mut VecDeque<QueuedPublication>,
     publication: EpochDkgPublication,
 ) {
     let new_weight = publication_attestation_weight(&publication);
     let mut already_have_at_least_as_good = false;
     pending_publications.retain(|queued| {
-        let same_key = queued.epoch == publication.epoch && queued.key_id == publication.key_id;
+        let same_key = queued.publication.epoch == publication.epoch
+            && queued.publication.key_id == publication.key_id;
         if !same_key {
             return true;
         }
-        let queued_weight = publication_attestation_weight(queued);
+        let queued_weight = publication_attestation_weight(&queued.publication);
         if queued_weight >= new_weight {
             already_have_at_least_as_good = true;
             true
@@ -52,7 +67,14 @@ fn queue_epoch_publication(
         }
     });
     if !already_have_at_least_as_good {
-        pending_publications.push_back(publication);
+        while pending_publications.len() >= MAX_PENDING_PUBLICATIONS {
+            pending_publications.pop_front();
+        }
+        pending_publications.push_back(QueuedPublication {
+            publication,
+            attempts: 0,
+            next_retry_at: Instant::now(),
+        });
     }
 }
 
@@ -68,36 +90,66 @@ pub fn spawn_dkg_publication_submitter(
         "mev-shield-ibe-dkg-publication-submitter",
         None,
         Box::pin(async move {
-            let mut pending_publications: VecDeque<EpochDkgPublication> = VecDeque::new();
+            let mut pending_publications: VecDeque<QueuedPublication> = VecDeque::new();
             loop {
                 tokio::select! {
                     publication = rx.next() => {
                         let Some(publication) = publication else { break; };
                         queue_epoch_publication(&mut pending_publications, publication);
                     },
-                    _ = tokio::time::sleep(Duration::from_millis(250)) => {},
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {},
                 }
 
-                let attempts = pending_publications.len();
-                for _ in 0..attempts {
-                    let Some(publication) = pending_publications.pop_front() else {
+                let now = Instant::now();
+                let count = pending_publications.len();
+                for _ in 0..count {
+                    let Some(mut item) = pending_publications.pop_front() else {
                         break;
                     };
-                    let Some(xt) = build_unsigned_publish_epoch_key_extrinsic(publication.clone())
+                    if item.next_retry_at > now {
+                        pending_publications.push_back(item);
+                        continue;
+                    }
+                    let at_hash = client.info().best_hash;
+                    // Drop immediately if the epoch key is already published on-chain.
+                    if matches!(
+                        client
+                            .runtime_api()
+                            .ibe_epoch_public_key(at_hash, item.publication.epoch),
+                        Ok(Some(_))
+                    ) {
+                        continue;
+                    }
+                    let Some(xt) =
+                        build_unsigned_publish_epoch_key_extrinsic(item.publication.clone())
                     else {
-                        pending_publications.push_back(publication);
                         continue;
                     };
-                    let at_hash = client.info().best_hash;
                     if let Err(err) = transaction_pool
                         .submit_one(at_hash, TransactionSource::Local, xt)
                         .await
                     {
-                        log::debug!(
-                            target: "mev-shield-ibe",
-                            "failed to submit local epoch DKG public-key publication; retrying: {err:?}",
-                        );
-                        pending_publications.push_back(publication);
+                        item.attempts = item.attempts.saturating_add(1);
+                        if item.attempts < MAX_SUBMISSION_ATTEMPTS {
+                            let backoff_ms = 500u64.saturating_mul(1u64 << item.attempts.min(5));
+                            item.next_retry_at = Instant::now()
+                                .checked_add(Duration::from_millis(backoff_ms))
+                                .unwrap_or_else(Instant::now);
+                            log::debug!(
+                                target: "mev-shield-ibe",
+                                "failed to submit local epoch {} DKG publication (attempt {}); retrying: {err:?}",
+                                item.publication.epoch,
+                                item.attempts,
+                            );
+                            pending_publications.push_back(item);
+                        } else {
+                            log::warn!(
+                                target: "mev-shield-ibe",
+                                "dropping epoch {} DKG publication after {} failed attempts: {err:?}",
+                                item.publication.epoch,
+                                item.attempts,
+                            );
+                        }
                     }
                 }
             }

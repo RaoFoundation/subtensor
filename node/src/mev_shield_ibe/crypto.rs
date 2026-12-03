@@ -16,6 +16,66 @@ pub type Scalar = <TinyBLS381 as EngineBLS>::Scalar;
 pub type PublicShare = <TinyBLS381 as EngineBLS>::PublicKeyGroup;
 pub type IdentityKeyShare = <TinyBLS381 as EngineBLS>::SignatureGroup;
 
+/// Volatile zeroization helper for sensitive key/scalar byte buffers.
+pub fn zeroize_bytes(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        // SAFETY: `b` is a valid, aligned mutable reference into `bytes`.
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Verify that a persisted secret atom satisfies `g2^{secret_scalar} == public_share`
+/// and that `public_share` is a valid non-identity G2 point.
+pub fn verify_secret_atom(atom: &WeightedSecretShareAtom) -> bool {
+    let Ok(scalar) = Scalar::deserialize_compressed(&mut &atom.secret_scalar[..]) else {
+        return false;
+    };
+    let Ok(public_share) = PublicShare::deserialize_compressed(&mut &atom.public.public_share[..])
+    else {
+        return false;
+    };
+    if public_share.is_zero() {
+        return false;
+    }
+    <PublicShare as Group>::generator().mul(scalar) == public_share
+}
+
+/// Verify a combined block identity key `sk_id` against `epoch_key.master_public_key`
+/// via `e(MPK, H(id)) == e(g2, sk_id)`, rejecting identity points.
+pub fn verify_block_identity_key(
+    genesis_hash: H256,
+    epoch_key: &IbeEpochPublicKey,
+    target_block: u64,
+    identity_decryption_key: &[u8],
+) -> bool {
+    let Ok(master_public) =
+        PublicShare::deserialize_compressed(&mut &epoch_key.master_public_key[..])
+    else {
+        return false;
+    };
+    if master_public.is_zero() {
+        return false;
+    }
+    let Ok(identity_key) =
+        IdentityKeyShare::deserialize_compressed(&mut &identity_decryption_key[..])
+    else {
+        return false;
+    };
+    if identity_key.is_zero() {
+        return false;
+    }
+    let id = identity(
+        genesis_hash,
+        epoch_key.epoch,
+        target_block,
+        epoch_key.key_id,
+    );
+    let q_id = id.public::<TinyBLS381>();
+    let g2 = <PublicShare as Group>::generator();
+    TinyBLS381::pairing(master_public, q_id) == TinyBLS381::pairing(g2, identity_key)
+}
+
 #[subtensor_macros::freeze_struct("d498a709856e8dcc")]
 #[derive(Clone, Debug, Encode, Decode)]
 pub struct PublicShareAtom {
@@ -158,12 +218,18 @@ pub fn verify_partial_identity_key(
     let Ok(public_share) = PublicShare::deserialize_compressed(&mut &share.public_share[..]) else {
         return false;
     };
+    if public_share.is_zero() {
+        return false;
+    }
 
     let Ok(partial_key) =
         IdentityKeyShare::deserialize_compressed(&mut &share.partial_identity_key[..])
     else {
         return false;
     };
+    if partial_key.is_zero() {
+        return false;
+    }
 
     let q_id = id.public::<TinyBLS381>();
     let g2 = <PublicShare as Group>::generator();
@@ -172,6 +238,7 @@ pub fn verify_partial_identity_key(
     TinyBLS381::pairing(public_share, q_id) == TinyBLS381::pairing(g2, partial_key)
 }
 
+#[allow(clippy::arithmetic_side_effects)]
 fn lagrange_coeff_at_zero(id: u32, ids: &[u32]) -> Option<Scalar> {
     let x_i = Scalar::from(u64::from(id));
 
@@ -191,9 +258,12 @@ fn lagrange_coeff_at_zero(id: u32, ids: &[u32]) -> Option<Scalar> {
     den.inverse().map(|inverse| num * inverse)
 }
 
+#[allow(clippy::arithmetic_side_effects)]
 pub fn combine_identity_key(
+    genesis_hash: H256,
     public_output: &EpochDkgPublicOutput,
     target_block: u64,
+    expected_ordering_hash: Option<H256>,
     shares: &[IbePartialDecryptionKeyShareV1],
 ) -> Result<IbeBlockDecryptionKeyV1, String> {
     let epoch_key = &public_output.epoch_key;
@@ -209,6 +279,12 @@ pub fn combine_identity_key(
             || share.target_block != target_block
             || share.key_id != epoch_key.key_id
             || share.finalized_ordering_block_number != expected_finalized_ordering_block_number
+            || share.finalized_ordering_block_hash == H256::zero()
+        {
+            continue;
+        }
+        if let Some(expected_hash) = expected_ordering_hash
+            && share.finalized_ordering_block_hash != expected_hash
         {
             continue;
         }
@@ -229,14 +305,20 @@ pub fn combine_identity_key(
     }
 
     let mut selected_finality = None;
-    let mut selected_shares = BTreeMap::<u32, &IbePartialDecryptionKeyShareV1>::new();
+    let mut selected_shares = Vec::<(u32, &IbePartialDecryptionKeyShareV1)>::new();
     for (finality, by_id) in grouped {
-        let total_weight = by_id
-            .values()
-            .fold(0u128, |acc, share| acc.saturating_add(share.weight));
+        let mut quorum = Vec::new();
+        let mut total_weight = 0u128;
+        for (share_id, share) in by_id {
+            quorum.push((share_id, share));
+            total_weight = total_weight.saturating_add(share.weight);
+            if total_weight >= epoch_key.threshold_weight {
+                break;
+            }
+        }
         if total_weight >= epoch_key.threshold_weight {
             selected_finality = Some(finality);
-            selected_shares = by_id;
+            selected_shares = quorum;
             break;
         }
     }
@@ -248,13 +330,13 @@ pub fn combine_identity_key(
         ));
     };
 
-    let ids: Vec<u32> = selected_shares.keys().copied().collect();
+    let ids: Vec<u32> = selected_shares.iter().map(|(id, _)| *id).collect();
     let mut acc = IdentityKeyShare::zero();
-    for (share_id, share) in selected_shares {
+    for (share_id, share) in &selected_shares {
         let partial =
             IdentityKeyShare::deserialize_compressed(&mut &share.partial_identity_key[..])
                 .map_err(|e| format!("bad partial identity key: {e:?}"))?;
-        let lambda = lagrange_coeff_at_zero(share_id, &ids)
+        let lambda = lagrange_coeff_at_zero(*share_id, &ids)
             .ok_or_else(|| "duplicate or invalid share ids in interpolation set".to_string())?;
         acc += partial.mul(lambda);
     }
@@ -262,6 +344,56 @@ pub fn combine_identity_key(
     let mut identity_decryption_key = Vec::new();
     acc.serialize_compressed(&mut identity_decryption_key)
         .map_err(|e| format!("serialize combined identity key: {e:?}"))?;
+
+    // Verify the combined key against the epoch master public key; if an unverified
+    // or corrupted share slipped in, fall back to pairing-filtering individual shares.
+    if !verify_block_identity_key(
+        genesis_hash,
+        epoch_key,
+        target_block,
+        &identity_decryption_key,
+    ) {
+        let mut verified = Vec::new();
+        let mut weight = 0u128;
+        for (share_id, share) in selected_shares {
+            let Some(public_atom) = public_output.public_atom(share_id) else {
+                continue;
+            };
+            if verify_partial_identity_key(genesis_hash, public_atom, share) {
+                verified.push((share_id, share));
+                weight = weight.saturating_add(share.weight);
+                if weight >= epoch_key.threshold_weight {
+                    break;
+                }
+            }
+        }
+        if weight < epoch_key.threshold_weight {
+            return Err("combined identity key failed verification against epoch MPK".into());
+        }
+        let verified_ids: Vec<u32> = verified.iter().map(|(id, _)| *id).collect();
+        let mut verified_acc = IdentityKeyShare::zero();
+        for (share_id, share) in verified {
+            let partial =
+                IdentityKeyShare::deserialize_compressed(&mut &share.partial_identity_key[..])
+                    .map_err(|e| format!("bad partial identity key: {e:?}"))?;
+            let lambda = lagrange_coeff_at_zero(share_id, &verified_ids)
+                .ok_or_else(|| "duplicate or invalid share ids in interpolation set".to_string())?;
+            verified_acc += partial.mul(lambda);
+        }
+        identity_decryption_key.clear();
+        verified_acc
+            .serialize_compressed(&mut identity_decryption_key)
+            .map_err(|e| format!("serialize verified combined identity key: {e:?}"))?;
+        if !verify_block_identity_key(
+            genesis_hash,
+            epoch_key,
+            target_block,
+            &identity_decryption_key,
+        ) {
+            return Err("verified combined identity key failed MPK pairing check".into());
+        }
+    }
+
     let bounded_key: BoundedIdentityKey = identity_decryption_key
         .try_into()
         .map_err(|_| "identity key has wrong length".to_string())?;

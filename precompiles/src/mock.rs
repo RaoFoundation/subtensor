@@ -151,7 +151,8 @@ parameter_types! {
     pub const MaxImmuneUidsPercentage: Percent = Percent::from_percent(80);
     pub const EvmKeyAssociateRateLimit: u64 = 0;
     pub const SubtensorPalletId: PalletId = PalletId(*b"subtensr");
-    pub const BurnAccountId: PalletId = PalletId(*b"burntnsr"); pub const ShieldSubmissionDeposit: TaoBalance = TaoBalance::new(0);
+    pub const BurnAccountId: PalletId = PalletId(*b"burntnsr");
+    pub const ShieldSubmissionDeposit: TaoBalance = TaoBalance::new(0);
 }
 
 #[derive_impl(frame_system::config_preludes::TestDefaultConfig)]
