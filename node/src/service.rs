@@ -8,13 +8,14 @@ use crate::consensus::pq_aura::{
     PqAuraAuthoringParams, PqGatedClassicalKeystore, run_pq_aura_authoring,
 };
 use crate::consensus::pq_grandpa::{
-    PqGrandpaVoterParams, pq_grandpa_peers_set_config, run_pq_grandpa_voter,
+    PqGatedGrandpaClient, PqGrandpaVoterParams, is_pq_grandpa_active_at,
+    pq_grandpa_peers_set_config, run_pq_grandpa_voter,
 };
 use crate::pq_keystore::{self, PQ_KEYSTORE_DIR_NAME, PqKeystore};
 use futures::{FutureExt, StreamExt as _, channel::mpsc};
 use node_subtensor_runtime::{RuntimeApi, TransactionConverter, opaque::Block};
 use sc_chain_spec::ChainType;
-use sc_client_api::{Backend as BackendT, BlockBackend};
+use sc_client_api::{Backend as BackendT, BlockBackend, BlockchainEvents};
 use sc_consensus::{
     BasicQueue, BlockCheckParams, BlockImport, BlockImportParams, BoxBlockImport, ImportResult,
 };
@@ -29,6 +30,7 @@ use sc_telemetry::{Telemetry, TelemetryHandle, TelemetryWorker, log};
 use sc_transaction_pool::TransactionPoolHandle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use sc_transaction_pool_api::TransactionPool as _;
+use sp_blockchain::HeaderBackend as _;
 use sp_core::H256;
 use sp_core::crypto::KeyTypeId;
 use sp_keystore::Keystore;
@@ -57,9 +59,14 @@ const LOG_TARGET: &str = "node-service";
 const GRANDPA_JUSTIFICATION_PERIOD: u32 = 512;
 
 pub type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
-pub type GrandpaBlockImport =
-    sc_consensus_grandpa::GrandpaBlockImport<FullBackend, Block, FullClient, FullSelectChain>;
-type GrandpaLinkHalf = sc_consensus_grandpa::LinkHalf<Block, FullClient, FullSelectChain>;
+pub type GrandpaBlockImport = sc_consensus_grandpa::GrandpaBlockImport<
+    FullBackend,
+    Block,
+    PqGatedGrandpaClient<FullClient>,
+    FullSelectChain,
+>;
+type GrandpaLinkHalf =
+    sc_consensus_grandpa::LinkHalf<Block, PqGatedGrandpaClient<FullClient>, FullSelectChain>;
 
 fn warp_sync_provider(
     genesis_hash: H256,
@@ -184,8 +191,9 @@ pub fn new_partial(
         config.chain_spec.chain_type()
     );
 
+    let gated_grandpa_client = Arc::new(PqGatedGrandpaClient::new(client.clone()));
     let (grandpa_block_import, grandpa_link) = sc_consensus_grandpa::block_import(
-        client.clone(),
+        gated_grandpa_client,
         GRANDPA_JUSTIFICATION_PERIOD,
         &client,
         select_chain.clone(),
@@ -717,56 +725,85 @@ where
             .spawn_essential_handle()
             .spawn("pq-grandpa-voter", None, pq_grandpa_voter);
 
-        // if the node isn't actively participating in consensus then it doesn't
-        // need a keystore, regardless of which protocol we use below.
-        // Wrap with `PqGatedClassicalKeystore` so classical GRANDPA yields cleanly once
-        // `PqGrandpaActive` is enacted on-chain.
-        let keystore = if role.is_authority() {
-            Some(PqGatedClassicalKeystore::wrap(
-                keystore_container.keystore(),
-                client.clone(),
-            ))
+        // Only run the legacy classical GRANDPA voter while PQ GRANDPA has not yet been
+        // activated at the finalized head. Even while running pre-cutover, `grandpa_link`
+        // wraps the client in `PqGatedGrandpaClient` so legacy finalization is synchronously
+        // blocked for any block whose pre-state has `PqGrandpaActive == true`, and this task
+        // retires cleanly as soon as the activation block is finalized.
+        let pq_grandpa_already_active =
+            is_pq_grandpa_active_at(&client, client.info().finalized_hash).unwrap_or(false);
+        if pq_grandpa_already_active {
+            log::info!(
+                target: LOG_TARGET,
+                "PQ GRANDPA is active at finalized head; legacy classical GRANDPA voter disabled"
+            );
         } else {
-            None
-        };
+            // if the node isn't actively participating in consensus then it doesn't
+            // need a keystore, regardless of which protocol we use below.
+            // Wrap with `PqGatedClassicalKeystore` so classical GRANDPA yields cleanly once
+            // `PqGrandpaActive` is enacted on-chain.
+            let keystore = if role.is_authority() {
+                Some(PqGatedClassicalKeystore::wrap(
+                    keystore_container.keystore(),
+                    client.clone(),
+                ))
+            } else {
+                None
+            };
 
-        let grandpa_config = sc_consensus_grandpa::Config {
-            // FIXME #1578 make this available through chainspec
-            gossip_duration: Duration::from_millis(333),
-            justification_generation_period: GRANDPA_JUSTIFICATION_PERIOD,
-            name: Some(name),
-            observer_enabled: false,
-            keystore,
-            local_role: role,
-            telemetry: telemetry.as_ref().map(|x| x.handle()),
-            protocol_name: grandpa_protocol_name,
-        };
-
-        // start the full GRANDPA voter
-        // NOTE: non-authorities could run the GRANDPA observer protocol, but at
-        // this point the full voter should provide better guarantees of block
-        // and vote data availability than the observer. The observer has not
-        // been tested extensively yet and having most nodes in a network run it
-        // could lead to finality stalls.
-        let grandpa_voter =
-            sc_consensus_grandpa::run_grandpa_voter(sc_consensus_grandpa::GrandpaParams {
-                config: grandpa_config,
-                link: grandpa_link,
-                network,
-                sync: sync_service,
-                notification_service: grandpa_notification_service,
-                voting_rule: sc_consensus_grandpa::VotingRulesBuilder::default().build(),
-                prometheus_registry,
-                shared_voter_state: sc_consensus_grandpa::SharedVoterState::empty(),
+            let grandpa_config = sc_consensus_grandpa::Config {
+                // FIXME #1578 make this available through chainspec
+                gossip_duration: Duration::from_millis(333),
+                justification_generation_period: GRANDPA_JUSTIFICATION_PERIOD,
+                name: Some(name),
+                observer_enabled: false,
+                keystore,
+                local_role: role,
                 telemetry: telemetry.as_ref().map(|x| x.handle()),
-                offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(transaction_pool),
-            })?;
+                protocol_name: grandpa_protocol_name,
+            };
 
-        // the GRANDPA voter task is considered infallible, i.e.
-        // if it fails we take down the service with it.
-        task_manager
-            .spawn_essential_handle()
-            .spawn_blocking("grandpa-voter", None, grandpa_voter);
+            let grandpa_voter =
+                sc_consensus_grandpa::run_grandpa_voter(sc_consensus_grandpa::GrandpaParams {
+                    config: grandpa_config,
+                    link: grandpa_link,
+                    network,
+                    sync: sync_service,
+                    notification_service: grandpa_notification_service,
+                    voting_rule: sc_consensus_grandpa::VotingRulesBuilder::default().build(),
+                    prometheus_registry,
+                    shared_voter_state: sc_consensus_grandpa::SharedVoterState::empty(),
+                    telemetry: telemetry.as_ref().map(|x| x.handle()),
+                    offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(transaction_pool),
+                })?;
+
+            let cutover_client = client.clone();
+            let mut finality_stream = client.finality_notification_stream();
+            let retire_on_pq_cutover = async move {
+                while let Some(notification) = finality_stream.next().await {
+                    if is_pq_grandpa_active_at(&cutover_client, notification.hash).unwrap_or(false)
+                    {
+                        log::info!(
+                            target: LOG_TARGET,
+                            "PQ GRANDPA activation block #{} ({:?}) finalized; retiring legacy classical GRANDPA voter",
+                            notification.header.number,
+                            notification.hash,
+                        );
+                        return;
+                    }
+                }
+                futures::future::pending::<()>().await;
+            };
+            let gated_grandpa_voter = async move {
+                let voter = Box::pin(grandpa_voter);
+                let retire = Box::pin(retire_on_pq_cutover);
+                let _ = futures::future::select(voter, retire).await;
+            };
+
+            task_manager
+                .spawn_handle()
+                .spawn_blocking("grandpa-voter", None, gated_grandpa_voter);
+        }
     }
 
     Ok(task_manager)

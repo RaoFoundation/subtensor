@@ -8,16 +8,23 @@
 use crate::pq_keystore::PqKeystore;
 use codec::{Decode, Encode};
 use node_subtensor_runtime::opaque::{Block, Header};
-use sc_client_api::{AuxStore, BlockBackend, Finalizer, HeaderBackend};
+use sc_client_api::{
+    AuxStore, Backend, BlockBackend, BlockchainEvents, ClientImportOperation, ExecutorProvider,
+    FinalityNotifications, Finalizer, HeaderBackend, ImportNotifications, KeysIter, LockImportRun,
+    MerkleValue, PairsIter, StorageEventStream, StorageProvider,
+    execution_extensions::ExecutionExtensions,
+};
 use sc_consensus::{
     BlockCheckParams, BlockImport, BlockImportParams, ImportResult, JustificationImport,
 };
 use sc_network::service::traits::{NotificationEvent, NotificationService, ValidationResult};
 use sc_network::{NetworkBackend, PeerId, ProtocolName};
 use sp_api::{ApiExt, ProvideRuntimeApi};
+use sp_blockchain::{BlockStatus, CachedHeaderMetadata, HeaderMetadata, Info};
 use sp_consensus::Error as ConsensusError;
 use sp_consensus_grandpa::GRANDPA_ENGINE_ID as LEGACY_GRANDPA_ENGINE_ID;
 use sp_core::H256;
+use sp_core::storage::{ChildInfo, StorageData, StorageKey};
 use sp_runtime::DigestItem;
 use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -45,13 +52,18 @@ pub const MAX_JUSTIFICATION_PRECOMMITS: usize = 256;
 pub const MAX_ANCESTRY_HEADERS: usize = 64;
 
 /// `AuxStore` key for the durable PQ GRANDPA voter write-ahead log (WAL).
-pub const PQ_GRANDPA_WAL_KEY: &[u8] = b"pq-grandpa-voter-wal-v1";
+pub const PQ_GRANDPA_WAL_KEY: &[u8] = b"pq-grandpa-voter-wal-v2";
 
-/// Maximum duration to wait for a round to finalize before requesting catch-up and advancing.
+/// Maximum duration to wait for a round to finalize before signing an authenticated round-change
+/// vote (`PrimaryPropose` for `round + 1`) and requesting catch-up.
 const ROUND_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// Maximum round lookahead for triggering a peer `CatchUpRequest` on future-round votes.
+/// Maximum round lookahead accepted for authenticated round synchronization & future-vote buffering.
 const MAX_CATCHUP_ROUND_AHEAD: u64 = 64;
+
+/// Number of voter ticks between periodic rebroadcasts of our durably persisted votes in the
+/// active round so peers reconnecting or restarting at different rounds synchronize quickly.
+const REBROADCAST_INTERVAL_TICKS: u64 = 3;
 
 /// Register the `/bittensor/pq-grandpa/1` notification protocol configuration.
 pub fn pq_grandpa_peers_set_config<B, N>(
@@ -269,6 +281,17 @@ pub enum PqGrandpaMessage<H> {
     },
     /// Response to a catch-up request carrying a verified justification.
     CatchUpResponse(PqGrandpaJustification<H>),
+    /// Authenticated round-change vote (`PrimaryPropose` for `round = current_round + 1`)
+    /// broadcast on local round timeout so `> 2/3` authorities can advance rounds safely
+    /// in lockstep without discarding cross-round locks or requiring a prior commit.
+    RoundChange {
+        /// Proposed next round number.
+        round: RoundNumber,
+        /// Authority set identifier.
+        set_id: SetId,
+        /// Signed PQ/rotating `PrimaryPropose` vote for `(round, set_id)`.
+        vote: SignedPqGrandpaVote<H256, u32>,
+    },
 }
 
 /// Outcome of feeding a peer or local vote into [`PqGrandpaVoterState`].
@@ -284,15 +307,21 @@ pub enum VoteIngestOutcome {
     Equivocation(PqGrandpaEquivocationProof<H256, u32>),
 }
 
-/// Deterministic two-phase BFT round state machine for PQ/rotating GRANDPA finality.
+/// Deterministic two-phase BFT round state machine for PQ/rotating GRANDPA finality,
+/// with authenticated cross-round synchronization (`f + 1` active-round catch-up and
+/// `> 2/3` quorum round-change).
 pub struct PqGrandpaVoterState {
     set_id: SetId,
     round: RoundNumber,
     authorities: Vec<(AuthorityRecord, AuthorityWeight)>,
     authority_map: BTreeMap<AuthorityIdHash, (AuthorityRecord, AuthorityWeight)>,
     threshold: u128,
+    f_plus_one_threshold: u128,
     prevotes: BTreeMap<AuthorityIdHash, SignedPqGrandpaVote<H256, u32>>,
     precommits: BTreeMap<AuthorityIdHash, SignedPqGrandpaVote<H256, u32>>,
+    highest_active_round_by_auth: BTreeMap<AuthorityIdHash, RoundNumber>,
+    highest_round_change_by_auth: BTreeMap<AuthorityIdHash, RoundNumber>,
+    buffered_future_votes: BTreeMap<RoundNumber, Vec<SignedPqGrandpaVote<H256, u32>>>,
 }
 
 impl PqGrandpaVoterState {
@@ -324,14 +353,19 @@ impl PqGrandpaVoterState {
             .checked_div(3)
             .unwrap_or(0)
             .saturating_add(1);
+        let f_plus_one_threshold = total_weight.checked_div(3).unwrap_or(0).saturating_add(1);
         Ok(Self {
             set_id,
             round,
             authorities,
             authority_map,
             threshold,
+            f_plus_one_threshold,
             prevotes: BTreeMap::new(),
             precommits: BTreeMap::new(),
+            highest_active_round_by_auth: BTreeMap::new(),
+            highest_round_change_by_auth: BTreeMap::new(),
+            buffered_future_votes: BTreeMap::new(),
         })
     }
 
@@ -356,11 +390,122 @@ impl PqGrandpaVoterState {
         self.threshold
     }
 
-    /// Advance to the next voting round under the same authority set.
-    pub fn advance_round(&mut self, next_round: RoundNumber) {
+    /// Honest-minority threshold weight (`floor(W/3) + 1`, strictly `> f`).
+    #[cfg(test)]
+    pub fn f_plus_one_threshold(&self) -> u128 {
+        self.f_plus_one_threshold
+    }
+
+    /// Advance to `next_round` under the same authority set, replaying any previously verified
+    /// buffered `Prevote` / `Precommit` messages for `next_round` and returning any detected
+    /// equivocations.
+    pub fn advance_round(
+        &mut self,
+        next_round: RoundNumber,
+    ) -> Vec<PqGrandpaEquivocationProof<H256, u32>> {
         self.round = next_round;
         self.prevotes.clear();
         self.precommits.clear();
+        self.highest_active_round_by_auth
+            .retain(|_, r| *r > next_round);
+        self.highest_round_change_by_auth
+            .retain(|_, r| *r > next_round);
+
+        let replayed = self.buffered_future_votes.remove(&next_round);
+        self.buffered_future_votes.retain(|r, _| *r > next_round);
+
+        let mut equivocations = Vec::new();
+        if let Some(votes) = replayed {
+            for signed in votes {
+                if let VoteIngestOutcome::Equivocation(proof) =
+                    self.ingest_vote(next_round, self.set_id, signed)
+                {
+                    equivocations.push(proof);
+                }
+            }
+        }
+        equivocations
+    }
+
+    /// Verify and record an authenticated future-round `Prevote`, `Precommit`, or
+    /// `PrimaryPropose` (`RoundChange`) vote for `self.round < round <= self.round + MAX_CATCHUP_ROUND_AHEAD`.
+    ///
+    /// Returns `Some(target_round)` when authenticated peer evidence justifies synchronizing
+    /// immediately to `target_round > self.round`:
+    /// - Either cumulative weight of authorities actively voting (`Prevote`/`Precommit`) in
+    ///   rounds `>= target_round` reaches `f + 1` (`> 1/3`, guaranteeing at least one honest
+    ///   authority is already at `>= target_round`, which recovers arbitrary restart round splits
+    ///   before any commit exists), OR
+    /// - Cumulative weight of authorities proposing/voting in rounds `>= target_round`
+    ///   (including `PrimaryPropose` timeout votes) reaches `> 2/3` (`threshold`).
+    pub fn observe_future_vote(
+        &mut self,
+        round: RoundNumber,
+        set_id: SetId,
+        signed: SignedPqGrandpaVote<H256, u32>,
+    ) -> Option<RoundNumber> {
+        if set_id != self.set_id
+            || round <= self.round
+            || round > self.round.saturating_add(MAX_CATCHUP_ROUND_AHEAD)
+        {
+            return None;
+        }
+        // Membership check strictly precedes PQ signature verification (DoS resistance).
+        let (record, _weight) = self.authority_map.get(&signed.authority_id)?;
+        if !verify_grandpa_vote(record, round, set_id, &signed) {
+            return None;
+        }
+
+        let auth_id = signed.authority_id;
+        let rc_entry = self
+            .highest_round_change_by_auth
+            .entry(auth_id)
+            .or_insert(0);
+        if round > *rc_entry {
+            *rc_entry = round;
+        }
+
+        if matches!(
+            signed.vote.kind,
+            PqGrandpaVoteKind::Prevote | PqGrandpaVoteKind::Precommit
+        ) {
+            let act_entry = self
+                .highest_active_round_by_auth
+                .entry(auth_id)
+                .or_insert(0);
+            if round > *act_entry {
+                *act_entry = round;
+            }
+            let max_per_round = self.authorities.len().saturating_mul(2);
+            let bucket = self.buffered_future_votes.entry(round).or_default();
+            let already_same = bucket
+                .iter()
+                .any(|v| v.authority_id == auth_id && v.vote == signed.vote);
+            if !already_same && bucket.len() < max_per_round {
+                bucket.push(signed);
+            }
+        }
+
+        self.authenticated_sync_round()
+    }
+
+    /// Compute the highest round `r* > self.round` justified by either:
+    /// 1. `>= f + 1` (`> 1/3`) verified active-vote weight (`Prevote`/`Precommit`) at `>= r*`, or
+    /// 2. `>= 2f + 1` (`> 2/3`) verified round-change/vote weight at `>= r*`.
+    pub fn authenticated_sync_round(&self) -> Option<RoundNumber> {
+        let active_target = cumulative_round_at_threshold(
+            &self.highest_active_round_by_auth,
+            &self.authority_map,
+            self.round,
+            self.f_plus_one_threshold,
+        );
+        let quorum_target = cumulative_round_at_threshold(
+            &self.highest_round_change_by_auth,
+            &self.authority_map,
+            self.round,
+            self.threshold,
+        );
+        active_target.max(quorum_target)
     }
 
     /// Ingest a signed prevote or precommit, validating membership before PQ verification
@@ -644,18 +789,158 @@ where
     })
 }
 
+fn cumulative_round_at_threshold(
+    highest_by_auth: &BTreeMap<AuthorityIdHash, RoundNumber>,
+    authority_map: &BTreeMap<AuthorityIdHash, (AuthorityRecord, AuthorityWeight)>,
+    current_round: RoundNumber,
+    threshold: u128,
+) -> Option<RoundNumber> {
+    let mut weight_by_round: BTreeMap<RoundNumber, u128> = BTreeMap::new();
+    for (auth_id, &r) in highest_by_auth {
+        if r <= current_round {
+            continue;
+        }
+        if let Some((_, weight)) = authority_map.get(auth_id) {
+            let entry = weight_by_round.entry(r).or_insert(0);
+            *entry = entry.saturating_add(u128::from(*weight));
+        }
+    }
+    let mut cumulative: u128 = 0;
+    for (r, w) in weight_by_round.into_iter().rev() {
+        cumulative = cumulative.saturating_add(w);
+        if cumulative >= threshold {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// Check whether `(candidate_hash, candidate_number)` equals or descends from
+/// `(ancestor_hash, ancestor_number)` using `parent_of(hash) -> Option<(parent_hash, parent_number)>`.
+pub fn is_chain_descendant_or_eq<F>(
+    mut current_hash: H256,
+    mut current_number: u32,
+    ancestor_hash: H256,
+    ancestor_number: u32,
+    parent_of: F,
+) -> bool
+where
+    F: Fn(H256) -> Option<(H256, u32)>,
+{
+    if current_hash == ancestor_hash && current_number == ancestor_number {
+        return true;
+    }
+    if current_number <= ancestor_number {
+        return false;
+    }
+    let mut steps = 0usize;
+    while current_number > ancestor_number && steps < MAX_ANCESTRY_HEADERS {
+        let Some((parent_hash, parent_number)) = parent_of(current_hash) else {
+            return false;
+        };
+        if parent_number.saturating_add(1) != current_number {
+            return false;
+        }
+        current_hash = parent_hash;
+        current_number = parent_number;
+        steps = steps.saturating_add(1);
+        if current_hash == ancestor_hash && current_number == ancestor_number {
+            return true;
+        }
+    }
+    false
+}
+
+/// Persisted cross-round BFT lock recorded atomically in `AuxStore` before broadcasting any
+/// precommit. Prevents signing a prevote or precommit for a conflicting fork in a later round
+/// unless unlocked by a verified `> 2/3` prevote quorum certificate in a strictly higher round.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct VoterLock {
+    /// Round in which the validator locked on `(target_hash, target_number)`.
+    pub round: RoundNumber,
+    /// Locked block hash.
+    pub target_hash: H256,
+    /// Locked block number.
+    pub target_number: u32,
+}
+
+/// Enforce cross-round BFT lock when choosing a prevote target: if locked on `lock`, only vote
+/// on `candidate` when it equals or descends from `lock`; otherwise vote on `lock` itself.
+pub fn select_safe_prevote_target<F>(
+    candidate: (H256, u32),
+    lock: Option<&VoterLock>,
+    parent_of: F,
+) -> (H256, u32)
+where
+    F: Fn(H256) -> Option<(H256, u32)>,
+{
+    let Some(lock) = lock else {
+        return candidate;
+    };
+    if is_chain_descendant_or_eq(
+        candidate.0,
+        candidate.1,
+        lock.target_hash,
+        lock.target_number,
+        parent_of,
+    ) {
+        candidate
+    } else {
+        (lock.target_hash, lock.target_number)
+    }
+}
+
+/// Check whether precommitting on `pv_target` (backed by a verified `> 2/3` prevote quorum in
+/// `current_round`) is permitted under an existing `VoterLock`:
+/// - `lock.round < current_round`: the verified `> 2/3` prevote QC in `current_round` safely
+///   unlocks/updates the lock (no conflicting block can assemble `> 2/3` prevotes if an earlier
+///   round committed with `< 1/3` Byzantine weight).
+/// - `lock.round == current_round`: `pv_target` must equal or descend from `lock`.
+/// - `lock.round > current_round`: forbidden.
+pub fn validate_precommit_against_lock<F>(
+    current_round: RoundNumber,
+    pv_target: (H256, u32),
+    lock: Option<&VoterLock>,
+    parent_of: F,
+) -> bool
+where
+    F: Fn(H256) -> Option<(H256, u32)>,
+{
+    let Some(lock) = lock else {
+        return true;
+    };
+    if lock.round < current_round {
+        true
+    } else if lock.round == current_round {
+        is_chain_descendant_or_eq(
+            pv_target.0,
+            pv_target.1,
+            lock.target_hash,
+            lock.target_number,
+            parent_of,
+        )
+    } else {
+        false
+    }
+}
+
 /// Durable write-ahead log persisted to `AuxStore` before broadcasting any local
-/// PQ GRANDPA prevote or precommit, preventing restart-induced equivocation.
+/// PQ GRANDPA prevote, precommit, or round-change vote, preventing restart-induced
+/// equivocation and preserving cross-round BFT locks across restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct PersistedVoterState {
     /// Active authority set ID.
     pub set_id: SetId,
     /// Active voting round within `set_id`.
     pub round: RoundNumber,
-    /// Local prevotes already signed and persisted for `(set_id, round)`.
+    /// Cross-round BFT lock (persisted atomically before any precommit is broadcast).
+    pub lock: Option<VoterLock>,
+    /// Local prevotes durably persisted for `(set_id, round)`.
     pub own_prevotes: Vec<SignedPqGrandpaVote<H256, u32>>,
-    /// Local precommits already signed and persisted for `(set_id, round)`.
+    /// Local precommits durably persisted for `(set_id, round)`.
     pub own_precommits: Vec<SignedPqGrandpaVote<H256, u32>>,
+    /// Local `PrimaryPropose` round-change votes durably persisted for `(set_id, round + 1)`.
+    pub own_round_changes: Vec<SignedPqGrandpaVote<H256, u32>>,
 }
 
 impl PersistedVoterState {
@@ -664,15 +949,40 @@ impl PersistedVoterState {
         Self {
             set_id,
             round,
+            lock: None,
             own_prevotes: Vec::new(),
             own_precommits: Vec::new(),
+            own_round_changes: Vec::new(),
         }
     }
 
-    /// Load the last persisted voter WAL from `AuxStore`, if present and valid.
-    pub fn load<C: AuxStore>(client: &C) -> Option<Self> {
-        let bytes = client.get_aux(PQ_GRANDPA_WAL_KEY).ok().flatten()?;
-        Self::decode(&mut &bytes[..]).ok()
+    /// Build a candidate WAL for `next_round > self.round` that preserves any active `VoterLock`.
+    pub fn advance_to_round(&self, next_round: RoundNumber) -> Self {
+        Self {
+            set_id: self.set_id,
+            round: next_round,
+            lock: self.lock.clone(),
+            own_prevotes: Vec::new(),
+            own_precommits: Vec::new(),
+            own_round_changes: Vec::new(),
+        }
+    }
+
+    /// Load the last persisted voter WAL from `AuxStore`.
+    ///
+    /// Fails closed (returns `Err`) on any `AuxStore` read error or SCALE decode error so a
+    /// corrupted or unreadable WAL can never silently reset round/lock state and cause
+    /// double-signing.
+    pub fn load<C: AuxStore>(client: &C) -> Result<Option<Self>, String> {
+        let maybe_bytes = client
+            .get_aux(PQ_GRANDPA_WAL_KEY)
+            .map_err(|e| format!("failed to read PQ GRANDPA WAL from AuxStore: {e}"))?;
+        match maybe_bytes {
+            None => Ok(None),
+            Some(bytes) => Self::decode(&mut &bytes[..])
+                .map(Some)
+                .map_err(|e| format!("corrupt PQ GRANDPA WAL in AuxStore: {e}")),
+        }
     }
 
     /// Atomically persist this voter WAL into `AuxStore`.
@@ -692,14 +1002,13 @@ impl PersistedVoterState {
         let list = match kind {
             PqGrandpaVoteKind::Prevote => &self.own_prevotes,
             PqGrandpaVoteKind::Precommit => &self.own_precommits,
-            PqGrandpaVoteKind::PrimaryPropose => return None,
+            PqGrandpaVoteKind::PrimaryPropose => &self.own_round_changes,
         };
         list.iter().find(|v| &v.authority_id == authority_id)
     }
 
-    /// Record a newly signed local vote if none exists yet for `(kind, authority_id)` in this
-    /// `(set_id, round)`. If a vote was already persisted, returns the original persisted vote
-    /// without overwriting it so the node can never double-sign after a restart.
+    /// Record a newly signed local vote on a candidate WAL if none exists yet for `(kind, authority_id)`.
+    /// If a vote was already persisted, returns the original persisted vote without overwriting it.
     pub fn record_own_vote(
         &mut self,
         vote: SignedPqGrandpaVote<H256, u32>,
@@ -707,15 +1016,35 @@ impl PersistedVoterState {
         let list = match vote.vote.kind {
             PqGrandpaVoteKind::Prevote => &mut self.own_prevotes,
             PqGrandpaVoteKind::Precommit => &mut self.own_precommits,
-            PqGrandpaVoteKind::PrimaryPropose => {
-                return Err("PrimaryPropose cannot be persisted in PQ GRANDPA WAL".to_string());
-            }
+            PqGrandpaVoteKind::PrimaryPropose => &mut self.own_round_changes,
         };
         if let Some(existing) = list.iter().find(|v| v.authority_id == vote.authority_id) {
             return Ok(existing.clone());
         }
         list.push(vote.clone());
         Ok(vote)
+    }
+
+    /// Transactionally persist `vote` (and optional `new_lock`) to `AuxStore` BEFORE mutating
+    /// `self` in memory. If `AuxStore::insert_aux` fails, `self` remains completely untouched
+    /// so no unpersisted vote can ever be cached or broadcast on a subsequent tick.
+    pub fn persist_vote_atomically<C: AuxStore>(
+        &mut self,
+        client: &C,
+        vote: SignedPqGrandpaVote<H256, u32>,
+        new_lock: Option<VoterLock>,
+    ) -> Result<SignedPqGrandpaVote<H256, u32>, String> {
+        if let Some(existing) = self.find_own_vote(vote.vote.kind, &vote.authority_id) {
+            return Ok(existing.clone());
+        }
+        let mut candidate = self.clone();
+        if let Some(lock) = new_lock {
+            candidate.lock = Some(lock);
+        }
+        let recorded = candidate.record_own_vote(vote)?;
+        candidate.save(client)?;
+        *self = candidate;
+        Ok(recorded)
     }
 }
 
@@ -957,7 +1286,9 @@ where
     Ok(*header.parent_hash())
 }
 
-fn is_pq_grandpa_active_at<C>(client: &Arc<C>, at: H256) -> Result<bool, ConsensusError>
+/// Query whether `PqGrandpaActive` is enabled at `at`, returning `Ok(false)` on pre-upgrade
+/// historical runtimes that did not yet implement `PqGrandpaApi`.
+pub fn is_pq_grandpa_active_at<C>(client: &Arc<C>, at: H256) -> Result<bool, ConsensusError>
 where
     C: ProvideRuntimeApi<Block>,
     C::Api: PqGrandpaApi<Block> + ApiExt<Block>,
@@ -971,6 +1302,331 @@ where
     }
     api.is_pq_grandpa_active(at)
         .map_err(|e| ConsensusError::ClientImport(format!("is_pq_grandpa_active failed: {e}")))
+}
+
+/// Synchronously enforce the PQ GRANDPA cutover at the legacy finalization boundary: reject any
+/// legacy classical GRANDPA finalization targeting a block whose pre-state (`parent_hash`, or
+/// genesis at `#0`) already has `PqGrandpaActive == true`.
+pub fn ensure_legacy_grandpa_finality_allowed<C>(
+    client: &Arc<C>,
+    hash: H256,
+) -> sp_blockchain::Result<()>
+where
+    C: ProvideRuntimeApi<Block> + HeaderBackend<Block>,
+    C::Api: PqGrandpaApi<Block> + ApiExt<Block>,
+{
+    let header = client
+        .header(hash)?
+        .ok_or_else(|| sp_blockchain::Error::UnknownBlock(format!("{hash:?}")))?;
+    let state_hash = if *header.number() == 0 {
+        hash
+    } else {
+        *header.parent_hash()
+    };
+    let pq_active = is_pq_grandpa_active_at(client, state_hash).map_err(|e| {
+        sp_blockchain::Error::Application(Box::new(std::io::Error::other(e.to_string())))
+    })?;
+    if pq_active {
+        return Err(sp_blockchain::Error::Application(Box::new(
+            std::io::Error::other(
+                "rejected legacy GRANDPA finalization while PqGrandpaActive is true",
+            ),
+        )));
+    }
+    Ok(())
+}
+
+/// Client wrapper passed into legacy `sc_consensus_grandpa::block_import` and
+/// `sc_consensus_grandpa::run_grandpa_voter` so even direct legacy voter commit finalization
+/// (`Finalizer::apply_finality` / `Finalizer::finalize_block`) is synchronously blocked for any
+/// block whose pre-state has `PqGrandpaActive == true`.
+pub struct PqGatedGrandpaClient<C> {
+    inner: Arc<C>,
+}
+
+impl<C> Clone for PqGatedGrandpaClient<C> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<C> PqGatedGrandpaClient<C> {
+    /// Wrap `inner` with synchronous PQ GRANDPA cutover enforcement on all legacy finalization.
+    pub fn new(inner: Arc<C>) -> Self {
+        Self { inner }
+    }
+}
+
+impl<C, BE> LockImportRun<Block, BE> for PqGatedGrandpaClient<C>
+where
+    BE: Backend<Block>,
+    C: LockImportRun<Block, BE>,
+{
+    fn lock_import_and_run<R, Err, F>(&self, f: F) -> Result<R, Err>
+    where
+        F: FnOnce(&mut ClientImportOperation<Block, BE>) -> Result<R, Err>,
+        Err: From<sp_blockchain::Error>,
+    {
+        self.inner.lock_import_and_run(f)
+    }
+}
+
+impl<C, BE> Finalizer<Block, BE> for PqGatedGrandpaClient<C>
+where
+    BE: Backend<Block>,
+    C: Finalizer<Block, BE> + ProvideRuntimeApi<Block> + HeaderBackend<Block>,
+    C::Api: PqGrandpaApi<Block> + ApiExt<Block>,
+{
+    fn apply_finality(
+        &self,
+        operation: &mut ClientImportOperation<Block, BE>,
+        block: H256,
+        justification: Option<sp_runtime::Justification>,
+        notify: bool,
+    ) -> sp_blockchain::Result<()> {
+        ensure_legacy_grandpa_finality_allowed(&self.inner, block)?;
+        self.inner
+            .apply_finality(operation, block, justification, notify)
+    }
+
+    fn finalize_block(
+        &self,
+        block: H256,
+        justification: Option<sp_runtime::Justification>,
+        notify: bool,
+    ) -> sp_blockchain::Result<()> {
+        ensure_legacy_grandpa_finality_allowed(&self.inner, block)?;
+        self.inner.finalize_block(block, justification, notify)
+    }
+}
+
+impl<C: AuxStore> AuxStore for PqGatedGrandpaClient<C> {
+    fn insert_aux<
+        'a,
+        'b: 'a,
+        'c: 'a,
+        I: IntoIterator<Item = &'a (&'c [u8], &'c [u8])>,
+        D: IntoIterator<Item = &'a &'b [u8]>,
+    >(
+        &self,
+        insert: I,
+        delete: D,
+    ) -> sp_blockchain::Result<()> {
+        self.inner.insert_aux(insert, delete)
+    }
+
+    fn get_aux(&self, key: &[u8]) -> sp_blockchain::Result<Option<Vec<u8>>> {
+        self.inner.get_aux(key)
+    }
+}
+
+impl<C: HeaderMetadata<Block, Error = sp_blockchain::Error>> HeaderMetadata<Block>
+    for PqGatedGrandpaClient<C>
+{
+    type Error = sp_blockchain::Error;
+
+    fn header_metadata(&self, hash: H256) -> Result<CachedHeaderMetadata<Block>, Self::Error> {
+        self.inner.header_metadata(hash)
+    }
+
+    fn insert_header_metadata(&self, hash: H256, header_metadata: CachedHeaderMetadata<Block>) {
+        self.inner.insert_header_metadata(hash, header_metadata)
+    }
+
+    fn remove_header_metadata(&self, hash: H256) {
+        self.inner.remove_header_metadata(hash)
+    }
+}
+
+impl<C: HeaderBackend<Block>> HeaderBackend<Block> for PqGatedGrandpaClient<C> {
+    fn header(&self, hash: H256) -> sp_blockchain::Result<Option<Header>> {
+        self.inner.header(hash)
+    }
+
+    fn info(&self) -> Info<Block> {
+        self.inner.info()
+    }
+
+    fn status(&self, hash: H256) -> sp_blockchain::Result<BlockStatus> {
+        self.inner.status(hash)
+    }
+
+    fn number(&self, hash: H256) -> sp_blockchain::Result<Option<u32>> {
+        self.inner.number(hash)
+    }
+
+    fn hash(&self, number: u32) -> sp_blockchain::Result<Option<H256>> {
+        self.inner.hash(number)
+    }
+}
+
+impl<C: BlockchainEvents<Block>> BlockchainEvents<Block> for PqGatedGrandpaClient<C> {
+    fn import_notification_stream(&self) -> ImportNotifications<Block> {
+        self.inner.import_notification_stream()
+    }
+
+    fn every_import_notification_stream(&self) -> ImportNotifications<Block> {
+        self.inner.every_import_notification_stream()
+    }
+
+    fn finality_notification_stream(&self) -> FinalityNotifications<Block> {
+        self.inner.finality_notification_stream()
+    }
+
+    fn storage_changes_notification_stream(
+        &self,
+        filter_keys: Option<&[StorageKey]>,
+        child_filter_keys: Option<&[(StorageKey, Option<Vec<StorageKey>>)]>,
+    ) -> sp_blockchain::Result<StorageEventStream<H256>> {
+        self.inner
+            .storage_changes_notification_stream(filter_keys, child_filter_keys)
+    }
+}
+
+impl<C: ProvideRuntimeApi<Block>> ProvideRuntimeApi<Block> for PqGatedGrandpaClient<C> {
+    type Api = C::Api;
+
+    fn runtime_api(&self) -> sp_api::ApiRef<'_, Self::Api> {
+        self.inner.runtime_api()
+    }
+}
+
+impl<C: ExecutorProvider<Block>> ExecutorProvider<Block> for PqGatedGrandpaClient<C> {
+    type Executor = C::Executor;
+
+    fn executor(&self) -> &Self::Executor {
+        self.inner.executor()
+    }
+
+    fn execution_extensions(&self) -> &ExecutionExtensions<Block> {
+        self.inner.execution_extensions()
+    }
+}
+
+#[async_trait::async_trait]
+impl<C> BlockImport<Block> for PqGatedGrandpaClient<C>
+where
+    C: Send + Sync,
+    for<'a> &'a C: BlockImport<Block, Error = ConsensusError>,
+{
+    type Error = ConsensusError;
+
+    async fn check_block(
+        &self,
+        block: BlockCheckParams<Block>,
+    ) -> Result<ImportResult, Self::Error> {
+        (&*self.inner).check_block(block).await
+    }
+
+    async fn import_block(
+        &self,
+        block: BlockImportParams<Block>,
+    ) -> Result<ImportResult, Self::Error> {
+        (&*self.inner).import_block(block).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<C> BlockImport<Block> for &PqGatedGrandpaClient<C>
+where
+    C: Send + Sync,
+    for<'a> &'a C: BlockImport<Block, Error = ConsensusError>,
+{
+    type Error = ConsensusError;
+
+    async fn check_block(
+        &self,
+        block: BlockCheckParams<Block>,
+    ) -> Result<ImportResult, Self::Error> {
+        (&*self.inner).check_block(block).await
+    }
+
+    async fn import_block(
+        &self,
+        block: BlockImportParams<Block>,
+    ) -> Result<ImportResult, Self::Error> {
+        (&*self.inner).import_block(block).await
+    }
+}
+
+impl<C, BE> StorageProvider<Block, BE> for PqGatedGrandpaClient<C>
+where
+    BE: Backend<Block>,
+    C: StorageProvider<Block, BE>,
+{
+    fn storage(&self, hash: H256, key: &StorageKey) -> sp_blockchain::Result<Option<StorageData>> {
+        self.inner.storage(hash, key)
+    }
+
+    fn storage_hash(&self, hash: H256, key: &StorageKey) -> sp_blockchain::Result<Option<H256>> {
+        self.inner.storage_hash(hash, key)
+    }
+
+    fn storage_keys(
+        &self,
+        hash: H256,
+        prefix: Option<&StorageKey>,
+        start_key: Option<&StorageKey>,
+    ) -> sp_blockchain::Result<KeysIter<BE::State, Block>> {
+        self.inner.storage_keys(hash, prefix, start_key)
+    }
+
+    fn storage_pairs(
+        &self,
+        hash: H256,
+        prefix: Option<&StorageKey>,
+        start_key: Option<&StorageKey>,
+    ) -> sp_blockchain::Result<PairsIter<BE::State, Block>> {
+        self.inner.storage_pairs(hash, prefix, start_key)
+    }
+
+    fn child_storage(
+        &self,
+        hash: H256,
+        child_info: &ChildInfo,
+        key: &StorageKey,
+    ) -> sp_blockchain::Result<Option<StorageData>> {
+        self.inner.child_storage(hash, child_info, key)
+    }
+
+    fn child_storage_keys(
+        &self,
+        hash: H256,
+        child_info: ChildInfo,
+        prefix: Option<&StorageKey>,
+        start_key: Option<&StorageKey>,
+    ) -> sp_blockchain::Result<KeysIter<BE::State, Block>> {
+        self.inner
+            .child_storage_keys(hash, child_info, prefix, start_key)
+    }
+
+    fn child_storage_hash(
+        &self,
+        hash: H256,
+        child_info: &ChildInfo,
+        key: &StorageKey,
+    ) -> sp_blockchain::Result<Option<H256>> {
+        self.inner.child_storage_hash(hash, child_info, key)
+    }
+
+    fn closest_merkle_value(
+        &self,
+        hash: H256,
+        key: &StorageKey,
+    ) -> sp_blockchain::Result<Option<MerkleValue<H256>>> {
+        self.inner.closest_merkle_value(hash, key)
+    }
+
+    fn child_closest_merkle_value(
+        &self,
+        hash: H256,
+        child_info: &ChildInfo,
+        key: &StorageKey,
+    ) -> sp_blockchain::Result<Option<MerkleValue<H256>>> {
+        self.inner.child_closest_merkle_value(hash, child_info, key)
+    }
 }
 
 #[async_trait::async_trait]
@@ -1149,7 +1805,9 @@ struct VoterContext {
     last_commit: Option<PqGrandpaJustification<Header>>,
     prevoted_round: Option<(SetId, RoundNumber)>,
     precommitted_round: Option<(SetId, RoundNumber)>,
+    round_changed_round: Option<(SetId, RoundNumber)>,
     round_started_at: tokio::time::Instant,
+    ticks_in_round: u64,
 }
 
 impl VoterContext {
@@ -1161,28 +1819,102 @@ impl VoterContext {
             last_commit: None,
             prevoted_round: None,
             precommitted_round: None,
+            round_changed_round: None,
             round_started_at: tokio::time::Instant::now(),
+            ticks_in_round: 0,
         }
     }
 
-    fn advance_round<C: AuxStore>(&mut self, client: &C, next_round: RoundNumber) {
-        let Some(state) = self.voter_state.as_mut() else {
-            return;
+    /// Advance to `next_round > state.round()` transactionally: persist the new round WAL
+    /// (strictly preserving any active `VoterLock` unless `clear_lock` is true) BEFORE updating
+    /// in-memory state, then replay any verified buffered votes for `next_round`.
+    fn advance_round<C>(
+        &mut self,
+        client: &Arc<C>,
+        next_round: RoundNumber,
+        clear_lock: bool,
+    ) -> bool
+    where
+        C: ProvideRuntimeApi<Block> + HeaderBackend<Block> + AuxStore,
+        C::Api: PqGrandpaApi<Block>,
+    {
+        let Some(current_round) = self.voter_state.as_ref().map(|s| s.round()) else {
+            return false;
         };
-        if next_round <= state.round() {
-            return;
+        if next_round <= current_round {
+            return false;
         }
-        let set_id = state.set_id();
-        let next_wal = PersistedVoterState::new(set_id, next_round);
-        if let Err(e) = next_wal.save(client) {
+        let Some(current_wal) = self.wal.as_ref() else {
+            return false;
+        };
+        let mut next_wal = current_wal.advance_to_round(next_round);
+        if clear_lock {
+            next_wal.lock = None;
+        }
+        if let Err(e) = next_wal.save(&**client) {
             log::error!(target: LOG_TARGET, "Failed to persist PQ GRANDPA round advance: {e}");
-            return;
+            return false;
         }
         self.wal = Some(next_wal);
-        state.advance_round(next_round);
+        let equivocations = match self.voter_state.as_mut() {
+            Some(state) => state.advance_round(next_round),
+            None => Vec::new(),
+        };
         self.prevoted_round = None;
         self.precommitted_round = None;
+        self.round_changed_round = None;
         self.round_started_at = tokio::time::Instant::now();
+        self.ticks_in_round = 0;
+
+        for proof in equivocations {
+            let best_hash = client.info().best_hash;
+            let _ = client
+                .runtime_api()
+                .submit_pq_grandpa_equivocation(best_hash, proof);
+        }
+        true
+    }
+
+    fn rebroadcast_persisted_votes(&self, notification_service: &mut dyn NotificationService) {
+        let Some(wal) = self.wal.as_ref() else {
+            return;
+        };
+        let set_id = wal.set_id;
+        let round = wal.round;
+        for vote in &wal.own_prevotes {
+            broadcast_message(
+                notification_service,
+                &self.connected_peers,
+                &PqGrandpaMessage::<Header>::Prevote {
+                    round,
+                    set_id,
+                    vote: vote.clone(),
+                },
+            );
+        }
+        for vote in &wal.own_precommits {
+            broadcast_message(
+                notification_service,
+                &self.connected_peers,
+                &PqGrandpaMessage::<Header>::Precommit {
+                    round,
+                    set_id,
+                    vote: vote.clone(),
+                },
+            );
+        }
+        let next_round = round.saturating_add(1);
+        for vote in &wal.own_round_changes {
+            broadcast_message(
+                notification_service,
+                &self.connected_peers,
+                &PqGrandpaMessage::<Header>::RoundChange {
+                    round: next_round,
+                    set_id,
+                    vote: vote.clone(),
+                },
+            );
+        }
     }
 }
 
@@ -1274,14 +2006,23 @@ where
                 }
 
                 // Refresh voter state when starting up or transitioning to a new set_id,
-                // restoring our durable WAL from `AuxStore` so restarts never double-sign.
+                // failing closed on any WAL read/decode error so restarts never double-sign.
                 let needs_reset = ctx
                     .voter_state
                     .as_ref()
                     .is_none_or(|state| state.set_id() != set_id || state.authorities() != authorities.as_slice());
                 if needs_reset {
-                    let recovered_wal = PersistedVoterState::load(&*client)
-                        .filter(|wal| wal.set_id == set_id);
+                    let loaded_wal = match PersistedVoterState::load(&*client) {
+                        Ok(maybe_wal) => maybe_wal,
+                        Err(e) => {
+                            log::error!(
+                                target: LOG_TARGET,
+                                "Refusing to start PQ GRANDPA voter due to WAL load failure (fail closed): {e}"
+                            );
+                            continue;
+                        }
+                    };
+                    let recovered_wal = loaded_wal.filter(|wal| wal.set_id == set_id);
                     let initial_round = recovered_wal
                         .as_ref()
                         .map(|wal| wal.round.max(1))
@@ -1296,6 +2037,10 @@ where
                                     }
                                     for vote in &existing.own_precommits {
                                         let _ = state.ingest_vote(initial_round, set_id, vote.clone());
+                                    }
+                                    let next_r = initial_round.saturating_add(1);
+                                    for vote in &existing.own_round_changes {
+                                        let _ = state.observe_future_vote(next_r, set_id, vote.clone());
                                     }
                                     existing
                                 }
@@ -1312,7 +2057,9 @@ where
                             ctx.wal = Some(wal);
                             ctx.prevoted_round = None;
                             ctx.precommitted_round = None;
+                            ctx.round_changed_round = None;
                             ctx.round_started_at = tokio::time::Instant::now();
+                            ctx.ticks_in_round = 0;
                         }
                         Err(e) => {
                             log::warn!(target: LOG_TARGET, "Failed to initialize PQ GRANDPA state: {e}");
@@ -1321,15 +2068,39 @@ where
                     }
                 }
 
+                // Clear a persisted lock once the locked block itself is permanently finalized.
+                let lock_satisfied = ctx.wal.as_ref().and_then(|w| w.lock.as_ref()).is_some_and(|lock| {
+                    finalized_number >= lock.target_number
+                        && is_chain_descendant_or_eq(
+                            finalized_hash,
+                            finalized_number,
+                            lock.target_hash,
+                            lock.target_number,
+                            |h| {
+                                client.header(h).ok().flatten().and_then(|hdr| {
+                                    hdr.number()
+                                        .checked_sub(1)
+                                        .map(|p| (*hdr.parent_hash(), p))
+                                })
+                            },
+                        )
+                });
+                if lock_satisfied
+                    && let Some(mut candidate_wal) = ctx.wal.clone()
+                {
+                    candidate_wal.lock = None;
+                    if candidate_wal.save(&*client).is_ok() {
+                        ctx.wal = Some(candidate_wal);
+                    }
+                }
+
                 if best_number <= finalized_number {
                     ctx.round_started_at = tokio::time::Instant::now();
+                    ctx.ticks_in_round = 0;
                     continue;
                 }
 
-                // Determine the safe vote target capped at the earliest transition enactment block
-                // (so set `S` finalizes `H_enact` before set `S + 1` takes over) and bounded by
-                // `MAX_ANCESTRY_HEADERS`.
-                let Some((target_hash, target_number)) = find_vote_target(
+                let Some(raw_target) = find_vote_target(
                     &client,
                     finalized_number,
                     best_hash,
@@ -1339,26 +2110,27 @@ where
                     continue;
                 };
 
-                // Round timeout & catch-up recovery when votes fail to converge.
+                // Enforce cross-round BFT lock when selecting our prevote target.
+                let parent_of = |h: H256| {
+                    client.header(h).ok().flatten().and_then(|hdr| {
+                        hdr.number()
+                            .checked_sub(1)
+                            .map(|parent_num| (*hdr.parent_hash(), parent_num))
+                    })
+                };
+                let (safe_target_hash, safe_target_number) = select_safe_prevote_target(
+                    raw_target,
+                    ctx.wal.as_ref().and_then(|w| w.lock.as_ref()),
+                    parent_of,
+                );
+
                 let current_round = match ctx.voter_state.as_ref() {
                     Some(state) => state.round(),
                     None => continue,
                 };
-                if ctx.round_started_at.elapsed() >= ROUND_TIMEOUT {
-                    broadcast_message(
-                        &mut *notification_service,
-                        &ctx.connected_peers,
-                        &PqGrandpaMessage::<Header>::CatchUpRequest {
-                            round: current_round,
-                            set_id,
-                        },
-                    );
-                    let next_round = current_round.saturating_add(1);
-                    ctx.advance_round(&*client, next_round);
-                    continue;
-                }
+                ctx.ticks_in_round = ctx.ticks_in_round.saturating_add(1);
 
-                // Phase 1: Persist to WAL and broadcast Prevote if we hold a local GRANDPA key.
+                // Phase 1: Transactionally persist to WAL and broadcast Prevote.
                 if is_authority && ctx.prevoted_round != Some((set_id, current_round)) {
                     let mut all_persisted = true;
                     for (rec, _) in &authorities {
@@ -1375,8 +2147,8 @@ where
                         } else {
                             let vote = PqGrandpaVote {
                                 kind: PqGrandpaVoteKind::Prevote,
-                                target_hash,
-                                target_number,
+                                target_hash: safe_target_hash,
+                                target_number: safe_target_number,
                             };
                             let Ok(fresh_signed) = pq_keystore.sign_grandpa_vote(
                                 &rec.authority_id,
@@ -1391,16 +2163,17 @@ where
                                 all_persisted = false;
                                 break;
                             };
-                            let Ok(recorded) = wal.record_own_vote(fresh_signed) else {
-                                all_persisted = false;
-                                break;
-                            };
-                            if let Err(e) = wal.save(&*client) {
-                                log::error!(target: LOG_TARGET, "Skipping Prevote broadcast after WAL failure: {e}");
-                                all_persisted = false;
-                                break;
+                            match wal.persist_vote_atomically(&*client, fresh_signed, None) {
+                                Ok(recorded) => recorded,
+                                Err(e) => {
+                                    log::error!(
+                                        target: LOG_TARGET,
+                                        "Skipping Prevote broadcast after durable WAL failure: {e}"
+                                    );
+                                    all_persisted = false;
+                                    break;
+                                }
                             }
-                            recorded
                         };
                         if let Some(state) = ctx.voter_state.as_mut() {
                             let _ = state.ingest_vote(current_round, set_id, signed.clone());
@@ -1420,21 +2193,27 @@ where
                     }
                 }
 
-                // Phase 2: Once >2/3 prevotes converge via GHOST ancestry aggregation, persist & broadcast Precommit.
+                // Phase 2: Once >2/3 prevotes converge via GHOST ancestry aggregation, verify lock
+                // constraint, transactionally persist the updated VoterLock + Precommit, and broadcast.
                 let prevote_target = ctx.voter_state.as_ref().and_then(|state| {
-                    state.supermajority_prevote_target_with_ancestry(|h| {
-                        client.header(h).ok().flatten().and_then(|hdr| {
-                            hdr.number()
-                                .checked_sub(1)
-                                .map(|parent_num| (*hdr.parent_hash(), parent_num))
-                        })
-                    })
+                    state.supermajority_prevote_target_with_ancestry(parent_of)
                 });
                 if is_authority
                     && ctx.precommitted_round != Some((set_id, current_round))
                     && let Some((pv_hash, pv_num)) = prevote_target
+                    && validate_precommit_against_lock(
+                        current_round,
+                        (pv_hash, pv_num),
+                        ctx.wal.as_ref().and_then(|w| w.lock.as_ref()),
+                        parent_of,
+                    )
                 {
                     let mut all_persisted = true;
+                    let updated_lock = VoterLock {
+                        round: current_round,
+                        target_hash: pv_hash,
+                        target_number: pv_num,
+                    };
                     for (rec, _) in &authorities {
                         if !pq_keystore.has_key(ConsensusRole::Grandpa, &rec.authority_id) {
                             continue;
@@ -1465,16 +2244,21 @@ where
                                 all_persisted = false;
                                 break;
                             };
-                            let Ok(recorded) = wal.record_own_vote(fresh_signed) else {
-                                all_persisted = false;
-                                break;
-                            };
-                            if let Err(e) = wal.save(&*client) {
-                                log::error!(target: LOG_TARGET, "Skipping Precommit broadcast after WAL failure: {e}");
-                                all_persisted = false;
-                                break;
+                            match wal.persist_vote_atomically(
+                                &*client,
+                                fresh_signed,
+                                Some(updated_lock.clone()),
+                            ) {
+                                Ok(recorded) => recorded,
+                                Err(e) => {
+                                    log::error!(
+                                        target: LOG_TARGET,
+                                        "Skipping Precommit broadcast after durable WAL failure: {e}"
+                                    );
+                                    all_persisted = false;
+                                    break;
+                                }
                             }
-                            recorded
                         };
                         if let Some(state) = ctx.voter_state.as_mut() {
                             let _ = state.ingest_vote(current_round, set_id, signed.clone());
@@ -1507,6 +2291,107 @@ where
                         justification,
                         true,
                     );
+                    continue;
+                }
+
+                // Safe timeout handling: NEVER unilaterally discard `current_round`!
+                // Instead, persist and broadcast an authenticated `RoundChange` (`PrimaryPropose`
+                // for `current_round + 1`) + `CatchUpRequest`. Only advance once `> 2/3` authorities
+                // confirm `RoundChange` (or `>= f + 1` authorities actively vote in a higher round).
+                if ctx.round_started_at.elapsed() >= ROUND_TIMEOUT {
+                    broadcast_message(
+                        &mut *notification_service,
+                        &ctx.connected_peers,
+                        &PqGrandpaMessage::<Header>::CatchUpRequest {
+                            round: current_round,
+                            set_id,
+                        },
+                    );
+                    let next_round = current_round.saturating_add(1);
+                    if is_authority && ctx.round_changed_round != Some((set_id, current_round)) {
+                        let mut all_persisted = true;
+                        let mut sync_target: Option<RoundNumber> = None;
+                        for (rec, _) in &authorities {
+                            if !pq_keystore.has_key(ConsensusRole::Grandpa, &rec.authority_id) {
+                                continue;
+                            }
+                            let existing = ctx
+                                .wal
+                                .as_ref()
+                                .and_then(|w| {
+                                    w.find_own_vote(
+                                        PqGrandpaVoteKind::PrimaryPropose,
+                                        &rec.authority_id,
+                                    )
+                                })
+                                .cloned();
+                            let signed = if let Some(saved) = existing {
+                                saved
+                            } else {
+                                let vote = PqGrandpaVote {
+                                    kind: PqGrandpaVoteKind::PrimaryPropose,
+                                    target_hash: safe_target_hash,
+                                    target_number: safe_target_number,
+                                };
+                                let Ok(fresh_signed) = pq_keystore.sign_grandpa_vote(
+                                    &rec.authority_id,
+                                    rec.generation,
+                                    vote,
+                                    next_round,
+                                    set_id,
+                                ) else {
+                                    continue;
+                                };
+                                let Some(wal) = ctx.wal.as_mut() else {
+                                    all_persisted = false;
+                                    break;
+                                };
+                                match wal.persist_vote_atomically(&*client, fresh_signed, None) {
+                                    Ok(recorded) => recorded,
+                                    Err(e) => {
+                                        log::error!(
+                                            target: LOG_TARGET,
+                                            "Skipping RoundChange broadcast after durable WAL failure: {e}"
+                                        );
+                                        all_persisted = false;
+                                        break;
+                                    }
+                                }
+                            };
+                            if let Some(state) = ctx.voter_state.as_mut()
+                                && let Some(r) =
+                                    state.observe_future_vote(next_round, set_id, signed.clone())
+                            {
+                                sync_target = Some(sync_target.map_or(r, |prev| prev.max(r)));
+                            }
+                            broadcast_message(
+                                &mut *notification_service,
+                                &ctx.connected_peers,
+                                &PqGrandpaMessage::<Header>::RoundChange {
+                                    round: next_round,
+                                    set_id,
+                                    vote: signed,
+                                },
+                            );
+                        }
+                        if all_persisted {
+                            ctx.round_changed_round = Some((set_id, current_round));
+                        }
+                        if let Some(target_r) = sync_target {
+                            ctx.advance_round(&client, target_r, false);
+                            continue;
+                        }
+                    }
+                }
+
+                // Periodically rebroadcast durably persisted votes so restarted/reconnected peers
+                // at different rounds immediately receive `f + 1` authenticated round-sync evidence.
+                if ctx
+                    .ticks_in_round
+                    .checked_rem(REBROADCAST_INTERVAL_TICKS)
+                    == Some(0)
+                {
+                    ctx.rebroadcast_persisted_votes(&mut *notification_service);
                 }
             }
         }
@@ -1600,21 +2485,54 @@ fn handle_network_message<C, BE>(
             set_id,
             vote,
         } => {
-            let Some(state) = ctx.voter_state.as_mut() else {
+            let Some((cur_set_id, cur_round)) = ctx
+                .voter_state
+                .as_ref()
+                .map(|state| (state.set_id(), state.round()))
+            else {
                 return;
             };
-            if set_id == state.set_id()
-                && round > state.round()
-                && round <= state.round().saturating_add(MAX_CATCHUP_ROUND_AHEAD)
+            if set_id == cur_set_id
+                && round > cur_round
+                && round <= cur_round.saturating_add(MAX_CATCHUP_ROUND_AHEAD)
             {
                 let req = PqGrandpaMessage::<Header>::CatchUpRequest {
-                    round: state.round(),
+                    round: cur_round,
                     set_id,
                 }
                 .encode();
                 notification_service.send_sync_notification(&peer, req);
+
+                // Authenticate & buffer future-round votes; synchronize immediately once `>= f + 1`
+                // distinct authorities are proven active in rounds `>= sync_round` (recovers
+                // arbitrary restart round splits before any commit exists while keeping locks).
+                let sync_round = ctx
+                    .voter_state
+                    .as_mut()
+                    .and_then(|state| state.observe_future_vote(round, set_id, vote));
+                if let Some(target_round) = sync_round
+                    && ctx.advance_round(client, target_round, false)
+                {
+                    let justification = ctx.voter_state.as_ref().and_then(|state| {
+                        state.try_build_justification_with_ancestry(|h| {
+                            client.header(h).ok().flatten()
+                        })
+                    });
+                    if let Some(justification) = justification {
+                        finalize_with_justification(
+                            client,
+                            notification_service,
+                            ctx,
+                            justification,
+                            true,
+                        );
+                    }
+                }
                 return;
             }
+            let Some(state) = ctx.voter_state.as_mut() else {
+                return;
+            };
             match state.ingest_vote(round, set_id, vote) {
                 VoteIngestOutcome::Equivocation(proof) => {
                     log::warn!(
@@ -1645,6 +2563,22 @@ fn handle_network_message<C, BE>(
                 VoteIngestOutcome::Duplicate | VoteIngestOutcome::Rejected(_) => {}
             }
         }
+        PqGrandpaMessage::RoundChange {
+            round,
+            set_id,
+            vote,
+        } => {
+            if vote.vote.kind != PqGrandpaVoteKind::PrimaryPropose {
+                return;
+            }
+            let sync_round = ctx
+                .voter_state
+                .as_mut()
+                .and_then(|state| state.observe_future_vote(round, set_id, vote));
+            if let Some(target_round) = sync_round {
+                ctx.advance_round(client, target_round, false);
+            }
+        }
         PqGrandpaMessage::Commit(justification)
         | PqGrandpaMessage::CatchUpResponse(justification) => {
             let valid = ctx.voter_state.as_ref().is_some_and(|state| {
@@ -1669,6 +2603,30 @@ fn handle_network_message<C, BE>(
             {
                 let encoded = PqGrandpaMessage::CatchUpResponse(commit.clone()).encode();
                 notification_service.send_sync_notification(&peer, encoded);
+            } else if let Some(wal) = ctx.wal.as_ref()
+                && wal.set_id == set_id
+                && wal.round > round
+            {
+                // Even before a commit exists, answer catch-up requests with our durably
+                // persisted authenticated votes so lagging peers can synchronize via `f + 1`.
+                for vote in &wal.own_prevotes {
+                    let encoded = PqGrandpaMessage::<Header>::Prevote {
+                        round: wal.round,
+                        set_id,
+                        vote: vote.clone(),
+                    }
+                    .encode();
+                    notification_service.send_sync_notification(&peer, encoded);
+                }
+                for vote in &wal.own_precommits {
+                    let encoded = PqGrandpaMessage::<Header>::Precommit {
+                        round: wal.round,
+                        set_id,
+                        vote: vote.clone(),
+                    }
+                    .encode();
+                    notification_service.send_sync_notification(&peer, encoded);
+                }
             }
         }
     }
@@ -1681,7 +2639,8 @@ fn finalize_with_justification<C, BE>(
     justification: PqGrandpaJustification<Header>,
     gossip_commit: bool,
 ) where
-    C: HeaderBackend<Block> + Finalizer<Block, BE> + AuxStore,
+    C: ProvideRuntimeApi<Block> + HeaderBackend<Block> + Finalizer<Block, BE> + AuxStore,
+    C::Api: PqGrandpaApi<Block>,
     BE: sc_client_api::Backend<Block>,
 {
     let target_hash = justification.target_hash;
@@ -1721,9 +2680,35 @@ fn finalize_with_justification<C, BE>(
             &PqGrandpaMessage::Commit(justification.clone()),
         );
     }
+    let clear_lock = ctx
+        .wal
+        .as_ref()
+        .and_then(|w| w.lock.as_ref())
+        .is_some_and(|lock| {
+            target_number >= lock.target_number
+                && is_chain_descendant_or_eq(
+                    target_hash,
+                    target_number,
+                    lock.target_hash,
+                    lock.target_number,
+                    |h| {
+                        client.header(h).ok().flatten().and_then(|hdr| {
+                            hdr.number().checked_sub(1).map(|p| (*hdr.parent_hash(), p))
+                        })
+                    },
+                )
+        });
     let next_round = justification.round.saturating_add(1);
     ctx.last_commit = Some(justification);
-    ctx.advance_round(&**client, next_round);
+    if !ctx.advance_round(client, next_round, clear_lock) && clear_lock {
+        // Already at or past `next_round`: still clear the now-finalized lock durably.
+        if let Some(mut candidate_wal) = ctx.wal.clone() {
+            candidate_wal.lock = None;
+            if candidate_wal.save(&**client).is_ok() {
+                ctx.wal = Some(candidate_wal);
+            }
+        }
+    }
 }
 
 fn broadcast_message(
@@ -2254,13 +3239,380 @@ mod tests {
         wal.save(&store).unwrap();
 
         // Simulate restart: reload WAL and attempt to record a conflicting vote in the same round.
-        let mut reloaded = PersistedVoterState::load(&store).unwrap();
+        let mut reloaded = PersistedVoterState::load(&store).unwrap().unwrap();
         assert_eq!(reloaded.set_id, 1);
         assert_eq!(reloaded.round, 7);
         let returned = reloaded.record_own_vote(vote_b).unwrap();
         // WAL MUST return the original vote_a and refuse to overwrite with conflicting vote_b.
         assert_eq!(returned.vote, vote_a.vote);
         assert_eq!(reloaded.own_prevotes.len(), 1);
+    }
+
+    #[test]
+    fn wal_failure_never_caches_unsaved_vote_and_load_fails_closed() {
+        struct WriteFailAuxStore;
+        impl AuxStore for WriteFailAuxStore {
+            fn insert_aux<
+                'a,
+                'b: 'a,
+                'c: 'a,
+                I: IntoIterator<Item = &'a (&'c [u8], &'c [u8])>,
+                D: IntoIterator<Item = &'a &'b [u8]>,
+            >(
+                &self,
+                _insert: I,
+                _delete: D,
+            ) -> sp_blockchain::Result<()> {
+                Err(sp_blockchain::Error::Application(Box::new(
+                    std::io::Error::other("simulated disk full"),
+                )))
+            }
+
+            fn get_aux(&self, _key: &[u8]) -> sp_blockchain::Result<Option<Vec<u8>>> {
+                Err(sp_blockchain::Error::Application(Box::new(
+                    std::io::Error::other("simulated aux read error"),
+                )))
+            }
+        }
+
+        struct CorruptAuxStore;
+        impl AuxStore for CorruptAuxStore {
+            fn insert_aux<
+                'a,
+                'b: 'a,
+                'c: 'a,
+                I: IntoIterator<Item = &'a (&'c [u8], &'c [u8])>,
+                D: IntoIterator<Item = &'a &'b [u8]>,
+            >(
+                &self,
+                _insert: I,
+                _delete: D,
+            ) -> sp_blockchain::Result<()> {
+                Ok(())
+            }
+
+            fn get_aux(&self, key: &[u8]) -> sp_blockchain::Result<Option<Vec<u8>>> {
+                if key == PQ_GRANDPA_WAL_KEY {
+                    Ok(Some(vec![0xff, 0xfe, 0xfd]))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+
+        let seed = [61u8; 32];
+        let profile = ConsensusKeyProfile::FixedMlDsa65;
+        let vote = sign_grandpa_vote(
+            &seed,
+            profile,
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Precommit,
+                target_hash: H256::repeat_byte(0x11),
+                target_number: 25,
+            },
+            3,
+            1,
+            &[5u8; 32],
+        )
+        .unwrap();
+        let lock = VoterLock {
+            round: 3,
+            target_hash: H256::repeat_byte(0x11),
+            target_number: 25,
+        };
+
+        let mut wal = PersistedVoterState::new(1, 3);
+        let auth_id = vote.authority_id;
+        assert!(
+            wal.persist_vote_atomically(&WriteFailAuxStore, vote, Some(lock))
+                .is_err()
+        );
+        // Failed AuxStore write MUST NOT leave the unsaved vote or lock cached in memory!
+        assert!(wal.own_precommits.is_empty());
+        assert!(wal.lock.is_none());
+        assert!(
+            wal.find_own_vote(PqGrandpaVoteKind::Precommit, &auth_id)
+                .is_none()
+        );
+
+        // Both AuxStore read errors and corrupt WAL bytes MUST fail closed (`Err`), never `Ok(None)`.
+        assert!(PersistedVoterState::load(&WriteFailAuxStore).is_err());
+        assert!(PersistedVoterState::load(&CorruptAuxStore).is_err());
+    }
+
+    #[test]
+    fn cross_round_bft_lock_prevents_conflicting_fork_finalization() {
+        let seeds = [[51u8; 32], [52u8; 32], [53u8; 32], [54u8; 32]];
+        let profiles = [
+            ConsensusKeyProfile::FixedMlDsa65,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            ConsensusKeyProfile::FixedFalcon1024,
+            ConsensusKeyProfile::RotatingSr25519,
+        ];
+        let authorities: Vec<_> = seeds
+            .iter()
+            .zip(profiles.iter())
+            .map(|(s, p)| make_record(s, *p, 1))
+            .collect();
+
+        // Build two conflicting forks off common ancestor #10:
+        // Fork A: #10 -> #11a -> #12a
+        // Fork B: #10 -> #11b -> #12b (longer than #11a!)
+        let hdr10 = dummy_header(10, H256::repeat_byte(0x09), Digest::default());
+        let h10 = hdr10.hash();
+        let hdr11a = dummy_header(
+            11,
+            h10,
+            Digest {
+                logs: vec![DigestItem::Other(b"fork-a".to_vec())],
+            },
+        );
+        let h11a = hdr11a.hash();
+        let hdr12a = dummy_header(
+            12,
+            h11a,
+            Digest {
+                logs: vec![DigestItem::Other(b"fork-a-2".to_vec())],
+            },
+        );
+        let h12a = hdr12a.hash();
+        let hdr11b = dummy_header(
+            11,
+            h10,
+            Digest {
+                logs: vec![DigestItem::Other(b"fork-b".to_vec())],
+            },
+        );
+        let h11b = hdr11b.hash();
+        let hdr12b = dummy_header(
+            12,
+            h11b,
+            Digest {
+                logs: vec![DigestItem::Other(b"fork-b-2".to_vec())],
+            },
+        );
+        let h12b = hdr12b.hash();
+
+        let mut headers = BTreeMap::new();
+        headers.insert(h10, hdr10);
+        headers.insert(h11a, hdr11a);
+        headers.insert(h12a, hdr12a);
+        headers.insert(h11b, hdr11b);
+        headers.insert(h12b, hdr12b);
+
+        let parent_of = |h: H256| {
+            headers
+                .get(&h)
+                .and_then(|hdr| hdr.number().checked_sub(1).map(|p| (*hdr.parent_hash(), p)))
+        };
+
+        // Validator locks on Fork A (#11a) in round 1 before precommitting.
+        let mut wal_r1 = PersistedVoterState::new(1, 1);
+        wal_r1.lock = Some(VoterLock {
+            round: 1,
+            target_hash: h11a,
+            target_number: 11,
+        });
+
+        // Advancing to round 2 MUST preserve the persisted lock!
+        let wal_r2 = wal_r1.advance_to_round(2);
+        assert_eq!(wal_r2.round, 2);
+        assert_eq!(wal_r2.lock, wal_r1.lock);
+
+        // Even though competing Fork B (#12b) is longer, a locked validator refuses to prevote #12b
+        // and instead prevotes its locked block (#11a)!
+        assert_eq!(
+            select_safe_prevote_target((h12b, 12), wal_r2.lock.as_ref(), parent_of),
+            (h11a, 11)
+        );
+        // Extending the locked branch (#12a descends from #11a) IS permitted!
+        assert_eq!(
+            select_safe_prevote_target((h12a, 12), wal_r2.lock.as_ref(), parent_of),
+            (h12a, 12)
+        );
+        // Same-round precommit on conflicting fork is strictly forbidden.
+        assert!(!validate_precommit_against_lock(
+            1,
+            (h12b, 12),
+            wal_r2.lock.as_ref(),
+            parent_of
+        ));
+
+        // Round advancement via timeout (`PrimaryPropose` for round 2) MUST require `> 2/3`
+        // quorum (3 of 4), NEVER a single local timeout or `f + 1` timeout votes!
+        let mut state = PqGrandpaVoterState::new(1, 1, authorities).unwrap();
+        for i in 0..2 {
+            let rc = sign_grandpa_vote(
+                &seeds[i],
+                profiles[i],
+                0,
+                PqGrandpaVote {
+                    kind: PqGrandpaVoteKind::PrimaryPropose,
+                    target_hash: h11a,
+                    target_number: 11,
+                },
+                2,
+                1,
+                &[(i as u8) + 1; 32],
+            )
+            .unwrap();
+            assert_eq!(state.observe_future_vote(2, 1, rc), None);
+        }
+        // Third authenticated RoundChange vote crosses >2/3 quorum and authorizes round 2!
+        let rc3 = sign_grandpa_vote(
+            &seeds[2],
+            profiles[2],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::PrimaryPropose,
+                target_hash: h11a,
+                target_number: 11,
+            },
+            2,
+            1,
+            &[3u8; 32],
+        )
+        .unwrap();
+        assert_eq!(state.observe_future_vote(2, 1, rc3), Some(2));
+    }
+
+    #[test]
+    fn authenticated_round_sync_recovers_arbitrary_split_without_commit() {
+        let seeds = [[71u8; 32], [72u8; 32], [73u8; 32], [74u8; 32]];
+        let profiles = [
+            ConsensusKeyProfile::RotatingMlDsa65,
+            ConsensusKeyProfile::FixedFalcon1024,
+            ConsensusKeyProfile::RotatingSr25519,
+            ConsensusKeyProfile::RotatingEd25519,
+        ];
+        let authorities: Vec<_> = seeds
+            .iter()
+            .zip(profiles.iter())
+            .map(|(s, p)| make_record(s, *p, 1))
+            .collect();
+
+        let set_id = 1u64;
+        let target_hash = H256::repeat_byte(0x42);
+
+        // Simulate 4 validators restarting at 4 completely distinct rounds:
+        // V1 @ round 5, V2 @ round 4, V3 @ round 3, V4 @ round 2 — with NO commit yet!
+        let mut state_v4 = PqGrandpaVoterState::new(set_id, 2, authorities.clone()).unwrap();
+        let mut state_v3 = PqGrandpaVoterState::new(set_id, 3, authorities).unwrap();
+        assert_eq!(state_v4.f_plus_one_threshold(), 2);
+        assert_eq!(state_v4.threshold(), 3);
+
+        // A single validator (weight 1 < f + 1 = 2) at round 5 CANNOT pull V4 out of round 2.
+        let v1_pv_r5 = sign_grandpa_vote(
+            &seeds[0],
+            profiles[0],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 10,
+            },
+            5,
+            set_id,
+            &[1u8; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            state_v4.observe_future_vote(5, set_id, v1_pv_r5.clone()),
+            None
+        );
+
+        // Forged signature from V2 at round 4 is rejected and CANNOT trigger sync.
+        let mut forged_v2 = sign_grandpa_vote(
+            &seeds[1],
+            profiles[1],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 10,
+            },
+            4,
+            set_id,
+            &[2u8; 32],
+        )
+        .unwrap();
+        let mut bad_sig = forged_v2.signature.clone().into_inner();
+        bad_sig[0] ^= 0xff;
+        forged_v2.signature = bad_sig.try_into().unwrap();
+        assert_eq!(state_v4.observe_future_vote(4, set_id, forged_v2), None);
+
+        // Valid authenticated Prevote from V2 at round 4 brings cumulative weight at >= 4
+        // to V1 (round 5) + V2 (round 4) = 2 >= f + 1 -> immediately synchronizes V4 to round 4!
+        let v2_pv_r4 = sign_grandpa_vote(
+            &seeds[1],
+            profiles[1],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 10,
+            },
+            4,
+            set_id,
+            &[3u8; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            state_v4.observe_future_vote(4, set_id, v2_pv_r4.clone()),
+            Some(4)
+        );
+        // Advancing V4 to round 4 automatically replays V2's buffered round-4 Prevote!
+        assert!(state_v4.advance_round(4).is_empty());
+        assert_eq!(state_v4.round(), 4);
+
+        // V3 (at round 3) similarly syncs to round 4 upon observing V1 (round 5) + V2 (round 4)!
+        assert_eq!(state_v3.observe_future_vote(5, set_id, v1_pv_r5), None);
+        assert_eq!(state_v3.observe_future_vote(4, set_id, v2_pv_r4), Some(4));
+        assert!(state_v3.advance_round(4).is_empty());
+
+        // Now V2 (replayed), V3, and V4 converge in round 4 and achieve >2/3 Prevote quorum
+        // with ZERO pre-existing commit!
+        let v3_pv_r4 = sign_grandpa_vote(
+            &seeds[2],
+            profiles[2],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 10,
+            },
+            4,
+            set_id,
+            &[4u8; 32],
+        )
+        .unwrap();
+        let v4_pv_r4 = sign_grandpa_vote(
+            &seeds[3],
+            profiles[3],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 10,
+            },
+            4,
+            set_id,
+            &[5u8; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            state_v4.ingest_vote(4, set_id, v3_pv_r4),
+            VoteIngestOutcome::Accepted
+        );
+        assert_eq!(
+            state_v4.ingest_vote(4, set_id, v4_pv_r4),
+            VoteIngestOutcome::Accepted
+        );
+        assert_eq!(
+            state_v4.supermajority_prevote_target(),
+            Some((target_hash, 10))
+        );
     }
 
     #[test]

@@ -870,9 +870,16 @@ jobs:
           if [ "$EVENT_NAME" = pull_request ]; then
             tmp=$(mktemp -d)
             trap 'rm -rf "$tmp"' EXIT
+            if git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              base_ref="$BASE_SHA"
+            else
+              # When the base branch advances after PR open, fetch-depth: 2 has
+              # the merge commit's live base parent at HEAD^1 instead of stale BASE_SHA.
+              base_ref="HEAD^1"
+            fi
             for file in runtime/src/lib.rs sdk/python/pyproject.toml sdk/bittensor-core-py/pyproject.toml; do
               mkdir -p "$tmp/$(dirname "$file")"
-              git show "$BASE_SHA:$file" > "$tmp/$file"
+              git show "$base_ref:$file" > "$tmp/$file"
             done
             base_json=$(python3 .github/scripts/check-release-notes.py versions --root "$tmp")
 

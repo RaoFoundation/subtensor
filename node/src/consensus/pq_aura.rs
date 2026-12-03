@@ -13,7 +13,7 @@ use sc_consensus::{
     BlockImport, BlockImportParams, ForkChoiceStrategy, StateAction, StorageChanges, Verifier,
 };
 use sc_consensus_slots::InherentDataProviderExt;
-use sp_api::ProvideRuntimeApi;
+use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_block_builder::BlockBuilder as BlockBuilderApi;
 use sp_blockchain::HeaderBackend;
 use sp_consensus::{BlockOrigin, Environment, Proposer, SelectChain, SyncOracle};
@@ -23,7 +23,7 @@ use sp_inherents::{CreateInherentDataProviders, InherentDataProvider};
 use sp_keystore::{Error as KeystoreError, Keystore, KeystorePtr};
 use sp_runtime::{
     Digest, DigestItem,
-    traits::{Block as BlockT, Header as HeaderT},
+    traits::{Block as BlockT, Header as HeaderT, Zero},
 };
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -61,6 +61,169 @@ pub fn extract_pre_digest(digest: &Digest) -> Result<PqAuraPreDigest, String> {
         .map_err(|e| format!("failed to decode PQ Aura pre-runtime digest: {e}"))
 }
 
+/// Query whether `PqAuraActive` is enabled at `parent_hash`, returning `Ok(false)` on
+/// pre-upgrade historical runtimes that did not yet implement `PqAuraApi`.
+pub fn is_pq_aura_active_at<B, C>(client: &C, parent_hash: B::Hash) -> Result<bool, String>
+where
+    B: BlockT,
+    C: ProvideRuntimeApi<B>,
+    C::Api: PqAuraApi<B> + ApiExt<B>,
+{
+    let api = client.runtime_api();
+    let has_api = api
+        .has_api::<dyn PqAuraApi<B>>(parent_hash)
+        .map_err(|e| format!("runtime API error checking PqAuraApi support: {e}"))?;
+    if !has_api {
+        return Ok(false);
+    }
+    api.is_pq_aura_active(parent_hash)
+        .map_err(|e| format!("runtime API error querying is_pq_aura_active: {e}"))
+}
+
+/// Verify a PQ/rotating Aura pre-header (without trailing seal) and its encoded seal bytes
+/// against on-chain parent state: activation flag, slot non-zero & parent-slot monotonicity,
+/// slot ownership, pre-digest/seal agreement, and pure PQ / rotating signature verification.
+pub fn verify_pq_aura_pre_header_and_seal<B, C>(
+    client: &C,
+    pre_header: &B::Header,
+    seal_bytes: &[u8],
+) -> Result<(PqAuraPreDigest, SlotDuration), String>
+where
+    B: BlockT,
+    B::Hash: AsRef<[u8]>,
+    C: ProvideRuntimeApi<B> + HeaderBackend<B>,
+    C::Api: PqAuraApi<B> + ApiExt<B>,
+{
+    let parent_hash = *pre_header.parent_hash();
+    let seal = PqAuraSeal::decode(&mut &seal_bytes[..])
+        .map_err(|e| format!("failed to decode PQ Aura seal: {e}"))?;
+
+    let pre = extract_pre_digest(pre_header.digest())?;
+    if pre.authority_id != seal.authority_id
+        || pre.generation != seal.generation
+        || pre.next_commitment != seal.next_commitment
+    {
+        return Err("PQ Aura pre-digest does not match seal fields".to_string());
+    }
+    if pre.slot == 0 {
+        return Err("PQ Aura block slot must be non-zero".to_string());
+    }
+
+    let parent_header = client
+        .header(parent_hash)
+        .map_err(|e| format!("failed to load parent header {parent_hash:?}: {e}"))?;
+    if let Some(parent_header) = parent_header
+        && is_pq_aura_digest(parent_header.digest())
+    {
+        let parent_pre = extract_pre_digest(parent_header.digest())?;
+        if pre.slot <= parent_pre.slot {
+            return Err(format!(
+                "PQ Aura slot {} is not strictly greater than parent slot {}",
+                pre.slot, parent_pre.slot
+            ));
+        }
+    }
+
+    let is_active = is_pq_aura_active_at::<B, C>(client, parent_hash)?;
+    if !is_active {
+        return Err("received PQ Aura block while PqAuraActive is false on-chain".to_string());
+    }
+
+    let api = client.runtime_api();
+    let authorities = api
+        .pq_aura_authorities(parent_hash)
+        .map_err(|e| format!("runtime API error querying pq_aura_authorities: {e}"))?;
+    if authorities.is_empty() {
+        return Err("PQ Aura authority set is empty".to_string());
+    }
+    let slot_duration = api
+        .slot_duration(parent_hash)
+        .map_err(|e| format!("runtime API error querying slot_duration: {e}"))?;
+
+    let auth_len = authorities.len() as u64;
+    let expected_idx = usize::try_from(pre.slot.checked_rem(auth_len).unwrap_or(0))
+        .map_err(|_| "authority index overflow".to_string())?;
+    let expected_record = authorities
+        .get(expected_idx)
+        .ok_or_else(|| "authority index out of bounds".to_string())?;
+    if expected_record.authority_id != pre.authority_id {
+        return Err(format!(
+            "PQ Aura wrong slot author at slot {}: expected 0x{}, got 0x{}",
+            pre.slot,
+            hex::encode(expected_record.authority_id),
+            hex::encode(pre.authority_id),
+        ));
+    }
+
+    let pre_hash_raw = pre_header.hash();
+    let pre_hash_bytes: [u8; 32] = pre_hash_raw
+        .as_ref()
+        .try_into()
+        .map_err(|_| "block hash is not 32 bytes".to_string())?;
+    if !verify_aura_seal(expected_record, &pre_hash_bytes, pre.slot, &seal) {
+        return Err(format!(
+            "invalid PQ Aura seal (profile={:?}, gen={}) at slot {}",
+            seal.profile, seal.generation, pre.slot
+        ));
+    }
+
+    Ok((pre, slot_duration))
+}
+
+/// Enforce PQ Aura seal authentication, slot ownership, and parent-slot monotonicity on any
+/// `BlockImportParams<B>` reaching the shared block-import boundary (remote or locally authored).
+pub fn verify_pq_aura_block_import<B, C>(
+    client: &C,
+    block: &BlockImportParams<B>,
+) -> Result<(), String>
+where
+    B: BlockT,
+    B::Hash: AsRef<[u8]>,
+    C: ProvideRuntimeApi<B> + HeaderBackend<B>,
+    C::Api: PqAuraApi<B> + ApiExt<B>,
+{
+    if block.header.number().is_zero() {
+        return Ok(());
+    }
+
+    let post_seals: Vec<&[u8]> = block
+        .post_digests
+        .iter()
+        .filter_map(|item| match item {
+            DigestItem::Seal(engine_id, bytes) if *engine_id == PQ_AURA_ENGINE_ID => {
+                Some(bytes.as_slice())
+            }
+            _ => None,
+        })
+        .collect();
+
+    if post_seals.len() > 1 {
+        return Err("PQ Aura block carries multiple PQAU seals in post_digests".to_string());
+    }
+
+    if let Some(&seal_bytes) = post_seals.first() {
+        verify_pq_aura_pre_header_and_seal::<B, C>(client, &block.header, seal_bytes)?;
+        return Ok(());
+    }
+
+    // Fallback for callers that did not yet split the trailing seal into `post_digests`.
+    let mut pre_header = block.header.clone();
+    let seal_item = pre_header.digest_mut().pop().ok_or_else(|| {
+        "PQ Aura block missing trailing seal digest at import boundary".to_string()
+    })?;
+    let seal_bytes = match seal_item {
+        DigestItem::Seal(engine_id, bytes) if engine_id == PQ_AURA_ENGINE_ID => bytes,
+        _ => {
+            return Err(
+                "PQ Aura block missing PQAU seal in post_digests and trailing header digest"
+                    .to_string(),
+            );
+        }
+    };
+    verify_pq_aura_pre_header_and_seal::<B, C>(client, &pre_header, &seal_bytes)?;
+    Ok(())
+}
+
 /// Block verifier for PQ and rotating Aura blocks (`PQ_AURA_ENGINE_ID`).
 pub struct PqAuraVerifier<C, CIDP, B> {
     client: Arc<C>,
@@ -85,7 +248,7 @@ where
     B: BlockT,
     B::Hash: AsRef<[u8]>,
     C: ProvideRuntimeApi<B> + HeaderBackend<B> + Send + Sync + 'static,
-    C::Api: BlockBuilderApi<B> + PqAuraApi<B>,
+    C::Api: BlockBuilderApi<B> + PqAuraApi<B> + ApiExt<B>,
     CIDP: CreateInherentDataProviders<B, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
 {
@@ -102,88 +265,20 @@ where
             .digest_mut()
             .pop()
             .ok_or_else(|| "PQ Aura block missing trailing seal digest".to_string())?;
-        let seal = match &seal_item {
+        let seal_bytes = match &seal_item {
             DigestItem::Seal(engine_id, bytes) if *engine_id == PQ_AURA_ENGINE_ID => {
-                PqAuraSeal::decode(&mut &bytes[..])
-                    .map_err(|e| format!("failed to decode PQ Aura seal: {e}"))?
+                bytes.as_slice()
             }
             _ => {
                 return Err("PQ Aura block trailing digest is not a PQAU seal".to_string());
             }
         };
 
-        // 2. Decode pre-runtime digest and verify exact agreement with the seal.
-        let pre = extract_pre_digest(block.header.digest())?;
-        if pre.authority_id != seal.authority_id
-            || pre.generation != seal.generation
-            || pre.next_commitment != seal.next_commitment
-        {
-            return Err("PQ Aura pre-digest does not match seal fields".to_string());
-        }
+        // 2-5. Verify activation, pre-digest agreement, parent-slot monotonicity, slot owner, and seal.
+        let (pre, slot_duration) =
+            verify_pq_aura_pre_header_and_seal::<B, C>(&*self.client, &block.header, seal_bytes)?;
 
-        // 3. Compute canonical pre-hash (header without trailing seal).
-        let pre_hash_raw = block.header.hash();
-        let pre_hash_bytes: [u8; 32] = pre_hash_raw
-            .as_ref()
-            .try_into()
-            .map_err(|_| "block hash is not 32 bytes".to_string())?;
-
-        // 4. Fetch authority set at parent_hash and enforce PQ Aura activation + slot ownership.
-        let api = self.client.runtime_api();
-        let is_active = api
-            .is_pq_aura_active(parent_hash)
-            .map_err(|e| format!("runtime API error querying is_pq_aura_active: {e}"))?;
-        if !is_active {
-            return Err("received PQ Aura block while PqAuraActive is false on-chain".to_string());
-        }
-        let authorities = api
-            .pq_aura_authorities(parent_hash)
-            .map_err(|e| format!("runtime API error querying pq_aura_authorities: {e}"))?;
-        if authorities.is_empty() {
-            return Err("PQ Aura authority set is empty".to_string());
-        }
-        let slot_duration = api
-            .slot_duration(parent_hash)
-            .map_err(|e| format!("runtime API error querying slot_duration: {e}"))?;
-
-        let auth_len = authorities.len() as u64;
-        let expected_idx = usize::try_from(pre.slot.checked_rem(auth_len).unwrap_or(0))
-            .map_err(|_| "authority index overflow".to_string())?;
-        let expected_record = authorities
-            .get(expected_idx)
-            .ok_or_else(|| "authority index out of bounds".to_string())?;
-        if expected_record.authority_id != pre.authority_id {
-            return Err(format!(
-                "PQ Aura wrong slot author at slot {}: expected 0x{}, got 0x{}",
-                pre.slot,
-                hex::encode(expected_record.authority_id),
-                hex::encode(pre.authority_id),
-            ));
-        }
-
-        // 5. Verify pure PQ or rotating classical seal signature + commitment binding.
-        if !verify_aura_seal(expected_record, &pre_hash_bytes, pre.slot, &seal) {
-            return Err(format!(
-                "invalid PQ Aura seal (profile={:?}, gen={}) at slot {}",
-                seal.profile, seal.generation, pre.slot
-            ));
-        }
-
-        // 6. Enforce strict slot monotonicity against parent, wall-clock bound, and inherents.
-        if pre.slot == 0 {
-            return Err("PQ Aura block slot must be non-zero".to_string());
-        }
-        if let Ok(Some(parent_header)) = self.client.header(parent_hash)
-            && is_pq_aura_digest(parent_header.digest())
-        {
-            let parent_pre = extract_pre_digest(parent_header.digest())?;
-            if pre.slot <= parent_pre.slot {
-                return Err(format!(
-                    "PQ Aura slot {} is not strictly greater than parent slot {}",
-                    pre.slot, parent_pre.slot
-                ));
-            }
-        }
+        // 6. Enforce wall-clock slot bound and verify inherents when block body is imported.
         let idp = self
             .create_inherent_data_providers
             .create_inherent_data_providers(parent_hash, ())

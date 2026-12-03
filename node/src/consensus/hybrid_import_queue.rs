@@ -1,6 +1,8 @@
 use crate::client::{FullBackend, FullClient};
 use crate::conditional_evm_block_import::ConditionalEVMBlockImport;
-use crate::consensus::pq_aura::{PqAuraVerifier, is_pq_aura_digest};
+use crate::consensus::pq_aura::{
+    PqAuraVerifier, is_pq_aura_active_at, is_pq_aura_digest, verify_pq_aura_block_import,
+};
 use crate::consensus::pq_grandpa::PqGrandpaBlockImport;
 use crate::service::GrandpaBlockImport;
 use fc_consensus::FrontierBlockImport;
@@ -128,6 +130,36 @@ impl BlockImport<Block> for HybridBlockImport {
         &self,
         block: BlockImportParams<Block>,
     ) -> Result<ImportResult, Self::Error> {
+        // Enforce active PQ Aura consensus mode and seal verification at the shared import
+        // boundary so every live import path (remote or locally authored) obeys the cutover.
+        if *block.header.number() > 0 {
+            let parent_hash = *block.header.parent_hash();
+            let pq_active = is_pq_aura_active_at::<Block, FullClient>(&*self.client, parent_hash)
+                .map_err(ConsensusError::ClientImport)?;
+            let is_pq_digest = is_pq_aura_digest(block.header.digest());
+            if pq_active && !is_pq_digest {
+                return Err(ConsensusError::ClientImport(
+                    "rejected non-PQ Aura block at HybridBlockImport while PqAuraActive is true"
+                        .to_string(),
+                ));
+            }
+            if !pq_active && is_pq_digest {
+                return Err(ConsensusError::ClientImport(
+                    "rejected PQ Aura block at HybridBlockImport while PqAuraActive is false"
+                        .to_string(),
+                ));
+            }
+            if is_pq_digest {
+                verify_pq_aura_block_import::<Block, FullClient>(&*self.client, &block)
+                    .map_err(ConsensusError::ClientImport)?;
+                return self
+                    .inner_aura
+                    .import_block(block)
+                    .await
+                    .map_err(Into::into);
+            }
+        }
+
         if is_babe_digest(block.header.digest()) {
             self.inner_babe
                 .import_block(block)
@@ -221,19 +253,7 @@ where
         let number: NumberFor<B> = *block.post_header().number();
         log::debug!("Verifying block: {number:?}");
         let parent_hash = *block.header.parent_hash();
-        let has_pq_api = self
-            .client
-            .runtime_api()
-            .has_api::<dyn PqAuraApi<B>>(parent_hash)
-            .map_err(|e| format!("runtime API error checking PqAuraApi support: {e}"))?;
-        let pq_active = if has_pq_api {
-            self.client
-                .runtime_api()
-                .is_pq_aura_active(parent_hash)
-                .map_err(|e| format!("runtime API error querying is_pq_aura_active: {e}"))?
-        } else {
-            false
-        };
+        let pq_active = is_pq_aura_active_at::<B, C>(&*self.client, parent_hash)?;
         let is_pq_digest = is_pq_aura_digest(block.header.digest());
         if pq_active && !is_pq_digest {
             return Err("rejected non-PQ Aura block while PqAuraActive is true".to_string());
