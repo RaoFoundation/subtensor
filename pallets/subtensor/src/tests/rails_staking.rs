@@ -430,6 +430,62 @@ fn a_claim_on_root_stakes_what_the_vault_earned() {
     });
 }
 
+/// A basket takes its stake from a validator that leaves it. What the stake earned there
+/// is still owed to the vault. A claim after the unstake stakes it at the validator, and
+/// all of it leaves again, however little it is: the hub takes it to the basket's
+/// account.
+#[test]
+fn what_a_vault_earned_is_claimed_after_its_stake_left() {
+    new_test_ext(1).execute_with(|| {
+        let owner_coldkey = U256::from(OWNER_COLDKEY);
+        let hotkey = U256::from(OWNER_HOTKEY);
+        let netuid = add_dynamic_network(&hotkey, &owner_coldkey);
+        remove_owner_registration_stake(netuid);
+        fund_pool(netuid);
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &owner_coldkey,
+            netuid,
+            10_000_000u64.into(),
+        );
+        SubtensorModule::set_tao_weight(u64::MAX);
+        zero_claim_threshold();
+        let validator = root_validator(OWNER_HOTKEY, 0);
+
+        fund_vault(existential_deposit() + 2 * TAO);
+        assert_eq!(stake_root(&validator, 2 * TAO), Ok(2 * TAO));
+        SubtensorModule::distribute_emission(
+            netuid,
+            AlphaBalance::ZERO,
+            AlphaBalance::ZERO,
+            1_000_000u64.into(),
+            AlphaBalance::ZERO,
+        );
+        flush_baskets();
+
+        // The stake leaves before anyone claims.
+        assert_eq!(unstake_root(&validator, 2 * TAO), Ok(2 * TAO));
+        assert_eq!(root_staked(&validator), 0);
+        assert!(SubtensorModule::get_basket_owed_shares(&validator, &vault()) > 0);
+        // The validator stays in the vault's list while it owes the vault.
+        assert_eq!(StakingHotkeys::<Test>::get(vault()), vec![validator]);
+
+        assert_ok!(<Staking as RailsStaking<U256>>::claim_root(
+            &vault(),
+            &validator
+        ));
+        let earned = root_staked(&validator);
+        let least: u64 = <Staking as RailsStaking<U256>>::min_root_stake().into();
+        assert!(earned > 0 && earned < least, "{earned}");
+        assert_eq!(vault_balance(), existential_deposit() + 2 * TAO);
+
+        // Less than the least stake, and all of it leaves.
+        assert_eq!(unstake_root(&validator, earned), Ok(earned));
+        assert_eq!(root_staked(&validator), 0);
+        assert_eq!(vault_balance(), existential_deposit() + 2 * TAO + earned);
+    });
+}
+
 // ---------------------------------------------------------------- the hub's accounts
 
 /// The account of a basket of the hub, as the hub derives it.
