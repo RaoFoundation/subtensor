@@ -355,7 +355,8 @@ reported, and tells the vault to release only what it burned. Checked end to end
   and it reports a weight with both parts (`process_index_refresh`,
   `index_refresh_weight`, `index_scan_weight`). The step refreshes one index a block
   at most. Each weight has a benchmark (`refresh_index`, `index_refresh_scan`). The
-  benchmarks are not measured yet (risk 1). Measured or not, each weight is at least
+  reference machine has not measured these two yet (risk 1). Measured or not, each
+  weight is at least
   the step's own bound, which the code states: the reads and writes by count
   (`INDEX_REFRESH_READS`, `INDEX_REFRESH_WRITES`, `INDEX_SCAN_READS`), and a storage
   proof of every value that the step reads at its largest, with the trie path of each
@@ -668,10 +669,17 @@ reported, and tells the vault to release only what it burned. Checked end to end
     staked for their owner with no check.
   - A gift at a hotkey of the list adds no hotkey, and passes.
 
+  - The list of the account of a basket grows no further than 64 hotkeys
+    (`BASKET_MAX_STAKING_HOTKEYS`, `max_staking_hotkeys`), by the account's own
+    stakes and claims. The staking pallet knows such an account by the bytes after
+    the pallet id (`is_basket_account`). Every other coldkey has 256, the vault of a
+    subnet too: it stakes at one hotkey.
+
   The hub's pallet id is the one that the staking pallet knows (`integrity_test`).
   Tests `no_other_account_adds_a_staking_hotkey_to_an_account_of_the_hub`,
   `no_coldkey_is_swapped_into_an_account_of_the_hub`,
   `an_account_of_the_hub_takes_no_stake_at_a_hotkey_that_it_was_given`,
+  `the_account_of_a_basket_stakes_at_no_more_hotkeys_than_its_cap`,
   `an_account_of_the_hub_is_told_by_its_first_bytes`, and on the production runtime
   `no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub`.
 - **I71.** The weight of a call covers what its unstakes read of the vault's list of
@@ -682,22 +690,30 @@ reported, and tells the vault to release only what it burned. Checked end to end
     index hotkey, and eight for a basket (`unstake_walks`), for the list as it is.
     The gateway's call is weighed when it runs.
   - `Rails.rebalance_basket` declares 22 unstakes, for a list 16 hotkeys longer than
-    it is when the call is weighed, and 16 stakes or unstakes beyond the moves of its
-    benchmark (`rebalance_weight`). A call in a batch is weighed before the batch
-    runs: a purchase before it and the rebalance itself can each add eight hotkeys.
-    The call is charged for the stakes and unstakes that it did, each with the list
-    as it was then.
+    it is when the call is weighed but no longer than the 64 of I70, and 16 stakes or
+    unstakes beyond the moves of its benchmark (`rebalance_weight`). A call in a
+    batch is weighed before the batch runs: a purchase before it and the rebalance
+    itself can each add eight hotkeys. The call is charged for the stakes and
+    unstakes that it did, each with the list as it was then.
   - `Rails.harvest_basket` declares the claim and, for a validator that is not in the
-    list, one unstake of the longest list that an account can have: 256 hotkeys
-    (`sweep_weight_bound`). Calls before it in a batch can make the list longer, and
-    this bound holds whatever they do. The call is charged for the list as it is, and
-    for no unstake when the validator is in the list.
+    list, one unstake of the longest list that the account can come to have: 64
+    hotkeys (`sweep_weight_bound`). Calls before it in a batch can make the list
+    longer, and this bound holds whatever they do. The call is charged for the list
+    as it is, and for no unstake when the validator is in the list.
   - A purchase of a basket from Bittensor has the weight of the order that stakes at
     eight validators.
+  - Each of these fits in a block at its worst. A call that declares more than one
+    extrinsic may have, 2.60 seconds of execution on this runtime, never enters a
+    block. A harvest at a validator whose fund is the largest that one claim handles
+    declares 2.53 seconds. A rebalance declares 1.06 seconds for the longest list,
+    and 0.44 seconds for a list of 8. A sale of a basket with the longest list costs
+    the gateway 9.5 million gas, an eighth of a block, and 1.6 million for a list
+    of 8.
 
   Tests `the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys`,
-  `the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys`, and on the
-  production runtime
+  `the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys`,
+  `a_list_that_the_basket_account_has_no_room_for_does_not_come_into_force`, and on
+  the production runtime `the_heaviest_calls_of_a_basket_fit_in_a_block` and
   `a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit`.
 - **I72.** A basket opens only at an account that stakes nowhere and owns no hotkey
   (`is_unused`, error `BasketAccountInUse`). Tests
@@ -706,18 +722,34 @@ reported, and tells the vault to release only what it burned. Checked end to end
 
 ## 7. Known risks and accepted trade-offs
 
-1. **The weights are not measured.** `weights.rs` of the three pallets holds
-   placeholders. They must be measured on reference hardware before a release: a
-   maintainer starts that run with the labels `run-benchmarks` and
-   `apply-benchmark-patch`. The benchmarks are complete for it. `Rails.execute` has
-   seven, one for each route that can be the heaviest, one of them a refund after a
-   failed route, and `Rails.bridge_out` has two. They run on the production runtime
-   through the staking pallet, and the weight of each call is the highest of its
-   benchmarks. `Rails.open_market` adds `RailsStaking::open_index_weight`. The idle
-   step for index hotkeys has two benchmarks in the subtensor pallet (I43). Until
-   reference hardware measures them, a measured call that does more work stands in
-   for each, for the execution time (a registration, and the call that schedules
-   children). That is the pallet's way for a weight that is not measured yet. The
+1. **Not every weight is measured.** The reference machine measured the hub and the
+   pool on 3 December 2026 (run 47049306653 of the `run-benchmarks` workflow, for
+   commit `a2db0a7be`). Their `weights.rs` say which values are the measurement and
+   which are the allowance from before, where the workflow kept it: each kept value
+   counts the storage accesses that the run counted and is above what the run
+   measured. That run measures every pallet of the runtime. It ran out of its three
+   hours in the subtensor pallet, before it reached two things of this work:
+   - `pallets/tusd/src/weights.rs` holds placeholders: a transfer of tUSD and the
+     admin's calls on a bridge. What an order does in the tUSD pallet is in the
+     hub's measured weights.
+   - The idle step for index hotkeys has two benchmarks in the subtensor pallet
+     (I43), not measured.
+
+   Both must be measured on reference hardware before a release. A run of the
+   workflow for these benchmarks alone takes minutes: a maintainer starts it by hand
+   (`workflow_dispatch`, with the pallets and the benchmark names). The hub and the
+   pool must be measured again after a change to a call, or to what a call does in
+   the staking pallet. Risk 60 says what changed after the run.
+
+   The benchmarks are complete. `Rails.execute` has nine, one for each route that
+   can be the heaviest, one of them a refund after a failed route, and
+   `Rails.bridge_out` has two. They run on the production runtime through the
+   staking pallet, and the weight of each call is the highest of its benchmarks.
+   `Rails.open_market` adds `RailsStaking::open_index_weight`. Until reference
+   hardware measures the two benchmarks of the idle step, a measured call that does
+   more work stands in for each, for the execution time (a registration, and the
+   call that schedules children). That is the pallet's way for a weight that is not
+   measured yet. The
    step never takes less than its own bound of accesses and proof: the code takes
    the higher of the bound and the benchmark's weight, before the measurement and
    after it. A benchmark measures one state, with the trie of a small chain, and the
@@ -729,12 +761,13 @@ reported, and tells the vault to release only what it burned. Checked end to end
    function of the precompile runs the route of an order and undoes it. It charges
    its caller the weight of `Rails.execute`, as gas, and it does a part of what that
    call does: the same route, with the answer that the route queues, and no receipt.
-   If a placeholder is below the real cost of a route, a caller can fill a block
-   with such calls and use more of it than the caller pays for. Both stop before the
+   If a weight is below the real cost of a route, a caller can fill a block with
+   such calls and use more of it than the caller pays for. Both stop before the
    route for a bridge that root has not added and enabled (`ensure_bridge_enabled`),
-   and `Rails.execute` takes only the gateway, which root sets. So no placeholder of
-   the hub carries a route before root's first step, and the measured weights must
-   be in the runtime before root takes that step on a production network.
+   and `Rails.execute` takes only the gateway, which root sets. So no weight of the
+   hub carries a route before root's first step. Three allowances from before the
+   run were below what the run then measured: a sale of a basket, a rebalance and a
+   harvest. They are the measured values now.
 2. **Liveness depends on keepers.** A relayer must deliver messages. A keeper must call
    `Gateway.flush`: no message leaves the hub without that call, and that includes the
    answer to an order. Nobody is paid to be a keeper. The call costs gas only, anyone
@@ -1025,9 +1058,13 @@ reported, and tells the vault to release only what it burned. Checked end to end
       hotkey while a rest of a claim is owed there, and rounding leaves such a rest:
       a test on the real pallet found 2 fund shares after a claim and an unstake of
       everything. So the weight of a sale of a basket grows with each validator that
-      the basket ever had: up to 16 times 14 reads each. An account stakes at 256
-      hotkeys at most. After that the basket can list no new validator, and root
-      opens a new basket.
+      the basket ever had: up to 16 times 14 reads each. The account of a basket
+      stakes at 64 hotkeys at most (I70). A basket has 8 validators at most at a time,
+      so its account has room for 56 that left. After that a list with a new validator
+      does not come into force: the rebalance fails as a whole
+      (`TooManyStakingHotkeys`), the basket goes on with the list that it has, and
+      root opens a new basket. `SubtensorModule.StakingHotkeys` of the basket's
+      account shows how many places are taken.
     - Someone can fill the lists of a future vault before the runtime protects the
       hub's accounts (I70): up to 128 hotkeys by transfers of stake, and up to 256,
       with their ownership, by a swap of a coldkey into the account. A basket does
@@ -1053,6 +1090,18 @@ reported, and tells the vault to release only what it burned. Checked end to end
     variables after the last one. The portal's storage changed while this work grew
     (the limits, the baskets). No version of it is deployed on a public chain, so
     nothing depends on an older order.
+60. **The measured weights are those of commit `a2db0a7be`.** After that commit the
+    staking pallet got the cap of I70: one comparison more in each stake, with no
+    storage access more. No call of the hub or of the pool changed. So the measured
+    values stand for the code as it is. The next reference run confirms that, or
+    corrects it.
+61. **Every order costs the gateway the gas of the heaviest route.** `Rails.execute`
+    declares the highest of its benchmarks for every order: 19 milliseconds, or
+    478,000 gas, with the measured weights. That is the sale of a basket. A deposit
+    for TAO alone measures 4 milliseconds. The protocol pays this gas (decision 46).
+    A weight for each route would lower it. It would also need a proof, for each
+    pair of what an order pays with and what it buys, of which benchmark covers it.
+    That is not built.
 
 ## 8. Tests
 
@@ -1060,11 +1109,11 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | --- | --- | --- |
 | tUSD: 18 unit tests, benchmarks as tests | `pallets/tusd/src/tests.rs` | `cargo test -p pallet-tusd --all-features` |
 | Pool: 34 unit tests, benchmarks as tests | `pallets/canonical-pool/src/tests.rs` | `cargo test -p pallet-canonical-pool --all-features` |
-| Hub: 71 unit tests of orders, queues and vaults, 25 of the limits and of credits in one step, 28 of the baskets, and 36 benchmarks as tests | `pallets/rails/src/{tests,tests_limits,tests_baskets,benchmarking}.rs` | `cargo test -p pallet-rails --all-features` |
+| Hub: 71 unit tests of orders, queues and vaults, 25 of the limits and of credits in one step, 31 of the baskets, and 36 benchmarks as tests | `pallets/rails/src/{tests,tests_limits,tests_baskets,benchmarking}.rs` | `cargo test -p pallet-rails --all-features` |
 | Index hotkey: 29 tests on the real pallet, 6 tests of the measurement of the lists of parents, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey longest_parent refresh_index index_refresh_scan` |
 | Credits for a bridged payer, and the two events of a spend: 9 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
-| Staking for the hub, with a real dissolution, staking, unstaking and claiming on root, and the protection of the hub's accounts: 17 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
-| The production runtime through the precompile: 10 tests. A deposit becomes credit in one dispatch, each refund path, a basket with eight validators within the gas limit, the staking pallet's protection of the hub's accounts, and every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
+| Staking for the hub, with a real dissolution, staking, unstaking and claiming on root, and the protection of the hub's accounts: 19 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
+| The production runtime through the precompile: 11 tests. A deposit becomes credit in one dispatch, each refund path, a basket with eight validators within the gas limit, the staking pallet's protection of the hub's accounts, the heaviest calls of a basket within the limits of a block, and every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
 | Precompile and wire format, with golden vectors | `precompiles/src/{rails,rails_wire}.rs` | `cargo test -p subtensor-precompiles --all-features rails` |
 | Contracts: 166 tests. Unit, fuzz (512 runs) and 10 invariants (64 runs of 128 calls). They include the limits under the ceiling, a contract wallet that deposits, sells and is refunded, and the basket token | `contracts/evm/test` | `just rails-contracts` |
 | Requests of a payer on another chain (`btauth/1-evm`): 30 tests, with ERC-1271 and EIP-6492 against a simulated chain | `sdk/python/tests/unit/test_http_auth_evm.py` | `uv run --no-sync pytest tests/unit/test_http_auth_evm.py` in `sdk/python` |
@@ -1080,12 +1129,12 @@ node with `--features runtime-benchmarks`, then run `node-subtensor benchmark pa
 `pallet_subtensor` with `refresh_index` and `index_refresh_scan`.
 `scripts/benchmark_action.sh` does this for every pallet on the reference machine.
 
-The way to the measured weights was rehearsed on a development machine, with the
-tools that the reference run uses. `weight-compare` compared the four weight files
-with what that machine measured, `scripts/benchmark_action.py` patched the values
-that the comparison named, and every test of the workspace passed with the patched
-files. On that machine the declared weight of each call was above the measurement.
-Those numbers are not reference measurements, and none of them is in the repository.
+The reference machine measured the hub and the pool (risk 1). The workflow's patch for
+their two weight files is in the repository as the run made it: `weight-compare`
+compared each value with its measurement, and `scripts/benchmark_action.py` replaced
+the values that the comparison named. Every test of the workspace passes with them,
+and so do the fee baselines, unchanged. No number that another machine measured is in
+the repository.
 
 ## 9. Static analysis of the contracts
 
@@ -1172,4 +1221,5 @@ first five lines by itself and reports the second and the fifth. No line needs r
 | The portal has no coin for the transport's charge | Deposits and sales revert with `TransportNotFunded`. `Portal.transportFee()` is above the portal's balance | Anyone sends the portal coin |
 | A window of a chain is used up | Orders are refunded with `RateLimited`, and the portal refuses deposits. `btcli bridge limits` shows what each window admits now | It refills over one hour. Root raises the rate (`Rails.set_bridge_limits`), and the timelock raises the portal's ceiling first if the rate is above it |
 | A basket takes no order | Orders are refunded with `BasketImpaired`. `RailsApi.basket_stakes` shows a validator that holds nothing | Root lists the hotkey that holds the stake (`Rails.set_basket_weights`). After 48 hours anyone rebalances (`Rails.rebalance_basket`) |
+| A new list of a basket does not come into force | `Rails.rebalance_basket` fails with `TooManyStakingHotkeys`. `SubtensorModule.StakingHotkeys` of the basket's account has 64 hotkeys | Root sets a list among the validators that the account stakes at (`Rails.set_basket_weights`), or opens a new basket (risk 57) |
 | A basket's stake has earned and nobody claimed | `RailsApi.basket_rate` does not rise | Anyone: `Rails.harvest_basket(basket, validator)`, for each validator, and once for a validator that left the list. A keeper can do it once a day |

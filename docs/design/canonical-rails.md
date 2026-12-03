@@ -899,16 +899,27 @@ the length of the list of a vault is a part of the weight of those calls.
   rest of a claim is owed there. And someone can have sent stake to a future vault
   before the runtime had the rule above. So `Rails.execute`, `Rails.rebalance_basket`
   and `Rails.harvest_basket` add, for each unstake that they can do, the reads of the
-  whole list (`unstake_walks`, `rebalance_weight`, `sweep_weight`). An unstake of a
+  whole list (`unstake_walks`, `rebalance_weight`, `sweep_weight_bound`). An unstake of a
   basket's account counts twice: the account is a nominator, and an unstake that
   leaves less than the smallest nomination unstakes that rest too. A call in a batch
   is weighed before the batch runs, and the calls before it can make the list longer.
   So a rebalance declares 16 hotkeys more than the list has when it is weighed: a
   purchase before it and the rebalance itself can each add eight. A harvest declares
-  its one unstake for the longest list that an account can have, 256 hotkeys. Both
-  are charged for what they did, with the list as it was then. All of this counts
-  again what the benchmarks read of their own list: too much by a few reads, never
-  too little.
+  its one unstake for the longest list that the account can come to have. Both are
+  charged for what they did, with the list as it was then. All of this counts again
+  what the benchmarks read of their own list: too much by a few reads, never too
+  little.
+- **The list of a basket's account has 64 hotkeys at most.** Every other coldkey has
+  256, and can take its stake from a hotkey to make room. The account of a basket
+  cannot. The bound has a second purpose. A call that declares more weight than one
+  extrinsic may have never enters a block: 2.60 seconds of execution on this
+  runtime. A harvest declares the claim of the staking pallet, which is up to 2.48
+  seconds for the largest fund that one claim handles, and its own unstake on top.
+  With a list of 256 hotkeys that unstake would not fit, and a rebalance, with its
+  22 unstakes, would not fit from about 150 hotkeys on. With 64, a harvest declares
+  2.53 seconds at most, and a rebalance 1.06 seconds. A test on the production
+  runtime holds both to the limit. The vault of a subnet keeps the 256 of every
+  coldkey: it unstakes once in a sale, and it stakes at one hotkey.
 - **A basket opens only at an account that stakes nowhere** (`BasketAccountInUse`). If
   someone sent stake to the account of a basket's number before the rule, root opens
   the basket under another number. A subnet has one vault, so the hub does not refuse
@@ -916,9 +927,10 @@ the length of the list of a vault is a part of the weight of those calls.
   exception: the vault then cannot stake at its index hotkey, and only a migration
   helps (section 11).
 
-An account stakes at 256 hotkeys at most. So a basket can list a new validator only
-while its account has fewer than 256 in its list, with those that stayed after they
-left.
+A basket stakes at 8 validators at most at a time, so its account has room for 56
+that left and stayed in the list. After that, a list that names a new validator does
+not come into force: the rebalance that would stake there fails as a whole, and the
+basket goes on with the list that it has. Root then opens a new basket.
 
 **Caps of the product.** Each basket has a cap in TAO (`Rails.set_basket_cap`). Each
 chain has an hourly rate for each basket and a cap on what the chain has outstanding
@@ -1393,6 +1405,16 @@ holds.
     The holders could not sell until a runtime upgrade. Now the new hotkey takes the
     place of the old one. What the basket has at a validator that a list leaves out,
     when that list comes into force, is unstaked to the basket's account.
+64. **The account of a basket stakes at 64 hotkeys at most.** The weight of a harvest
+    and of a rebalance must hold for the longest list that the basket's account can
+    come to have, and it must fit in a block. With the 256 hotkeys of every coldkey
+    it does not fit (section 3.11). The other choices were worse. A bound for the
+    list "as it is, and a few more" does not hold for a call late in a batch. A
+    harvest in two calls, the claim and then the unstake, would leave stake out of
+    the basket's count between them. The cap is for the accounts of baskets alone.
+    A basket opens only at an account that stakes nowhere, so nobody can fill its
+    list before. The vault of a subnet has no such choice of account: a lower cap
+    there would make it cheaper to stop a subnet's market before the upgrade.
 
 ## 9. Room for what is not built
 
@@ -1418,11 +1440,13 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
 
 ## 11. Before mainnet
 
-- Measure the weights of the three pallets on reference hardware, and the two
-  benchmarks of the idle step for index hotkeys in the subtensor pallet. The weights
-  in this repository are placeholders and stand-ins. The repository has a workflow
-  for this, which a maintainer starts with the labels `run-benchmarks` and
-  `apply-benchmark-patch`.
+- Measure what the reference machine has not measured: the weights of the tUSD
+  pallet, and the two benchmarks of the idle step for index hotkeys in the subtensor
+  pallet. Those values are placeholders and stand-ins. The weights of the hub and of
+  the pool are measured (risk 1 in `AUDIT.md`): measure them again after a change to
+  a call. The repository has a workflow for this. The label `run-benchmarks` starts
+  it for every pallet, which takes about three hours. A maintainer can start it by
+  hand for chosen pallets and benchmarks, which takes minutes.
 - Raise `spec_version`. The upgrade then starts the measurement of the longest list
   of parents, and the next blocks carry it out. Read
   `SubtensorModule.LongestParentKeys` after that: 61 is expected on mainnet, and no
