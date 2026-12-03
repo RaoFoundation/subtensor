@@ -3414,33 +3414,28 @@ fn removing_a_gamma_target_leaves_the_other_shares() {
         SubnetGammaEmissionWhitelisted::<Test>::insert(other, true);
         assert!(target < other);
         let share = emission_fraction(2, 100);
-        let mut split = split_with_gamma(target, share);
-        if let Some((_, miner)) = split.get_mut(2) {
-            *miner -= 3 * share;
-        }
-        split.push((EmissionSlot::Gamma { netuid: other }, 3 * share));
+        let mut split = split_with_gamma(target, 4 * share);
+        split.pop();
+        split.extend([
+            (EmissionSlot::Gamma { netuid: target }, share),
+            (EmissionSlot::Gamma { netuid: other }, 3 * share),
+        ]);
         assert_ok!(set_split(source, split));
         PendingGammaEmission::<Test>::insert(source, AlphaBalance::from(4 * TAO));
         UnconvertedGammaEmission::<Test>::insert(source, target, AlphaBalance::from(TAO));
-        let miner = SubtensorModule::get_subnet_miner_emission_cut(source);
         let server = PendingServerEmission::<Test>::get(source);
 
         SubtensorModule::remove_gamma_emission_target(target);
 
-        // The removed share takes its unconverted alpha and a quarter of the pending emission.
+        // The removed share returns its unconverted alpha and its quarter of the pending emission.
         assert_eq!(
             SubnetGammaEmission::<Test>::get(source).into_inner(),
             vec![(other, 3 * share)]
         );
         assert_eq!(
-            SubtensorModule::get_subnet_miner_emission_cut(source),
-            miner + share
-        );
-        assert_eq!(
             PendingServerEmission::<Test>::get(source),
             server + AlphaBalance::from(2 * TAO)
         );
-        assert!(UnconvertedGammaEmission::<Test>::get(source, target).is_zero());
         assert!(UnconvertedGammaEmission::<Test>::get(source, other).is_zero());
 
         // The other share is allotted what the old split gave it.

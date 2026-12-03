@@ -702,8 +702,8 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Take `target` off the gamma emission whitelist and out of every subnet's split: each
-    /// share joins that subnet's miner slot, and its unconverted alpha and part of the pending
-    /// gamma emission the pending miner emission. The other shares keep their part.
+    /// share joins that subnet's miner slot, and its unconverted alpha and its part of the pending
+    /// gamma emission the pending miner emission.
     pub fn remove_gamma_emission_target(target: NetUid) {
         SubnetGammaEmissionWhitelisted::<T>::remove(target);
         let splits: Vec<(NetUid, GammaEmission)> = SubnetGammaEmission::<T>::iter()
