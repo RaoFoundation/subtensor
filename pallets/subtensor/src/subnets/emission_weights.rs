@@ -702,9 +702,8 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Take `target` off the gamma emission whitelist and out of every subnet's split: each
-    /// share joins that subnet's miner slot, and its unconverted alpha the pending miner emission.
-    /// The share's part of the pending gamma emission goes with it, so the shares left in a split
-    /// keep their proportions of what remains and no other share is touched.
+    /// share joins that subnet's miner slot, and its unconverted alpha and part of the pending
+    /// gamma emission the pending miner emission. The other shares keep their part.
     pub fn remove_gamma_emission_target(target: NetUid) {
         SubnetGammaEmissionWhitelisted::<T>::remove(target);
         let splits: Vec<(NetUid, GammaEmission)> = SubnetGammaEmission::<T>::iter()
@@ -717,11 +716,16 @@ impl<T: Config> Pallet<T> {
             let (removed, kept): (Vec<_>, Vec<_>) = shares
                 .into_iter()
                 .partition(|(listed, _)| *listed == target);
-            let share = removed
-                .iter()
-                .fold(0u64, |total, (_, share)| total.saturating_add(*share));
+            let mut weights = Self::get_subnet_emission_weights(netuid);
+            if let Some(miner) = weights.get_mut(EmissionIndex::Miner.position()) {
+                *miner = removed
+                    .iter()
+                    .fold(*miner, |miner, (_, share)| miner.saturating_add(*share));
+            }
             let pending = PendingGammaEmission::<T>::get(netuid).to_u64();
-            let accrued = Self::mul_div_u64(pending, share, total);
+            let accrued = removed.iter().fold(0u64, |accrued, (_, share)| {
+                accrued.saturating_add(Self::mul_div_u64(pending, *share, total))
+            });
             PendingGammaEmission::<T>::insert(
                 netuid,
                 AlphaBalance::from(pending.saturating_sub(accrued)),
@@ -731,16 +735,12 @@ impl<T: Config> Pallet<T> {
             PendingServerEmission::<T>::mutate(netuid, |total| {
                 *total = total.saturating_add(returned);
             });
-            let mut weights = Self::get_subnet_emission_weights(netuid);
-            if let Some(miner) = weights.get_mut(EmissionIndex::Miner.position()) {
-                *miner = miner.saturating_add(share);
-            }
             Self::store_subnet_emission_split(netuid, weights, GammaEmission::truncate_from(kept));
         }
     }
 
-    /// Worst-case weight of [`Self::remove_gamma_emission_target`]: every subnet's split names
-    /// the target. Only live subnets have splits.
+    /// Worst-case weight of [`Self::remove_gamma_emission_target`]: every subnet's split read
+    /// and rewritten. Only live subnets have splits.
     pub fn remove_gamma_emission_target_weight() -> Weight {
         let subnets = u64::from(TotalNetworks::<T>::get());
         T::DbWeight::get().reads_writes(
