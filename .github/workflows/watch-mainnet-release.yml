@@ -435,6 +435,7 @@ jobs:
           RELEASE_SHA: ${{ needs.check.outputs.sha }}
           HAS_METADATA: ${{ needs.verify-metadata.outputs.has_metadata }}
         run: |
+          set -euo pipefail
           tag="v${SPEC_VERSION}"
           assets=(
             wasm/subtensor.wasm
@@ -482,9 +483,11 @@ jobs:
             fi
             if [ "$HAS_METADATA" != "true" ]; then
               release_id=$(jq -er '.id' <<<"$release_json")
-              stale_meta=$(gh api --paginate \
-                "repos/$GITHUB_REPOSITORY/releases/${release_id}/assets?per_page=100" \
-                | jq -sr '[.[][].name | select(. == "metadata-v15.scale" or . == "metadata-v16.scale" or . == "metadata-manifest.json")] | join(", ")')
+              assets_json=$(gh api --paginate \
+                "repos/$GITHUB_REPOSITORY/releases/${release_id}/assets?per_page=100")
+              stale_meta=$(jq -sr \
+                '[.[][].name | select(. == "metadata-v15.scale" or . == "metadata-v16.scale" or . == "metadata-manifest.json")] | join(", ")' \
+                <<<"$assets_json")
               [ -z "$stale_meta" ] \
                 || { echo "pre-release $tag already carries unverified metadata asset(s): $stale_meta; refusing legacy promotion"; exit 1; }
             fi
