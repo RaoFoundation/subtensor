@@ -234,23 +234,37 @@ impl<'de> serde::Deserialize<'de> for UncheckedExtrinsic {
     }
 }
 
-/// Enforce the runtime's per-class block length ceiling before hashing or
-/// running post-quantum verification on an oversized extrinsic.
+/// Compute the exact SCALE-encoded length of a signed v4 extrinsic without
+/// allocating, and enforce the runtime's per-class block length ceiling before
+/// hashing or running post-quantum verification on an oversized extrinsic.
 fn ensure_within_block_length(
-    proof_len: usize,
+    address: &Address,
+    signature: &Signature,
+    extension: &AccountTxExtension,
     call_len: usize,
     info: &DispatchInfo,
 ) -> Result<u32, TransactionValidityError> {
-    let approx_len = proof_len
-        .checked_add(call_len)
+    // Signed v4 body: version byte (0x84) + address + signature + extension + call,
+    // prefixed by `Compact<u32>(body_len)` (matches `UncheckedExtrinsic::decode`).
+    let body_len = 1usize
+        .checked_add(address.encoded_size())
+        .and_then(|n| n.checked_add(signature.encoded_size()))
+        .and_then(|n| n.checked_add(extension.encoded_size()))
+        .and_then(|n| n.checked_add(call_len))
+        .ok_or(InvalidTransaction::ExhaustsResources)?;
+    let body_len_u32 =
+        u32::try_from(body_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
+    let encoded_len = Compact(body_len_u32)
+        .encoded_size()
+        .checked_add(body_len)
         .ok_or(InvalidTransaction::ExhaustsResources)?;
     let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
         .max
         .get(info.class) as usize;
-    if approx_len > max_len {
+    if encoded_len > max_len {
         return Err(InvalidTransaction::ExhaustsResources.into());
     }
-    u32::try_from(approx_len).map_err(|_| InvalidTransaction::ExhaustsResources.into())
+    u32::try_from(encoded_len).map_err(|_| InvalidTransaction::ExhaustsResources.into())
 }
 
 /// Cheap state-backed pre-admission for registrationless fixed-key PQ signers.
@@ -261,7 +275,7 @@ fn pre_admit_stateless_pq(
     call: &RuntimeCall,
     extension: &TxExtension,
     info: &DispatchInfo,
-    approx_len: u32,
+    encoded_len: u32,
     auth_weight: frame_support::weights::Weight,
 ) -> Result<(), TransactionValidityError> {
     use frame_support::{
@@ -280,30 +294,29 @@ fn pre_admit_stateless_pq(
     }
     if info.pays_fee == Pays::Yes {
         let (fee_payer, tip) = extension.1.0.pre_admit_fee_payer_and_tip(account, call);
+        // Mirror `UncheckedExtrinsic::get_dispatch_info()` +
+        // `AccountTxExtension::weight()` + `ChargeTransactionPaymentWrapper::validate`
+        // so pre-admission prices the exact fee validation will withdraw.
+        let mut full_info = *info;
+        full_info.extension_weight = extension.weight(call).saturating_add(auth_weight);
         let discount = <Runtime as crate::transaction_payment_wrapper::FeeWeightDiscount<
             RuntimeCall,
-        >>::fee_weight_discount(call, info);
-        let min_fee_info = DispatchInfo {
-            call_weight: info.call_weight.saturating_sub(discount),
-            extension_weight: auth_weight,
-            class: info.class,
-            pays_fee: info.pays_fee,
-        };
-        let min_fee = pallet_transaction_payment::Pallet::<Runtime>::compute_fee(
-            approx_len,
-            &min_fee_info,
-            tip,
-        );
-        if !min_fee.is_zero() {
+        >>::fee_weight_discount(call, &full_info);
+        let fee_info = crate::transaction_payment_wrapper::fee_dispatch_info(&full_info, discount);
+        let exact_fee =
+            pallet_transaction_payment::Pallet::<Runtime>::compute_fee(encoded_len, &fee_info, tip);
+        if !exact_fee.is_zero() {
             let can_pay_tao = matches!(
-                <crate::Balances as Inspect<AccountId>>::can_withdraw(&fee_payer, min_fee),
+                <crate::Balances as Inspect<AccountId>>::can_withdraw(&fee_payer, exact_fee),
                 WithdrawConsequence::Success
             );
             if !can_pay_tao
                 && !subtensor_transaction_fee::SubtensorTxFeeHandler::<
                     crate::Balances,
                     subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
-                >::can_pre_admit_alpha_fee::<Runtime>(&fee_payer, call, min_fee)
+                >::can_pre_admit_alpha_fee::<Runtime>(
+                    &fee_payer, call, exact_fee
+                )
             {
                 return Err(InvalidTransaction::Payment.into());
             }
@@ -338,7 +351,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             // Context is derived only from the signed address, never caller-supplied state.
             extension.1 = None;
             extension.2 = None;
-            if let Address::Raw(bytes) = address {
+            if let Address::Raw(ref bytes) = *address {
                 if xt.0.function.is_self_contained() {
                     return Err(InvalidTransaction::Call.into());
                 }
@@ -349,7 +362,8 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 let len =
                     u32::try_from(call_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
                 let info = xt.0.function.get_dispatch_info();
-                let approx_len = ensure_within_block_length(bytes.len(), call_len, &info)?;
+                let encoded_len =
+                    ensure_within_block_length(address, signature, extension, call_len, &info)?;
                 let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
                 let mut validated_stateless = None;
                 match &authorization {
@@ -406,7 +420,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                                 &xt.0.function,
                                 &extension.0,
                                 &info,
-                                approx_len,
+                                encoded_len,
                                 auth_weight,
                             )?;
                         }
@@ -454,7 +468,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                                 &xt.0.function,
                                 &extension.0,
                                 &info,
-                                approx_len,
+                                encoded_len,
                                 auth_weight,
                             )?;
                         }

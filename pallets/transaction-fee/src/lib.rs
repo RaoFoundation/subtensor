@@ -331,6 +331,10 @@ pub struct SubtensorTxFeeHandler<F, OU>(PhantomData<(F, OU)>);
 
 pub struct SubtensorEvmFeeHandler<F, OU>(PhantomData<(F, OU)>);
 
+/// Maximum number of `Alpha` prefix entries visited by unauthenticated
+/// stateless PQ pre-admission before failing closed.
+pub const MAX_ALPHA_PRE_ADMIT_SCAN: usize = 8;
+
 enum AlphaFeeTarget<'a, AccountId> {
     Single(&'a AccountId, NetUid),
     AllForHotkey(&'a AccountId),
@@ -421,6 +425,8 @@ impl<F, OU> SubtensorTxFeeHandler<F, OU> {
     /// Bounded pre-admission check verifying whether `who` holds enough usable,
     /// unlocked alpha in the call's eligible single-subnet stake position to
     /// cover `tao_amount`. Rejects accounts with no staking hotkeys in O(1),
+    /// caps all-subnet prefix walks at [`MAX_ALPHA_PRE_ADMIT_SCAN`] visited
+    /// entries independently of matches (failing closed on inconclusive scans),
     /// exits as soon as a multi-subnet call matches two active subnets (which
     /// `can_withdraw_in_alpha` prohibits), and reuses `can_withdraw_in_alpha`
     /// so pre-admission matches actual fee validation.
@@ -444,7 +450,15 @@ impl<F, OU> SubtensorTxFeeHandler<F, OU> {
             AlphaFeeTarget::Single(hotkey, netuid) => (hotkey.clone(), netuid),
             AlphaFeeTarget::AllForHotkey(hotkey) => {
                 let mut matched = None;
+                let mut visited: usize = 0;
                 for (netuid, _) in pallet_subtensor::Pallet::<T>::alpha_iter_prefix((hotkey, who)) {
+                    visited = visited.saturating_add(1);
+                    if visited > MAX_ALPHA_PRE_ADMIT_SCAN {
+                        // Inconclusive scan before authentication: fail closed
+                        // so unauthenticated submissions cannot force an
+                        // unbounded stake walk or bypass affordability checks.
+                        return false;
+                    }
                     if !pallet_subtensor::SubtokenEnabled::<T>::get(netuid) {
                         continue;
                     }
