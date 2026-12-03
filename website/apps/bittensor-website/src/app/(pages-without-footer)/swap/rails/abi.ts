@@ -22,7 +22,8 @@ export const TOKEN_ABI = [
   `function sell(uint64 amount, ${DESTINATION} destination, uint64 minOut, uint64 deadline) returns (uint64)`,
 ];
 
-export const ALPHA_TOKEN_ABI = [
+/** An alpha token and the token of a validator basket: a share that grows in worth. */
+export const INDEX_TOKEN_ABI = [
   ...TOKEN_ABI,
   'function principalOf(address) view returns (uint256)',
   'function rate() view returns (uint256)',
@@ -31,6 +32,7 @@ export const ALPHA_TOKEN_ABI = [
 export const PORTAL_ABI = [
   'function tao() view returns (address)',
   'function alphaTokens(uint16 netuid) view returns (address)',
+  'function basketTokens(uint16 basket) view returns (address)',
   'function orderSlots() view returns (uint64)',
   `function depositBounds(${DESTINATION} destination) view returns (uint256 least, uint256 most)`,
   'function paused() view returns (bool)',

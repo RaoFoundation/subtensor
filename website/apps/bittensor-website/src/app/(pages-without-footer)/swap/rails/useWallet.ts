@@ -15,16 +15,24 @@ declare global {
   }
 }
 
+/** A browser wallet that announced itself (EIP-6963): MetaMask, Coinbase Wallet, others. */
+export type BrowserWallet = {id: string; name: string; provider: InjectedProvider};
+
+type Announcement = {info: {uuid: string; name: string}; provider: InjectedProvider};
+
 export type WalletState = {
   account: string | null;
   signer: Signer | null;
-  /** Whether a browser wallet is installed. */
-  available: boolean;
+  /**
+   * The browser wallets that are installed. A browser with several has each announce
+   * itself. A wallet that does not announce itself is the one entry "Browser wallet".
+   */
+  wallets: BrowserWallet[];
   /** Whether the wallet is the local test account, not a browser wallet. */
   local: boolean;
   connecting: boolean;
   error: string | null;
-  connect: () => Promise<void>;
+  connect: (wallet: BrowserWallet) => Promise<void>;
   /** Local mode only: an account of the rig, so the page works without a wallet. */
   connectLocal: () => Promise<void>;
   /** Adds a token to the wallet's list. */
@@ -58,46 +66,66 @@ async function switchChain(provider: InjectedProvider, config: RailsConfig) {
   }
 }
 
+/** The installed browser wallets, as each announces itself. */
+function useBrowserWallets(): BrowserWallet[] {
+  const [wallets, setWallets] = useState<BrowserWallet[]>([]);
+  useEffect(() => {
+    const announced = new Map<string, BrowserWallet>();
+    const publish = () => {
+      if (announced.size > 0) setWallets([...announced.values()]);
+      else if (window.ethereum) {
+        setWallets([{id: 'injected', name: 'Browser wallet', provider: window.ethereum}]);
+      }
+    };
+    const onAnnounce = (event: Event) => {
+      const {info, provider} = (event as CustomEvent<Announcement>).detail;
+      announced.set(info.uuid, {id: info.uuid, name: info.name, provider});
+      publish();
+    };
+    window.addEventListener('eip6963:announceProvider', onAnnounce);
+    window.dispatchEvent(new Event('eip6963:requestProvider'));
+    publish();
+    return () => window.removeEventListener('eip6963:announceProvider', onAnnounce);
+  }, []);
+  return wallets;
+}
+
 export function useWallet(config: RailsConfig): WalletState {
+  const wallets = useBrowserWallets();
   const [account, setAccount] = useState<string | null>(null);
   const [signer, setSigner] = useState<Signer | null>(null);
-  const [available, setAvailable] = useState(false);
+  const [injected, setInjected] = useState<InjectedProvider | null>(null);
   const [local, setLocal] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setAvailable(typeof window !== 'undefined' && Boolean(window.ethereum));
-  }, []);
-
   const adopt = useCallback(
-    async (injected: InjectedProvider) => {
-      await switchChain(injected, config);
-      const next = await new BrowserProvider(injected).getSigner();
+    async (provider: InjectedProvider) => {
+      await switchChain(provider, config);
+      const next = await new BrowserProvider(provider).getSigner();
       setSigner(next);
       setAccount(await next.getAddress());
+      setInjected(provider);
       setLocal(false);
     },
     [config],
   );
 
-  const connect = useCallback(async () => {
-    const injected = window.ethereum;
-    if (!injected) {
-      setError('No wallet found. Install MetaMask, then reload this page.');
-      return;
-    }
-    setConnecting(true);
-    setError(null);
-    try {
-      await injected.request({method: 'eth_requestAccounts'});
-      await adopt(injected);
-    } catch (cause) {
-      setError(describe(cause));
-    } finally {
-      setConnecting(false);
-    }
-  }, [adopt]);
+  const connect = useCallback(
+    async (wallet: BrowserWallet) => {
+      setConnecting(true);
+      setError(null);
+      try {
+        await wallet.provider.request({method: 'eth_requestAccounts'});
+        await adopt(wallet.provider);
+      } catch (cause) {
+        setError(describe(cause));
+      } finally {
+        setConnecting(false);
+      }
+    },
+    [adopt],
+  );
 
   const connectLocal = useCallback(async () => {
     if (!config.local.testKey) return;
@@ -108,12 +136,12 @@ export function useWallet(config: RailsConfig): WalletState {
     );
     setSigner(wallet);
     setAccount(wallet.address);
+    setInjected(null);
     setLocal(true);
   }, [config]);
 
   // Follow the wallet when the person changes the account or the chain in it.
   useEffect(() => {
-    const injected = typeof window === 'undefined' ? undefined : window.ethereum;
     if (!injected?.on || !account || local) return;
     const follow = () => {
       adopt(injected).catch((cause) => {
@@ -128,16 +156,19 @@ export function useWallet(config: RailsConfig): WalletState {
       injected.removeListener?.('accountsChanged', follow);
       injected.removeListener?.('chainChanged', follow);
     };
-  }, [account, adopt, local]);
+  }, [account, adopt, injected, local]);
 
-  const watchToken = useCallback(async (address: string, symbol: string, decimals: number) => {
-    await window.ethereum?.request({
-      method: 'wallet_watchAsset',
-      params: {type: 'ERC20', options: {address, symbol, decimals}},
-    });
-  }, []);
+  const watchToken = useCallback(
+    async (address: string, symbol: string, decimals: number) => {
+      await injected?.request({
+        method: 'wallet_watchAsset',
+        params: {type: 'ERC20', options: {address, symbol, decimals}},
+      });
+    },
+    [injected],
+  );
 
-  return {account, signer, available, local, connecting, error, connect, connectLocal, watchToken};
+  return {account, signer, wallets, local, connecting, error, connect, connectLocal, watchToken};
 }
 
 /** What went wrong, in the wallet's or the chain's own words. */

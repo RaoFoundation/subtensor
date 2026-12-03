@@ -6,22 +6,24 @@
 import {Contract, Interface, JsonRpcProvider, type Signer} from 'ethers';
 import type {RailsConfig} from '../config';
 import {
-  ALPHA_TOKEN_ABI,
   ERC20_ABI,
   FAUCET_ABI,
+  INDEX_TOKEN_ABI,
   PORTAL_ABI,
   RAILS_ABI,
   RAILS_ADDRESS,
   TOKEN_ABI,
   VAULT_ABI,
 } from './abi';
+import {littleEndian, tusdBalanceKey} from './accounts';
+import {openHub, type Hub} from './hub';
 import {destinationOf, encodeOrder, type Source, type Target} from './orders';
 import {RATE_SCALE, STABLE_SCALE, ZERO} from './units';
 
 /** A canonical token on the spoke. */
 export type Token = {
-  kind: 'tao' | 'alpha';
-  /** The subnet of an alpha token, 0 for TAO. */
+  kind: 'tao' | 'alpha' | 'basket';
+  /** The subnet of an alpha token, the id of a basket's token, 0 for TAO. */
   netuid: number;
   address: string;
   symbol: string;
@@ -31,10 +33,13 @@ export type Token = {
 /** What an account holds of a token. */
 export type Holding = {
   balance: bigint;
-  /** For an alpha token: the alpha the tokens are worth now. */
-  worthAlpha: bigint | null;
-  /** For an alpha token: the alpha they were worth when the account got them. */
-  principalAlpha: bigint | null;
+  /**
+   * For an alpha token: the alpha the tokens are worth now. For a basket's token: the
+   * TAO they are worth.
+   */
+  worth: bigint | null;
+  /** What they were worth, in the same unit, when the account got them. */
+  principal: bigint | null;
 };
 
 export type Quote = {ok: true; amountOut: bigint} | {ok: false; reason: string};
@@ -48,7 +53,7 @@ export type Answer = {amount: bigint; refund: boolean; hash: string};
 export type Rails = {
   config: RailsConfig;
   spoke: JsonRpcProvider;
-  hub: JsonRpcProvider;
+  hub: Hub;
   portal: Contract;
   stable: Contract;
   hubRails: Contract;
@@ -63,7 +68,7 @@ export function openRails(config: RailsConfig): Rails | null {
   const spoke = new JsonRpcProvider(config.spoke.rpcUrl, config.spoke.chainId, {
     staticNetwork: true,
   });
-  const hub = new JsonRpcProvider(config.hub.rpcUrl, undefined, {staticNetwork: true});
+  const hub = openHub(config.hub.rpcUrl);
   return {
     config,
     spoke,
@@ -74,19 +79,26 @@ export function openRails(config: RailsConfig): Rails | null {
   };
 }
 
-/** Canonical TAO and the alpha token of every configured market that exists on the spoke. */
+/**
+ * Canonical TAO, the alpha token of every configured market and the token of every
+ * configured basket that exist on the spoke.
+ */
 export async function loadTokens(rails: Rails): Promise<Token[]> {
   const describe = async (kind: Token['kind'], netuid: number, address: string) => {
     const token = new Contract(address, ERC20_ABI, rails.spoke);
     const [symbol, name] = await Promise.all([token.symbol(), token.name()]);
     return {kind, netuid, address, symbol, name} satisfies Token;
   };
+  const existing = (kind: Token['kind'], id: number, address: string) =>
+    /^0x0+$/.test(address) ? null : describe(kind, id, address);
   const tao = describe('tao', 0, await rails.portal.tao());
-  const alphas = rails.config.markets.map(async (netuid) => {
-    const address: string = await rails.portal.alphaTokens(netuid);
-    return /^0x0+$/.test(address) ? null : describe('alpha', netuid, address);
-  });
-  const tokens = await Promise.all([tao, ...alphas]);
+  const alphas = rails.config.markets.map(async (netuid) =>
+    existing('alpha', netuid, await rails.portal.alphaTokens(netuid)),
+  );
+  const baskets = rails.config.baskets.map(async (basket) =>
+    existing('basket', basket, await rails.portal.basketTokens(basket)),
+  );
+  const tokens = await Promise.all([tao, ...alphas, ...baskets]);
   return tokens.filter((token): token is Token => token !== null);
 }
 
@@ -99,18 +111,27 @@ export async function loadHolding(rails: Rails, token: Token, account: string): 
     const balance: bigint = await new Contract(token.address, ERC20_ABI, rails.spoke).balanceOf(
       account,
     );
-    return {balance, worthAlpha: null, principalAlpha: null};
+    return {balance, worth: null, principal: null};
   }
-  const contract = new Contract(token.address, ALPHA_TOKEN_ABI, rails.spoke);
+  const contract = new Contract(token.address, INDEX_TOKEN_ABI, rails.spoke);
   const [balance, principal, reported, live] = await Promise.all([
     contract.balanceOf(account) as Promise<bigint>,
     contract.principalOf(account) as Promise<bigint>,
     contract.rate() as Promise<bigint>,
-    // The live rate is on Bittensor. The token's own is what the hub last reported.
-    (rails.hubRails.alphaRate(token.netuid) as Promise<bigint>).catch(() => ZERO),
+    // The live rate of an alpha token is on Bittensor. The token's own is what the hub
+    // last reported, and a basket's token has that one only.
+    token.kind === 'alpha'
+      ? (rails.hubRails.alphaRate(token.netuid) as Promise<bigint>).catch(() => ZERO)
+      : ZERO,
   ]);
   const rate = live > ZERO ? live : reported;
-  return {balance, worthAlpha: (balance * rate) / RATE_SCALE, principalAlpha: principal};
+  return {balance, worth: (balance * rate) / RATE_SCALE, principal};
+}
+
+/** The tUSD that an account on Bittensor holds, in the hub's 9 decimals. */
+export async function tusdBalance(rails: Rails, account: string): Promise<bigint> {
+  const value = await rails.hub.send('state_getStorage', [tusdBalanceKey(account)]);
+  return littleEndian(typeof value === 'string' ? value : null);
 }
 
 /**

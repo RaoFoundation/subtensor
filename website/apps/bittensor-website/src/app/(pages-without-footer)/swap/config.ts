@@ -2,9 +2,12 @@
  * Where the swap page finds the canonical rails: contract addresses and public RPC
  * endpoints. The page has no backend. Everything it shows, it reads from these chains.
  *
- * `mainnet` is the configuration that ships. `local` is the rig that
- * `just rails-up` starts: the rig writes its addresses into `.env.local`, and the build
- * reads them from there.
+ * `mainnet` is the configuration that ships. A build can be given another one:
+ *
+ * - `local`: the rig that `just rails-up` starts. The rig writes its addresses into
+ *   `.rails/page.env`, and `just rails-page` gives them to the build.
+ * - `test`: a test deployment on public chains that is not the canonical one, as the
+ *   pilot of `scripts/rails/pilot`. The page says on every view that it is a test.
  */
 
 export type Address = `0x${string}`;
@@ -19,10 +22,13 @@ export type Service = {
 };
 
 export type RailsConfig = {
-  mode: 'mainnet' | 'local';
+  mode: 'mainnet' | 'local' | 'test';
+  /** Test mode: what the page says about the deployment on every view. */
+  notice: string | null;
   /** The hub: Bittensor's EVM, read-only. */
   hub: {
     name: string;
+    /** An HTTP or a WebSocket endpoint of the hub's JSON-RPC. */
     rpcUrl: string;
     /** The id the hub knows this spoke's portal by. */
     bridge: number;
@@ -40,6 +46,8 @@ export type RailsConfig = {
   contracts: {vault: Address; portal: Address; stable: Address} | null;
   /** The subnets whose alpha token the page offers, in the order it shows them. */
   markets: number[];
+  /** The validator baskets whose token the page offers, by their ids. */
+  baskets: number[];
   services: Service[];
   /** Local mode only: a free mint of the test stablecoin, and an account that needs no wallet. */
   local: {faucet: boolean; testKey: `0x${string}` | null};
@@ -47,6 +55,7 @@ export type RailsConfig = {
 
 const mainnet: RailsConfig = {
   mode: 'mainnet',
+  notice: null,
   hub: {
     name: 'Bittensor',
     rpcUrl: 'https://lite.chain.opentensor.ai',
@@ -62,23 +71,27 @@ const mainnet: RailsConfig = {
   // Filled in when the portal and the vault are deployed on Base.
   contracts: null,
   markets: [],
+  baskets: [],
   services: [],
   local: {faucet: false, testKey: null},
 };
 
-/** The rig's configuration, as `scripts/rails/up.sh` wrote it, or `null`. */
-function localConfig(): RailsConfig | null {
-  const raw = process.env.NEXT_PUBLIC_RAILS_LOCAL;
+/** The configuration that the build was given for `mode`, or `null`. */
+function givenConfig(mode: 'local' | 'test'): RailsConfig | null {
+  const raw = process.env.NEXT_PUBLIC_RAILS_CONFIG;
   if (!raw) return null;
   try {
-    return {...(JSON.parse(raw) as RailsConfig), mode: 'local'};
+    const given = JSON.parse(raw) as Partial<RailsConfig>;
+    return {...mainnet, ...given, mode} as RailsConfig;
   } catch {
     return null;
   }
 }
 
+const given = process.env.NEXT_PUBLIC_RAILS_ENV;
+
 export const railsConfig: RailsConfig =
-  (process.env.NEXT_PUBLIC_RAILS_ENV === 'local' ? localConfig() : null) ?? mainnet;
+  (given === 'local' || given === 'test' ? givenConfig(given) : null) ?? mainnet;
 
 /** How long an order may wait on the hub before it is refunded, in seconds. */
 export const ORDER_TTL_SECONDS = 30 * 60;

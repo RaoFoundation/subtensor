@@ -6,14 +6,21 @@
 import {AbiCoder, ZeroAddress, zeroPadValue} from 'ethers';
 
 /** What an order pays with. */
-export type Source = {kind: 'stable'} | {kind: 'tao'} | {kind: 'alpha'; netuid: number};
+export type Source =
+  | {kind: 'stable'}
+  | {kind: 'tao'}
+  | {kind: 'alpha'; netuid: number}
+  | {kind: 'basket'; basket: number};
 
 /** What an order asks for. */
 export type Target =
   | {kind: 'stable'; to: string}
   | {kind: 'tao'; to: string}
   | {kind: 'alpha'; netuid: number; to: string}
-  | {kind: 'credits'; netuid: number; service: string; beneficiary: string};
+  | {kind: 'credits'; netuid: number; service: string; beneficiary: string}
+  /** tUSD at an account on Bittensor: 32 bytes, hex. */
+  | {kind: 'tusd'; account: string}
+  | {kind: 'basket'; basket: number; to: string};
 
 /** The `Wire.Destination` struct of the contracts. */
 export type Destination = {kind: number; netuid: number; recipient: string; beneficiary: string};
@@ -28,6 +35,8 @@ function sourceCode(source: Source): [number, number] {
       return [1, 0];
     case 'alpha':
       return [2, source.netuid];
+    case 'basket':
+      return [3, source.basket];
     default: {
       const unknown: never = source;
       throw new Error(`unknown source ${JSON.stringify(unknown)}`);
@@ -54,6 +63,15 @@ export function destinationOf(target: Target): Destination {
         netuid: target.netuid,
         recipient: target.service,
         beneficiary: target.beneficiary,
+      };
+    case 'tusd':
+      return {kind: 4, netuid: 0, recipient: target.account, beneficiary: ZeroAddress};
+    case 'basket':
+      return {
+        kind: 6,
+        netuid: target.basket,
+        recipient: zeroPadValue(target.to, 32),
+        beneficiary: ZeroAddress,
       };
     default: {
       const unknown: never = target;
@@ -136,6 +154,10 @@ export function explainRefusal(reason: string): string {
     EscrowCapExceeded: 'The bridge holds as much as it may for now. Try less, or later.',
     PriceUnavailable: 'Bittensor has no TAO price to count this order with yet. Try again later.',
     ServiceDoesNotExist: 'This service does not take credits.',
+    BasketUnknown: 'This basket has no token.',
+    BasketCapExceeded: 'This basket is at its cap for now.',
+    BasketFull: 'The validators of this basket hold as much as they may for now.',
+    BasketImpaired: 'This basket takes no order now: its validators are being set again.',
     TaoUsdPriceUnavailable: 'The TAO price feed is stale. Try again in a few minutes.',
     InsufficientLiquidity: 'The subnet pool cannot fill this amount.',
   };

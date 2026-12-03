@@ -32,6 +32,22 @@
   box-sizing: border-box;
 }
 
+/* ------------------------------------------------------------------ notice */
+
+/* What a test deployment says about itself: above everything, and hard to miss. */
+.notice {
+  width: 100%;
+  max-width: 34rem;
+  margin: 0 0 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--bad);
+  color: var(--bad);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+}
+
 /* ------------------------------------------------------------------ intro */
 
 .intro {
@@ -351,6 +367,29 @@
 
 .select:hover {
   border-color: var(--line);
+}
+
+/* An address on Bittensor: long, and in one type size so that it can be compared. */
+.address {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: var(--background-default, #fff);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.address:hover,
+.address:focus {
+  border-color: var(--line);
+  outline: 0;
+}
+
+.address[aria-invalid='true'] {
+  border-color: var(--bad);
 }
 
 .amount {

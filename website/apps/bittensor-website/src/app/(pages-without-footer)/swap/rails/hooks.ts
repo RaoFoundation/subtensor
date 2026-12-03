@@ -10,6 +10,7 @@ import {
   quote,
   stableBalance,
   stableOwed,
+  tusdBalance,
   type Answer,
   type Holding,
   type OrderStatus,
@@ -105,6 +106,40 @@ export function usePortfolio(rails: Rails | null, account: string | null, tokens
   return {stable, owed, holdings, credits, refresh} satisfies Portfolio;
 }
 
+/**
+ * The tUSD at an account on Bittensor (32 bytes, hex), or `null` while it is not known.
+ * It is read again when `refresh` changes.
+ */
+export function useTusdBalance(
+  rails: Rails | null,
+  account: string | null,
+  refresh: unknown,
+): bigint | null {
+  const [balance, setBalance] = useState<bigint | null>(null);
+  useEffect(() => {
+    if (!rails || !account) {
+      setBalance(null);
+      return;
+    }
+    let cancelled = false;
+    tusdBalance(rails, account)
+      .then((held) => !cancelled && setBalance(held))
+      .catch(() => undefined);
+    const timer = setInterval(
+      () =>
+        tusdBalance(rails, account)
+          .then((held) => !cancelled && setBalance(held))
+          .catch(() => undefined),
+      REFRESH_MS,
+    );
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [rails, account, refresh]);
+  return balance;
+}
+
 export type QuoteState =
   | {state: 'idle'}
   | {state: 'loading'}
@@ -157,8 +192,11 @@ export function useQuote(
 /** Where an order is on its way. */
 export type OrderProgress = {
   sent: Sent;
-  /** Whether a settled order pays something out on the spoke. Credits do not. */
-  paysOut: boolean;
+  /**
+   * What a settled order leaves on Bittensor and does not pay out on the spoke: "credits"
+   * or "tUSD". `null` for an order that ends with a payment on the spoke.
+   */
+  stays: string | null;
   status: OrderStatus;
   /** What the hub delivered, once it settled the order. */
   amountOut: bigint | null;
@@ -174,10 +212,10 @@ export function useOrder(rails: Rails | null, onFinished: () => void) {
   const finished = useRef(onFinished);
   finished.current = onFinished;
 
-  const track = useCallback((sent: Sent, paysOut: boolean) => {
+  const track = useCallback((sent: Sent, stays: string | null) => {
     setProgress({
       sent,
-      paysOut,
+      stays,
       status: 'pending',
       amountOut: null,
       answer: null,
@@ -202,7 +240,7 @@ export function useOrder(rails: Rails | null, onFinished: () => void) {
       if (current.status === 'pending') return;
       // A settled order that pays out, and a refund, both end with a payment on the spoke.
       const awaitsPayment =
-        current.status === 'refunded' || (current.status === 'settled' && progress?.paysOut);
+        current.status === 'refunded' || (current.status === 'settled' && !progress?.stays);
       const answer = awaitsPayment
         ? await findAnswer(rails, nonce, progress?.sent.block ?? 0)
         : null;

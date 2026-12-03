@@ -473,6 +473,7 @@ def write_manifest(hub: dict, addresses: dict, subnets: list[dict], basket: dict
         },
         "contracts": {key: addresses[key] for key in ("vault", "portal", "stable")},
         "markets": [subnet["netuid"] for subnet in subnets],
+        "baskets": [basket["basket"]],
         "services": [
             {
                 "netuid": subnet["netuid"],
@@ -486,7 +487,7 @@ def write_manifest(hub: dict, addresses: dict, subnets: list[dict], basket: dict
     PAGE_ENV.write_text(
         "# Written by scripts/rails/setup.py: the swap page against the local rig.\n"
         "NEXT_PUBLIC_RAILS_ENV=local\n"
-        f"NEXT_PUBLIC_RAILS_LOCAL='{json.dumps(page, separators=(',', ':'))}'\n"
+        f"NEXT_PUBLIC_RAILS_CONFIG='{json.dumps(page, separators=(',', ':'))}'\n"
     )
     print(f"[rails] wrote {MANIFEST} and {PAGE_ENV}")
 
