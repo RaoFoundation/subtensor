@@ -1007,11 +1007,14 @@ async def a_validator_basket(rig: Rig) -> None:
     )
 
     # Anyone claims what the stake earned at a validator. It is staked there, and counts
-    # for the tokens over one basket period.
+    # for the tokens over one basket period. The hub takes no harvest that brings less
+    # than its least: so soon after the purchase a claim brings nothing, or too little.
     alice = dev_wallet()
     for validator in rig.basket["validators"]:
         call = bt.calls.Rails.harvest_basket(basket=basket, validator=validator["validator"])
-        await submit(chain, call, alice)
+        result = await chain.submit_call(call, alice)
+        too_small = result.error is not None and result.error.name == "HarvestTooSmall"
+        assert result.success or too_small, result.message
     assert sum(await stakes()) >= sum(staked)
 
     # Half of the tokens for the stablecoin: the TAO is unstaked from every validator and
