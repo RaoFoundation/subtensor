@@ -10,7 +10,6 @@ import contextlib
 import dataclasses
 import errno
 import hashlib
-import inspect
 import io
 import json
 import os
@@ -23,7 +22,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,8 +53,6 @@ def wallet_hotkey() -> str:
 DOC_URL = "https://svc.example/services.json"
 SPEC_URL = "https://svc.example/api/openapi.json"
 BALANCE_URL = "https://svc.example/balance"
-KEYS_URL = "https://svc.example/gamma/keys"
-ISSUED_KEY = {"key_id": "key.1", "api_key": "example-token", "name": "ci", "expires_at": None}
 BTAUTH = {"type": "apiKey", "in": "header", "name": "X-Bittensor-Signature"}
 
 
@@ -2108,130 +2104,6 @@ class TestBalance:
             asyncio.run(service.balance(BOB_HOT))
 
 
-class TestKeys:
-    def test_signed_lifecycle_uses_the_document_without_reading_openapi(self, web):
-        web.pages[DOC_URL]["payments"][0]["keys"] = "/gamma/keys/"
-        web.pages[SPEC_URL] = None
-        with pytest.raises(ServiceError, match="OpenAPI"):
-            load()
-        web.sent.clear()
-        client = Client("finney", substrate=chain({ALICE_HOT: DOC_URL}))
-        service = asyncio.run(services.load_document(client, 1))
-        keys = service.keys
-        signer = Keypair.create_from_uri("//Bob//hot")
-        created = Response(201, {}, json.dumps(ISSUED_KEY).encode())
-        listed = {k: v for k, v in ISSUED_KEY.items() if k != "api_key"}
-        listed["created_at"] = "2026-12-03T00:00:00Z"
-        web.pages[KEYS_URL + "/"] = created
-        web.pages[KEYS_URL + "/key.1"] = Response(204, {}, b"")
-        assert asyncio.run(keys.create(signer=signer, name="ci")) == ISSUED_KEY
-        web.pages[KEYS_URL + "/"] = {"keys": [listed]}
-        assert asyncio.run(keys.list(signer=signer)) == {"keys": [listed]}
-        assert asyncio.run(keys.revoke("key.1", signer=signer)) is None
-        assert [(method, url, data) for method, url, _, data in web.sent] == [
-            ("GET", DOC_URL, b""),
-            ("POST", KEYS_URL + "/", b'{"name":"ci"}'),
-            ("GET", KEYS_URL + "/", b""),
-            ("DELETE", KEYS_URL + "/key.1", b""),
-        ]
-        assert all(
-            caller(sent, service).hotkey_ss58 == signer.ss58_address for sent in web.sent[1:]
-        )
-        assert all("Authorization" not in headers for _, _, headers, _ in web.sent)
-        assert all(
-            headers["Cache-Control"] == "no-cache, no-store" for _, _, headers, _ in web.sent[1:]
-        )
-        for key_id in ("..", "a/b", "%2e", "a#b"):
-            with pytest.raises(ServiceError, match="invalid API key id"):
-                asyncio.run(keys.revoke(key_id, signer=signer))
-        assert len(web.sent) == 4
-
-    def test_key_discovery_is_optional_and_only_published_urls_may_sign(self, web, key):
-        service = load()
-        assert dict(inspect.getmembers(service))["keys"]
-        with pytest.raises(ServiceError, match="does not offer API keys"):
-            asyncio.run(service.keys.list(signer=key))
-        web.pages[DOC_URL]["payments"][0]["keys"] = "http://127.0.0.1/keys"
-        service = load()
-        with pytest.raises(ServiceError, match="public host"):
-            asyncio.run(service.keys.list(signer=key))
-        web.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        service = asyncio.run(services.load_url(DOC_URL))
-        with pytest.raises(ServiceError, match="read by its url"):
-            asyncio.run(service.keys.list(signer=key))
-        assert not [url for _, url, _, _ in web.sent if url == KEYS_URL]
-
-    @pytest.mark.parametrize("status", [200, 307, 402, 409])
-    def test_key_errors_keep_response_bodies_out_of_diagnostics(self, web, status):
-        web.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        web.pages[KEYS_URL] = Response(
-            status, {"content-type": "application/json"}, b'{"error":"private-token"}'
-        )
-        with pytest.raises(ServiceError, match=f"HTTP {status}") as error:
-            asyncio.run(load().keys.create(signer=Keypair.create_from_uri("//Bob//hot")))
-        assert error.value.status == status
-        assert "private-token" not in str(error.value)
-        if status == 200:
-            assert "(expected 201). List your API keys" in str(error.value)
-
-    def test_key_list_returns_only_metadata_and_rejects_duplicate_ids(self, web, key):
-        web.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        keys = load().keys
-        row = {
-            "key_id": "k1",
-            "name": None,
-            "created_at": "2026-12-03T00:00:00Z",
-            "expires_at": None,
-        }
-        listed = {**row, "extension": {"credential": "test-only"}}
-        web.pages[KEYS_URL] = {"keys": [listed], "internal": {"metadata": "test-only"}}
-        assert asyncio.run(keys.list(signer=key)) == {"keys": [row]}
-        for invalid in ([listed, row], [{**row, "created_at": None}]):
-            web.pages[KEYS_URL] = {"keys": invalid}
-            with pytest.raises(ServiceError, match="invalid API key list"):
-                asyncio.run(keys.list(signer=key))
-
-    def test_key_create_validates_metadata_before_signing(self, web, key):
-        web.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        keys = load().keys
-        for kwargs in (
-            {"name": 8},
-            {"name": "\ud800"},
-            {"expires_at": "tomorrow"},
-            {"expires_at": "2000-01-01T00:00:00Z"},
-        ):
-            with pytest.raises(ServiceError) as error:
-                asyncio.run(keys.create(signer=key, **kwargs))
-            assert error.value.code == "invalid_argument"
-        assert not [url for _, url, _, _ in web.sent if url == KEYS_URL]
-
-    def test_key_create_redacts_transport_details_and_gives_recovery(self, web, key, monkeypatch):
-        web.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        keys = load().keys
-
-        def incomplete(*args, **kwargs):
-            raise ServiceError("transport detail", code="unreachable")
-
-        monkeypatch.setattr(services, "_send", incomplete)
-        with pytest.raises(ServiceError, match="List your API keys before retrying") as error:
-            asyncio.run(keys.create(signer=key))
-        assert error.value.code == "unreachable"
-        assert "transport detail" not in str(error.value)
-
-    def test_key_create_rejects_a_non_bearer_token(self, web, key):
-        web.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        value = {**ISSUED_KEY, "api_key": "example:token"}
-        web.pages[KEYS_URL] = Response(201, {}, json.dumps(value).encode())
-        with pytest.raises(ServiceError, match="invalid API key record") as error:
-            asyncio.run(load().keys.create(signer=key))
-        assert value["api_key"] not in str(error.value)
-
-    def test_a_bearer_alternative_keeps_hotkey_access(self, web):
-        web.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        web.pages[SPEC_URL]["paths"]["/jobs"]["post"]["security"] = [{"btauth": []}, {"key": []}]
-        assert load().operation("createJob").auth == "hotkey"
-
-
 class TestTransport:
     def request(self, signed: bool) -> urllib.request.Request:
         headers = {http_auth.HEADER_SIGNATURE: "0x00"} if signed else {}
@@ -2500,172 +2372,57 @@ def cli(request, monkeypatch, web) -> FakeWeb:
 
 
 class TestCli:
-    def test_key_lifetime_starts_after_discovery_and_unlock(self, cli, monkeypatch):
-        from bittensor.cli.commands import services as commands
+    def test_key_aliases_use_the_signed_operations_inputs_and_response(self, cli):
+        keys = {"create": "createJob", "list": "listJobs", "revoke": "getJob"}
+        cli.pages[DOC_URL]["payments"][0]["keys"] = keys
+        cli.pages[SPEC_URL]["paths"]["/jobs"]["post"]["security"] = [{}, {"btauth": []}]
+        issued = {"accessKeyId": "example-id", "secret": "example-secret"}
+        cli.pages["https://svc.example/api/v1/jobs"] = issued
+        cli.pages["https://svc.example/api/v1/jobs/one"] = {"revoked": True}
 
-        class Clock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                second = 30 if cli.sent else 0
-                return datetime(2099, 1, 1, 0, 0, second, 500000, timezone.utc)
-
-        monkeypatch.setattr(commands, "datetime", Clock)
-        cli.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        cli.pages[KEYS_URL] = lambda _: Response(
-            201, {}, json.dumps({**ISSUED_KEY, **json.loads(cli.sent[-1][3])}).encode()
-        )
-        args = ["service", "key"]
-        for command in ("revoke", "rotate"):
-            result = invoke(*args, command, "--netuid", "1", "a/b")
-            assert result.exit_code == 2 and not cli.sent
-        result = invoke("--json", *args, "create", "--netuid", "1", "--expires", "1s")
-        assert result.exit_code == 0, result.output
-        assert json.loads(cli.sent[-1][3]) == {"expires_at": "2099-01-01T00:00:31.500000Z"}
-
-    def test_key_commands_only_need_the_services_document(self, cli):
-        cli.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        cli.pages[SPEC_URL] = None
-        replacement = {**ISSUED_KEY, "key_id": "key.2", "api_key": "replacement-token"}
-        issued = iter((ISSUED_KEY, replacement))
-        metadata = {k: v for k, v in ISSUED_KEY.items() if k != "api_key"}
-        listing = {"keys": [{**metadata, "created_at": "2026-12-03T00:00:00Z"}]}
-        cli.pages[KEYS_URL] = lambda _: (
-            Response(201, {}, json.dumps(next(issued)).encode())
-            if cli.sent[-1][0] == "POST"
-            else listing
-        )
-        cli.pages[KEYS_URL + "/key.1"] = Response(204, {}, b"")
-        cli.pages[KEYS_URL + "/key.2"] = Response(204, {}, b"")
-        commands = [
-            ("create", (), ISSUED_KEY),
-            ("list", (), listing),
-            ("rotate", ("key.1",), replacement),
-            ("revoke", ("key.2",), None),
-        ]
-        for verb, args, _ in commands:
-            result = invoke("--json", "--dry-run", "service", "key", verb, "--netuid", "1", *args)
-            assert result.exit_code == 2 and not cli.sent, result.output
-            assert "--dry-run cannot be used" in result.stderr
-        for verb, args, expected in commands:
-            result = invoke("--json", "service", "key", verb, "--netuid", "1", *args)
+        def run(*args):
+            result = invoke("--json", "service", "key", "--netuid", "1", *args)
             assert result.exit_code == 0, result.output
-            assert (json.loads(result.stdout) if result.stdout else None) == expected
-        assert [(method, url) for method, url, _, _ in cli.sent if url != DOC_URL] == [
-            ("POST", KEYS_URL),
-            ("GET", KEYS_URL),
-            ("GET", KEYS_URL),
-            ("POST", KEYS_URL),
-            ("DELETE", KEYS_URL + "/key.1"),
-            ("DELETE", KEYS_URL + "/key.2"),
-        ]
+            return json.loads(result.stdout)
 
-    def test_key_create_with_ignored_expiry_reports_the_id(self, cli):
-        cli.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        cli.pages[KEYS_URL] = Response(201, {}, json.dumps(ISSUED_KEY).encode())
-        args = ("service", "key", "create", "--netuid", "1", "--expires", "1h")
-        result = invoke("--json", *args)
-        assert result.exit_code == 1
-        assert json.loads(result.stdout) == ISSUED_KEY
-        assert json.loads(result.stderr)["code"] == "expiry"
-        assert ISSUED_KEY["key_id"] in result.stderr
-        assert ISSUED_KEY["api_key"] not in result.stderr
+        shown = invoke("--json", "service", "show", "--netuid", "1", "--schemas")
+        assert json.loads(shown.stdout)["keys"] == keys
+        assert run("--help") == keys
+        help = run("create", "--help")
+        assert (help["id"], help["auth"]) == ("createJob", "hotkey")
+        assert run("create", "--model", "ci", "--dry-run")["signs"]
+        refused = invoke("service", "key", "create", "--netuid", "1", "--model", "ci", "--unsigned")
+        assert refused.exit_code == 2
+        assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
+        assert run("create", "--model", "ci")["body"] == issued
+        assert json.loads(cli.sent[-1][3]) == {"model": "ci"}
+        assert caller(cli.sent[-1], load()).hotkey_ss58 == wallet_hotkey()
+        assert run("list")["body"] == issued
+        assert run("revoke", "--id", "one")["body"] == {"revoked": True}
+        cli.pages[DOC_URL]["payments"][0]["keys"] = {"create": "createJob"}
+        assert run() == {"create": "createJob"}
 
     @pytest.mark.parametrize(
-        ("expiry", "replacement_expiry", "revoke_status"),
+        "pointer,action",
         [
-            (None, None, 204),
-            (None, None, 503),
-            ("2099-12-10T00:00:00Z", None, None),
-            ("2099-12-10T00:00:00Z", "2099-12-10T00:00:00.000+00:00", 204),
+            (None, "create"),
+            ("https://svc.example/keys", "create"),
+            ({"list": "listJobs"}, "list"),
+            ({"create": "createJob"}, "revoke"),
+            ({"create": "listModels"}, "create"),  # unsigned
+            ({"create": "admin"}, "create"),  # another credential
+            ({"create": "create-job"}, "create"),  # CLI spelling
+            ({"create": "GET /unnamed"}, "create"),  # synthesized id
+            ({"create": ["createJob"]}, "create"),
+            ({"create": "listJobs"}, "create"),  # ambiguous across paths
         ],
     )
-    def test_key_rotation_preserves_the_replacement(
-        self, cli, expiry, replacement_expiry, revoke_status
-    ):
-        cli.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        old = {
-            "key_id": "old",
-            "name": "ci",
-            "created_at": "2026-12-03T00:00:00Z",
-            "expires_at": expiry,
-        }
-        replacement = {**ISSUED_KEY, "expires_at": replacement_expiry}
-        cli.pages[KEYS_URL] = lambda headers: (
-            Response(201, {}, json.dumps(replacement).encode())
-            if "Content-Type" in headers
-            else {"keys": [old]}
-        )
-        if revoke_status is not None:
-            cli.pages[KEYS_URL + "/old"] = Response(revoke_status, {}, b"")
-        result = invoke("--json", "service", "key", "rotate", "--netuid", "1", "old")
-        assert result.exit_code == (0 if revoke_status == 204 else 1), result.output
-        assert json.loads(result.stdout) == replacement
-        if revoke_status == 503:
-            assert "Could not confirm revocation of old" in result.stderr
-            assert ISSUED_KEY["api_key"] not in result.stderr
-        elif revoke_status is None:
-            assert "unexpected expiry" in result.stderr
-            assert json.loads(cli.sent[2][3])["expires_at"] == expiry
-        expected = [("GET", DOC_URL), ("GET", KEYS_URL), ("POST", KEYS_URL)]
-        if revoke_status is not None:
-            expected.append(("DELETE", KEYS_URL + "/old"))
-        assert [(method, url) for method, url, _, _ in cli.sent] == expected
-
-    def test_key_rotation_keeps_the_old_key_if_stdout_fails(self, cli, monkeypatch):
-        from bittensor.cli.commands import services as commands
-
-        cli.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        old = {
-            "key_id": "old",
-            "name": None,
-            "created_at": "2026-12-03T00:00:00Z",
-            "expires_at": None,
-        }
-        cli.pages[KEYS_URL] = lambda _: (
-            Response(201, {}, json.dumps(ISSUED_KEY).encode())
-            if cli.sent[-1][0] == "POST"
-            else {"keys": [old]}
-        )
-        echo = commands.typer.echo
-
-        def write(value=None, *args, **kwargs):
-            if isinstance(value, str) and ISSUED_KEY["api_key"] in value:
-                raise BrokenPipeError
-            return echo(value, *args, **kwargs)
-
-        monkeypatch.setattr(commands.typer, "echo", write)
-        result = invoke("--json", "service", "key", "rotate", "--netuid", "1", "old")
-        assert result.exit_code == 1
-        assert json.loads(result.stderr)["code"] == "output"
-        assert ISSUED_KEY["key_id"] in result.stderr and ISSUED_KEY["api_key"] not in result.stderr
-        assert [request[0] for request in cli.sent] == ["GET", "GET", "POST"]
-
-    def test_key_output_stays_on_stdout_during_a_live_spinner(self):
-        from rich.console import Console
-
-        from bittensor.cli.commands.services import _show_key
-        from bittensor.cli.output import Output
-
-        with (
-            contextlib.redirect_stdout(io.StringIO()) as stdout,
-            contextlib.redirect_stderr(io.StringIO()) as stderr,
-        ):
-            output = Output()
-            output._err = Console(file=stderr, force_terminal=True)
-            with output.activity("rotating…"):
-                _show_key(SimpleNamespace(output=output), {**ISSUED_KEY, "name": "first\nsecond"})
-        assert stdout.getvalue().count(ISSUED_KEY["api_key"]) == 1
-        assert ISSUED_KEY["api_key"] not in stderr.getvalue()
-
-    def test_key_json_output_handles_a_non_utf8_stdout(self):
-        from bittensor.cli.commands.services import _show_key
-        from bittensor.cli.output import Output
-
-        record = {**ISSUED_KEY, "name": "한글"}
-        buffer = io.BytesIO()
-        with contextlib.redirect_stdout(io.TextIOWrapper(buffer, encoding="ascii")):
-            _show_key(SimpleNamespace(output=Output(json_mode=True)), record)
-            assert json.loads(buffer.getvalue()) == record
+    def test_unavailable_key_actions_do_not_send(self, cli, pointer, action):
+        cli.pages[DOC_URL]["payments"][0]["keys"] = pointer
+        cli.pages[SPEC_URL]["paths"]["/another"] = {"get": {"operationId": "listJobs"}}
+        result = invoke("--json", "service", "key", action, "--netuid", "1")
+        assert result.exit_code == 2 and "signed key operation" in result.stderr
+        assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
 
     def test_show_reads_a_document_by_its_url_without_the_chain(self, web, monkeypatch, request):
         from bittensor.cli import context as cli_context

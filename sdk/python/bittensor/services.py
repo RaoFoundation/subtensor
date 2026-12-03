@@ -72,7 +72,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import IO, Any, Callable, Iterable, Mapping, Optional, TypeVar
 
 from . import http_auth
@@ -276,6 +275,7 @@ class Operation:
     # json, form (urlencoded), multipart, or raw: bytes or text as they are
     body_kind: str = field(default="json", repr=False)
     spec: _Spec = field(default_factory=_Spec, repr=False, compare=False)
+    _operation_id: str = field(default="", repr=False, compare=False)  # before name collisions
 
     def prepare(self, inputs: Optional[Mapping[str, Any]] = None, *, body: Any = _NOT_GIVEN):
         """Construct the unsigned request without network or wallet access.
@@ -423,7 +423,6 @@ class ServiceDocument:
     document: Mapping[str, Any] = field(repr=False)
     local: bool = field(default=False, repr=False)
     owner: Optional[bool] = field(default=None, repr=False)
-    _keys_endpoint: Any = field(default=None, repr=False, compare=False)
 
     @property
     def signable(self) -> bool:
@@ -440,11 +439,6 @@ class ServiceDocument:
                 "signed requests require a published service or a local document and endpoint",
                 code="invalid_argument",
             )
-
-    @property
-    def keys(self) -> _ServiceKeys:
-        """Manage the signing hotkey's API keys, if the service advertises them."""
-        return _ServiceKeys(self)
 
     async def balance(self, hotkey_ss58: Optional[str] = None, *, signer: Any = None) -> dict:
         """The hotkey's balance at the service, as its ``balance`` url answers it.
@@ -492,188 +486,6 @@ class ServiceDocument:
 
 
 @dataclass(frozen=True)
-class _ServiceKeys:
-    """API keys issued by a service against one hotkey's gamma balance."""
-
-    _service: ServiceDocument = field(repr=False)
-
-    @functools.cached_property
-    def _url(self) -> str:
-        service = self._service
-        endpoint = service._keys_endpoint
-        if endpoint is None:
-            raise ServiceError(f"{service.name} does not offer API keys", code="not_found")
-        if not isinstance(endpoint, str) or not endpoint or re.search(r"[^!-~]|[?#\\]", endpoint):
-            raise ServiceError("the keys url must be a collection url without a query or fragment")
-        try:
-            url = _checked_url(
-                urllib.parse.urljoin(service.document_url, endpoint), "the keys", service.local
-            )
-        except (ServiceError, ValueError):
-            raise ServiceError("the keys url must be a plain HTTPS url to a public host") from None
-        if urllib.parse.urlsplit(url).scheme != "https" and not _is_local(url):
-            raise ServiceError("the keys url must use HTTPS outside loopback")
-        service._check_signable(url)
-        return url
-
-    async def create(
-        self, *, signer: Any, name: Optional[str] = None, expires_at: Optional[str] = None
-    ) -> dict:
-        """Issue a key. The response is the only time its secret is returned."""
-        if name is not None and not isinstance(name, str):
-            raise ServiceError("the key name must be text", code="invalid_argument")
-        if expires_at is not None:
-            expiry = _key_time(expires_at)
-            if expiry is None or expiry <= datetime.now(timezone.utc):
-                raise ServiceError(
-                    "key expiry must be a future UTC timestamp", code="invalid_argument"
-                )
-        fields = {k: v for k, v in (("name", name), ("expires_at", expires_at)) if v is not None}
-        url = self._url
-        try:
-            record = await self._request("POST", url, 201, signer, fields)
-            token = record.get("api_key")
-            if not (
-                _key_record(record)
-                and isinstance(token, str)
-                and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token)
-            ):
-                raise ServiceError("the service returned an invalid API key record")
-        except ServiceError as error:
-            if error.code == "invalid_argument" or (
-                error.status is not None and 400 <= error.status < 500
-            ):
-                raise
-            raise ServiceError(
-                f"{error}. List your API keys before retrying creation",
-                status=error.status,
-                code=error.code,
-            ) from None
-        return {name: record[name] for name in ("key_id", "api_key", "name", "expires_at")}
-
-    async def list(self, *, signer: Any) -> dict:
-        """List the signing hotkey's keys, without their secrets."""
-        record = await self._request("GET", self._url, 200, signer)
-        keys = record.get("keys")
-        if not isinstance(keys, list):
-            raise ServiceError("the service returned an invalid API key list")
-        listed = {}
-        for key in keys:
-            if (
-                not _key_record(key)
-                or _key_time(key.get("created_at")) is None
-                or key["key_id"] in listed
-            ):
-                raise ServiceError("the service returned an invalid API key list")
-            listed[key["key_id"]] = {
-                name: key[name] for name in ("key_id", "name", "created_at", "expires_at")
-            }
-        return {"keys": list(listed.values())}
-
-    async def revoke(self, key_id: str, *, signer: Any) -> None:
-        """Revoke a key that belongs to the signing hotkey."""
-        if not _key_id(key_id):
-            raise ServiceError("invalid API key id", code="invalid_argument")
-        await self._request("DELETE", f"{self._url.removesuffix('/')}/{key_id}", 204, signer)
-
-    async def _request(
-        self, method: str, url: str, status: int, signer: Any, body: Optional[dict] = None
-    ) -> dict:
-        if signer is None:
-            raise ServiceError(
-                "API key management requires a hotkey signer", code="invalid_argument"
-            )
-        service = self._service
-        split = urllib.parse.urlsplit(url)
-        try:
-            data = _json_text(body).encode() if body else b""
-        except UnicodeEncodeError:
-            raise ServiceError(
-                "API key metadata must be UTF-8 text", code="invalid_argument"
-            ) from None
-
-        def send() -> Response:
-            headers = {
-                "User-Agent": _USER_AGENT,
-                "Accept": _JSON,
-                "Cache-Control": "no-cache, no-store",
-            }
-            if data:
-                headers["Content-Type"] = _JSON
-            headers.update(
-                http_auth.sign(
-                    signer,
-                    method=method,
-                    path=split.path or "/",
-                    body=data,
-                    receiver_ss58=service.hotkey,
-                )
-            )
-            return _send(
-                method, url, headers, data, service.local, MAX_DOCUMENT_BYTES, FETCH_TIMEOUT
-            )
-
-        try:
-            response = await _threaded(send)
-        except ServiceError as error:
-            # A malformed HTTP reply can carry its raw status line in a transport exception.
-            raise ServiceError(
-                f"API keys endpoint request failed ({error.code})",
-                status=error.status,
-                code=error.code,
-            ) from None
-        if response.status != status:
-            # An error may echo credentials. Only successful creation returns a secret.
-            reason = {
-                402: "insufficient_balance",
-                404: "not_found",
-                409: "too_many_keys",
-            }.get(response.status)
-            message = f"HTTP {response.status}" + (f": {reason}" if reason else "")
-            if response.ok:
-                message = f"unexpected {message} (expected {status})"
-            raise ServiceError(message, status=response.status, code="http")
-        return {} if status == 204 else _json_object(response, url, "the API keys endpoint")
-
-
-def _key_id(value: Any) -> bool:
-    return (
-        isinstance(value, str)
-        and value not in (".", "..")
-        and re.fullmatch(r"[A-Za-z0-9._~-]+", value) is not None
-    )
-
-
-def _key_record(record: Any) -> bool:
-    return (
-        isinstance(record, dict)
-        and _key_id(record.get("key_id"))
-        and "name" in record
-        and (record["name"] is None or isinstance(record["name"], str))
-        and "expires_at" in record
-        and (record["expires_at"] is None or _key_time(record["expires_at"]) is not None)
-    )
-
-
-def _key_time(value: Any) -> Optional[datetime]:
-    """Parse the wire's UTC timestamps with the same precision on every supported Python."""
-    if not isinstance(value, str):
-        return None
-    match = re.fullmatch(
-        r"([0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2})"
-        r"(?:\.([0-9]{1,6}))?(?:[Zz]|\+00:00)",
-        value,
-    )
-    if match is not None:
-        fraction = (match[2] or "").ljust(6, "0")
-        try:
-            return datetime.fromisoformat(f"{match[1]}.{fraction}+00:00")
-        except ValueError:
-            pass
-    return None
-
-
-@dataclass(frozen=True)
 class Service(ServiceDocument):
     """A published service with the operations its API specs offer or skip."""
 
@@ -681,6 +493,27 @@ class Service(ServiceDocument):
     tags: Mapping[str, str] = field(default_factory=dict, repr=False)
     skipped: tuple[Skipped, ...] = field(default=(), repr=False)
     spec_urls: tuple[str, ...] = field(default=(), repr=False)  # every spec it offers from
+
+    @property
+    def key_operations(self) -> dict[str, Operation]:
+        """The signed key operations the service names by OpenAPI operationId."""
+        keys = _gamma_payment(self.document).get("keys")
+        if not isinstance(keys, dict):
+            return {}
+        found = {}
+        for action in ("create", "list", "revoke"):
+            name = keys.get(action)
+            if not isinstance(name, str) or not name:
+                continue
+            matches = [op for op in self.operations.values() if op._operation_id == name]
+            label = _line(name)
+            if (
+                len(matches) == 1
+                and matches[0].auth != "open"
+                and not any(skip.id == label for skip in self.skipped)
+            ):
+                found[action] = matches[0]
+        return found if "create" in found else {}
 
     def operation(self, name: str) -> Operation:
         """An operation by its id, its command name (``rent-by-spec``) or its tool name."""
@@ -1156,7 +989,11 @@ def _document(
         document = _json_object(response, url, "the services document")
         document_url = response.url or url
         netuid, hotkey = _publisher(document, url, netuid, hotkey)
-        payment = _gamma_payment(document, document_url)
+        payment = _gamma_payment(document)
+        if not payment:
+            raise ServiceError(
+                f"the document at {document_url} has no gamma payment signed with btauth/1"
+            )
         balance = payment.get("balance")
         if not isinstance(balance, str) or not balance:
             raise ServiceError(f"the gamma payment in {document_url} has no balance url")
@@ -1173,7 +1010,6 @@ def _document(
         document_url=document_url,
         document=document,
         local=local,
-        _keys_endpoint=payment.get("keys"),
     )
 
 
@@ -1214,7 +1050,7 @@ def _publisher(
     raise _Unlisted(problem) if which else ServiceError(problem)
 
 
-def _gamma_payment(document: Mapping[str, Any], url: str) -> dict:
+def _gamma_payment(document: Mapping[str, Any]) -> dict:
     payments = document.get("payments")
     for payment in payments if isinstance(payments, list) else []:
         if (
@@ -1223,7 +1059,7 @@ def _gamma_payment(document: Mapping[str, Any], url: str) -> dict:
             and payment.get("signature") == http_auth.PROTOCOL
         ):
             return payment
-    raise ServiceError(f"the document at {url} has no gamma payment signed with btauth/1")
+    return {}
 
 
 def _spec_urls(document: Mapping[str, Any], url: str) -> list[str]:
@@ -1345,8 +1181,9 @@ def _operations(
                     + _node_cost(path, op_id, op.get("summary"), op.get("description")),
                 )
                 name = f"{method.upper()} {path}"
-                op_id = op_id.strip() if isinstance(op_id, str) and _kebab(op_id) else name
-                given = "" if op_id == name else _line(op_id)
+                published_id = op_id if isinstance(op_id, str) else ""
+                op_id = published_id.strip() if _kebab(published_id) else name
+                given = _line(published_id) if published_id else ""
                 skip = functools.partial(Skipped, method.upper(), _line(path), given)
                 try:
                     if not path.startswith("/") or "?" in path or "#" in path:
@@ -1410,6 +1247,7 @@ def _operations(
                         continue
                 operation = Operation(
                     id=op_id,
+                    _operation_id=published_id,
                     method=method.upper(),
                     path=path,
                     auth=auth,
