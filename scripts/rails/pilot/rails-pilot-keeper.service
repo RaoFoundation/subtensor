@@ -1,0 +1,23 @@
+# The keeper of the rails pilot: it hands the hub's messages for Base to the transport
+# (keeper.py). `pilot.sh up` installs this unit, with the user and the paths of the
+# machine in the place of the ones here.
+
+[Unit]
+Description=Keeper of the rails pilot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=const
+WorkingDirectory=/home/const/subtensor
+# The pilot's directory of state: the keeper's key is there, in a file that only this
+# user can read.
+Environment=PILOT_HOME=/home/const/rails-pilot
+ExecStart=/home/const/subtensor/scripts/rails/pilot/pilot.sh keeper
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

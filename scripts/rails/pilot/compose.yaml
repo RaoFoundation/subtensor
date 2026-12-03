@@ -1,0 +1,145 @@
+# The transport's agents of the pilot, in containers:
+#
+# - Four bridge signers (Hyperlane validators). A signer signs what a chain's Mailbox
+#   sent, once the block is final enough: on the hub when GRANDPA has finalized it, on
+#   Base when ten blocks are on top of it. It runs one process for each chain that it
+#   attests, and both sign with the signer's one key. A message passes with the
+#   signatures of three of the four.
+# - One relayer. It delivers a message to the other chain when enough signers have signed
+#   it, and it asks no payment for a message: the protocol pays its gas. It carries only
+#   the messages between the pilot's gateway and its portal.
+#
+# In production each signer is the sidecar of one validator node of the hub, on that
+# node's host (scripts/rails/signer). The pilot's hub has one node, so the four signers
+# run here, next to it.
+#
+# `pilot.sh up` starts them. PILOT_HOME is the pilot's directory of state: the keys and
+# the configuration come from there (`pilot.sh services`), and nothing of them is in the
+# repository. The agents share the host's network: they read the hub's node on the
+# loopback address.
+
+x-agent: &agent
+  # Pinned by its digest: a tag can be moved to another image. The tag only says which
+  # release the digest is. The rig runs the same image (scripts/rails/env.sh).
+  image: gcr.io/abacus-labs-dev/hyperlane-agent:agents-v1.4.0@sha256:d7f5453a00e47b5a596910d6628df0babfd945b33862ef8c7c599611c13cbe3b
+  network_mode: host
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "3"
+
+x-signer-settings: &signer-settings
+  CONFIG_FILES: /config/agent-config.json
+  HYP_DB: /db
+  # A signer publishes its signatures in a directory that the relayer reads.
+  HYP_CHECKPOINTSYNCER_TYPE: localStorage
+
+x-config: &config ${PILOT_HOME:?set PILOT_HOME}/agents/agent-config.json:/config/agent-config.json:ro
+x-checkpoints: &checkpoints ${PILOT_HOME}/checkpoints:/checkpoints
+
+services:
+  signer-1-clone:
+    <<: *agent
+    command: ./validator
+    env_file: ${PILOT_HOME}/agents/signer-1.env
+    environment:
+      <<: *signer-settings
+      HYP_ORIGINCHAINNAME: clone
+      HYP_CHECKPOINTSYNCER_PATH: /checkpoints/clone-1
+      HYP_METRICSPORT: "9191"
+    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-1-clone:/db"]
+
+  signer-1-base:
+    <<: *agent
+    command: ./validator
+    env_file: ${PILOT_HOME}/agents/signer-1.env
+    environment:
+      <<: *signer-settings
+      HYP_ORIGINCHAINNAME: base
+      HYP_CHECKPOINTSYNCER_PATH: /checkpoints/base-1
+      HYP_METRICSPORT: "9192"
+    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-1-base:/db"]
+
+  signer-2-clone:
+    <<: *agent
+    command: ./validator
+    env_file: ${PILOT_HOME}/agents/signer-2.env
+    environment:
+      <<: *signer-settings
+      HYP_ORIGINCHAINNAME: clone
+      HYP_CHECKPOINTSYNCER_PATH: /checkpoints/clone-2
+      HYP_METRICSPORT: "9193"
+    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-2-clone:/db"]
+
+  signer-2-base:
+    <<: *agent
+    command: ./validator
+    env_file: ${PILOT_HOME}/agents/signer-2.env
+    environment:
+      <<: *signer-settings
+      HYP_ORIGINCHAINNAME: base
+      HYP_CHECKPOINTSYNCER_PATH: /checkpoints/base-2
+      HYP_METRICSPORT: "9194"
+    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-2-base:/db"]
+
+  signer-3-clone:
+    <<: *agent
+    command: ./validator
+    env_file: ${PILOT_HOME}/agents/signer-3.env
+    environment:
+      <<: *signer-settings
+      HYP_ORIGINCHAINNAME: clone
+      HYP_CHECKPOINTSYNCER_PATH: /checkpoints/clone-3
+      HYP_METRICSPORT: "9195"
+    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-3-clone:/db"]
+
+  signer-3-base:
+    <<: *agent
+    command: ./validator
+    env_file: ${PILOT_HOME}/agents/signer-3.env
+    environment:
+      <<: *signer-settings
+      HYP_ORIGINCHAINNAME: base
+      HYP_CHECKPOINTSYNCER_PATH: /checkpoints/base-3
+      HYP_METRICSPORT: "9196"
+    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-3-base:/db"]
+
+  signer-4-clone:
+    <<: *agent
+    command: ./validator
+    env_file: ${PILOT_HOME}/agents/signer-4.env
+    environment:
+      <<: *signer-settings
+      HYP_ORIGINCHAINNAME: clone
+      HYP_CHECKPOINTSYNCER_PATH: /checkpoints/clone-4
+      HYP_METRICSPORT: "9197"
+    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-4-clone:/db"]
+
+  signer-4-base:
+    <<: *agent
+    command: ./validator
+    env_file: ${PILOT_HOME}/agents/signer-4.env
+    environment:
+      <<: *signer-settings
+      HYP_ORIGINCHAINNAME: base
+      HYP_CHECKPOINTSYNCER_PATH: /checkpoints/base-4
+      HYP_METRICSPORT: "9198"
+    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-4-base:/db"]
+
+  relayer:
+    <<: *agent
+    command: ./relayer
+    # The relayer's key, the chains that it relays between, and the two routes that it
+    # carries.
+    env_file: ${PILOT_HOME}/agents/relayer.env
+    environment:
+      CONFIG_FILES: /config/agent-config.json
+      HYP_DB: /db
+      HYP_METRICSPORT: "9190"
+      # The signers' signatures are in a directory on this machine.
+      HYP_ALLOWLOCALCHECKPOINTSYNCERS: "true"
+      # No payment is asked on the chain that a message leaves.
+      HYP_GASPAYMENTENFORCEMENT: '[{"type": "none"}]'
+    volumes: [*config, "${PILOT_HOME}/checkpoints:/checkpoints:ro", "${PILOT_HOME}/db/relayer:/db"]
