@@ -1820,8 +1820,8 @@
         "container": "Proxy",
         "name": "Proxies",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 980,
-        "url": "/code/pallets/proxy/src/lib.rs#L980",
+        "line": 988,
+        "url": "/code/pallets/proxy/src/lib.rs#L988",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -1846,8 +1846,8 @@
         "container": "Proxy",
         "name": "Announcements",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 996,
-        "url": "/code/pallets/proxy/src/lib.rs#L996",
+        "line": 1004,
+        "url": "/code/pallets/proxy/src/lib.rs#L1004",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]

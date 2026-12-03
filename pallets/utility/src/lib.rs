@@ -93,6 +93,9 @@ pub trait DerivedAccountPolicy<AccountId> {
     ) -> Result<(), DispatchError> {
         Err(DispatchError::Other("ProtectedDerivativeUnsupported"))
     }
+    fn protected_derivative_extra_weight() -> Weight {
+        Weight::zero()
+    }
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_protected_benchmark(_parent: &AccountId) -> Result<AccountId, DispatchError> {
         Err(DispatchError::Other(
@@ -644,6 +647,7 @@ pub mod pallet {
         #[pallet::weight({
             let info = call.get_dispatch_info();
             (T::WeightInfo::as_protected_derivative()
+                .saturating_add(T::DerivedAccountPolicy::protected_derivative_extra_weight())
                 .saturating_add(T::DbWeight::get().reads(1))
                 .saturating_add(info.call_weight), DispatchClass::Normal)
         })]
@@ -671,6 +675,7 @@ pub mod pallet {
             let info = call.get_dispatch_info();
             let result = call.dispatch(origin);
             let weight = T::WeightInfo::as_protected_derivative()
+                .saturating_add(T::DerivedAccountPolicy::protected_derivative_extra_weight())
                 .saturating_add(T::DbWeight::get().reads(1))
                 .saturating_add(extract_actual_weight(&result, &info));
             result

@@ -79,6 +79,13 @@ pub trait WeightInfo {
 	fn approve_as_multi_approve(s: u32, ) -> Weight;
 	fn cancel_as_multi(s: u32, ) -> Weight;
 	fn poke_deposit(s: u32, ) -> Weight;
+	/// Worst-case `MAX_DERIVATION_ATTEMPTS` off-curve composite derivation for
+	/// `MaxSignatories`. Scales the reference single-attempt measurement until
+	/// CI reference hardware benchmarks `safe_derivation_worst_case`.
+	fn safe_derivation_worst_case() -> Weight {
+		Weight::from_parts(298_264_000, 0)
+			.saturating_mul(u64::from(subtensor_hashed::safe::MAX_DERIVATION_ATTEMPTS))
+	}
 }
 
 /// Weights for `pallet_multisig` using the Substrate node and recommended hardware.

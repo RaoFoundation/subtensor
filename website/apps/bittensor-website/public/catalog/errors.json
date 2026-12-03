@@ -141,8 +141,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 924,
-          "url": "/code/pallets/proxy/src/lib.rs#L924",
+          "line": 932,
+          "url": "/code/pallets/proxy/src/lib.rs#L932",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -285,8 +285,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L277",
+          "line": 291,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L291",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -465,8 +465,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 920,
-          "url": "/code/pallets/proxy/src/lib.rs#L920",
+          "line": 928,
+          "url": "/code/pallets/proxy/src/lib.rs#L928",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -501,8 +501,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L279",
+          "line": 293,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L293",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1858,8 +1858,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L283",
+          "line": 297,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L297",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1876,8 +1876,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L263",
+          "line": 277,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L277",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1894,8 +1894,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L259",
+          "line": 273,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L273",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1948,8 +1948,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 912,
-          "url": "/code/pallets/proxy/src/lib.rs#L912",
+          "line": 920,
+          "url": "/code/pallets/proxy/src/lib.rs#L920",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -2605,8 +2605,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L273",
+          "line": 287,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L287",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3126,8 +3126,8 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 200,
-          "url": "/code/pallets/utility/src/lib.rs#L200",
+          "line": 203,
+          "url": "/code/pallets/utility/src/lib.rs#L203",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         }
       ]
@@ -3144,8 +3144,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 922,
-          "url": "/code/pallets/proxy/src/lib.rs#L922",
+          "line": 930,
+          "url": "/code/pallets/proxy/src/lib.rs#L930",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -3162,8 +3162,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L281",
+          "line": 295,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L295",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3324,8 +3324,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L271",
+          "line": 285,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L285",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3523,8 +3523,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L275",
+          "line": 289,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L289",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -4519,8 +4519,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 914,
-          "url": "/code/pallets/proxy/src/lib.rs#L914",
+          "line": 922,
+          "url": "/code/pallets/proxy/src/lib.rs#L922",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -4537,8 +4537,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 918,
-          "url": "/code/pallets/proxy/src/lib.rs#L918",
+          "line": 926,
+          "url": "/code/pallets/proxy/src/lib.rs#L926",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -4809,8 +4809,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 906,
-          "url": "/code/pallets/proxy/src/lib.rs#L906",
+          "line": 914,
+          "url": "/code/pallets/proxy/src/lib.rs#L914",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -4899,8 +4899,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 908,
-          "url": "/code/pallets/proxy/src/lib.rs#L908",
+          "line": 916,
+          "url": "/code/pallets/proxy/src/lib.rs#L916",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -4935,8 +4935,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L265",
+          "line": 279,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L279",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5483,8 +5483,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L285",
+          "line": 299,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L299",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5809,15 +5809,15 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 202,
-          "url": "/code/pallets/utility/src/lib.rs#L202",
+          "line": 205,
+          "url": "/code/pallets/utility/src/lib.rs#L205",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         },
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 926,
-          "url": "/code/pallets/proxy/src/lib.rs#L926",
+          "line": 934,
+          "url": "/code/pallets/proxy/src/lib.rs#L934",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -6410,8 +6410,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 904,
-          "url": "/code/pallets/proxy/src/lib.rs#L904",
+          "line": 912,
+          "url": "/code/pallets/proxy/src/lib.rs#L912",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -6446,8 +6446,8 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 198,
-          "url": "/code/pallets/utility/src/lib.rs#L198",
+          "line": 201,
+          "url": "/code/pallets/utility/src/lib.rs#L201",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         }
       ]
@@ -6896,8 +6896,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 916,
-          "url": "/code/pallets/proxy/src/lib.rs#L916",
+          "line": 924,
+          "url": "/code/pallets/proxy/src/lib.rs#L924",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -7005,8 +7005,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 910,
-          "url": "/code/pallets/proxy/src/lib.rs#L910",
+          "line": 918,
+          "url": "/code/pallets/proxy/src/lib.rs#L918",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -7041,8 +7041,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L261",
+          "line": 275,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L275",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7248,8 +7248,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L269",
+          "line": 283,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L283",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7266,8 +7266,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L267",
+          "line": 281,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L281",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]

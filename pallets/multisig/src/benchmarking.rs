@@ -805,6 +805,31 @@ mod benchmarks {
         Ok(())
     }
 
+    #[benchmark]
+    fn safe_derivation_worst_case() -> Result<(), BenchmarkError> {
+        let max_signatories = T::MaxSignatories::get();
+        let signatories: Vec<[u8; 32]> = (0..max_signatories)
+            .map(|i| {
+                let mut id = [0u8; 32];
+                id[..4].copy_from_slice(&i.to_le_bytes());
+                id
+            })
+            .collect();
+        let threshold = u16::try_from(max_signatories).map_err(|_| "Too many signatories")?;
+        let candidate = subtensor_hashed::safe::find_worst_case_curve_candidate()
+            .ok_or(BenchmarkError::Stop("worst-case curve candidate missing"))?;
+        #[block]
+        {
+            let result = subtensor_hashed::safe::benchmark_worst_case_derivation(
+                subtensor_hashed::safe::MULTISIG_DOMAIN,
+                &(signatories, threshold),
+                candidate,
+            );
+            assert!(result.is_none());
+        }
+        Ok(())
+    }
+
     impl_benchmark_test_suite!(
         Multisig,
         crate::safe_tests::new_test_ext(),

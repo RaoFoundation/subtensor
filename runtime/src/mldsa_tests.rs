@@ -1102,3 +1102,144 @@ fn shield_mldsa_outer_and_inner_consume_exactly_the_two_prepared_generations() {
         assert!(Executive::apply_extrinsic(inner).is_err());
     });
 }
+
+#[test]
+fn mech_weight_delegate_enforces_pq_floor_at_grant_use_and_registration() {
+    with_profiles(|| {
+        let netuid = NetUid::from(11);
+        let mecid = subtensor_runtime_common::MechId::MAIN;
+        SubtensorModule::init_new_network(netuid, 100);
+        pallet_subtensor::CommitRevealWeightsEnabled::<Runtime>::insert(netuid, false);
+        let pq_hotkey = register(61);
+        let pq_delegate = register(62);
+        let classical_delegate = AccountId::from(pair(63).public());
+        let _ =
+            Balances::make_free_balance_be(&classical_delegate, TaoBalance::new(1_000_000_000_000));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &pq_delegate,
+            &pq_hotkey
+        ));
+        assert_ok!(SubtensorModule::register_neuron(netuid, &pq_hotkey));
+
+        // PQ hotkey cannot grant MechWeightDelegate to a classical delegate.
+        assert_noop!(
+            SubtensorModule::set_mech_weight_delegate(
+                RuntimeOrigin::signed(pq_hotkey.clone()),
+                netuid,
+                mecid,
+                Some(classical_delegate.clone())
+            ),
+            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
+        );
+        // PQ hotkey can grant MechWeightDelegate to a PQ delegate.
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(pq_hotkey.clone()),
+            netuid,
+            mecid,
+            Some(pq_delegate.clone())
+        ));
+        // Even if a classical delegate were present in storage, use-time enforcement rejects it.
+        let index = SubtensorModule::get_mechanism_storage_index(netuid, mecid);
+        pallet_subtensor::MechWeightDelegate::<Runtime>::insert(
+            (index, &pq_hotkey),
+            &classical_delegate,
+        );
+        assert_noop!(
+            SubtensorModule::set_mechanism_weights_for(
+                RuntimeOrigin::signed(classical_delegate.clone()),
+                netuid,
+                mecid,
+                pq_hotkey.clone(),
+                vec![0],
+                vec![1],
+                0
+            ),
+            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
+        );
+
+        // Preexisting classical MechWeightDelegate blocks registering that hotkey as PQ.
+        let sponsor = AccountId::from(pair(64).public());
+        let _ = Balances::make_free_balance_be(&sponsor, TaoBalance::new(1_000_000_000_000));
+        let incoming = descriptor(65);
+        let incoming_account = AccountId::new(mldsa::account_id(&incoming));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &pq_delegate,
+            &incoming_account
+        ));
+        assert_ok!(SubtensorModule::register_neuron(netuid, &incoming_account));
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(incoming_account.clone()),
+            netuid,
+            mecid,
+            Some(classical_delegate.clone())
+        ));
+        assert_noop!(
+            HashedAccounts::register(RuntimeOrigin::signed(sponsor.clone()), incoming.into()),
+            sp_runtime::DispatchError::Other("MlDsaRequiresPqDelegates")
+        );
+        // Replacing with a PQ delegate allows PQ registration to succeed.
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(incoming_account.clone()),
+            netuid,
+            mecid,
+            Some(pq_delegate)
+        ));
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(sponsor),
+            incoming.into()
+        ));
+    });
+}
+
+#[test]
+fn registration_weights_scale_with_active_subnets_and_fit_block_limit() {
+    with_profiles(|| {
+        hashed_auth::TestVerificationWeight::set(Weight::from_parts(10_000_000, 0));
+        let classical_desc = super::descriptor();
+        let mldsa_desc = descriptor(66);
+        let derived_desc = DerivedDescriptor::Derivative {
+            parent: AccountId::new([66; 32]),
+            index: 0,
+        };
+        let calls = [
+            RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::register {
+                descriptor: classical_desc.into(),
+            }),
+            RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::register {
+                descriptor: mldsa_desc.into(),
+            }),
+            RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::register_derived {
+                descriptor: derived_desc.clone(),
+            }),
+            RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::register_derived_sponsored {
+                descriptor: derived_desc,
+                deposit_payer: AccountId::new([67; 32]),
+            }),
+            RuntimeCall::Proxy(pallet_proxy::Call::create_protected_pure {
+                proxy_type: ProxyType::Any,
+                delay: 0,
+                index: 0,
+            }),
+            RuntimeCall::Utility(pallet_utility::Call::as_protected_derivative {
+                index: 0,
+                call: Box::new(call()),
+            }),
+        ];
+        pallet_subtensor::TotalNetworks::<Runtime>::put(1);
+        let small: Vec<Weight> = calls
+            .iter()
+            .map(|c| c.get_dispatch_info().call_weight)
+            .collect();
+        pallet_subtensor::TotalNetworks::<Runtime>::put(128);
+        let large: Vec<Weight> = calls
+            .iter()
+            .map(|c| c.get_dispatch_info().call_weight)
+            .collect();
+        let max_block = BlockWeights::get().max_block;
+        for (w_small, w_large) in small.iter().zip(large.iter()) {
+            assert!(w_large.ref_time() > w_small.ref_time());
+            assert!(w_large.proof_size() > w_small.proof_size());
+            assert!(w_large.all_lt(max_block));
+        }
+    });
+}

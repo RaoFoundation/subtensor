@@ -84,6 +84,12 @@ pub trait ProxyAccountPolicy<AccountId>:
         Err(DispatchError::Other("ProtectedPureUnsupported"))
     }
 
+    /// Additional runtime-dependent DB weight performed by
+    /// `on_create_protected_pure` beyond the static benchmark weight.
+    fn create_protected_pure_extra_weight() -> Weight {
+        Weight::zero()
+    }
+
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_protected_benchmark(_account: &AccountId) -> Result<AccountId, DispatchError> {
         Err(DispatchError::Other("ProtectedPureBenchmarkUnsupported"))
@@ -774,7 +780,9 @@ pub mod pallet {
         /// Create a pure proxy and its permanent protection in one transaction.
         /// Its address derivation is identical to `create_pure`.
         #[pallet::call_index(12)]
-        #[pallet::weight(T::WeightInfo::create_protected_pure().saturating_add(T::DbWeight::get().reads(1)))]
+        #[pallet::weight(T::WeightInfo::create_protected_pure()
+            .saturating_add(T::AccountPolicy::create_protected_pure_extra_weight())
+            .saturating_add(T::DbWeight::get().reads(1)))]
         #[frame_support::transactional]
         pub fn create_protected_pure(
             origin: OriginFor<T>,

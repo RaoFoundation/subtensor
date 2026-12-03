@@ -11,7 +11,7 @@ account is a keyless pure proxy (it has no key to sign a reject).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.remove_announcement`](/code/pallets/proxy/src/lib.rs#L534-L549) |
+| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.remove_announcement`](/code/pallets/proxy/src/lib.rs#L540-L555) |
 
 ## Parameters
 
@@ -63,7 +63,7 @@ result = sub.execute_tool("remove_proxy_announcement", {...}, wallet)
 
 ## On-chain implementation
 
-`Proxy.remove_announcement` — [`pallets/proxy/src/lib.rs#L539`](/code/pallets/proxy/src/lib.rs#L534-L549):
+`Proxy.remove_announcement` — [`pallets/proxy/src/lib.rs#L545`](/code/pallets/proxy/src/lib.rs#L540-L555):
 
 ```rust
 #[pallet::call_index(7)]

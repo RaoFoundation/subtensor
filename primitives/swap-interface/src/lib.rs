@@ -140,10 +140,20 @@ pub trait OrderSwapInterface<AccountId> {
 
     /// Transfer `amount` TAO from `from`'s free balance to `to`'s free balance.
     ///
-    /// Used by the batch executor to collect TAO from buy-order signers into
-    /// the pallet intermediary account and to distribute TAO to sell-order
-    /// signers after internal matching.
+    /// Used by the batch executor to distribute TAO from the pallet intermediary
+    /// account (which may drain to zero) to sell-order signers and fee recipients.
     fn transfer_tao(from: &AccountId, to: &AccountId, amount: TaoBalance) -> DispatchResult;
+
+    /// Transfer `amount` TAO from `from` to `to` while preserving `from` above
+    /// the existential deposit so order execution cannot silently reap a maker
+    /// account and wipe its remaining `ApprovedOrders` and nonce watermark.
+    fn transfer_tao_keep_alive(
+        from: &AccountId,
+        to: &AccountId,
+        amount: TaoBalance,
+    ) -> DispatchResult {
+        Self::transfer_tao(from, to, amount)
+    }
 
     /// Move `amount` staked alpha directly between two (coldkey, hotkey) pairs
     /// on `netuid` **without going through the AMM pool**.
