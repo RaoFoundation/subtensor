@@ -2078,7 +2078,7 @@ class Rails:
 
     @staticmethod
     def bridge_out(bridge: 'u32', source: 'NativeAsset', amount: 'u64', destination: 'Destination', min_out: 'u64') -> Call:
-        "Pays `amount` of the signer's TAO or tUSD for `destination`, delivered on the spoke of `bridge`: the stablecoin, canonical TAO or an alpha token. Fails as a whole if it would deliver less than `min_out`. The signer also pays the bridge's [`MessageReserve`] in TAO into the bridge's account, for the message.  The weight is that of the heavier of two routes: a swap and a burn at the bridge, or a swap and a stake. Every other route does a part of one of them."
+        "Pays `amount` of the signer's TAO or tUSD for `destination`, delivered on the spoke of `bridge`: the stablecoin, canonical TAO or an alpha token. Fails as a whole if it would deliver less than `min_out`. The signer also pays the bridge's [`MessageReserve`] in TAO into the bridge's account, for the message.  The weight is that of the heavier of two routes: a swap and a burn at the bridge, or a swap and a stake. Every other route does a part of one of them, but a purchase of a validator basket ([`Pallet::bridge_out_weight`])."
         return Call('Rails', 'bridge_out', {'bridge': bridge, 'source': source, 'amount': amount, 'destination': destination, 'min_out': min_out})
 
     @staticmethod
@@ -2088,7 +2088,7 @@ class Rails:
 
     @staticmethod
     def execute(domain: 'u32', sender: 'H256', order: 'Order') -> Call:
-        "Settles the order that the portal `sender` on transport domain `domain` sent. Only the gateway may call this.  Fails, and so leaves the order with the transport to deliver again, only if the hub is paused, the portal or its bridge is not live, or the order is out of sequence. An order that cannot be settled for any other reason is taken and refunded. The answer always has room: the order is below the bridge's order limit, so it used an order slot, and the hub set aside a place in the queue and a reserve when it gave the slot ([`OrderLimit`]). An order that is not below the limit used no slot: it is taken only if its answer has room all the same.  The weight is that of the heaviest route. Each of these benchmarks runs an order to its end, through the staking pallet where the route stakes, unstakes or spends, and every other route does a part of what one of them does."
+        "Settles the order that the portal `sender` on transport domain `domain` sent. Only the gateway may call this.  Fails, and so leaves the order with the transport to deliver again, only if the hub is paused, the portal or its bridge is not live, or the order is out of sequence. An order that cannot be settled for any other reason is taken and refunded. The answer always has room: the order is below the bridge's order limit, so it used an order slot, and the hub set aside a place in the queue and a reserve when it gave the slot ([`OrderLimit`]). An order that is not below the limit used no slot: it is taken only if its answer has room all the same.  The weight is that of the heaviest route. Each of these benchmarks runs an order to its end, through the staking pallet where the route stakes, unstakes or spends, and every other route that the hub takes does a part of what one of them does. On top comes what the order's unstakes read of the vault's list of hotkeys ([`Pallet::unstake_walks`])."
         return Call('Rails', 'execute', {'domain': domain, 'sender': sender, 'order': order})
 
     @staticmethod
@@ -2103,7 +2103,7 @@ class Rails:
 
     @staticmethod
     def harvest_basket(basket: 'u16', validator: 'AccountId32') -> Call:
-        "Claims what the stake of `basket` has earned at `validator`: its part of the validator's basket of subnet alpha is sold for TAO and staked at the validator. Anyone may call this, and pays for the claim's weight. What it stakes enters the basket's index evenly over one basket period."
+        "Claims what the stake of `basket` has earned at `validator`: its part of the validator's basket of subnet alpha is sold for TAO and staked at the validator. If the validator is not in the basket's list, as one that left it, that stake is unstaked to the basket's account, where it counts. Anyone may call this while the hub is not paused, and pays for the weight of the claim and of that unstake. What the basket holds more enters its index evenly over one basket period."
         return Call('Rails', 'harvest_basket', {'basket': basket, 'validator': validator})
 
     @staticmethod
@@ -2128,7 +2128,7 @@ class Rails:
 
     @staticmethod
     def rebalance_basket(basket: 'u16') -> Call:
-        'Rebalances `basket`: puts the weights in force that have waited out their delay, and moves stake from the validators above their targets to those below. Anyone may call this, once in a basket period. Fails as a whole if it would lose more of what it moves than the limit.'
+        'Rebalances `basket`: puts the weights in force that have waited out their delay, and moves stake from the validators above their targets to those below. Anyone may call this, once in a basket period, while the hub is not paused. Fails as a whole if it would lose more of what it moves than the limit.'
         return Call('Rails', 'rebalance_basket', {'basket': basket})
 
     @staticmethod

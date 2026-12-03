@@ -26,7 +26,7 @@ reserve as `message_reserve_tao`.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Rails | [`Rails.bridge_out`](/code/pallets/rails/src/lib.rs#L1035-L1064) |
+| `coldkey` | signed account (pallet role may apply) | Rails | [`Rails.bridge_out`](/code/pallets/rails/src/lib.rs#L1046-L1072) |
 
 ## Parameters
 
@@ -90,14 +90,11 @@ result = sub.execute_tool("bridge_out", {...}, wallet)
 
 ## On-chain implementation
 
-`Rails.bridge_out` — [`pallets/rails/src/lib.rs#L1040`](/code/pallets/rails/src/lib.rs#L1035-L1064):
+`Rails.bridge_out` — [`pallets/rails/src/lib.rs#L1048`](/code/pallets/rails/src/lib.rs#L1046-L1072):
 
 ```rust
 #[pallet::call_index(2)]
-#[pallet::weight(
-    <T as Config>::WeightInfo::bridge_out()
-        .max(<T as Config>::WeightInfo::bridge_out_for_alpha())
-)]
+#[pallet::weight(Pallet::<T>::bridge_out_weight(destination))]
 pub fn bridge_out(
     origin: OriginFor<T>,
     bridge: BridgeId,
@@ -125,6 +122,6 @@ pub fn bridge_out(
 }
 ```
 
-Delegates to [`route_native`](/code/pallets/rails/src/router.rs#L185).
+Delegates to [`route_native`](/code/pallets/rails/src/router.rs#L196).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

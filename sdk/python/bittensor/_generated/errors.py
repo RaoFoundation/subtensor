@@ -554,6 +554,6 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (36, 43): ErrorInfo('Rails', 'BasketCapExceeded', "The basket would hold more TAO than its cap, or the chain would have more of the basket outstanding than the chain's cap for one basket."),
     (36, 44): ErrorInfo('Rails', 'RebalanceTooSoon', 'The basket was rebalanced less than one basket period ago.'),
     (36, 45): ErrorInfo('Rails', 'RebalanceSlippage', 'The rebalance would lose more of what it moves than the limit.'),
-    (36, 46): ErrorInfo('Rails', 'NotABasketValidator', 'The account is not a validator of the basket.'),
-    (36, 47): ErrorInfo('Rails', 'BasketImpaired', "The validators of the basket hold less for it than the hub left there: something outside moved the stake, as a validator that swaps its hotkey does. The basket takes no order, harvest or rebalance until the admin's weights list the validators that hold the stake and a rebalance puts them in force."),
+    (36, 46): ErrorInfo('Rails', 'BasketImpaired', "The validators of the basket hold less for it than the hub left there: something outside moved the stake, as a validator that swaps its hotkey does. The basket takes no order, harvest or rebalance until the admin's weights list the validators that hold the stake and a rebalance puts them in force."),
+    (36, 47): ErrorInfo('Rails', 'BasketAccountInUse', 'The account of a basket with this number stakes somewhere already: someone sent stake to it. The basket opens under another number.'),
 }

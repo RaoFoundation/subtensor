@@ -613,6 +613,24 @@
         }
       ]
     },
+    "BasketAccountInUse": {
+      "code": "already_exists",
+      "description": "The account that would stake for a basket with this id stakes somewhere already: someone sent stake to it before the chain protected the hub's accounts. Every sale of the basket would read that stake. Open the basket under another id.",
+      "docs_url": "/docs/errors/chain/BasketAccountInUse",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BasketAccountInUse/content.md",
+      "pallets": [
+        "Rails"
+      ],
+      "sources": [
+        {
+          "pallet": "Rails",
+          "path": "pallets/rails/src/lib.rs",
+          "line": 856,
+          "url": "/code/pallets/rails/src/lib.rs#L856",
+          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
+        }
+      ]
+    },
     "BasketCapExceeded": {
       "code": "limit_exceeded",
       "description": "The purchase would take the basket above its cap in TAO (`Rails.set_basket_cap`), or the tokens of the basket on this chain above the chain's cap for one basket (`basket_cap` in `Rails.BridgeLimits`). The order is refunded. Buy less, or buy later.",
@@ -733,8 +751,8 @@
         {
           "pallet": "Rails",
           "path": "pallets/rails/src/lib.rs",
-          "line": 855,
-          "url": "/code/pallets/rails/src/lib.rs#L855",
+          "line": 853,
+          "url": "/code/pallets/rails/src/lib.rs#L853",
           "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
@@ -3859,7 +3877,7 @@
     },
     "InvalidRoute": {
       "code": "invalid_argument",
-      "description": "The destination is the asset the payment is made with, the zero address, or one that cannot be paid for this way. An exit from Bittensor delivers the stablecoin, canonical TAO or an alpha token on the spoke.",
+      "description": "The destination is the asset the payment is made with, the zero address, or one that cannot be paid for this way. An exit from Bittensor delivers the stablecoin, canonical TAO, an alpha token or a basket token on the spoke. A validator basket is bought with the stablecoin or TAO and sold for the stablecoin, TAO or tUSD: to trade it for an alpha token, credits or another basket, sell it for TAO first.",
       "docs_url": "/docs/errors/chain/InvalidRoute",
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidRoute/content.md",
       "pallets": [
@@ -5229,24 +5247,6 @@
           "line": 260,
           "url": "/code/pallets/drand/src/lib.rs#L260",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
-        }
-      ]
-    },
-    "NotABasketValidator": {
-      "code": "invalid_argument",
-      "description": "The account is not one of the basket's validators, so nothing is claimed there for the basket. `btcli bridge baskets` lists the validators of each basket.",
-      "docs_url": "/docs/errors/chain/NotABasketValidator",
-      "markdown_url": "/llms.mdx/docs/errors/chain/NotABasketValidator/content.md",
-      "pallets": [
-        "Rails"
-      ],
-      "sources": [
-        {
-          "pallet": "Rails",
-          "path": "pallets/rails/src/lib.rs",
-          "line": 850,
-          "url": "/code/pallets/rails/src/lib.rs#L850",
-          "raw_url": "/code/raw/pallets/rails/src/lib.rs"
         }
       ]
     },
