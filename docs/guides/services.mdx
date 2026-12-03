@@ -222,10 +222,11 @@ request the balance cannot cover gets HTTP 402 with
 ### API keys
 
 A service that issues credentials to a hotkey can name its existing OpenAPI
-operations in the btauth/1 Gamma payment entry, alongside `balance`:
+operations in the btauth/1 Gamma payment entry, alongside `balance`. For example, a service whose
+create operation has the `operationId` `issueCredential` would publish:
 
 ```json
-{ "keys": { "create": "gammaSession" } }
+{ "keys": { "create": "issueCredential" } }
 ```
 
 `create` is required when `keys` is present. `list` and `revoke` are optional.
@@ -236,12 +237,12 @@ in the operation's OpenAPI response schema and where to use the credential in
 the create operation's description.
 
 ```bash
-btcli service key --netuid 105                 # list advertised actions
-btcli service key create --netuid 105 --help   # show this operation's inputs
-btcli service key create --netuid 105 -H HOTKEY
+btcli service key --netuid NETUID               # list advertised actions
+btcli service key create --netuid NETUID --help # show this operation's inputs
+btcli service key create --netuid NETUID -H HOTKEY
 ```
 
-`btcli --json service show --netuid N --schemas` includes the available `keys`
+`btcli --json service show --netuid NETUID --schemas` includes the available `keys`
 actions by operation ID and the operations' input schemas. In Python,
 `service.key_operations` maps each action to its `Operation`.
 Each alias signs and calls the named operation with the same inputs and output
