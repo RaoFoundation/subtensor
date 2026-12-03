@@ -153,9 +153,9 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     /// overdue position) to what it owes and takes `min(due, C)` from the collateral.
     /// Interest the collateral cannot pay stays in `accrual.due`.
     ///
-    /// Returns what the collateral pays, which the caller burns. Accruing never defaults a
-    /// position: only the scheduled charge acts on a collateral of zero with interest still
-    /// due.
+    /// Returns what the collateral pays: the caller buys alpha with it and burns the alpha.
+    /// Accruing never defaults a position: only the scheduled charge acts on a collateral
+    /// of zero with interest still due.
     pub fn accrue_to(&mut self, sums: &DebtSums) -> u64 {
         let window = sums.since(&self.accrual.seen);
         let accrued = if self.overdue {
@@ -212,7 +212,7 @@ pub struct LongPosition<AccountId, BlockNumber> {
     /// The alpha lifted out of the pool with `L`, in rao: `floor(L * R / T)` at the open.
     pub lifted_alpha: u64,
     /// `A`: the alpha collateral, taken from the holder's stake at the open, in rao. The
-    /// interest of the long is taken from it and burned, so it only falls.
+    /// interest of the long is paid by sales of it, so it only falls.
     pub collateral: u64,
     /// The hotkey the collateral was staked on. Collateral that goes back to the holder
     /// goes back to their stake on this hotkey.

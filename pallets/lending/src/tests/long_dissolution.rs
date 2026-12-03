@@ -1,9 +1,8 @@
 //! Longs at subnet dissolution (`SPEC-longs.md` section 10; invariant 10): the collateral of
 //! a long is ordinary alpha in the split of the pot. It gets the share staked alpha gets, of
 //! the pot with the lifted TAO of the longs counted in it, and the long's debt is deducted
-//! from that share. The interest is settled out of the share and not by a sale. The one
-//! settlement call does all of it, for every position of the subnet. The cleanup's own
-//! staker walk then pays the pot.
+//! from that share. The settlement charges no interest. The one settlement call does all of
+//! it, for every position of the subnet. The cleanup's own staker walk then pays the pot.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -22,7 +21,7 @@ use super::{mock::*, setup::*};
 use crate::{
     Due, Event, Expiries, HolderPositions, TotalPositions, WeightInfo,
     dissolution::{Dissolved, PotSplit},
-    math::{alpha_for_tao, pot_price, pro_rata_floor, value_floor},
+    math::{pot_price, pro_rata_floor, value_floor},
 };
 
 /// The `LongSettledOnDissolution` events in `events`, as `(who, price, paid, refund)`.
@@ -165,30 +164,26 @@ fn the_collateral_of_a_long_gets_the_pot_share_of_staked_alpha_less_its_debt() {
         );
         // The long's share is far below its collateral at the moving price.
         assert!(own < value_floor(LONG_COLLATERAL, moving(netuid)) / 10);
-        // 700 blocks at the base rate: the collateral sells for more than the lifted TAO.
-        let due = interest_at(LIFT, 2_000, 700);
+        // 700 blocks of interest have accrued, and none was charged.
+        assert!(interest_at(LIFT, 2_000, 700) > 0);
         let stakers_before = staker_balances();
 
         System::reset_events();
         let done = settle_now(netuid);
         let events = lending_events();
         let price = price_of(&split);
-        // The interest comes out of the share and is burned. No collateral is sold into
-        // the pool that is being dissolved.
-        assert_eq!(
-            charged(&events),
-            vec![(who, due, alpha_for_tao(due, price).unwrap(), 2_000)]
-        );
+        // The settlement charges no interest: nothing is burned and no collateral is sold.
+        assert!(charged(&events).is_empty());
         assert_eq!(pool_alpha(netuid), pool_alpha_before);
-        assert_eq!(tao_issuance(), issued.0 - due);
+        assert_eq!(tao_issuance(), issued.0);
         assert_eq!(alpha_issuance(netuid), issued.1);
-        // The lifted TAO, which the holder has, is deducted from the rest of the share,
-        // and the holder gets what is left.
-        let refund = own - due - LIFT;
+        // The lifted TAO, which the holder has, is deducted from the share, and the holder
+        // gets what is left.
+        let refund = own - LIFT;
         assert_eq!(settled_longs(&events), vec![(who, price, LIFT, refund)]);
         assert_eq!(balance(&who), held + refund);
-        // The pot is lower by what left it: the interest and the holder's payment. The
-        // settlement pays no staker.
+        // The pot is lower by what left it: the holder's payment. The settlement pays no
+        // staker.
         assert_eq!(
             done,
             Dissolved {
@@ -328,40 +323,44 @@ fn a_long_whose_share_is_below_its_debt_gets_nothing() {
     });
 }
 
+// Decision of 2026-12-03: the settlement charges no interest at all. A long whose
+// collateral sells for almost nothing would pay the rate cap at a charge; at the settlement
+// it pays nothing, and its collateral gets its share as any alpha does.
 #[test]
-fn interest_above_the_share_is_unpaid_and_takes_all_of_it() {
+fn the_settlement_charges_a_long_no_interest_whatever_its_rate() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         let who = open_for(1, netuid, LIFT, LONG_COLLATERAL);
         step_lending(700);
-        // A collateral of a million rao sells for next to nothing, so the rate is the cap,
-        // and its share of the pot is far below the interest.
+        // A collateral of a million rao sells for next to nothing, so the rate is the cap.
         set_long_collateral(netuid, who, 1_000_000);
-        let due = interest_at(LIFT, 20_000, 700);
+        assert_eq!(
+            Lending::long_position_view(&who, netuid).unwrap().rate_bps,
+            20_000
+        );
+        assert!(interest_at(LIFT, 20_000, 700) > 0);
         let held = balance(&who);
         let issued = tao_issuance();
         let split = begin(netuid);
         let own = share(&split, 1_000_000);
-        assert!(own > 0 && own < due);
+        assert!(own > 0 && own < LIFT);
 
         System::reset_events();
         let done = settle_now(netuid);
         let events = lending_events();
-        // All of the share paid interest and was burned; the rest of the interest is
-        // unpaid. Nothing is left for the pot or for the holder. The collateral that
-        // stands for the share is all of it, to the rounding of the share.
-        let price = price_of(&split);
-        let stands_for = alpha_for_tao(own, price).unwrap();
-        assert!(stands_for <= 1_000_000 && stands_for + 20 > 1_000_000);
-        assert_eq!(charged(&events), vec![(who, own, stands_for, 20_000)]);
-        assert_eq!(tao_issuance(), issued - own);
-        assert_eq!(settled_longs(&events), vec![(who, price, 0, 0)]);
+        // No interest event, nothing burned, and all of the share goes to the debt.
+        assert!(charged(&events).is_empty());
+        assert_eq!(tao_issuance(), issued);
+        assert_eq!(
+            settled_longs(&events),
+            vec![(who, price_of(&split), own, 0)]
+        );
         assert_eq!(balance(&who), held);
         assert_eq!(
             (done.debts_deducted, done.long_shares, done.pot_taken),
-            (0, own, own)
+            (own, own, 0)
         );
-        assert_eq!(pot(netuid), split.pot - own);
+        assert_eq!(pot(netuid), split.pot);
         assert_eq!(collateral_total(netuid), 0);
         assert_invariants();
     });
@@ -499,29 +498,31 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
 }
 
 #[test]
-fn every_long_pays_interest_up_to_the_block_of_the_settlement() {
+fn no_long_pays_interest_at_the_settlement() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         let holders: Vec<U256> = (0..3)
             .map(|index| open_for(index, netuid, LIFT, LONG_COLLATERAL))
             .collect();
         step_lending(400);
+        let held: Vec<u64> = holders.iter().map(balance).collect();
+        let issued = tao_issuance();
         let split = begin(netuid);
+        let own = share(&split, LONG_COLLATERAL);
         System::reset_events();
         settle_now(netuid);
-        // Each paid the 400 blocks before the settlement out of the same share.
-        let due = interest_at(LIFT, 2_000, 400);
-        let alpha = alpha_for_tao(due, price_of(&split)).unwrap();
-        let mut charges = charged(&lending_events());
-        charges.sort();
-        let mut expected: Vec<_> = holders
-            .iter()
-            .map(|who| (*who, due, alpha, 2_000))
-            .collect();
-        expected.sort();
-        assert_eq!(charges, expected);
-        for who in holders {
-            assert!(long(who, netuid).is_none());
+        let events = lending_events();
+        // 400 blocks have accrued on each long. None of it is charged: each long gets its
+        // whole share less its lifted TAO, and its collateral is not lowered first.
+        assert!(charged(&events).is_empty());
+        assert_eq!(tao_issuance(), issued);
+        let seen = settled_longs(&events);
+        assert_eq!(seen.len(), 3);
+        for (who, held) in holders.iter().zip(&held) {
+            let (_, _, paid, refund) = seen.iter().find(|entry| entry.0 == *who).unwrap();
+            assert_eq!((*paid, *refund), (LIFT, own - LIFT));
+            assert_eq!(balance(who), held + own - LIFT);
+            assert!(long(*who, netuid).is_none());
         }
         assert_invariants();
     });
@@ -721,7 +722,7 @@ fn a_dissolution_settles_every_position_in_one_step_and_the_totals_are_the_pot()
         let short_interest: u64 = events
             .iter()
             .filter_map(|event| match event {
-                Event::InterestCharged { burned, .. } => Some(*burned),
+                Event::InterestCharged { tao, .. } => Some(*tao),
                 _ => None,
             })
             .sum();

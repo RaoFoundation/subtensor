@@ -2960,7 +2960,7 @@ impl_runtime_apis! {
     }
 
     impl pallet_lending_runtime_api::LendingRuntimeApi<Block, AccountId, BlockNumber> for Runtime {
-        fn params() -> pallet_lending::views::ParamsView<BlockNumber> {
+        fn params() -> pallet_lending::views::ParamsView {
             Lending::params_view()
         }
 

@@ -130,35 +130,29 @@ fn a_dissolution_settles_each_short_at_the_frozen_moving_price() {
             .collect();
         let tao_issued = tao_issuance();
         let alpha_issued = alpha_issuance(netuid);
-        // Interest accrues block by block at the spot price, not at the settlement price:
-        // 700 blocks at the base rate for both, on the same debt.
-        let alice_interest = flat_interest(&alice_pos, netuid, 2_000, 700).owed;
-        let bob_interest = flat_interest(&bob_pos, netuid, 2_000, 700).owed;
-        assert!(alice_interest > 0 && bob_interest == alice_interest);
-        assert!(bob_interest < bob_pos.collateral);
+        // 700 blocks of interest have accrued on both since their open, and none was
+        // charged yet.
+        assert!(flat_interest(&alice_pos, netuid, 2_000, 700).owed > 0);
+        assert!(flat_interest(&bob_pos, netuid, 2_000, 700).owed > 0);
 
         let events = dissolve_to_completion(netuid);
 
-        // Interest up to the block of the settlement is charged first and burned.
-        let charged: Vec<(U256, u64)> = events
-            .iter()
-            .filter_map(|event| match event {
-                Event::InterestCharged { who, burned, .. } => Some((*who, *burned)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(charged.len(), 2);
-        assert!(charged.contains(&(alice(), alice_interest)));
-        assert!(charged.contains(&(bob(), bob_interest)));
+        // The settlement charges no interest at all: what accrued since the last charge
+        // is not paid.
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::InterestCharged { .. }))
+        );
 
         // Each short owes `q * S_dereg`: 1,000 alpha at 0.25.
         let owed = value_floor(Q, s_dereg);
         assert_eq!(owed, 250 * RAO);
         // Alice holds more than she owes: she pays `q * S_dereg` and gets the rest back.
-        let alice_held = alice_pos.proceeds + alice_pos.collateral - alice_interest;
+        let alice_held = alice_pos.proceeds + alice_pos.collateral;
         assert!(alice_held > owed);
-        // Bob holds less: all of it goes to the stakers, and nothing is asked beyond it.
-        let bob_held = bob_pos.proceeds + bob_pos.collateral - bob_interest;
+        // Bob holds less: all of it goes into the pot, and nothing is asked beyond it.
+        let bob_held = bob_pos.proceeds + bob_pos.collateral;
         assert!(bob_held < owed);
         let mut seen = settled(&events);
         seen.sort();
@@ -193,9 +187,9 @@ fn a_dissolution_settles_each_short_at_the_frozen_moving_price() {
             // It is more than the share of the pot with no payment in it.
             assert!(gain > (u128::from(pot_before) * value / counted) as u64);
         }
-        // Only the interest was burned by lending: no settlement TAO left issuance except
-        // what the cleanup recycles of the pool itself.
-        assert!(tao_issuance() <= tao_issued - alice_interest - bob_interest);
+        // Lending burned nothing: no settlement TAO left issuance except what the cleanup
+        // recycles of the pool itself.
+        assert!(tao_issuance() <= tao_issued);
         // No alpha was burned: the minted alpha stayed where the sale put it.
         let _ = alpha_issued;
         assert_invariants();
@@ -694,8 +688,10 @@ fn settlement_edge_a_fresh_pot_account() {
     });
 }
 
+// Decision of 2026-12-03: the deregistration settlement charges no interest at all. The
+// interest that accrued since a short's last charge is simply not paid.
 #[test]
-fn interest_is_charged_up_to_the_block_of_the_settlement() {
+fn the_settlement_charges_no_interest() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         uncap(netuid);
@@ -703,40 +699,60 @@ fn interest_is_charged_up_to_the_block_of_the_settlement() {
             open_small(trader(index), netuid);
         }
         run_lending_to(1_000);
-        let interest =
-            flat_interest(&position(trader(0), netuid).unwrap(), netuid, 2_000, 999).owed;
-        assert!(interest > 0);
+        let pos = position(trader(0), netuid).unwrap();
+        // 999 blocks of interest have accrued on each, and none was charged.
+        assert!(flat_interest(&pos, netuid, 2_000, 999).owed > 0);
+        assert_eq!(pos.collateral, 48 * RAO);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        // The settlement runs in the block of the flag: 999 blocks of interest for each.
+        let (tao_issued, alpha_issued) = (tao_issuance(), alpha_issuance(netuid));
         System::reset_events();
         settle_now(netuid);
-        let charged: Vec<u64> = lending_events()
-            .into_iter()
-            .filter_map(|event| match event {
-                Event::InterestCharged { burned, .. } => Some(burned),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(charged, vec![interest; 4]);
+        let events = lending_events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::InterestCharged { .. }))
+        );
+        // Each short pays out of all it held, the collateral in full: `paid + refund` is
+        // its proceeds and its collateral.
+        let seen = settled(&events);
+        assert_eq!(seen.len(), 4);
+        for (who, _, paid, refund) in seen {
+            let opened = if who == trader(0) { pos.proceeds } else { 0 };
+            if who == trader(0) {
+                assert_eq!(paid + refund, opened + pos.collateral);
+            }
+            assert!(paid + refund > 48 * RAO);
+        }
+        // No TAO and no alpha was burned for interest.
+        assert_eq!(
+            (tao_issuance(), alpha_issuance(netuid)),
+            (tao_issued, alpha_issued)
+        );
+        assert!(!DebtIndexes::<Test>::contains_key(netuid));
     });
-    // A settlement the cleanup reaches later charges the blocks up to its own block, each
-    // at the price it had: the flag does not stop the debt sums, the settlement does.
+    // A settlement the cleanup reaches later charges nothing either: the scheduled charge
+    // of a flagged subnet does not run, and the settlement does not make up for it.
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_small(trader(0), netuid);
         run_lending_to(1_000);
         let pos = position(trader(0), netuid).unwrap();
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        run_lending_to(1_500);
-        let interest = flat_interest(&pos, netuid, 2_000, 1_499).owed;
-        // The scheduled charge of a flagged subnet does not run: nothing was charged.
+        // The charge of block 1,801 falls after the flag.
+        run_lending_to(2_500);
         assert_eq!(position(trader(0), netuid), Some(pos));
         System::reset_events();
         settle_now(netuid);
-        assert!(lending_events().iter().any(|event| matches!(
-            event,
-            Event::InterestCharged { who, burned, .. } if *who == trader(0) && *burned == interest
-        )));
+        let events = lending_events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::InterestCharged { .. }))
+        );
+        let seen = settled(&events);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].2 + seen[0].3, pos.proceeds + pos.collateral);
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
     });
 }

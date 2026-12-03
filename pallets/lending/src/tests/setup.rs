@@ -8,17 +8,22 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_ok, traits::Hooks, weights::Weight};
+use frame_support::{
+    assert_ok,
+    storage::{TransactionOutcome, with_transaction},
+    traits::Hooks,
+    weights::Weight,
+};
 use frame_system::RawOrigin;
 use pallet_subtensor::{
     BurnHalfLife, BurnIncreaseMult, CurrentDissolveCleanupStatus, DissolveCleanupQueue,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetAlphaOutEmission, SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance,
-    TotalStake, subnets::dissolution::DissolveCleanupStatus,
+    SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
+    subnets::dissolution::DissolveCleanupStatus,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
 use sp_core::U256;
-use sp_runtime::{BuildStorage, Perquintill};
+use sp_runtime::{BuildStorage, DispatchError, Perquintill};
 use substrate_fixed::types::{I96F32, U64F64};
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
@@ -30,6 +35,7 @@ use crate::{
     ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding,
     dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
+    positions::{CloseBy, Closed},
     types::{LongPosition, Position},
 };
 
@@ -130,6 +136,47 @@ pub fn moving(netuid: NetUid) -> U64F64 {
 
 pub fn set_moving(netuid: NetUid, price: f64) {
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(price));
+}
+
+/// Puts TAO on the root subnet so that the root proportion of `netuid` is about `r`: the
+/// staker yield lending reads is twice that.
+pub fn set_root_proportion(netuid: NetUid, r: f64) {
+    let weight = SubtensorModule::get_tao_weight().to_num::<f64>();
+    let issuance = alpha_issuance(netuid) as f64;
+    let root_tao = issuance * r / (1.0 - r) / weight;
+    SubnetTAO::<Test>::insert(NetUid::ROOT, TaoBalance::from(root_tao as u64));
+}
+
+/// What the chain's full close of the short of `who` on `netuid` would do now, with no swap
+/// fee, without doing it.
+pub fn chain_close_quote(who: U256, netuid: NetUid) -> Result<Closed, DispatchError> {
+    with_transaction(|| {
+        TransactionOutcome::Rollback(Lending::do_close_short(
+            &who,
+            netuid,
+            u64::MAX,
+            CloseBy::Chain,
+        ))
+    })
+}
+
+/// What the chain's full close of the short of `who` on `netuid` would do in the hook of
+/// the next block: the interest of the blocks up to it, the cost of the buy-back with no
+/// swap fee, and the refund.
+pub fn chain_close_next_block(who: U256, netuid: NetUid) -> Result<Closed, DispatchError> {
+    let now = System::block_number();
+    System::set_block_number(now + 1);
+    let closed = chain_close_quote(who, netuid);
+    System::set_block_number(now);
+    closed
+}
+
+/// The alpha a buy of `tao` from the pool of `netuid` returns now with no swap fee: what
+/// an interest charge of a short buys and burns.
+pub fn interest_buys(netuid: NetUid, tao: u64) -> u64 {
+    SubtensorModule::lending_sim_buy(netuid, tao.into(), true)
+        .expect("the pool takes the buy")
+        .to_u64()
 }
 
 /// The debt sums of `netuid` as its index holds them.
@@ -403,21 +450,16 @@ pub fn least_collateral_for(netuid: NetUid, lifted_tao: u64) -> u64 {
 /// `lift` with `collateral` on `netuid`, whose pool has the alpha weight `alpha_weight`: the
 /// model the chain's fixed-point amount is held against.
 ///
-/// `X * (1 - (1 - l)^(1 / w_alpha)) * dump_cover_bps / 10,000 + h`, with
-/// `X = (issuance + duration * emission) * (1 + s)^(w_tao / w_alpha)` and `h` the alpha
-/// whose sale raises the interest at the rate cap for the longest life on the pool that
-/// holds `X - (A + lifted alpha)`.
+/// `X * (1 - (1 - l)^(1 / w_alpha)) * dump_cover_bps / 10,000 + h`, with `X` the alpha
+/// issuance of the subnet now and `h` the alpha whose sale, with no fee, raises the interest
+/// at the rate cap for the longest life on the pool that holds `X - (A + lifted alpha)`.
 pub fn model_required_alpha(netuid: NetUid, lift: u64, collateral: u64, alpha_weight: f64) -> f64 {
     let long = crate::LongParamsStore::<Test>::get();
     let lending = crate::LendingParamsStore::<Test>::get();
-    let short_share =
-        f64::from(crate::ShortParamsStore::<Test>::get().max_short_share_bps) / 10_000.0;
     let tao_weight = 1.0 - alpha_weight;
     let (pool_tao, pool_alpha) = (pool_tao(netuid) as f64, pool_alpha(netuid) as f64);
     let duration = f64::from(long.max_long_duration_blocks);
-    let emitted = SubnetAlphaOutEmission::<Test>::get(netuid).to_u64() as f64 * duration;
-    let supply = (alpha_issuance(netuid) as f64 + emitted)
-        * (1.0 + short_share).powf(tao_weight / alpha_weight);
+    let supply = alpha_issuance(netuid) as f64;
     let (lift, collateral) = (lift as f64, collateral as f64);
     let dump = supply
         * (1.0 - (1.0 - lift / pool_tao).powf(1.0 / alpha_weight))
@@ -431,7 +473,7 @@ pub fn model_required_alpha(netuid: NetUid, lift: u64, collateral: u64, alpha_we
     let interest = lift * f64::from(lending.rate_cap_bps) * duration / (10_000.0 * 2_628_000.0);
     let net = dumped_alpha
         * ((dumped_tao / (dumped_tao - interest)).powf(tao_weight / alpha_weight) - 1.0);
-    dump + net * 65_535.0 / (65_535.0 - 33.0)
+    dump + net
 }
 
 /// Turns the cover check of the longs off, for tests of longs the check would refuse.

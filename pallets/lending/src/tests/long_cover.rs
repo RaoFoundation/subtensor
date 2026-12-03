@@ -535,14 +535,12 @@ fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump() {
             let Some(Event::LongExpired {
                 alpha_kept,
                 alpha_refunded,
-                unpaid_interest,
                 tao_burned,
                 ..
             }) = events.last().cloned()
             else {
                 panic!("the long expired");
             };
-            assert_eq!(unpaid_interest, 0);
             assert!(tao_burned > 0);
             // The collateral does not sell for the lifted TAO on the dumped pool: the pool
             // keeps all that the interest left.

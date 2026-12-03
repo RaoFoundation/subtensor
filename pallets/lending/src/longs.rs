@@ -9,42 +9,38 @@
 //!
 //! The cover of an open counts alpha ([`Pallet::dump_cover`]): the collateral and the lifted
 //! alpha together must be at least the alpha that makes the pool whole if the lifted TAO
-//! never comes back and all the alpha there can be is sold into the pool, plus the alpha
-//! that pays the most interest the long can owe on that pool. A long that passes it cannot
-//! leave the pool worse off by a dump and a default, whatever the price does. The check
+//! never comes back and all the alpha the subnet has at the open is sold into the pool,
+//! plus the alpha that pays the most interest the long can owe on that pool. The check
 //! reads no price and no sale value, so a pump before the open and a split of the long
 //! gain nothing.
 //!
 //! The collateral is valued by what the pool would pay for it only after the open:
-//! `sale(A)`, the swap's own simulation of a sale, after price impact and fees
+//! `sale(A)`, the swap's own simulation of a sale with no swap fee, after price impact
 //! ([`Pallet::sale_value`]), on the live pool with the lift still out. The interest rate
-//! and a default read it.
+//! and a default read it. The trades the chain makes for a long pay no swap fee.
 //!
 //! Interest. A long owes interest on `L`, in TAO, and pays it from its collateral. The base
 //! rate and the cap of every block count in full, from the subnet's rate sums (`interest`,
-//! `math::RateSums`). The utilisation `u = L / sale(A)` is read at each accrual (a scheduled
-//! charge, a close, an expiry, a settlement) and applies to the blocks since the one
-//! before: `sale(A)` is a swap simulation of one long's collateral, which the chain does not
-//! run for every long in every block. A long whose collateral sells for more than its
-//! lifted TAO, the usual case, pays the base rate of each block, to the rao.
+//! `math::RateSums`). The utilisation `u = L / sale(A)` is read once at each accrual (a
+//! scheduled charge, a close, an expiry) and applies to the blocks since the one before:
+//! `sale(A)` is a swap simulation of one long's collateral, which the chain does not run
+//! for every long in every block. A long whose collateral sells for more than its lifted
+//! TAO, the usual case, pays the base rate of each block, to the rao. A collateral that
+//! sells for nothing pays the rate cap.
 //!
-//! An accrual pays its interest at once ([`Pallet::settle_long_interest`]): the chain sells
-//! the least collateral whose sale pays the interest, through the normal swap, and burns
-//! the TAO the sale paid. The alpha goes into the pool as any sale's does. If the whole
-//! collateral does not sell for the interest, all of it is sold and the rest of the
-//! interest is unpaid.
+//! An accrual pays its interest at once ([`Pallet::settle_long_interest`]): the chain takes
+//! from the collateral the least alpha whose sale pays the interest, or all of it if no
+//! part does, sells it into the pool and burns the TAO the sale paid. The interest sale
+//! always counts as done. If the pool does not take the sale, or takes a part of it, the
+//! alpha goes into the pool all the same, and the interest of those blocks is paid. A long
+//! carries no unpaid interest, and nothing is ever taken from the holder's free balance
+//! for interest.
 //!
-//! A sale the pool does not take. The swap can refuse a sale its own simulation priced
-//! (the transfer of its fee to the block author can fail, for one). Nothing is sold then
-//! and nothing is burned. The collateral could have paid, so this is not a default: a
-//! scheduled charge leaves the interest accrued for the next charge, a close is refused,
-//! and an expiry counts the interest as unpaid in what the long owes.
-//!
-//! The default. A long defaults at a scheduled charge its collateral cannot pay, and at its
-//! expiry. The pool keeps the least collateral whose sale would pay what the long owes (`L`
-//! plus unpaid interest), or all of it if no part would; the lifted alpha and the kept
-//! collateral go into the pool, and the rest of the collateral goes back to the holder's
-//! stake. The lifted TAO stays with the holder. Nothing here can fail.
+//! The default. A long defaults at a scheduled charge that leaves it no collateral, and at
+//! its expiry. The pool keeps the least collateral whose sale would pay `L`, or all of it
+//! if no part would (also when the pool cannot make that trade); the lifted alpha and the
+//! kept collateral go into the pool, and the rest of the collateral goes back to the
+//! holder's stake. The lifted TAO stays with the holder. Nothing here can fail.
 
 use frame_support::{
     dispatch::DispatchResult,
@@ -56,19 +52,18 @@ use frame_support::{
     },
 };
 use frame_system::pallet_prelude::BlockNumberFor;
-use pallet_subtensor::{SubnetAlphaIn, SubnetAlphaOutEmission, SubnetMechanism, SubnetTAO};
+use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
 use sp_runtime::DispatchError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
     Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore,
-    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, ShortParamsStore,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
     math::{
-        RateSums, bisect_smallest, dump_cover_alpha, interest_at_cap, lifted_alpha, mul_div_ceil,
-        smallest_input, value_floor, with_short_mints, within_share,
+        RateSums, bisect_smallest, dump_cover_alpha, interest_at_cap, lifted_alpha, smallest_input,
+        value_floor, within_share,
     },
     params::{LendingParams, LongParams},
-    positions::FEE_DEN,
     types::{LongAccrual, LongPosition, Side},
 };
 
@@ -84,13 +79,6 @@ pub const MAX_ESTIMATE_PROBES: u32 = 6;
 /// The most swap simulations the same search runs when the invariant's answer did not lead
 /// to the amount: a bisection of the whole collateral, to one part in `2^10`.
 pub const MAX_BISECT_PROBES: u32 = 10;
-
-/// The basis-point denominator as `u64`.
-const BPS_U64: u64 = 10_000;
-
-/// The scale the short share goes through the pool's power function at: the function takes
-/// reserves, and a reserve of ten thousand rao would lose precision.
-const POWER_SCALE: u64 = 1_000_000_000_000;
 
 /// The most swap simulations one search runs: both of its limits.
 pub const MAX_PROBES_PER_SEARCH: u32 = MAX_ESTIMATE_PROBES + MAX_BISECT_PROBES;
@@ -134,20 +122,17 @@ pub struct LiftedPool {
     pub lifted_alpha: u64,
 }
 
-/// What settling the accrued interest of a long did.
+/// What settling the accrued interest of a long did. The interest is always paid by it:
+/// a long carries no unpaid interest.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct LongInterest {
     /// The interest that was due, in rao TAO.
     pub due: u64,
-    /// The collateral that was sold for it, in rao alpha.
+    /// The collateral that left the long for it and went into the pool, in rao alpha.
     pub alpha_sold: u64,
-    /// The TAO the sale paid: burned.
+    /// The TAO the sale paid: burned. Less than `due` if the collateral did not sell for
+    /// it, and zero if the pool did not take the sale.
     pub burned: u64,
-    /// The interest that was not paid, in rao TAO.
-    pub unpaid: u64,
-    /// The collateral sells for the interest by the swap's simulation, and the pool did not
-    /// take the sale: nothing was sold, and all of the interest is unpaid.
-    pub sale_refused: bool,
 }
 
 /// What a close of a long did.
@@ -166,7 +151,7 @@ pub struct LongClosed {
 /// Why a long is being defaulted: the event it deposits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DefaultCause {
-    /// A scheduled charge the collateral could not pay.
+    /// A scheduled charge that left the long no collateral.
     Charge,
     /// The maximum duration.
     Expiry,
@@ -174,8 +159,8 @@ pub enum DefaultCause {
 
 impl<T: Config> Pallet<T> {
     /// `sale(A)`: the TAO a sale of `alpha` into the pool of `netuid` would pay now, by the
-    /// swap's own simulation, after price impact and fees, rounded down. Zero if the pool
-    /// would refuse the sale.
+    /// swap's own simulation, after price impact and with no swap fee, rounded down. Zero if
+    /// the pool would refuse the sale.
     #[must_use]
     pub fn sale_value(netuid: NetUid, alpha: u64) -> u64 {
         pallet_subtensor::Pallet::<T>::lending_sim_sell(netuid, AlphaBalance::from(alpha)).to_u64()
@@ -196,36 +181,14 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// `X`: the alpha that can reach the pool of `netuid` while a long opened now is open.
-    ///
-    /// `X = (issuance + max_long_duration_blocks * SubnetAlphaOutEmission) * (1 + s_max)`.
-    ///
-    /// - The issuance is the chain's own count: `SubnetAlphaIn + SubnetAlphaOut`, and the
-    ///   alpha the swap keeps in its reservoir. `SubnetProtocolAlpha` is not added: the
-    ///   protocol buys its alpha out of the pool, which already puts it in
-    ///   `SubnetAlphaOut`.
-    /// - The emission is what the coinbase emitted outside the pool in the last block,
-    ///   for every block of the longest life of a long.
-    /// - `1 + s_max` is the most the shorts can add. The proceeds of the open shorts are
-    ///   at most the share `s` of the pool TAO their sales leave (`max_short_share_bps`).
-    ///   A sale that takes the share `s / (1 + s)` of the pool's TAO adds
-    ///   `(1 + s)^(w_tao / w_alpha) - 1` of the pool's alpha, and the pool holds at most
-    ///   all the alpha there is. On an even pool `s_max = s`.
-    ///
-    /// `None` if it does not fit.
+    /// `X`: the alpha supply of `netuid` now, in rao. It is the chain's own count of the
+    /// subnet's alpha issuance: `SubnetAlphaIn + SubnetAlphaOut`, and the alpha the swap
+    /// keeps in its reservoir. `SubnetProtocolAlpha` is not added: the protocol buys its
+    /// alpha out of the pool, which already puts it in `SubnetAlphaOut`. It is read at the
+    /// open only, and counts no alpha that comes later.
     #[must_use]
-    pub fn dumpable_alpha(netuid: NetUid, long: &LongParams) -> Option<u128> {
-        let issuance =
-            u128::from(pallet_subtensor::Pallet::<T>::get_alpha_issuance(netuid).to_u64());
-        let emitted = u128::from(SubnetAlphaOutEmission::<T>::get(netuid).to_u64())
-            .checked_mul(u128::from(long.max_long_duration_blocks))?;
-        // `(1 / (1 + s))^(w_tao / w_alpha)`, as the pool's own power function gives it.
-        let short_share = u64::from(ShortParamsStore::<T>::get().max_short_share_bps);
-        let shrink = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid).exp_quote_base(
-            BPS_U64.saturating_mul(POWER_SCALE),
-            short_share.saturating_mul(POWER_SCALE),
-        );
-        with_short_mints(issuance.checked_add(emitted)?, shrink)
+    pub fn dumpable_alpha(netuid: NetUid) -> u128 {
+        u128::from(pallet_subtensor::Pallet::<T>::get_alpha_issuance(netuid).to_u64())
     }
 
     /// The dump cover of an open (spec section 4): the alpha count that `collateral` and
@@ -235,11 +198,11 @@ impl<T: Config> Pallet<T> {
     ///
     /// - `l = L / T`, with `T` the pool TAO before the lift, and `w_alpha` the pool's alpha
     ///   weight. On an even pool the factor is `2l - l^2`.
-    /// - `X` is [`Self::dumpable_alpha`].
+    /// - `X` is [`Self::dumpable_alpha`]: the subnet's alpha supply now.
     /// - `h` is the interest headroom: the alpha whose sale raises the most interest the
     ///   long can owe (`L` at `rate_cap_bps` for `max_long_duration_blocks`) on the pool as
     ///   it would be with all the alpha but this long's in it, `X - (A + lifted alpha)`.
-    ///   The swap fee of that sale is in it.
+    ///   An interest sale pays no swap fee, so none is in it.
     ///
     /// Everything is rounded up, in the pool's favour. Zero when `dump_cover_bps` is zero:
     /// the check is off. `None` if no amount covers the lift: the dumped pool could not pay
@@ -256,7 +219,7 @@ impl<T: Config> Pallet<T> {
             return Some(0);
         }
         let balancer = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid);
-        let supply = Self::dumpable_alpha(netuid, long)?;
+        let supply = Self::dumpable_alpha(netuid);
         let tao_left = pool.tao.checked_sub(pool.lifted_tao)?;
         let alpha_left = pool.alpha.checked_sub(pool.lifted_alpha)?;
         // `(1 - l)^(w_tao / w_alpha)`.
@@ -285,11 +248,8 @@ impl<T: Config> Pallet<T> {
         if interest >= dumped_tao {
             return None;
         }
-        let net = balancer.get_base_needed_for_quote(dumped_tao, dumped_alpha, interest);
-        let fee = u128::from(pallet_subtensor_swap::FeeRate::<T>::get(netuid));
-        let keep = FEE_DEN.saturating_sub(fee).max(1);
-        let headroom = u64::try_from(mul_div_ceil(u128::from(net), FEE_DEN, keep)?)
-            .ok()?
+        let headroom = balancer
+            .get_base_needed_for_quote(dumped_tao, dumped_alpha, interest)
             .checked_add(1)?;
         dump.checked_add(headroom)
     }
@@ -381,9 +341,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Where [`Self::alpha_to_raise`] starts its search: the alpha whose sale pays `tao_out`
-    /// by the pool invariant, `X * ((T / (T - t))^(w_quote / w_base) - 1)`, grossed up by the
-    /// swap fee. Only a starting point: the search corrects it against the swap's
-    /// simulation. `None` if the invariant has no answer.
+    /// by the pool invariant, `X * ((T / (T - t))^(w_quote / w_base) - 1)`. Only a starting
+    /// point: the search corrects it against the swap's simulation. `None` if the invariant
+    /// has no answer.
     fn sale_cost_estimate(netuid: NetUid, tao_out: u64) -> Option<u64> {
         if SubnetMechanism::<T>::get(netuid) != 1 {
             // A stable subnet trades one for one.
@@ -396,48 +356,41 @@ impl<T: Config> Pallet<T> {
         }
         let net = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid)
             .get_base_needed_for_quote(pool_tao, pool_alpha, tao_out);
-        if net == 0 {
-            return None;
-        }
-        let fee = u128::from(pallet_subtensor_swap::FeeRate::<T>::get(netuid));
-        let keep = FEE_DEN.saturating_sub(fee).max(1);
-        u64::try_from(
-            u128::from(net)
-                .saturating_mul(FEE_DEN)
-                .saturating_add(keep.saturating_sub(1))
-                .checked_div(keep)?,
-        )
-        .ok()
+        (net > 0).then_some(net)
     }
 
-    /// Sells `alpha` of a long's collateral into the pool with the normal swap and burns the
-    /// TAO the sale paid: it leaves total issuance, and no account is credited. Returns the
-    /// alpha the pool took and the TAO burned. It cannot fail: if the pool refuses the
-    /// sale, nothing is sold and nothing is burned.
-    fn sell_and_burn(netuid: NetUid, alpha: u64) -> (u64, u64) {
+    /// The interest sale of a long: sells `alpha` of its collateral into the pool, with no
+    /// swap fee, and burns the TAO the sale paid: it leaves total issuance, and no account
+    /// is credited. Returns the TAO burned.
+    ///
+    /// The sale always counts as done: all of `alpha` goes into the pool. Alpha the pool
+    /// did not take as a trade (all of it if the pool refused the sale, the rest if the
+    /// pool's price limit stopped it) goes into the pool's reserve with no TAO out. It
+    /// cannot fail.
+    fn sell_and_burn(netuid: NetUid, alpha: u64) -> u64 {
         if alpha == 0 {
-            return (0, 0);
+            return 0;
         }
         let sale = with_storage_layer(|| {
             pallet_subtensor::Pallet::<T>::lending_sell(netuid, AlphaBalance::from(alpha))
         });
-        let Ok((sold, paid)) = sale else {
-            return (0, 0);
-        };
-        let burned = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid)
-            .map_or(0, |pot| Self::burn(&pot, paid.to_u64()));
-        (sold.to_u64(), burned)
+        let (sold, paid) = sale.map_or((0, 0), |(sold, paid)| (sold.to_u64(), paid.to_u64()));
+        pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
+            netuid,
+            AlphaBalance::from(alpha.saturating_sub(sold)),
+        );
+        pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid)
+            .map_or(0, |pot| Self::burn(&pot, paid))
     }
 
     /// Accrues `pos` to the rate sums `rates` of its subnet, with the sale value of its
     /// collateral read now, and pays the interest from the collateral: the least collateral
-    /// whose sale pays the interest is sold into the pool and the TAO the sale paid is
-    /// burned. If the whole collateral does not sell for the interest, all of it is sold
-    /// and the rest of the interest is unpaid.
+    /// whose sale pays the interest, or all of it if no part does, leaves the long and goes
+    /// into the pool, and the TAO the sale paid is burned ([`Self::sell_and_burn`]). The
+    /// interest of those blocks is paid by it, whatever the sale paid.
     ///
     /// This is the accrual of a scheduled charge, of a close and of an expiry. It never
-    /// defaults the long: its caller acts on unpaid interest, and on a sale the pool did not
-    /// take (`sale_refused`).
+    /// defaults the long: a scheduled charge defaults a long it left with no collateral.
     pub(crate) fn settle_long_interest(
         netuid: NetUid,
         who: &T::AccountId,
@@ -455,8 +408,8 @@ impl<T: Config> Pallet<T> {
         if due == 0 {
             return LongInterest::default();
         }
-        let sell = Self::alpha_to_raise(netuid, pos.collateral, worth, due);
-        let (alpha_sold, burned) = Self::sell_and_burn(netuid, sell);
+        let alpha_sold = Self::alpha_to_raise(netuid, pos.collateral, worth, due);
+        let burned = Self::sell_and_burn(netuid, alpha_sold);
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
         Self::lower_collateral_total(netuid, alpha_sold);
         if alpha_sold > 0 {
@@ -472,8 +425,6 @@ impl<T: Config> Pallet<T> {
             due,
             alpha_sold,
             burned,
-            unpaid: due.saturating_sub(burned),
-            sale_refused: alpha_sold == 0 && worth >= due,
         }
     }
 
@@ -491,10 +442,13 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Defaults a long whose accrued interest has just been settled (`interest`): the pool
-    /// keeps the collateral that pays what the long owes, its lifted TAO plus the interest
-    /// it could not pay ([`Self::alpha_to_raise`]), and gets the lifted alpha back; the rest
-    /// of the collateral goes back to the holder's stake; and the position is removed. The
-    /// lifted TAO stays with the holder.
+    /// keeps the collateral whose sale would pay the lifted TAO ([`Self::alpha_to_raise`]),
+    /// and gets the lifted alpha back; the rest of the collateral goes back to the holder's
+    /// stake; and the position is removed. The lifted TAO stays with the holder. A long
+    /// owes no interest here: its interest is always paid when it is settled.
+    ///
+    /// If the pool cannot make the trade that sizes the kept collateral (its sale value is
+    /// zero), all of the long's alpha goes into the pool and nothing goes to the holder.
     pub(crate) fn default_long(
         netuid: NetUid,
         who: &T::AccountId,
@@ -502,9 +456,8 @@ impl<T: Config> Pallet<T> {
         interest: &LongInterest,
         cause: DefaultCause,
     ) {
-        let debt = pos.lifted_tao.saturating_add(interest.unpaid);
         let worth = Self::sale_value(netuid, pos.collateral);
-        let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, debt);
+        let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
         pallet_subtensor::Pallet::<T>::lending_return_stake(
             netuid,
@@ -519,7 +472,7 @@ impl<T: Config> Pallet<T> {
         Self::retire_long(netuid, who, pos);
         let who = who.clone();
         let (lifted_tao, lifted_alpha) = (pos.lifted_tao, pos.lifted_alpha);
-        let (unpaid_interest, tao_burned) = (interest.unpaid, interest.burned);
+        let tao_burned = interest.burned;
         Self::deposit_event(match cause {
             DefaultCause::Charge => Event::LongDefaulted {
                 who,
@@ -528,7 +481,6 @@ impl<T: Config> Pallet<T> {
                 lifted_alpha,
                 alpha_kept,
                 alpha_refunded,
-                unpaid_interest,
                 tao_burned,
             },
             DefaultCause::Expiry => Event::LongExpired {
@@ -538,16 +490,14 @@ impl<T: Config> Pallet<T> {
                 lifted_alpha,
                 alpha_kept,
                 alpha_refunded,
-                unpaid_interest,
                 tao_burned,
             },
         });
     }
 
     /// Charges one long whose `Due` entry was just taken, and schedules its next charge or
-    /// defaults it: a charge the collateral cannot pay is a default. A sale the pool did not
-    /// take is not: the interest waits for the next charge. Returns whether the long
-    /// defaulted. Nothing here can fail.
+    /// defaults it: a long with no collateral left after its charge defaults. Returns
+    /// whether the long defaulted. Nothing here can fail.
     pub(crate) fn charge_long_due(
         netuid: NetUid,
         who: &T::AccountId,
@@ -558,17 +508,12 @@ impl<T: Config> Pallet<T> {
             return false;
         };
         if Self::is_dissolving(netuid) {
-            // The dissolution settles this long and its interest then.
+            // The dissolution settles this long.
             return false;
         }
         let rates = Self::rate_sums(netuid, now, lending);
-        let accrued_to = pos.accrual;
         let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
-        if interest.sale_refused {
-            // The collateral can pay and the pool did not take its sale. The interest stays
-            // accrued: the long is as it was, and its next accrual settles these blocks too.
-            pos.accrual = accrued_to;
-        } else if interest.unpaid > 0 {
+        if pos.collateral == 0 {
             Self::default_long(netuid, who, &pos, &interest, DefaultCause::Charge);
             return true;
         }
@@ -579,8 +524,8 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Ends one expired long: settles its accrued interest from its collateral, then
-    /// defaults it. Interest whose sale the pool did not take is unpaid interest of the
-    /// default. The chain does not take the lifted TAO from the holder.
+    /// defaults it. What the long owes at its expiry is its lifted TAO and no interest. The
+    /// chain does not take the lifted TAO from the holder.
     pub(crate) fn expire_long(
         netuid: NetUid,
         who: &T::AccountId,
@@ -687,9 +632,9 @@ impl<T: Config> Pallet<T> {
 
     /// `close_long`: settles the accrued interest from the collateral, takes `L` from the
     /// holder, puts it and the lifted alpha back into the pool, returns what is left of the
-    /// collateral to the holder's stake and removes the position. The interest sale runs
-    /// before the checks that follow it, so the whole call is one storage layer: a refused
-    /// close leaves nothing behind.
+    /// collateral to the holder's stake and removes the position. The holder's free balance
+    /// pays `L` and never interest. The interest sale runs before the check that follows
+    /// it, so the whole call is one storage layer: a refused close leaves nothing behind.
     pub(crate) fn do_close_long(
         who: &T::AccountId,
         netuid: NetUid,
@@ -710,9 +655,6 @@ impl<T: Config> Pallet<T> {
         let lending = LendingParamsStore::<T>::get();
         let rates = Self::rate_sums(netuid, now, &lending);
         let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, &lending);
-        // A long whose collateral cannot pay its interest does not close: its next charge
-        // defaults it. Nor does one whose interest sale the pool did not take.
-        ensure!(interest.unpaid == 0, Error::<T>::CloseInsolvent);
         ensure!(
             CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
                 .to_u64()

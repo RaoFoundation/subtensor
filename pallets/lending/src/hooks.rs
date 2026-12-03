@@ -2,7 +2,7 @@
 //! of positions at a coldkey swap and the settlement of a dissolved subnet's positions.
 
 use frame_support::{pallet_prelude::Weight, traits::Get};
-use pallet_subtensor::LendingInterface;
+use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
@@ -18,27 +18,28 @@ impl<T: Config> Pallet<T> {
     /// no TAO: its alpha is its books and moves with them; collateral that goes back to
     /// stake later goes to the stake of `new` on the long's hotkey.
     ///
-    /// It has no failure path: every step is a storage move decided from values already
-    /// read, or a custody operation that cannot fail.
-    ///
-    /// `new` holds no position: the swap checked
-    /// [`LendingInterface::coldkey_swap_destination_ok`] in this dispatch. So no key of `new`
-    /// is taken and the whole list fits. If a caller skipped the check, nothing moves.
+    /// If `new` holds any open position, nothing moves and the result is `Err`: the swap
+    /// that called this stops and reverts. Otherwise there is no failure path: every step
+    /// is a storage move decided from values already read, or a custody operation that
+    /// cannot fail. A swap of a coldkey to itself moves nothing.
     ///
     /// Returns the weight of moving the positions it found (`Self::rekey_weight`); a swap
     /// that moves nothing is charged the measured admission check, which reads the same two
     /// lists.
-    pub(crate) fn rekey_positions(old: &T::AccountId, new: &T::AccountId) -> Weight {
+    pub(crate) fn rekey_positions(
+        old: &T::AccountId,
+        new: &T::AccountId,
+    ) -> Result<Weight, DestinationHoldsLendingPositions> {
         let nothing_moved = <T as Config>::WeightInfo::coldkey_swap_destination_ok();
         if old == new {
-            return nothing_moved;
+            return Ok(nothing_moved);
+        }
+        if HolderPositions::<T>::decode_len(new).unwrap_or(0) != 0 {
+            return Err(DestinationHoldsLendingPositions);
         }
         let held = HolderPositions::<T>::get(old);
         if held.is_empty() {
-            return nothing_moved;
-        }
-        if HolderPositions::<T>::decode_len(new).unwrap_or(0) != 0 {
-            return nothing_moved;
+            return Ok(nothing_moved);
         }
         let moved = u32::try_from(held.len()).unwrap_or(u32::MAX);
         for (side, netuid) in held.iter().copied() {
@@ -79,7 +80,7 @@ impl<T: Config> Pallet<T> {
         }
         HolderPositions::<T>::remove(old);
         HolderPositions::<T>::insert(new, held);
-        Self::rekey_weight(moved)
+        Ok(Self::rekey_weight(moved))
     }
 
     /// The weight of the re-key of `moved` positions: the measured weight of that many
@@ -91,10 +92,10 @@ impl<T: Config> Pallet<T> {
 }
 
 impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
+    /// A destination that holds any open lending position is refused, whatever the source
+    /// holds. A swap of a coldkey to itself moves nothing and is admitted.
     fn coldkey_swap_destination_ok(old: &T::AccountId, new: &T::AccountId) -> bool {
-        old == new
-            || HolderPositions::<T>::decode_len(old).unwrap_or(0) == 0
-            || HolderPositions::<T>::decode_len(new).unwrap_or(0) == 0
+        old == new || HolderPositions::<T>::decode_len(new).unwrap_or(0) == 0
     }
 
     /// Both holders' position lists, as measured.
@@ -102,7 +103,10 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
         <T as Config>::WeightInfo::coldkey_swap_destination_ok()
     }
 
-    fn on_coldkey_swap(old: &T::AccountId, new: &T::AccountId) -> Weight {
+    fn on_coldkey_swap(
+        old: &T::AccountId,
+        new: &T::AccountId,
+    ) -> Result<Weight, DestinationHoldsLendingPositions> {
         Self::rekey_positions(old, new)
     }
 

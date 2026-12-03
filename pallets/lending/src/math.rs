@@ -118,14 +118,6 @@ pub fn interest_at_cap(lifted_tao: u64, cap_bps: u32, blocks: u32) -> Option<u64
     u64::try_from(mul_div_ceil(u128::from(lifted_tao), rate, RATE_DEN)?).ok()
 }
 
-/// A supply of alpha grown by the most the shorts can mint on top of it: `supply / shrink`,
-/// rounded up, with `shrink = (1 / (1 + s))^(w_tao / w_alpha)` and `s` the short open-interest
-/// cap as a share. `None` if `shrink` is zero or the result does not fit `u128`.
-#[must_use]
-pub fn with_short_mints(supply: u128, shrink: Price) -> Option<u128> {
-    mul_div_ceil(supply, Q64, shrink.to_bits().min(Q64).saturating_sub(1))
-}
-
 /// The share of `pot` that `alpha` gets when the pot is split over `total_alpha` by alpha:
 /// `floor(pot * alpha / total_alpha)`. Zero for a split over no alpha.
 #[must_use]
@@ -457,14 +449,6 @@ pub fn accrue_long(lifted: u64, sale: u64, window: &RateSums, remainder: u128) -
     }
 }
 
-/// The alpha that is worth `tao` at `price`: `ceil(tao / price)`. A dissolution settles the
-/// interest of a long at the settlement price and not by a sale; this is the collateral that
-/// interest stands for. `None` if the price is zero or the amount does not fit `u64`.
-#[must_use]
-pub fn alpha_for_tao(tao: u64, price: Price) -> Option<u64> {
-    u64::try_from(mul_div_ceil(u128::from(tao), Q64, price.to_bits())?).ok()
-}
-
 /// The first charge block after `now` on the grid of a position opened at `opened_at` with
 /// `interval` blocks: the smallest `opened_at + k * interval`, `k >= 1`, that is strictly
 /// after `now`.
@@ -652,6 +636,10 @@ mod tests {
         assert_eq!(base_rate_bps(APR, 500, CAP, 19_500), CAP);
         assert_eq!(base_rate_bps(APR, 500, CAP, u32::MAX), CAP);
         assert_eq!(base_rate_bps(APR, 0, CAP, 3_000), 3_000);
+        // The staker yield is twice the root proportion. A root proportion of 12.83% is a
+        // yield of 25.66% and a base of 30.66%; one of 96% is 192% and 197%.
+        assert_eq!(base_rate_bps(APR, 500, CAP, 2_566), 3_066);
+        assert_eq!(base_rate_bps(APR, 500, CAP, 19_200), 19_700);
     }
 
     #[test]
@@ -1181,20 +1169,13 @@ mod tests {
     }
 
     #[test]
-    fn the_interest_at_the_cap_and_the_supply_with_short_mints_round_up() {
+    fn the_interest_at_the_cap_rounds_up() {
         // 100 TAO at 200% for 50,400 blocks: 3.8356.. TAO.
         let interest = interest_at_cap(100 * RAO, 20_000, 50_400).unwrap();
         assert_eq!(interest, 3_835_616_439);
         assert_eq!(interest_at_cap(1, 1, 1), Some(1));
         assert_eq!(interest_at_cap(0, 20_000, 50_400), Some(0));
         assert_eq!(interest_at_cap(u64::MAX, u32::MAX, u32::MAX), None);
-        // A short cap of 1% on an even pool: the shorts can add 1% of the supply.
-        let grown = with_short_mints(1_000_000, Price::from_num(1.0 / 1.01)).unwrap();
-        assert!((1_010_000..=1_010_001).contains(&grown), "{grown}");
-        // No short cap, no growth beyond the rounding.
-        let same = with_short_mints(1_000_000, Price::from_num(1)).unwrap();
-        assert!((1_000_000..=1_000_001).contains(&same), "{same}");
-        assert_eq!(with_short_mints(1_000_000, Price::from_num(0)), None);
     }
 
     #[test]
@@ -1223,10 +1204,6 @@ mod tests {
         // The price of the split: the TAO one alpha gets.
         let price = pot_price(pot, total);
         assert!(share - value_floor(5_000 * RAO, price) <= 1);
-        // The alpha a share stands for is the alpha that got it, to the rounding of the
-        // share: one rao of TAO is about eighteen rao of alpha here.
-        let alpha = alpha_for_tao(share, price).unwrap();
-        assert!(alpha <= 5_000 * RAO && alpha + 20 > 5_000 * RAO);
         assert_eq!(pot_price(pot, 0), Price::from_num(0));
         assert_eq!(
             pot_price(u64::MAX, 1),

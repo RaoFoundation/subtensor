@@ -1,20 +1,25 @@
 //! What lending needs from this pallet, and what this pallet asks of lending.
 //!
 //! The first half is the pool adapter of `pallet_lending`: the two swap legs of a short (the
-//! mint-and-sell of an open, the buy-and-burn of a close, an expiry or a default), the
-//! subnet's staker yield, and the two subnet states an open reads. Both legs go through
-//! [`Pallet::swap_alpha_for_tao`] and [`Pallet::swap_tao_for_alpha`], the swaps every stake and
-//! unstake runs, and settle the swap fee as those do.
+//! mint-and-sell of an open; the buy-and-burn of a close, of an interest charge, of an
+//! expiry and of a default), the staker yield the base rate reads, and the two subnet states
+//! an open reads. Both legs go through [`Pallet::swap_alpha_for_tao`] and
+//! [`Pallet::swap_tao_for_alpha`], the swaps every stake and unstake runs.
+//!
+//! Fees. A trade a holder asks for (the sale of an open, the buy-back of a close) pays the
+//! swap fee, and the fee is settled as for any stake or unstake. A trade the chain makes for
+//! lending (interest, a default, an expiry) pays no swap fee: it runs the same swap with
+//! its fee dropped.
 //!
 //! The adapter of a long moves reserves and stake: the simulated sale that values its
 //! collateral ([`Pallet::lending_sim_sell`]), the lift of TAO and alpha out of the pool and
 //! their return ([`Pallet::lending_lift`], [`Pallet::lending_return_lift`]), the
-//! deposit of alpha into the pool at a default ([`Pallet::lending_deposit_alpha`]), and the
-//! collateral that leaves and re-enters stake ([`Pallet::lending_take_stake`],
+//! deposit of alpha into the pool ([`Pallet::lending_deposit_alpha`]), and the collateral
+//! that leaves and re-enters stake ([`Pallet::lending_take_stake`],
 //! [`Pallet::lending_return_stake`]). Its one trade is the sale of collateral that pays its
-//! interest ([`Pallet::lending_sell`]), through the swap an unstake runs. Alpha a long holds
-//! (its collateral and its lifted alpha) is on no stake and in no reserve: it stays in
-//! `SubnetAlphaOut`, the alpha outside the pool, so a long never changes alpha issuance.
+//! interest ([`Pallet::lending_sell`]), with no fee. Alpha a long holds (its collateral and
+//! its lifted alpha) is on no stake and in no reserve: it stays in `SubnetAlphaOut`, the
+//! alpha outside the pool, so a long never changes alpha issuance.
 //!
 //! The second half is [`LendingInterface`], the hooks `pallet_lending` implements: the re-key
 //! of positions at a coldkey swap and the settlement of a dissolved subnet's positions. `()`
@@ -23,24 +28,24 @@
 use frame_support::{
     dispatch::DispatchResult,
     ensure,
-    storage::with_storage_layer,
     traits::tokens::{Preservation, fungible::Mutate},
     weights::{Weight, WeightMeter},
 };
-use sp_runtime::{
-    DispatchError, Rounding, helpers_128bit::multiply_by_rational_with_rounding, traits::Zero,
-};
+use sp_runtime::{DispatchError, traits::Zero};
 use substrate_fixed::types::U96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::{Order, SwapHandler};
 
 use crate::{
     Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaOut,
-    SubnetAlphaOutEmission, SubnetLifecycleState, SubnetState, TotalStake,
+    SubnetLifecycleState, SubnetMechanism, SubnetState, TotalStake,
 };
 
 /// Blocks per year at 12 s: 7,200 a day for 365 days.
 pub const BLOCKS_PER_YEAR: u128 = 2_628_000;
+
+/// The staker yield lending reads is this many times the subnet's root proportion.
+const YIELD_PER_ROOT_PROPORTION: u128 = 2;
 
 /// Basis-point denominator.
 const BPS: u128 = 10_000;
@@ -61,41 +66,52 @@ impl<T: Config> Pallet<T> {
         )
     }
 
-    /// The yearly yield of the subnet's stakers in bps, from the last block's emission:
-    /// `floor(v * 2,628,000 * 10,000 / A)` with `v = floor(E * V - min(E * R, E * V))`, where
-    /// `E` is `SubnetAlphaOutEmission`, `V` the validator emission share, `R` root's share and
-    /// `A` is `SubnetAlphaOut`.
+    /// The yearly yield `y` of the subnet's stakers in bps, as lending reads it:
+    /// `y = 2 * r`, with `r` the subnet's root proportion ([`Self::root_proportion`]). It
+    /// is a simple approximation of the staker yield (owner decision of 2026-12-03), and
+    /// reads nothing else: no emission, no emission set, no validator share and no staked
+    /// alpha.
     ///
-    /// Zero when no alpha is outside the pool or the subnet is outside the emission set:
-    /// `SubnetAlphaOutEmission` keeps its last value after a subnet leaves the set. Saturates
-    /// at `u32::MAX`.
+    /// This function is the one place lending reads `y` from: its base rate and its
+    /// market view call it and nothing else.
     pub fn lending_staker_yield_bps(netuid: NetUid) -> u32 {
-        let outside = SubnetAlphaOut::<T>::get(netuid).to_u64();
-        if outside == 0 || !Self::lending_in_emission_set(netuid) {
-            return 0;
-        }
-        let emitted =
-            U96F32::saturating_from_num(SubnetAlphaOutEmission::<T>::get(netuid).to_u64());
-        let validators =
-            emitted.saturating_mul(Self::get_float_subnet_validator_emission_cut(netuid));
-        let root = emitted
-            .saturating_mul(Self::get_root_emission_share(netuid))
-            .min(validators);
-        let earned = validators.saturating_sub(root).saturating_to_num::<u64>();
-        multiply_by_rational_with_rounding(
-            u128::from(earned),
-            BLOCKS_PER_YEAR.saturating_mul(BPS),
-            u128::from(outside),
-            Rounding::Down,
-        )
-        .map_or(u32::MAX, |bps| u32::try_from(bps).unwrap_or(u32::MAX))
+        Self::lending_yield_bps_of(Self::root_proportion(netuid))
     }
 
-    /// The alpha a buy of `tao` would return now, by the swap's own simulation. `None` if the
-    /// swap would fail or would fill only part of `tao`.
-    pub fn lending_sim_buy(netuid: NetUid, tao: TaoBalance) -> Option<AlphaBalance> {
+    /// `2 * root_proportion` in bps, rounded to the nearest bps. A root proportion is at
+    /// most one, so the result is at most 20,000.
+    pub fn lending_yield_bps_of(root_proportion: U96F32) -> u32 {
+        // `root_proportion` has 32 fractional bits.
+        let scaled = root_proportion
+            .to_bits()
+            .saturating_mul(YIELD_PER_ROOT_PROPORTION.saturating_mul(BPS));
+        let half = 1u128 << 31;
+        u32::try_from(scaled.saturating_add(half) >> 32).unwrap_or(u32::MAX)
+    }
+
+    /// The alpha a buy of `tao` would return now, by the swap's own simulation. With
+    /// `fee_free`, the buy of a trade the chain makes for lending, which pays no swap fee;
+    /// without, the buy of a holder's close, fee included. `None` if the swap would fail or
+    /// would fill only part of `tao`.
+    pub fn lending_sim_buy(
+        netuid: NetUid,
+        tao: TaoBalance,
+        fee_free: bool,
+    ) -> Option<AlphaBalance> {
         let order = GetAlphaForTao::<T>::with_amount(tao);
-        let swap = T::SwapInterface::sim_swap(netuid.into(), order).ok()?;
+        let swap = if fee_free && SubnetMechanism::<T>::get(netuid) == 1 {
+            T::SwapInterface::swap(
+                netuid.into(),
+                order,
+                T::SwapInterface::max_price::<TaoBalance>(),
+                true,
+                true,
+            )
+        } else {
+            // A stable subnet trades one for one and takes no fee.
+            T::SwapInterface::sim_swap(netuid.into(), order)
+        }
+        .ok()?;
         (swap.amount_paid_in.saturating_add(swap.fee_paid) == tao).then_some(swap.amount_paid_out)
     }
 
@@ -131,18 +147,21 @@ impl<T: Config> Pallet<T> {
         Ok(swap.amount_paid_out)
     }
 
-    /// The closing leg of a short: buys alpha with `tao` of `from` through the swap a stake
+    /// The buying leg of a short: buys alpha with `tao` of `from` through the swap a stake
     /// runs and burns what it bought, up to `max_alpha`. Alpha bought beyond `max_alpha` goes
     /// back to the reserve. Returns the alpha burned.
     ///
-    /// The burn takes the alpha out of the outstanding alpha and out of issuance. The swap's
-    /// fee is settled as for any buy: paid to the block author, or burned when no author is
-    /// known. A buy the pool fills only in part (its price limit) is refused.
+    /// The burn takes the alpha out of the outstanding alpha and out of issuance. Without
+    /// `fee_free` (the buy-back of a holder's close) the swap's fee is settled as for any
+    /// buy: paid to the block author, or burned when no author is known. With `fee_free`
+    /// (interest, a default, the chain's close at an expiry) the swap takes no fee. A buy
+    /// the pool fills only in part (its price limit) is refused.
     pub fn lending_buy_and_burn(
         netuid: NetUid,
         from: &T::AccountId,
         tao: TaoBalance,
         max_alpha: AlphaBalance,
+        fee_free: bool,
     ) -> Result<AlphaBalance, DispatchError> {
         if tao.is_zero() {
             return Ok(AlphaBalance::ZERO);
@@ -154,7 +173,7 @@ impl<T: Config> Pallet<T> {
             netuid,
             tao,
             T::SwapInterface::max_price::<TaoBalance>(),
-            false,
+            fee_free,
         )?;
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
@@ -167,15 +186,27 @@ impl<T: Config> Pallet<T> {
             Self::increase_provided_alpha_reserve(netuid, excess);
         }
         Self::recycle_subnet_alpha(netuid, burned);
-        Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
+        if !swap.fee_to_block_author.is_zero() {
+            Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
+        }
         Ok(burned)
     }
 
-    /// The TAO a sale of `alpha` into the pool would pay now, by the swap's own simulation:
-    /// after price impact and the swap fee, rounded down. Zero if the swap would refuse the
-    /// sale. A sale the pool would fill only in part (its price limit) is worth what that
-    /// part pays, and an amount above the largest input one sale accepts is priced as that
-    /// largest input: both are what the pool could really have paid.
+    /// Counts `tao` that is already on the subnet account as pool reserve, with no alpha
+    /// out: TAO a lending trade could not spend, which goes into the pool. The price rises.
+    /// It cannot fail.
+    pub fn lending_deposit_tao(netuid: NetUid, tao: TaoBalance) {
+        Self::increase_provided_tao_reserve(netuid, tao);
+        TotalStake::<T>::mutate(|total| *total = total.saturating_add(tao));
+    }
+
+    /// The TAO a sale of `alpha` into the pool would pay now with no swap fee, by the
+    /// swap's own simulation: after price impact, rounded down. This is `sale(A)` of a
+    /// long: the sale that pays its interest is a trade the chain makes for lending, which
+    /// pays no fee. Zero if the swap would refuse the sale. A sale the pool would fill only
+    /// in part (its price limit) is worth what that part pays, and an amount above the
+    /// largest input one sale accepts is priced as that largest input: both are what the
+    /// pool could really have paid.
     pub fn lending_sim_sell(netuid: NetUid, alpha: AlphaBalance) -> TaoBalance {
         let alpha = alpha.min(T::SwapInterface::max_swap_input::<GetTaoForAlpha<T>>(
             netuid.into(),
@@ -184,22 +215,25 @@ impl<T: Config> Pallet<T> {
             return TaoBalance::ZERO;
         }
         let order = GetTaoForAlpha::<T>::with_amount(alpha);
-        T::SwapInterface::sim_swap(netuid.into(), order)
-            .map_or(TaoBalance::ZERO, |swap| swap.amount_paid_out)
+        if SubnetMechanism::<T>::get(netuid) == 1 {
+            T::SwapInterface::swap(
+                netuid.into(),
+                order,
+                T::SwapInterface::min_price::<TaoBalance>(),
+                true,
+                true,
+            )
+        } else {
+            // A stable subnet trades one for one and takes no fee.
+            T::SwapInterface::sim_swap(netuid.into(), order)
+        }
+        .map_or(TaoBalance::ZERO, |swap| swap.amount_paid_out)
     }
 
     /// The interest sale of a long: sells `alpha` of the alpha the long holds into the pool
-    /// with the swap an unstake runs, fees included, with no price bound of the caller. The
-    /// alpha is already in the outstanding alpha; the sale moves it into the reserve, as any
-    /// sale does, and the price moves with it.
-    ///
-    /// The swap's fee alpha is settled as for any sale: sold into the pool for the block
-    /// author, or burned when no author is known. If that settlement fails, the fee alpha
-    /// goes into the pool's reserve with no TAO out, and the sale stands. This is the case
-    /// of a small sale: its fee is a few rao of alpha, which sell for less than one rao of
-    /// TAO, and the pool refuses a swap that pays nothing; or the fee in TAO is below the
-    /// existential deposit and the author has no account. The pool keeps the dust and the
-    /// seller pays what any seller pays.
+    /// with the swap an unstake runs, with no swap fee and no price bound of the caller.
+    /// The alpha is already in the outstanding alpha; the sale moves it into the reserve,
+    /// as any sale does, and the price moves with it.
     ///
     /// Returns the alpha the pool took (all of it, or less if the pool's own price limit
     /// stopped the sale) and the TAO the sale paid, which stays on the subnet account for
@@ -219,14 +253,8 @@ impl<T: Config> Pallet<T> {
             netuid,
             alpha,
             T::SwapInterface::min_price::<TaoBalance>(),
-            false,
+            true,
         )?;
-        let fee = swap.fee_to_block_author;
-        if !fee.is_zero()
-            && with_storage_layer(|| Self::settle_alpha_fee_to_author(netuid, fee)).is_err()
-        {
-            Self::lending_deposit_alpha(netuid, fee);
-        }
         Ok((
             swap.amount_paid_in.saturating_add(swap.fee_paid),
             swap.amount_paid_out,
@@ -308,8 +336,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Moves `alpha` from the outstanding alpha into the pool's reserve: the lifted alpha
-    /// going back, and at a default the collateral the pool keeps. No TAO moves, so the price
-    /// falls. It cannot fail, and alpha issuance is unchanged.
+    /// going back, the collateral the pool keeps at a default, and collateral of an
+    /// interest sale the pool did not take as a trade. No TAO moves, so the price falls. It
+    /// cannot fail, and alpha issuance is unchanged.
     pub fn lending_deposit_alpha(netuid: NetUid, alpha: AlphaBalance) {
         if alpha.is_zero() {
             return;
@@ -338,20 +367,29 @@ impl<T: Config> Pallet<T> {
     }
 }
 
+/// Why lending stops a coldkey swap that is being carried out: the new coldkey holds an
+/// open lending position.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DestinationHoldsLendingPositions;
+
 /// The lending hooks of this pallet.
 pub trait LendingInterface<AccountId> {
-    /// Whether a coldkey swap from `old` to `new` may be admitted: `false` if `old` holds
-    /// positions and `new` holds any. Read-only. The swap refuses such a destination when it
-    /// is announced and when it executes, so [`Self::on_coldkey_swap`] always moves every
-    /// position of `old`.
+    /// Whether a coldkey swap from `old` to `new` may be admitted: `false` if `new` holds
+    /// any open lending position. A swap of a coldkey to itself moves nothing and is
+    /// admitted. Read-only. The swap refuses such a destination when it is requested with
+    /// its destination in clear, and again when it is carried out.
     fn coldkey_swap_destination_ok(old: &AccountId, new: &AccountId) -> bool;
     /// The weight of [`Self::coldkey_swap_destination_ok`].
     fn coldkey_swap_admission_weight() -> Weight;
     /// Moves every position of `old` to `new`, each with its interest schedule, its expiry
-    /// entry and its custody. It cannot fail, so it never leaves a coldkey swap part-done.
-    /// The caller has checked [`Self::coldkey_swap_destination_ok`] in the same dispatch.
-    /// Returns the weight used, at most [`Self::coldkey_swap_weight`].
-    fn on_coldkey_swap(old: &AccountId, new: &AccountId) -> Weight;
+    /// entry and its custody. The swap calls it inside its transaction. If `new` holds any
+    /// open position, it moves nothing and returns `Err`, and the caller stops and reverts
+    /// the whole swap. Otherwise it cannot fail. Returns the weight used, at most
+    /// [`Self::coldkey_swap_weight`].
+    fn on_coldkey_swap(
+        old: &AccountId,
+        new: &AccountId,
+    ) -> Result<Weight, DestinationHoldsLendingPositions>;
     /// Upper bound of the weight of [`Self::coldkey_swap_destination_ok`] and
     /// [`Self::on_coldkey_swap`] together.
     fn coldkey_swap_weight() -> Weight;
@@ -360,12 +398,12 @@ pub trait LendingInterface<AccountId> {
     /// `counted_alpha` is that count: the alpha value of the subnet's stakers and of the
     /// protocol, which the cleanup splits the pot over.
     ///
-    /// The hook does all of it in this one call and leaves no state for a later block. What
-    /// the positions owe goes into the pot (`SubnetTAO`), and the cleanup's own staker
-    /// walk pays it with the rest of the pot, by its own rules. The collateral of a long
-    /// gets the share of the pot that the same alpha would get as stake, less the long's
-    /// debt, which stays in the pot. The hook pays that to the holder and lowers
-    /// `SubnetTAO` by what it paid out.
+    /// The hook does all of it in this one call and leaves no state for a later block. It
+    /// charges no interest. What the shorts owe goes into the pot (`SubnetTAO`), and the
+    /// cleanup's own staker walk pays it with the rest of the pot, by its own rules. The
+    /// collateral of a long gets the share the same alpha would get as stake, of the pot
+    /// with the lifted TAO of the longs counted in it, less the long's debt. The hook pays
+    /// that to the holder and lowers `SubnetTAO` by what it paid out.
     ///
     /// Returns the weight it used: a line in the positions of the subnet. The caller
     /// charges it in full ([`Pallet::charge_in_full`]). A subnet with no position costs a
@@ -382,8 +420,11 @@ impl<AccountId> LendingInterface<AccountId> for () {
         Weight::zero()
     }
 
-    fn on_coldkey_swap(_old: &AccountId, _new: &AccountId) -> Weight {
-        Weight::zero()
+    fn on_coldkey_swap(
+        _old: &AccountId,
+        _new: &AccountId,
+    ) -> Result<Weight, DestinationHoldsLendingPositions> {
+        Ok(Weight::zero())
     }
 
     fn coldkey_swap_weight() -> Weight {

@@ -6,6 +6,14 @@
 //! checks the result afterwards: the proceeds and the pool the checks read are the ones the
 //! sale really left, and a failed check rolls the whole call back. A buy-back of an exact
 //! amount of alpha is priced by simulating the same swap ([`Pallet::buy_cost`]).
+//!
+//! Fees ([`Fee`]). The sale of an open and the buy-back of a holder's close pay the swap
+//! fee. The trades the chain makes pay none: the interest buy, the buy-back of a default
+//! and the buy-back of the chain's close at an expiry.
+//!
+//! A close takes TAO from the short's custody only, its proceeds and its collateral, and
+//! never from the holder's free balance. If they do not pay for all of `q`, the close is
+//! refused and the short stays open.
 
 use frame_support::{
     dispatch::DispatchResult,
@@ -57,10 +65,52 @@ pub struct Sale {
 /// Who closes a short in full.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CloseBy {
-    /// Its holder, with `close_short`.
+    /// Its holder, with `close_short`. The buy-back pays the swap fee.
     Holder,
-    /// The chain, at the short's maximum duration or at a later retry.
+    /// The chain, at the short's maximum duration or at a later retry. The buy-back pays
+    /// no swap fee.
     Chain,
+}
+
+impl CloseBy {
+    /// The fee the buy-back of this close pays.
+    #[must_use]
+    pub fn fee(self) -> Fee {
+        match self {
+            CloseBy::Holder => Fee::Normal,
+            CloseBy::Chain => Fee::None,
+        }
+    }
+}
+
+/// The swap fee of a lending trade.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fee {
+    /// The fee of any swap: a trade a holder asks for.
+    Normal,
+    /// No fee: a trade the chain makes for lending (interest, a default, an expiry).
+    None,
+}
+
+impl Fee {
+    /// Whether the swap drops its fee.
+    #[must_use]
+    pub fn is_free(self) -> bool {
+        matches!(self, Fee::None)
+    }
+}
+
+/// What the buy-back of a default did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct BoughtBack {
+    /// The alpha bought and burned.
+    pub alpha_bought: u64,
+    /// The TAO the buy spent.
+    pub tao_spent: u64,
+    /// TAO the buy did not spend and that went into the pool with no alpha out.
+    pub tao_to_pool: u64,
+    /// TAO refunded to the holder: what was left after all of `q` was bought.
+    pub refund: u64,
 }
 
 /// What a close did.
@@ -82,7 +132,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The base rate of `netuid` under `lending`: `min(max(apr, y + m), cap)` with `y` the
-    /// yearly yield of the subnet's stakers.
+    /// staker yield lending reads, twice the subnet's root proportion.
     #[must_use]
     pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
         lending.base_rate_bps(pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
@@ -119,13 +169,15 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Accrues `pos` to the debt sums `sums` of its subnet and burns the interest its
-    /// collateral pays. Then writes the books down to what custody holds, if the burn left
-    /// dust the chain removed. Returns the interest burned.
+    /// Accrues `pos` to the debt sums `sums` of its subnet and pays the interest its
+    /// collateral pays ([`Self::pay_short_interest`]). Then writes the books down to what
+    /// custody holds, if the payment left dust the chain removed. Returns the interest
+    /// paid, in rao TAO.
     ///
-    /// This is the accrual of a close, of a scheduled charge, of an expiry (the chain's
-    /// close, and the accrual of a short it could not close) and of a settlement. It never
-    /// defaults the position: interest the collateral cannot pay stays due.
+    /// This is the accrual of a close, of a scheduled charge and of an expiry (the chain's
+    /// close, and the accrual of a short it could not close). It never defaults the
+    /// position: interest the collateral cannot pay stays due until a scheduled charge
+    /// defaults the short, and is forgiven at a close.
     pub(crate) fn settle_interest(
         netuid: NetUid,
         who: &T::AccountId,
@@ -139,21 +191,61 @@ impl<T: Config> Pallet<T> {
         if amount == 0 {
             return 0;
         }
-        let burned = Self::burn(custody, amount);
+        // The rate of the charge, at the price before the charge's own buy moves it.
         let rate_bps = before.rate_bps(
             Self::spot_price(netuid),
             Self::base_rate_bps(netuid, lending),
             lending.rate_cap_bps,
         );
+        let (tao, alpha_burned) = Self::pay_short_interest(netuid, custody, amount);
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
             netuid,
-            burned,
+            tao,
+            alpha_burned,
             rate_bps,
         });
         let written_off = Self::follow_custody(pos, custody);
         Self::lower_proceeds_total(netuid, written_off);
-        burned
+        tao
+    }
+
+    /// Pays `amount` rao of interest out of `custody`: buys alpha from the pool with it,
+    /// with no swap fee, and burns the alpha. The debt of the short is not lowered by it.
+    /// If the pool does not take the buy, the TAO goes into the pool's reserve with no
+    /// alpha out. Either way the interest is paid: nothing is retried. Returns the TAO
+    /// that left custody and the alpha burned.
+    fn pay_short_interest(netuid: NetUid, custody: &T::AccountId, amount: u64) -> (u64, u64) {
+        let bought = with_storage_layer(|| {
+            pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
+                netuid,
+                custody,
+                TaoBalance::from(amount),
+                AlphaBalance::from(u64::MAX),
+                true,
+            )
+        });
+        match bought {
+            Ok(alpha) => (amount, alpha.to_u64()),
+            Err(_) => (Self::into_pool(netuid, custody, amount), 0),
+        }
+    }
+
+    /// Moves up to `amount` rao of `from` into the pool of `netuid`, with no alpha out: TAO
+    /// of a short that a trade of the chain could not spend. Returns the amount the pool
+    /// got. It cannot fail. A subnet with no account has no pool: the TAO is burned.
+    pub(crate) fn into_pool(netuid: NetUid, from: &T::AccountId, amount: u64) -> u64 {
+        match pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid) {
+            Some(subnet_account) => {
+                let moved = Self::pay(from, &subnet_account, amount);
+                pallet_subtensor::Pallet::<T>::lending_deposit_tao(netuid, TaoBalance::from(moved));
+                moved
+            }
+            None => {
+                Self::burn(from, amount);
+                0
+            }
+        }
     }
 
     /// Removes every record of a short that ended (a close by its holder or by the chain,
@@ -218,30 +310,35 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// The smallest TAO input whose buy on `netuid` returns at least `alpha_out` now, fee
-    /// included. Every candidate is priced by the swap's own simulation, so a buy of the
-    /// result returns at least `alpha_out` on the same state. `None` if the pool cannot sell
-    /// that much alpha at any price it accepts.
+    /// The smallest TAO input whose buy on `netuid` returns at least `alpha_out` now, with
+    /// the swap fee `fee` pays. Every candidate is priced by the swap's own simulation, so
+    /// a buy of the result returns at least `alpha_out` on the same state. `None` if the
+    /// pool cannot sell that much alpha at any price it accepts.
     #[must_use]
-    pub fn buy_cost(netuid: NetUid, alpha_out: u64) -> Option<u64> {
+    pub fn buy_cost(netuid: NetUid, alpha_out: u64, fee: Fee) -> Option<u64> {
         if alpha_out == 0 {
             return Some(0);
         }
-        let estimate = Self::buy_cost_estimate(netuid, alpha_out)?;
+        let estimate = Self::buy_cost_estimate(netuid, alpha_out, fee)?;
         smallest_input(
             estimate,
             |tao| {
-                pallet_subtensor::Pallet::<T>::lending_sim_buy(netuid, TaoBalance::from(tao))
-                    .is_some_and(|out| out.to_u64() >= alpha_out)
+                pallet_subtensor::Pallet::<T>::lending_sim_buy(
+                    netuid,
+                    TaoBalance::from(tao),
+                    fee.is_free(),
+                )
+                .is_some_and(|out| out.to_u64() >= alpha_out)
             },
             MAX_QUOTE_PROBES,
         )
     }
 
     /// Where [`Self::buy_cost`] starts its search: the pool invariant's own answer,
-    /// `T * ((X / (X - a))^(w_base / w_quote) - 1)`, grossed up by the swap fee. Only a
-    /// starting point: the search corrects it against the swap's simulation.
-    fn buy_cost_estimate(netuid: NetUid, alpha_out: u64) -> Option<u64> {
+    /// `T * ((X / (X - a))^(w_base / w_quote) - 1)`, grossed up by the swap fee if the buy
+    /// pays one. Only a starting point: the search corrects it against the swap's
+    /// simulation.
+    fn buy_cost_estimate(netuid: NetUid, alpha_out: u64, fee: Fee) -> Option<u64> {
         if SubnetMechanism::<T>::get(netuid) != 1 {
             // A stable subnet trades one for one.
             return Some(alpha_out);
@@ -259,6 +356,9 @@ impl<T: Config> Pallet<T> {
             .checked_mul(growth)?
             .checked_ceil()?
             .checked_to_num::<u64>()?;
+        if fee.is_free() {
+            return Some(net);
+        }
         let fee = u128::from(pallet_subtensor_swap::FeeRate::<T>::get(netuid));
         let keep = FEE_DEN.saturating_sub(fee).max(1);
         u64::try_from(
@@ -270,45 +370,70 @@ impl<T: Config> Pallet<T> {
         .ok()
     }
 
-    /// Ends a short's custody: buys back up to `q` alpha with at most `funds` of its TAO and
-    /// burns it (exactly `q` if `funds` can pay for it, else what `funds` buy), and refunds
-    /// everything else custody holds to `who`. Returns the alpha bought, the TAO spent and
-    /// the TAO refunded.
+    /// The buy-back of a default: buys back up to `q` alpha with at most `funds` of the TAO
+    /// in `custody`, with no swap fee, burns it, and empties custody.
     ///
-    /// This is the buy-back of a default, which must not fail. It is total: if the pool
-    /// cannot execute the buy, nothing is bought, nothing is spent and the TAO goes back to
-    /// the holder. The refund leaves custody before the buy does, so
-    /// the buy never leaves a remainder below the existential deposit behind.
+    /// - If `funds` pay for all of `q`, exactly `q` is bought and what is left of custody
+    ///   goes back to `who`.
+    /// - If they do not, they buy what they can, in one buy.
+    /// - TAO the buy did not spend when `q` was not bought in full goes into the pool with
+    ///   no alpha out: all of it if the pool did not take the buy. Nothing goes back to the
+    ///   holder then.
+    ///
+    /// It cannot fail.
     pub(crate) fn buy_back(
         netuid: NetUid,
         who: &T::AccountId,
         custody: &T::AccountId,
         q: u64,
         funds: u64,
-    ) -> (u64, u64, u64) {
-        let spend = if q == 0 || funds == 0 {
-            0
-        } else {
-            match Self::buy_cost(netuid, q) {
-                Some(cost) if cost <= funds => cost,
-                _ => {
-                    funds.min(pallet_subtensor::Pallet::<T>::lending_max_buy_input(netuid).to_u64())
+    ) -> BoughtBack {
+        let mut done = BoughtBack::default();
+        match Self::buy_cost(netuid, q, Fee::None).filter(|cost| *cost <= funds) {
+            Some(cost) => {
+                // The refund leaves custody before the buy does, so the buy never leaves a
+                // remainder below the existential deposit behind. A buy that fails undoes
+                // the refund with it.
+                let bought = with_storage_layer(|| -> Result<u64, DispatchError> {
+                    let unspent = Self::balance(custody).saturating_sub(cost);
+                    let refund = Self::pay(custody, who, unspent);
+                    let burned = pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
+                        netuid,
+                        custody,
+                        TaoBalance::from(cost),
+                        AlphaBalance::from(q),
+                        true,
+                    )?;
+                    // The cost was priced by the swap's own simulation on this state.
+                    ensure!(burned.to_u64() == q, Error::<T>::SlippageExceeded);
+                    Ok(refund.saturating_add(Self::sweep(custody, who)))
+                });
+                if let Ok(refund) = bought {
+                    done.alpha_bought = q;
+                    done.tao_spent = cost;
+                    done.refund = refund;
                 }
             }
-        };
-        let unspent = Self::balance(custody).saturating_sub(spend);
-        let mut refund = Self::pay(custody, who, unspent);
-        let (bought, spent) = with_storage_layer(|| {
-            pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
-                netuid,
-                custody,
-                TaoBalance::from(spend),
-                AlphaBalance::from(q),
-            )
-        })
-        .map_or((0, 0), |burned| (burned.to_u64(), spend));
-        refund = refund.saturating_add(Self::sweep(custody, who));
-        (bought, spent, refund)
+            None => {
+                let spend = funds
+                    .min(pallet_subtensor::Pallet::<T>::lending_max_buy_input(netuid).to_u64());
+                let bought = with_storage_layer(|| {
+                    pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
+                        netuid,
+                        custody,
+                        TaoBalance::from(spend),
+                        AlphaBalance::from(q),
+                        true,
+                    )
+                });
+                if let Ok(burned) = bought {
+                    done.alpha_bought = burned.to_u64();
+                    done.tao_spent = spend;
+                }
+            }
+        }
+        done.tao_to_pool = Self::into_pool(netuid, custody, Self::balance(custody));
+        done
     }
 
     /// Checks 1 to 3 of an open: shorting is on, the subnet is not being dissolved and it is
@@ -483,9 +608,10 @@ impl<T: Config> Pallet<T> {
     /// The full close of a short, by its holder (`close_short`) or by the chain (an expiry,
     /// and the retries of an overdue short): settles the accrued interest, buys exactly `q`
     /// back for at most `max_tao_in`, burns it, refunds the rest of custody and removes the
-    /// position. It is all or nothing. The interest is burned before the checks on the
-    /// buy-back, so the whole close is one storage layer: a refused close leaves nothing
-    /// behind.
+    /// position. It is all or nothing, and it is paid from custody only: the proceeds and
+    /// the collateral. Interest the collateral could not pay is forgiven. The interest is
+    /// paid before the checks on the buy-back, so the whole close is one storage layer: a
+    /// refused close leaves nothing behind.
     pub(crate) fn do_close_short(
         who: &T::AccountId,
         netuid: NetUid,
@@ -511,7 +637,7 @@ impl<T: Config> Pallet<T> {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, &lending);
         let interest = Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
-        let cost = Self::buy_cost(netuid, pos.q).ok_or(Error::<T>::SlippageExceeded)?;
+        let cost = Self::buy_cost(netuid, pos.q, by.fee()).ok_or(Error::<T>::SlippageExceeded)?;
         ensure!(cost <= max_tao_in, Error::<T>::SlippageExceeded);
         ensure!(
             u128::from(cost) <= pos.holdings(),
@@ -526,6 +652,7 @@ impl<T: Config> Pallet<T> {
             &custody,
             TaoBalance::from(cost),
             AlphaBalance::from(pos.q),
+            by.fee().is_free(),
         )?;
         // The cost was priced by the swap's own simulation on this state.
         ensure!(burned.to_u64() == pos.q, Error::<T>::SlippageExceeded);

@@ -1,12 +1,8 @@
-//! Root-settable parameters: launch values, bounds and the rate-tightening delay.
+//! Root-settable parameters: launch values and bounds.
 //!
 //! Each setter replaces a whole group, so validation is all-or-nothing: `validate` passes only
-//! if every bound holds. `set_short_params`, `set_long_params` and `set_work_budgets` apply at
-//! once. The interest and size parameters and the work budgets are one store for both sides.
-//! `set_lending_params` applies at once unless the call tightens the group: a raise of
-//! `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, or a cut of `rate_delay_blocks`, waits the
-//! `rate_delay_blocks` in force at the call in `PendingLendingParams`, so a holder sees a
-//! higher rate coming before it is charged.
+//! if every bound holds. Every setter applies at once: no change waits. The interest and
+//! size parameters and the work budgets are one store for both sides.
 //!
 //! The live groups are written once, when the pallet is initialised
 //! (`migrations::initialize`), and after that only by their setters: a change of a launch
@@ -14,14 +10,12 @@
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::{dispatch::DispatchResult, ensure, traits::Get};
-use frame_system::pallet_prelude::BlockNumberFor;
 use scale_info::TypeInfo;
-use sp_runtime::traits::Saturating;
 use subtensor_macros::freeze_struct;
 
 use crate::{
-    Config, Error, Event, LendingParamsStore, LongParamsStore, Pallet, PendingLendingParams,
-    ShortParamsStore, WorkBudgetsStore,
+    Config, Error, Event, LendingParamsStore, LongParamsStore, Pallet, ShortParamsStore,
+    WorkBudgetsStore,
     math::{RAO, base_rate_bps},
 };
 
@@ -83,15 +77,16 @@ impl ShortParams {
 }
 
 /// Long parameters (`set_long_params`).
-#[freeze_struct("f74d1f01e3192018")]
+#[freeze_struct("6b00991348ab9fd7")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct LongParams {
     /// The dump cover in bps of the alpha count the cover check asks for: a long opens only
     /// with `A + lifted alpha >= X * (1 - (1 - l)^(1 / w_alpha)) * dump_cover_bps / 10,000
-    /// + h` (`Pallet::dump_cover`). 10,000 is the amount that keeps the pool whole after a
-    /// dump of all the alpha there is. Zero turns the cover check off.
+    /// + h` (`Pallet::dump_cover`), with `X` the subnet's alpha supply at the open. 10,000
+    /// is the amount that keeps the pool whole after a dump of all that alpha. Zero turns
+    /// the cover check off.
     pub dump_cover_bps: u32,
     /// The lift cap in bps: the lifted TAO of a subnet's open longs may be at most this
     /// share of its live pool TAO, measured right after each open.
@@ -125,7 +120,7 @@ impl LongParams {
 }
 
 /// Interest and size parameters (`set_lending_params`). Shorts and longs share them.
-#[freeze_struct("55a30f5e415928a5")]
+#[freeze_struct("a906b574ef5b89c5")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -140,9 +135,6 @@ pub struct LendingParams {
     pub yield_margin_bps: u32,
     /// Cap of the yearly rate in bps. At least `apr_bps`.
     pub rate_cap_bps: u32,
-    /// Blocks a call that tightens this group waits before it is live. The value in force at
-    /// the call sets that call's wait.
-    pub rate_delay_blocks: u32,
     /// Blocks between a position's interest charges.
     pub charge_interval_blocks: u32,
 }
@@ -154,7 +146,6 @@ impl Default for LendingParams {
             apr_bps: 2_000,
             yield_margin_bps: 500,
             rate_cap_bps: 20_000,
-            rate_delay_blocks: 21_600,
             charge_interval_blocks: 1_800,
         }
     }
@@ -167,24 +158,13 @@ impl LendingParams {
         ensure_range("min_notional", self.min_notional, RAO / 10, 10_000 * RAO)?;
         ensure_range("apr_bps", self.apr_bps, 1, 10_000)?;
         ensure_range("yield_margin_bps", self.yield_margin_bps, 0, 10_000)?;
-        ensure_range("rate_cap_bps", self.rate_cap_bps, self.apr_bps, 1_000_000)?;
-        ensure_range("rate_delay_blocks", self.rate_delay_blocks, 0, 216_000)?;
+        ensure_range("rate_cap_bps", self.rate_cap_bps, self.apr_bps, 10_000_000)?;
         ensure_range(
             "charge_interval_blocks",
             self.charge_interval_blocks,
             1,
             7_200,
         )
-    }
-
-    /// Whether moving from `live` to these parameters tightens the group: a raise of
-    /// `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, or a cut of `rate_delay_blocks`.
-    #[must_use]
-    pub fn tightens(&self, live: &Self) -> bool {
-        self.apr_bps > live.apr_bps
-            || self.yield_margin_bps > live.yield_margin_bps
-            || self.rate_cap_bps > live.rate_cap_bps
-            || self.rate_delay_blocks < live.rate_delay_blocks
     }
 
     /// The base rate of a subnet whose stakers earn `yield_bps` a year:
@@ -293,39 +273,12 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// `set_lending_params`: validates the group. A call that tightens the live group with a
-    /// delay in force is stored in `PendingLendingParams` and becomes live at its block; any
-    /// other call replaces the live group at once. Either way the call replaces a group that
-    /// was still pending: the newest call is the whole group root wants.
+    /// `set_lending_params`: validates and replaces the live group at once.
     pub(crate) fn do_set_lending_params(new: LendingParams) -> DispatchResult {
         ensure!(new.validate().is_ok(), Error::<T>::InvalidParams);
         let old = LendingParamsStore::<T>::get();
-        if new.tightens(&old) && old.rate_delay_blocks > 0 {
-            let now = frame_system::Pallet::<T>::block_number();
-            let apply_at = now.saturating_add(old.rate_delay_blocks.into());
-            PendingLendingParams::<T>::put((new.clone(), apply_at));
-            Self::deposit_event(Event::LendingParamsScheduled { old, new, apply_at });
-        } else {
-            PendingLendingParams::<T>::kill();
-            LendingParamsStore::<T>::put(new.clone());
-            Self::deposit_event(Event::LendingParamsSet { old, new });
-        }
-        Ok(())
-    }
-
-    /// Makes the pending lending parameters live once their block has come. Returns whether a
-    /// group was applied.
-    pub(crate) fn apply_pending_lending_params(now: BlockNumberFor<T>) -> bool {
-        let Some((new, apply_at)) = PendingLendingParams::<T>::get() else {
-            return false;
-        };
-        if now < apply_at {
-            return false;
-        }
-        PendingLendingParams::<T>::kill();
-        let old = LendingParamsStore::<T>::get();
         LendingParamsStore::<T>::put(new.clone());
         Self::deposit_event(Event::LendingParamsSet { old, new });
-        true
+        Ok(())
     }
 }

@@ -16,8 +16,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Due, Expiries, HolderPositions, LendingParamsStore, LongCollateralTotal,
-    LongLiftTotal, LongParamsStore, LongPositions, NextDue, PendingLendingParams, Positions,
-    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    LongLiftTotal, LongParamsStore, LongPositions, NextDue, Positions, ShortParamsStore,
+    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     math::{ACCRUAL_DEN, RATE_DEN},
     params::{LendingParams, ShortParams, WorkBudgets},
     types::DebtIndex,
@@ -357,26 +357,24 @@ fn invariant_13_the_parameters() {
         },
         "13: WorkBudgets out of bounds",
     );
+    // The cap of the rate may be as high as 10,000,000 bps.
+    assert_eq!(
+        broken(|_| {
+            LendingParamsStore::<Test>::put(LendingParams {
+                rate_cap_bps: 10_000_000,
+                ..LendingParams::default()
+            });
+        }),
+        Ok(())
+    );
     fails_with(
         |_| {
-            PendingLendingParams::<Test>::put((
-                LendingParams {
-                    apr_bps: 0,
-                    ..LendingParams::default()
-                },
-                100,
-            ));
+            LendingParamsStore::<Test>::put(LendingParams {
+                rate_cap_bps: 10_000_001,
+                ..LendingParams::default()
+            });
         },
-        "13: pending LendingParams out of bounds",
-    );
-    // A pending group whose block has come was not applied.
-    fails_with(
-        |_| PendingLendingParams::<Test>::put((LendingParams::default(), 1)),
-        "13: pending LendingParams is overdue",
-    );
-    assert_eq!(
-        broken(|_| PendingLendingParams::<Test>::put((LendingParams::default(), 2))),
-        Ok(())
+        "13: LendingParams out of bounds",
     );
 }
 

@@ -39,14 +39,17 @@
 //! through, the short has ended; if not, the short waits for its next charge.
 //!
 //! The default. A scheduled charge is the only place a short defaults: when it leaves the
-//! collateral at zero with interest still due. The proceeds buy the minted alpha back, up to
-//! `q`, and the alpha bought is burned; what the proceeds could not buy moves to
-//! `ResidualAlpha`; TAO the buy-back did not spend goes back to the holder; the unpaid
-//! interest is forgiven. A close never defaults a position.
+//! collateral at zero with interest still due. No price defaults a short. The proceeds buy
+//! the minted alpha back, up to `q`, with no swap fee, and the alpha bought is burned; what
+//! the proceeds could not buy moves to `ResidualAlpha`; the unpaid interest is forgiven. If
+//! the proceeds bought all of `q`, the TAO that is left goes back to the holder. If they
+//! did not, TAO the buy did not spend goes into the pool, all of it when the pool did not
+//! take the buy, and nothing goes back to the holder. A close never defaults a position.
 //!
 //! A position of a subnet being dissolved has no scheduled charge and no default: its entry
-//! is dropped when it comes due and the dissolution settles the position, with its interest.
-//! The subnet's index keeps stepping until that settlement, which takes it.
+//! is dropped when it comes due and the dissolution settles the position. That settlement
+//! charges no interest: what accrued since the position's last charge is not paid. The
+//! settlement drops the subnet's index.
 
 use alloc::vec::Vec;
 use frame_support::weights::Weight;
@@ -180,18 +183,6 @@ impl<T: Config> Pallet<T> {
                 index
             }
         }
-    }
-
-    /// Ends the debt index of `netuid` at `now` and returns it: nothing accrues on the subnet
-    /// after its sums.
-    pub(crate) fn close_debt_index(
-        netuid: NetUid,
-        now: BlockNumberFor<T>,
-        lending: &LendingParams,
-    ) -> DebtIndex<BlockNumberFor<T>> {
-        let index = Self::debt_index(netuid, now, lending);
-        DebtIndexes::<T>::remove(netuid);
-        index
     }
 
     /// Drops the debt index of `netuid` if the subnet has no open position left: nothing
@@ -334,7 +325,7 @@ impl<T: Config> Pallet<T> {
             return false;
         };
         if Self::is_dissolving(netuid) {
-            // The dissolution settles this short and charges its interest then.
+            // The dissolution settles this short.
             return false;
         }
         let custody = Self::custody_of(who, netuid, pos.opened_at);
@@ -356,24 +347,24 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Defaults a short whose scheduled charge left its collateral at zero with interest
-    /// still due: buys back what its proceeds can, up to `q`, burns it, moves the rest of `q`
-    /// to `ResidualAlpha`, refunds the TAO the buy-back did not spend and removes the
-    /// position. The unpaid interest is forgiven with it.
+    /// still due: buys back what its proceeds can, up to `q` ([`Self::buy_back`]), burns
+    /// it, moves the rest of `q` to `ResidualAlpha` and removes the position. The unpaid
+    /// interest is forgiven with it.
     fn default_short(
         netuid: NetUid,
         who: &T::AccountId,
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
     ) {
-        let (alpha_bought, tao_spent, _) =
-            Self::buy_back(netuid, who, custody, pos.q, pos.proceeds);
-        let residual_alpha = pos.q.saturating_sub(alpha_bought);
+        let bought = Self::buy_back(netuid, who, custody, pos.q, pos.proceeds);
+        let residual_alpha = pos.q.saturating_sub(bought.alpha_bought);
         Self::retire(netuid, who, pos, residual_alpha);
         Self::deposit_event(Event::ShortDefaulted {
             who: who.clone(),
             netuid,
-            alpha_bought,
-            tao_spent,
+            alpha_bought: bought.alpha_bought,
+            tao_spent: bought.tao_spent,
+            tao_to_pool: bought.tao_to_pool,
             residual_alpha,
         });
     }

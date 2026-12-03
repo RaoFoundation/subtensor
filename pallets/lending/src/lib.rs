@@ -5,15 +5,18 @@
 //!
 //! A short mints alpha, sells it into the subnet's pool and locks the proceeds and the
 //! holder's collateral in a custody account. It owes the alpha back and pays interest on its
-//! value at the pool's spot price. It ends by a close, an expiry, a default or the
-//! dissolution of its subnet.
+//! value at the pool's spot price: the interest buys alpha from the pool, and that alpha is
+//! burned. It ends by a close, an expiry, a default or the dissolution of its subnet.
 //!
 //! A long locks alpha collateral from the holder's stake and lifts TAO and alpha out of the
 //! pool in the pool's own ratio, so the price does not move. The holder gets the TAO and
 //! pays interest on it from the collateral: the chain sells collateral into the pool and
 //! burns the TAO the sale pays. It ends by a close that puts back exactly what was lifted,
-//! a default (a charge the collateral cannot pay, or the expiry) or the dissolution of its
+//! a default (a charge that leaves no collateral, or the expiry) or the dissolution of its
 //! subnet.
+//!
+//! A trade a holder asks for (the sale of an open, the buy-back of a close) pays the swap
+//! fee. A trade the chain makes for lending (interest, a default, an expiry) pays none.
 //!
 //! A position is opened and then ends: there is no top-up and no withdrawal on either side.
 //! Each side has its own switch, off until root turns it on, and its own cover, cap and
@@ -157,17 +160,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type LongParamsStore<T> = StorageValue<_, LongParams, ValueQuery>;
 
-    /// Live interest and size parameters. Written when the pallet is initialised, by
-    /// `set_lending_params` and when a pending group becomes live.
+    /// Live interest and size parameters. Written when the pallet is initialised and by
+    /// `set_lending_params`.
     #[pallet::storage]
     pub type LendingParamsStore<T> = StorageValue<_, LendingParams, ValueQuery>;
-
-    /// `LendingParams` a `set_lending_params` call that tightened the live group is waiting
-    /// with, and the block from which they are live. `on_initialize` of that block makes the
-    /// group live and clears the entry; a later call replaces it.
-    #[pallet::storage]
-    pub type PendingLendingParams<T> =
-        StorageValue<_, (LendingParams, BlockNumberFor<T>), OptionQuery>;
 
     /// The per-block work budgets root set, each at most its hard maximum
     /// (`Pallet::work_budgets`).
@@ -272,8 +268,9 @@ pub mod pallet {
     /// The expiry index: every open position of a live subnet that has not reached its
     /// expiry walk, by its side and then ordered by its opening block (the block number in
     /// big-endian bytes, stored as it is). Every position of one side has the same maximum
-    /// duration, so within a side this is also the order of expiry. An overdue short has
-    /// no entry: its scheduled charges retry its close.
+    /// duration, so within a side this is also the order of expiry. The walk takes the due
+    /// entries of both sides as one queue, oldest opening block first. An overdue short
+    /// has no entry: its scheduled charges retry its close.
     #[pallet::storage]
     pub type Expiries<T: Config> = StorageNMap<
         _,
@@ -294,17 +291,10 @@ pub mod pallet {
         IsShortingEnabledSet { enabled: bool },
         /// `ShortParams` were replaced.
         ShortParamsSet { old: ShortParams, new: ShortParams },
-        /// `LendingParams` became live: set at once, or a scheduled group reached its block.
+        /// `LendingParams` were replaced.
         LendingParamsSet {
             old: LendingParams,
             new: LendingParams,
-        },
-        /// `set_lending_params` tightened the live group: `new` becomes live at block
-        /// `apply_at`, and until then `old` stays in force.
-        LendingParamsScheduled {
-            old: LendingParams,
-            new: LendingParams,
-            apply_at: BlockNumberFor<T>,
         },
         /// A short was opened: `q` alpha was minted and sold for `proceeds`, and `collateral`
         /// was locked with them.
@@ -324,28 +314,36 @@ pub mod pallet {
             cost: u64,
             refund: u64,
         },
-        /// Interest was charged from a short's collateral and burned: `burned` rao left
-        /// total issuance, the interest of the blocks since the short's last accrual.
-        /// `rate_bps` is the short's yearly rate at this block, before the charge.
+        /// Interest was charged from a short's collateral: `tao` rao, the interest of the
+        /// blocks since the short's last accrual, left the collateral and went into the
+        /// pool. It bought `alpha_burned` alpha with no swap fee, and that alpha was
+        /// burned. `alpha_burned` is zero if the pool did not take the buy: the TAO went
+        /// into the pool all the same. `rate_bps` is the short's yearly rate at this block,
+        /// before the charge.
         InterestCharged {
             who: T::AccountId,
             netuid: NetUid,
-            burned: u64,
+            tao: u64,
+            alpha_burned: u64,
             rate_bps: u32,
         },
         /// A short defaulted at a scheduled charge that left its collateral at zero with
-        /// interest still due. Its proceeds bought `alpha_bought` back for `tao_spent`; the
-        /// alpha was burned, and `residual_alpha` moved to `ResidualAlpha`.
+        /// interest still due. Its proceeds bought `alpha_bought` back for `tao_spent`, with
+        /// no swap fee; the alpha was burned, and `residual_alpha` moved to
+        /// `ResidualAlpha`. `tao_to_pool` is locked TAO the buy-back did not spend and that
+        /// went into the pool with no alpha out: all of it if the pool did not take the
+        /// buy. The holder is refunded only when all of `q` was bought back.
         ShortDefaulted {
             who: T::AccountId,
             netuid: NetUid,
             alpha_bought: u64,
             tao_spent: u64,
+            tao_to_pool: u64,
             residual_alpha: u64,
         },
         /// A short reached its maximum duration and the chain closed it in full, at that
         /// block or at a later retry: `alpha_bought`, all of its `q`, was bought back for
-        /// `tao_spent` and burned, and `refund` went back to the holder.
+        /// `tao_spent` with no swap fee and burned, and `refund` went back to the holder.
         ShortExpired {
             who: T::AccountId,
             netuid: NetUid,
@@ -360,7 +358,7 @@ pub mod pallet {
         ShortOverdue { who: T::AccountId, netuid: NetUid },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
         /// the subnet's moving price at the settlement. `paid` went into the subnet's pot
-        /// and `refund` back to the holder.
+        /// and `refund` back to the holder. The settlement charged no interest.
         ShortSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
@@ -389,9 +387,9 @@ pub mod pallet {
             collateral: u64,
         },
         /// A long was closed by its holder: `lifted_tao` from the holder and `lifted_alpha`
-        /// went back into the pool, `interest_burned` rao TAO of interest was settled first
-        /// from the collateral, and `collateral_returned`, what was left of the collateral,
-        /// went back to the holder's stake.
+        /// went back into the pool, the accrued interest was settled first by a sale of
+        /// collateral that paid `interest_burned` rao TAO, and `collateral_returned`, what
+        /// was left of the collateral, went back to the holder's stake.
         LongClosed {
             who: T::AccountId,
             netuid: NetUid,
@@ -400,12 +398,11 @@ pub mod pallet {
             interest_burned: u64,
             collateral_returned: u64,
         },
-        /// Interest was charged from a long's collateral: `alpha_sold` of the collateral was
-        /// sold into the pool with the normal swap and the `burned` rao TAO the sale paid
-        /// left total issuance. At a dissolution nothing is sold: `alpha_sold` is the
-        /// collateral that pays the interest at the settlement price, and `burned` leaves
-        /// the subnet's pot. `rate_bps` is the long's yearly rate at this block, before the
-        /// charge.
+        /// Interest was charged from a long's collateral: `alpha_sold` of the collateral
+        /// left the long and went into the pool, in a sale with no swap fee, and the
+        /// `burned` rao TAO the sale paid left total issuance. `burned` is zero if the pool
+        /// did not take the sale: the alpha went into the pool all the same. `rate_bps` is
+        /// the long's yearly rate at this block, before the charge.
         LongInterestCharged {
             who: T::AccountId,
             netuid: NetUid,
@@ -413,11 +410,10 @@ pub mod pallet {
             alpha_sold: u64,
             rate_bps: u32,
         },
-        /// A long defaulted at a scheduled charge its collateral could not pay. The pool
-        /// kept `alpha_kept` of the collateral and got `lifted_alpha` back; `alpha_refunded`
-        /// went back to the holder's stake. `lifted_tao` stays with the holder. `tao_burned`
-        /// is the interest this charge burned and `unpaid_interest` the interest the
-        /// collateral could not pay.
+        /// A long defaulted at a scheduled charge that left it no collateral. The pool got
+        /// `lifted_alpha` back, and kept `alpha_kept` of the collateral; `alpha_refunded`
+        /// went back to the holder's stake. `lifted_tao` stays with the holder.
+        /// `tao_burned` is the interest this charge burned.
         LongDefaulted {
             who: T::AccountId,
             netuid: NetUid,
@@ -425,10 +421,10 @@ pub mod pallet {
             lifted_alpha: u64,
             alpha_kept: u64,
             alpha_refunded: u64,
-            unpaid_interest: u64,
             tao_burned: u64,
         },
-        /// A long reached its maximum duration and the chain defaulted it. The fields are
+        /// A long reached its maximum duration and the chain defaulted it: the pool kept
+        /// the collateral whose sale would pay `lifted_tao`, or all of it. The fields are
         /// those of `LongDefaulted`.
         LongExpired {
             who: T::AccountId,
@@ -437,7 +433,6 @@ pub mod pallet {
             lifted_alpha: u64,
             alpha_kept: u64,
             alpha_refunded: u64,
-            unpaid_interest: u64,
             tao_burned: u64,
         },
         /// A long was settled when its subnet was dissolved: its collateral got the share
@@ -486,14 +481,16 @@ pub mod pallet {
         /// The cover is not met. A short: the collateral and proceeds are below
         /// `M * max(P, q * spot)`, with the spot price read before its sale. A long: the
         /// collateral and the lifted alpha together are below the dump cover of the lift,
-        /// the alpha count that makes the pool whole after a dump of all the alpha there
-        /// can be, plus the alpha that pays the most interest the long can owe.
+        /// the alpha count that makes the pool whole after a dump of all the alpha the
+        /// subnet has at the open, plus the alpha that pays the most interest the long can
+        /// owe.
         CoverageNotMet,
         /// The caller cannot pay the TAO (a short's collateral, or the lifted TAO the close
         /// of a long repays) and keep its account alive.
         InsufficientBalance,
-        /// The position cannot pay for its close: a short's proceeds and collateral do not
-        /// pay the buy-back, or a long's collateral does not sell for its accrued interest.
+        /// A short cannot pay for its close: its proceeds and collateral do not pay the
+        /// buy-back of all the alpha it owes. The close takes nothing from the holder's
+        /// free balance. A long never gets this error.
         CloseInsolvent,
         /// A parameter is outside its bounds; nothing was written.
         InvalidParams,
@@ -527,11 +524,10 @@ pub mod pallet {
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
-        /// Makes the pending lending parameters live if their block has come, adds this
-        /// block to the debt index of every subnet with open positions, takes the positions
-        /// that have expired (a short is closed in full or becomes overdue, a long
-        /// defaults) and runs the interest charges that are due. Expiries and charges each
-        /// run within their per-block budget, which shorts and longs share; the rest
+        /// Adds this block to the debt index of every subnet with open positions, takes the
+        /// positions that have expired (a short is closed in full or becomes overdue, a
+        /// long defaults) and runs the interest charges that are due. Expiries and charges
+        /// each run within their per-block budget, which shorts and longs share; the rest
         /// carries over.
         ///
         /// The weight is the measured idle hook plus the measured parts that ran on top of
@@ -542,7 +538,6 @@ pub mod pallet {
         /// `Self::short_expiries_weight`), and those of a long with their searches at their
         /// limits (`Self::long_charges_weight`, `Self::long_expiries_weight`).
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
-            let applied = Self::apply_pending_lending_params(now);
             let indexed = Self::step_debt_indexes(now);
             let expired = Self::expire_due(now);
             let collected = Self::collect_due(now);
@@ -554,15 +549,11 @@ pub mod pallet {
                     weight(count)
                 }
             };
-            let mut weight = <T as Config>::WeightInfo::on_initialize_idle();
-            if applied {
-                weight = weight
-                    .saturating_add(<T as Config>::WeightInfo::apply_pending_lending_params());
-            }
-            weight
+            <T as Config>::WeightInfo::on_initialize_idle()
                 .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
                 .saturating_add(part(expired.shorts, Self::short_expiries_weight))
                 .saturating_add(part(expired.longs, Self::long_expiries_weight))
+                .saturating_add(Self::left_in_queue_weight(expired.left))
                 .saturating_add(part(collected.charges, Self::short_charges_weight))
                 .saturating_add(part(collected.long_charges, Self::long_charges_weight))
                 .saturating_add(part(
@@ -673,10 +664,7 @@ pub mod pallet {
             Self::do_set_short_params(params)
         }
 
-        /// Replaces `LendingParams`. A call that tightens the live group (a higher `apr_bps`,
-        /// `yield_margin_bps` or `rate_cap_bps`, or a shorter `rate_delay_blocks`) is live
-        /// only after the `rate_delay_blocks` in force at the call, and emits
-        /// `LendingParamsScheduled`; any other call is live at once.
+        /// Replaces `LendingParams` at once.
         #[pallet::call_index(12)]
         #[pallet::weight(<T as Config>::WeightInfo::set_lending_params())]
         pub fn set_lending_params(origin: OriginFor<T>, params: LendingParams) -> DispatchResult {

@@ -33,8 +33,8 @@ use frame_support::{
 use frame_system::{RawOrigin, pallet_prelude::BlockNumberFor};
 use pallet_subtensor::{
     DissolveCleanupQueue, FirstEmissionBlockNumber, LendingInterface, NetworkRegistrationAllowed,
-    NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetAlphaOutEmission, SubnetLifecycleState,
-    SubnetMechanism, SubnetMovingPrice, SubnetState, SubnetTAO, SubtokenEnabled, TotalStake,
+    NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetLifecycleState, SubnetMechanism,
+    SubnetMovingPrice, SubnetState, SubnetTAO, SubtokenEnabled, TotalStake,
 };
 use sp_runtime::traits::Saturating;
 use substrate_fixed::types::I96F32;
@@ -43,8 +43,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use crate::{
     BenchmarkHelper, Call, Config, DebtIndexes, Due, Expiries, HolderPositions, IsLongingEnabled,
     IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, NextDue,
-    Pallet, PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal,
-    SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    Pallet, Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
+    WorkBudgetsStore,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
     longs::{LongOf, MAX_EXPIRY_PROBES},
     math::RAO,
@@ -53,6 +53,9 @@ use crate::{
     types::{LongAccrual, Position, Side},
 };
 
+/// The TAO on the root subnet: with a million alpha on each benchmark subnet, a root
+/// proportion of about 15% at the launch TAO weight.
+const ROOT_TAO: u64 = 1_000_000 * RAO;
 /// The benchmark pool: 50,000 TAO against 500,000 alpha. One pool per subnet, and a benchmark
 /// with one subnet per short stays far below the TAO supply.
 const POOL_TAO: u64 = 50_000 * RAO;
@@ -127,10 +130,12 @@ fn setup_chain<T: Config>() {
         max_charges_per_block: T::MaxChargesPerBlockLimit::get(),
         max_expiries_per_block: T::MaxExpiriesPerBlockLimit::get(),
     });
+    // TAO on the root subnet: every subnet has a root proportion above zero, and so a
+    // staker yield that puts its base rate above the APR.
+    SubnetTAO::<T>::insert(NetUid::ROOT, TaoBalance::from(ROOT_TAO));
 }
 
-/// A live subnet in the emission set with the benchmark pool and a staker yield above the
-/// base APR.
+/// A live subnet in the emission set with the benchmark pool.
 fn setup_subnet<T: Config>(netuid: NetUid) {
     pallet_subtensor::Pallet::<T>::init_new_network(netuid, 100);
     SubnetMechanism::<T>::insert(netuid, 1u16);
@@ -140,8 +145,6 @@ fn setup_subnet<T: Config>(netuid: NetUid) {
     SubnetTAO::<T>::insert(netuid, TaoBalance::from(POOL_TAO));
     SubnetAlphaIn::<T>::insert(netuid, AlphaBalance::from(POOL_ALPHA));
     SubnetAlphaOut::<T>::insert(netuid, AlphaBalance::from(POOL_ALPHA));
-    // 0.3 alpha a block to the outside: a yield that puts the base rate above the APR.
-    SubnetAlphaOutEmission::<T>::insert(netuid, AlphaBalance::from(300_000_000u64));
     if let Some(subnet_account) = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid) {
         fund::<T>(&subnet_account, POOL_TAO);
     }
@@ -462,26 +465,15 @@ mod benchmarks {
     #[benchmark]
     fn set_lending_params() {
         migrations::initialize::<T>();
-        let live = LendingParamsStore::<T>::get();
-        // A tightened group is waiting; the call loosens the live group, so it clears the
-        // pending entry and writes the live one.
-        PendingLendingParams::<T>::put((
-            LendingParams {
-                apr_bps: 3_000,
-                ..live.clone()
-            },
-            frame_system::Pallet::<T>::block_number().saturating_add(100u32.into()),
-        ));
         let params = LendingParams {
-            apr_bps: 1_000,
-            ..live
+            apr_bps: 3_000,
+            ..LendingParamsStore::<T>::get()
         };
 
         #[extrinsic_call]
         _(RawOrigin::Root, params.clone());
 
         assert_eq!(LendingParamsStore::<T>::get(), params);
-        assert!(PendingLendingParams::<T>::get().is_none());
     }
 
     #[benchmark]
@@ -497,8 +489,8 @@ mod benchmarks {
         assert_eq!(WorkBudgetsStore::<T>::get(), budgets);
     }
 
-    /// The hook of a block with a short open and nothing else to do: no pending parameters,
-    /// no expiry due and no charge due. It steps the one debt index.
+    /// The hook of a block with a short open and nothing else to do: no expiry due and no
+    /// charge due. It steps the one debt index.
     #[benchmark]
     fn on_initialize_idle() {
         let netuid = NetUid::from(1);
@@ -513,27 +505,6 @@ mod benchmarks {
         }
 
         assert_eq!(TotalPositions::<T>::get(), 1);
-    }
-
-    /// A pending parameter group that reached its block becomes live.
-    #[benchmark]
-    fn apply_pending_lending_params() {
-        migrations::initialize::<T>();
-        let now = frame_system::Pallet::<T>::block_number();
-        let params = LendingParams {
-            apr_bps: 3_000,
-            ..LendingParamsStore::<T>::get()
-        };
-        PendingLendingParams::<T>::put((params.clone(), now));
-        let applied;
-
-        #[block]
-        {
-            applied = Pallet::<T>::apply_pending_lending_params(now);
-        }
-
-        assert!(applied);
-        assert_eq!(LendingParamsStore::<T>::get(), params);
     }
 
     /// The step of the debt indexes of `n` subnets with open shorts: per subnet the spot
@@ -798,11 +769,14 @@ mod benchmarks {
             insert_position::<T>(&old, NetUid::from(raw as u16));
         }
 
+        let moved;
+
         #[block]
         {
-            Pallet::<T>::rekey_positions(&old, &new);
+            moved = Pallet::<T>::rekey_positions(&old, &new);
         }
 
+        assert!(moved.is_ok());
         assert_eq!(HolderPositions::<T>::get(&new).len(), n as usize);
         assert!(HolderPositions::<T>::get(&old).is_empty());
         assert!(!Due::<T>::iter().any(|(_, (_, _, who), ())| who == old));
@@ -818,11 +792,14 @@ mod benchmarks {
             insert_long_position::<T>(&old, NetUid::from(raw as u16));
         }
 
+        let moved;
+
         #[block]
         {
-            Pallet::<T>::rekey_positions(&old, &new);
+            moved = Pallet::<T>::rekey_positions(&old, &new);
         }
 
+        assert!(moved.is_ok());
         assert_eq!(HolderPositions::<T>::get(&new).len(), n as usize);
         assert!(HolderPositions::<T>::get(&old).is_empty());
         assert!(!Due::<T>::iter().any(|(_, (_, _, who), ())| who == old));

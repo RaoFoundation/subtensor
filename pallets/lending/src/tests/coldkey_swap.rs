@@ -8,8 +8,10 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_noop, assert_ok};
-use pallet_subtensor::LendingInterface;
+use frame_support::{assert_err_ignore_postinfo, assert_noop, assert_ok};
+use pallet_subtensor::{
+    ColdkeySwapAnnouncements, DestinationHoldsLendingPositions, LendingInterface,
+};
 use sp_core::U256;
 
 use super::{mock::*, setup::*};
@@ -19,7 +21,16 @@ fn fresh() -> U256 {
     U256::from(77_001)
 }
 
+/// The re-key hook, for a destination that holds no position.
 fn swap(old: &U256, new: &U256) -> frame_support::weights::Weight {
+    try_swap(old, new).expect("the destination holds no open position")
+}
+
+/// The re-key hook as the coldkey swap calls it inside its transaction.
+fn try_swap(
+    old: &U256,
+    new: &U256,
+) -> Result<frame_support::weights::Weight, DestinationHoldsLendingPositions> {
     <Lending as LendingInterface<U256>>::on_coldkey_swap(old, new)
 }
 
@@ -126,18 +137,18 @@ fn the_new_key_is_charged_and_closes_the_moved_short() {
         swap(&alice(), &fresh());
         fund(&fresh(), 10 * RAO);
         // The charge runs on the grid of the opening block, under the new key.
+        let interest = flat_interest(&opened, netuid, 2_000, 1_800).owed;
         System::reset_events();
         run_lending_to(1_801);
-        let interest = flat_interest(&opened, netuid, 2_000, 1_800).owed;
-        assert_eq!(
-            lending_events(),
-            vec![Event::InterestCharged {
-                who: fresh(),
-                netuid,
-                burned: interest,
+        assert!(matches!(
+            lending_events()[..],
+            [Event::InterestCharged {
+                who,
+                tao,
                 rate_bps: 2_000,
-            }]
-        );
+                ..
+            }] if who == fresh() && tao == interest
+        ));
         // The old key has no short; the new one closes it.
         assert_noop!(
             Lending::close_short(RuntimeOrigin::signed(alice()), netuid, u64::MAX),
@@ -175,36 +186,152 @@ fn a_moved_short_expires_under_the_new_key_on_its_own_clock() {
     });
 }
 
+// Decision of 2026-12-03: a coldkey swap is refused if the new coldkey has any open
+// lending position, whatever the old coldkey holds.
 #[test]
-fn a_destination_with_shorts_of_its_own_is_refused() {
+fn a_destination_with_any_open_position_is_refused() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        let other = another_subnet(1);
+        open_standard(alice(), netuid);
+        open_standard(bob(), other);
+        // Dave holds a long and no short.
+        open_standard_long(dave(), netuid);
+        // A destination with a short or with a long is refused: from a source with
+        // positions, and from a source with none.
+        assert!(!destination_ok(&alice(), &bob()));
+        assert!(!destination_ok(&bob(), &alice()));
+        assert!(!destination_ok(&fresh(), &alice()));
+        assert!(!destination_ok(&carol(), &bob()));
+        assert!(!destination_ok(&alice(), &dave()));
+        assert!(!destination_ok(&carol(), &dave()));
+        // A destination with none is fine, and so is a swap of a coldkey to itself, which
+        // moves nothing.
+        assert!(destination_ok(&alice(), &fresh()));
+        assert!(destination_ok(&carol(), &fresh()));
+        assert!(destination_ok(&alice(), &alice()));
+
+        // The subtensor swap refuses each of them and moves nothing.
+        for (old, new) in [
+            (alice(), bob()),
+            (carol(), bob()),
+            (alice(), dave()),
+            (carol(), dave()),
+        ] {
+            assert_noop!(
+                SubtensorModule::do_swap_coldkey(&old, &new),
+                pallet_subtensor::Error::<Test>::ColdkeySwapDestinationHasLendingPositions
+            );
+        }
+        assert!(position(alice(), netuid).is_some());
+        assert!(position(bob(), other).is_some());
+        assert!(long(dave(), netuid).is_some());
+        assert_invariants();
+    });
+}
+
+// The hook that the swap calls inside its transaction refuses the same destination by
+// itself: it moves nothing and returns an error, which makes the swap revert whole.
+#[test]
+fn the_hook_moves_nothing_and_fails_when_the_destination_holds_a_position() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         let other = another_subnet(1);
         open_standard(alice(), netuid);
         open_standard(bob(), other);
-        // Each holds a short: the two sets cannot be merged, even on different subnets.
-        assert!(!destination_ok(&alice(), &bob()));
-        assert!(!destination_ok(&bob(), &alice()));
-        // A source or a destination with none is fine, and so is a swap onto itself.
-        assert!(destination_ok(&alice(), &fresh()));
-        assert!(destination_ok(&fresh(), &alice()));
-        assert!(destination_ok(&carol(), &dave()));
-        assert!(destination_ok(&alice(), &alice()));
-
-        // The subtensor swap refuses it and moves nothing.
-        assert_noop!(
-            SubtensorModule::do_swap_coldkey(&alice(), &bob()),
-            pallet_subtensor::Error::<Test>::ColdkeySwapDestinationHasLendingPositions
-        );
-        // A hook called without the check moves nothing either.
         System::reset_events();
         assert_eq!(
-            swap(&alice(), &bob()),
-            <() as WeightInfo>::coldkey_swap_destination_ok()
+            try_swap(&alice(), &bob()),
+            Err(DestinationHoldsLendingPositions)
+        );
+        // Also from a source that holds nothing.
+        assert_eq!(
+            try_swap(&carol(), &bob()),
+            Err(DestinationHoldsLendingPositions)
         );
         assert!(lending_events().is_empty());
         assert!(position(alice(), netuid).is_some());
         assert!(position(bob(), other).is_some());
+        assert_eq!(
+            HolderPositions::<Test>::get(alice()).to_vec(),
+            vec![(Side::Short, netuid)]
+        );
+        assert_eq!(
+            HolderPositions::<Test>::get(bob()).to_vec(),
+            vec![(Side::Short, other)]
+        );
+        assert_invariants();
+    });
+}
+
+// The request with the destination in clear (`announce_coldkey_swap_v2`) is refused before
+// the fee, and nothing is announced.
+#[test]
+fn a_request_with_a_destination_that_holds_a_position_is_refused() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(bob(), netuid);
+        let before = balance(&alice());
+        assert_noop!(
+            SubtensorModule::announce_coldkey_swap_v2(RuntimeOrigin::signed(alice()), bob()),
+            pallet_subtensor::Error::<Test>::ColdkeySwapDestinationHasLendingPositions
+        );
+        assert_eq!(balance(&alice()), before);
+        assert!(!ColdkeySwapAnnouncements::<Test>::contains_key(alice()));
+    });
+}
+
+// A destination that opens a position after the request: the swap is refused when it is
+// carried out. The whole swap reverts: no position, no balance and no stake moves, and the
+// announcement stays.
+#[test]
+fn a_swap_carried_out_onto_a_holder_reverts_whole() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard(alice(), netuid);
+        fund(&fresh(), START_BALANCE);
+        // The request: the destination holds nothing yet.
+        assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
+            RuntimeOrigin::signed(alice()),
+            fresh()
+        ));
+        let (when, _) = ColdkeySwapAnnouncements::<Test>::get(alice()).unwrap();
+        // The destination opens a short of its own during the delay.
+        open_standard(fresh(), netuid);
+        System::set_block_number(when);
+        let alice_short = position(alice(), netuid).unwrap();
+        let fresh_short = position(fresh(), netuid).unwrap();
+        let balances = (balance(&alice()), balance(&fresh()));
+        let stakes = (stake(alice(), netuid), stake(fresh(), netuid));
+        assert!(stakes.0 > 0);
+        let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_err_ignore_postinfo!(
+            SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(alice()), fresh()),
+            pallet_subtensor::Error::<Test>::ColdkeySwapDestinationHasLendingPositions
+        );
+        // Nothing moved: no storage changed at all.
+        assert_eq!(state, sp_io::storage::root(sp_runtime::StateVersion::V1));
+        assert_eq!(position(alice(), netuid), Some(alice_short));
+        assert_eq!(position(fresh(), netuid), Some(fresh_short));
+        assert_eq!((balance(&alice()), balance(&fresh())), balances);
+        assert_eq!((stake(alice(), netuid), stake(fresh(), netuid)), stakes);
+        assert!(ColdkeySwapAnnouncements::<Test>::contains_key(alice()));
+        assert_invariants();
+
+        // When the destination has closed its short, the same swap goes through and moves
+        // every position of the old coldkey.
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(fresh()),
+            netuid,
+            u64::MAX
+        ));
+        assert_ok!(SubtensorModule::swap_coldkey_announced(
+            RuntimeOrigin::signed(alice()),
+            fresh()
+        ));
+        assert_eq!(position(fresh(), netuid), Some(alice_short));
+        assert!(position(alice(), netuid).is_none());
+        assert_eq!(stake(fresh(), netuid), stakes.0 + stakes.1);
         assert_invariants();
     });
 }
@@ -524,9 +651,12 @@ fn a_destination_with_a_position_of_either_side_is_refused() {
         assert!(!destination_ok(&alice(), &carol()));
         assert!(!destination_ok(&bob(), &alice()));
         assert!(destination_ok(&alice(), &fresh()));
-        // A caller that skipped the check moves nothing.
+        // The hook itself moves nothing and fails.
         System::reset_events();
-        swap(&alice(), &bob());
+        assert_eq!(
+            try_swap(&alice(), &bob()),
+            Err(DestinationHoldsLendingPositions)
+        );
         assert!(lending_events().is_empty());
         assert!(long(alice(), netuid).is_some());
         assert!(long(bob(), netuid).is_none());

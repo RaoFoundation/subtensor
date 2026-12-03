@@ -2,12 +2,17 @@
 //!
 //! A short expires at `opened_at + max_short_duration_blocks` and a long at
 //! `opened_at + max_long_duration_blocks`, each read with the parameter live at the check:
-//! raising it extends open positions, and lowering it makes older positions overdue at once.
+//! raising it extends open positions, and lowering it makes older positions expire at once.
 //! `Expiries` indexes every open position of a live subnet by its side and then by its
 //! opening block, in big-endian bytes, so iterating one side of the index visits its
 //! positions oldest first. Every position of a side has the same duration, so that is also
-//! the order of expiry: `on_initialize` reads each side from its start and stops at the first
-//! position that is not due.
+//! the order of expiry of that side.
+//!
+//! The expiries of a block are one queue across shorts and longs, oldest opening block
+//! first ([`Pallet::due_expiries`]): `on_initialize` reads the due entries of each side
+//! from its start, puts the two lists together by opening block, and takes them in that
+//! order. Neither side goes first. Of two positions opened in the same block, the short is
+//! taken first.
 //!
 //! An expiry closes a short as its holder's close does, with no slippage bound: it settles
 //! the accrued interest, buys all of `q` back from the proceeds and then the collateral,
@@ -25,11 +30,12 @@
 //! An expiry defaults a long (`longs`): its accrued interest is charged first, and the chain
 //! does not take the lifted TAO from the holder.
 //!
-//! At most `max_expiries_per_block` index entries are taken per block, the shorts' first and
-//! the longs' in what is left of the budget; the rest carry over. A position of a subnet
-//! being dissolved is skipped: its index entry is dropped and the dissolution settles it.
+//! At most `max_expiries_per_block` index entries are taken per block, of both sides
+//! together; the rest carry over. A position of a subnet being dissolved is skipped: its
+//! index entry is dropped and the dissolution settles it.
 
 use alloc::vec::Vec;
+use frame_support::{traits::Get, weights::Weight};
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::SaturatedConversion;
 use subtensor_runtime_common::NetUid;
@@ -46,6 +52,10 @@ use crate::{
 /// in block order.
 pub type BlockKey = [u8; 8];
 
+/// The proof size of one entry of the expiry index, in bytes: what the benchmarks count for
+/// a read of `Expiries` (its largest key, 59 bytes, and the trie path to it).
+pub const EXPIRY_ENTRY_PROOF_SIZE: u64 = 2_534;
+
 /// What one `expire_due` took from the expiry index, for the weight of `on_initialize`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Expired {
@@ -53,6 +63,9 @@ pub struct Expired {
     pub shorts: u32,
     /// Index entries of longs taken, counted the same way.
     pub longs: u32,
+    /// Due index entries the queue read and left for a later block: the queue reads the
+    /// due entries of each side, up to the budget, before it puts them in one order.
+    pub left: u32,
 }
 
 impl Expired {
@@ -101,36 +114,38 @@ impl<T: Config> Pallet<T> {
             .saturated_into()
     }
 
-    /// Ends the positions that have reached their maximum duration, the shorts first and
-    /// then the longs, each side oldest first, and returns the index entries it took. Each
-    /// side stops at its first position that is not due; both stop at
-    /// `max_expiries_per_block` entries together. Nothing here can fail.
-    pub(crate) fn expire_due(now: BlockNumberFor<T>) -> Expired {
-        let budget = Self::work_budgets().max_expiries_per_block;
-        let shorts = Self::expire_side(Side::Short, now, budget);
-        let longs = Self::expire_side(Side::Long, now, budget.saturating_sub(shorts));
-        Expired { shorts, longs }
+    /// The weight of `left` due index entries that the one queue read and left for a later
+    /// block: one read each. The measured weights of the expiries count the entries taken.
+    #[must_use]
+    pub fn left_in_queue_weight(left: u32) -> Weight {
+        T::DbWeight::get()
+            .reads(left.into())
+            .saturating_add(Weight::from_parts(
+                0,
+                EXPIRY_ENTRY_PROOF_SIZE.saturating_mul(left.into()),
+            ))
     }
 
-    /// Takes the due entries of one side of the expiry index, at most `budget`, and ends
-    /// their positions. Returns the number of entries taken.
-    fn expire_side(side: Side, now: BlockNumberFor<T>, budget: u32) -> u32 {
-        let now_blocks: u64 = now.saturated_into();
-        let duration = u64::from(Self::max_duration_blocks(side));
-        let due: Vec<_> = Expiries::<T>::iter_key_prefix((side,))
-            .take(usize::try_from(budget).unwrap_or(usize::MAX))
-            .take_while(|(opened, _, _)| {
-                u64::from_be_bytes(*opened).saturating_add(duration) <= now_blocks
-            })
-            .collect();
+    /// Ends the positions that have reached their maximum duration, shorts and longs as one
+    /// queue, oldest opening block first, and returns the index entries it took: at most
+    /// `max_expiries_per_block`. Nothing here can fail.
+    pub(crate) fn expire_due(now: BlockNumberFor<T>) -> Expired {
+        let budget = Self::work_budgets().max_expiries_per_block;
+        let (due, left) = Self::due_expiries(now, budget);
+        let mut expired = Expired {
+            left,
+            ..Default::default()
+        };
         if due.is_empty() {
-            return 0;
+            return expired;
         }
         let lending = LendingParamsStore::<T>::get();
-        let mut taken = 0u32;
-        for (opened, netuid, who) in due {
+        for (opened, side, netuid, who) in due {
             Expiries::<T>::remove((side, opened, netuid, who.clone()));
-            taken = taken.saturating_add(1);
+            match side {
+                Side::Short => expired.shorts = expired.shorts.saturating_add(1),
+                Side::Long => expired.longs = expired.longs.saturating_add(1),
+            }
             if Self::is_dissolving(netuid) {
                 // The dissolution settles this position.
                 continue;
@@ -152,7 +167,36 @@ impl<T: Config> Pallet<T> {
                 }
             }
         }
-        taken
+        expired
+    }
+
+    /// The index entries that are due at `now`, of both sides as one queue: oldest opening
+    /// block first, at most `budget`. Each side is read from its start and stops at its
+    /// first entry that is not due; a side holds its entries in the order of its expiries.
+    /// The two lists are put together by opening block. For the same block the short comes
+    /// first. Also returns the number of due entries it read and did not take.
+    pub(crate) fn due_expiries(
+        now: BlockNumberFor<T>,
+        budget: u32,
+    ) -> (Vec<(BlockKey, Side, NetUid, T::AccountId)>, u32) {
+        let now_blocks: u64 = now.saturated_into();
+        let most = usize::try_from(budget).unwrap_or(usize::MAX);
+        let due_of = |side: Side| {
+            let duration = u64::from(Self::max_duration_blocks(side));
+            Expiries::<T>::iter_key_prefix((side,))
+                .take(most)
+                .take_while(move |(opened, _, _)| {
+                    u64::from_be_bytes(*opened).saturating_add(duration) <= now_blocks
+                })
+                .map(move |(opened, netuid, who)| (opened, side, netuid, who))
+        };
+        let mut due: Vec<_> = due_of(Side::Short).chain(due_of(Side::Long)).collect();
+        // Stable: entries of one block keep the order above, shorts before longs.
+        due.sort_by_key(|(opened, _, _, _)| *opened);
+        let read = due.len();
+        due.truncate(most);
+        let left = u32::try_from(read.saturating_sub(due.len())).unwrap_or(u32::MAX);
+        (due, left)
     }
 
     /// Closes one expired short in full, as its holder's close does and with no slippage

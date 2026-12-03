@@ -425,16 +425,18 @@ fn check_8_the_cover_counts_alpha_and_is_exact_at_its_boundary() {
         let netuid = long_subnet();
         let least = least_collateral_for(netuid, LIFT);
         let required = required_alpha(netuid, LIFT, least);
-        // The amount of the spec. 1,900,000 alpha exist, and the shorts can add 1%. The
-        // lift takes 0.2% of the pool, so the pool is whole again with
-        // `1,919,000 * (2 * 0.002 - 0.002^2)`, about 7,668 alpha. The headroom is the alpha
-        // that pays 3.84 TAO of interest on the pool after the dump: about 561 alpha.
+        // The amount of the spec. 1,900,000 alpha exist now: that is `X`. The lift takes
+        // 0.2% of the pool, so the pool is whole again with
+        // `1,900,000 * (2 * 0.002 - 0.002^2)`, about 7,592 alpha. The headroom is the alpha
+        // that pays 3.84 TAO of interest on the pool after the dump, with no swap fee:
+        // about 551 alpha.
+        assert_eq!(Lending::dumpable_alpha(netuid), 1_900_000 * u128::from(RAO));
         assert!(close_to_model(
             required,
             model_required_alpha(netuid, LIFT, least, 0.5)
         ));
         assert!(
-            required > 8_220 * RAO && required < 8_240 * RAO,
+            required > 8_135 * RAO && required < 8_155 * RAO,
             "{required}"
         );
         // The collateral and the lifted alpha count together.
@@ -493,26 +495,36 @@ fn the_cover_is_the_alpha_count_of_the_spec_on_every_pool() {
     assert!(required(60) > required(50) && required(50) > required(40));
 }
 
+// Decision of 2026-12-03: `X` is the subnet's alpha supply at the open, and nothing else.
+// It counts no future emission and no room for the shorts to mint.
 #[test]
-fn the_cover_counts_all_the_alpha_that_can_reach_the_pool() {
+fn the_cover_counts_the_alpha_supply_at_the_open_and_nothing_that_comes_later() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         let required = || required_alpha(netuid, LIFT, LONG_COLLATERAL);
         let model = || model_required_alpha(netuid, LIFT, LONG_COLLATERAL, 0.5);
         let base = required();
-        // Alpha staked on any hotkey can be sold into the pool: it counts.
+        assert_eq!(
+            Lending::dumpable_alpha(netuid),
+            u128::from(alpha_issuance(netuid))
+        );
+        // Alpha staked on any hotkey is part of the supply now: it counts.
         give_stake(dave(), U256::from(4_242), netuid, 1_000_000 * RAO);
         let more_stake = required();
         assert!(more_stake > base * 3 / 2);
         assert!(close_to_model(more_stake, model()));
-        // The alpha the chain emits outside the pool while the long can be open counts:
-        // one alpha a block for 50,400 blocks.
+        assert_eq!(
+            Lending::dumpable_alpha(netuid),
+            u128::from(alpha_issuance(netuid))
+        );
+        // The alpha the chain emits while the long is open does not count: an emission of
+        // one alpha a block changes nothing.
         SubnetAlphaOutEmission::<Test>::insert(netuid, AlphaBalance::from(RAO));
-        let with_emission = required();
-        assert!(with_emission > more_stake);
-        assert!(close_to_model(with_emission, model()));
-        // The alpha the shorts can mint under their cap counts: at a cap of 20% the supply
-        // can grow by a fifth.
+        assert_eq!(required(), more_stake);
+        // Nor does the longest life of a long, which the emission was counted over.
+        set_long_params(|params| params.max_long_duration_blocks = 50_400);
+        // The alpha the shorts can mint under their cap does not count: a cap of 20%
+        // changes nothing.
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
             crate::params::ShortParams {
@@ -520,16 +532,27 @@ fn the_cover_counts_all_the_alpha_that_can_reach_the_pool() {
                 ..crate::ShortParamsStore::<Test>::get()
             }
         ));
-        let with_shorts = required();
-        assert!(with_shorts > with_emission * 115 / 100);
-        assert!(close_to_model(with_shorts, model()));
+        assert_eq!(required(), more_stake);
+        assert_eq!(
+            Lending::dumpable_alpha(netuid),
+            u128::from(alpha_issuance(netuid))
+        );
+        // Alpha a short has minted is in the supply: it counts from then on.
+        uncap(netuid);
+        open_standard(carol(), netuid);
+        assert_eq!(
+            Lending::dumpable_alpha(netuid),
+            u128::from(alpha_issuance(netuid))
+        );
+        let with_a_short = required();
+        assert!(with_a_short > more_stake);
         // The protocol's alpha is bought out of the pool, so it is already in the alpha
         // outside the pool: its own counter is not added again.
         pallet_subtensor::SubnetProtocolAlpha::<Test>::insert(
             netuid,
             AlphaBalance::from(123_456 * RAO),
         );
-        assert_eq!(required(), with_shorts);
+        assert_eq!(required(), with_a_short);
         // A long that is open does not change the supply: its lift moved alpha from the
         // pool to the alpha outside it.
         let issued = alpha_issuance(netuid);
@@ -551,9 +574,9 @@ fn the_cover_follows_its_parameter_and_zero_turns_it_off() {
             model_required_alpha(netuid, LIFT, LONG_COLLATERAL, 0.5)
         ));
         // The parameter scales the dump cover and leaves the headroom as it is: the second
-        // 10,000 bps add the dump cover once more, about 7,668 alpha.
+        // 10,000 bps add the dump cover once more, about 7,592 alpha.
         let dump = at_two - at_one;
-        assert!(dump > 7_660 * RAO && dump < 7_680 * RAO, "{dump}");
+        assert!(dump > 7_585 * RAO && dump < 7_600 * RAO, "{dump}");
         let least = least_collateral_for(netuid, LIFT);
         assert!(least > LONG_COLLATERAL);
         assert_noop!(
@@ -581,17 +604,17 @@ fn the_interest_headroom_follows_the_rate_cap_and_the_longest_life() {
         let model = || model_required_alpha(netuid, LIFT, LONG_COLLATERAL, 0.5);
         let base = required();
         // Twice the rate cap: twice the interest the long can owe, and about twice the
-        // headroom, 561 alpha more.
+        // headroom, 550 alpha more.
         LendingParamsStore::<Test>::mutate(|params| params.rate_cap_bps = 40_000);
         let capped_higher = required();
         assert!(close_to_model(capped_higher, model()));
         let more = capped_higher - base;
-        assert!(more > 555 * RAO && more < 570 * RAO, "{more}");
+        assert!(more > 545 * RAO && more < 556 * RAO, "{more}");
         // Twice the longest life: twice the interest again.
         set_long_params(|params| params.max_long_duration_blocks = 100_800);
         let longer = required();
         assert!(close_to_model(longer, model()));
-        assert!(longer - capped_higher > 1_100 * RAO);
+        assert!(longer - capped_higher > 1_090 * RAO);
         // The headroom is sized on the pool that holds all the alpha but this long's: a
         // long with more collateral leaves less alpha to dump, and needs less headroom.
         assert!(

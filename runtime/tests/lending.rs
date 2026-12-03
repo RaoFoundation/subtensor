@@ -11,7 +11,9 @@
 )]
 
 use codec::Encode;
-use frame_support::{assert_noop, assert_ok, traits::Hooks, weights::Weight};
+use frame_support::{
+    assert_err_ignore_postinfo, assert_noop, assert_ok, traits::Hooks, weights::Weight,
+};
 use node_subtensor_runtime::{
     BuildStorage, Lending, MAXIMUM_BLOCK_WEIGHT, Runtime, RuntimeCall, RuntimeGenesisConfig,
     RuntimeOrigin, SubtensorModule, System,
@@ -53,6 +55,10 @@ fn alice() -> AccountId {
 
 fn bob() -> AccountId {
     AccountId::new([0xB0; 32])
+}
+
+fn carol() -> AccountId {
+    AccountId::new([0xC0; 32])
 }
 
 fn new_test_ext() -> sp_io::TestExternalities {
@@ -251,7 +257,6 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
         );
         assert_eq!(params.short, ShortParams::default());
         assert_eq!(params.lending, LendingParams::default());
-        assert_eq!(params.pending_lending, None);
         assert_eq!(params.budgets, launch_budgets());
         // The launch values of the spec.
         assert_eq!(
@@ -269,7 +274,6 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
                 apr_bps: 2_000,
                 yield_margin_bps: 500,
                 rate_cap_bps: 20_000,
-                rate_delay_blocks: 21_600,
                 charge_interval_blocks: 1_800,
             }
         );
@@ -438,8 +442,8 @@ fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
         assert_eq!(market.pool_tao, POOL_TAO - LIFT);
         assert_eq!(Api::longs_of(alice()).len(), 1);
 
-        // The first scheduled charge sells collateral into the pool and burns the TAO the
-        // sale paid.
+        // The first scheduled charge sells collateral into the pool, with no swap fee, and
+        // burns the TAO the sale paid.
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
         let tao_issued = pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
         let pool_alpha = SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
@@ -451,10 +455,11 @@ fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
             .collateral;
         let sold = LONG_COLLATERAL - left;
         assert!(sold > 0);
-        // The alpha sold is in the pool, but for the swap's fee: this test block has no
-        // author, and the fee of such a sale does not enter the pool.
-        let fee = pool_alpha + sold - SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
-        assert!(fee > 0 && fee <= sold / 1_000);
+        // All of the alpha sold is in the pool: an internal trade pays no swap fee.
+        assert_eq!(
+            SubnetAlphaIn::<Runtime>::get(netuid).to_u64(),
+            pool_alpha + sold
+        );
         let burned = tao_issued - pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
         // 100 TAO at 20% a year for 1,800 blocks.
         let due = (u128::from(LIFT) * 2_000 * u128::from(interval) / (10_000 * 2_628_000)) as u64;
@@ -504,17 +509,34 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         assert_eq!(market.short_proceeds_total, view.position.proceeds);
         assert_eq!(Api::positions_of(alice()).len(), 1);
 
-        // The first scheduled charge burns interest from the collateral.
+        // The first scheduled charge takes interest from the collateral. The interest buys
+        // alpha from the pool, with no swap fee, and that alpha is burned: no TAO is burned
+        // and the short still owes all of `q`.
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
         let tao_issued = pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
+        let pool_tao = SubnetTAO::<Runtime>::get(netuid).to_u64();
+        let pool_alpha = SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
         System::set_block_number(1 + interval);
         <Lending as Hooks<u32>>::on_initialize(1 + interval);
-        let charged = COLLATERAL - Api::position(alice(), netuid).unwrap().position.collateral;
-        assert!(charged > 0);
+        let after = Api::position(alice(), netuid).unwrap().position;
+        let charged = COLLATERAL - after.collateral;
+        // 20% a year for 1,800 blocks on the alpha owed, at a price a little under the
+        // 0.1 TAO of the pool before the open sold into it.
+        let at_open_price =
+            (u128::from(Q) / 10 * 2_000 * u128::from(interval) / (10_000 * 2_628_000)) as u64;
+        assert!(charged > at_open_price * 95 / 100 && charged < at_open_price);
+        assert_eq!(after.q, Q);
         assert_eq!(
             pallet_balances::Pallet::<Runtime>::total_issuance().to_u64(),
-            tao_issued - charged
+            tao_issued
         );
+        assert_eq!(
+            SubnetTAO::<Runtime>::get(netuid).to_u64(),
+            pool_tao + charged
+        );
+        let burned = pool_alpha - SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
+        assert!(burned > 0);
+        assert_eq!(alpha_issuance(netuid), issued + Q - burned);
 
         // The quote of a close is what the close does.
         let quote = Api::quote_close_short(alice(), netuid).expect("the close is quotable");
@@ -525,7 +547,7 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
             quote.cost
         ));
         assert_eq!(balance(&alice()), before + quote.refund);
-        assert_eq!(alpha_issuance(netuid), issued);
+        assert_eq!(alpha_issuance(netuid), issued - burned);
         assert!(Api::position(alice(), netuid).is_none());
         assert_eq!(Api::market(netuid).unwrap().synthetic_outstanding, 0);
         assert_ok!(Lending::do_try_state());
@@ -632,6 +654,87 @@ fn a_coldkey_swap_onto_a_holder_of_shorts_is_refused() {
             SubtensorModule::do_swap_coldkey(&alice(), &bob()),
             pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationHasLendingPositions
         );
+        // Also from a coldkey that holds no position: the destination's positions alone
+        // refuse the swap.
+        fund(&carol(), START);
+        assert_noop!(
+            SubtensorModule::do_swap_coldkey(&carol(), &bob()),
+            pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationHasLendingPositions
+        );
+    });
+}
+
+// The two points of a coldkey swap in the runtime. At the request, with the destination in
+// clear (`announce_coldkey_swap_v2`), a destination that holds an open position is refused.
+// When the swap is carried out (`swap_coldkey_announced`), a destination that opened a
+// position in between stops the whole swap, and nothing moves.
+#[test]
+fn a_coldkey_swap_is_refused_at_the_request_and_reverts_when_it_is_carried_out() {
+    new_test_ext().execute_with(|| {
+        let netuid = enabled_market();
+        fund(&bob(), START);
+        fund(&carol(), START);
+        open(&alice(), netuid);
+        open(&bob(), netuid);
+
+        // The request names a destination that holds a short: refused, and nothing is
+        // announced or charged.
+        let held = balance(&alice());
+        assert_noop!(
+            SubtensorModule::announce_coldkey_swap_v2(RuntimeOrigin::signed(alice()), bob()),
+            pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationHasLendingPositions
+        );
+        assert_eq!(balance(&alice()), held);
+
+        // The request names a destination that holds nothing: accepted.
+        assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
+            RuntimeOrigin::signed(alice()),
+            carol()
+        ));
+        let (when, _) =
+            pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::get(alice()).unwrap();
+        // The destination opens a short before the swap is carried out.
+        open(&carol(), netuid);
+        System::set_block_number(when);
+        let before = (
+            Api::position(alice(), netuid),
+            Api::position(carol(), netuid),
+            balance(&alice()),
+            balance(&carol()),
+        );
+        let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_err_ignore_postinfo!(
+            SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(alice()), carol()),
+            pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationHasLendingPositions
+        );
+        // The whole swap reverted: no storage changed.
+        assert_eq!(state, sp_io::storage::root(sp_runtime::StateVersion::V1));
+        assert_eq!(
+            (
+                Api::position(alice(), netuid),
+                Api::position(carol(), netuid),
+                balance(&alice()),
+                balance(&carol()),
+            ),
+            before
+        );
+
+        // Once the destination holds no position, the same swap moves the short.
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(carol()),
+            netuid,
+            u64::MAX
+        ));
+        assert_ok!(SubtensorModule::swap_coldkey_announced(
+            RuntimeOrigin::signed(alice()),
+            carol()
+        ));
+        assert!(Api::position(alice(), netuid).is_none());
+        assert_eq!(
+            Api::position(carol(), netuid).map(|view| view.position),
+            before.0.map(|view| view.position)
+        );
+        assert_ok!(Lending::do_try_state());
     });
 }
 
@@ -671,10 +774,13 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
         Lending::short_charges_weight,
         Lending::long_charges_weight,
     );
+    // The one expiry queue reads the due entries of each side, up to the budget, before it
+    // puts them in order: at most a budget of entries that it reads and leaves.
+    let left_in_queue = Lending::left_in_queue_weight;
     let worst_on_initialize = Weights::on_initialize_idle()
-        + Weights::apply_pending_lending_params()
         + Weights::step_debt_indexes(u32::from(subnets))
         + worst_expiries
+        + left_in_queue(expiries)
         + worst_charges
         + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);
     println!(
@@ -683,13 +789,13 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
     );
     let launch = WorkBudgets::default();
     let launch_on_initialize = Weights::on_initialize_idle()
-        + Weights::apply_pending_lending_params()
         + Weights::step_debt_indexes(u32::from(subnets))
         + worst_split(
             launch.max_expiries_per_block,
             Lending::short_expiries_weight,
             Lending::long_expiries_weight,
         )
+        + left_in_queue(launch.max_expiries_per_block)
         + worst_split(
             launch.max_charges_per_block,
             Lending::short_charges_weight,

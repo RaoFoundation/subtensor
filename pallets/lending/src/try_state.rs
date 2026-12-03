@@ -22,9 +22,8 @@ use subtensor_runtime_common::Token;
 
 use crate::{
     Config, DebtIndexes, Due, Expiries, HolderPositions, LendingParamsStore, LongCollateralTotal,
-    LongLiftTotal, LongParamsStore, LongPositions, NextDue, Pallet, PendingLendingParams,
-    Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
-    WorkBudgetsStore,
+    LongLiftTotal, LongParamsStore, LongPositions, NextDue, Pallet, Positions, ShortParamsStore,
+    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     types::Side,
@@ -40,8 +39,7 @@ impl<T: Config> Pallet<T> {
         Self::check_indexes()
     }
 
-    /// Invariant 13: every live and pending parameter is within its bounds, and a pending
-    /// group is not overdue: `on_initialize` applies it in its block, never before.
+    /// Invariant 13: every parameter is within its bounds.
     fn check_params() -> Result<(), TryRuntimeError> {
         ensure!(
             ShortParamsStore::<T>::get().validate().is_ok(),
@@ -64,16 +62,6 @@ impl<T: Config> Pallet<T> {
             budgets.max_charges_per_block >= 1 && budgets.max_expiries_per_block >= 1,
             "13: a work budget in force is zero"
         );
-        if let Some((pending, apply_at)) = PendingLendingParams::<T>::get() {
-            ensure!(
-                pending.validate().is_ok(),
-                "13: pending LendingParams out of bounds"
-            );
-            ensure!(
-                apply_at > frame_system::Pallet::<T>::block_number(),
-                "13: pending LendingParams is overdue"
-            );
-        }
         Ok(())
     }
 

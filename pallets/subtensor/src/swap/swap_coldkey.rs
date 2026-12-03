@@ -755,9 +755,11 @@ impl<T: Config> Pallet<T> {
         // and grief the victim with ActiveLockExists (Skeptic fid:fb099e4c).
         Self::ensure_coldkey_swap_destination_reservable(old_coldkey, new_coldkey)
             .map_err(|e| (precheck().saturating_add(reservation_weight), e))?;
-        // Lending positions of the source all move to the destination, one per subnet, so a
-        // destination with positions of its own is refused here, read-only, at announce and
-        // at execute: none may stay with a source key that is being replaced.
+        // Lending: a destination that holds any open lending position is refused here,
+        // read-only, when the swap is requested with its destination in clear
+        // (`announce_coldkey_swap_v2`) and when it is carried out (`swap_coldkey_announced`,
+        // `swap_coldkey`). The legacy announcement names its destination by a hash, so its
+        // refusal comes when it is carried out.
         if !T::Lending::coldkey_swap_destination_ok(old_coldkey, new_coldkey) {
             return Err((
                 precheck()
@@ -976,10 +978,12 @@ impl<T: Config> Pallet<T> {
         with_transaction(|| {
             let result = (|| -> DispatchResult {
                 // Lending: every position of `old_coldkey`, with its interest schedule, its
-                // expiry entry and its custody, follows it to `new_coldkey` (admission refused
-                // a destination with positions). The hook cannot fail. Its weight is the bound
-                // the dispatch declares (`T::Lending::coldkey_swap_weight`).
-                let _ = T::Lending::on_coldkey_swap(old_coldkey, new_coldkey);
+                // expiry entry and its custody, follows it to `new_coldkey`. If `new_coldkey`
+                // holds any open lending position, the hook moves nothing and fails, and this
+                // transaction rolls the whole swap back: nothing moves. Its weight is the
+                // bound the dispatch declares (`T::Lending::coldkey_swap_weight`).
+                T::Lending::on_coldkey_swap(old_coldkey, new_coldkey)
+                    .map_err(|_| Error::<T>::ColdkeySwapDestinationHasLendingPositions)?;
 
                 // Decide which destination policies to preserve before moving any state.
                 let saved_dest_flags = AccountFlags::<T>::get(new_coldkey);

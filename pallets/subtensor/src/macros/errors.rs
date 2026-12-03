@@ -510,8 +510,9 @@ mod errors {
         NotMechWeightDelegate,
         /// A Null weight row exceeds the total row budget divided by mechanism count.
         TooManyWeightsForNullMechanism,
-        /// The coldkey being swapped holds lending positions and the destination coldkey holds
-        /// lending positions of its own; the two sets cannot be merged.
+        /// The destination coldkey of a coldkey swap holds an open lending position. The swap
+        /// is refused when it is requested with its destination in clear and when it is
+        /// carried out; nothing moves.
         ColdkeySwapDestinationHasLendingPositions,
         /// A lending swap leg was filled only in part: the pool hit its price limit before it
         /// took the whole amount.

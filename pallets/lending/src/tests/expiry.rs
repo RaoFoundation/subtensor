@@ -13,13 +13,14 @@
 use frame_support::{assert_noop, assert_ok};
 use pallet_subtensor::{LendingInterface, SubnetAlphaIn};
 use sp_core::U256;
-use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
+use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
     Due, Error, Event, Expiries, ShortParamsStore, TotalPositions, WorkBudgetsStore,
     math::{DebtSums, RATE_DEN, accrue_at_cap},
     params::{ShortParams, WorkBudgets},
+    positions::Fee,
 };
 
 fn set_duration(blocks: u32) {
@@ -71,14 +72,12 @@ fn overdue() -> Vec<U256> {
         .collect()
 }
 
-/// The `InterestCharged` events since the last reset, as `(burned, rate_bps)`.
+/// The `InterestCharged` events since the last reset, as `(tao, rate_bps)`.
 fn charges() -> Vec<(u64, u32)> {
     lending_events()
         .into_iter()
         .filter_map(|event| match event {
-            Event::InterestCharged {
-                burned, rate_bps, ..
-            } => Some((burned, rate_bps)),
+            Event::InterestCharged { tao, rate_bps, .. } => Some((tao, rate_bps)),
             _ => None,
         })
         .collect()
@@ -144,13 +143,17 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
         run_lending_to(50_400);
         assert!(expiries().is_empty());
         let before = position(alice(), netuid).unwrap();
-        assert_eq!(
-            before.accrual.seen,
-            flat_sums(spot(netuid), 2_000, 27 * 1_800)
-        );
-        let cost = Lending::buy_cost(netuid, Q).unwrap();
         let tao_issued = tao_issuance();
+        let alpha_issued = alpha_issuance(netuid);
+        let author = balance(&U256::from(BLOCK_AUTHOR));
         let interest = flat_interest(&before, netuid, 2_000, 1_800).owed;
+        let interest_alpha = interest_buys(netuid, interest);
+        // The chain's close: its buy-back pays no swap fee, so it costs less than the
+        // holder's own close would.
+        let close = chain_close_next_block(alice(), netuid).unwrap();
+        let cost = close.cost;
+        assert_eq!(close.interest, interest);
+        assert!(cost < Lending::buy_cost(netuid, Q, Fee::Normal).unwrap());
         System::reset_events();
 
         run_lending_to(50_401);
@@ -158,13 +161,15 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
         // The expiry is a full close: the interest since the last charge first, then the
         // buy-back of all of `q`, with no slippage bound, and the refund.
         let refund = before.proceeds + before.collateral - interest - cost;
+        assert_eq!(close.refund, refund);
         assert_eq!(
             lending_events(),
             vec![
                 Event::InterestCharged {
                     who: alice(),
                     netuid,
-                    burned: interest,
+                    tao: interest,
+                    alpha_burned: interest_alpha,
                     rate_bps: 2_000,
                 },
                 Event::ShortExpired {
@@ -184,10 +189,13 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
         assert_eq!(books(netuid), (0, 0, 0));
         assert_eq!(balance(&custody_account), 0);
         assert_eq!(balance(&alice()), START_BALANCE - COLLATERAL + refund);
-        // Invariant 6: all of `q` was bought and burned. Invariant 7: only interest left
-        // TAO issuance.
-        assert_eq!(alpha_issuance(netuid), issued);
-        assert_eq!(tao_issuance(), tao_issued - interest);
+        // Invariant 6: all of `q` was bought and burned, with the alpha the interest
+        // bought. Invariant 7: no TAO left issuance, and no fee went to the block author.
+        // The 27 charges on the way burned alpha too.
+        assert!(alpha_issued < issued + Q);
+        assert_eq!(alpha_issuance(netuid), alpha_issued - Q - interest_alpha);
+        assert_eq!(tao_issuance(), tao_issued);
+        assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
         assert_invariants();
     });
 }
@@ -312,8 +320,14 @@ fn an_underwater_expiry_buys_nothing_writes_nothing_off_and_leaves_the_short_ope
         let before = position(alice(), netuid).unwrap();
         assert!(!before.overdue);
         let interest = flat_interest(&before, netuid, 2_000, 1_800).owed;
+        let interest_alpha = interest_buys(netuid, interest);
         let funds = before.proceeds + before.collateral - interest;
-        assert!(Lending::buy_cost(netuid, Q).unwrap() > funds);
+        // Not even with no swap fee, as the chain's close buys.
+        assert!(Lending::buy_cost(netuid, Q, Fee::None).unwrap() > funds);
+        assert_eq!(
+            chain_close_next_block(alice(), netuid),
+            Err(Error::<Test>::CloseInsolvent.into())
+        );
         // The rate of the short before its expiry: above the base rate, below the cap.
         let rate = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
         assert!(rate > 2_000 && rate < 20_000);
@@ -332,7 +346,8 @@ fn an_underwater_expiry_buys_nothing_writes_nothing_off_and_leaves_the_short_ope
                 Event::InterestCharged {
                     who: alice(),
                     netuid,
-                    burned: interest,
+                    tao: interest,
+                    alpha_burned: interest_alpha,
                     rate_bps: rate,
                 },
                 Event::ShortOverdue {
@@ -350,12 +365,16 @@ fn an_underwater_expiry_buys_nothing_writes_nothing_off_and_leaves_the_short_ope
         );
         assert_eq!(after.accrual.due, 0);
         assert_eq!(TotalPositions::<Test>::get(), 1);
-        // No alpha was bought or burned, no alpha is residual, the pool did not trade and
-        // the holder was paid nothing. Only the interest left TAO issuance.
+        // None of `q` was bought back, no alpha is residual, and the holder was paid
+        // nothing. The one trade is the interest: its TAO is in the pool, and the alpha it
+        // bought is burned. No TAO left issuance.
         assert_eq!(books(netuid), (Q, 0, before.proceeds));
-        assert_eq!(alpha_issuance(netuid), issued.0);
-        assert_eq!(tao_issuance(), issued.1 - interest);
-        assert_eq!((pool_tao(netuid), pool_alpha(netuid)), pool);
+        assert_eq!(alpha_issuance(netuid), issued.0 - interest_alpha);
+        assert_eq!(tao_issuance(), issued.1);
+        assert_eq!(
+            (pool_tao(netuid), pool_alpha(netuid)),
+            (pool.0 + interest, pool.1 - interest_alpha)
+        );
         assert_eq!(balance(&alice()), holder);
         assert_eq!(balance(&custody(alice(), netuid)), funds);
         // Its entry in the expiry index is gone; its scheduled charge is the next one on
@@ -388,7 +407,8 @@ fn an_overdue_short_is_charged_at_the_rate_cap() {
         // The rate rule of a short that is not overdue gives far less on the same state.
         let own_rate = flat_interest(&before, netuid, 2_000, 1_800).owed;
         assert!(at_cap > 8 * own_rate);
-        let issued = tao_issuance();
+        let at_cap_alpha = interest_buys(netuid, at_cap);
+        let issued = (tao_issuance(), alpha_issuance(netuid));
         System::reset_events();
 
         // No charge and no retry before the next block of its grid.
@@ -396,13 +416,15 @@ fn an_overdue_short_is_charged_at_the_rate_cap() {
         assert!(lending_events().is_empty());
         run_lending_to(9_001);
 
-        // The retry of the close fails again: the short is charged and stays open.
+        // The short is charged at the cap. The retry of the close fails again: the short
+        // stays open.
         assert_eq!(
             lending_events(),
             vec![Event::InterestCharged {
                 who: alice(),
                 netuid,
-                burned: at_cap,
+                tao: at_cap,
+                alpha_burned: at_cap_alpha,
                 rate_bps: 20_000,
             }]
         );
@@ -410,7 +432,10 @@ fn an_overdue_short_is_charged_at_the_rate_cap() {
         assert!(after.overdue);
         assert_eq!(after.collateral, before.collateral - at_cap);
         assert_eq!(after.charge_at, 10_801);
-        assert_eq!(tao_issuance(), issued - at_cap);
+        assert_eq!(
+            (tao_issuance(), alpha_issuance(netuid)),
+            (issued.0, issued.1 - at_cap_alpha)
+        );
         assert_eq!(books(netuid), (Q, 0, before.proceeds));
         assert_invariants();
     });
@@ -423,14 +448,14 @@ fn an_overdue_short_is_charged_at_the_rate_cap() {
 fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        let issued = alpha_issuance(netuid);
         let reserve = underwater_at_expiry(netuid);
         let custody_account = custody(alice(), netuid);
         // The price is back where it was: a full close can be paid from now on.
         unpump(netuid, reserve);
         let before = position(alice(), netuid).unwrap();
-        let cost = Lending::buy_cost(netuid, Q).unwrap();
-        assert!(cost < before.proceeds + before.collateral);
+        assert!(
+            Lending::buy_cost(netuid, Q, Fee::None).unwrap() < before.proceeds + before.collateral
+        );
         System::reset_events();
 
         // The chain retries on the schedule of the short's charges and not in between.
@@ -444,21 +469,29 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry()
             20_000
         );
         let holder = balance(&alice());
-        let tao_issued = tao_issuance();
+        let issued = (tao_issuance(), alpha_issuance(netuid));
         let interest = interest_at_cap(netuid, Q, 1_800, before.accrual.remainder);
+        let interest_alpha = interest_buys(netuid, interest);
+        // The close the chain makes at the next block: the interest at the cap, and the
+        // buy-back with no swap fee.
+        let close = chain_close_next_block(alice(), netuid).unwrap();
+        assert_eq!(close.interest, interest);
+        let cost = close.cost;
 
         run_lending_to(9_001);
 
         // The retry is a full close: the interest since the expiry at the rate cap, then
         // the buy-back of all of `q`, and the refund.
         let refund = before.proceeds + before.collateral - interest - cost;
+        assert_eq!(close.refund, refund);
         assert_eq!(
             lending_events(),
             vec![
                 Event::InterestCharged {
                     who: alice(),
                     netuid,
-                    burned: interest,
+                    tao: interest,
+                    alpha_burned: interest_alpha,
                     rate_bps: 20_000,
                 },
                 Event::ShortExpired {
@@ -474,12 +507,13 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry()
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(Due::<Test>::iter().count(), 0);
         assert_eq!(Expiries::<Test>::iter().count(), 0);
-        // All of `q` was bought and burned. Nothing is residual.
+        // All of `q` was bought and burned, with the alpha the interest bought. Nothing is
+        // residual, and no TAO left issuance.
         assert_eq!(books(netuid), (0, 0, 0));
-        assert_eq!(alpha_issuance(netuid), issued);
+        assert_eq!(alpha_issuance(netuid), issued.1 - Q - interest_alpha);
         assert_eq!(balance(&custody_account), 0);
         assert_eq!(balance(&alice()), holder + refund);
-        assert_eq!(tao_issuance(), tao_issued - interest);
+        assert_eq!(tao_issuance(), issued.0);
         assert_invariants();
     });
 }
@@ -514,37 +548,54 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_defaults_by_the_normal_pa
 
         // The second: the collateral runs out with interest still due.
         let left = open.collateral;
-        let buys = SubtensorModule::lending_sim_buy(netuid, before.proceeds.into())
-            .unwrap()
-            .to_u64();
+        let buys = interest_buys(netuid, before.proceeds);
         assert!(buys > 0 && buys < Q);
         let holder = balance(&alice());
+        let interest_alpha = issued.0 - alpha_issuance(netuid);
         System::reset_events();
         run_lending_to(10_801);
 
-        assert_eq!(
-            lending_events(),
-            vec![
-                Event::InterestCharged {
-                    who: alice(),
-                    netuid,
-                    burned: left,
-                    rate_bps: 20_000,
-                },
-                Event::ShortDefaulted {
-                    who: alice(),
-                    netuid,
-                    alpha_bought: buys,
-                    tao_spent: before.proceeds,
-                    residual_alpha: Q - buys,
-                },
-            ]
+        let events = lending_events();
+        assert_eq!(events.len(), 2, "{events:?}");
+        let Event::InterestCharged {
+            tao,
+            alpha_burned,
+            rate_bps,
+            ..
+        } = events[0]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!((tao, rate_bps), (left, 20_000));
+        // The default: all the proceeds are spent in one buy with no fee, and the rest of
+        // `q` is residual. Nothing goes back to the holder.
+        let Event::ShortDefaulted {
+            alpha_bought,
+            tao_spent,
+            tao_to_pool,
+            residual_alpha,
+            ..
+        } = events[1]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!((tao_spent, tao_to_pool), (before.proceeds, 0));
+        // The buy is the one priced before, moved a little by the interest buy of the
+        // same charge.
+        assert!(
+            alpha_bought.abs_diff(buys) <= buys / 10_000,
+            "{alpha_bought}"
         );
+        assert!(alpha_bought > 0 && alpha_bought < Q);
+        assert_eq!(residual_alpha, Q - alpha_bought);
         assert!(position(alice(), netuid).is_none());
         assert_eq!(TotalPositions::<Test>::get(), 0);
-        assert_eq!(books(netuid), (0, Q - buys, 0));
-        assert_eq!(alpha_issuance(netuid), issued.0 - buys);
-        assert_eq!(tao_issuance(), issued.1 - first[0].0 - left);
+        assert_eq!(books(netuid), (0, residual_alpha, 0));
+        assert_eq!(
+            alpha_issuance(netuid),
+            issued.0 - interest_alpha - alpha_burned - alpha_bought
+        );
+        assert_eq!(tao_issuance(), issued.1);
         assert_eq!(balance(&alice()), holder);
         assert_invariants();
     });
@@ -604,7 +655,12 @@ fn the_holder_can_close_an_overdue_short() {
         run_lending_to(7_301);
         let before = position(alice(), netuid).unwrap();
         let interest = interest_at_cap(netuid, Q, 100, before.accrual.remainder);
-        let cost = Lending::buy_cost(netuid, Q).unwrap();
+        let interest_alpha = interest_buys(netuid, interest);
+        let quote = Lending::quote_close_short(&alice(), netuid).unwrap();
+        assert_eq!(quote.interest, interest);
+        let cost = quote.cost;
+        // The holder's close pays the swap fee on its buy-back: the chain's would not.
+        assert!(cost > chain_close_quote(alice(), netuid).unwrap().cost);
         System::reset_events();
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(alice()),
@@ -619,7 +675,8 @@ fn the_holder_can_close_an_overdue_short() {
                 Event::InterestCharged {
                     who: alice(),
                     netuid,
-                    burned: interest,
+                    tao: interest,
+                    alpha_burned: interest_alpha,
                     rate_bps: 20_000,
                 },
                 Event::PositionClosed {
@@ -662,7 +719,7 @@ fn a_coldkey_swap_moves_an_overdue_short_as_it_is() {
         let netuid = lending_subnet();
         let reserve = underwater_at_expiry(netuid);
         let new_key = U256::from(77_001);
-        <Lending as LendingInterface<U256>>::on_coldkey_swap(&alice(), &new_key);
+        assert!(<Lending as LendingInterface<U256>>::on_coldkey_swap(&alice(), &new_key).is_ok());
         assert!(position(alice(), netuid).is_none());
         let moved = position(new_key, netuid).unwrap();
         assert!(moved.overdue);
@@ -710,7 +767,7 @@ fn an_expiry_has_no_slippage_bound() {
         // The price triples in the block before the expiry. The holdings still pay for it,
         // so the close goes through at that price.
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(pool_alpha(netuid) / 3));
-        let cost = Lending::buy_cost(netuid, Q).unwrap();
+        let cost = chain_close_next_block(alice(), netuid).unwrap().cost;
         let opened = position(alice(), netuid).unwrap();
         assert!(cost > 2 * opened.proceeds);
         System::reset_events();
@@ -727,7 +784,8 @@ fn an_expiry_has_no_slippage_bound() {
 // is under water, and the short becomes overdue. Here the price of the pool is so high that
 // the interest up to the expiry takes all the collateral and more. The expiry itself does
 // not default the short. Its scheduled charge does, in the same block, because this
-// expiry is on the short's charge grid.
+// expiry is on the short's charge grid. No trade can be made on this pool: the interest
+// and the proceeds go into the pool, and nothing goes back to the holder.
 #[test]
 fn an_expiry_on_a_pool_that_cannot_trade_leaves_the_short_to_its_scheduled_charge() {
     new_test_ext().execute_with(|| {
@@ -736,17 +794,19 @@ fn an_expiry_on_a_pool_that_cannot_trade_leaves_the_short_to_its_scheduled_charg
         set_duration(7_200);
         run_lending_to(7_200);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000));
-        assert!(Lending::buy_cost(netuid, Q).is_none());
+        assert!(Lending::buy_cost(netuid, Q, Fee::None).is_none());
         let before = position(alice(), netuid).unwrap();
         let holder = balance(&alice());
+        let pool = pool_tao(netuid);
         System::reset_events();
         run_lending_to(7_201);
         let events = lending_events();
         assert_eq!(events.len(), 3, "{events:?}");
-        // The expiry: the interest takes the collateral, and the short is overdue.
+        // The expiry: the interest takes the collateral, and the short is overdue. The
+        // interest buys nothing on this pool: its TAO goes into the pool.
         assert!(matches!(
             events[0],
-            Event::InterestCharged { burned, .. } if burned == before.collateral
+            Event::InterestCharged { tao, alpha_burned: 0, .. } if tao == before.collateral
         ));
         assert_eq!(
             events[1],
@@ -756,7 +816,7 @@ fn an_expiry_on_a_pool_that_cannot_trade_leaves_the_short_to_its_scheduled_charg
             }
         );
         // The scheduled charge of the same block: no collateral and interest still due.
-        // The default buys nothing on this pool and gives the proceeds back.
+        // The default buys nothing on this pool: the proceeds go into the pool.
         assert_eq!(
             events[2],
             Event::ShortDefaulted {
@@ -764,11 +824,13 @@ fn an_expiry_on_a_pool_that_cannot_trade_leaves_the_short_to_its_scheduled_charg
                 netuid,
                 alpha_bought: 0,
                 tao_spent: 0,
+                tao_to_pool: before.proceeds,
                 residual_alpha: Q,
             }
         );
         assert!(expiries().is_empty());
-        assert_eq!(balance(&alice()), holder + before.proceeds);
+        assert_eq!(balance(&alice()), holder);
+        assert_eq!(pool_tao(netuid), pool + before.collateral + before.proceeds);
         assert!(position(alice(), netuid).is_none());
         assert_eq!(books(netuid), (0, Q, 0));
         assert_invariants();
@@ -914,6 +976,15 @@ fn property_expiries_are_due_ordered_and_bounded() {
                     assert_eq!(*bought, 120 * RAO);
                     burned_alpha += bought;
                 }
+                // The interest of every charge and of every close buys alpha, which is
+                // burned too.
+                burned_alpha += lending_events()
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::InterestCharged { alpha_burned, .. } => Some(*alpha_burned),
+                        _ => None,
+                    })
+                    .sum::<u64>();
                 // Invariant 10: under the budget, nothing overdue is left.
                 if expired.len() < budget as usize {
                     assert!(

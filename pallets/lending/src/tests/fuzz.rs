@@ -30,6 +30,7 @@ use crate::{
     Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     math::{short_cover, value_floor, within_share},
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    positions::Fee,
 };
 
 /// What the model expects of one subnet.
@@ -334,11 +335,15 @@ fn run(seed: u64, steps: u32) -> Seen {
                         expected[at(netuid)].alpha_issuance -= alpha_bought;
                         seen.short_ends += 1;
                     }
+                    // The interest of a short burns the alpha it buys, and no TAO.
                     Event::InterestCharged {
-                        burned, rate_bps, ..
+                        netuid,
+                        alpha_burned,
+                        rate_bps,
+                        ..
                     } => {
-                        tao_issued -= burned;
-                        assert!((100..=1_000_000).contains(&rate_bps));
+                        expected[at(netuid)].alpha_issuance -= alpha_burned;
+                        assert!((100..=10_000_000).contains(&rate_bps));
                     }
                     Event::LongInterestCharged {
                         burned, rate_bps, ..
@@ -591,8 +596,8 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_the_rest() {
             let custody_account = custody(who, netuid);
 
             move_price(netuid, rng.range(25, 400));
-            let cost = Lending::buy_cost(netuid, q).expect("the pool holds more than q");
-            let buys = SubtensorModule::lending_sim_buy(netuid, pos.proceeds.into())
+            let cost = Lending::buy_cost(netuid, q, Fee::None).expect("the pool holds more than q");
+            let buys = SubtensorModule::lending_sim_buy(netuid, pos.proceeds.into(), true)
                 .expect("the pool takes the proceeds")
                 .to_u64();
             let issued = alpha_issuance(netuid);
@@ -603,31 +608,48 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_the_rest() {
 
             let events = lending_events();
             assert_eq!(events.len(), 2, "seed {seed}: {events:?}");
-            // All the collateral is burned as interest.
-            assert!(matches!(
-                events[0],
-                Event::InterestCharged { burned, .. } if burned == collateral
-            ));
+            // All the collateral is taken as interest: it buys alpha, which is burned.
+            let Event::InterestCharged {
+                tao: interest,
+                alpha_burned,
+                ..
+            } = events[0]
+            else {
+                panic!("seed {seed}: {events:?}");
+            };
+            assert_eq!(interest, collateral, "seed {seed}");
             let Event::ShortDefaulted {
                 alpha_bought,
                 tao_spent,
+                tao_to_pool,
                 residual_alpha,
                 ..
             } = events[1]
             else {
                 panic!("seed {seed}: {events:?}");
             };
-            if cost <= pos.proceeds {
+            assert_eq!(residual_alpha, q - alpha_bought, "seed {seed}");
+            assert_eq!(tao_to_pool, 0, "seed {seed}");
+            // The interest buy of the same charge moved the price a hair: the buy-back is
+            // the one priced before it, to a few parts in a million. A short that is at
+            // the edge between the two cases can fall on either side.
+            let close = |a: u64, b: u64| a.abs_diff(b) <= b / 100_000 + 10;
+            if alpha_bought == q {
                 // The proceeds buy exactly `q`; the holder keeps what they did not spend.
-                assert_eq!((alpha_bought, tao_spent, residual_alpha), (q, cost, 0));
-                assert_eq!(balance(&who), holder + pos.proceeds - cost, "seed {seed}");
+                assert!(close(tao_spent, cost), "seed {seed}: {tao_spent} {cost}");
+                assert!(tao_spent <= pos.proceeds, "seed {seed}");
+                assert_eq!(
+                    balance(&who),
+                    holder + pos.proceeds - tao_spent,
+                    "seed {seed}"
+                );
                 in_the_green += 1;
             } else {
                 // All the proceeds are spent and what they could not buy stays minted.
-                assert!(buys < q);
-                assert_eq!(
-                    (alpha_bought, tao_spent, residual_alpha),
-                    (buys, pos.proceeds, q - buys)
+                assert_eq!(tao_spent, pos.proceeds, "seed {seed}");
+                assert!(
+                    close(alpha_bought, buys),
+                    "seed {seed}: {alpha_bought} {buys}"
                 );
                 assert_eq!(balance(&who), holder, "seed {seed}");
                 underwater += 1;
@@ -635,10 +657,15 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_the_rest() {
             assert!(position(who, netuid).is_none());
             assert_eq!(balance(&custody_account), 0);
             assert_eq!(books(netuid), (0, residual_alpha, 0));
-            // Invariant 6: issuance falls by the alpha bought, never by the residual.
-            assert_eq!(alpha_issuance(netuid), issued - alpha_bought, "seed {seed}");
-            // Invariant 7: the interest is the only TAO burned.
-            assert_eq!(tao_issuance(), tao_issued - collateral, "seed {seed}");
+            // Invariant 6: issuance falls by the alpha bought, by the default and by the
+            // interest, never by the residual.
+            assert_eq!(
+                alpha_issuance(netuid),
+                issued - alpha_bought - alpha_burned,
+                "seed {seed}"
+            );
+            // Invariant 7: no TAO is burned.
+            assert_eq!(tao_issuance(), tao_issued, "seed {seed}");
             assert_invariants();
         });
     }

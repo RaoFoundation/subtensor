@@ -21,13 +21,12 @@ use crate::{
 };
 
 #[test]
-fn params_shows_the_switch_every_group_and_a_pending_one() {
+fn params_shows_the_switch_and_every_group_in_force() {
     new_test_ext().execute_with(|| {
         let view = Lending::params_view();
         assert!(!view.is_shorting_enabled);
         assert_eq!(view.short, ShortParamsStore::<Test>::get());
         assert_eq!(view.lending, LendingParamsStore::<Test>::get());
-        assert_eq!(view.pending_lending, None);
         assert_eq!(view.budgets, Lending::work_budgets());
 
         assert_ok!(Lending::set_is_shorting_enabled(
@@ -47,10 +46,10 @@ fn params_shows_the_switch_every_group_and_a_pending_one() {
             max_charges_per_block: u32::MAX,
             max_expiries_per_block: 2,
         });
+        // A raise is in force at once: nothing is pending.
         let view = Lending::params_view();
         assert!(view.is_shorting_enabled);
-        assert_eq!(view.lending.apr_bps, 2_000);
-        assert_eq!(view.pending_lending, Some((raise, 1 + 21_600)));
+        assert_eq!(view.lending, raise);
         assert_eq!(
             view.budgets,
             WorkBudgets {

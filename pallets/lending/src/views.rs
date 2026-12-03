@@ -16,8 +16,8 @@ use subtensor_runtime_common::{NetUid, Token};
 
 use crate::{
     Config, Error, HolderPositions, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongLiftTotal, LongParamsStore, LongPositions, Pallet, PendingLendingParams, Positions,
-    ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions, ResidualAlpha,
+    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     math::{BPS, Price},
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
     positions::CloseBy,
@@ -25,17 +25,15 @@ use crate::{
 };
 
 /// The switch and every parameter group.
-#[freeze_struct("a2eb5dd5cd193d5a")]
+#[freeze_struct("26f76cf52a5cda58")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
-pub struct ParamsView<BlockNumber> {
+pub struct ParamsView {
     /// Whether shorts may open.
     pub is_shorting_enabled: bool,
     /// The live short parameters.
     pub short: ShortParams,
     /// The live interest and size parameters.
     pub lending: LendingParams,
-    /// A tightened group that is waiting, and the block from which it is live.
-    pub pending_lending: Option<(LendingParams, BlockNumber)>,
     /// The work budgets in force (the stored ones, clamped to their hard maxima).
     pub budgets: WorkBudgets,
 }
@@ -168,10 +166,11 @@ pub struct OpenQuote {
 }
 
 /// What `close_short(netuid, ..)` would do now.
-#[freeze_struct("33b1a22a88d9388")]
+#[freeze_struct("17e632e9d6f84715")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct CloseQuote {
-    /// Interest the close would settle and burn first, in rao TAO.
+    /// Interest the close would settle first, in rao TAO. It buys alpha from the pool, and
+    /// that alpha is burned.
     pub interest: u64,
     /// What buying `q` back would cost, in rao TAO.
     pub cost: u64,
@@ -182,12 +181,11 @@ pub struct CloseQuote {
 impl<T: Config> Pallet<T> {
     /// The switch and every parameter group.
     #[must_use]
-    pub fn params_view() -> ParamsView<BlockNumberFor<T>> {
+    pub fn params_view() -> ParamsView {
         ParamsView {
             is_shorting_enabled: IsShortingEnabled::<T>::get(),
             short: ShortParamsStore::<T>::get(),
             lending: LendingParamsStore::<T>::get(),
-            pending_lending: PendingLendingParams::<T>::get(),
             budgets: Self::work_budgets(),
         }
     }

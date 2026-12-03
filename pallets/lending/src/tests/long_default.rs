@@ -1,7 +1,7 @@
 //! The default of a long and its expiry (`SPEC-longs.md` sections 8 and 9; invariants 5, 7
 //! and 9): the interest that is settled first, the collateral the pool keeps, the refund,
-//! the stakers' gap, and the expiry index and budget longs share with shorts. A default at
-//! a charge the collateral cannot pay is in `long_interest`.
+//! the stakers' gap, and the expiry queue and budget longs share with shorts. A default at
+//! a charge that leaves no collateral is in `long_interest`.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -71,19 +71,18 @@ fn assert_no_long_left(who: U256, netuid: NetUid) {
 }
 
 /// The `LongExpired` event that is the last lending event: collateral kept, collateral
-/// refunded, unpaid interest and TAO burned.
-fn expired() -> (u64, u64, u64, u64) {
+/// refunded and TAO burned.
+fn expired() -> (u64, u64, u64) {
     let Event::LongExpired {
         alpha_kept,
         alpha_refunded,
-        unpaid_interest,
         tao_burned,
         ..
     } = last_event()
     else {
         panic!("the long expired");
     };
-    (alpha_kept, alpha_refunded, unpaid_interest, tao_burned)
+    (alpha_kept, alpha_refunded, tao_burned)
 }
 
 #[test]
@@ -108,8 +107,8 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
         run_lending_to(7_201);
 
         // The interest is settled first, from the collateral. Then the long defaults for
-        // its lifted TAO alone: nothing is unpaid.
-        let (alpha_kept, alpha_refunded, unpaid, tao_burned) = expired();
+        // its lifted TAO alone: a long owes no interest at its expiry.
+        let (alpha_kept, alpha_refunded, tao_burned) = expired();
         assert_eq!(
             lending_events(),
             vec![
@@ -127,12 +126,11 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
                     lifted_alpha: opened.lifted_alpha,
                     alpha_kept,
                     alpha_refunded,
-                    unpaid_interest: 0,
                     tao_burned: proceeds,
                 },
             ]
         );
-        assert_eq!((unpaid, tao_burned), (0, proceeds));
+        assert_eq!(tao_burned, proceeds);
         // All the collateral that the interest left is kept or refunded.
         assert_eq!(alpha_kept + alpha_refunded, pos.collateral - sell);
         // The pool keeps the least collateral whose sale pays the lifted TAO, on the pool
@@ -152,13 +150,14 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
         // The rest of the collateral is back on the holder's stake.
         assert_eq!(after.stake, before.stake + alpha_refunded);
         // The pool got the alpha of the interest sale, the lifted alpha and the kept
-        // collateral, and paid the TAO of the interest sale and its swap fee.
+        // collateral, and paid the TAO of the interest sale. The interest sale pays no
+        // swap fee: the block author got nothing.
         assert_eq!(
             after.pool_alpha,
             before.pool_alpha + sell + opened.lifted_alpha + alpha_kept
         );
-        let fee = balance(&U256::from(BLOCK_AUTHOR)) - author_held;
-        assert_eq!(after.pool_tao, before.pool_tao - proceeds - fee);
+        assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author_held);
+        assert_eq!(after.pool_tao, before.pool_tao - proceeds);
         // Invariants 5 and 6: no alpha was minted or burned, and the only TAO that left
         // issuance is the interest.
         assert_eq!(after.alpha_issuance, before.alpha_issuance);
@@ -185,8 +184,7 @@ fn a_long_that_pays_its_charges_defaults_only_at_its_expiry() {
         );
         assert!(long(alice(), netuid).is_some());
         run_lending_to(50_401);
-        let (alpha_kept, alpha_refunded, unpaid, _) = expired();
-        assert_eq!(unpaid, 0);
+        let (alpha_kept, alpha_refunded, _) = expired();
         assert!(alpha_kept > 0 && alpha_refunded > 0);
         assert_no_long_left(alice(), netuid);
         assert_invariants();
@@ -217,12 +215,12 @@ fn an_expiry_below_water_keeps_all_the_collateral_and_the_stakers_take_the_gap()
         assert_eq!(charge.len(), 1);
         let (_, burned, alpha_sold, rate) = charge[0];
         assert!(rate > 2_000);
-        let (alpha_kept, alpha_refunded, unpaid, tao_burned) = expired();
+        let (alpha_kept, alpha_refunded, tao_burned) = expired();
         assert_eq!(
             (alpha_kept, alpha_refunded),
             (pos.collateral - alpha_sold, 0)
         );
-        assert_eq!((unpaid, tao_burned), (0, burned));
+        assert_eq!(tao_burned, burned);
         let after = snapshot(alice(), netuid);
         assert_eq!(after.stake, before.stake);
         assert_eq!(after.balance, before.balance);
@@ -239,8 +237,10 @@ fn an_expiry_below_water_keeps_all_the_collateral_and_the_stakers_take_the_gap()
     });
 }
 
+// Decision of 2026-12-03: a default of a long whose trade fails. All of the long's alpha,
+// its collateral and its lifted alpha, goes into the pool, and nothing goes to the holder.
 #[test]
-fn an_expiry_on_a_pool_that_cannot_be_sold_into_keeps_all_the_collateral() {
+fn an_expiry_on_a_pool_that_cannot_be_sold_into_puts_all_the_alpha_into_the_pool() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         set_long_params(|params| params.max_long_duration_blocks = 7_200);
@@ -251,38 +251,48 @@ fn an_expiry_on_a_pool_that_cannot_be_sold_into_keeps_all_the_collateral() {
         // The pool has no TAO to pay a sale with: the collateral sells for nothing.
         SubnetTAO::<Test>::insert(netuid, TaoBalance::from(0));
         assert_eq!(sale(netuid, pos.collateral), 0);
-        let staked = stake(alice(), netuid);
+        let before = snapshot(alice(), netuid);
         System::reset_events();
         run_lending_to(7_201);
-        // The hook did not fail: no interest could be sold for, so the interest of the
-        // interval, at the cap, is unpaid, and the default kept everything.
+        // The hook did not fail. The collateral sells for nothing, so the rate is the cap
+        // and no part of the collateral pays the interest: all of it is put up for the
+        // interest sale. The pool does not take that trade. The sale counts as done all
+        // the same: the alpha goes into the pool, nothing is burned, and no interest is
+        // left unpaid. The default then has no collateral left to keep or to refund.
         assert_eq!(
             lending_events(),
-            vec![Event::LongExpired {
-                who: alice(),
-                netuid,
-                lifted_tao: LIFT,
-                lifted_alpha: opened.lifted_alpha,
-                alpha_kept: pos.collateral,
-                alpha_refunded: 0,
-                unpaid_interest: accrue_at_cap(&pos),
-                tao_burned: 0,
-            }]
+            vec![
+                Event::LongInterestCharged {
+                    who: alice(),
+                    netuid,
+                    burned: 0,
+                    alpha_sold: pos.collateral,
+                    rate_bps: 20_000,
+                },
+                Event::LongExpired {
+                    who: alice(),
+                    netuid,
+                    lifted_tao: LIFT,
+                    lifted_alpha: opened.lifted_alpha,
+                    alpha_kept: 0,
+                    alpha_refunded: 0,
+                    tao_burned: 0,
+                },
+            ]
         );
-        assert_eq!(stake(alice(), netuid), staked);
-        assert!(long(alice(), netuid).is_none());
+        let after = snapshot(alice(), netuid);
+        // Nothing went to the holder: no stake and no TAO.
+        assert_eq!((after.stake, after.balance), (before.stake, before.balance));
+        // All of the long's alpha is in the pool.
+        assert_eq!(
+            after.pool_alpha,
+            before.pool_alpha + pos.collateral + opened.lifted_alpha
+        );
+        assert_eq!(after.alpha_issuance, before.alpha_issuance);
+        assert_eq!(after.tao_issuance, before.tao_issuance);
+        assert_no_long_left(alice(), netuid);
+        assert_invariants();
     });
-}
-
-/// The interest of one interval at the cap, with the fraction of a rao `pos` carries.
-fn accrue_at_cap(pos: &crate::types::LongPosition<U256, u64>) -> u64 {
-    crate::math::accrue_long(
-        pos.lifted_tao,
-        0,
-        &flat_rates(2_000, 1_800),
-        pos.accrual.remainder,
-    )
-    .owed
 }
 
 #[test]
@@ -342,7 +352,8 @@ fn longs_expire_by_their_own_duration_and_share_the_budget_with_shorts() {
 
         // New longs, opened at block 7,202, and a short duration of one block more: the
         // shorts and, after a cut of the long duration, the longs are all due at block
-        // 14,402. Both sides draw on the one budget, the shorts first.
+        // 14,402. Both sides draw on the one budget, as one queue: the shorts were opened
+        // first, at block 1, so they go first.
         set_long_params(|params| params.max_long_duration_blocks = 50_400);
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
@@ -364,6 +375,128 @@ fn longs_expire_by_their_own_duration_and_share_the_budget_with_shorts() {
         run_lending_to(14_404);
         assert_eq!((longs(), shorts()), (0, 0));
         assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert_invariants();
+    });
+}
+
+// Decision of 2026-12-03: the expiries are one queue across shorts and longs, oldest
+// opening block first. Neither side goes first.
+#[test]
+fn expiries_are_one_queue_across_shorts_and_longs_oldest_first() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        uncap_longs();
+        uncap(netuid);
+        assert_ok!(Lending::set_work_budgets(
+            RuntimeOrigin::root(),
+            WorkBudgets {
+                max_expiries_per_block: 1,
+                ..Lending::work_budgets()
+            }
+        ));
+        // Longs and shorts opened in turn, one a block: a long first.
+        let opens = [
+            (10u64, Side::Long, alice()),
+            (11, Side::Short, alice()),
+            (12, Side::Long, bob()),
+            (13, Side::Short, bob()),
+            (14, Side::Short, carol()),
+            (15, Side::Long, carol()),
+        ];
+        for (block, side, who) in opens {
+            System::set_block_number(block);
+            match side {
+                Side::Long => open_standard_long(who, netuid),
+                Side::Short => {
+                    assert_ok!(Lending::open_short(
+                        RuntimeOrigin::signed(who),
+                        netuid,
+                        Q,
+                        2 * COLLATERAL,
+                        0
+                    ));
+                }
+            }
+        }
+        // A day later all six are due at once, after a cut of both durations. The queue
+        // the hook takes them from is in the order of the opens.
+        System::set_block_number(8_000);
+        set_long_params(|params| params.max_long_duration_blocks = 7_200);
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            ShortParams {
+                max_short_duration_blocks: 7_200,
+                ..ShortParamsStore::<Test>::get()
+            }
+        ));
+        let (due, left) = Lending::due_expiries(8_000, 16);
+        let queue: Vec<(u64, Side, U256)> = due
+            .into_iter()
+            .map(|(opened, side, _, who)| (u64::from_be_bytes(opened), side, who))
+            .collect();
+        assert_eq!(queue, opens.to_vec());
+        assert_eq!(left, 0);
+        // A budget below the queue takes its oldest entries. It read three due entries of
+        // each side to find them, and left the other three for later blocks.
+        let (due, left) = Lending::due_expiries(8_000, 3);
+        assert_eq!(
+            due.into_iter()
+                .map(|(opened, _, _, _)| u64::from_be_bytes(opened))
+                .collect::<Vec<_>>(),
+            vec![10, 11, 12]
+        );
+        assert_eq!(left, 3);
+        // One expiry a block: the positions end in the order they were opened, the long
+        // of block 10 before the short of block 11.
+        let mut ended = Vec::new();
+        for block in 8_001..=8_006u64 {
+            System::reset_events();
+            jump_lending_to(block);
+            for event in lending_events() {
+                match event {
+                    Event::LongExpired { who, .. } => ended.push((Side::Long, who)),
+                    Event::ShortExpired { who, .. } => ended.push((Side::Short, who)),
+                    _ => {}
+                }
+            }
+            assert_eq!(ended.len() as u64, block - 8_000);
+        }
+        assert_eq!(
+            ended,
+            opens
+                .iter()
+                .map(|(_, side, who)| (*side, *who))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert_invariants();
+    });
+}
+
+// Each side has its own duration. A position that is not due does not hold up a younger
+// position of the other side that is.
+#[test]
+fn a_side_that_is_not_due_does_not_hold_up_the_other() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        // A long at block 1 with the launch duration of seven days, and a short at block
+        // 50 that is due after a day.
+        open_standard_long(alice(), netuid);
+        System::set_block_number(50);
+        open_standard(bob(), netuid);
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            ShortParams {
+                max_short_duration_blocks: 7_200,
+                ..ShortParamsStore::<Test>::get()
+            }
+        ));
+        run_lending_to(7_249);
+        assert!(Lending::due_expiries(7_249, 16).0.is_empty());
+        run_lending_to(7_250);
+        // The short is gone. The long, which is older, is not due and is still open.
+        assert!(position(bob(), netuid).is_none());
+        assert!(long(alice(), netuid).is_some());
         assert_invariants();
     });
 }
@@ -443,7 +576,7 @@ fn the_refund_goes_to_the_stake_on_the_hotkey_of_the_open() {
         assert_eq!(stake_on(alice(), hotkey, netuid), 0);
         let staked = stake(alice(), netuid);
         run_lending_to(7_201);
-        let (_, alpha_refunded, _, _) = expired();
+        let (_, alpha_refunded, _) = expired();
         assert!(alpha_refunded > 3_000 * RAO);
         // All of the refund is on the hotkey of the open, none on the other.
         assert_eq!(stake_on(alice(), hotkey, netuid), alpha_refunded);
@@ -475,7 +608,7 @@ fn a_refund_reaches_the_holder_when_the_hotkey_was_removed() {
         assert!(!SubtensorModule::hotkey_account_exists(&hotkey));
         let staked = stake_on(alice(), hotkey, netuid);
         run_lending_to(7_201);
-        let (_, alpha_refunded, _, _) = expired();
+        let (_, alpha_refunded, _) = expired();
         // The refund is on the holder's stake on that hotkey, and the hotkey exists again,
         // for the holder: the stake can be moved or unstaked.
         assert_eq!(stake_on(alice(), hotkey, netuid), staked + alpha_refunded);

@@ -1,5 +1,5 @@
-//! The root setters: the bounds of every parameter, the events, the rate-tightening delay and
-//! the clamp of the work budgets (spec sections 7 and 12, invariant 13).
+//! The root setters: the bounds of every parameter, the events, that every change applies at
+//! once, and the clamp of the work budgets (spec section 12, invariant 13).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -9,12 +9,13 @@
 )]
 
 use frame_support::{assert_noop, assert_ok, traits::Hooks};
+use sp_core::U256;
 use sp_runtime::{BuildStorage, DispatchError};
 
 use super::{mock::*, setup::*};
 use crate::{
     Error, Event, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore,
-    PendingLendingParams, ShortParamsStore, WorkBudgetsStore, migrations,
+    ShortParamsStore, WorkBudgetsStore, migrations,
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
 
@@ -51,7 +52,6 @@ fn the_launch_parameters_are_the_spec_defaults() {
                 apr_bps: 2_000,
                 yield_margin_bps: 500,
                 rate_cap_bps: 20_000,
-                rate_delay_blocks: 21_600,
                 charge_interval_blocks: 1_800,
             }
         );
@@ -62,7 +62,6 @@ fn the_launch_parameters_are_the_spec_defaults() {
                 max_expiries_per_block: 16,
             }
         );
-        assert!(PendingLendingParams::<Test>::get().is_none());
         assert_invariants();
     });
 }
@@ -144,13 +143,11 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
             max_short_share_bps: 5_000,
             max_short_duration_blocks: 7_200,
         };
-        // A loosening, so it is live at once.
         let params = LendingParams {
             min_notional: RAO,
             apr_bps: 100,
             yield_margin_bps: 0,
             rate_cap_bps: 100,
-            rate_delay_blocks: 30_000,
             charge_interval_blocks: 1,
         };
         let budgets = WorkBudgets {
@@ -449,24 +446,16 @@ fn set_short_params_refuses_every_field_outside_its_bounds() {
 #[test]
 fn set_lending_params_refuses_every_field_outside_its_bounds() {
     new_test_ext().execute_with(|| {
-        // With no delay in force every accepted value applies at once.
-        assert_ok!(Lending::set_lending_params(
-            RuntimeOrigin::root(),
-            LendingParams {
-                rate_delay_blocks: 0,
-                ..LendingParams::default()
-            }
-        ));
-        // Loosen first: the delay just cut still waits its old value.
-        Lending::on_initialize(1 + 21_600);
-        let base = LendingParams {
-            rate_delay_blocks: 0,
-            ..LendingParams::default()
-        };
+        let base = LendingParams::default();
         assert_eq!(lending(), base);
+        // Every accepted value is live when the call returns.
         let check = |params: LendingParams, ok: bool| {
             if ok {
-                assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), params));
+                assert_ok!(Lending::set_lending_params(
+                    RuntimeOrigin::root(),
+                    params.clone()
+                ));
+                assert_eq!(lending(), params);
             } else {
                 assert_noop!(
                     Lending::set_lending_params(RuntimeOrigin::root(), params),
@@ -507,12 +496,15 @@ fn set_lending_params_refuses_every_field_outside_its_bounds() {
                 ok,
             );
         }
-        // The cap's lower bound is the APR of the same group.
+        // The cap's lower bound is the APR of the same group. Its upper bound is
+        // 10,000,000 bps: 100,000% a year.
         for (apr, cap, ok) in [
             (2_000, 2_000, true),
             (2_000, 1_999, false),
             (2_000, 1_000_000, true),
-            (2_000, 1_000_001, false),
+            (2_000, 10_000_000, true),
+            (2_000, 10_000_001, false),
+            (2_000, u32::MAX, false),
             (10_000, 9_999, false),
             (1, 1, true),
         ] {
@@ -524,24 +516,6 @@ fn set_lending_params_refuses_every_field_outside_its_bounds() {
                 },
                 ok,
             );
-        }
-        for (value, ok) in [(0, true), (216_000, true), (216_001, false)] {
-            check(
-                LendingParams {
-                    rate_delay_blocks: value,
-                    ..base.clone()
-                },
-                ok,
-            );
-            // Back to no delay; that cut waits the delay just set.
-            if ok && value > 0 {
-                assert_ok!(Lending::set_lending_params(
-                    RuntimeOrigin::root(),
-                    base.clone()
-                ));
-                Lending::on_initialize(System::block_number() + u64::from(value));
-                assert_eq!(lending(), base);
-            }
         }
         for (value, ok) in [(1, true), (7_200, true), (0, false), (7_201, false)] {
             check(
@@ -556,85 +530,32 @@ fn set_lending_params_refuses_every_field_outside_its_bounds() {
     });
 }
 
+// There is no delay on any parameter change. A change that raises a rate is live in the
+// call that makes it, as a change that lowers one is: nothing waits and nothing is pending.
 #[test]
-fn a_loosening_applies_at_once() {
-    new_test_ext().execute_with(|| {
-        let old = lending();
-        let new = LendingParams {
-            min_notional: RAO,
-            apr_bps: 1_000,
-            yield_margin_bps: 100,
-            rate_cap_bps: 10_000,
-            // A longer delay is not a tightening.
-            rate_delay_blocks: 30_000,
-            charge_interval_blocks: 360,
-        };
-        assert!(!new.tightens(&old));
-        System::reset_events();
-        assert_ok!(Lending::set_lending_params(
-            RuntimeOrigin::root(),
-            new.clone()
-        ));
-        assert_eq!(lending(), new);
-        assert!(PendingLendingParams::<Test>::get().is_none());
-        assert_eq!(
-            lending_events(),
-            vec![Event::LendingParamsSet {
-                old,
-                new: new.clone()
-            }]
-        );
-        assert_invariants();
-    });
-}
-
-#[test]
-fn each_tightening_waits_the_delay_and_applies_at_its_block() {
-    let tightenings: [fn(&mut LendingParams); 4] = [
+fn every_change_of_the_lending_parameters_applies_at_once() {
+    let changes: [fn(&mut LendingParams); 8] = [
         |p| p.apr_bps += 1,
+        |p| p.apr_bps -= 1,
         |p| p.yield_margin_bps += 1,
+        |p| p.yield_margin_bps -= 1,
         |p| p.rate_cap_bps += 1,
-        |p| p.rate_delay_blocks -= 1,
+        |p| p.rate_cap_bps -= 1,
+        |p| p.min_notional += 1,
+        |p| p.charge_interval_blocks = 360,
     ];
-    for tighten in tightenings {
+    for change in changes {
         new_test_ext().execute_with(|| {
             let old = lending();
             let mut new = old.clone();
-            tighten(&mut new);
-            assert!(new.tightens(&old));
+            change(&mut new);
             System::set_block_number(100);
             System::reset_events();
             assert_ok!(Lending::set_lending_params(
                 RuntimeOrigin::root(),
                 new.clone()
             ));
-            // Three days: the delay in force at the call.
-            let apply_at = 100 + 21_600;
-            assert_eq!(
-                lending_events(),
-                vec![Event::LendingParamsScheduled {
-                    old: old.clone(),
-                    new: new.clone(),
-                    apply_at
-                }]
-            );
-            assert_eq!(lending(), old);
-            assert_eq!(
-                PendingLendingParams::<Test>::get(),
-                Some((new.clone(), apply_at))
-            );
-            assert_invariants();
-
-            // Never before its block.
-            System::reset_events();
-            run_lending_to(apply_at - 1);
-            assert_eq!(lending(), old);
-            assert!(lending_events().is_empty());
-            assert_invariants();
-
-            run_lending_to(apply_at);
             assert_eq!(lending(), new);
-            assert!(PendingLendingParams::<Test>::get().is_none());
             assert_eq!(
                 lending_events(),
                 vec![Event::LendingParamsSet {
@@ -642,118 +563,55 @@ fn each_tightening_waits_the_delay_and_applies_at_its_block() {
                     new: new.clone()
                 }]
             );
+            // Later blocks change nothing: no group was waiting.
+            System::reset_events();
+            run_lending_to(100 + 21_601);
+            assert_eq!(lending(), new);
+            assert!(lending_events().is_empty());
             assert_invariants();
         });
     }
 }
 
+// A higher rate applies to an open position from the next block: the charge that follows
+// the change accrues the blocks after it at the new rate.
 #[test]
-fn a_cut_of_the_delay_waits_the_old_delay() {
+fn a_raise_of_the_rate_is_charged_from_the_next_block() {
     new_test_ext().execute_with(|| {
-        let old = lending();
-        let new = LendingParams {
-            rate_delay_blocks: 0,
-            ..old.clone()
-        };
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        run_lending_to(901);
         assert_ok!(Lending::set_lending_params(
             RuntimeOrigin::root(),
-            new.clone()
+            LendingParams {
+                apr_bps: 4_000,
+                ..lending()
+            }
         ));
-        // Still the three days, so a raise cannot be rushed through a shortened delay.
-        let raise = LendingParams {
-            apr_bps: 9_000,
-            ..new.clone()
-        };
-        assert_ok!(Lending::set_lending_params(
-            RuntimeOrigin::root(),
-            raise.clone()
-        ));
-        assert_eq!(lending(), old);
-        assert_eq!(
-            PendingLendingParams::<Test>::get(),
-            Some((raise.clone(), 1 + 21_600))
-        );
-        run_lending_to(21_600);
-        assert_eq!(lending(), old);
-        run_lending_to(21_601);
-        assert_eq!(lending(), raise);
-        // With no delay in force a tightening is live at once.
-        let again = LendingParams {
-            apr_bps: 9_500,
-            ..raise.clone()
-        };
+        assert_eq!(Lending::market_view(netuid).unwrap().base_rate_bps, 4_000);
+        let pos = position(alice(), netuid).unwrap();
+        // 900 blocks at 20% and 900 blocks at 40%.
+        let mut sums = flat_sums(spot(netuid), 2_000, 900);
+        sums.step(spot(netuid), 4_000, 20_000, 900);
+        let owed = crate::math::accrue(pos.q, pos.holdings(), &sums, 0).owed;
         System::reset_events();
-        assert_ok!(Lending::set_lending_params(
-            RuntimeOrigin::root(),
-            again.clone()
-        ));
-        assert_eq!(lending(), again);
-        assert_eq!(
-            lending_events(),
-            vec![Event::LendingParamsSet {
-                old: raise,
-                new: again
-            }]
-        );
+        run_lending_to(1_801);
+        let charged: Vec<(U256, u64)> = lending_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::InterestCharged { who, tao, .. } => Some((who, tao)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(charged, vec![(alice(), owed)]);
         assert_invariants();
     });
 }
 
 #[test]
-fn a_later_call_replaces_a_pending_group() {
+fn an_invalid_group_changes_nothing() {
     new_test_ext().execute_with(|| {
         let live = lending();
-        let first = LendingParams {
-            apr_bps: 3_000,
-            ..live.clone()
-        };
-        assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), first));
-        // A second tightening replaces the first and restarts the wait.
-        System::set_block_number(500);
-        let second = LendingParams {
-            apr_bps: 4_000,
-            min_notional: 20 * RAO,
-            ..live.clone()
-        };
-        assert_ok!(Lending::set_lending_params(
-            RuntimeOrigin::root(),
-            second.clone()
-        ));
-        assert_eq!(
-            PendingLendingParams::<Test>::get(),
-            Some((second, 500 + 21_600))
-        );
-        assert_eq!(lending(), live);
-        // A loosening applies at once and drops the pending group: the newest call is the
-        // whole group root wants.
-        let loosened = LendingParams {
-            min_notional: 5 * RAO,
-            ..live.clone()
-        };
-        assert_ok!(Lending::set_lending_params(
-            RuntimeOrigin::root(),
-            loosened.clone()
-        ));
-        assert_eq!(lending(), loosened);
-        assert!(PendingLendingParams::<Test>::get().is_none());
-        run_lending_to(500 + 21_600 + 5);
-        assert_eq!(lending(), loosened);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn an_invalid_group_changes_nothing_even_with_a_group_pending() {
-    new_test_ext().execute_with(|| {
-        let live = lending();
-        let pending = LendingParams {
-            apr_bps: 3_000,
-            ..live.clone()
-        };
-        assert_ok!(Lending::set_lending_params(
-            RuntimeOrigin::root(),
-            pending.clone()
-        ));
         assert_noop!(
             Lending::set_lending_params(
                 RuntimeOrigin::root(),
@@ -765,10 +623,6 @@ fn an_invalid_group_changes_nothing_even_with_a_group_pending() {
             Error::<Test>::InvalidParams
         );
         assert_eq!(lending(), live);
-        assert_eq!(
-            PendingLendingParams::<Test>::get(),
-            Some((pending, 1 + 21_600))
-        );
     });
 }
 

@@ -18,9 +18,8 @@ sp_api::decl_runtime_apis! {
         AccountId: Codec,
         BlockNumber: Codec,
     {
-        /// The shorting switch, the live parameter groups, a pending lending group and the
-        /// work budgets in force.
-        fn params() -> ParamsView<BlockNumber>;
+        /// The shorting switch, the live parameter groups and the work budgets in force.
+        fn params() -> ParamsView;
         /// The pool, the spot price, the books of the shorts and of the longs, the room under
         /// each cap, the staker yield and the base rate of `netuid`; `None` for a subnet that
         /// does not exist.

@@ -15,7 +15,7 @@ use sp_runtime::DispatchError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
-use crate::{Due, Error, Event, Expiries, HolderPositions, TotalPositions};
+use crate::{Due, Error, Event, Expiries, HolderPositions, TotalPositions, positions::Fee};
 
 fn close(who: U256, netuid: NetUid, max_tao_in: u64) -> frame_support::dispatch::DispatchResult {
     Lending::close_short(RuntimeOrigin::signed(who), netuid, max_tao_in)
@@ -41,8 +41,12 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
         let author_before = balance(&U256::from(BLOCK_AUTHOR));
         let pool_before = pool_tao(netuid);
         let stake_before = TotalStake::<Test>::get().to_u64();
-        // 100 blocks of interest at the base rate on the debt at the spot price.
+        // 100 blocks of interest at the base rate on the debt at the spot price. The
+        // interest buys alpha from the pool with no fee, and that alpha is burned.
         let interest = flat_interest(&opened, netuid, 2_000, 100).owed;
+        let interest_alpha = SubtensorModule::lending_sim_buy(netuid, interest.into(), true)
+            .unwrap()
+            .to_u64();
         System::reset_events();
 
         assert_ok!(close(alice(), netuid, quote.cost));
@@ -57,7 +61,8 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
                 Event::InterestCharged {
                     who: alice(),
                     netuid,
-                    burned: interest,
+                    tao: interest,
+                    alpha_burned: interest_alpha,
                     rate_bps: 2_000,
                 },
                 Event::PositionClosed {
@@ -93,17 +98,22 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
             START_BALANCE - interest - (quote.cost - opened.proceeds)
         );
 
-        // Invariant 6: the alpha bought is burned, all of `q`.
-        assert_eq!(alpha_issuance(netuid), issued);
-        // Invariant 7: only the interest left TAO issuance. The cost went to the pool, less
-        // the author's fee.
-        assert_eq!(tao_issuance(), tao_issued - interest);
+        // Invariant 6: the alpha bought is burned, all of `q`, and the alpha the interest
+        // bought is burned too.
+        assert_eq!(alpha_issuance(netuid), issued - interest_alpha);
+        // Invariant 7: no TAO left issuance. The interest went to the pool in full: the
+        // interest buy pays no fee. The cost of the holder's buy-back went to the pool,
+        // less the author's fee.
+        assert_eq!(tao_issuance(), tao_issued);
         let author_fee = balance(&U256::from(BLOCK_AUTHOR)) - author_before;
         assert!(author_fee > 0);
-        assert_eq!(pool_tao(netuid), pool_before + quote.cost - author_fee);
+        assert_eq!(
+            pool_tao(netuid),
+            pool_before + interest + quote.cost - author_fee
+        );
         assert_eq!(
             TotalStake::<Test>::get().to_u64(),
-            stake_before + quote.cost - author_fee
+            stake_before + interest + quote.cost - author_fee
         );
         assert_invariants();
     });
@@ -152,19 +162,22 @@ fn the_buy_back_cost_is_the_smallest_input_that_buys_q() {
         new_test_ext().execute_with(|| {
             let netuid = lending_subnet_weighted(weight);
             for q in [Q, 137 * RAO + 1, 3_333 * RAO] {
-                let cost = Lending::buy_cost(netuid, q).unwrap();
+                let cost = Lending::buy_cost(netuid, q, Fee::Normal).unwrap();
                 let buys = |tao: u64| {
-                    SubtensorModule::lending_sim_buy(netuid, TaoBalance::from(tao))
+                    SubtensorModule::lending_sim_buy(netuid, TaoBalance::from(tao), false)
                         .unwrap()
                         .to_u64()
                 };
                 assert!(buys(cost) >= q, "weight {weight} q {q}");
                 assert!(buys(cost - 1) < q, "weight {weight} q {q}");
             }
-            assert_eq!(Lending::buy_cost(netuid, 0), Some(0));
+            assert_eq!(Lending::buy_cost(netuid, 0, Fee::Normal), Some(0));
             // The pool cannot sell all of its alpha, or more.
-            assert_eq!(Lending::buy_cost(netuid, pool_alpha(netuid)), None);
-            assert_eq!(Lending::buy_cost(netuid, u64::MAX), None);
+            assert_eq!(
+                Lending::buy_cost(netuid, pool_alpha(netuid), Fee::Normal),
+                None
+            );
+            assert_eq!(Lending::buy_cost(netuid, u64::MAX, Fee::Normal), None);
         });
     }
 }
@@ -207,7 +220,7 @@ fn a_close_that_holdings_cannot_pay_is_insolvent() {
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
         pump(netuid);
-        let cost = Lending::buy_cost(netuid, Q).unwrap();
+        let cost = Lending::buy_cost(netuid, Q, Fee::Normal).unwrap();
         assert!(cost > pos.proceeds + pos.collateral);
         assert_noop!(
             close(alice(), netuid, u64::MAX),
@@ -227,6 +240,49 @@ fn a_close_that_holdings_cannot_pay_is_insolvent() {
         assert_eq!(position(alice(), netuid), Some(pos));
         set_spot(netuid, 0.1);
         assert_ok!(close(alice(), netuid, u64::MAX));
+        assert_invariants();
+    });
+}
+
+// A close pays from custody alone: the sale TAO and the collateral. The free balance of the
+// holder is never drawn on, and a price above what custody can pay never defaults the
+// short. Only collateral that runs out with interest due does.
+#[test]
+fn a_price_rise_neither_takes_from_the_holder_nor_defaults_the_short() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let pos = position(alice(), netuid).unwrap();
+        pump(netuid);
+        let cost = Lending::buy_cost(netuid, Q, Fee::Normal).unwrap();
+        let gap = cost - pos.proceeds - pos.collateral;
+        // The holder could pay the gap from the free balance: the close is refused all the
+        // same, and takes nothing.
+        let free = balance(&alice());
+        assert!(free > gap);
+        assert_noop!(
+            close(alice(), netuid, u64::MAX),
+            Error::<Test>::CloseInsolvent
+        );
+        assert_eq!(balance(&alice()), free);
+
+        // The check-ups at this price charge interest and nothing else: the short stays
+        // open and owes all of `q`.
+        System::reset_events();
+        run_lending_to(1 + 3 * 1_800);
+        let after = position(alice(), netuid).unwrap();
+        assert_eq!(after.q, Q);
+        assert_eq!(after.proceeds, pos.proceeds);
+        assert!(after.collateral > 0 && after.collateral < pos.collateral);
+        assert!(!after.overdue);
+        let events = lending_events();
+        assert_eq!(events.len(), 3);
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, Event::InterestCharged { .. }))
+        );
+        assert_eq!(balance(&alice()), free);
         assert_invariants();
     });
 }
@@ -253,7 +309,7 @@ fn a_profitable_close_pays_from_the_proceeds_alone() {
         let pos = position(alice(), netuid).unwrap();
         // The price falls: twice the alpha against the same TAO.
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(pool_alpha(netuid) * 2));
-        let cost = Lending::buy_cost(netuid, Q).unwrap();
+        let cost = Lending::buy_cost(netuid, Q, Fee::Normal).unwrap();
         assert!(cost < pos.proceeds);
         assert_ok!(close(alice(), netuid, u64::MAX));
         // The holder keeps the collateral and the difference: the short's profit.
@@ -360,10 +416,10 @@ fn the_collateral_of_a_short_only_falls_and_only_by_its_interest() {
             System::reset_events();
             run_lending_to(1 + charge * 1_800);
             let pos = position(alice(), netuid).unwrap();
-            let Event::InterestCharged { burned, .. } = last_event() else {
+            let Event::InterestCharged { tao, .. } = last_event() else {
                 panic!("the charge ran");
             };
-            assert_eq!(pos.collateral, collateral - burned);
+            assert_eq!(pos.collateral, collateral - tao);
             assert_eq!((pos.q, pos.proceeds), (opened.q, opened.proceeds));
             collateral = pos.collateral;
         }
@@ -381,7 +437,7 @@ fn a_surplus_sent_to_custody_goes_back_to_the_holder_at_the_close() {
         // Anyone can send TAO to a custody account. The books do not count it.
         fund(&custody(alice(), netuid), 5 * RAO);
         assert_ok!(Lending::do_try_state());
-        let cost = Lending::buy_cost(netuid, Q).unwrap();
+        let cost = Lending::buy_cost(netuid, Q, Fee::Normal).unwrap();
         System::reset_events();
         assert_ok!(close(alice(), netuid, u64::MAX));
         assert_eq!(
