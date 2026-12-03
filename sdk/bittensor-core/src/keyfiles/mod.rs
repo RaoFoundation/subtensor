@@ -589,6 +589,19 @@ mod tests {
     }
 
     #[test]
+    fn malformed_secret_seed_error_omits_seed_characters() {
+        let seed = format!("0x{}1x", "11".repeat(31));
+        let data = serde_json::to_vec(&json!({ "secretSeed": seed })).unwrap();
+        let Err(error) = deserialize_keypair_from_keyfile_data(&data) else {
+            panic!("malformed secret seed accepted");
+        };
+        assert!(matches!(error, CoreError::Keyfile(_)));
+        for rendered in [error.to_string(), format!("{error:?}")] {
+            assert!(!rendered.contains("'x'"), "{rendered}");
+        }
+    }
+
+    #[test]
     fn hashed_private_and_public_keyfiles_preserve_recovery_descriptor() {
         let original = Keypair::from_mnemonic(&test_mnemonic(), CRYPTO_HASHED, None)
             .unwrap()
