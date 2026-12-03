@@ -58,9 +58,6 @@ pub const PQ_GRANDPA_WAL_KEY: &[u8] = b"pq-grandpa-voter-wal-v2";
 /// vote (`PrimaryPropose` for `round + 1`) and requesting catch-up.
 const ROUND_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// Maximum round lookahead accepted for authenticated round synchronization & future-vote buffering.
-const MAX_CATCHUP_ROUND_AHEAD: u64 = 64;
-
 /// Number of voter ticks between periodic rebroadcasts of our durably persisted votes in the
 /// active round so peers reconnecting or restarting at different rounds synchronize quickly.
 const REBROADCAST_INTERVAL_TICKS: u64 = 3;
@@ -308,8 +305,9 @@ pub enum VoteIngestOutcome {
 }
 
 /// Deterministic two-phase BFT round state machine for PQ/rotating GRANDPA finality,
-/// with authenticated cross-round synchronization (`f + 1` active-round catch-up and
-/// `> 2/3` quorum round-change).
+/// with `O(|authorities|)`-bounded authenticated cross-round synchronization (`f + 1`
+/// active-round catch-up and `> 2/3` quorum round-change) capable of bridging arbitrary
+/// round gaps without a pre-existing commit.
 pub struct PqGrandpaVoterState {
     set_id: SetId,
     round: RoundNumber,
@@ -321,7 +319,10 @@ pub struct PqGrandpaVoterState {
     precommits: BTreeMap<AuthorityIdHash, SignedPqGrandpaVote<H256, u32>>,
     highest_active_round_by_auth: BTreeMap<AuthorityIdHash, RoundNumber>,
     highest_round_change_by_auth: BTreeMap<AuthorityIdHash, RoundNumber>,
-    buffered_future_votes: BTreeMap<RoundNumber, Vec<SignedPqGrandpaVote<H256, u32>>>,
+    latest_future_prevotes:
+        BTreeMap<AuthorityIdHash, (RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
+    latest_future_precommits:
+        BTreeMap<AuthorityIdHash, (RoundNumber, SignedPqGrandpaVote<H256, u32>)>,
 }
 
 impl PqGrandpaVoterState {
@@ -365,7 +366,8 @@ impl PqGrandpaVoterState {
             precommits: BTreeMap::new(),
             highest_active_round_by_auth: BTreeMap::new(),
             highest_round_change_by_auth: BTreeMap::new(),
-            buffered_future_votes: BTreeMap::new(),
+            latest_future_prevotes: BTreeMap::new(),
+            latest_future_precommits: BTreeMap::new(),
         })
     }
 
@@ -396,6 +398,42 @@ impl PqGrandpaVoterState {
         self.f_plus_one_threshold
     }
 
+    /// Return bounded, verified active votes (`(round, signed_vote)`) held for `self.round` and
+    /// any higher rounds (at most `2 * |authorities|` entries) to answer peer `CatchUpRequest`
+    /// messages even before a commit exists and across arbitrary round gaps.
+    pub fn catch_up_active_votes(
+        &self,
+        min_round_exclusive: RoundNumber,
+    ) -> Vec<(RoundNumber, SignedPqGrandpaVote<H256, u32>)> {
+        let mut out = Vec::new();
+        let cap = MAX_JUSTIFICATION_PRECOMMITS.saturating_mul(2);
+        if self.round > min_round_exclusive {
+            for v in self.prevotes.values() {
+                if out.len() >= cap {
+                    return out;
+                }
+                out.push((self.round, v.clone()));
+            }
+            for v in self.precommits.values() {
+                if out.len() >= cap {
+                    return out;
+                }
+                out.push((self.round, v.clone()));
+            }
+        }
+        for (r, v) in self.latest_future_prevotes.values() {
+            if *r > min_round_exclusive && out.len() < cap {
+                out.push((*r, v.clone()));
+            }
+        }
+        for (r, v) in self.latest_future_precommits.values() {
+            if *r > min_round_exclusive && out.len() < cap {
+                out.push((*r, v.clone()));
+            }
+        }
+        out
+    }
+
     /// Advance to `next_round` under the same authority set, replaying any previously verified
     /// buffered `Prevote` / `Precommit` messages for `next_round` and returning any detected
     /// equivocations.
@@ -411,31 +449,48 @@ impl PqGrandpaVoterState {
         self.highest_round_change_by_auth
             .retain(|_, r| *r > next_round);
 
-        let replayed = self.buffered_future_votes.remove(&next_round);
-        self.buffered_future_votes.retain(|r, _| *r > next_round);
+        let mut replayed = Vec::new();
+        self.latest_future_prevotes.retain(|_, (r, v)| {
+            if *r == next_round {
+                replayed.push(v.clone());
+                false
+            } else {
+                *r > next_round
+            }
+        });
+        self.latest_future_precommits.retain(|_, (r, v)| {
+            if *r == next_round {
+                replayed.push(v.clone());
+                false
+            } else {
+                *r > next_round
+            }
+        });
 
         let mut equivocations = Vec::new();
-        if let Some(votes) = replayed {
-            for signed in votes {
-                if let VoteIngestOutcome::Equivocation(proof) =
-                    self.ingest_vote(next_round, self.set_id, signed)
-                {
-                    equivocations.push(proof);
-                }
+        for signed in replayed {
+            if let VoteIngestOutcome::Equivocation(proof) =
+                self.ingest_vote(next_round, self.set_id, signed)
+            {
+                equivocations.push(proof);
             }
         }
         equivocations
     }
 
     /// Verify and record an authenticated future-round `Prevote`, `Precommit`, or
-    /// `PrimaryPropose` (`RoundChange`) vote for `self.round < round <= self.round + MAX_CATCHUP_ROUND_AHEAD`.
+    /// `PrimaryPropose` (`RoundChange`) vote for ANY `round > self.round`.
+    ///
+    /// Memory is strictly `O(|authorities|)` regardless of round gap (at most one latest verified
+    /// `Prevote` and one latest verified `Precommit` per authority), allowing resumed validators
+    /// arbitrarily far behind to recover quorum before any commit exists while rejecting stale or
+    /// unauthorized votes before PQ signature verification.
     ///
     /// Returns `Some(target_round)` when authenticated peer evidence justifies synchronizing
     /// immediately to `target_round > self.round`:
     /// - Either cumulative weight of authorities actively voting (`Prevote`/`Precommit`) in
     ///   rounds `>= target_round` reaches `f + 1` (`> 1/3`, guaranteeing at least one honest
-    ///   authority is already at `>= target_round`, which recovers arbitrary restart round splits
-    ///   before any commit exists), OR
+    ///   authority is already at `>= target_round`), OR
     /// - Cumulative weight of authorities proposing/voting in rounds `>= target_round`
     ///   (including `PrimaryPropose` timeout votes) reaches `> 2/3` (`threshold`).
     pub fn observe_future_vote(
@@ -444,19 +499,33 @@ impl PqGrandpaVoterState {
         set_id: SetId,
         signed: SignedPqGrandpaVote<H256, u32>,
     ) -> Option<RoundNumber> {
-        if set_id != self.set_id
-            || round <= self.round
-            || round > self.round.saturating_add(MAX_CATCHUP_ROUND_AHEAD)
-        {
+        if set_id != self.set_id || round <= self.round {
             return None;
         }
-        // Membership check strictly precedes PQ signature verification (DoS resistance).
-        let (record, _weight) = self.authority_map.get(&signed.authority_id)?;
+        let auth_id = signed.authority_id;
+        // Membership check and monotonicity filter strictly precede PQ signature verification.
+        let (record, _weight) = self.authority_map.get(&auth_id)?;
+        let already_at_or_above = match signed.vote.kind {
+            PqGrandpaVoteKind::Prevote => self
+                .latest_future_prevotes
+                .get(&auth_id)
+                .is_some_and(|(r, _)| *r >= round),
+            PqGrandpaVoteKind::Precommit => self
+                .latest_future_precommits
+                .get(&auth_id)
+                .is_some_and(|(r, _)| *r >= round),
+            PqGrandpaVoteKind::PrimaryPropose => self
+                .highest_round_change_by_auth
+                .get(&auth_id)
+                .is_some_and(|r| *r >= round),
+        };
+        if already_at_or_above {
+            return None;
+        }
         if !verify_grandpa_vote(record, round, set_id, &signed) {
             return None;
         }
 
-        let auth_id = signed.authority_id;
         let rc_entry = self
             .highest_round_change_by_auth
             .entry(auth_id)
@@ -465,25 +534,29 @@ impl PqGrandpaVoterState {
             *rc_entry = round;
         }
 
-        if matches!(
-            signed.vote.kind,
-            PqGrandpaVoteKind::Prevote | PqGrandpaVoteKind::Precommit
-        ) {
-            let act_entry = self
-                .highest_active_round_by_auth
-                .entry(auth_id)
-                .or_insert(0);
-            if round > *act_entry {
-                *act_entry = round;
+        match signed.vote.kind {
+            PqGrandpaVoteKind::Prevote => {
+                let act_entry = self
+                    .highest_active_round_by_auth
+                    .entry(auth_id)
+                    .or_insert(0);
+                if round > *act_entry {
+                    *act_entry = round;
+                }
+                self.latest_future_prevotes.insert(auth_id, (round, signed));
             }
-            let max_per_round = self.authorities.len().saturating_mul(2);
-            let bucket = self.buffered_future_votes.entry(round).or_default();
-            let already_same = bucket
-                .iter()
-                .any(|v| v.authority_id == auth_id && v.vote == signed.vote);
-            if !already_same && bucket.len() < max_per_round {
-                bucket.push(signed);
+            PqGrandpaVoteKind::Precommit => {
+                let act_entry = self
+                    .highest_active_round_by_auth
+                    .entry(auth_id)
+                    .or_insert(0);
+                if round > *act_entry {
+                    *act_entry = round;
+                }
+                self.latest_future_precommits
+                    .insert(auth_id, (round, signed));
             }
+            PqGrandpaVoteKind::PrimaryPropose => {}
         }
 
         self.authenticated_sync_round()
@@ -890,37 +963,69 @@ where
     }
 }
 
-/// Check whether precommitting on `pv_target` (backed by a verified `> 2/3` prevote quorum in
-/// `current_round`) is permitted under an existing `VoterLock`:
-/// - `lock.round < current_round`: the verified `> 2/3` prevote QC in `current_round` safely
-///   unlocks/updates the lock (no conflicting block can assemble `> 2/3` prevotes if an earlier
-///   round committed with `< 1/3` Byzantine weight).
-/// - `lock.round == current_round`: `pv_target` must equal or descend from `lock`.
-/// - `lock.round > current_round`: forbidden.
-pub fn validate_precommit_against_lock<F>(
+/// Compute the next persisted [`VoterLock`] when precommitting on `pv_target` in `current_round`
+/// (backed by a verified `> 2/3` prevote quorum in `current_round`):
+/// - No existing lock -> lock on `(current_round, pv_target)`.
+/// - `pv_target` equals or descends from `lock` -> strengthen/maintain lock at
+///   `(current_round.max(lock.round), pv_target)`.
+/// - `lock` strictly descends from `pv_target` (ancestor quorum!) -> **preserve `lock` unchanged**
+///   so an ancestor quorum (and subsequent finalization of the ancestor) can NEVER weaken or clear
+///   protection for a locked descendant that may already have a delayed commit elsewhere.
+/// - `pv_target` is strictly disjoint from `lock`:
+///   - Permitted ONLY when `current_round > lock.round` (a verified `> 2/3` prevote quorum on a
+///     disjoint fork in a strictly higher round cannot form if `>= 1/3` honest validators stayed
+///     locked on `lock`'s branch), updating the lock to `(current_round, pv_target)`.
+///   - Forbidden when `current_round <= lock.round` -> returns `None`.
+pub fn next_lock_for_precommit<F>(
     current_round: RoundNumber,
     pv_target: (H256, u32),
-    lock: Option<&VoterLock>,
+    current_lock: Option<&VoterLock>,
     parent_of: F,
-) -> bool
+) -> Option<VoterLock>
 where
     F: Fn(H256) -> Option<(H256, u32)>,
 {
-    let Some(lock) = lock else {
-        return true;
+    let Some(lock) = current_lock else {
+        return Some(VoterLock {
+            round: current_round,
+            target_hash: pv_target.0,
+            target_number: pv_target.1,
+        });
     };
-    if lock.round < current_round {
-        true
-    } else if lock.round == current_round {
-        is_chain_descendant_or_eq(
-            pv_target.0,
-            pv_target.1,
-            lock.target_hash,
-            lock.target_number,
-            parent_of,
-        )
+    if is_chain_descendant_or_eq(
+        pv_target.0,
+        pv_target.1,
+        lock.target_hash,
+        lock.target_number,
+        &parent_of,
+    ) {
+        return Some(VoterLock {
+            round: current_round.max(lock.round),
+            target_hash: pv_target.0,
+            target_number: pv_target.1,
+        });
+    }
+    if is_chain_descendant_or_eq(
+        lock.target_hash,
+        lock.target_number,
+        pv_target.0,
+        pv_target.1,
+        &parent_of,
+    ) {
+        // Ancestor quorum: precommitting on the common ancestor is safe ONLY if the stronger
+        // descendant lock stays completely intact.
+        return Some(lock.clone());
+    }
+    // Strictly disjoint fork: only a verified >2/3 prevote quorum in a strictly higher round
+    // can safely unlock and move to the disjoint branch.
+    if current_round > lock.round {
+        Some(VoterLock {
+            round: current_round,
+            target_hash: pv_target.0,
+            target_number: pv_target.1,
+        })
     } else {
-        false
+        None
     }
 }
 
@@ -2193,15 +2298,23 @@ where
                     }
                 }
 
-                // Phase 2: Once >2/3 prevotes converge via GHOST ancestry aggregation, verify lock
-                // constraint, transactionally persist the updated VoterLock + Precommit, and broadcast.
+                // Phase 2: Once >2/3 prevotes converge via GHOST ancestry aggregation, compute
+                // the monotonic next lock (preserving stronger descendant locks intact on ancestor
+                // quorums), transactionally persist lock + Precommit, and broadcast.
                 let prevote_target = ctx.voter_state.as_ref().and_then(|state| {
                     state.supermajority_prevote_target_with_ancestry(parent_of)
                 });
                 if is_authority
                     && ctx.precommitted_round != Some((set_id, current_round))
                     && let Some((pv_hash, pv_num)) = prevote_target
-                    && validate_precommit_against_lock(
+                    && is_chain_descendant_or_eq(
+                        pv_hash,
+                        pv_num,
+                        finalized_hash,
+                        finalized_number,
+                        parent_of,
+                    )
+                    && let Some(updated_lock) = next_lock_for_precommit(
                         current_round,
                         (pv_hash, pv_num),
                         ctx.wal.as_ref().and_then(|w| w.lock.as_ref()),
@@ -2209,11 +2322,6 @@ where
                     )
                 {
                     let mut all_persisted = true;
-                    let updated_lock = VoterLock {
-                        round: current_round,
-                        target_hash: pv_hash,
-                        target_number: pv_num,
-                    };
                     for (rec, _) in &authorities {
                         if !pq_keystore.has_key(ConsensusRole::Grandpa, &rec.authority_id) {
                             continue;
@@ -2492,10 +2600,7 @@ fn handle_network_message<C, BE>(
             else {
                 return;
             };
-            if set_id == cur_set_id
-                && round > cur_round
-                && round <= cur_round.saturating_add(MAX_CATCHUP_ROUND_AHEAD)
-            {
+            if set_id == cur_set_id && round > cur_round {
                 let req = PqGrandpaMessage::<Header>::CatchUpRequest {
                     round: cur_round,
                     set_id,
@@ -2503,9 +2608,10 @@ fn handle_network_message<C, BE>(
                 .encode();
                 notification_service.send_sync_notification(&peer, req);
 
-                // Authenticate & buffer future-round votes; synchronize immediately once `>= f + 1`
-                // distinct authorities are proven active in rounds `>= sync_round` (recovers
-                // arbitrary restart round splits before any commit exists while keeping locks).
+                // Authenticate & buffer future-round votes (`O(|authorities|)` bounded for any
+                // round gap); synchronize immediately once `>= f + 1` distinct authorities are
+                // proven active in rounds `>= sync_round` (recovers arbitrary restart round gaps
+                // before any commit exists while strictly preserving persisted locks).
                 let sync_round = ctx
                     .voter_state
                     .as_mut()
@@ -2603,29 +2709,28 @@ fn handle_network_message<C, BE>(
             {
                 let encoded = PqGrandpaMessage::CatchUpResponse(commit.clone()).encode();
                 notification_service.send_sync_notification(&peer, encoded);
-            } else if let Some(wal) = ctx.wal.as_ref()
-                && wal.set_id == set_id
-                && wal.round > round
+            }
+            // Even when no commit covers `round` (or after sending an older commit), share
+            // bounded verified active votes (`<= 2 * |authorities|`) from higher rounds so a
+            // lagging peer arbitrarily far behind can verify `>= f + 1` evidence in one round trip.
+            if let Some(state) = ctx.voter_state.as_ref()
+                && state.set_id() == set_id
             {
-                // Even before a commit exists, answer catch-up requests with our durably
-                // persisted authenticated votes so lagging peers can synchronize via `f + 1`.
-                for vote in &wal.own_prevotes {
-                    let encoded = PqGrandpaMessage::<Header>::Prevote {
-                        round: wal.round,
-                        set_id,
-                        vote: vote.clone(),
-                    }
-                    .encode();
-                    notification_service.send_sync_notification(&peer, encoded);
-                }
-                for vote in &wal.own_precommits {
-                    let encoded = PqGrandpaMessage::<Header>::Precommit {
-                        round: wal.round,
-                        set_id,
-                        vote: vote.clone(),
-                    }
-                    .encode();
-                    notification_service.send_sync_notification(&peer, encoded);
+                for (vote_round, vote) in state.catch_up_active_votes(round) {
+                    let msg = match vote.vote.kind {
+                        PqGrandpaVoteKind::Prevote => PqGrandpaMessage::<Header>::Prevote {
+                            round: vote_round,
+                            set_id,
+                            vote,
+                        },
+                        PqGrandpaVoteKind::Precommit => PqGrandpaMessage::<Header>::Precommit {
+                            round: vote_round,
+                            set_id,
+                            vote,
+                        },
+                        PqGrandpaVoteKind::PrimaryPropose => continue,
+                    };
+                    notification_service.send_sync_notification(&peer, msg.encode());
                 }
             }
         }
@@ -3432,10 +3537,42 @@ mod tests {
             (h12a, 12)
         );
         // Same-round precommit on conflicting fork is strictly forbidden.
-        assert!(!validate_precommit_against_lock(
-            1,
-            (h12b, 12),
-            wal_r2.lock.as_ref(),
+        assert!(next_lock_for_precommit(1, (h12b, 12), wal_r2.lock.as_ref(), parent_of).is_none());
+
+        // Delayed-commit + ancestor-quorum safety test:
+        // Suppose #12a obtained a delayed commit in round 1 (V1, V2 locked on #12a), and in
+        // round 2 GHOST ancestry tallying selects common ancestor #10 (V1=#12a, V2=#12a, V4=#11b).
+        // Precommitting on ancestor #10 in round 2 MUST preserve the stronger lock on #12a intact!
+        let lock_12a = VoterLock {
+            round: 1,
+            target_hash: h12a,
+            target_number: 12,
+        };
+        let next_on_ancestor =
+            next_lock_for_precommit(2, (h10, 10), Some(&lock_12a), parent_of).unwrap();
+        assert_eq!(
+            next_on_ancestor, lock_12a,
+            "ancestor quorum in later round must never weaken or replace a descendant lock"
+        );
+        // Finalizing ancestor #10 does NOT satisfy/clear the descendant lock on #12a!
+        assert!(!is_chain_descendant_or_eq(
+            h10,
+            10,
+            next_on_ancestor.target_hash,
+            next_on_ancestor.target_number,
+            parent_of
+        ));
+        // Therefore in round 3, locked validators STILL refuse conflicting sibling #11b and vote #12a!
+        assert_eq!(
+            select_safe_prevote_target((h11b, 11), Some(&next_on_ancestor), parent_of),
+            (h12a, 12)
+        );
+        // Only finalizing #12a itself (or a descendant) satisfies the lock!
+        assert!(is_chain_descendant_or_eq(
+            h12a,
+            12,
+            next_on_ancestor.target_hash,
+            next_on_ancestor.target_number,
             parent_of
         ));
 
@@ -3612,6 +3749,140 @@ mod tests {
         assert_eq!(
             state_v4.supermajority_prevote_target(),
             Some((target_hash, 10))
+        );
+    }
+
+    #[test]
+    fn authenticated_round_sync_bridges_arbitrary_10000_round_gap_without_commit() {
+        let seeds = [[81u8; 32], [82u8; 32], [83u8; 32], [84u8; 32]];
+        let profiles = [
+            ConsensusKeyProfile::RotatingMlDsa65,
+            ConsensusKeyProfile::FixedFalcon1024,
+            ConsensusKeyProfile::RotatingSr25519,
+            ConsensusKeyProfile::RotatingEd25519,
+        ];
+        let authorities: Vec<_> = seeds
+            .iter()
+            .zip(profiles.iter())
+            .map(|(s, p)| make_record(s, *p, 1))
+            .collect();
+
+        let set_id = 1u64;
+        let target_hash = H256::repeat_byte(0x99);
+        let advanced_round = 10_005u64;
+
+        // Advanced peers V1 and V2 are at round 10,005 (V3 offline -> weight 2 < 3, no commit!).
+        let mut peer_state =
+            PqGrandpaVoterState::new(set_id, advanced_round, authorities.clone()).unwrap();
+        let v1_pv = sign_grandpa_vote(
+            &seeds[0],
+            profiles[0],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 500,
+            },
+            advanced_round,
+            set_id,
+            &[1u8; 32],
+        )
+        .unwrap();
+        let v2_pv = sign_grandpa_vote(
+            &seeds[1],
+            profiles[1],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 500,
+            },
+            advanced_round,
+            set_id,
+            &[2u8; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            peer_state.ingest_vote(advanced_round, set_id, v1_pv),
+            VoteIngestOutcome::Accepted
+        );
+        assert_eq!(
+            peer_state.ingest_vote(advanced_round, set_id, v2_pv),
+            VoteIngestOutcome::Accepted
+        );
+
+        // Resumed lagging validator V4 starts at round 2 (> 10,000 rounds behind, far outside 64!)
+        // with a persisted VoterLock that MUST survive the jump.
+        let mut lagging_v4 = PqGrandpaVoterState::new(set_id, 2, authorities).unwrap();
+        let mut wal_v4 = PersistedVoterState::new(set_id, 2);
+        let original_lock = VoterLock {
+            round: 1,
+            target_hash: H256::repeat_byte(0x11),
+            target_number: 100,
+        };
+        wal_v4.lock = Some(original_lock.clone());
+
+        // Single Byzantine authority at round 999,999 cannot pull lagging_v4 forward.
+        let byz_vote = sign_grandpa_vote(
+            &seeds[2],
+            profiles[2],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash: H256::repeat_byte(0xee),
+                target_number: 500,
+            },
+            999_999,
+            set_id,
+            &[9u8; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            lagging_v4.observe_future_vote(999_999, set_id, byz_vote),
+            None
+        );
+
+        // Peer responds to CatchUpRequest(round=2) with bounded verified active votes from round 10,005.
+        let catch_up_votes = peer_state.catch_up_active_votes(2);
+        assert_eq!(catch_up_votes.len(), 2);
+
+        let mut synced_round = None;
+        for (vote_round, vote) in catch_up_votes {
+            if let Some(r) = lagging_v4.observe_future_vote(vote_round, set_id, vote) {
+                synced_round = Some(r);
+            }
+        }
+        assert_eq!(synced_round, Some(advanced_round));
+
+        // Lagging V4 advances 10,003 rounds in one step, preserving its lock and replaying V1+V2!
+        let next_wal = wal_v4.advance_to_round(advanced_round);
+        assert_eq!(next_wal.round, advanced_round);
+        assert_eq!(next_wal.lock, Some(original_lock));
+        assert!(lagging_v4.advance_round(advanced_round).is_empty());
+        assert_eq!(lagging_v4.round(), advanced_round);
+
+        // V4 adds its own round 10,005 Prevote -> >2/3 quorum restored without any prior commit!
+        let v4_pv = sign_grandpa_vote(
+            &seeds[3],
+            profiles[3],
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Prevote,
+                target_hash,
+                target_number: 500,
+            },
+            advanced_round,
+            set_id,
+            &[4u8; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            lagging_v4.ingest_vote(advanced_round, set_id, v4_pv),
+            VoteIngestOutcome::Accepted
+        );
+        assert_eq!(
+            lagging_v4.supermajority_prevote_target(),
+            Some((target_hash, 500))
         );
     }
 
