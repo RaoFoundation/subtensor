@@ -599,25 +599,34 @@ reported, and tells the vault to release only what it burned. Checked end to end
 - **I63.** A basket whose validators hold less than the hub left there (`booked`), by
   more than one part in 10,000 (`BASKET_STAKE_TOLERANCE`), takes no order, harvest or
   rebalance (`sound_holdings`, error `BasketImpaired`). It trades again when the list
-  that is in force names validators that hold that much. The tolerance is for the
+  that is in force names validators that hold that much: root's list names the new
+  hotkey in the place of the old one, so a basket with eight validators recovers too
+  (I64). The tolerance is for the
   staking pallet's rounding: it keeps the stake at a validator in shares, so a
   position can read a few rao lower after other accounts staked or unstaked there,
   and an unstake can free a rao less than it was asked for. A sale is then paid that
   much less, and a shortfall above the tolerance fails the sale. Tests
-  `a_basket_whose_stake_moved_takes_no_order_until_its_weights_follow` and
+  `a_basket_whose_stake_moved_takes_no_order_until_its_weights_follow`,
+  `a_full_basket_follows_a_validator_to_its_new_hotkey` and
   `the_rounding_of_the_staking_pallet_does_not_stop_a_basket`.
 - **I64.** A basket's list has one to eight validators, each once, with weights that
   add up to one and are each within the validator's largest share
   (`ensure_well_formed_weights`, `do_try_state`). Root's new list keeps every
-  validator of the list in force, and a validator leaves the list only when it has
-  weight zero and holds nothing (`ensure_valid_weights`, `do_rebalance_basket`). So
-  no stake of the basket is left out of its count by a change of the list. What the
+  validator of the list in force at which the basket has stake
+  (`ensure_valid_weights`). A validator leaves the list when it has weight zero and
+  holds nothing, or when root's list leaves it out. When a list comes into force, the
+  validators of the new list and those that it leaves out must hold together what the
+  hub left staked (`ensure_stake_holds`), and what the basket has at a validator that
+  the list leaves out is unstaked to the basket's account in that rebalance
+  (`do_rebalance_basket`). So no stake of the basket is left out of its count by a
+  change of the list. What the
   basket earned at a validator that left, and did not claim, is still claimed: a
   harvest takes any validator, and at one that is not in the list the hub unstakes
   what the basket has there to the basket's account, where it counts
   (`do_harvest_basket`). Tests `only_the_admin_opens_a_basket_and_sets_its_terms`,
   `new_weights_wait_out_their_delay_and_come_into_force_at_a_rebalance`,
   `a_validator_that_leaves_takes_no_stake_with_it`,
+  `what_is_at_a_validator_that_a_new_list_leaves_out_comes_to_the_basket`,
   `what_a_basket_earned_at_a_validator_that_left_is_harvested` and
   `a_harvest_whose_claim_fails_changes_nothing`.
 - **I65.** New weights come into force no sooner than `BasketWeightDelay` blocks after
@@ -672,14 +681,17 @@ reported, and tells the vault to release only what it burned. Checked end to end
   - `Rails.execute` adds one unstake for the vault of an alpha token, which owns its
     index hotkey, and eight for a basket (`unstake_walks`), for the list as it is.
     The gateway's call is weighed when it runs.
-  - `Rails.rebalance_basket` adds 14 unstakes, for a list 16 hotkeys longer than it
-    is when the call is weighed, and a stake or an unstake for each validator beyond
-    the moves of its benchmark (`rebalance_weight`). A call in a batch is weighed
-    before the batch runs: a purchase before it and the rebalance itself can each
-    add eight hotkeys.
-  - `Rails.harvest_basket` adds the claim, and for a validator that is not in the
-    list one unstake of a list one hotkey longer (`sweep_weight`). It gives that
-    part back when the validator is in the list.
+  - `Rails.rebalance_basket` declares 22 unstakes, for a list 16 hotkeys longer than
+    it is when the call is weighed, and 16 stakes or unstakes beyond the moves of its
+    benchmark (`rebalance_weight`). A call in a batch is weighed before the batch
+    runs: a purchase before it and the rebalance itself can each add eight hotkeys.
+    The call is charged for the stakes and unstakes that it did, each with the list
+    as it was then.
+  - `Rails.harvest_basket` declares the claim and, for a validator that is not in the
+    list, one unstake of the longest list that an account can have: 256 hotkeys
+    (`sweep_weight_bound`). Calls before it in a batch can make the list longer, and
+    this bound holds whatever they do. The call is charged for the list as it is, and
+    for no unstake when the validator is in the list.
   - A purchase of a basket from Bittensor has the weight of the order that stakes at
     eight validators.
 
@@ -976,7 +988,8 @@ reported, and tells the vault to release only what it burned. Checked end to end
     too: its claim stakes there, and its unstake follows in the same step. A basket
     needs an exemption, or a queue of unstakes, before that value is set.
 51. **A validator that swaps its hotkey stops its baskets.** See I63. The basket takes
-    no order for at least the 48 hours of the weight delay. The validators of a
+    no order for at least the 48 hours of the weight delay, until root's list names
+    the new hotkey in the place of the old one. The validators of a
     basket are few and root chooses them. A validator at which the basket has less
     than one part in 10,000 of its stake can swap without stopping the basket: the
     shares are then priced that much too low until root lists the new hotkey.

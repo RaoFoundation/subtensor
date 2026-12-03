@@ -842,8 +842,11 @@ does not list that hotkey, so its shares would be priced without that stake: a b
 would get them too cheap. The hub keeps what it left staked (`booked`). If the
 validators hold less, the basket takes no order, harvest or rebalance
 (`BasketImpaired`), and orders are refunded. Root lists the hotkey that holds the
-stake, the weights wait out their delay, and a rebalance puts them in force. Then the
-basket trades again, and a share is worth what it was.
+stake, in the place of the old one: the basket has nothing at the old hotkey, so the
+list may leave it out, and a basket with 8 validators has room. The weights wait out
+their delay, and a rebalance puts them in force. That rebalance checks that the
+validators of the new list hold what the hub left staked. Then the basket trades
+again, and a share is worth what it was.
 
 The staking pallet keeps the stake at a validator in shares, so a position can read a
 few rao lower after other accounts staked or unstaked there. That must not stop a
@@ -857,8 +860,11 @@ or a rebalance puts at a validator. They never force stake out. A purchase that 
 caps leave no room for is refunded. Root sets the validators, weights and caps
 (`Rails.set_basket_weights`). They come into force no sooner than 48 hours later, at a
 rebalance. A validator that leaves gets the weight zero: its stake moves out, and it
-leaves the list when it holds nothing. The list never drops a validator that holds
-stake.
+leaves the list when it holds nothing. A new list names every validator at which the
+basket has stake. It can leave out a validator at which the basket has nothing. The
+basket can have stake there again when the list comes into force, by a purchase or a
+gift in the 48 hours: the rebalance then unstakes it to the basket's account and
+stakes it by the new weights. So no change of the list leaves stake out of the count.
 
 **The rebalance.** At most once in a basket period, by anyone. It fails as a whole if
 it would lose more than 0.5% of what it moves. On root a move loses nothing. The limit
@@ -876,7 +882,7 @@ account where the basket has nothing changes nothing, and its caller pays for it
 **The list of hotkeys of a vault, and the weight.** The staking pallet keeps, for each
 account, the list of the hotkeys that it stakes at. Each unstake reads the stake at
 every hotkey of that list: 14 reads for each. A sale of an alpha token unstakes once.
-A sale of a basket unstakes at up to 8 validators, and a rebalance up to 14 times. So
+A sale of a basket unstakes at up to 8 validators, and a rebalance up to 22 times. So
 the length of the list of a vault is a part of the weight of those calls.
 
 - **No other account can make the list longer.** An account that has a key can refuse
@@ -895,11 +901,14 @@ the length of the list of a vault is a part of the weight of those calls.
   and `Rails.harvest_basket` add, for each unstake that they can do, the reads of the
   whole list (`unstake_walks`, `rebalance_weight`, `sweep_weight`). An unstake of a
   basket's account counts twice: the account is a nominator, and an unstake that
-  leaves less than the smallest nomination unstakes that rest too. A rebalance
-  counts 16 hotkeys more than the list has when the call is weighed: a call in a
-  batch is weighed before the batch runs, and a purchase before it and the rebalance
-  itself can each add eight. All of this counts again what the benchmarks read of
-  their own list: too much by a few reads, never too little.
+  leaves less than the smallest nomination unstakes that rest too. A call in a batch
+  is weighed before the batch runs, and the calls before it can make the list longer.
+  So a rebalance declares 16 hotkeys more than the list has when it is weighed: a
+  purchase before it and the rebalance itself can each add eight. A harvest declares
+  its one unstake for the longest list that an account can have, 256 hotkeys. Both
+  are charged for what they did, with the list as it was then. All of this counts
+  again what the benchmarks read of their own list: too much by a few reads, never
+  too little.
 - **A basket opens only at an account that stakes nowhere** (`BasketAccountInUse`). If
   someone sent stake to the account of a basket's number before the rule, root opens
   the basket under another number. A subnet has one vault, so the hub does not refuse
@@ -1377,6 +1386,13 @@ holds.
     declare the weight of each such claim, which for a validator with a large fund is
     most of a block: two of them and no rebalance fits a block. And a validator whose
     claim fails would keep one of the eight places.
+63. **A list can leave out a validator at which the basket has nothing.** The first
+    rule was that a new list names every validator of the list in force. Then a basket
+    with 8 validators could not follow one of them to a new hotkey: the list had no
+    room for a ninth, and the old hotkey could not leave while the basket was stopped.
+    The holders could not sell until a runtime upgrade. Now the new hotkey takes the
+    place of the old one. What the basket has at a validator that a list leaves out,
+    when that list comes into force, is unstaked to the basket's account.
 
 ## 9. Room for what is not built
 
