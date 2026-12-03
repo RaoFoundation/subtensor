@@ -2807,7 +2807,7 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "TAO to borrow: the pool pays it to the coldkey's free balance."
+          "description": "How much to borrow, in TAO: the pool pays it to the coldkey's free balance."
         },
         "collateral_alpha": {
           "anyOf": [
@@ -2820,7 +2820,7 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "Alpha to lock as collateral, from your stake on the hotkey. Interest is paid by sales of it."
+          "description": "Collateral to lock, in alpha, from your stake on the hotkey. Interest is paid by sales of it."
         },
         "hotkey_ss58": {
           "type": "string",
@@ -2882,7 +2882,7 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "Alpha to short: the chain mints it and sells it into the pool."
+          "description": "How much to short, in alpha: the chain mints it and sells it into the pool."
         },
         "collateral_tao": {
           "anyOf": [
@@ -2895,7 +2895,7 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "TAO to lock as collateral, from the free balance. With the proceeds of the sale it must reach the cover. Interest is taken from it."
+          "description": "Collateral to lock, in TAO, from the free balance. With the proceeds of the sale it must reach the cover. Interest is taken from it."
         },
         "rate_tolerance": {
           "type": "number",

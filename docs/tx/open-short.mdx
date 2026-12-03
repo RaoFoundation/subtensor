@@ -38,8 +38,8 @@ selling for less than the quote less `rate_tolerance`. A plan's
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `netuid` | integer | yes | Subnet whose alpha the short borrows and sells. |
-| `amount_alpha` | number | yes | Alpha to short: the chain mints it and sells it into the pool. |
-| `collateral_tao` | number | yes | TAO to lock as collateral, from the free balance. With the proceeds of the sale it must reach the cover. Interest is taken from it. |
+| `amount_alpha` | number | yes | How much to short, in alpha: the chain mints it and sells it into the pool. |
+| `collateral_tao` | number | yes | Collateral to lock, in TAO, from the free balance. With the proceeds of the sale it must reach the cover. Interest is taken from it. |
 | `rate_tolerance` | number | no | Most the sale may pay below the quote, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for less. |
 
 Address parameters (`--hotkey`, `--coldkey`, `--dest`, ...) accept a raw ss58
