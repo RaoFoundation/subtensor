@@ -1649,6 +1649,13 @@ parameter_types! {
     /// New weights of a validator basket wait 48 hours before a rebalance can put them
     /// in force.
     pub const RailsBasketWeightDelay: u32 = prod_or_fast!(14_400, 120);
+    /// A harvest at a validator of a basket's list brings at least 0.1 TAO. A claim of
+    /// the staking pallet pays nothing for the parts of what the claimant earned that
+    /// are too small to sell (`BasketClaimSliceDustTao`, 0.0001 TAO for each subnet
+    /// position of the validator's fund). On mainnet's state of 2 December 2026, a
+    /// claim of 0.02 TAO at one of the nine largest root validators left 6% to 22% of
+    /// it in the validator's fund, and a claim of 0.1 TAO left 0.2% to 2.4%.
+    pub const RailsMinHarvest: TaoBalance = TaoBalance::new(100_000_000);
 }
 
 /// Root, or the guardian account that root named: may pause the rails and nothing else.
@@ -1694,6 +1701,7 @@ impl pallet_rails::Config for Runtime {
     type LimitPeriod = RailsLimitPeriod;
     type BasketPeriod = RailsBasketPeriod;
     type BasketWeightDelay = RailsBasketWeightDelay;
+    type MinHarvest = RailsMinHarvest;
     type WeightInfo = pallet_rails::weights::SubstrateWeight<Runtime>;
 }
 

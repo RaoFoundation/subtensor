@@ -1551,6 +1551,53 @@ fn a_harvest_whose_claim_fails_changes_nothing() {
     });
 }
 
+/// A claim of the staking pallet uses up all that a staker earned at a validator, and
+/// pays nothing for the parts of it that are too small to sell. A small claim is mostly
+/// such parts. Anyone can send a harvest. So a harvest at a validator of the list brings
+/// at least the least for one, or it changes nothing. What the basket earned at a
+/// validator that left the list is claimed at any size: the basket earns no more there.
+#[test]
+fn a_harvest_brings_at_least_the_least_or_changes_nothing() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        buy(100 * TAO);
+        let vault = Rails::basket_account(BETA);
+        let owed = |validator: AccountId| RootEarned::get((vault.clone(), validator));
+        let state = || (Baskets::<Test>::get(BETA).unwrap(), staked(), idle());
+        let own = <Test as crate::Config>::WeightInfo::harvest_basket();
+        let claim = Weight::from_parts(CLAIM_WEIGHT, 0);
+
+        // One rao less than the least.
+        accrue_root(BETA, V1, MIN_HARVEST - 1);
+        let before = state();
+        let failure = Rails::harvest_basket(RuntimeOrigin::signed(BOB), BETA, V1).unwrap_err();
+        assert_eq!(failure.error, Error::<Test>::HarvestTooSmall.into());
+        // The claim ran, and its caller pays for it.
+        assert_eq!(failure.post_info.actual_weight, Some(own + claim));
+        // The claim is undone: the basket is still owed all of it.
+        assert_eq!(owed(V1), MIN_HARVEST - 1);
+        assert_eq!(state(), before);
+
+        // With one rao more, the harvest brings the least.
+        accrue_root(BETA, V1, 1);
+        harvest(V1);
+        assert_eq!(owed(V1), 0);
+        assert_eq!(staked(), 100 * TAO + MIN_HARVEST);
+
+        // A claim that brings nothing used up nothing. It succeeds and changes nothing.
+        let before = state();
+        harvest(V2);
+        assert_eq!(state(), before);
+
+        // The basket earns no more at a validator that is not in its list. What it is
+        // owed there comes to its account, however little it is.
+        accrue_root(BETA, V5, MIN_HARVEST - 1);
+        harvest(V5);
+        assert_eq!((owed(V5), stake_at(V5), idle()), (0, 0, MIN_HARVEST - 1));
+        assert_invariants();
+    });
+}
+
 // ---------------------------------------------------------------- what the hub refuses
 
 /// A basket is bought with the stablecoin or with TAO, and sold for the stablecoin, TAO

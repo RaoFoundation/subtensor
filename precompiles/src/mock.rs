@@ -420,6 +420,7 @@ parameter_types! {
     pub const CanonicalPoolPalletId: PalletId = PalletId(*b"bt/cpool");
     pub const MaxInitialPriceDeviation: sp_runtime::Permill = sp_runtime::Permill::from_percent(2);
     pub const RailsPalletId: PalletId = PalletId(*b"bt/rails");
+    pub const RailsMinHarvest: TaoBalance = TaoBalance::new(100_000_000);
 }
 
 pub(crate) type RailsPauseOrigin =
@@ -463,6 +464,7 @@ impl pallet_rails::Config for Runtime {
     type LimitPeriod = ConstU32<100>;
     type BasketPeriod = ConstU32<200>;
     type BasketWeightDelay = ConstU32<400>;
+    type MinHarvest = RailsMinHarvest;
     type WeightInfo = ();
 }
 

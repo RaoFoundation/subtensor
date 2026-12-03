@@ -36,6 +36,14 @@
 //! that the shares do not divide yet. A harvest locks all that the basket holds more
 //! after the claim than before it.
 //!
+//! A claim of the staking pallet uses up all that the claimant earned at the validator.
+//! It sells the claimant's part of each subnet position of the validator's fund, but not
+//! a part that is too small to sell: that part stays in the fund, for the validator's
+//! other stakers. A small claim is mostly such parts. A staker chooses when to claim.
+//! The holders of a basket cannot, because anyone can send a harvest. So a harvest at a
+//! validator of the list fails, and changes nothing, if its claim would bring less than
+//! [`Config::MinHarvest`].
+//!
 //! ## What a basket holds
 //!
 //! The hub does not trust a stake or an unstake to be exact. Staking keeps the
@@ -696,6 +704,16 @@ impl<T: Config> Pallet<T> {
     /// the basket holds more after that: it enters the index over one basket period.
     /// Returns that and the weight that the claim and the unstake used, or why it failed
     /// and the weight used until then. A failure changes nothing.
+    ///
+    /// Without `sweep`, a claim that brings less than [`Config::MinHarvest`], and not
+    /// nothing, fails. A claim that brings nothing passes: the staking pallet does not
+    /// carry out a claim below its own least, so nothing was used up. There is one
+    /// case in which it carries out a claim of any size: while the validator's fund
+    /// holds a position that no pool can buy, to write that position off. Such a claim
+    /// brings nothing only if no part of it is large enough to sell, which is less
+    /// than 0.03 TAO in all with the pallet's floors as they ship. At a validator that
+    /// left the list the basket earns no more, so what it earned there is claimed at
+    /// any size.
     fn claim_for_basket(
         vault: &T::AccountId,
         record: &mut Basket<T::AccountId>,
@@ -704,7 +722,7 @@ impl<T: Config> Pallet<T> {
     ) -> Result<(u64, Weight), (DispatchError, Weight)> {
         let before = Self::basket_holdings(vault, record).assets();
         let mut used = Weight::zero();
-        with_storage_layer(|| {
+        let after = with_storage_layer(|| {
             match T::Staking::claim_root(vault, validator) {
                 Ok(weight) => used = weight,
                 Err((error, weight)) => {
@@ -721,10 +739,15 @@ impl<T: Config> Pallet<T> {
                     T::Staking::unstake_root(vault, validator, there)?;
                 }
             }
-            Ok(())
+            let after = Self::basket_holdings(vault, record);
+            let earned = after.assets().saturating_sub(before);
+            ensure!(
+                sweep || earned == 0 || earned >= T::MinHarvest::get().to_u64(),
+                Error::<T>::HarvestTooSmall
+            );
+            Ok(after)
         })
         .map_err(|error| (error, used))?;
-        let after = Self::basket_holdings(vault, record);
         let earned = after.assets().saturating_sub(before);
         if earned != 0 {
             record.locked = Self::basket_locked(record).saturating_add(earned).into();

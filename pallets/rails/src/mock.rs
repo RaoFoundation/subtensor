@@ -136,6 +136,8 @@ pub const MIN_ROOT_NOMINATION: u64 = 10 * MIN_ROOT_STAKE;
 /// The blocks of a basket period in the mock, and of the delay of new weights.
 pub const BASKET_PERIOD: u32 = 200;
 pub const BASKET_WEIGHT_DELAY: u32 = 400;
+/// The least that a harvest at a validator of a basket's list must bring.
+pub const MIN_HARVEST: u64 = UNIT / 10;
 
 /// The payer that `address` is on Base.
 pub fn on_base(address: H160) -> Payer<AccountId> {
@@ -163,6 +165,7 @@ parameter_types! {
     pub const LimitPeriod: u32 = LIMIT_PERIOD;
     pub const BasketPeriod: u32 = BASKET_PERIOD;
     pub const BasketWeightDelay: u32 = BASKET_WEIGHT_DELAY;
+    pub const MinHarvest: TaoBalance = TaoBalance::new(MIN_HARVEST);
 }
 
 // The mock staking keeps its state in storage, as the subtensor pallet does: an order that
@@ -546,6 +549,7 @@ impl crate::Config for Test {
     type LimitPeriod = LimitPeriod;
     type BasketPeriod = BasketPeriod;
     type BasketWeightDelay = BasketWeightDelay;
+    type MinHarvest = MinHarvest;
     type WeightInfo = ();
 }
 
