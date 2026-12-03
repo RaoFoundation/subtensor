@@ -22,6 +22,9 @@ x-agent: &agent
   # Pinned by its digest: a tag can be moved to another image. The tag only says which
   # release the digest is. The rig runs the same image (scripts/rails/env.sh).
   image: gcr.io/abacus-labs-dev/hyperlane-agent:agents-v1.4.0@sha256:d7f5453a00e47b5a596910d6628df0babfd945b33862ef8c7c599611c13cbe3b
+  # The agents run as the user that runs the pilot (`pilot.sh` gives its ids), so that
+  # their directories under PILOT_HOME need no access for other users of the machine.
+  user: ${PILOT_UID:?run this through pilot.sh}:${PILOT_GID:?run this through pilot.sh}
   network_mode: host
   restart: unless-stopped
   logging:
@@ -33,11 +36,12 @@ x-agent: &agent
 x-signer-settings: &signer-settings
   CONFIG_FILES: /config/agent-config.json
   HYP_DB: /db
-  # A signer publishes its signatures in a directory that the relayer reads.
+  # A signer publishes its signatures in a directory of its own. It can write to that
+  # directory and to no other signer's: a signer that is taken over cannot remove or
+  # spoil what the others signed. The relayer reads all of them, and writes to none.
   HYP_CHECKPOINTSYNCER_TYPE: localStorage
 
 x-config: &config ${PILOT_HOME:?set PILOT_HOME}/agents/agent-config.json:/config/agent-config.json:ro
-x-checkpoints: &checkpoints ${PILOT_HOME}/checkpoints:/checkpoints
 
 services:
   signer-1-clone:
@@ -49,7 +53,10 @@ services:
       HYP_ORIGINCHAINNAME: clone
       HYP_CHECKPOINTSYNCER_PATH: /checkpoints/clone-1
       HYP_METRICSPORT: "9191"
-    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-1-clone:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints/clone-1:/checkpoints/clone-1
+      - ${PILOT_HOME}/db/signer-1-clone:/db
 
   signer-1-base:
     <<: *agent
@@ -60,7 +67,10 @@ services:
       HYP_ORIGINCHAINNAME: base
       HYP_CHECKPOINTSYNCER_PATH: /checkpoints/base-1
       HYP_METRICSPORT: "9192"
-    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-1-base:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints/base-1:/checkpoints/base-1
+      - ${PILOT_HOME}/db/signer-1-base:/db
 
   signer-2-clone:
     <<: *agent
@@ -71,7 +81,10 @@ services:
       HYP_ORIGINCHAINNAME: clone
       HYP_CHECKPOINTSYNCER_PATH: /checkpoints/clone-2
       HYP_METRICSPORT: "9193"
-    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-2-clone:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints/clone-2:/checkpoints/clone-2
+      - ${PILOT_HOME}/db/signer-2-clone:/db
 
   signer-2-base:
     <<: *agent
@@ -82,7 +95,10 @@ services:
       HYP_ORIGINCHAINNAME: base
       HYP_CHECKPOINTSYNCER_PATH: /checkpoints/base-2
       HYP_METRICSPORT: "9194"
-    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-2-base:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints/base-2:/checkpoints/base-2
+      - ${PILOT_HOME}/db/signer-2-base:/db
 
   signer-3-clone:
     <<: *agent
@@ -93,7 +109,10 @@ services:
       HYP_ORIGINCHAINNAME: clone
       HYP_CHECKPOINTSYNCER_PATH: /checkpoints/clone-3
       HYP_METRICSPORT: "9195"
-    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-3-clone:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints/clone-3:/checkpoints/clone-3
+      - ${PILOT_HOME}/db/signer-3-clone:/db
 
   signer-3-base:
     <<: *agent
@@ -104,7 +123,10 @@ services:
       HYP_ORIGINCHAINNAME: base
       HYP_CHECKPOINTSYNCER_PATH: /checkpoints/base-3
       HYP_METRICSPORT: "9196"
-    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-3-base:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints/base-3:/checkpoints/base-3
+      - ${PILOT_HOME}/db/signer-3-base:/db
 
   signer-4-clone:
     <<: *agent
@@ -115,7 +137,10 @@ services:
       HYP_ORIGINCHAINNAME: clone
       HYP_CHECKPOINTSYNCER_PATH: /checkpoints/clone-4
       HYP_METRICSPORT: "9197"
-    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-4-clone:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints/clone-4:/checkpoints/clone-4
+      - ${PILOT_HOME}/db/signer-4-clone:/db
 
   signer-4-base:
     <<: *agent
@@ -126,7 +151,10 @@ services:
       HYP_ORIGINCHAINNAME: base
       HYP_CHECKPOINTSYNCER_PATH: /checkpoints/base-4
       HYP_METRICSPORT: "9198"
-    volumes: [*config, *checkpoints, "${PILOT_HOME}/db/signer-4-base:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints/base-4:/checkpoints/base-4
+      - ${PILOT_HOME}/db/signer-4-base:/db
 
   relayer:
     <<: *agent
@@ -142,4 +170,7 @@ services:
       HYP_ALLOWLOCALCHECKPOINTSYNCERS: "true"
       # No payment is asked on the chain that a message leaves.
       HYP_GASPAYMENTENFORCEMENT: '[{"type": "none"}]'
-    volumes: [*config, "${PILOT_HOME}/checkpoints:/checkpoints:ro", "${PILOT_HOME}/db/relayer:/db"]
+    volumes:
+      - *config
+      - ${PILOT_HOME}/checkpoints:/checkpoints:ro
+      - ${PILOT_HOME}/db/relayer:/db

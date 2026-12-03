@@ -59,7 +59,11 @@ py() { # script [arguments]
         exec uv run --no-sync python "$PILOT_DIR/$script" "$@")
 }
 
-compose() { docker compose --project-name rails-pilot --file "$PILOT_DIR/compose.yaml" "$@"; }
+# The agents run as this user: see compose.yaml.
+compose() {
+    PILOT_UID="$(id -u)" PILOT_GID="$(id -g)" \
+        docker compose --project-name rails-pilot --file "$PILOT_DIR/compose.yaml" "$@"
+}
 
 # Whether systemd runs this machine's services.
 has_systemd() { [[ -d /run/systemd/system ]]; }

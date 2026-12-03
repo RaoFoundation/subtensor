@@ -384,19 +384,16 @@ async def services(cfg: dict, base_file: Path) -> None:
         f"HYP_RELAYCHAINS={hub['name']},{spoke['name']}\n"
         f"HYP_WHITELIST={json.dumps(whitelist, separators=(',', ':'))}\n",
     )
-    # The agents run in containers, as another user: they write here.
-    names = [
-        f"signer-{n}-{c['name']}"
-        for n in range(1, cfg["pilot"]["signers"] + 1)
-        for c in (hub, spoke)
-    ]
-    for directory in [
-        HOME / "checkpoints",
-        HOME / "db",
-        *(HOME / "db" / n for n in [*names, "relayer"]),
-    ]:
-        directory.mkdir(exist_ok=True)
-        os.chmod(directory, 0o777)
+    # The agents run in containers, as this user: they write here, and no other user of
+    # the machine reads it. Each signer has a directory of its own for its signatures
+    # and one for its records.
+    signers = range(1, cfg["pilot"]["signers"] + 1)
+    places = [(number, chain["name"]) for number in signers for chain in (hub, spoke)]
+    directories = [HOME / "checkpoints", HOME / "db", HOME / "db" / "relayer"]
+    directories += [HOME / "checkpoints" / f"{chain}-{number}" for number, chain in places]
+    directories += [HOME / "db" / f"signer-{number}-{chain}" for number, chain in places]
+    for directory in directories:
+        private_directory(directory)
 
     page = json.dumps(await site_config(cfg, base), separators=(",", ":"))
     (HOME / "site.env").write_text(
