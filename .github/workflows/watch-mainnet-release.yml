@@ -367,11 +367,12 @@ jobs:
     needs: [check, verify-metadata]
     if: inputs.announce_dry_run != true && needs.check.outputs.release_needed == 'true'
     runs-on: [self-hosted, fireactions-turbo-8]
-    # Scheduled runs can overlap, so finalize one at a time. A run that finds
-    # the release already final reports finalized=false and leaves the
-    # approval-gated jobs below to the run that finalized it.
+    # Scheduled runs can overlap and release-train.yml / publish-deployed-runtime.yml
+    # can upload release assets; serialize all runtime GitHub release mutations
+    # under one shared group so the inventory check, verified upload, and
+    # promotion run atomically inside this job.
     concurrency:
-      group: watch-mainnet-release-finalize
+      group: runtime-github-release
       cancel-in-progress: false
     # No required reviewers: the executed multisig is the approval. The
     # environment admits only main and holds only MIRROR_DEPLOY_KEY.

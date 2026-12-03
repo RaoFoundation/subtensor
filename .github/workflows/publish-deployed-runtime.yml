@@ -273,6 +273,9 @@ jobs:
     needs: [verify, export-metadata]
     if: needs.verify.outputs.needed == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: runtime-github-release
+      cancel-in-progress: false
     environment: mainnet-release
     permissions:
       contents: write

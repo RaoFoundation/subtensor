@@ -754,6 +754,11 @@ jobs:
     name: Propose mainnet upgrade (multisig)
     needs: [build, export-metadata, check-testnet, check-runtime-notes]
     runs-on: [self-hosted, fireactions-turbo-8]
+    # Serialize GitHub release asset uploads and promotion with
+    # watch-mainnet-release.yml and publish-deployed-runtime.yml.
+    concurrency:
+      group: runtime-github-release
+      cancel-in-progress: false
     environment: mainnet
     timeout-minutes: 30
     permissions:
