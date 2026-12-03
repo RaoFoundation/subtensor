@@ -72,6 +72,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import IO, Any, Callable, Iterable, Mapping, Optional, TypeVar
 
 from . import http_auth
@@ -443,18 +444,7 @@ class ServiceDocument:
     @property
     def keys(self) -> _ServiceKeys:
         """Manage the signing hotkey's API keys, if the service advertises them."""
-        endpoint = self._keys_endpoint
-        if endpoint is None:
-            raise ServiceError(f"{self.name} does not offer API keys", code="not_found")
-        if not isinstance(endpoint, str) or not endpoint or "?" in endpoint or "#" in endpoint:
-            raise ServiceError("the keys url must be a collection url without a query or fragment")
-        try:
-            url = urllib.parse.urljoin(self.document_url, endpoint)
-        except ValueError:
-            raise ServiceError("the keys url is malformed") from None
-        url = _checked_url(url, "the keys", self.local)
-        self._check_signable(url)
-        return _ServiceKeys(self, url)
+        return _ServiceKeys(self)
 
     async def balance(self, hotkey_ss58: Optional[str] = None, *, signer: Any = None) -> dict:
         """The hotkey's balance at the service, as its ``balance`` url answers it.
@@ -506,51 +496,86 @@ class _ServiceKeys:
     """API keys issued by a service against one hotkey's gamma balance."""
 
     _service: ServiceDocument = field(repr=False)
-    _url: str
+
+    @functools.cached_property
+    def _url(self) -> str:
+        service = self._service
+        endpoint = service._keys_endpoint
+        if endpoint is None:
+            raise ServiceError(f"{service.name} does not offer API keys", code="not_found")
+        if not isinstance(endpoint, str) or not endpoint or re.search(r"[^!-~]|[?#\\]", endpoint):
+            raise ServiceError("the keys url must be a collection url without a query or fragment")
+        try:
+            url = _checked_url(
+                urllib.parse.urljoin(service.document_url, endpoint), "the keys", service.local
+            )
+        except (ServiceError, ValueError):
+            raise ServiceError("the keys url must be a plain HTTPS url to a public host") from None
+        if urllib.parse.urlsplit(url).scheme != "https" and not _is_local(url):
+            raise ServiceError("the keys url must use HTTPS outside loopback")
+        service._check_signable(url)
+        return url
 
     async def create(
         self, *, signer: Any, name: Optional[str] = None, expires_at: Optional[str] = None
     ) -> dict:
         """Issue a key. The response is the only time its secret is returned."""
-        fields = {
-            key: value
-            for key, value in (("name", name), ("expires_at", expires_at))
-            if value is not None
-        }
-        record = await self._request("POST", self._url, 201, signer, fields or None)
+        if name is not None and not isinstance(name, str):
+            raise ServiceError("the key name must be text", code="invalid_argument")
+        if expires_at is not None:
+            expiry = _key_time(expires_at)
+            if expiry is None or expiry <= datetime.now(timezone.utc):
+                raise ServiceError(
+                    "key expiry must be a future UTC timestamp", code="invalid_argument"
+                )
+        fields = {k: v for k, v in (("name", name), ("expires_at", expires_at)) if v is not None}
+        url = self._url
+        try:
+            record = await self._request("POST", url, 201, signer, fields)
+        except ServiceError as error:
+            if error.code == "invalid_argument" or (
+                error.status is not None and 400 <= error.status < 500
+            ):
+                raise
+            raise ServiceError(
+                f"{error}. List your API keys before retrying creation",
+                status=error.status,
+                code=error.code,
+            ) from None
         if (
-            not _key_id(record.get("key_id"))
+            not _key_record(record)
             or not isinstance(record.get("api_key"), str)
             or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", record["api_key"])
-            or not _key_metadata(record)
         ):
-            raise ServiceError("the service returned an invalid API key record")
-        return record
+            raise ServiceError(
+                "the service returned an invalid API key record. List your API keys before retrying"
+            )
+        return {name: record[name] for name in ("key_id", "api_key", "name", "expires_at")}
 
     async def list(self, *, signer: Any) -> dict:
         """List the signing hotkey's keys, without their secrets."""
         record = await self._request("GET", self._url, 200, signer)
         keys = record.get("keys")
-        if (
-            not isinstance(keys, list)
-            or "api_key" in record
-            or any(
-                not isinstance(key, dict)
-                or not _key_id(key.get("key_id"))
-                or not isinstance(key.get("created_at"), str)
-                or not _key_metadata(key)
-                or "api_key" in key
-                for key in keys
-            )
-        ):
+        if not isinstance(keys, list):
             raise ServiceError("the service returned an invalid API key list")
-        return record
+        listed = {}
+        for key in keys:
+            if (
+                not _key_record(key)
+                or _key_time(key.get("created_at")) is None
+                or key["key_id"] in listed
+            ):
+                raise ServiceError("the service returned an invalid API key list")
+            listed[key["key_id"]] = {
+                name: key[name] for name in ("key_id", "name", "created_at", "expires_at")
+            }
+        return {"keys": list(listed.values())}
 
     async def revoke(self, key_id: str, *, signer: Any) -> None:
         """Revoke a key that belongs to the signing hotkey."""
         if not _key_id(key_id):
             raise ServiceError("invalid API key id", code="invalid_argument")
-        await self._request("DELETE", f"{self._url.rstrip('/')}/{key_id}", 204, signer)
+        await self._request("DELETE", f"{self._url.removesuffix('/')}/{key_id}", 204, signer)
 
     async def _request(
         self, method: str, url: str, status: int, signer: Any, body: Optional[dict] = None
@@ -561,11 +586,20 @@ class _ServiceKeys:
             )
         service = self._service
         split = urllib.parse.urlsplit(url)
-        data = _json_text(body).encode() if body is not None else b""
+        try:
+            data = _json_text(body).encode() if body else b""
+        except UnicodeEncodeError:
+            raise ServiceError(
+                "API key metadata must be UTF-8 text", code="invalid_argument"
+            ) from None
 
         def send() -> Response:
-            headers = {"User-Agent": _USER_AGENT, "Accept": _JSON}
-            if body is not None:
+            headers = {
+                "User-Agent": _USER_AGENT,
+                "Accept": _JSON,
+                "Cache-Control": "no-cache, no-store",
+            }
+            if data:
                 headers["Content-Type"] = _JSON
             headers.update(
                 http_auth.sign(
@@ -580,7 +614,15 @@ class _ServiceKeys:
                 method, url, headers, data, service.local, MAX_DOCUMENT_BYTES, FETCH_TIMEOUT
             )
 
-        response = await _threaded(send)
+        try:
+            response = await _threaded(send)
+        except ServiceError as error:
+            # A malformed HTTP reply can carry its raw status line in a transport exception.
+            raise ServiceError(
+                f"API keys endpoint request failed ({error.code})",
+                status=error.status,
+                code=error.code,
+            ) from None
         if response.status != status:
             # An error may echo credentials. Only successful creation returns a secret.
             reason = {
@@ -588,11 +630,10 @@ class _ServiceKeys:
                 404: "not_found",
                 409: "too_many_keys",
             }.get(response.status)
-            raise ServiceError(
-                f"HTTP {response.status}" + (f": {reason}" if reason else ""),
-                status=response.status,
-                code="http",
-            )
+            message = f"HTTP {response.status}" + (f": {reason}" if reason else "")
+            if response.ok:
+                message = f"unexpected {message} (expected {status})"
+            raise ServiceError(message, status=response.status, code="http")
         return {} if status == 204 else _json_object(response, url, "the API keys endpoint")
 
 
@@ -604,17 +645,33 @@ def _key_id(value: Any) -> bool:
     )
 
 
-def _key_metadata(record: dict) -> bool:
-    return all(
-        field in record and (record[field] is None or isinstance(record[field], str))
-        for field in ("name", "expires_at")
+def _key_record(record: Any) -> bool:
+    return (
+        isinstance(record, dict)
+        and _key_id(record.get("key_id"))
+        and "name" in record
+        and (record["name"] is None or isinstance(record["name"], str))
+        and "expires_at" in record
+        and (record["expires_at"] is None or _key_time(record["expires_at"]) is not None)
     )
 
 
-_GATEWAY_PATHS = {
-    "claude-code": ("/messages", "/v1/messages"),
-    "openai": ("/chat/completions", "/v1/chat/completions"),
-}
+def _key_time(value: Any) -> Optional[datetime]:
+    """Parse the wire's UTC timestamps with the same precision on every supported Python."""
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2})"
+        r"(?:\.([0-9]{1,6}))?(?:[Zz]|\+00:00)",
+        value,
+    )
+    if match is not None:
+        fraction = (match[2] or "").ljust(6, "0")
+        try:
+            return datetime.fromisoformat(f"{match[1]}.{fraction}+00:00")
+        except ValueError:
+            pass
+    return None
 
 
 @dataclass(frozen=True)
@@ -625,10 +682,12 @@ class Service(ServiceDocument):
     tags: Mapping[str, str] = field(default_factory=dict, repr=False)
     skipped: tuple[Skipped, ...] = field(default=(), repr=False)
     spec_urls: tuple[str, ...] = field(default=(), repr=False)  # every spec it offers from
-    _gateways: Mapping[str, set[str]] = field(default_factory=dict, repr=False, compare=False)
+    _gateways: Optional[Mapping[str, set[str]]] = field(default=None, repr=False, compare=False)
 
     def _gateway_url(self, target: str) -> str:
         """The base URL for a tool using an API key from this service."""
+        if self._gateways is None:
+            raise ServiceError("could not read all of the service's OpenAPI operations")
         urls = self._gateways.get(target, set())
         if len(urls) == 1:
             return next(iter(urls))
@@ -1058,8 +1117,8 @@ def _service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool
     skipped: list[Skipped] = []
     tags: dict[str, str] = {}
     loaded: list[str] = []
-    gateways: dict[str, set[str]] = {}
-    offers_keys = bool(metadata._keys_endpoint)
+    endpoint = metadata._keys_endpoint
+    gateways: Optional[dict[str, set[str]]] = {} if isinstance(endpoint, str) and endpoint else None
     remaining_bytes = MAX_SPEC_BYTES
     nodes = [MAX_YAML_NODES]
     deadline = time.monotonic() + TIMEOUT
@@ -1079,14 +1138,16 @@ def _service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool
             remaining_bytes -= len(response.content)
             spec = _Spec(_json_object(response, spec_url, "the OpenAPI spec", nodes))
             spec_url = response.url or spec_url
-            skipped.extend(
-                _operations(spec, spec_url, local, operations, gateways if offers_keys else None)
-            )
+            excluded, complete = _operations(spec, spec_url, local, operations, gateways)
+            skipped.extend(excluded)
+            if not complete:
+                gateways = None
         except (ServiceError, ValueError) as error:
             if len(named) == 1:
                 raise
             failure = failure or error
             skipped.append(Skipped("", _line(spec_url), "", _line(str(error))))
+            gateways = None
             continue
         loaded.append(spec_url)
         for tag in _list(spec.get("tags")):
@@ -1229,7 +1290,7 @@ def _operations(
     local: bool,
     operations: dict[str, Operation],
     gateways: Optional[dict[str, set[str]]],
-) -> list[Skipped]:
+) -> tuple[list[Skipped], bool]:
     """Add the operations of ``spec`` to ``operations``, by names and tool names of
     their own among them, and return those it does not offer, and why. Reading ends
     where the spec's budget does, and what is left of the spec is one of those."""
@@ -1267,10 +1328,15 @@ def _operations(
             kind = _get(scheme, "type")
             if isinstance(kind, str) and kind in _FOREIGN_SCHEMES and not headers[name]:
                 others.add(name)
+            protocol = _get(scheme, "scheme")
             if (
                 gateways is not None
                 and kind == "http"
-                and _text(_get(scheme, "scheme")).lower() == "bearer"
+                and (
+                    isinstance(protocol, str)
+                    and len(protocol) == 6
+                    and protocol.lower() == "bearer"
+                )
             ):
                 bearer.add(name)
 
@@ -1322,7 +1388,8 @@ def _operations(
                 try:
                     if not path.startswith("/") or "?" in path or "#" in path:
                         raise _Unusable("has a path that does not start with / or holds ? or #")
-                    security = op.get("security", root_security)
+                    advertised_security = op.get("security", root_security)
+                    security = advertised_security
                     if not isinstance(security, list):  # malformed, so as if it said nothing
                         security = root_security if isinstance(root_security, list) else None
                     requirements = security or []
@@ -1332,15 +1399,21 @@ def _operations(
                     api_url = _checked_url(
                         _server(spec_url, budget, op, item, spec), "the API", local
                     )
-                    if gateways is not None and method == "post":
-                        for tool, paths_for_tool in _GATEWAY_PATHS.items():
-                            if path in paths_for_tool and any(
-                                isinstance(r, dict) and len(r) == 1 and not bearer.isdisjoint(r)
-                                for r in requirements
-                            ):
-                                base = _gateway_base(tool, paths_for_tool[1], api_url, path)
-                                if base is not None:
-                                    gateways.setdefault(tool, set()).add(base)
+                    if gateways is not None and bearer and method == "post":
+                        gateway = _gateway_base(api_url, path)
+                        if (
+                            gateway is not None
+                            and isinstance(advertised_security, list)
+                            and any(
+                                isinstance(r, dict)
+                                and len(r) == 1
+                                and not bearer.isdisjoint(r)
+                                and next(iter(r.values())) == []
+                                for r in advertised_security
+                            )
+                        ):
+                            tool, base = gateway
+                            gateways.setdefault(tool, set()).add(base)
                     inputs, body_input, body_type, body_kind = _inputs(
                         spec,
                         itertools.chain(_list(item.get("parameters")), _list(op.get("parameters"))),
@@ -1418,7 +1491,8 @@ def _operations(
                 "is past what one spec may define, so the rest of it is not read",
             )
         )
-    return skipped
+        return skipped, False
+    return skipped, True
 
 
 def _btauth_header(scheme: Any) -> str:
@@ -1429,15 +1503,25 @@ def _btauth_header(scheme: Any) -> str:
     return ""
 
 
-def _gateway_base(tool: str, route: str, server: str, path: str) -> Optional[str]:
+def _gateway_base(server: str, path: str) -> Optional[tuple[str, str]]:
+    if not path.endswith(("/messages", "/chat/completions")):
+        return None
+    if re.search(r"[^!-~]|[?#\\{}]", server + path):
+        return None
     split = urllib.parse.urlsplit(server)
-    if "?" in server or "#" in server or "\\" in server:
+    if split.scheme != "https" and not _is_local(server):
         return None
     endpoint = split.path.rstrip("/") + path
-    if not endpoint.endswith(route):
-        return None
-    suffix = route if tool == "claude-code" else "/chat/completions"
-    return urllib.parse.urlunsplit(split._replace(path=endpoint[: -len(suffix)]))
+    host = split.hostname or ""
+    host = f"[{host}]" if ":" in host else host
+    port = split.port
+    if port is not None and port != (443 if split.scheme == "https" else 80):
+        host = f"{host}:{port}"
+    for tool, suffix in (("claude-code", "/v1/messages"), ("openai", "/chat/completions")):
+        if endpoint.endswith(suffix):
+            base = split._replace(netloc=host, path=endpoint[: -len(suffix)])
+            return tool, urllib.parse.urlunsplit(base)
+    return None
 
 
 def _server(spec_url: str, budget: list, *nodes: Any) -> str:
