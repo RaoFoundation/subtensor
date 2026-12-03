@@ -5,7 +5,7 @@ description: "Normative specification of the longs of the lending pallet: the li
 
 # Longs (team TAO raise): spec
 
-Status: design decided by Jacob on 2026-12-02 UTC. This is a companion to `SPEC-v2.3.md` (shorts). Longs ship in the same runtime upgrade as shorts (scope change of 2026-12-02 12:58 UTC). Each side has its own sudo switch, and both switches start off. Longs change one thing in v2.3: neither side has a top-up (design change of 2026-12-02 14:14 UTC). The cover of a long counts alpha: the dump cover of section 4 (decision 19). The dissolution settlement of both sides is one call in one block (decision 20).
+Status: design decided by Jacob on 2026-12-02 UTC. This is a companion to `SPEC-v2.3.md` (shorts). Longs ship in the same runtime upgrade as shorts (scope change of 2026-12-02 12:58 UTC). Each side has its own sudo switch, and both switches start off. Longs change one thing in v2.3: neither side has a top-up (design change of 2026-12-02 14:14 UTC). The cover of a long counts alpha: the dump cover of section 4 (decision 19). The dissolution settlement of both sides is one call in one block (decision 20). The decisions of 2026-12-03 UTC (decisions 24 to 34 of section 18) are applied in the text.
 
 All times are in blocks (12 s each, 7,200 a day). All amounts are in rao (1 TAO = 10^9 rao). "Sudo" means a root-origin call.
 
@@ -16,11 +16,11 @@ A long lets an account raise TAO from a subnet's pool without lowering the price
 * At open the holder locks alpha collateral `A`, taken from their stake. `A` is fixed at open: there is no top-up and no withdrawal.
 * The chain **lifts** `L` TAO and a matching amount of alpha `α_lift` out of the pool, so the price does not move and the pool gets thinner. `α_lift` is held on the pallet's books.
 * The holder receives `L` TAO in their free balance, to withdraw or use.
-* The long pays interest on `L`. The interest is due in TAO. The chain sells a part of `A` into the pool for it and burns the TAO the sale pays.
+* The long pays interest on `L`. The interest is due in TAO. The chain sells a part of `A` into the pool for it, with no swap fee, and burns the TAO the sale pays. Interest is never taken from the holder's free balance.
 * The long ends in one of four ways:
   * **close**: the holder repays `L`; accrued interest is paid from `A`; the pool gets back exactly what was lifted; the rest of `A` is returned;
   * **expiry**: the time limit hits, and the long defaults;
-  * **default**: `A` cannot pay an interest charge, or expiry is reached;
+  * **default**: an interest charge leaves no collateral, or expiry is reached;
   * **deregistration**: the subnet is dissolved.
 
 A long cannot push its own subnet toward deregistration: the lift does not move the price that ranking uses.
@@ -32,21 +32,21 @@ Notation:
 | `L` | TAO lifted from the pool and paid to the holder |
 | `α_lift` | alpha lifted with `L`, `⌊L × R / T⌋` at open |
 | `A` | alpha collateral, locked from the holder's stake; it only falls, by the alpha sold for interest |
-| `sale(a)` | TAO a simulated sale of `a` alpha into the current pool would pay (normal swap, fees included), rounded down |
+| `sale(a)` | TAO a simulated sale of `a` alpha into the current pool would pay (the swap's own simulation, with no swap fee), rounded down |
 | `spot` | the subnet's current pool price |
 | `T` | live pool TAO of the subnet (`SubnetTAO`) |
 | `R` | live pool alpha of the subnet (`SubnetAlphaIn`) |
 | `l` | the share of the pool TAO a lift takes, `L / T`, with `T` before the lift |
 | `w_α`, `w_τ` | the weight of alpha and of TAO in the subnet's pool, `w_α + w_τ = 1`; both are 0.5 on a constant-product pool |
-| `X` | all the alpha that can reach the pool while the long is open (section 4) |
+| `X` | the subnet's alpha supply at the open (section 4) |
 | `h` | the interest headroom of the cover, in alpha (section 4) |
-| `D` | amount due on default or deregistration: `L` plus unpaid interest |
+| `D` | amount due on default or deregistration: `L`. A long carries no unpaid interest |
 
 ## 2. Prices
 
 There is **no new price average**, and the cover of a long reads **no price at all**. Longs use:
 
-* **`sale(A)`**, the actual swap output of selling `A` into the current pool, after price impact and fees, rounded down. It is used for utilisation, for the size of an interest sale and for default sizing. It is measured against the live pool with the lift still out.
+* **`sale(A)`**, the actual swap output of selling `A` into the current pool, after price impact and with no swap fee (decision 28), rounded down. It is used for utilisation, for the size of an interest sale and for default sizing. It is measured against the live pool with the lift still out.
 * **The pool's reserves and weights**: `T`, `R` and `w_α`. The lift takes `α_lift = ⌊L × R / T⌋` with `L`. The cover (section 4) counts alpha with them. It does not value the alpha.
 * **`spot`**, the subnet pool's current price, only inside the swap.
 
@@ -61,7 +61,7 @@ Deregistration ranking is unchanged: `get_network_to_prune` stays exactly as on 
 1. `IsLongingEnabled` is true. Otherwise `LongingDisabled`.
 2. The subnet is not being dissolved. Otherwise `DissolutionInProgress`.
 3. The subnet is in the emission set, meaning the coinbase emits to it now (`get_subnets_to_emit_to`). Otherwise `SubnetNotInEmission`.
-4. The caller has no open long on this subnet. One long per coldkey per subnet; otherwise `PositionExists`. The caller is also within the per-holder position limit (shared with shorts); otherwise `TooManyPositions`. A short on the same subnet does not block a long.
+4. The caller has no open long on this subnet. One long per coldkey per subnet; otherwise `PositionExists`. The caller is also within the per-holder position limit: 32 positions, shorts and longs together; otherwise `TooManyPositions`. A short on the same subnet does not block a long.
 5. `L > 0` and the lift leaves `T_after > 0` and `R_after > 0`. Otherwise `InvalidAmount`.
 6. **Minimum size:** `L ≥ min_notional`, default **10 TAO** (the same parameter as shorts). Otherwise `BelowMinNotional`.
 7. **Lift cap** (section 5). Otherwise `LongInterestCapExceeded`.
@@ -84,34 +84,33 @@ Otherwise the open is refused with `CoverageNotMet`.
 
 * `l = L / T`, with `T` the pool TAO **before** this open's lift.
 * `w_α` is the alpha weight of the subnet's pool, read from the pool. On a constant-product pool `w_α = 0.5` and the factor is `2l − l²`. The chain computes the power with the pool's own fixed-point function.
-* `X` is all the alpha that can reach the pool while the long is open:
+* `X` is the subnet's **current alpha supply**, read at the open only (decision 27):
 
-  `X = (issuance + max_long_duration_blocks × SubnetAlphaOutEmission) × (1 + s_max)`
+  `X = issuance`
 
   * `issuance` is the chain's own count of the subnet's alpha: `SubnetAlphaIn + SubnetAlphaOut`, plus the alpha the swap holds in its reservoir. `SubnetProtocolAlpha` is not added: the protocol buys its alpha out of the pool, so that alpha is already in `SubnetAlphaOut`.
-  * `max_long_duration_blocks × SubnetAlphaOutEmission` is the alpha the chain can emit outside the pool during the longest life of a long, at the rate of the last block.
-  * `1 + s_max` is the most the shorts can add. Shorts mint alpha and sell it. Their open-interest cap holds their proceeds to the share `s = max_short_share_bps / 10,000` of the pool TAO their sales leave. A sale that takes that much TAO adds the share `(1 + s)^(w_τ / w_α) − 1` to the pool's alpha, and the pool holds at most all the alpha there is. So `1 + s_max = (1 + s)^(w_τ / w_α)`. On a constant-product pool `s_max = s`: 1% at launch.
+  * `X` counts no alpha that comes later. It has no term for the emission over the life of the long and no room for the alpha that shorts mint. Both terms were removed on 2026-12-03.
 * `dump_cover_bps` is a sudo-settable parameter, default **10,000**. Zero turns the whole check off, the headroom with it.
 * `h` is the **interest headroom**: the alpha whose sale raises the most interest the long can owe, on the pool as it is after a dump.
   * The most interest is every block of the longest life at the rate cap: `I_max = ⌈L × rate_cap_bps × max_long_duration_blocks / (10,000 × 2,628,000)⌉`.
   * The pool after a dump holds all the alpha but this long's: `R_d = max(X − (A + α_lift), R_after)`. Its TAO is what the pool's invariant leaves it: `T_d = ⌊T_after × (R_after / R_d)^(w_α / w_τ)⌋`. `T_after` and `R_after` are the reserves after this open's lift.
-  * `h = ⌈net × 65,535 / (65,535 − fee)⌉ + 1`. `net = R_d × ((T_d / (T_d − I_max))^(w_τ / w_α) − 1)` is the alpha the pool's invariant asks for `I_max` TAO. `fee` is the pool's swap fee rate, out of 65,535.
+  * `h = net + 1`. `net = R_d × ((T_d / (T_d − I_max))^(w_τ / w_α) − 1)` is the alpha the pool's invariant asks for `I_max` TAO, rounded up. An interest sale pays no swap fee (decision 28), so `h` has no fee in it.
   * If `I_max ≥ T_d`, the dumped pool cannot pay that interest at any size of sale. No amount of alpha covers the lift, and the open is refused.
 
-**Why this amount.** A trade leaves the pool's invariant `T^w_τ × R^w_α` as it is. The lift takes the share `l` of both reserves, so it lowers the invariant by the factor `1 − l`. If the holder never repays, the pool must get alpha in place of the TAO. Alpha is worth least to the pool when the pool is full of it: when all the alpha there can be has been sold into it. That pool holds `X` less this long's alpha. Adding `c` alpha to it raises the invariant by the factor `(X / (X − c))^w_α`. That gives back the factor `1 − l` when `c = X × (1 − (1 − l)^(1 / w_α))`. A pool that holds less alpha needs less. So a long that holds this much alpha at its default makes the pool whole, whatever was sold into the pool and whenever.
+**Why this amount.** A trade leaves the pool's invariant `T^w_τ × R^w_α` as it is. The lift takes the share `l` of both reserves, so it lowers the invariant by the factor `1 − l`. If the holder never repays, the pool must get alpha in place of the TAO. Alpha is worth least to the pool when the pool is full of it: when all the alpha the subnet has has been sold into it. That pool holds `X` less this long's alpha. Adding `c` alpha to it raises the invariant by the factor `(X / (X − c))^w_α`. That gives back the factor `1 − l` when `c = X × (1 − (1 − l)^(1 / w_α))`. A pool that holds less alpha needs less. So a long that holds this much alpha at its default makes the pool whole, whatever part of the alpha of the open was sold into the pool and whenever.
 
 Interest is paid by sales of collateral. After a dump the alpha is cheap, so the interest sells more of it. `h` is the alpha the most interest can sell on the dumped pool. After all the interest, the dump cover is still there.
 
 **Rounding and scope.**
 
 * Every part is rounded up, in the pool's favour.
-* The cover is checked only at open. `A` is fixed at open and is not rechecked. Later changes (a higher emission, a higher short cap, a longer maximum duration) do not close or recheck open longs.
+* The cover is checked only at open. `A` is fixed at open and is not rechecked. Later changes (alpha the chain emits, alpha that shorts mint, a longer maximum duration) do not close or recheck open longs.
 * The check reads no price and no sale value. A pump before the open and the moving price do not change the count.
 * The cover grows faster than the lift: two lifts need more alpha than one lift of their sum. A split of one long over many coldkeys gets no more lift for the same alpha.
 * There is no whole-book rule. Existing longs are not rechecked when a new long opens.
 * `quote_open_long` reports `α_lift` and the alpha the right side asks for. The open needs `A + α_lift` to reach it.
 
-**Size at launch settings.** A constant-product pool of 50,000 TAO and 500,000 alpha, with 1,400,000 alpha outside it. A lift of 100 TAO is `l = 0.2%`. The dump cover is `1,919,000 × 0.003996 ≈ 7,668` alpha and the headroom is about 561 alpha: 8,229 alpha. The lift itself supplies 1,000 of it. The holder locks about 7,229 alpha, worth about 723 TAO at the spot price.
+**Size at launch settings.** A constant-product pool of 50,000 TAO and 500,000 alpha, with 1,400,000 alpha outside it. A lift of 100 TAO is `l = 0.2%`. `X` is 1,900,000 alpha. The dump cover is `1,900,000 × 0.003996 ≈ 7,592` alpha and the headroom is about 551 alpha: 8,143 alpha. The lift itself supplies 1,000 of it. The holder locks about 7,143 alpha, worth about 714 TAO at the spot price.
 
 Why an alpha count and not a sale value is in section 13.
 
@@ -149,11 +148,12 @@ The dump cover (section 4) does not depend on the cap. The tests run the exit at
 
 * **There is no top-up and no withdrawal**, for longs and for shorts (design change of 2026-12-02 14:14 UTC). A position is opened, and then it is closed in full, expires, defaults or is settled at deregistration. `A` is fixed at open. After that `A` only falls, by the alpha sold for interest.
 * **Close** `close_long(netuid)` closes the **whole** position. There is no partial close. Steps:
-  1. Settle accrued interest from `A` (section 7): the chain sells the alpha that pays it and burns the TAO. Refuse with `CloseInsolvent` if all of `A` cannot pay it, or if the pool does not take the sale. A refused close changes nothing. If `A` cannot pay, the next scheduled charge defaults that long.
-  2. Take exactly `L` TAO from the holder's free balance. The holder's account stays alive. Refuse with `InsufficientBalance` if they cannot pay it.
+  1. Settle accrued interest from `A` (section 7): the chain sells the alpha that pays it and burns the TAO. The interest sale always counts as done (decision 25). A close is never refused for its interest, and no interest is taken from the holder's free balance.
+  2. Take exactly `L` TAO from the holder's free balance. The holder's account stays alive. Refuse with `InsufficientBalance` if they cannot pay it. A refused close changes nothing.
   3. Put **exactly** `L` TAO and **exactly** `α_lift` back into the pool. The price may move. The move is bounded by the lift cap (at the 1% launch cap, even a price that halves during the loan moves the close price by about half a percent). No alpha is burned or created.
   4. Return what is left of `A` to the holder's stake on the original hotkey. Remove the position, its interest schedule and its expiry entry, and lower `LongLiftTotal` by `L`.
   Event: `LongClosed { who, netuid, lifted_tao, lifted_alpha, interest_burned, collateral_returned }`.
+* A close is refused with `DissolutionInProgress` while the subnet is being dissolved (section 10).
 
 ## 7. Interest
 
@@ -165,23 +165,22 @@ The rate formula is the same as shorts in `SPEC-v2.3.md` section 7. Only utilisa
 
 with `apr` = **20%**, `m` = `yield_margin_bps` = **5 percentage points**, `cap` = **200%**.
 
-`y` is the subnet's own recent staker yield, per year, in bps, computed exactly as in v2.3 section 7:
+`y` is a simple approximation of the subnet's staker yield, chosen on 2026-12-03 (decision 34), the same as for shorts (v2.3 section 7):
 
-`y = ⌊v × 2,628,000 × 10,000 / A_out⌋`, where `v = ⌊E × V − min(E × R_root, E × V)⌋`
+`y = 2 × r`, in bps: `y_bps = 2 × r × 10,000`
 
-* `E` = `SubnetAlphaOutEmission[netuid]`, the alpha the last block emitted outside the pool.
-* `V` = the validator emission share (`get_float_subnet_validator_emission_cut`).
-* `R_root` = root's share (`get_root_emission_share`).
-* `A_out` = `SubnetAlphaOut[netuid]`, the alpha outside the pool.
-* `y = 0` when `A_out = 0` or the subnet is not in the emission set now. `y` saturates at `u32::MAX`.
+* `r` is the subnet's root proportion, the chain's own `root_proportion(netuid)`: `w × T_root / (w × T_root + alpha issuance of the subnet)`, with `w` the TAO weight and `T_root` the TAO on the root subnet. It is a fraction from 0 to 1.
+* `y` reads nothing else: no emission, no emission-set check, no `SubnetAlphaOut` and no validator share.
+* `y_bps` is rounded to the nearest bps. It is at most 20,000.
+* Examples: `r = 12.83%` gives `y = 25.66%` and `base = 30.66%`. `r = 96%` gives `y = 192%` and `base = 197%`.
 
-The parameters `apr_bps`, `yield_margin_bps`, `rate_cap_bps`, `rate_delay_blocks` and `charge_interval_blocks` are the same store as shorts.
+The parameters `apr_bps`, `yield_margin_bps`, `rate_cap_bps` and `charge_interval_blocks` are the same store as shorts.
 
 **Rate.** With utilisation `u = L / sale(A)`, on the `A` the position holds now:
 
 `rate = min(cap, base × max(1, u))`
 
-`sale(A)` is measured on the live pool with the lift still out. If `sale(A) = 0`, `u` is treated as above the cap and `rate = cap`. The rate is linear above `u = 1` and has no exponent parameter. The rate is not scaled by how full the lift cap is.
+`sale(A)` is measured on the live pool with the lift still out. If `sale(A) = 0`, `u` is treated as above the cap and `rate = cap`: that check-up charges the top rate. The rate is linear above `u = 1` and has no exponent parameter. The rate is not scaled by how full the lift cap is.
 
 At open the dump cover puts `u` at about `1 / (2X/R − 1)` on a constant-product pool: about 1/7 on a pool that holds a quarter of the subnet's alpha, and never much above 1. The rate stays at `base` until `sale(A)` falls to `L`. After that it rises toward the cap as the loan gets close to underwater.
 
@@ -189,7 +188,7 @@ At open the dump cover puts `u` at about `1 / (2X/R − 1)` on a constant-produc
 
 * Interest accrues per block on `L`. It is due in TAO: `L × rate / (10,000 × 2,628,000)` for each block.
 * The base rate and the cap of every block count in full. Each subnet with open positions keeps running sums of them in its debt index (the index of v2.3 section 7), stepped once per block per subnet. No long is visited per block.
-* The utilisation `u` is read when a position accrues: at a scheduled charge, a close, an expiry and a deregistration settlement. It applies to the blocks since the position's previous accrual. `sale(A)` is a swap simulation of one position's collateral; the chain runs it once per accrual, not once per long per block.
+* The utilisation `u` is read once when a position accrues: at a scheduled charge, a close and an expiry. It applies to the blocks since the position's previous accrual. `sale(A)` is a swap simulation of one position's collateral; the chain runs it once per accrual, not once per long per block.
 * With `u ≤ 1`, the usual case, the amount is the sum of the per-block amounts at the base rate, to the rao.
 
 **Charge.**
@@ -198,50 +197,51 @@ At open the dump cover puts `u` at about `1 / (2X/R − 1)` on a constant-produc
 * Each position has its own grid of due blocks: `opened_at + n × charge_interval_blocks`. Charges are therefore spread over blocks and do not all fire on one boundary.
 * A per-block due index is drained in `on_initialize` with the **shared** shorts work budget (`MaxChargesPerBlock`). Anything left over is carried to the next block.
 * A charge that runs late rejoins its grid at the next grid block.
-* A close, an expiry and a deregistration settlement also settle the accrued interest first, the same way.
+* A close and an expiry also settle the accrued interest first, the same way. A deregistration settlement charges no interest (section 10).
+
+**What a check-up does** (decision 29). A scheduled charge is the check-up of a long. It runs on the long's fixed grid, `opened_at + n × charge_interval_blocks`. It charges the interest of the blocks since the long's last accrual. If the charge leaves the long no collateral, the long defaults (section 8). A long that has reached its maximum duration is ended by the expiry queue (section 9), and when its expiry block is also a charge block, the expiry runs first.
 
 **Payment: a sale of collateral.** The interest of a long is paid from `A` (design change of 2026-12-02 14:14 UTC, corrected at 14:17 UTC). There is no TAO interest balance.
 
 1. `due` is the interest accrued since the previous accrual, in TAO.
-2. The chain takes from `A` the least alpha whose sale into the live pool pays at least `due`. The sale is the normal swap, fees included, with no price bound. The alpha is rounded up.
-3. The chain **sells** that alpha into the pool through the normal swap path. The alpha goes into the pool as in any sale, and the price moves as in any sale. The alpha is not burned.
-4. The chain **burns** the TAO the sale paid. It leaves total issuance, and no pool and no account is credited, the same as short interest.
-5. If all of `A` sells for less than `due`, the chain sells all of `A`, burns what the sale paid, and the rest of `due` is **unpaid interest**.
+2. The chain takes from `A` the least alpha whose sale into the live pool pays at least `due`, or all of `A` if no part of it does. The alpha is rounded up.
+3. The chain **sells** that alpha into the pool. The sale is a trade of the chain: it pays **no swap fee** (decision 28) and has no price bound. The alpha goes into the pool as in any sale, and the price moves as in any sale. The alpha is not burned.
+4. The chain **burns** the TAO the sale paid. It leaves total issuance, and no pool and no account is credited.
+5. **The interest sale always counts as done** (decision 25). The alpha of step 2 leaves `A` and goes into the pool, whatever the pool pays for it:
+   * if all of `A` sells for less than `due`, all of `A` is sold, what the sale paid is burned, and the rest of `due` is not owed;
+   * if the pool fills only a part of the sale, the rest of that alpha goes into the pool's reserve with no TAO out;
+   * if the pool refuses the sale, all of that alpha goes into the pool's reserve with no TAO out, and nothing is burned.
 
-The TAO burned is the TAO the sale paid. It is at least `due`, and above it only by the rounding of the alpha. Event: `LongInterestCharged { who, netuid, burned, alpha_sold, rate_bps }`.
+   In each case the interest of those blocks is paid. A long carries **no unpaid interest**: there is no carried interest and no interest debt, at a charge, at a close or at an expiry. Nothing is ever taken from the holder's free balance for interest.
+
+The TAO burned is the TAO the sale paid. When the collateral can pay, it is at least `due`, and above it only by the rounding of the alpha. Event: `LongInterestCharged { who, netuid, burned, alpha_sold, rate_bps }`.
 
 **Sizing a sale.** "The least alpha whose sale pays an amount" is found against the swap's own simulation. The search starts at the pool invariant's own answer and corrects it with at most 6 simulations. If that does not reach the amount, a bisection of `A` with 10 simulations does; its result pays the amount and is above the least such alpha by at most `A / 2^10`. The same search sizes the collateral a default keeps (section 8). The weights count both limits.
 
-**A charge the collateral cannot pay is a default.** If all of `A` sells for less than the interest due at a scheduled charge, the long defaults (section 8) with the remainder as unpaid interest. A dump alone does not cause this: the headroom of section 4 pays the most interest the long can owe on the dumped pool.
+**A charge that leaves no collateral is a default.** If a scheduled charge takes all of `A`, the long defaults (section 8). A dump alone does not cause this: the headroom of section 4 pays the most interest the long can owe on the pool after a dump of the alpha of the open.
 
-**The fee of an interest sale.** The swap takes its fee from the alpha sold, as for any sale, and the chain sells the fee alpha for the block author. For a small sale that can fail. The fee is a few rao of alpha, which sell for less than one rao of TAO, and the pool refuses a swap that pays nothing. Or the fee, in TAO, is below the existential deposit and the author has no account. In both cases the fee alpha goes into the pool's reserve with no TAO out, and the interest sale stands. The pool keeps the dust, and the holder pays what any seller pays. (Decision 21. Before this rule the failure undid the whole sale: a close one block after an open or after a charge was refused with `CloseInsolvent`.)
+**No swap fee, and no dust rule.** An interest sale pays no swap fee, so no fee alpha is sold for the block author. The dust-fee rule of decision 21 is removed with the fee (decision 28).
 
-**A sale the pool does not take is not a default.** If the swap refuses a sale that its own simulation priced, nothing is sold and nothing is burned. No cause is known since the fee rule above. The rule stays so that these paths cannot fail. `A` could have paid, so the long does not default:
-
-* at a scheduled charge, the interest stays accrued and the next charge settles those blocks too;
-* a close is refused with `CloseInsolvent` and changes nothing;
-* an expiry counts that interest as unpaid interest in `D` (section 8), so the pool keeps collateral for it.
-
-**Rate tightening delay.** A sudo change that raises `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, or lowers `rate_delay_blocks`, waits `rate_delay_blocks`, default **21,600 (3 days)**, exactly as for shorts. It is stored as `PendingLendingParams` and applies at its block. A loosening applies at once. Changes in `y` or `u` are not parameter changes and apply at the next accrual.
+**Parameter changes apply at once** (decision 33). Every sudo change of a parameter applies in the block of the call, also a change that raises a rate, exactly as for shorts. There is no delay, no pending change and nothing to cancel. Changes in `y` or `u` are not parameter changes and apply at the next accrual.
 
 ## 8. Default
 
-A long defaults in two cases: a scheduled charge that `A` cannot pay, or expiry (section 9). There is **no forced close** mid-life, and cover is not rechecked after open. Then:
+A long defaults in two cases: a scheduled charge that leaves it no collateral, or expiry (section 9). There is **no forced close** mid-life, and cover is not rechecked after open. Then:
 
-1. Accrued interest is settled from `A` (section 7): collateral is sold and the TAO is burned. If `A` cannot pay it, all of `A` is sold and the rest is unpaid interest. If the pool does not take the sale at an expiry, all of that interest is unpaid. `D = L + unpaid interest`.
-2. `sale(A)` of the collateral that is left is measured on the live pool with the lift still out, rounded down.
+1. Accrued interest is settled from `A` (section 7): collateral is sold and the TAO is burned. The interest sale always counts as done, so the long owes no interest after it. `D = L`.
+2. `sale(A)` of the collateral that is left is measured on the live pool with the lift still out, with no swap fee, rounded down.
 3. If `sale(A) ≥ D`, the chain keeps the least `a* ≤ A` such that a simulated sale of `a*` would pay at least `D`. `a*` is rounded up, in favour of the pool. The rest `A − a*` is returned to the holder's stake on the original hotkey.
-4. If `sale(A) < D`, the pool keeps all of `A` and the stakers take the gap `D − sale(A)`. The holder is refunded no alpha.
+4. If `sale(A) < D`, the pool keeps all of `A` and the stakers take the gap `D − sale(A)`. The holder is refunded no alpha. This is also what happens when the pool cannot make the trade at all (`sale(A) = 0`): **all of the long's alpha goes into the subnet's pool, and nothing goes to the holder** (decision 26).
 5. `α_lift` and the kept alpha (`a*` or all of `A`) are deposited into the pool. `L` is not returned. The kept alpha goes into the pool in place of the missing TAO. The price will fall; that is the default.
 6. The position, its schedule and its expiry entry are removed, and `LongLiftTotal` falls by `L`.
 
-A default after a charge that `A` could not pay has no collateral left: nothing is kept and nothing is refunded, and the stakers take the gap `D`.
+A default at a charge that took all of `A` has no collateral left: nothing is kept and nothing is refunded, and the stakers take the gap `L`.
 
 Nothing in a default can fail. If the original hotkey no longer exists when collateral is refunded, the chain creates it for the holder when its hotkey rules allow, so the stake stays within the holder's reach.
 
-Event: `LongDefaulted { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded, unpaid_interest, tao_burned }`. Defaults can be front-run. That is accepted: MEV shield covers it and defaults are rare.
+Event: `LongDefaulted { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded, tao_burned }`. Defaults can be front-run. That is accepted: MEV shield covers it and defaults are rare.
 
-The dump cover of section 4 is sized for this default. If the holder never repays, the alpha the pool keeps and gets back makes the pool whole, even after all the alpha there can be has been sold into it. Section 13 has the reasoning and its limits.
+The dump cover of section 4 is sized for this default. If the holder never repays, the alpha the pool keeps and gets back makes the pool whole, even after all the alpha the subnet had at the open has been sold into it. Section 13 has the reasoning and its limits.
 
 ## 9. Maximum duration and expiry
 
@@ -249,12 +249,13 @@ A long expires at `opened_at + max_long_duration_blocks`. The default duration i
 
 * Expiry uses the **current** parameter value. Raising it extends open longs, and lowering it makes older longs overdue at once.
 * At expiry the chain **defaults** the long (section 8). It does not try to pull `L` from the holder's free balance. Holders who want to repay must close themselves before expiry.
+* **There is no unpaid debt at expiry** (decision 25). The interest of the last blocks is settled by a sale of collateral that always counts as done. What the long owes at its expiry is `L` and nothing else.
 * If the expiry block is also a charge block, the expiry runs first. It settles the accrued interest once, as in section 8, and ends the long, so that block's charge finds nothing to do.
-* Expiries run in `on_initialize`, oldest `opened_at` first, using an index ordered by `opened_at`. Because every long uses the same duration, that order is also the order of expiry.
-* They share the shorts per-block expiry budget, and the rest carries over. A sudo cut that makes thousands of positions overdue is processed over many blocks and never overruns block weight.
+* Expiries run in `on_initialize` as **one queue across shorts and longs**, oldest `opened_at` first (decision 30; v2.3 section 9). Neither side goes first. Of a short and a long opened in the same block, the short is taken first. Each side has its own duration, and a position that is not due yet never holds up a due position of the other side.
+* The queue has one per-block expiry budget for both sides, and the rest carries over. A sudo cut that makes thousands of positions overdue is processed over many blocks and never overruns block weight.
 * Longs on a subnet being dissolved are skipped. The dissolution settles them.
 
-Event: `LongExpired { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded, unpaid_interest, tao_burned }`. People can time trades around a known expiry block. That is accepted.
+Event: `LongExpired { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded, tao_burned }`. People can time trades around a known expiry block. That is accepted.
 
 ## 10. Deregistration settlement
 
@@ -270,25 +271,23 @@ The cleanup calls lending once, when it has counted the subnet's alpha and befor
 
 Order within the call:
 
-1. Interest stops: every position pays interest up to this block and no further.
+1. **No interest is charged**, on either side (decision 31). The interest that accrued since a position's last charge is simply not paid.
 2. The shorts are settled at `S_dereg`, the subnet's moving price (v2.3 section 10). What they pay goes into the pot (`SubnetTAO`).
 3. The call reads three numbers, once, before it settles any long:
    * the pot `P` (`SubnetTAO`), with what the shorts paid in it;
    * the lifted TAO of the subnet's longs, `ΣL` (`LongLiftTotal`). It is not in the pot: the holders have it;
    * the alpha the pot is split over, `N = N_counted + Σ A`. `Σ A` is `LongCollateralTotal`. The collateral of the longs is in the denominator, as if it were still stake.
 4. The longs are settled on that split.
-5. The pot is lowered by what left it: the interest that was burned and the holders' payments.
+5. The pot is lowered by what left it: the holders' payments.
 
 For each long:
 
 * **Share.** `share = ⌊(P + ΣL) × A / N⌋`: the TAO the same alpha would get as stake if the lifted TAO of the longs were in the pot. It is rounded down, in the stakers' favour.
-* **Interest out of the share, not by a sale.** The pool is being dissolved, so no collateral is sold into it. The chain burns `min(due, share)` TAO out of the pot. The alpha that amount stands for (`⌈burned × N / (P + ΣL)⌉`) leaves `A` and is retired with the subnet. The rest of `due` is unpaid interest. The rate of the last blocks reads `sale(A)` on the pool as the call found it; the call does not trade.
-* `V` is what is left of the share: `share − burned`.
-* **Debt.** `min(D, V)` is deducted from `V`, where `D = L + unpaid interest`. With no unpaid interest, `D` is the lifted TAO: what a close would return. No TAO moves for the debt. The holder has had the lifted TAO since the open, and the part of the pot that the deduction leaves stays with the stakers.
-* **Holder.** The call pays the holder `max(0, V − D)` out of the pot. If `V < D`, the holder gets nothing, keeps the lifted TAO, and the stakers take the gap. Nothing is asked of the holder beyond the collateral.
+* **Debt.** `min(L, share)` is deducted from the share. The debt of a long is its lifted TAO, `D = L`: what a close would return. No interest is added to it. No TAO moves for the debt. The holder has had the lifted TAO since the open, and the part of the pot that the deduction leaves stays with the stakers.
+* **Holder.** The call pays the holder `max(0, share − L)` out of the pot, in TAO. If `share < L`, the holder gets nothing, keeps the lifted TAO, and the stakers take the gap. Nothing is asked of the holder beyond the collateral.
 * `LongLiftTotal` falls by `L`, `LongCollateralTotal` falls by `A`, and the position is removed.
 
-Example. The pool held 1,000 TAO. One long lifted 100 TAO, so the pot holds 900 TAO. The collateral of the long is 20% of `N`, and no interest is due.
+Example. The pool held 1,000 TAO. One long lifted 100 TAO, so the pot holds 900 TAO. The collateral of the long is 20% of `N`.
 
 * The share is 20% of `900 + 100`: 200 TAO.
 * The debt, 100 TAO, is deducted. The holder is paid 100 TAO out of the pot.
@@ -308,17 +307,20 @@ The pot and the stakers:
 * `α_lift` is not in the denominator. It is retired with the subnet and pays nothing. It stays counted in `SubnetAlphaOut`, with `A`, until the cleanup removes the subnet's counters.
 * A subnet with no position costs a few reads and writes.
 
-**Weight.** The call is one step. Its weight is measured: a line in the shorts and a line in the longs of the subnet. It does not grow with the stakers, because the call does not walk them. By the measured weights it is about 44 ms for 50 positions. The caps and the minimum size bound the positions of a subnet: at launch settings each side holds at most 1% of the pool TAO, in positions of at least 10 TAO. The largest pool of mainnet (subnet 64, 188,917 TAO on 2026-12-02) can then hold 188 shorts and 188 longs: about 309 ms, 8% of a block. If sudo raises the caps or lowers the minimum size, a full subnet weighs more in proportion: at caps of 20% the same pool can hold about 3,150 positions on each side, about 5.1 s. The cleanup charges all of it to the block that runs the call.
+**Weight.** The call is one step. Its weight is measured: a line in the shorts and a line in the longs of the subnet. It does not grow with the stakers, because the call does not walk them. By the measured weights it is about 41 ms for 50 positions. The caps and the minimum size bound the positions of a subnet: at launch settings each side holds at most 1% of the pool TAO, in positions of at least 10 TAO. The largest pool of mainnet (subnet 64, 188,917 TAO on 2026-12-02) can then hold 188 shorts and 188 longs: about 287 ms, 7% of a block. If sudo raises the caps or lowers the minimum size, a full subnet weighs more in proportion: at caps of 20% the same pool can hold about 3,150 positions on each side, about 4.8 s. The cleanup charges all of it to the block that runs the call.
 
-Events: `ShortSettledOnDissolution` for each short (v2.3 section 10). For each long, `LongInterestCharged` for the interest, with `alpha_sold` the alpha that interest stands for; then `LongSettledOnDissolution { who, netuid, price, paid, refund }`. `price` is the TAO one alpha got in the split, `(P + ΣL) / N`. `paid` is the debt that was deducted and `refund` is what the holder got out of the pot: `paid + refund = V`, or less if the pot held less than the refund (open point 27).
+Events: `ShortSettledOnDissolution` for each short (v2.3 section 10). For each long, `LongSettledOnDissolution { who, netuid, price, paid, refund }`. `price` is the TAO one alpha got in the split, `(P + ΣL) / N`. `paid` is the debt that was deducted and `refund` is what the holder got out of the pot: `paid + refund = share`, or less if the pot held less than the refund (open point 27).
+
+From the dissolution flag of the subnet to the settlement, no position of the subnet opens or closes, on either side: `close_long` and `close_short` are refused with `DissolutionInProgress` (decision 31). The scheduled charges and the expiries of the subnet do not run.
 
 ## 11. Issuance and accounting
 
 * A long does not mint or burn alpha, and it does not mint TAO. Alpha issuance is unchanged by open, charge, close or default. The lift moves existing pool alpha out of the pool's reserve; an interest sale, a close and a default move alpha into it. At deregistration the subnet's alpha is retired as it is today, including `α_lift` and `A`.
 * `L` paid to the holder at open is existing pool TAO, not new TAO. On a successful close, that amount returns to the pool from the holder's free balance.
-* Interest is burned and leaves total issuance: the TAO a sale of collateral paid, or at deregistration the TAO taken from the long's share of the pot. The pool pays that TAO and gets the sold alpha, as in any sale. The swap's fee on the sale is handled as for any sale.
+* Interest is burned and leaves total issuance: the TAO a sale of collateral paid. The pool pays that TAO and gets the sold alpha, as in any sale. The sale pays no swap fee. A deregistration settlement charges no interest.
+* **Swap fees** (decision 28). The trades the chain makes for a long pay no swap fee: every interest sale, also the one inside a holder's `close_long`. The lift of an open and the return of a close are not swaps, so they have no swap fee either. A long has no trade of its holder's that pays a swap fee.
 * The alpha a long locks (`A` and `α_lift`) is held on the pallet's books, in the position's record. It is counted in the alpha outside the pool (`SubnetAlphaOut`), it is no account's stake, and it earns nothing. A long locks no TAO, so it has no custody account. `L` is not kept by the chain after open.
-* Coldkey swap moves a holder's positions to the new coldkey atomically.
+* **Coldkey swap** (decision 32; v2.3 section 11). A swap is refused at the request if the new coldkey has any open lending position, short or long. When the swap is carried out, a new coldkey with any open position stops the whole swap, which reverts: nothing moves. Otherwise all positions move from the old coldkey to the new one.
 * Ranking and emission are unchanged from `main`.
 
 ## 12. Interaction with shorts
@@ -327,7 +329,7 @@ A long and a short may both be open on the same subnet, including by the same co
 
 A matched long and short can thin a pool: the long lifts TAO and alpha, and the short sells minted alpha into the thinner pool. Both sides pay interest, so the pair is not free. That is accepted. The lift cap and the short open-interest cap each still apply on their own side.
 
-Work budgets (`max_charges_per_block`, `max_expiries_per_block`) are shared. Charges and expiries for longs drain the same per-block budgets as shorts. The dissolution settlement has no budget: it is one call for both sides (section 10).
+Work budgets (`max_charges_per_block`, `max_expiries_per_block`) are shared. Charges and expiries for longs drain the same per-block budgets as shorts. The expiries of both sides are one queue, oldest `opened_at` first (section 9). The dissolution settlement has no budget: it is one call for both sides (section 10).
 
 The short rate is not scaled by how full either cap is (v2.3 decision, 2026-12-02 UTC). The long rate is not scaled that way either.
 
@@ -337,15 +339,15 @@ The main use of a long is a team taking TAO out of its pool without lowering the
 
 **The exit attack.** A holder of much alpha opens a long and gets `L` TAO. It sells all its other alpha into the pool. It never repays. With no cover, the holder ends with more TAO than a plain sale of all its alpha pays, and the pool pays the difference.
 
-**Why the dump cover stops it.** A trade leaves the pool's invariant `T^w_τ × R^w_α` as it is. The lift lowers it by the factor `1 − l`. At the default the pool keeps the long's alpha and gets `α_lift` back. Section 4 sizes `A + α_lift` so that this alpha gives the factor back, even when the pool already holds all the other alpha there can be. With the invariant back, and the same alpha in the pool, the pool holds at least the TAO it holds after a plain sale of that alpha. The TAO the pool paid out is the holder's gain plus the interest that was burned. So the holder gains no more than a plain exit pays, and the pool does not lose.
+**Why the dump cover stops it.** A trade leaves the pool's invariant `T^w_τ × R^w_α` as it is. The lift lowers it by the factor `1 − l`. At the default the pool keeps the long's alpha and gets `α_lift` back. Section 4 sizes `A + α_lift` so that this alpha gives the factor back, even when the pool already holds all the other alpha the subnet had at the open. With the invariant back, and the same alpha in the pool, the pool holds at least the TAO it holds after a plain sale of that alpha. The TAO the pool paid out is the holder's gain plus the interest that was burned. So the holder gains no more than a plain exit pays, and the pool does not lose.
 
-* **The time of the dump does not matter.** The cover counts alpha for the worst pool: the one that holds all the alpha. A dump right after the open, midway, just before the expiry or after the default has the same bound.
+* **The time of the dump does not matter.** The cover counts alpha for the worst pool: the one that holds all the alpha of the open. A dump right after the open, midway, just before the expiry or after the default has the same bound.
 * **Interest cannot use up the cover.** After a dump the alpha is cheap and the interest sells more of it. The headroom `h` is the alpha the most interest can sell on the dumped pool. What is left still gives the factor back.
 * **A split gains nothing.** The cover grows faster than the lift. Ten longs of a tenth need more alpha than the one long.
 * **A pump gains nothing.** A holder can buy alpha first. The pool then holds more TAO and the cap allows a larger lift. But a pump is a trade: the invariant is as before. The cover is sized on the lifted share of the pumped pool and on all the alpha, the alpha the pump bought with it. The bound holds for the holder's TAO at the end less the TAO it pumped with.
 * **The cap can be raised.** The bound does not depend on the cap. The tests run the attack at lift caps of 1%, 5%, 10% and 20%, on a constant-product pool and on pools of alpha weight 0.4 and 0.6, with each time of the dump. In every case the holder ends with no more than the plain exit, and the pool's invariant is not below its start. With the check off, the same holder takes TAO from the pool.
 
-**What the cover does not cover.** `X` is counted at the open. Alpha that comes later and that `X` did not count is not covered: an emission rate above the last block's, a short cap that sudo raises, a maximum duration that sudo extends. With `dump_cover_bps` below 10,000 the pool is made whole only in part. With zero there is no cover.
+**What the cover does not cover.** `X` is the alpha supply at the open and nothing more (decision 27). Alpha that comes later is not covered: the alpha the chain emits while the long is open, and the alpha that shorts mint. The headroom `h` reads the maximum duration and the rate cap of the open: a duration or a rate cap that sudo raises later is not covered either. With `dump_cover_bps` below 10,000 the pool is made whole only in part. With zero there is no cover.
 
 **Why interest cannot be skipped.** Interest is taken from `A` by the chain. The holder has no balance to leave empty, so a long cannot run without paying.
 
@@ -355,7 +357,7 @@ The main use of a long is a team taking TAO out of its pool without lowering the
 
 ## 14. Parameters
 
-All parameters are sudo-settable. Interest-rate parameters, `min_notional` and the work budgets are the v2.3 stores, shared with shorts. The enable flag, the dump cover, the cap and the duration are long-specific. All numbers are launch hyperparameters.
+All parameters are sudo-settable, and every change applies in the block of the call (decision 33). Interest-rate parameters, `min_notional` and the work budgets are the v2.3 stores, shared with shorts. The enable flag, the dump cover, the cap and the duration are long-specific. All numbers are launch hyperparameters.
 
 | Parameter | Default | Bounds | Setter |
 |---|---|---|---|
@@ -364,10 +366,9 @@ All parameters are sudo-settable. Interest-rate parameters, `min_notional` and t
 | `max_long_share_bps` | 100 (1% of live pool TAO) | 1 – 10,000 | `set_long_params` |
 | `max_long_duration_blocks` | 50,400 (7 days) | 7,200 – 2,628,000 | `set_long_params` |
 | `min_notional` | 10 TAO (shared with shorts) | 0.1 – 10,000 TAO | `set_lending_params` |
-| `apr_bps` | 2,000 (20%), shared | 1 – 10,000 | `set_lending_params` (a raise waits the delay) |
-| `yield_margin_bps` (m) | 500 (5 pts), shared | 0 – 10,000 | `set_lending_params` (a raise waits the delay) |
-| `rate_cap_bps` | 20,000 (200%), shared | `apr_bps` – 1,000,000 | `set_lending_params` (a raise waits the delay) |
-| `rate_delay_blocks` | 21,600 (3 days), shared | 0 – 216,000 | `set_lending_params` (a cut waits the delay) |
+| `apr_bps` | 2,000 (20%), shared | 1 – 10,000 | `set_lending_params` |
+| `yield_margin_bps` (m) | 500 (5 pts), shared | 0 – 10,000 | `set_lending_params` |
+| `rate_cap_bps` | 20,000 (200%), shared | `apr_bps` – 10,000,000 (100,000% a year) | `set_lending_params` |
 | `charge_interval_blocks` | 1,800, shared | 1 – 7,200 | `set_lending_params` |
 | `max_charges_per_block` | shared with shorts | 1 – hard max | `set_work_budgets` |
 | `max_expiries_per_block` | shared with shorts | 1 – hard max | `set_work_budgets` |
@@ -399,7 +400,7 @@ Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`,
 * `LongingDisabled`, `DissolutionInProgress`, `SubnetNotInEmission`;
 * `PositionExists`, `TooManyPositions`, `NoPosition`;
 * `InvalidAmount`, `BelowMinNotional`, `LongInterestCapExceeded`, `CoverageNotMet`;
-* `InsufficientStake`, `InsufficientBalance`, `CloseInsolvent`, `InvalidParams`, `Overflow`.
+* `InsufficientStake`, `InsufficientBalance`, `InvalidParams`, `Overflow`. A long has no `CloseInsolvent`: that error is of the shorts only.
 
 **Storage** (pallet-lending, in addition to v2.3):
 
@@ -418,29 +419,29 @@ Each of these is checked in try-state and in tests.
 
 1. Σ `L` over a subnet's open longs = `LongLiftTotal[netuid]`.
 2. Each long's record holds exactly that position's `A` and `α_lift`. The alpha the longs of a subnet hold is outside the pool: Σ `A` + Σ `α_lift` ≤ `SubnetAlphaOut`. A long locks no TAO.
-3. Every open ends with `A + α_lift` at or above the dump cover of the lift and its interest headroom (section 4), unless `dump_cover_bps` is zero. One long of `A` split over any number of longs gets no more total lift than the one long. The check reads no price. A long that is never repaid, with all the other alpha sold into the pool at any time, leaves the pool's invariant no lower than before the open, and its holder with no more TAO than a plain sale of the alpha pays.
+3. Every open ends with `A + α_lift` at or above the dump cover of the lift and its interest headroom (section 4), unless `dump_cover_bps` is zero. One long of `A` split over any number of longs gets no more total lift than the one long. The check reads no price. A long that is never repaid, with all the other alpha the subnet had at the open sold into the pool at any time, leaves the pool's invariant no lower than before the open, and its holder with no more TAO than a plain sale of the alpha pays.
 4. Every open ends with `LongLiftTotal ≤ max_long_share_bps × T / 10,000`, measured right after the open.
 5. A long never mints or burns alpha, and never mints TAO. Alpha issuance does not change at open, charge, close or default.
-6. Interest charged = TAO burned = the TAO the sale of collateral paid. The pool's TAO falls by it and the pool's alpha rises by the alpha sold. No charged interest reaches any account.
-7. After a scheduled charge, no open long has unpaid interest; such a position has defaulted. `A` only falls, and only by the alpha sold for interest.
+6. Interest charged = TAO burned = the TAO the sale of collateral paid. The pool's TAO falls by it and the pool's alpha rises by the alpha sold: all of it, with no swap fee. No charged interest reaches any account, and none is taken from the holder's free balance.
+7. No long carries unpaid interest, at any time. After a scheduled charge, no open long has a collateral of zero; such a position has defaulted. `A` only falls, and only by the alpha sold for interest.
 8. `apr ≤ base ≤ rate ≤ cap` at every accrual.
 9. No open long is older than `max_long_duration_blocks` plus the expiry backlog. The backlog is bounded by the shared per-block budget.
-10. A dissolution settles each of its longs exactly once, in the one settlement call of the subnet, on the share `⌊(P + ΣL) × A / N⌋` that the same alpha would get as stake of the pot with the lifted TAO of the longs in it, with `paid + refund = V` (the refund is lower only when the pot holds less), and never fails. The debt `paid` is deducted and not moved. After the call the subnet has no position, no lending book and no record of the settlement. When the share of every long covers its debt, a staker gets at least the TAO per alpha that the collateral of a long got before its debt. The sum of everything paid out of the pot is at most the pot.
-11. Parameters are within bounds, live and pending. A tightening is never applied before its block.
+10. A dissolution settles each of its longs exactly once, in the one settlement call of the subnet, on the share `⌊(P + ΣL) × A / N⌋` that the same alpha would get as stake of the pot with the lifted TAO of the longs in it, with `paid + refund = share` (the refund is lower only when the pot holds less), with no interest charged, and never fails. The debt `paid` is deducted and not moved. After the call the subnet has no position, no lending book and no record of the settlement. When the share of every long covers its debt, a staker gets at least the TAO per alpha that the collateral of a long got before its debt. The sum of everything paid out of the pot is at most the pot.
+11. Parameters are within bounds. A change applies in the block of its call; there is no pending change.
 12. Deregistration ranking is identical to mainnet's. Opening a long does not move the spot price or the moving price. An interest charge is a small sale of collateral, which moves the spot price as any sale does. Lending never writes the moving price that the ranking reads.
 13. A successful close returns exactly the stored `L` and exactly the stored `α_lift` to the pool, and returns to the holder all of `A` that interest did not sell.
 14. Σ `A` over a subnet's open longs = `LongCollateralTotal[netuid]`, through every open, interest sale, close, default, expiry and deregistration settlement.
 
 ## 17. Not in this spec
 
-Not included: forced close or liquidation, partial close, increase, top-up of either side, withdrawal of `A` mid-life, a TAO interest balance, interest credited to the pool or to any account, interest burned as alpha, valuing collateral at spot, a sale-value cover multiple for longs, valuing collateral at the lower of the spot price and the moving price, valuing collateral behind the collateral already locked, paying collateral at the moving price at deregistration, a batched or resumable deregistration settlement, a recheck of open longs when another long opens, putting the lift back at today's price (no burning or creating alpha on close), scaling the long or short rate with cap fill, minting TAO, a new price average, mint floors, mint gates, a deposit, a minimum pool size, an EMA or other extra threshold, and any other change to v2.3 shorts.
+Not included: forced close or liquidation, partial close, increase, top-up of either side, withdrawal of `A` mid-life, a TAO interest balance, interest credited to the pool or to any account, interest burned as alpha, valuing collateral at spot, a sale-value cover multiple for longs, valuing collateral at the lower of the spot price and the moving price, valuing collateral behind the collateral already locked, paying collateral at the moving price at deregistration, a batched or resumable deregistration settlement, interest at the deregistration settlement, unpaid or carried interest of a long, interest taken from the holder's free balance, a swap fee on the trades the chain makes for lending, emission or short-mint terms in the dump cover, a rate tightening delay, a recheck of open longs when another long opens, putting the lift back at today's price (no burning or creating alpha on close), scaling the long or short rate with cap fill, minting TAO, a new price average, mint floors, mint gates, a deposit, a minimum pool size, an EMA or other extra threshold, and any other change to v2.3 shorts.
 
 ## 18. Decisions (Jacob, 2026-12-02 and 2026-12-03 UTC)
 
 1. **Purpose.** A long is a team raising TAO from its own pool without lowering the price. Anyone may open.
 2. **Mechanism.** Lift `L` TAO and matching alpha out of the pool; the holder receives `L`; price is unchanged and the pool is thinner.
 3. **Collateral.** Alpha, valued at sale value, at least 4× `L` at open (`cover_bps` 40,000). Replaced by decision 19: the cover counts alpha.
-4. **Interest.** Same rate formula as shorts; due in TAO; paid by a sale of collateral through the normal swap; the TAO is burned; a charge the collateral cannot pay is a default; rate raises wait 3 days.
+4. **Interest.** Same rate formula as shorts; due in TAO; paid by a sale of collateral through the normal swap; the TAO is burned; a charge the collateral cannot pay is a default; rate raises wait 3 days. Changed on 2026-12-03: the sale pays no swap fee (decision 28), it always counts as done (decision 25), and rate raises apply at once (decision 33).
 5. **Default.** Mirror the short: the pool keeps just enough of `A`, at sale value, to cover `D`; the rest is refunded; no forced close.
 6. **Cap.** 1% of live pool TAO, raised later by sudo. One long can fill it.
 7. **Duration.** 7 days, the same launch setting as shorts, sudo-settable on its own.
@@ -451,45 +452,64 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 12. **Shipping (2026-12-02 12:58 UTC).** Longs ship in the same runtime upgrade as shorts. Each side has its own sudo switch; both start off at genesis and after the upgrade. This replaces "shorts ship first, longs are a later upgrade".
 13. **Cover at open (2026-12-02 14:12 UTC).** `sale(A) ≥ M × L` values `A` on the pool after the lift, not before it. Replaced by decision 19. The rates are unchanged: the base rate of a long is `min(max(apr, y + m), cap)`, with no other term.
 14. **No top-ups (2026-12-02 14:14 UTC).** Neither side has a top-up: no `add_collateral`, no `add_long_collateral`, no `add_long_interest`. A position is opened, then closed in full, expired, defaulted or settled at deregistration. Collateral is fixed at open.
-15. **Interest from the collateral (2026-12-02 14:14 UTC, corrected 14:17 UTC).** There is no TAO interest balance `I`. Each charge takes from `A` the least alpha whose real sale pays the interest due, sells it through the normal swap and burns the TAO received. The alpha is not burned. If `A` cannot pay, all of `A` is sold, the TAO is burned and the long defaults with the rest as unpaid interest. A close, an expiry and a default settle accrued interest the same way first. A deregistration uses the deregistration valuation instead of a live sale.
+15. **Interest from the collateral (2026-12-02 14:14 UTC, corrected 14:17 UTC).** There is no TAO interest balance `I`. Each charge takes from `A` the least alpha whose real sale pays the interest due, sells it through the normal swap and burns the TAO received. The alpha is not burned. If `A` cannot pay, all of `A` is sold, the TAO is burned and the long defaults. A close, an expiry and a default settle accrued interest the same way first. Changed on 2026-12-03: there is no unpaid interest (decision 25), and a deregistration charges no interest (decision 31).
 
 16. **Split-proof cover (2026-12-02).** An open valued its collateral as the sale after all the alpha already locked in the subnet's open longs. The valuation is replaced by decision 19: the cover no longer reads a sale value, and the dump cover is split-proof by itself. The running total of locked collateral per subnet (`LongCollateralTotal`), with its try-state check, stays: decision 17 reads it.
 17. **Deregistration payout (2026-12-02).** The collateral of a long is not paid first at the frozen moving price. It is ordinary alpha in the split of the pot: it gets the pro-rata share every staker gets, in the same denominator. The long's debt is deducted from that share and goes to the stakers (since decision 22 it stays in the pot, which the cleanup's walk pays). The holder gets `max(0, share − D)`. Rounding is in the stakers' favour. Decision 23 changes what the share is computed on.
 18. **Lower of spot and moving price at open (2026-12-02).** At open only, the collateral was valued at `min(spot, SubnetMovingPrice)` per alpha. Replaced by decision 19: nothing at an open reads a price.
 19. **Dump cover (2026-12-02).** The 4× sale-value cover of a long and its parameter are removed. At open, `A + α_lift ≥ ⌈X × (1 − (1 − l)^(1 / w_α)) × dump_cover_bps / 10,000⌉ + h`, otherwise `CoverageNotMet` (section 4). `dump_cover_bps` is a new sudo parameter, default 10,000; zero turns the check off. The cover of the shorts is not changed. The purpose is that a long that is never repaid cannot take TAO from the pool, whatever is dumped and whenever, so the lift cap can be raised.
 20. **One settlement, in one block (2026-12-02).** Lending's part of a dissolution is atomic: every short and every long in one call, with no batch, no waiting share and no progress record. Its full weight is charged. Mainnet's own cleanup loop is not rewritten. The first form of this decision also paid every staker share in the call; decision 22 replaces that part.
-21. **Dust interest (2026-12-02).** A close one block after an open or after a charge failed with `CloseInsolvent`: the fee leg of the tiny interest sale failed and undid the sale. The fee alpha of an interest sale that cannot be settled for the block author now goes into the pool, and the sale stands (section 7).
+21. **Dust interest (2026-12-02).** A close one block after an open or after a charge failed with `CloseInsolvent`: the fee leg of the tiny interest sale failed and undid the sale. The fee alpha of an interest sale that cannot be settled for the block author went into the pool, and the sale stood. Replaced by decision 28: an interest sale pays no swap fee, so the rule has no use.
 22. **What the positions owe goes into the pot (2026-12-02).** The one settlement call walks no staker and pays no staker. What the shorts pay goes into the subnet's pot, and the debts of the longs stay in it. Mainnet's existing staker walk then pays the pot as it does today, and the protocol's alpha takes its usual share. Lending keeps no batch, no cursor and no waiting share. The long rule of decision 17 stays: the collateral gets its pro-rata share of the pot as ordinary stake, less its debt. The reason is weight: to find the stakers of one subnet the chain reads about 300,000 stake rows on mainnet, which is more than a block.
 23. **Deregistration share on the pot with the lifted TAO (2026-12-03).** The share of a long is computed on `P + LongLiftTotal`, the pot with the lifted TAO of the subnet's longs in it, and not on `P` alone. Then the long's debt, the lifted TAO it still owes, is deducted. The holder gets `max(0, share − debt)`, and the debt stays with the stakers. Before, the share was computed on a pot that was already lower by the lift, and the lift was deducted again: the long was charged twice (section 10).
+
+24. **Rules that stay (2026-12-03).** If `sale(A) = 0`, that check-up charges the top rate. Utilisation is read once per check-up. The collateral of a long earns no emission. Collateral comes from the hotkey the caller names and goes back to it; the hotkey is created again for the holder if it is gone. Locked or bonded stake cannot be collateral. One coldkey may hold a long and a short on the same subnet, and the per-holder limit stays at 32 positions.
+25. **The interest sale always counts as done (2026-12-03).** A close of a long never takes unpaid interest from the holder's free balance. The interest sale of `A` always counts as done, also when the pool trade fails or fills partly. The unpaid-interest guard, the carried and unpaid interest state and the `CloseInsolvent` check on longs are removed. There is no unpaid debt at expiry (sections 6, 7, 8 and 9). Jacob did not state these parts; each is the simplest choice:
+    * The alpha put up for an interest sale leaves `A` and goes into the pool in every case: sold, or, for the part the pool did not take, into the pool's reserve with no TAO out. Nothing is burned for that part.
+    * On a pool that takes no sale at all, `sale(A)` is zero, so no part of `A` pays the interest and the chain puts up all of `A`. A check-up or a close on such a pool moves all of `A` into the pool.
+    * A scheduled charge defaults a long when it leaves the long no collateral. Before, the test was unpaid interest, which no longer exists.
+    * `LongDefaulted` and `LongExpired` no longer have `unpaid_interest`.
+26. **Default with a failed trade (2026-12-03).** If the pool cannot make the trade that sizes the kept collateral, all of the long's alpha goes into the subnet's pool, and nothing goes to the holder (section 8).
+27. **Dump cover on the current supply (2026-12-03).** `X` is the subnet's current alpha supply, read at the open only. The term for the emission over the duration and the room for the alpha that shorts mint are removed (section 4).
+28. **The trades the chain makes for lending pay no swap fee (2026-12-03).** Interest, default, expiry and settlement use a fee-free swap. The dust-fee rule of decision 21 is removed. The opens and closes of a user pay the normal fee (v2.3 section 11). Jacob did not state these parts; each is the simplest choice:
+    * `sale(A)` is the fee-free sale value everywhere it is read: the rate, the size of an interest sale, the default sizing and the views.
+    * The interest headroom `h` of the dump cover has no fee term.
+    * The interest sale inside a holder's `close_long` is a trade of the chain: no fee. A long has no other swap: the lift and its return are not swaps.
+29. **Check-ups (2026-12-03).** Check-ups stay on the fixed grid of each position, `opened_at + n × charge_interval_blocks`. At a check-up, a position that has not expired pays normal interest; an expired position is closed if that is possible, and pays the top rate if it is not; a position with no collateral left defaults (section 7). For a long, see open point 9.
+30. **One expiry queue (2026-12-03).** Expiries run in one queue across shorts and longs, oldest `opened_at` first. Shorts no longer go first (section 9; v2.3 section 9).
+31. **Dissolving subnet (2026-12-03).** Closes are refused on both sides, and the deregistration settlement charges no interest at all: the interest that accrued since the last charge is simply not paid. Shorts pay into the pot first. Then the collateral of the longs splits the pot like stake: a long gets its share minus its debt, in TAO, and the lifted alpha is not in the split. The interest charge is removed from the dissolution path (section 10).
+32. **Coldkey swap (2026-12-03).** A swap is refused at the request if the new coldkey has any open lending position. When the swap is carried out, a new coldkey with any open position stops the whole swap, which reverts. Otherwise all positions move from the old coldkey to the new one (section 11; v2.3 section 11).
+33. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the default stays 20,000 (200%). The other bounds are unchanged (sections 7 and 14).
+34. **Staker yield (2026-12-03).** `y = 2 × root_proportion`, a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate is unchanged: `min(max(apr, y + m), cap)` (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state.
 
 ## 19. Open points for Jacob
 
 These are the places the decisions left a gap. Each line is the simplest choice, already written into the sections above.
 
-1. **What `X` counts (decision 19).** The issuance is the chain's own count: `SubnetAlphaIn + SubnetAlphaOut` and the alpha in the swap's reservoir. `SubnetProtocolAlpha` is checked: it is already inside `SubnetAlphaOut`, because the protocol buys its alpha out of the pool. It is not added again.
-2. **`max_short_share` in `X`.** It is derived from the short open-interest cap as `(1 + s)^(w_τ / w_α) − 1`, with `s = max_short_share_bps / 10,000`, and applied to the whole supply: the most alpha the shorts can have minted when the pool holds all the alpha. On a constant-product pool it is `s`.
-3. **The emission in `X`** is the last block's `SubnetAlphaOutEmission` times `max_long_duration_blocks`, both read at the open.
-4. **The headroom `h`** has the swap fee in it and one rao for rounding. The dumped pool holds `max(X − (A + α_lift), R_after)` alpha, and its TAO follows from the pool after the lift by the pool's invariant. If that pool holds no more TAO than `I_max`, no alpha covers the lift and the open is refused with `CoverageNotMet`.
+1. **What `X` counts (decisions 19 and 27).** `X` is the issuance, the chain's own count: `SubnetAlphaIn + SubnetAlphaOut` and the alpha in the swap's reservoir. `SubnetProtocolAlpha` is checked: it is already inside `SubnetAlphaOut`, because the protocol buys its alpha out of the pool. It is not added again.
+2. **`max_short_share` in `X`.** Removed by decision 27: `X` has no room for the alpha that shorts mint.
+3. **The emission in `X`.** Removed by decision 27: `X` has no emission term.
+4. **The headroom `h`** has one rao for rounding and no swap fee (decision 28). The dumped pool holds `max(X − (A + α_lift), R_after)` alpha, and its TAO follows from the pool after the lift by the pool's invariant. If that pool holds no more TAO than `I_max`, no alpha covers the lift and the open is refused with `CoverageNotMet`.
 5. **`dump_cover_bps`** has the bounds 0 to 100,000. Zero turns off the whole check, the headroom with it. A long then opens with any collateral, even none.
 6. **Decisions 16 and 18 have no use left.** Decision 19 asked to keep the split-proof value and the lower-price value only where `sale(A)` is still used at an open. Nothing at an open uses it now. The utilisation `u` is not computed at an open: it is read at each accrual, on the live pool (decision 13 kept the rates as they were, and decision 18 kept charges on the live pool). So both valuations are removed. `LongCollateralTotal` stays for the split of the pot.
 7. **`quote_open_long`** reports the lifted alpha and the alpha the cover asks for (the largest `u64` if no alpha covers the lift). The open needs `A + α_lift` to reach it.
 8. **Default sizing.** `a*` is computed on the live pool with the lift still out (`sale` rounded down, `a*` rounded up so the simulated sale covers `D`). Then `α_lift` and `a*` are deposited together, and `L` is not returned.
-9. **Expiry and a last charge in the same block.** The expiry settles the accrued interest once from `A`, by a sale, and then defaults the long.
-10. **Deregistration payment (decisions 17 and 23).** The collateral gets the share `⌊(P + ΣL) × A / N⌋`, once, and is not also paid as stake. `ΣL` is `LongLiftTotal`, the lifted TAO of all the subnet's longs, read once before any long is settled. Interest is taken out of the share first and burned; no collateral is sold into the pool that is being dissolved. The rest, `V`, is split: `min(D, V)` is deducted, the holder gets the rest. Unpaid interest in this settlement is part of `D`, as before. No new TAO is minted.
+9. **Expiry and a last charge in the same block.** The expiry settles the accrued interest once from `A`, by a sale, and then defaults the long. Decision 29 says that a check-up closes an expired position if it can, and charges the top rate if it cannot. For a long, the expiry queue ends every expired long by this default, in the block of its expiry or as soon as the budget allows, so a check-up does not see an expired long.
+10. **Deregistration payment (decisions 17 and 23).** The collateral gets the share `⌊(P + ΣL) × A / N⌋`, once, and is not also paid as stake. `ΣL` is `LongLiftTotal`, the lifted TAO of all the subnet's longs, read once before any long is settled. No interest is charged (decision 31). The share is split: `min(L, share)` is deducted, the holder gets the rest. No new TAO is minted.
 11. **The debt deducted at deregistration stays with the stakers (decisions 22 and 23).** No TAO moves for it: the holder has had the lifted TAO since the open. The share counts the lifted TAO as if it were in the pot, and the deduction takes the long's own lift out again. The cleanup's walk then splits what is left of the pot over the alpha it counted. The long's own collateral is not in that count. The alpha that is no stake gets its usual share.
-12. **When the settlement runs (decision 22).** The share of a long needs the alpha the pot is split over. Mainnet's cleanup counts it in a walk of several blocks. So the cleanup calls lending when that count is done, before it pays any of the pot, and passes the count. Lending does no walk of its own. Between the dissolution flag and the call, the positions stay open and accrue interest; nothing can be opened or closed.
+12. **When the settlement runs (decision 22).** The share of a long needs the alpha the pot is split over. Mainnet's cleanup counts it in a walk of several blocks. So the cleanup calls lending when that count is done, before it pays any of the pot, and passes the count. Lending does no walk of its own. Between the dissolution flag and the call, the positions stay open; nothing can be opened or closed, and the interest of those blocks is never charged (decision 31).
 13. **The holder of a long is paid by the settlement call, in TAO.** The decision allowed the other way: put the collateral back on the holder's stake and let the walk pay it. That way has no place to deduct the debt: the walk pays the whole share blocks later, and lending keeps no state until then. Paying the holder `max(0, share − D)` in the call gives the same share and deducts the debt exactly.
 14. **The weight of the settlement is charged in full (decision 20).** `settlement_batch_size` and its hard maximum are removed. The weight is a line in the positions of the subnet, and the cleanup records all of it for the block that runs the call.
 15. **`A` is unstaked from a hotkey the caller names**, and refunds of `A` go back to that same hotkey's stake.
 16. **`α_lift = ⌊L × R / T⌋`.** Integer rounding can move the price by at most 1 rao of alpha at open.
-17. **Close does not take a slippage bound.** The interest sale of a close has no price bound, as for every interest sale. The rest of a close is not a swap: it returns the stored lift amounts and takes `L` from the holder's free balance.
+17. **Close does not take a slippage bound.** The interest sale of a close has no price bound and no swap fee, as for every interest sale. The rest of a close is not a swap: it returns the stored lift amounts and takes `L` from the holder's free balance.
 18. **Utilisation is read at each accrual**, not for every block. The base rate and the cap of every block count in full. See section 7.
-19. **A close that the collateral cannot pay is refused** (`CloseInsolvent`) and changes nothing. The next scheduled charge defaults that long. A close never defaults a position, as for shorts.
-20. **The fee of an interest sale that cannot reach the block author goes into the pool (decision 21).** The other choices were to waive dust interest or to size the sale up. Both change what the holder pays or what is burned. This one changes neither: the interest is burned to the rao, and only the author's dust goes to the pool.
-21. **A sale the pool does not take, although `A` can pay, is not a default.** A scheduled charge leaves the interest accrued for the next charge. A close is refused. An expiry counts the interest as unpaid in `D`. No cause is known since point 20; the rule is kept so that these paths cannot fail.
+19. **A close that the collateral cannot pay.** Removed by decision 25: a close of a long is never refused for its interest, and `CloseInsolvent` is not an error of a long. A close never defaults a position, as for shorts.
+20. **The fee of an interest sale.** Removed by decision 28: an interest sale pays no swap fee.
+21. **A sale the pool does not take.** Replaced by decision 25: the alpha of the sale goes into the pool all the same, and the interest counts as paid. Nothing stays accrued, a close is not refused, and an expiry counts no unpaid interest.
 22. **Locked or bonded stake is not collateral.** Stake that a conviction lock or a miner collateral holds cannot leave, as for an unstake (`InsufficientStake`).
 23. **The lifted alpha and the collateral are on the pallet's books**, counted in the alpha outside the pool. They are no account's stake and earn no emission.
-24. **Interest at deregistration** is taken from the long's share of the pot and burned. `D` is the lifted TAO plus any interest the share could not pay.
+24. **Interest at deregistration.** Removed by decision 31: the settlement charges no interest. `D` is the lifted TAO.
 25. **`α_lift` at deregistration** is not in the denominator of the split and gets no share. Putting it in would lower every staker's payout for alpha that nobody is paid for.
 26. **`LongSettledOnDissolution.price`** is the TAO one alpha got in the split, `(P + ΣL) / N`.
 27. **The payments are never more than the pot (decision 23 did not state this).** The shares count the lifted TAO, and that TAO is not in the pot. When the share of every long covers its debt, the payments add up to at most the longs' part of the pot. When the share of one long is far below its debt, the payments of the other longs can add up to more than the pot holds. The settlement pays each long at most what the pot still holds, in the order it reads the longs, so nothing can fail. A later long then gets less than its share less its debt, and the stakers get nothing. The other choice is to scale every payment down by the same factor, which needs a second pass over the longs.
