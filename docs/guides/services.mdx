@@ -222,16 +222,16 @@ request the balance cannot cover gets HTTP 402 with
 ### API keys
 
 The optional `keys` URL has no query or fragment and resolves against the
-services document when relative. Key endpoints and tool gateways use HTTPS,
-or HTTP on local development loopback. The customer signs each request with their hotkey
-and the publisher's hotkey as receiver. Use the signature to authorize that
+services document when relative. It uses HTTPS, or HTTP on local development
+loopback. The customer signs each request with their hotkey and the
+publisher's hotkey as receiver. Use the signature to authorize that
 customer's keys. Serve these routes directly with `Cache-Control: no-store`
 and require a signature even when a bearer key is supplied.
 
 | Request | Success |
 | --- | --- |
-| `POST <keys>` with no body or a JSON object such as `{"name":"claude-code","expires_at":"2026-12-10T00:00:00Z"}` | `201` with `{"key_id":"k1","api_key":"…","name":"claude-code","expires_at":"2026-12-10T00:00:00Z"}` |
-| `GET <keys>` | `200` with `{"keys":[{"key_id":"k1","name":"claude-code","created_at":"2026-12-03T00:00:00Z","expires_at":"2026-12-10T00:00:00Z"}]}` |
+| `POST <keys>` with no body or a JSON object such as `{"name":"my-app","expires_at":"2026-12-10T00:00:00Z"}` | `201` with `{"key_id":"k1","api_key":"…","name":"my-app","expires_at":"2026-12-10T00:00:00Z"}` |
+| `GET <keys>` | `200` with `{"keys":[{"key_id":"k1","name":"my-app","created_at":"2026-12-03T00:00:00Z","expires_at":"2026-12-10T00:00:00Z"}]}` |
 | `DELETE <keys>/{key_id}` | `204` with an empty body. The key stops authenticating within 60 seconds. |
 
 Each creation issues a distinct key. Its ID is a nonempty URL path segment of
@@ -276,7 +276,7 @@ btcli service balance --netuid 1 -H HOTKEY
 For a service that advertises API keys, use the signing hotkey with:
 
 ```bash
-btcli service key create --netuid 1 --name claude-code --expires 7d
+btcli service key create --netuid 1 --name my-app --expires 7d
 btcli service key list --netuid 1
 btcli service key revoke --netuid 1 KEY_ID
 btcli service key rotate --netuid 1 KEY_ID
@@ -292,17 +292,12 @@ With `--json`, create and rotate print the issued key record, list prints the
 documented metadata, and revoke has empty stdout. Key commands reject
 `--dry-run` before signing or sending anything.
 
-`create --for claude-code` exports `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`
-for a Messages route. `create --for openai` exports `OPENAI_BASE_URL` and
-`OPENAI_API_KEY` for Chat Completions. The publisher's complete set of OpenAPI
-specs must identify one compatible destination for the tool. Choose these
-shell exports or `--json`. The Claude Code snippet clears inherited Anthropic
-API keys and custom headers. Use a Claude Code configuration free of separate
-credentials or headers for another service.
+Configure your client with the service's documented API base URL and use
+the issued key as its Bearer credential.
 
 If a provider returns an expiry outside the requested `--expires` lifetime or
 ignores it, create exits with an error and reports the key ID for revocation.
-Ordinary and JSON output still carry the record. Shell setup is withheld.
+Ordinary and JSON output still carry the record.
 
 An operation's inputs follow it as flags (`max_tokens` is `--max-tokens`), or
 all at once as a JSON object with `--inputs '{"max_tokens": 5}'`, which also
@@ -363,10 +358,6 @@ response = await service.call(
     "createChatCompletion", {"model": "m", "messages": messages}, signer=signer
 )
 balance = await service.balance(signer=signer)
-# For a service that offers API keys
-issued = await service.keys.create(signer=signer, name="agent")
-keys = await service.keys.list(signer=signer)
-await service.keys.revoke(issued["key_id"], signer=signer)
 tools = service.tools()  # [{"name", "description", "input_schema"}], for an agent
 auth = {op.tool_name: op.auth for op in service.operations.values()}
 ```
@@ -381,6 +372,15 @@ operation before it is sent, the names of its inputs, the required ones, and
 their types and choices, and the service checks the rest. A `ServiceError` has
 the same `code` as above, and `response.raise_for_status()` makes one of an
 HTTP error.
+
+The SDK loads the services document directly for key management.
+
+```python
+service = await bt.services.load_document(client, netuid=1)
+issued = await service.keys.create(signer=signer, name="my-app")
+keys = await service.keys.list(signer=signer)
+await service.keys.revoke(issued["key_id"], signer=signer)
+```
 
 btcli reads which url each hotkey published, and the subnet's owner, from the
 chain on every run.

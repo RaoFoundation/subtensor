@@ -681,19 +681,6 @@ class Service(ServiceDocument):
     tags: Mapping[str, str] = field(default_factory=dict, repr=False)
     skipped: tuple[Skipped, ...] = field(default=(), repr=False)
     spec_urls: tuple[str, ...] = field(default=(), repr=False)  # every spec it offers from
-    _gateways: Optional[Mapping[str, set[str]]] = field(default=None, repr=False, compare=False)
-
-    def _gateway_url(self, target: str) -> str:
-        """The base URL for a tool using an API key from this service."""
-        if self._gateways is None:
-            raise ServiceError("could not read all of the service's OpenAPI operations")
-        urls = self._gateways.get(target, ())
-        if len(urls) == 1:
-            return next(iter(urls))
-        detail = "more than one" if urls else "no"
-        raise ServiceError(
-            f"{self.name} has {detail} bearer base URL for {target}", code="invalid_argument"
-        )
 
     def operation(self, name: str) -> Operation:
         """An operation by its id, its command name (``rent-by-spec``) or its tool name."""
@@ -1116,8 +1103,6 @@ def _service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool
     skipped: list[Skipped] = []
     tags: dict[str, str] = {}
     loaded: list[str] = []
-    endpoint = metadata._keys_endpoint
-    gateways: Optional[dict[str, set[str]]] = {} if isinstance(endpoint, str) and endpoint else None
     remaining_bytes = MAX_SPEC_BYTES
     nodes = [MAX_YAML_NODES]
     deadline = time.monotonic() + TIMEOUT
@@ -1137,15 +1122,12 @@ def _service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool
             remaining_bytes -= len(response.content)
             spec = _Spec(_json_object(response, spec_url, "the OpenAPI spec", nodes))
             spec_url = response.url or spec_url
-            skipped.extend(_operations(spec, spec_url, local, operations, gateways))
-            if spec.budget[0] < 0:
-                gateways = None
+            skipped.extend(_operations(spec, spec_url, local, operations))
         except (ServiceError, ValueError) as error:
             if len(named) == 1:
                 raise
             failure = failure or error
             skipped.append(Skipped("", _line(spec_url), "", _line(str(error))))
-            gateways = None
             continue
         loaded.append(spec_url)
         for tag in _list(spec.get("tags")):
@@ -1163,7 +1145,6 @@ def _service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool
         tags=tags,
         skipped=tuple(skipped),
         spec_urls=tuple(loaded),
-        _gateways=gateways,
     )
 
 
@@ -1283,11 +1264,7 @@ class _Spent(Exception):
 
 
 def _operations(
-    spec: _Spec,
-    spec_url: str,
-    local: bool,
-    operations: dict[str, Operation],
-    gateways: Optional[dict[str, set[str]]] = None,
+    spec: _Spec, spec_url: str, local: bool, operations: dict[str, Operation]
 ) -> list[Skipped]:
     """Add the operations of ``spec`` to ``operations``, by names and tool names of
     their own among them, and return those it does not offer, and why. Reading ends
@@ -1319,21 +1296,12 @@ def _operations(
         # it is, "" when it is none, and whether only another credential meets it.
         headers: dict[str, str] = {}
         others: set[str] = set()
-        bearer: set[str] = set()
         for name, scheme in schemes.items() if isinstance(schemes, dict) else []:
             scheme = _deref(spec, scheme, budget)
             headers[name] = _btauth_header(scheme)
             kind = _get(scheme, "type")
             if isinstance(kind, str) and kind in _FOREIGN_SCHEMES and not headers[name]:
                 others.add(name)
-            if gateways is not None and kind == "http":
-                protocol = _get(scheme, "scheme")
-                if (
-                    isinstance(protocol, str)
-                    and len(protocol) == 6
-                    and protocol.lower() == "bearer"
-                ):
-                    bearer.add(name)
 
         def btauth(requirement: Any) -> bool:
             """A requirement of btauth/1 headers alone, in one scheme or split over several."""
@@ -1393,17 +1361,6 @@ def _operations(
                     api_url = _checked_url(
                         _server(spec_url, budget, op, item, spec), "the API", local
                     )
-                    if gateways is not None and bearer and method == "post":
-                        gateway = _gateway_base(api_url, path)
-                        if gateway is not None and any(
-                            isinstance(r, dict)
-                            and len(r) == 1
-                            and not bearer.isdisjoint(r)
-                            and next(iter(r.values())) == []
-                            for r in _list(op.get("security", root_security))
-                        ):
-                            tool, base = gateway
-                            gateways.setdefault(tool, set()).add(base)
                     inputs, body_input, body_type, body_kind = _inputs(
                         spec,
                         itertools.chain(_list(item.get("parameters")), _list(op.get("parameters"))),
@@ -1490,27 +1447,6 @@ def _btauth_header(scheme: Any) -> str:
         name = str(scheme.get("name", "")).lower()
         return name if name in _BTAUTH_HEADERS else ""
     return ""
-
-
-def _gateway_base(server: str, path: str) -> Optional[tuple[str, str]]:
-    if not path.endswith(("/messages", "/chat/completions")):
-        return None
-    if re.search(r"[^!-~]|[?#\\{}]", server + path):
-        return None
-    split = urllib.parse.urlsplit(server)
-    if split.scheme != "https" and not _is_local(server):
-        return None
-    endpoint = split.path.rstrip("/") + path
-    host = split.hostname or ""
-    host = f"[{host}]" if ":" in host else host
-    port = split.port
-    if port is not None and port != (443 if split.scheme == "https" else 80):
-        host = f"{host}:{port}"
-    for tool, suffix in (("claude-code", "/v1/messages"), ("openai", "/chat/completions")):
-        if endpoint.endswith(suffix):
-            base = split._replace(netloc=host, path=endpoint[: -len(suffix)])
-            return tool, urllib.parse.urlunsplit(base)
-    return None
 
 
 def _server(spec_url: str, budget: list, *nodes: Any) -> str:

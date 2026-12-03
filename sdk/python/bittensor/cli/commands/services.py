@@ -23,7 +23,6 @@ import threading
 import unicodedata
 import urllib.parse
 from datetime import datetime, timedelta, timezone
-from enum import Enum
 from pathlib import Path
 from typing import IO, Any, Awaitable, Callable, NoReturn, Optional, TypeVar
 
@@ -719,11 +718,6 @@ def balance(
             _render(app_ctx.output, f"balance at {_line(service.name)} on netuid {netuid}", record)
 
 
-class _KeyTool(str, Enum):
-    CLAUDE_CODE = "claude-code"
-    OPENAI = "openai"
-
-
 @key_app.command("create", help="Create an API key. Its secret is shown once.")
 @with_globals
 def key_create(
@@ -734,20 +728,10 @@ def key_create(
     expires: Optional[str] = typer.Option(
         None, "--expires", help="Lifetime, for example 1h30m or 7d."
     ),
-    tool: Optional[_KeyTool] = typer.Option(
-        None, "--for", help="Print shell exports for this tool."
-    ),
 ):
     app_ctx = ctx_of(ctx)
-    if tool is not None and app_ctx.output.json_mode:
-        _usage(app_ctx, "choose --for for shell setup or --json for the key record")
     lifetime = _key_lifetime(app_ctx, expires)
-    service, keys = _key_service(app_ctx, netuid, service_hotkey, spec=tool is not None)
-    gateway = None
-    if tool is not None:
-        assert isinstance(service, services.Service)
-        with _rendering(app_ctx):
-            gateway = tool, service._gateway_url(tool.value)
+    service, keys = _key_service(app_ctx, netuid, service_hotkey)
 
     async def create(signer):
         try:
@@ -761,8 +745,7 @@ def key_create(
         if expiry is not None:
             actual = services._key_time(record["expires_at"])
             if actual is None or not datetime.now(timezone.utc) < actual <= expiry:
-                if gateway is None:
-                    _show_key(app_ctx, record)
+                _show_key(app_ctx, record)
                 raise services.ServiceError(
                     f"API key {record['key_id']} did not get a usable expiry within the requested "
                     "lifetime. Revoke it with `btcli service key revoke` before retrying",
@@ -772,7 +755,7 @@ def key_create(
 
     record = _key_signing(app_ctx, service, create, "creating an API key…")
     with _rendering(app_ctx):
-        _show_key(app_ctx, record, gateway=gateway)
+        _show_key(app_ctx, record)
 
 
 @key_app.command("list", help="List your hotkey's API keys.")
@@ -867,7 +850,6 @@ def _key_service(
     netuid: int,
     service_hotkey: Optional[str],
     *,
-    spec: bool = False,
     key_id: Optional[str] = None,
 ) -> tuple[services.ServiceDocument, services._ServiceKeys]:
     if app_ctx.dry_run:
@@ -875,8 +857,7 @@ def _key_service(
     if key_id is not None and not services._key_id(key_id):
         _usage(app_ctx, "invalid API key id")
     hotkey = _publisher_hotkey(app_ctx, service_hotkey)
-    load = services.load if spec else services.load_document
-    service = _attempt(app_ctx, lambda client: load(client, netuid, hotkey))
+    service = _attempt(app_ctx, lambda client: services.load_document(client, netuid, hotkey))
     with _rendering(app_ctx):
         keys = service.keys
         _ = keys._url
@@ -911,24 +892,10 @@ def _key_lifetime(app_ctx: AppContext, expires: Optional[str]) -> Optional[timed
     _usage(app_ctx, "--expires needs a positive duration, for example 30m, 1h30m or 7d")
 
 
-def _show_key(
-    app_ctx: AppContext, record: dict, *, gateway: Optional[tuple[_KeyTool, str]] = None
-) -> None:
+def _show_key(app_ctx: AppContext, record: dict) -> None:
     try:
         with pause_live_display():
-            if gateway is not None:
-                tool, base_url = gateway
-                if tool == _KeyTool.CLAUDE_CODE:
-                    prefix = "unset ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS\n"
-                    url, token = "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"
-                else:
-                    prefix = ""
-                    url, token = "OPENAI_BASE_URL", "OPENAI_API_KEY"
-                typer.echo(
-                    prefix + f"export {url}={shlex.quote(base_url)}\n"
-                    f"export {token}={shlex.quote(record['api_key'])}"
-                )
-            elif app_ctx.output.json_mode:
+            if app_ctx.output.json_mode:
                 typer.echo(json.dumps(record))
             else:
                 _render(app_ctx.output, "API key", record)
@@ -937,10 +904,6 @@ def _show_key(
             f"could not write API key {record['key_id']}. List or revoke it before retrying",
             code="output",
         ) from None
-    if gateway is not None:
-        app_ctx.output.message(
-            f"API key {record['key_id']} · expires {record['expires_at'] or 'never'}"
-        )
 
 
 Explain = Callable[[services.ServiceError], Optional[str]]

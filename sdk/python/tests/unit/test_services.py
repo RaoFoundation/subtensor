@@ -2226,31 +2226,10 @@ class TestKeys:
             asyncio.run(load().keys.create(signer=key))
         assert value["api_key"] not in str(error.value)
 
-    def test_gateway_needs_complete_specs_and_an_explicit_bearer_alternative(self, web):
+    def test_a_bearer_alternative_keeps_hotkey_access(self, web):
         web.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        alternate = "https://svc.example/other.json"
-        web.pages[DOC_URL]["services"].append({"type": "openapi", "endpoint": alternate})
-        primary = web.pages[SPEC_URL]
-        primary["servers"] = [{"url": "https://INFERENCE.example:443"}]
-        path = "/tenant/v1/messages"
-        primary["paths"][path] = {"post": {"security": [{"btauth": []}, {"key": []}]}}
-        service = load()
-        assert service.operation(f"POST {path}").auth == "hotkey"
-        with pytest.raises(ServiceError, match="could not read all"):
-            service._gateway_url("claude-code")
-
-        web.pages[alternate] = spec(
-            servers=[{"url": "https://inference.example/tenant/v1"}],
-            paths={"/messages": {"post": {"security": [{"key": []}]}}},
-        )
-        assert load()._gateway_url("claude-code") == "https://inference.example/tenant"
-        primary["paths"][path]["post"]["security"] = None
-        primary["security"] = [{"key": []}]
-        web.pages[alternate]["servers"][0]["url"] = "https://another.example/tenant/v1"
-        assert load()._gateway_url("claude-code") == "https://another.example/tenant"
-        web.pages[alternate]["paths"]["/messages"]["post"]["security"] = [{"key": None}]
-        with pytest.raises(ServiceError, match="no bearer base URL"):
-            load()._gateway_url("claude-code")
+        web.pages[SPEC_URL]["paths"]["/jobs"]["post"]["security"] = [{"btauth": []}, {"key": []}]
+        assert load().operation("createJob").auth == "hotkey"
 
 
 class TestTransport:
@@ -2543,71 +2522,53 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert json.loads(cli.sent[-1][3]) == {"expires_at": "2099-01-01T00:00:31.500000Z"}
 
-    @pytest.mark.parametrize(
-        ("tool", "path", "endpoint", "url_var", "key_var"),
-        [
-            (
-                "claude-code",
-                "/v1/messages",
-                "/gateway",
-                "ANTHROPIC_BASE_URL",
-                "ANTHROPIC_AUTH_TOKEN",
-            ),
-            ("openai", "/chat/completions", "/gateway", "OPENAI_BASE_URL", "OPENAI_API_KEY"),
-        ],
-    )
-    def test_key_tool_uses_the_bearer_operations_server(
-        self, cli, tool, path, endpoint, url_var, key_var
-    ):
+    def test_key_commands_only_need_the_services_document(self, cli):
         cli.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        cli.pages[SPEC_URL]["paths"][path] = {
-            "servers": [{"url": "https://unused.example"}],
-            "post": {
-                "servers": [{"url": "https://inference.example" + endpoint}],
-                "security": [{"key": []}],
-            },
-        }
-        cli.pages[KEYS_URL] = lambda _: Response(
-            201, {}, json.dumps({**ISSUED_KEY, **json.loads(cli.sent[-1][3])}).encode()
+        cli.pages[SPEC_URL] = None
+        replacement = {**ISSUED_KEY, "key_id": "key.2", "api_key": "replacement-token"}
+        issued = iter((ISSUED_KEY, replacement))
+        metadata = {k: v for k, v in ISSUED_KEY.items() if k != "api_key"}
+        listing = {"keys": [{**metadata, "created_at": "2026-12-03T00:00:00Z"}]}
+        cli.pages[KEYS_URL] = lambda _: (
+            Response(201, {}, json.dumps(next(issued)).encode())
+            if cli.sent[-1][0] == "POST"
+            else listing
         )
-        args = ("service", "key", "create", "--netuid", "1", "--for", tool, "--expires", "7d")
-        result = invoke(*args, "--dry-run")
-        assert result.exit_code == 2
-        assert invoke("--json", *args).exit_code == 2
-        assert not cli.sent
-        result = invoke(*args)
-        assert result.exit_code == 0, result.output
-        prefix = (
-            ["unset ANTHROPIC_API_KEY ANTHROPIC_CUSTOM_HEADERS"] if tool == "claude-code" else []
-        )
-        assert result.stdout.splitlines() == [
-            *prefix,
-            f"export {url_var}=https://inference.example{endpoint}",
-            f"export {key_var}=example-token",
+        cli.pages[KEYS_URL + "/key.1"] = Response(204, {}, b"")
+        cli.pages[KEYS_URL + "/key.2"] = Response(204, {}, b"")
+        commands = [
+            ("create", (), ISSUED_KEY),
+            ("list", (), listing),
+            ("rotate", ("key.1",), replacement),
+            ("revoke", ("key.2",), None),
         ]
-        assert "expires " in result.stderr
-        sent = [req for req in cli.sent if req[1] == KEYS_URL]
-        assert len(sent) == 1 and json.loads(sent[0][3])["expires_at"].endswith("Z")
+        for verb, args, _ in commands:
+            result = invoke("--json", "--dry-run", "service", "key", verb, "--netuid", "1", *args)
+            assert result.exit_code == 2 and not cli.sent, result.output
+            assert "--dry-run cannot be used" in result.stderr
+        for verb, args, expected in commands:
+            result = invoke("--json", "service", "key", verb, "--netuid", "1", *args)
+            assert result.exit_code == 0, result.output
+            assert (json.loads(result.stdout) if result.stdout else None) == expected
+        assert [(method, url) for method, url, _, _ in cli.sent if url != DOC_URL] == [
+            ("POST", KEYS_URL),
+            ("GET", KEYS_URL),
+            ("GET", KEYS_URL),
+            ("POST", KEYS_URL),
+            ("DELETE", KEYS_URL + "/key.1"),
+            ("DELETE", KEYS_URL + "/key.2"),
+        ]
 
-        # In OpenAPI, schemes within one requirement are required together.
-        cli.pages[SPEC_URL]["paths"][path]["post"]["security"] = [{"key": [], "btauth": []}]
-        result = invoke(*args)
-        assert result.exit_code == 2 and "no bearer base URL" in result.stderr
-        assert len([req for req in cli.sent if req[1] == KEYS_URL]) == 1
-
-    def test_key_create_with_ignored_expiry_reports_the_id_without_shell_output(self, cli):
+    def test_key_create_with_ignored_expiry_reports_the_id(self, cli):
         cli.pages[DOC_URL]["payments"][0]["keys"] = KEYS_URL
-        cli.pages[SPEC_URL]["paths"]["/chat/completions"] = {"post": {"security": [{"key": []}]}}
         cli.pages[KEYS_URL] = Response(201, {}, json.dumps(ISSUED_KEY).encode())
         args = ("service", "key", "create", "--netuid", "1", "--expires", "1h")
-        shell = invoke(*args, "--for", "openai")
-        assert shell.exit_code == 1 and shell.stdout == ""
-        assert ISSUED_KEY["key_id"] in shell.stderr
-        assert ISSUED_KEY["api_key"] not in shell.stderr
         result = invoke("--json", *args)
         assert result.exit_code == 1
         assert json.loads(result.stdout) == ISSUED_KEY
         assert json.loads(result.stderr)["code"] == "expiry"
+        assert ISSUED_KEY["key_id"] in result.stderr
+        assert ISSUED_KEY["api_key"] not in result.stderr
 
     @pytest.mark.parametrize(
         ("expiry", "replacement_expiry", "revoke_status"),
