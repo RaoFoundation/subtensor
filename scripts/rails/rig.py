@@ -13,18 +13,14 @@ import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable
 
-from eth_abi import decode as abi_decode
-from eth_abi import encode as abi_encode
-from eth_account import Account
-from eth_utils import keccak
+from spoke import LIMIT_FIELDS, calldata, send
+from spoke import Spoke as SpokeContracts
 
 import bittensor as bt
-from bittensor import rails
 from bittensor.evm.addresses import h160_to_ss58, pubkey_to_ss58
 from bittensor.evm.rpc import EvmRpc
-from bittensor.evm.transactions import prepare_transaction, send_transaction
 from bittensor.keyfiles import Keypair
 
 REPO = Path(__file__).resolve().parents[2]
@@ -97,16 +93,6 @@ FIRST_LIMITS = {
     "basket_hourly": 2_000 * UNIT,
     "basket_cap": 25_000 * UNIT,
 }
-# The fields of the portal's `Wire.Limits`, in order. The portal has every limit of the
-# hub but the cap of a basket: it cannot value a basket's shares.
-LIMIT_FIELDS = (
-    "escrow_cap",
-    "per_message",
-    "chain_hourly",
-    "netuid_hourly",
-    "min_deposit",
-    "basket_hourly",
-)
 # The validator basket that the rig opens: its id, its name and its symbol.
 BASKET = 1
 BASKET_NAME = "Bittensor Validator Basket"
@@ -235,83 +221,14 @@ def manifest() -> dict:
     return load_json(MANIFEST)
 
 
-# ---------------------------------------------------------------- EVM calls
-
-
-def calldata(signature: str, types: list[str], values: list) -> str:
-    """The data of a call to the function `signature`."""
-    return "0x" + (keccak(text=signature)[:4] + abi_encode(types, values)).hex()
-
-
-def send(rpc: EvmRpc, key: str, to: str, data: str, value: int = 0) -> dict:
-    """Signs and sends a transaction, waits for it, and returns its receipt."""
-    account = Account.from_key(key)
-    preview = prepare_transaction(rpc, account.address, to, value_wei=value, data=data)
-    result = send_transaction(rpc, account, preview)
-    if not result.get("success"):
-        raise RuntimeError(f"transaction to {to} reverted: {result}")
-    return rpc.call("eth_getTransactionReceipt", [result["tx_hash"]])
-
-
 # ---------------------------------------------------------------- the spoke
 
 
-class Spoke:
-    """Anvil playing Base: the rails' contracts there, and a key to sign with."""
+class Spoke(SpokeContracts):
+    """Anvil playing Base: the rails' contracts there, and what only a local chain does."""
 
     def __init__(self, addresses: dict):
-        self.rpc = EvmRpc(SPOKE_RPC)
-        self.vault = addresses["vault"]
-        self.portal = addresses["portal"]
-        self.stable = addresses["stable"]
-        self.tao = addresses["tao"]
-
-    def call(self, to: str, signature: str, types: list[str], values: list) -> str:
-        return self.rpc.eth_call({"to": to, "data": calldata(signature, types, values)})
-
-    def send(self, key: str, to: str, data: str, value: int = 0) -> dict:
-        return send(self.rpc, key, to, data, value)
-
-    def next_order(self) -> int:
-        """The number the portal gives its next order."""
-        return rails.decode_uint(self.call(self.portal, "nextOrder()", [], []))
-
-    def order_slots(self) -> int:
-        """How many more orders the portal can take now."""
-        return rails.decode_uint(
-            self.rpc.eth_call({"to": self.portal, "data": rails.encode_order_slots()})
-        )
-
-    def order_limit(self) -> int:
-        """The portal takes the orders whose number is below this: the highest limit that
-        a message of the hub has brought it."""
-        return rails.decode_uint(
-            self.rpc.eth_call({"to": self.portal, "data": rails.encode_order_limit()})
-        )
-
-    def limits(self) -> dict:
-        """The limits that the portal applies to a deposit now: the hub's, under the
-        portal's ceiling. In dollars with 9 decimals."""
-        values = abi_decode(
-            ["uint64"] * len(LIMIT_FIELDS),
-            bytes.fromhex(self.call(self.portal, "limits()", [], [])[2:]),
-        )
-        return dict(zip(LIMIT_FIELDS, values))
-
-    def limits_version(self) -> int:
-        """The version of the hub's limits that the portal holds."""
-        return rails.decode_uint(self.call(self.portal, "limitsVersion()", [], []))
-
-    def deposit_bounds(self, destination: rails.Destination) -> tuple[int, int]:
-        """The least and the most of the stablecoin that a deposit for `destination` can
-        lock now, in the stablecoin's units."""
-        return rails.decode_deposit_bounds(
-            self.rpc.eth_call({"to": self.portal, "data": rails.encode_deposit_bounds(destination)})
-        )
-
-    def escrowed(self) -> int:
-        """The stablecoin in escrow at the portal, in the stablecoin's units."""
-        return rails.decode_uint(self.call(self.portal, "escrowed()", [], []))
+        super().__init__(addresses, SPOKE_RPC)
 
     def pass_time(self, seconds: int) -> None:
         """Moves the spoke's clock forward. The portal's hourly rates refill by the clock
@@ -319,112 +236,12 @@ class Spoke:
         self.rpc.call("evm_increaseTime", [hex(seconds)])
         self.rpc.call("evm_mine", [])
 
-    def native_balance(self, holder: str) -> int:
-        return int(self.rpc.call("eth_getBalance", [holder, "latest"]), 16)
-
-    def balance(self, token: str, holder: str) -> int:
-        return rails.decode_uint(
-            self.rpc.eth_call({"to": token, "data": rails.encode_balance_of(holder)})
-        )
-
-    def alpha_token(self, netuid: int) -> str:
-        return rails.decode_address(
-            self.rpc.eth_call({"to": self.portal, "data": rails.encode_alpha_token(netuid)})
-        )
-
-    def total_supply(self, token: str) -> int:
-        return rails.decode_uint(self.call(token, "totalSupply()", [], []))
-
-    def convert_to_assets(self, token: str, shares: int) -> int:
-        """The alpha that `shares` of an alpha token are worth at the rate the token knows."""
-        return rails.decode_uint(
-            self.call(token, "convertToAssets(uint256)", ["uint256"], [shares])
-        )
-
-    def symbol(self, token: str) -> str:
-        (symbol,) = abi_decode(["string"], bytes.fromhex(self.call(token, "symbol()", [], [])[2:]))
-        return symbol
-
-    def alpha_token_address(self, netuid: int) -> str:
-        """Where the portal creates the alpha token of `netuid`."""
-        return rails.decode_address(
-            self.call(self.portal, "alphaTokenAddress(uint16)", ["uint16"], [netuid])
-        )
-
-    def basket_token(self, basket: int) -> str:
-        """The token of the validator basket `basket`, or the zero address."""
-        return rails.decode_address(
-            self.rpc.eth_call({"to": self.portal, "data": rails.encode_basket_token(basket)})
-        )
-
-    def basket_token_address(self, basket: int) -> str:
-        """Where the portal creates the token of the validator basket `basket`."""
-        return rails.decode_address(
-            self.call(self.portal, "basketTokenAddress(uint16)", ["uint16"], [basket])
-        )
-
     def mint_stable(self, key: str, to: str, amount: int) -> None:
         self.send(
             key,
             self.stable,
             calldata("mint(address,uint256)", ["address", "uint256"], [to, amount]),
         )
-
-    def deposit(
-        self,
-        key: str,
-        amount: int,
-        destination: rails.Destination,
-        *,
-        min_out: int = 0,
-        deadline: Optional[int] = None,
-    ) -> int:
-        """Deposits `amount` of the stablecoin for `destination`. Returns the order's nonce."""
-        owner = Account.from_key(key).address
-        allowance = rails.decode_uint(
-            self.rpc.eth_call(
-                {"to": self.stable, "data": rails.encode_allowance(owner, self.vault)}
-            )
-        )
-        if allowance < amount:
-            self.send(key, self.stable, rails.encode_approve(self.vault, 2**256 - 1))
-        receipt = self.send(
-            key,
-            self.vault,
-            rails.encode_deposit(
-                amount, destination, min_out, deadline or int(time.time()) + 3_600
-            ),
-        )
-        nonce = rails.order_nonce(receipt, self.portal)
-        assert nonce is not None, "the deposit sent no order"
-        return nonce
-
-    def sell(
-        self,
-        key: str,
-        token: str,
-        amount: int,
-        destination: rails.Destination,
-        *,
-        min_out: int = 0,
-    ) -> int:
-        """Sells `amount` of a canonical token for `destination`. Returns the order's nonce."""
-        receipt = self.send(
-            key,
-            token,
-            rails.encode_sell(amount, destination, min_out, int(time.time()) + 3_600),
-        )
-        nonce = rails.order_nonce(receipt, self.portal)
-        assert nonce is not None, "the sale sent no order"
-        return nonce
-
-    def code(self, address: str) -> str:
-        return self.rpc.call("eth_getCode", [address, "latest"])
-
-    def answers(self, order: int) -> list[dict]:
-        """The portal's payments in answer to `order`."""
-        logs = self.rpc.call("eth_getLogs", [rails.credited_filter(self.portal, order, 0)])
-        return [answer for answer in map(rails.decode_credited, logs) if answer["answers_order"]]
 
 
 async def set_limits(chain: bt.Client, spoke: Spoke, wallet, limits: dict) -> int:
