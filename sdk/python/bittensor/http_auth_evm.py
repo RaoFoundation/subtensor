@@ -33,7 +33,7 @@ Server side::
         request_headers, raw_body,
         method="POST", path="/generate",
         self_hotkey_ss58=service_hotkey,
-        eth_call=eth_call,          # (chain_id, {"to", "data"}) -> "0x…"
+        eth_call=eth_call,          # (chain_id, {"to", "data", "gas"}) -> "0x…"
     )
     caller.payer        # "evm:8453:0x…", the account to debit
 
@@ -106,7 +106,14 @@ _AGGREGATE3 = keccak(text="aggregate3((address,bool,bytes)[])")[:4]
 # verifies too (EIP-2), so only the lower one is taken.
 _HALF_ORDER = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0
 
-#: ``(chain_id, {"to": address, "data": "0x…"}) -> "0x…"``: a read-only call on a chain.
+#: The most gas that one question to a wallet may use on the payer's chain. A request
+#: that nobody authenticated yet makes the service ask, so the work of one question has
+#: a bound. It is enough for a wallet with many owners, for a passkey that the wallet
+#: checks in its own code, and for the deployment of a wallet before the question.
+WALLET_CALL_GAS = 3_000_000
+
+#: ``(chain_id, {"to": address, "data": "0x…", "gas": "0x…"}) -> "0x…"``: a read-only
+#: call on a chain. Pass the three fields on as they are: ``gas`` bounds the call.
 EthCall = Callable[[int, dict], str]
 
 
@@ -257,14 +264,18 @@ def _recovers_to(address: str, message_hash: bytes, signature: bytes) -> bool:
 
 
 def _wallet_takes(
-    eth_call: EthCall, chain_id: int, address: str, message_hash: bytes, signature: bytes
+    eth_call: EthCall,
+    chain_id: int,
+    address: str,
+    message_hash: bytes,
+    signature: bytes,
+    call_gas: int,
 ) -> bool:
     """Whether the contract at ``address`` on ``chain_id`` says the signature is its own."""
     question = _IS_VALID_SIGNATURE + abi_encode(["bytes32", "bytes"], [message_hash, signature])
+    call = {"to": address, "data": "0x" + question.hex(), "gas": hex(call_gas)}
     try:
-        answer = bytes.fromhex(
-            eth_call(chain_id, {"to": address, "data": "0x" + question.hex()}).removeprefix("0x")
-        )
+        answer = bytes.fromhex(eth_call(chain_id, call).removeprefix("0x"))
     except Exception:
         # No contract there, or it refused: either way it did not take the signature.
         return False
@@ -278,6 +289,7 @@ def _undeployed_wallet_takes(
     message_hash: bytes,
     signature: bytes,
     multicall3: str,
+    call_gas: int,
 ) -> bool:
     """The same question for a wallet that may not be deployed yet (EIP-6492).
 
@@ -296,8 +308,9 @@ def _undeployed_wallet_takes(
     question = _IS_VALID_SIGNATURE + abi_encode(["bytes32", "bytes"], [message_hash, inner])
     calls = [(factory, True, deployment), (address, True, question)]
     data = _AGGREGATE3 + abi_encode(["(address,bool,bytes)[]"], [calls])
+    call = {"to": multicall3, "data": "0x" + data.hex(), "gas": hex(call_gas)}
     try:
-        raw = eth_call(chain_id, {"to": multicall3, "data": "0x" + data.hex()})
+        raw = eth_call(chain_id, call)
         (results,) = abi_decode(["(bool,bytes)[]"], bytes.fromhex(raw.removeprefix("0x")))
     except Exception:
         return False
@@ -315,6 +328,7 @@ def verify_signature(
     *,
     eth_call: Optional[EthCall] = None,
     multicall3: str = MULTICALL3,
+    call_gas: int = WALLET_CALL_GAS,
 ) -> Optional[str]:
     """Who vouches that ``signature`` over ``message_hash`` is that of ``address`` on
     ``chain_id``: ``"key"``, ``"wallet"``, or ``None`` if the signature is not the
@@ -331,7 +345,8 @@ def verify_signature(
     3. Any other signature is put to the contract at the address (ERC-1271).
 
     Steps 2 and 3 need ``eth_call``, a read of the payer's chain. Without it they
-    fail, and only keys verify.
+    fail, and only keys verify. Each asks the chain once, with ``call_gas`` as the gas
+    limit of the call: a wallet that needs more does not verify.
     """
     lowered = "0x" + bytes.fromhex(address.removeprefix("0x")).hex()
     if _recovers_to(lowered, message_hash, signature):
@@ -340,10 +355,10 @@ def verify_signature(
         return None
     if signature.endswith(_ERC6492_SUFFIX):
         taken = _undeployed_wallet_takes(
-            eth_call, chain_id, lowered, message_hash, signature, multicall3
+            eth_call, chain_id, lowered, message_hash, signature, multicall3, call_gas
         )
     else:
-        taken = _wallet_takes(eth_call, chain_id, lowered, message_hash, signature)
+        taken = _wallet_takes(eth_call, chain_id, lowered, message_hash, signature, call_gas)
     return "wallet" if taken else None
 
 
@@ -356,6 +371,7 @@ def verify(
     self_hotkey_ss58: str,
     eth_call: Optional[EthCall] = None,
     multicall3: str = MULTICALL3,
+    call_gas: int = WALLET_CALL_GAS,
     max_age: float = DEFAULT_MAX_AGE,
     allowed_skew: float = DEFAULT_ALLOWED_SKEW,
     nonce_store: Optional[NonceStore] = None,
@@ -378,6 +394,12 @@ def verify(
     ``eth_call`` reads the payer's chain: give it an endpoint that the service
     trusts, since the answer decides who the caller is. A wallet answers for its
     state now: an owner that the wallet removed no longer signs for it.
+
+    Anyone can send a request that makes the service ask the chain once: the
+    request needs no valid signature for that. ``call_gas`` bounds the work of that
+    one call. To bound how many there are, refuse a payer without credit before
+    this function is called (the payer is in the ``X-Bittensor-Payer`` header), and
+    limit the requests of one client.
 
     A valid signature says who the caller is, not that the caller has credit. Read
     the payer's total on Bittensor (``GammaSpentByPayer``) for that.
@@ -424,7 +446,13 @@ def verify(
         method=method, path=path, body=body, nonce_ns=nonce, payer=payer, receiver_ss58=receiver
     )
     signer = verify_signature(
-        chain_id, address, digest(payload), signature, eth_call=eth_call, multicall3=multicall3
+        chain_id,
+        address,
+        digest(payload),
+        signature,
+        eth_call=eth_call,
+        multicall3=multicall3,
+        call_gas=call_gas,
     )
     if signer is None:
         raise BadSignature("signature does not verify against the claimed payer")

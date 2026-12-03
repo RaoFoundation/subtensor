@@ -104,7 +104,9 @@ DESCRIPTIONS: dict[str, str] = {
     "InvalidRoute": (
         "The destination is the asset the payment is made with, the zero address, or one that "
         "cannot be paid for this way. An exit from Bittensor delivers the stablecoin, "
-        "canonical TAO or an alpha token on the spoke."
+        "canonical TAO, an alpha token or a basket token on the spoke. A validator basket is "
+        "bought with the stablecoin or TAO and sold for the stablecoin, TAO or tUSD: to trade "
+        "it for an alpha token, credits or another basket, sell it for TAO first."
     ),
     "Expired": (
         "The order's deadline passed before the hub could settle it, so it was refunded. "
@@ -302,5 +304,10 @@ DESCRIPTIONS: dict[str, str] = {
         "root lists the hotkey that holds the stake (`Rails.set_basket_weights`) and a "
         "rebalance puts that list in force. Orders are refunded in the meantime, and nothing "
         "is lost."
+    ),
+    "BasketAccountInUse": (
+        "The account that would stake for a basket with this id stakes somewhere already: "
+        "someone sent stake to it before the chain protected the hub's accounts. Every sale "
+        "of the basket would read that stake. Open the basket under another id."
     ),
 }

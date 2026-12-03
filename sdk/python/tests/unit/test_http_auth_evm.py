@@ -270,6 +270,18 @@ def test_a_contract_wallet_is_asked_on_the_payers_chain():
     data = bytes.fromhex(call["data"][2:])
     assert data[:4] == IS_VALID_SIGNATURE
     assert abi_decode(["bytes32", "bytes"], data[4:]) == (wallet_digest(), signature)
+    # The question has a bound on its work: a request that nobody authenticated yet
+    # makes the service ask it.
+    assert set(call) == {"to", "data", "gas"}
+    assert call["gas"] == hex(http_auth_evm.WALLET_CALL_GAS) == "0x2dc6c0"
+
+
+def test_the_service_sets_the_most_gas_that_a_question_uses():
+    chain = Chain(lambda chain_id, call: MAGIC)
+    verify(wallet_headers(b"\x01" * 97), eth_call=chain, call_gas=250_000)
+    chain.answer = multicall([(True, b""), (True, MAGIC)])
+    verify(wallet_headers(wrapped(b"\x02" * 65)), eth_call=chain, call_gas=250_000)
+    assert [call["gas"] for _, call in chain.asked] == [hex(250_000)] * 2
 
 
 @pytest.mark.parametrize(
@@ -334,6 +346,7 @@ def test_a_wallet_that_is_not_deployed_is_deployed_and_asked_in_one_read():
     ((asked_chain, call),) = chain.asked
     assert asked_chain == BASE
     assert call["to"] == http_auth_evm.MULTICALL3
+    assert call["gas"] == hex(http_auth_evm.WALLET_CALL_GAS)
     data = bytes.fromhex(call["data"][2:])
     assert data[:4] == AGGREGATE3
     ((deploy, ask),) = abi_decode(["(address,bool,bytes)[]"], data[4:])
