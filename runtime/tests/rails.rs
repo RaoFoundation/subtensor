@@ -880,6 +880,29 @@ fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() 
     });
 }
 
+/// A claim of the staking pallet does not sell a staker's part of a subnet position that
+/// is worth less than the pallet's dust floor, and the staker gets nothing for that part.
+/// A basket's part of each of a validator's subnet positions is above that floor only
+/// when its claim is large. So the least that a harvest must bring is a thousand times
+/// the floor: a part of a position is then sold if the position is a thousandth of the
+/// validator's fund or more. It is also above the least claim that the staking pallet
+/// carries out at all.
+#[test]
+fn the_least_harvest_is_far_above_what_a_claim_leaves_unsold() {
+    rails_ext().execute_with(|| {
+        let least: u64 = <Runtime as pallet_rails::Config>::MinHarvest::get().into();
+        let dust = pallet_subtensor::BasketClaimSliceDustTao::<Runtime>::get();
+        assert!(dust > 0);
+        assert!(least >= 1_000 * dust, "{least} against a floor of {dust}");
+        let threshold: u64 = pallet_subtensor::RootClaimableThreshold::<Runtime>::get(NetUid::ROOT)
+            .saturating_to_num();
+        assert!(
+            least > threshold,
+            "{least} against a least claim of {threshold}"
+        );
+    });
+}
+
 /// A call that declares more weight than one extrinsic may have never enters a block. The
 /// calls of a basket declare what their unstakes read of the list of the hotkeys that the
 /// basket's account stakes at, and a harvest declares the claim of the staking pallet on
