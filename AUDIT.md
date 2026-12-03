@@ -972,8 +972,9 @@ reported, and tells the vault to release only what it burned. Checked end to end
     now. If governance sets it, the stake at a validator cannot leave for that many
     blocks after the last stake, unstake or claim there. A sale or a rebalance of a
     basket then fails, and a sale is refunded. Anyone could keep a basket inside the
-    hold with small gifts of stake. A basket needs an exemption, or a queue of
-    unstakes, before that value is set.
+    hold with small gifts of stake. A harvest at a validator that left the list fails
+    too: its claim stakes there, and its unstake follows in the same step. A basket
+    needs an exemption, or a queue of unstakes, before that value is set.
 51. **A validator that swaps its hotkey stops its baskets.** See I63. The basket takes
     no order for at least the 48 hours of the weight delay. The validators of a
     basket are few and root chooses them. A validator at which the basket has less
