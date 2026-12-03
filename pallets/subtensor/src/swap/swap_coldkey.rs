@@ -11,7 +11,7 @@ use crate::weights::WeightInfo;
 use sp_core::Get;
 use sp_runtime::{Saturating, traits::Hash};
 use sp_std::collections::btree_set::BTreeSet;
-use subtensor_runtime_common::TaoBalance;
+use subtensor_runtime_common::{TaoBalance, rails::is_hub_account};
 
 #[derive(Clone, Copy, Decode, Default, Encode, MaxEncodedLen)]
 pub(crate) struct ColdkeySwapAnnouncementPolicy {
@@ -733,6 +733,15 @@ impl<T: Config> Pallet<T> {
         let precheck = || Self::coldkey_swap_failed_weight(None, false);
         if !T::HotkeyOwnerPolicy::allows_coldkey_swap(old_coldkey, new_coldkey) {
             return Err((precheck(), Error::<T>::HotkeyOwnerPolicyViolation));
+        }
+        // An account of the hub of the rails has no key. A swap into it would hand it the
+        // source's hotkeys, stake, subnets and leases, and nobody could ever act on them.
+        // What those hotkeys and subnets earn is staked for their owner with no check, so
+        // it would add hotkeys to the list that every unstake of a vault reads
+        // (`account_rejects_staking_hotkey_growth`). The check of the list further down
+        // sees only the hotkeys that the source stakes at, not those that it owns.
+        if is_hub_account(new_coldkey) {
+            return Err((precheck(), Error::<T>::CannotUseSystemAccount));
         }
         // Reservation lookup (maps + TTL) charged on every admission path.
         let reservation_weight = T::DbWeight::get().reads(3);

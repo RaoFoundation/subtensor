@@ -1,8 +1,8 @@
 #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
 
-use frame_support::{assert_noop, assert_ok, weights::Weight};
+use frame_support::{assert_err, assert_noop, assert_ok, weights::Weight};
 use sp_core::{H160, U256};
-use sp_runtime::traits::AccountIdConversion;
+use sp_runtime::traits::{AccountIdConversion, Hash};
 use subtensor_runtime_common::{
     AlphaBalance, NetUid, TaoBalance, Token,
     rails::{BridgedPayment, HUB_PALLET_ID, OriginChain, Payer, RailsStaking, SubnetStatus},
@@ -502,6 +502,93 @@ fn no_other_account_adds_a_staking_hotkey_to_an_account_of_the_hub() {
             Err(Error::<Test>::AccountRejectsStakingHotkeyGrowth.into())
         );
         assert_eq!(StakingHotkeys::<Test>::get(hub), vec![validator]);
+    });
+}
+
+/// A swap of a coldkey gives the destination all that the source has: its stake, and
+/// also the hotkeys and subnets that it owns. What those earn is staked for their owner
+/// with no check. So no coldkey is swapped into an account of the hub, by any of the
+/// three ways to swap.
+#[test]
+fn no_coldkey_is_swapped_into_an_account_of_the_hub() {
+    new_test_ext(1).execute_with(|| {
+        let hub = basket_account(7);
+        // The source owns a hotkey and stakes nowhere, as after it unstaked all that it
+        // had there: the check of the destination's list of staking hotkeys finds
+        // nothing to refuse.
+        let source = U256::from(8_400);
+        let owned = U256::from(8_401);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &source, &owned
+        ));
+        StakingHotkeys::<Test>::remove(source);
+        let cost = SubtensorModule::get_key_swap_cost();
+        add_balance_to_coldkey_account(&source, cost + ExistentialDeposit::get());
+        let balance = SubtensorModule::get_coldkey_balance(&source);
+
+        // An announcement that names the destination is refused before it costs anything.
+        assert_noop!(
+            SubtensorModule::announce_coldkey_swap_v2(RuntimeOrigin::signed(source), hub),
+            Error::<Test>::CannotUseSystemAccount
+        );
+        assert_eq!(SubtensorModule::get_coldkey_balance(&source), balance);
+
+        // An announcement of the older kind names only a hash. The swap is refused when
+        // it is carried out.
+        let hash = <Test as frame_system::Config>::Hashing::hash_of(&hub);
+        ColdkeySwapAnnouncements::<Test>::insert(source, (System::block_number(), hash));
+        run_to_block(System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get() + 1);
+        crate::assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(source), hub),
+            Error::<Test>::CannotUseSystemAccount
+        );
+
+        // Root's own swap is refused too.
+        assert_err!(
+            SubtensorModule::do_swap_coldkey(&source, &hub),
+            Error::<Test>::CannotUseSystemAccount
+        );
+        assert_eq!(Owner::<Test>::get(owned), source);
+        assert!(OwnedHotkeys::<Test>::get(hub).is_empty());
+        // A swap into an account that is not the hub's is not refused for this reason.
+        assert_ok!(SubtensorModule::do_swap_coldkey(
+            &source,
+            &U256::from(8_402)
+        ));
+    });
+}
+
+/// An account that refuses hotkeys from others still takes stake at a hotkey that it
+/// owns. An account of the hub does not: a hotkey that came to it before this runtime,
+/// by a swap of a coldkey, must not open its list.
+#[test]
+fn an_account_of_the_hub_takes_no_stake_at_a_hotkey_that_it_was_given() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        let hub = basket_account(7);
+        // As a swap of a coldkey before this runtime left it.
+        Owner::<Test>::insert(validator, hub);
+        OwnedHotkeys::<Test>::insert(hub, vec![validator]);
+        assert!(SubtensorModule::coldkey_owns_hotkey(&hub, &validator));
+
+        let sender = U256::from(8_200);
+        add_balance_to_coldkey_account(&sender, TaoBalance::from(existential_deposit()));
+        assert_eq!(
+            send_root_stake(&sender, &hub, &validator, TAO),
+            Err(Error::<Test>::AccountRejectsStakingHotkeyGrowth.into())
+        );
+        assert!(StakingHotkeys::<Test>::get(hub).is_empty());
+
+        // An account with a key that set the flag takes stake at its own hotkey.
+        let keyed = U256::from(8_500);
+        let own = root_validator(8_501, 1);
+        Owner::<Test>::insert(own, keyed);
+        AccountFlags::<Test>::insert(keyed, ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH);
+        assert_ok!(send_root_stake(&sender, &keyed, &own, TAO));
+        assert_eq!(
+            send_root_stake(&sender, &keyed, &validator, TAO),
+            Err(Error::<Test>::AccountRejectsStakingHotkeyGrowth.into())
+        );
     });
 }
 

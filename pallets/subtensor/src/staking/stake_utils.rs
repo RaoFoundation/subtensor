@@ -1648,7 +1648,8 @@ impl<T: Config> Pallet<T> {
     /// one: every unstake of a vault reads the stake at each hotkey of its list. If other
     /// accounts could add hotkeys, they could add work to each sale that no weight of the
     /// hub covers. A transfer of stake to a hotkey that the vault stakes at already adds
-    /// none, and stays allowed.
+    /// none, and stays allowed. No coldkey is swapped into an account of the hub
+    /// (`check_coldkey_swap_destination`).
     pub fn account_rejects_staking_hotkey_growth(coldkey: &T::AccountId) -> bool {
         is_hub_account(coldkey)
             || AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH
@@ -1704,9 +1705,14 @@ impl<T: Config> Pallet<T> {
         if hotkeys.contains(hotkey) {
             return Ok(());
         }
+        // An account that set the flag still takes stake at a hotkey that it owns. An
+        // account of the hub takes none at a hotkey that is not in its list: the hub
+        // stakes at its own hotkeys itself. A hotkey that came to such an account another
+        // way, as by a swap of a coldkey before the hub's accounts were protected, must
+        // not open the list again.
         ensure!(
             !Self::account_rejects_staking_hotkey_growth(coldkey)
-                || Self::coldkey_owns_hotkey(coldkey, hotkey),
+                || (Self::coldkey_owns_hotkey(coldkey, hotkey) && !is_hub_account(coldkey)),
             Error::<T>::AccountRejectsStakingHotkeyGrowth
         );
         ensure!(
