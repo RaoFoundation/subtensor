@@ -34,7 +34,7 @@ set -euo pipefail
 PILOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 REPO="$(cd "$PILOT_DIR/../../.." &>/dev/null && pwd)"
 export PILOT_HOME="${PILOT_HOME:-$HOME/rails-pilot}"
-export PATH="$HOME/.foundry/bin:$HOME/.local/bin:$PATH"
+export PATH="$HOME/.foundry/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 # Node.js from nvm, if this user has it: a service starts without the shell's profile.
 if ! command -v node >/dev/null && [[ -s "$HOME/.nvm/nvm.sh" ]]; then
     set +u
@@ -84,7 +84,21 @@ start_service() { # unit command
         setsid nohup "$PILOT_DIR/pilot.sh" "$2" >"$PILOT_HOME/logs/$1.log" 2>&1 &
         echo $! >"$PILOT_HOME/run/$1.pid"
     fi
+    # A service that cannot start stops within seconds: say so now, with its last lines.
+    sleep 5
+    if ! service_runs "$1"; then
+        "$PILOT_DIR/pilot.sh" logs "${1#rails-pilot-}" 30 || true
+        die "$1 did not stay up: its last lines are above"
+    fi
     say "started $1"
+}
+
+service_runs() { # unit
+    if has_systemd; then
+        sudo systemctl is-active --quiet "$1"
+    else
+        [[ -f "$PILOT_HOME/run/$1.pid" ]] && kill -0 "$(cat "$PILOT_HOME/run/$1.pid")" 2>/dev/null
+    fi
 }
 
 stop_service() { # unit
@@ -100,7 +114,7 @@ stop_service() { # unit
 
 tools() {
     local missing=()
-    for tool in git curl uv node npm; do
+    for tool in git curl uv node npm cargo cc; do
         command -v "$tool" >/dev/null || missing+=("$tool")
     done
     if command -v node >/dev/null && (($(node --version | sed 's/^v\([0-9]*\).*/\1/') < 24)); then
@@ -110,6 +124,8 @@ tools() {
     if ((${#missing[@]})); then
         say "not installed, or not on PATH: ${missing[*]}"
         say "  uv:       curl -LsSf https://astral.sh/uv/install.sh | sh"
+        say "  cargo:    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+        say "  cc:       sudo apt-get install -y build-essential"
         say "  Node.js:  https://github.com/nvm-sh/nvm, then \`nvm install 24\`"
         say "  Foundry:  curl -L https://foundry.paradigm.xyz | bash, then \`foundryup\`"
         die "install them, open a new shell, and run \`pilot.sh tools\` again"
@@ -123,7 +139,8 @@ tools() {
         say "this user cannot reach Docker: sudo usermod -aG docker $(id -un), then log in again"
     fi
     if [[ ! -d "$REPO/sdk/python/.venv" ]]; then
-        say "making the SDK's Python environment"
+        # The SDK's core is a Rust package of this repository: uv compiles it here.
+        say "making the SDK's Python environment: this compiles for some minutes"
         (cd "$REPO/sdk/python" && uv sync --locked --all-extras --dev)
     fi
     mkdir -p "$PILOT_HOME" && chmod 700 "$PILOT_HOME"

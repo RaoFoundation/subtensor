@@ -46,9 +46,12 @@ repository.
 
 ## What you need
 
-On both machines: `git`, [`uv`](https://docs.astral.sh/uv/), Node.js 24 with `npm`, and
-[Foundry](https://getfoundry.sh) (`forge`, `anvil`). The box also needs Docker with its
-compose plugin. Step 1 checks all of this and says what is missing.
+On both machines: `git`, [`uv`](https://docs.astral.sh/uv/), Node.js 24 with `npm`,
+[Foundry](https://getfoundry.sh) (`forge`, `anvil`), and Rust (`cargo`, from
+[rustup](https://rustup.rs)) with a C compiler. Rust is for one thing: the SDK's core is
+a Rust package of this repository, and `uv` compiles it once, in about five minutes. The
+box also needs Docker with its compose plugin. Step 1 checks all of this and says what
+is missing.
 
 On your machine, one account on Base with:
 
