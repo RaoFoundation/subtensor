@@ -28,6 +28,7 @@ use subtensor_runtime_common::{
 use subtensor_swap_interface::SwapHandler;
 
 use super::*;
+use crate::weights::WeightInfo;
 
 impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
     fn subnet_status(netuid: NetUid) -> SubnetStatus {
@@ -183,13 +184,29 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
         Self::root_claim_hotkey_declared_weight_for(validator)
     }
 
+    fn is_unused(account: &T::AccountId) -> bool {
+        Self::is_unused_account(account)
+    }
+
+    fn unstake_walk_weight(vault: &T::AccountId, more: u32) -> Weight {
+        let entries = StakingHotkeys::<T>::decode_len(vault).unwrap_or(0) as u64;
+        // One read for the length, which this function itself does.
+        Self::staking_hotkeys_walk_weight(entries.saturating_add(u64::from(more)))
+            .saturating_add(T::DbWeight::get().reads(1))
+    }
+
+    fn root_leg_weight() -> Weight {
+        <T as Config>::WeightInfo::add_stake().max(<T as Config>::WeightInfo::remove_stake())
+    }
+
     fn open_index_weight() -> Weight {
         // Opening reads the subnet, the length of the chain's longest list of parents, the
-        // owner, the owner's hotkeys and the list of index subnets. It writes the owner,
-        // those hotkeys, the take and that list. Then it sets the children: a refresh.
+        // owner, the owner's hotkeys, the length of the list of hotkeys that the owner
+        // stakes at, and the list of index subnets. It writes the owner, those hotkeys,
+        // the take and that list. Then it sets the children: a refresh.
         Self::index_refresh_weight()
             .saturating_add(Self::hotkey_owner_policy_weight())
-            .saturating_add(T::DbWeight::get().reads_writes(5, 4))
+            .saturating_add(T::DbWeight::get().reads_writes(6, 4))
     }
 
     #[cfg(feature = "runtime-benchmarks")]

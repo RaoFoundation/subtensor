@@ -2,14 +2,16 @@
 
 use frame_support::{assert_noop, assert_ok, weights::Weight};
 use sp_core::{H160, U256};
+use sp_runtime::traits::AccountIdConversion;
 use subtensor_runtime_common::{
     AlphaBalance, NetUid, TaoBalance, Token,
-    rails::{BridgedPayment, OriginChain, Payer, RailsStaking, SubnetStatus},
+    rails::{BridgedPayment, HUB_PALLET_ID, OriginChain, Payer, RailsStaking, SubnetStatus},
 };
 
 use super::claim_root::{flush_baskets, fund_pool, register_on_root, zero_claim_threshold};
 use super::gamma::{OWNER_COLDKEY, OWNER_HOTKEY, TAO, gamma_subnet};
 use super::mock::*;
+use crate::weights::WeightInfo;
 use crate::*;
 
 /// The hub's keyless account that stakes for a subnet.
@@ -425,5 +427,130 @@ fn a_claim_on_root_stakes_what_the_vault_earned() {
             &validator
         ));
         assert!(root_staked(&validator) - (2 * TAO + earned) <= 1);
+    });
+}
+
+// ---------------------------------------------------------------- the hub's accounts
+
+/// The account of a basket of the hub, as the hub derives it.
+fn basket_account(basket: u16) -> U256 {
+    HUB_PALLET_ID.into_sub_account_truncating((*b"bkt/", basket))
+}
+
+/// `sender` stakes `tao` on root at `validator`, and sends that stake to `receiver`.
+fn send_root_stake(
+    sender: &U256,
+    receiver: &U256,
+    validator: &U256,
+    tao: u64,
+) -> sp_runtime::DispatchResult {
+    add_balance_to_coldkey_account(sender, TaoBalance::from(tao));
+    <Staking as RailsStaking<U256>>::stake_root(sender, validator, tao.into())?;
+    SubtensorModule::do_transfer_stake(
+        RuntimeOrigin::signed(*sender),
+        *receiver,
+        *validator,
+        NetUid::ROOT,
+        NetUid::ROOT,
+        AlphaBalance::from(tao),
+    )
+}
+
+/// Each unstake of a vault reads the stake at every hotkey that the vault stakes at. An
+/// account of the hub has no key to refuse new hotkeys with, so the staking pallet
+/// refuses for it: what another account sends there adds no hotkey to the list.
+#[test]
+fn no_other_account_adds_a_staking_hotkey_to_an_account_of_the_hub() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        let other = root_validator(8_002, 1);
+        let hub = basket_account(7);
+        let sender = U256::from(8_200);
+        add_balance_to_coldkey_account(&sender, TaoBalance::from(existential_deposit()));
+        assert!(SubtensorModule::account_rejects_staking_hotkey_growth(&hub));
+        // An account that is not the hub's refuses nothing unless it sets its flag.
+        assert!(!SubtensorModule::account_rejects_staking_hotkey_growth(
+            &vault()
+        ));
+        assert_ok!(send_root_stake(&sender, &vault(), &validator, TAO));
+
+        assert_eq!(
+            send_root_stake(&sender, &hub, &validator, TAO),
+            Err(Error::<Test>::AccountRejectsStakingHotkeyGrowth.into())
+        );
+        assert!(StakingHotkeys::<Test>::get(hub).is_empty());
+
+        // The hub's account stakes at the validator itself. A gift to that stake adds no
+        // hotkey, and passes.
+        add_balance_to_coldkey_account(&hub, TaoBalance::from(existential_deposit() + 5 * TAO));
+        assert_ok!(<Staking as RailsStaking<U256>>::stake_root(
+            &hub,
+            &validator,
+            (5 * TAO).into()
+        ));
+        assert_ok!(send_root_stake(&sender, &hub, &validator, TAO));
+        assert_eq!(StakingHotkeys::<Test>::get(hub), vec![validator]);
+        assert_eq!(
+            u64::from(<Staking as RailsStaking<U256>>::root_staked(
+                &hub, &validator
+            )),
+            6 * TAO
+        );
+        // At a validator where it has no stake, the gift is still refused.
+        assert_eq!(
+            send_root_stake(&sender, &hub, &other, TAO),
+            Err(Error::<Test>::AccountRejectsStakingHotkeyGrowth.into())
+        );
+        assert_eq!(StakingHotkeys::<Test>::get(hub), vec![validator]);
+    });
+}
+
+/// The hub opens a basket only at an account that stakes nowhere and owns no hotkey.
+#[test]
+fn an_account_is_unused_while_it_stakes_nowhere_and_owns_no_hotkey() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        let unused = <Staking as RailsStaking<U256>>::is_unused;
+        assert!(unused(&vault()));
+        // The coldkey of the validator owns a hotkey.
+        assert!(!unused(&U256::from(8_100)));
+
+        fund_vault(existential_deposit() + 5 * TAO);
+        assert_eq!(stake_root(&validator, 5 * TAO), Ok(5 * TAO));
+        assert!(!unused(&vault()));
+
+        // All of the stake leaves, and the hotkey leaves the list.
+        assert_eq!(unstake_root(&validator, 5 * TAO), Ok(5 * TAO));
+        assert!(unused(&vault()));
+    });
+}
+
+/// What an unstake reads on top of the benchmarks: the stake at each hotkey of the
+/// vault's list, for the list as it is and the hotkeys that the hub can still add.
+#[test]
+fn the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys() {
+    new_test_ext(1).execute_with(|| {
+        let walk = <Staking as RailsStaking<U256>>::unstake_walk_weight;
+        let reads = |entries: u64| {
+            <Test as frame_system::Config>::DbWeight::get()
+                .reads(entries * STAKING_HOTKEYS_WALK_READS_PER_ENTRY + 2)
+        };
+        assert_eq!(walk(&vault(), 0), reads(0));
+        assert_eq!(walk(&vault(), 8), reads(8));
+
+        fund_vault(existential_deposit() + 10 * TAO);
+        for (uid, hotkey) in [8_001, 8_002, 8_003].into_iter().enumerate() {
+            let validator = root_validator(hotkey, uid as u16);
+            assert_eq!(stake_root(&validator, 2 * TAO), Ok(2 * TAO));
+        }
+        assert_eq!(walk(&vault(), 0), reads(3));
+        assert_eq!(walk(&vault(), 8), reads(11));
+        // Another account has its own list.
+        assert_eq!(walk(&U256::from(8_300), 1), reads(1));
+
+        // A leg on root is no lighter than a stake or an unstake that an account signs.
+        let leg = <Staking as RailsStaking<U256>>::root_leg_weight();
+        assert!(leg.all_gte(<Test as Config>::WeightInfo::add_stake()));
+        assert!(leg.all_gte(<Test as Config>::WeightInfo::remove_stake()));
     });
 }

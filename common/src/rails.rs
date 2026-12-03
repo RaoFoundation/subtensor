@@ -5,13 +5,35 @@
 //! must tolerate variants they do not know.
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
-use frame_support::{pallet_prelude::*, weights::Weight};
+use frame_support::{PalletId, pallet_prelude::*, weights::Weight};
 use scale_info::TypeInfo;
 use sp_core::H160;
 use sp_runtime::{DispatchError, Vec};
 use subtensor_macros::freeze_struct;
 
 use crate::{AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance};
+
+/// The pallet id of the hub of the rails. Every account of the hub is derived from it:
+/// the account that settles orders, the reserve, the vault of each subnet, the account of
+/// each validator basket and the message account of each bridge. None of them has a key.
+///
+/// It is here, and not only in the hub's configuration, so that the staking pallet can
+/// tell an account of the hub from any other ([`is_hub_account`]).
+pub const HUB_PALLET_ID: PalletId = PalletId(*b"bt/rails");
+
+/// Whether `account` is an account of the hub: derived from [`HUB_PALLET_ID`].
+///
+/// A pallet's account is the bytes `modl`, the pallet id and what tells its accounts
+/// apart, cut or filled with zeros to the length of an account. An account with a key is
+/// the key's public half or a hash, so nobody can make one that begins with these twelve
+/// bytes.
+pub fn is_hub_account<AccountId: Encode>(account: &AccountId) -> bool {
+    account.using_encoded(|bytes| {
+        bytes
+            .strip_prefix(b"modl")
+            .is_some_and(|rest| rest.starts_with(&HUB_PALLET_ID.0))
+    })
+}
 
 /// Identifies an approved bridge: one portal contract on one origin chain.
 pub type BridgeId = u32;
@@ -252,6 +274,26 @@ pub trait RailsStaking<AccountId> {
     /// Opens the index hotkey of `netuid`, owned by `vault`.
     fn open_index(netuid: NetUid, vault: &AccountId) -> DispatchResult;
 
+    /// Whether `account` stakes at no hotkey and owns none.
+    ///
+    /// The staking pallet lets no other account add a hotkey to the list of an account
+    /// of the hub ([`is_hub_account`]). This is for what was sent to an account before
+    /// the runtime had that rule. The hub asks before it opens a validator basket, which
+    /// unstakes at many validators in one order: the admin can open the basket under
+    /// another number. A subnet has one vault, so the hub does not refuse it: the weight
+    /// of an order covers the vault's list as it is
+    /// ([`RailsStaking::unstake_walk_weight`]).
+    fn is_unused(account: &AccountId) -> bool;
+
+    /// At least the weight of what one unstake of `vault` does on top of the hub's
+    /// benchmarks: the staking pallet reads the stake at every hotkey that the vault
+    /// stakes at. The weight is for the list as it is now and `more` hotkeys: those that
+    /// the hub itself can add before the unstake runs.
+    fn unstake_walk_weight(vault: &AccountId, more: u32) -> Weight;
+
+    /// At least the weight of one stake or one unstake on root.
+    fn root_leg_weight() -> Weight;
+
     /// The alpha that `vault` has staked at the index hotkey of `netuid`.
     fn staked(vault: &AccountId, netuid: NetUid) -> AlphaBalance;
 
@@ -484,6 +526,8 @@ impl RateWindow {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
+    use sp_runtime::{AccountId32, traits::AccountIdConversion};
+
     use super::*;
     use crate::Token;
 
@@ -629,6 +673,25 @@ mod tests {
         assert_eq!(limits.min_deposit.to_u64(), 5 * DOLLAR);
         assert_eq!(limits.basket_hourly.to_u64(), 2_000 * DOLLAR);
         assert_eq!(limits.basket_cap.to_u64(), 25_000 * DOLLAR);
+    }
+
+    #[test]
+    fn an_account_of_the_hub_is_told_by_its_first_bytes() {
+        let hub: AccountId32 = HUB_PALLET_ID.into_account_truncating();
+        let vault: AccountId32 = HUB_PALLET_ID.into_sub_account_truncating((*b"vlt/", 7u16));
+        let basket: AccountId32 = HUB_PALLET_ID.into_sub_account_truncating((*b"bkt/", 1u16));
+        for account in [&hub, &vault, &basket] {
+            assert!(is_hub_account(account));
+        }
+        // The account of another pallet, and accounts with keys.
+        let other: AccountId32 = PalletId(*b"bt/cpool").into_account_truncating();
+        assert!(!is_hub_account(&other));
+        assert!(!is_hub_account(&AccountId32::new([0u8; 32])));
+        assert!(!is_hub_account(&AccountId32::new([0x6d; 32])));
+        // The pallet id alone, without the tag of a pallet account, is no hub account.
+        let mut bare = [0u8; 32];
+        bare[..8].copy_from_slice(&HUB_PALLET_ID.0);
+        assert!(!is_hub_account(&AccountId32::new(bare)));
     }
 
     #[test]

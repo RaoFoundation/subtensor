@@ -10,7 +10,9 @@ use share_pool::{SafeFloat, SharePool, SharePoolDataOperations};
 use sp_core::Get;
 use sp_std::{collections::btree_map::BTreeMap, ops::Neg};
 use substrate_fixed::types::{I64F64, I96F32, U64F64, U96F32};
-use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, NetUid, TaoBalance, Token};
+use subtensor_runtime_common::{
+    AlphaBalance, AuthorshipInfo, NetUid, TaoBalance, Token, rails::is_hub_account,
+};
 use subtensor_swap_interface::{Order, SwapHandler, SwapResult};
 
 #[derive(Clone, Copy)]
@@ -1639,8 +1641,24 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
+    /// Whether `coldkey` refuses a staking hotkey that another account would add to its
+    /// list: it set the flag, or it is an account of the hub of the rails.
+    ///
+    /// An account of the hub has no key, so it cannot set a flag, and it must not need
+    /// one: every unstake of a vault reads the stake at each hotkey of its list. If other
+    /// accounts could add hotkeys, they could add work to each sale that no weight of the
+    /// hub covers. A transfer of stake to a hotkey that the vault stakes at already adds
+    /// none, and stays allowed.
     pub fn account_rejects_staking_hotkey_growth(coldkey: &T::AccountId) -> bool {
-        AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH != 0
+        is_hub_account(coldkey)
+            || AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH
+                != 0
+    }
+
+    /// Whether `account` stakes at no hotkey and owns none.
+    pub fn is_unused_account(account: &T::AccountId) -> bool {
+        StakingHotkeys::<T>::decode_len(account).unwrap_or(0) == 0
+            && OwnedHotkeys::<T>::decode_len(account).unwrap_or(0) == 0
     }
 
     /// A subnet rename needs a second list entry only if another position survives.
@@ -1699,7 +1717,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Weight of walking a `StakingHotkeys` list of `entries` on an unstake-side call.
-    fn staking_hotkeys_walk_weight(entries: u64) -> Weight {
+    pub(crate) fn staking_hotkeys_walk_weight(entries: u64) -> Weight {
         T::DbWeight::get().reads(
             entries
                 .saturating_mul(crate::STAKING_HOTKEYS_WALK_READS_PER_ENTRY)

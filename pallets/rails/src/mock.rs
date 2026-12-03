@@ -20,7 +20,7 @@ use sp_runtime::{
 };
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance,
-    rails::{BridgedPayment, ChainLimits, OriginChain, Payer, StableAsset},
+    rails::{BridgedPayment, ChainLimits, HUB_PALLET_ID, OriginChain, Payer, StableAsset},
 };
 
 use crate::{EnsureGuardian, RailsStaking, SubnetStatus};
@@ -83,6 +83,12 @@ pub const NOT_LIVE: DispatchError = DispatchError::Unavailable;
 pub const NO_SERVICE: DispatchError = DispatchError::CannotLookup;
 /// What it answers for a stake or an unstake on root of less than the least.
 pub const TOO_LITTLE: DispatchError = DispatchError::Exhausted;
+/// Why a claim on root fails in the mock.
+pub const CLAIM_FAILS: DispatchError = DispatchError::Corruption;
+/// The weights that the mock staking reports, in units of execution time.
+pub const CLAIM_WEIGHT: u64 = 2_000;
+pub const WALK_WEIGHT_PER_HOTKEY: u64 = 1_000;
+pub const ROOT_LEG_WEIGHT: u64 = 3_000;
 
 /// The bridge to Base: Hyperlane domain 8453, with the portal below.
 pub const BASE: u32 = 8453;
@@ -139,7 +145,7 @@ parameter_types! {
     pub const ExistentialDeposit: TaoBalance = TaoBalance::new(EXISTENTIAL_DEPOSIT);
     pub const MinBalance: TusdBalance = TusdBalance::new(10_000_000);
     pub const PoolPalletId: PalletId = PalletId(*b"sn/cpool");
-    pub const RailsPalletId: PalletId = PalletId(*b"sn/rails");
+    pub const RailsPalletId: PalletId = HUB_PALLET_ID;
     pub const MaxInitialPriceDeviation: Permill = Permill::from_percent(2);
     pub const MinReserve: u64 = 1_000_000;
     pub const TwapPeriod: u32 = TWAP_PERIOD;
@@ -212,6 +218,21 @@ pub type RootStakeLoss = StorageValue<MockStaking, u32, frame_support::pallet_pr
 #[frame_support::storage_alias]
 pub type RootUnstakeRounding =
     StorageValue<MockStaking, u64, frame_support::pallet_prelude::ValueQuery>;
+
+/// The validators at which a claim fails.
+#[storage_alias]
+pub type RootClaimFails = StorageMap<MockStaking, Blake2_128Concat, AccountId, ()>;
+
+/// How many hotkeys each account stakes at, for the weight of its unstakes. The mock
+/// does not keep the list itself: a test sets its length.
+#[storage_alias]
+pub type StakingHotkeys = StorageMap<
+    MockStaking,
+    Blake2_128Concat,
+    AccountId,
+    u32,
+    frame_support::pallet_prelude::ValueQuery,
+>;
 
 /// The payments the mock staking saw: payer, chain and nonce.
 #[storage_alias]
@@ -442,13 +463,33 @@ impl RailsStaking<AccountId> for MockStaking {
         validator: &AccountId,
     ) -> Result<Weight, (DispatchError, Weight)> {
         let key = (vault.clone(), validator.clone());
+        // A claim that fails has done a part of its work by then, and undone none of it:
+        // the hub must roll it back.
         let earned = RootEarned::take(&key);
+        if RootClaimFails::contains_key(validator) {
+            return Err((CLAIM_FAILS, Weight::from_parts(CLAIM_WEIGHT / 2, 0)));
+        }
         RootStaked::mutate(key, |stake| *stake += earned);
         Ok(Self::claim_root_weight(validator))
     }
 
     fn claim_root_weight(_validator: &AccountId) -> Weight {
-        Weight::from_parts(2_000, 0)
+        Weight::from_parts(CLAIM_WEIGHT, 0)
+    }
+
+    fn is_unused(account: &AccountId) -> bool {
+        StakingHotkeys::get(account) == 0
+    }
+
+    fn unstake_walk_weight(vault: &AccountId, more: u32) -> Weight {
+        Weight::from_parts(
+            WALK_WEIGHT_PER_HOTKEY * u64::from(StakingHotkeys::get(vault) + more),
+            0,
+        )
+    }
+
+    fn root_leg_weight() -> Weight {
+        Weight::from_parts(ROOT_LEG_WEIGHT, 0)
     }
 
     #[cfg(feature = "runtime-benchmarks")]
