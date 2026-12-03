@@ -922,7 +922,7 @@ fn drained_fixed_pq_with_nonce_retention_still_enforces_fee_free_guards() {
             )
         ));
 
-        // Non-sudo caller submitting `Sudo::sudo` (`Pays::No`) must fail with BadSigner before BadProof.
+        // Non-sudo caller submitting `Sudo::sudo` must fail with BadSigner before BadProof.
         let bad_sudo = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
             call: Box::new(call()),
         });
@@ -1110,6 +1110,12 @@ fn fixed_pq_pre_admission_prices_exact_validation_fee_and_caps_alpha_scan() {
         let active_netuid = NetUid::from(20u16.saturating_add(cap).saturating_add(1));
         SubtensorModule::init_new_network(active_netuid, 100);
         pallet_subtensor::SubtokenEnabled::<Runtime>::insert(active_netuid, true);
+        if let Some(subnet_account) = SubtensorModule::get_subnet_account_id(active_netuid) {
+            let _ = Balances::make_free_balance_be(
+                &subnet_account,
+                ed.saturating_add(TaoBalance::new(100_000_000_000)),
+            );
+        }
         pallet_subtensor::SubnetTAO::<Runtime>::insert(
             active_netuid,
             TaoBalance::new(100_000_000_000),

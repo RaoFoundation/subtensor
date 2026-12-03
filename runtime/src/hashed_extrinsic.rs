@@ -292,6 +292,16 @@ fn pre_admit_stateless_pq(
     if tx_nonce.checked_add(1).is_none() {
         return Err(InvalidTransaction::ExhaustsResources.into());
     }
+    // Check economic provider backing only — never treat a nonce-retention
+    // `sufficients` reference on a drained account as backing for unguarded
+    // fee-free or Sudo calls.
+    let has_provider_backing = !account_info.providers.is_zero();
+    if !has_provider_backing
+        && matches!(call, RuntimeCall::Sudo(_))
+        && pallet_sudo::Key::<Runtime>::get().as_ref() != Some(account)
+    {
+        return Err(InvalidTransaction::BadSigner.into());
+    }
     if info.pays_fee == Pays::Yes {
         let (fee_payer, tip) = extension.1.0.pre_admit_fee_payer_and_tip(account, call);
         // Mirror `UncheckedExtrinsic::get_dispatch_info()` +
@@ -324,20 +334,15 @@ fn pre_admit_stateless_pq(
                 return Err(InvalidTransaction::Payment.into());
             }
         } else if fee_payer == *account
-            && account_info.providers.is_zero()
-            && account_info.sufficients.is_zero()
+            && !has_provider_backing
             && pallet_subtensor::StakingHotkeys::<Runtime>::decode_len(account).unwrap_or(0) == 0
         {
             return Err(InvalidTransaction::Payment.into());
         }
-    } else if matches!(call, RuntimeCall::Sudo(_)) {
-        if pallet_sudo::Key::<Runtime>::get().as_ref() != Some(account) {
-            return Err(InvalidTransaction::BadSigner.into());
-        }
-    } else {
-        // Apply call-specific fee-free guards unconditionally — even when the
-        // signer retains a nonce-retention `sufficients` reference after being
-        // drained to zero balance.
+    } else if !has_provider_backing {
+        // Apply call-specific fee-free guards whenever the signer lacks an
+        // economic provider reference (including drained accounts retaining
+        // only a nonce-retention `sufficients` reference).
         pallet_subtensor::SubtensorTransactionExtension::<Runtime>::pre_admit_fee_free_call(
             account, call,
         )?;
