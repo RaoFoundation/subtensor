@@ -803,8 +803,7 @@ fn epoch_with_mechanisms_persists_and_aggregates_all_terms() {
             assert_abs_diff_eq!(*w_a, *w_e, epsilon = 1);
         }
 
-        // Persisted subnet-level terms are weighted/OR aggregates of sub-subnets
-        // Fetch persisted vectors
+        // Persisted subnet-level terms aggregate the per-mechanism terms
         let active = Active::<Test>::get(netuid);
         let emission_v = Emission::<Test>::get(netuid);
         let cons_v = Consensus::<Test>::get(netuid);
@@ -812,14 +811,9 @@ fn epoch_with_mechanisms_persists_and_aggregates_all_terms() {
         let vtrust_v = ValidatorTrust::<Test>::get(netuid);
         let vperm_v = ValidatorPermit::<Test>::get(netuid);
 
-        // Helpers for weighted u16 / u64
         let wu16 = |a: u16, b: u16| -> u16 {
             (U64F64::saturating_from_num(a) * w0 + U64F64::saturating_from_num(b) * w1)
                 .saturating_to_num::<u16>()
-        };
-        let wu64 = |a: u64, b: u64| -> u64 {
-            (U64F64::saturating_from_num(a) * w0 + U64F64::saturating_from_num(b) * w1)
-                .saturating_to_num::<u64>()
         };
 
         // For each UID, compute expected aggregate from out0/out1 terms
@@ -834,9 +828,7 @@ fn epoch_with_mechanisms_persists_and_aggregates_all_terms() {
                 t0.new_validator_permit || t1.new_validator_permit
             );
 
-            // Emission (u64)
-            let exp_em = wu64(u64::from(t0.emission), u64::from(t1.emission));
-            assert_abs_diff_eq!(u64::from(emission_v[uid]), exp_em, epsilon = 1);
+            assert_eq!(emission_v[uid], t0.emission + t1.emission);
 
             // u16 terms
             assert_abs_diff_eq!(
@@ -859,6 +851,10 @@ fn epoch_with_mechanisms_persists_and_aggregates_all_terms() {
         check_uid(uid0, &hk0);
         check_uid(uid1, &hk1);
         check_uid(uid2, &hk2);
+
+        // Allow one unit of rounding per UID per mechanism.
+        let stored_total: u64 = emission_v.iter().copied().map(u64::from).sum();
+        assert_abs_diff_eq!(stored_total, u64::from(emission), epsilon = 6);
     });
 }
 
