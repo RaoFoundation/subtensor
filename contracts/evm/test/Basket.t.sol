@@ -156,20 +156,36 @@ contract BasketTest is Fixture {
         beta.sell(1, toTao(alice), 0, type(uint64).max);
     }
 
-    function test_SharesAreNotSoldForTheSameBasket() public {
+    /// A basket is sold for the stablecoin, TAO or tUSD. The hub takes no order that
+    /// trades it for another token or for credits, so the portal burns nothing for one.
+    function test_SharesAreNotTradedForATokenOrForCredits() public {
         mintShares(alice, 10 * UNIT, 1e18);
         vm.startPrank(alice);
         vm.expectRevert(Portal.SameAsset.selector);
         beta.sell(uint64(UNIT), toBasket(BETA, alice), 0, type(uint64).max);
-        // Another basket, the alpha token of the subnet of the same number, and credits
-        // are other things. The code of credits as a destination is the code of the
-        // basket as an asset: the two are not confused.
+        // Another basket, the alpha token of the subnet of the same number, and credits.
+        // The code of credits as a destination is the code of the basket as an asset:
+        // the two are not confused.
+        vm.expectRevert(Portal.NoSuchRoute.selector);
         beta.sell(uint64(UNIT), toBasket(8, alice), 0, type(uint64).max);
+        vm.expectRevert(Portal.NoSuchRoute.selector);
         beta.sell(uint64(UNIT), toAlpha(BETA, alice), 0, type(uint64).max);
+        vm.expectRevert(Portal.NoSuchRoute.selector);
         beta.sell(uint64(UNIT), toCredits(BETA, keccak256("service"), alice), 0, type(uint64).max);
         vm.stopPrank();
-        assertEq(mailbox.sentCount(), 3);
-        assertEq(beta.balanceOf(alice), 7 * UNIT);
+        assertEq(mailbox.sentCount(), 0);
+        assertEq(beta.balanceOf(alice), 10 * UNIT);
+
+        // Nor does an alpha token buy a basket. It still buys another alpha token.
+        AlphaToken alpha = registerToken(BETA, "Seven", "SEVEN");
+        registerToken(8, "Eight", "EIGHT");
+        credit(Wire.ASSET_ALPHA, BETA, alice, uint64(5 * UNIT), 1e18);
+        vm.startPrank(alice);
+        vm.expectRevert(Portal.NoSuchRoute.selector);
+        alpha.sell(uint64(UNIT), toBasket(BETA, alice), 0, type(uint64).max);
+        alpha.sell(uint64(UNIT), toAlpha(8, alice), 0, type(uint64).max);
+        vm.stopPrank();
+        assertEq(mailbox.sentCount(), 1);
     }
 
     /// The hub could not settle a sale: the shares return at the rate on record.

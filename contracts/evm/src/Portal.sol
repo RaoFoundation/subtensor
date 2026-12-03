@@ -254,6 +254,7 @@ contract Portal is
     error BasketExists(uint16 basket);
     error AmountTooSmall();
     error SameAsset();
+    error NoSuchRoute();
     error UnsupportedDecimals(uint8 decimals);
     /// @notice The deposit is less than the least of one deposit. In dollars with 9
     /// decimals.
@@ -483,6 +484,7 @@ contract Portal is
         Wire.check(destination);
         // The hub would refund an order that asks for what it pays with.
         if (_isAsset(destination, source, sourceNetuid)) revert SameAsset();
+        if (_tradesABasketForAToken(destination.kind, source)) revert NoSuchRoute();
         // The order uses a slot: it is below the order limit, so the hub has set aside
         // what its answer needs. Without one the whole call reverts, and the vault or the
         // token takes nothing.
@@ -525,6 +527,17 @@ contract Portal is
         if (source == Wire.ASSET_TAO) return destination.kind == Wire.TO_TAO;
         uint8 same = source == Wire.ASSET_ALPHA ? Wire.TO_ALPHA : Wire.TO_BASKET;
         return destination.kind == same && destination.netuid == sourceNetuid;
+    }
+
+    /// @dev Whether an order that pays with `source` for a destination of `kind` is one
+    /// that the hub does not take: a basket token for an alpha token, for credits or for
+    /// another basket token, or an alpha token for a basket token. A basket is bought
+    /// with the stablecoin or with TAO, and sold for the stablecoin, TAO or tUSD.
+    function _tradesABasketForAToken(uint8 kind, uint8 source) private pure returns (bool) {
+        if (source == Wire.ASSET_BASKET) {
+            return kind == Wire.TO_ALPHA || kind == Wire.TO_CREDITS || kind == Wire.TO_BASKET;
+        }
+        return source == Wire.ASSET_ALPHA && kind == Wire.TO_BASKET;
     }
 
     /// @notice Takes the coin that pays the transport for this portal's orders. The
