@@ -111,9 +111,12 @@ class OpenShort(Intent):
     the open: there is no top-up.
 
     Interest accrues in every block and is charged on a fixed interval. It is
-    taken from the collateral and burned. A short whose collateral cannot pay a
-    charge defaults: the chain buys the alpha back with the proceeds, as far as
-    they reach, refunds any TAO that is left, and the position ends. A short
+    taken from the collateral: the chain buys alpha from the pool with it and
+    burns that alpha. This does not lower the alpha the short owes. A short
+    whose collateral cannot pay a charge defaults: the chain buys the alpha
+    back with the proceeds, as far as they reach, and the position ends. TAO
+    is refunded only when the proceeds buy back all of the alpha; if the
+    buy-back fails, the proceeds go into the pool. A short
     that is still open after the longest duration (7 days at launch) expires:
     the chain closes it in full with no price bound. If the locked TAO cannot
     pay for the whole buy-back, the short stays open and pays the highest rate,
@@ -241,12 +244,14 @@ class CloseShort(Intent):
     Closes the whole short; there is no partial close. The chain settles the
     accrued interest from the collateral, buys the owed alpha back from the pool
     with the locked TAO (the proceeds first, then the collateral), burns it, and
-    refunds what is left to the coldkey's free balance.
+    refunds what is left to the coldkey's free balance. The close is paid from
+    the locked TAO only: it never takes TAO from the free balance. Interest
+    the collateral cannot pay is forgiven at the close.
 
     The close fails rather than paying more for the buy-back than the quote plus
     ``rate_tolerance``. It fails with ``CloseInsolvent`` when the locked TAO
-    cannot pay the buy-back; such a short stays open until a close can be paid
-    or until it defaults. The
+    cannot pay the buy-back; such a short stays open until the price falls
+    enough for a close, or until its collateral runs out and it defaults. The
     ``quote_close_short`` read gives the cost and the refund now. A plan's
     ``preview`` holds ``interest_tao``, ``buyback_cost_tao``, ``max_tao_in`` and
     ``refund_tao`` as exact decimal strings.
@@ -298,7 +303,7 @@ class CloseShort(Intent):
             preview,
             "Quote",
             [
-                ("interest", f"~{interest} (burned)"),
+                ("interest", f"~{interest} (buys alpha, which is burned)"),
                 ("buy-back costs", f"~{cost}"),
                 ("most accepted", str(max_in)),
                 ("you get back", f"~{refund}"),
@@ -337,8 +342,9 @@ class OpenLong(Intent):
     and earns no emission.
 
     Interest accrues in every block and is charged on a fixed interval. The
-    chain pays it by selling a part of the collateral and burns the TAO. A long
-    whose collateral cannot pay a charge defaults, and a long that is still
+    chain pays it by selling a part of the collateral, with no swap fee, and
+    burns the TAO. Interest is never taken from the free balance. A long
+    whose collateral a charge uses up defaults, and a long that is still
     open after the longest duration (7 days at launch) defaults too: the pool
     keeps the collateral that pays what the long owes, you keep the borrowed
     TAO, and the rest of the collateral goes back to your stake. Close it
@@ -463,8 +469,9 @@ class CloseLong(Intent):
     on the hotkey it came from.
 
     Have the borrowed TAO as free balance: the close fails with
-    ``InsufficientBalance`` without it. It fails with ``CloseInsolvent`` when
-    the collateral cannot pay the interest; such a long ends at its default.
+    ``InsufficientBalance`` without it. The free balance pays the borrowed TAO
+    only, never interest: the interest is paid by the sale of collateral,
+    whatever that sale pays.
     The ``quote_close_long`` read gives the amounts now. A plan's ``preview``
     holds ``interest_tao``, ``interest_alpha_sold``, ``repay_tao`` and
     ``collateral_returned_alpha`` as exact decimal strings.

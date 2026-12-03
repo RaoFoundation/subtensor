@@ -39,8 +39,7 @@ LENDING_PARAM_BOUNDS = {
     "min_notional": (RAO_PER_TAO // 10, 10_000 * RAO_PER_TAO),
     "apr_bps": (1, 10_000),
     "yield_margin_bps": (0, 10_000),
-    "rate_cap_bps": (1, 1_000_000),
-    "rate_delay_blocks": (0, 216_000),
+    "rate_cap_bps": (1, 10_000_000),
     "charge_interval_blocks": (1, 7_200),
 }
 WORK_BUDGET_BOUNDS = {
@@ -326,18 +325,14 @@ class SetLongParams(_SetGroup):
 class SetLendingParams(_SetGroup):
     """Set the interest and size parameters of shorts and longs (root only).
 
-    Changes the smallest position, the rates, the delay of a rate rise and the
-    interval of interest charges. Pass the parameters to change; the others
-    keep the value in force.
+    Changes the smallest position, the rates and the interval of interest
+    charges. Pass the parameters to change; the others keep the value in force.
 
-    A change that raises ``apr_bps``, ``yield_margin_bps`` or ``rate_cap_bps``,
-    or shortens ``rate_delay_blocks``, is not live at once: the whole group
-    waits the ``rate_delay_blocks`` in force, so that holders see a higher rate
-    before they pay it. Any other change is live at once. A new call replaces a
-    group that still waits; the plan warns when one does.
+    Every change is live at once, also a change that raises a rate: open
+    positions pay the new rate from the next block. The plan warns when a
+    change raises a rate.
 
-    Verify the effect afterwards with the ``lending_params`` read (``lending``
-    and ``pending_lending``).
+    Verify the effect afterwards with the ``lending_params`` read (``lending``).
     """
 
     op = "set_lending_params"
@@ -378,16 +373,7 @@ class SetLendingParams(_SetGroup):
         metadata={
             "help": (
                 "Highest yearly rate in bps (20,000 = 200%). From `apr_bps` to "
-                f"1,000,000. {UNCHANGED_HELP}"
-            )
-        },
-    )
-    rate_delay_blocks: Optional[int] = field(
-        default=None,
-        metadata={
-            "help": _range_help(
-                "Blocks a change that raises a rate waits before it is live (21,600 = 3 days).",
-                LENDING_PARAM_BOUNDS["rate_delay_blocks"],
+                f"10,000,000. {UNCHANGED_HELP}"
             )
         },
     )
@@ -427,45 +413,27 @@ class SetLendingParams(_SetGroup):
                 f"({new['apr_bps']:,})"
             )
 
-    async def _state(self, substrate) -> tuple[dict[str, int], Optional[int]]:
-        """The group in force, and the block a waiting group is live from (or None)."""
-        params = await lending_runtime_call(substrate, LendingRuntimeApi.params, [])
-        pending = params["pending_lending"]
-        live = {name: int(params["lending"][name]) for name in self.bounds}
-        return live, None if pending is None else int(pending[1])
-
     async def _in_force(self, substrate) -> dict[str, int]:
-        return (await self._state(substrate))[0]
+        params = await lending_runtime_call(substrate, LendingRuntimeApi.params, [])
+        return {name: int(params["lending"][name]) for name in self.bounds}
 
     def _call(self, values: dict[str, int]):
         return calls.Lending.set_lending_params(params=values)
 
-    @staticmethod
-    def _tightens(live: dict[str, int], new: dict[str, int]) -> bool:
-        """Whether the chain makes ``new`` wait: the rule of `LendingParams::tightens`."""
-        return (
-            new["apr_bps"] > live["apr_bps"]
-            or new["yield_margin_bps"] > live["yield_margin_bps"]
-            or new["rate_cap_bps"] > live["rate_cap_bps"]
-            or new["rate_delay_blocks"] < live["rate_delay_blocks"]
-        )
-
     async def warnings(self, substrate, signer_address: str) -> list[str]:
-        live, waits_until = await self._state(substrate)
+        live = await self._in_force(substrate)
         new = {**live, **self._given()}
-        out = []
-        if waits_until is not None:
-            out.append(
-                f"a parameter group waits to be live from block {waits_until:,}; this "
-                "call replaces it. Parameters that are not passed keep the value in "
-                "force, not the value that waits"
-            )
-        if self._tightens(live, new) and live["rate_delay_blocks"] > 0:
-            out.append(
-                "this change raises a rate or shortens the delay: the whole group is "
-                f"live only {live['rate_delay_blocks']:,} blocks after inclusion"
-            )
-        return out
+        raised = [
+            name
+            for name in ("apr_bps", "yield_margin_bps", "rate_cap_bps")
+            if new[name] > live[name]
+        ]
+        if not raised:
+            return []
+        return [
+            f"this change raises {', '.join(raised)}: it is live at once, and open "
+            "positions pay the higher rate from the next block"
+        ]
 
 
 @register

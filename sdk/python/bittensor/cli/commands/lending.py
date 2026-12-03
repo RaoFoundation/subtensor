@@ -159,7 +159,6 @@ def _interest_fields(group: dict, seconds_per_block: float) -> dict[str, Any]:
         "base rate": _yearly(group["apr_bps"]),
         "margin over staker yield": f"{group['yield_margin_bps'] / 100:,.2f} points",
         "highest rate": _yearly(group["rate_cap_bps"]),
-        "delay of a rate rise": _blocks(group["rate_delay_blocks"], seconds_per_block),
         "charge interval": _blocks(group["charge_interval_blocks"], seconds_per_block),
     }
 
@@ -179,7 +178,7 @@ def show_params(ctx: typer.Context):
         return await asyncio.gather(view.read("lending_params"), view.read("block_time"))
 
     params, seconds = app_ctx.run(_op)
-    short, long, pending = params["short"], params["long"], params["pending_lending"]
+    short, long = params["short"], params["long"]
     fields: dict[str, Any] = {
         "new shorts": _switch(params["shorting_enabled"]),
         "new longs": _switch(params["longing_enabled"]),
@@ -195,11 +194,6 @@ def show_params(ctx: typer.Context):
         },
         "interest and size": _interest_fields(params["lending"], seconds),
     }
-    if pending is not None:
-        fields["waiting"] = {
-            "live from": f"block {pending['live_from_block']:,}",
-            **_interest_fields(pending, seconds),
-        }
     fields["work in one block"] = {
         "interest charges": f"{params['budgets']['max_charges_per_block']:,}",
         "expiries": f"{params['budgets']['max_expiries_per_block']:,}",

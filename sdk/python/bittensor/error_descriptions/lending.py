@@ -110,13 +110,13 @@ DESCRIPTIONS: dict[str, str] = {
         "via `btcli stake list`, and pass less collateral or stake more first."
     ),
     "CloseInsolvent": (
-        "The position cannot pay for its close. For a short, the proceeds and collateral "
-        "cannot pay for the buy-back of its alpha at the current pool price; the short stays "
-        "open. After its expiry it pays the highest rate, and the chain tries the full close "
-        "again at each interest charge, until the close can be paid or the short defaults. "
-        "For a long, the whole collateral "
-        "sells for less than the accrued interest; the next scheduled charge defaults the "
-        "long. Collateral is fixed at the open and cannot be added."
+        "The short cannot pay for its close: its proceeds and collateral cannot pay for the "
+        "buy-back of its alpha at the current pool price. A close is paid from the locked TAO "
+        "only, never from the free balance, and it is all or nothing, so the short stays open "
+        "until the price falls enough or its collateral runs out. After its expiry it pays "
+        "the highest rate, and the chain tries the full close again at each interest charge, "
+        "until the close can be paid or the short defaults. Collateral is fixed at the open "
+        "and cannot be added. A long never fails with this error."
     ),
     "InvalidParams": (
         "A root parameter call (`set_short_params`, `set_long_params`, `set_lending_params` "
