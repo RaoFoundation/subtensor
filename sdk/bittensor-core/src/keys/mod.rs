@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 use crate::error::CoreError;
 
 mod base58;
+mod ed25519_seed;
 mod hashed;
 pub use hashed::{verify_hashed_authorization, HashedKeypair};
 mod falcon;
@@ -425,10 +426,10 @@ impl Keypair {
                 (KeypairInner::Sr25519(pair), seed.to_vec())
             }
             CRYPTO_ED25519 => {
-                let (_, seed) = ed25519::Pair::from_phrase(mnemonic, password)
+                let seed = ed25519_seed::from_phrase(mnemonic, password)
                     .map_err(|e| crypto_err(format!("invalid mnemonic: {e:?}")))?;
                 (
-                    KeypairInner::Ed25519(Zeroizing::new(SigningKey::from(seed))),
+                    KeypairInner::Ed25519(Zeroizing::new(SigningKey::from(*seed))),
                     seed.to_vec(),
                 )
             }
@@ -495,9 +496,7 @@ impl Keypair {
                     .map_err(|e| crypto_err(format!("invalid secret uri: {e:?}")))?,
             ),
             CRYPTO_ED25519 => KeypairInner::Ed25519(Zeroizing::new(SigningKey::from(
-                ed25519::Pair::from_string(uri, None)
-                    .map_err(|e| crypto_err(format!("invalid secret uri: {e:?}")))?
-                    .seed(),
+                *ed25519_seed::from_uri(uri).map_err(|_| crypto_err("invalid secret uri"))?,
             ))),
             other => return Err(crypto_err(format!("unknown crypto type {other}"))),
         };
@@ -822,6 +821,56 @@ mod tests {
         let kp = Keypair::from_uri("//Alice", CRYPTO_SR25519).unwrap();
         let sig = kp.sign(b"<Bytes>hello</Bytes>").unwrap();
         assert!(kp.verify(b"hello", &sig).unwrap());
+    }
+
+    #[test]
+    fn ed25519_secret_uris_match_sp_core() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let hex = "0x9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+        for uri in [
+            "//Alice",
+            "//Bob//0//1",
+            "//Alice///test-password",
+            phrase,
+            &format!("{phrase}///test-password"),
+            &format!("{phrase}//hard//42///test-password"),
+            hex,
+            &format!("{hex}//Alice"),
+            &format!("0x{hex}//01///ignored"),
+            "//a-junction-long-enough-for-sp-core-to-hash///",
+        ] {
+            let expected = ed25519::Pair::from_string(uri, None).unwrap();
+            let key = Keypair::from_uri(uri, CRYPTO_ED25519).unwrap();
+            assert_eq!(key.private_key_bytes().unwrap(), expected.to_raw_vec());
+            assert_eq!(key.public_key_bytes(), expected.public().0);
+            assert_eq!(key.sign(b"uri").unwrap(), expected.sign(b"uri").0);
+            assert!(key.mnemonic().is_none());
+            assert!(key.seed_bytes().is_none());
+        }
+        for uri in [
+            "//Alice/soft",
+            "0x01",
+            &format!("{hex}00"),
+            "0xzz",
+            "bad phrase",
+            "//",
+        ] {
+            assert!(ed25519::Pair::from_string(uri, None).is_err());
+            assert!(matches!(
+                Keypair::from_uri(uri, CRYPTO_ED25519),
+                Err(CoreError::Crypto(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn ed25519_mnemonic_password_matches_sp_core() {
+        let password = Some("test-password");
+        let (expected, seed) = ed25519::Pair::from_phrase(DEV_PHRASE, password).unwrap();
+        let key = Keypair::from_mnemonic(DEV_PHRASE, CRYPTO_ED25519, password).unwrap();
+        assert_eq!(key.public_key_bytes(), expected.public().0);
+        assert_eq!(key.seed_bytes(), Some(seed.as_slice()));
+        assert!(key.mnemonic().is_none());
     }
 
     #[test]
