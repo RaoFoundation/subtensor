@@ -482,15 +482,23 @@ key: the wallet at that address on another chain may have other owners.
 What this asks of a service:
 
 - **Read access to the payer's chain.** `eth_call` is a function of yours,
-  `(chain_id, {"to": address, "data": "0x…"}) -> "0x…"`, that runs `eth_call`
-  at the latest block of that chain. Use an endpoint that you trust: its answer
-  decides who the caller is. Without `eth_call`, `verify` accepts keys only.
+  `(chain_id, {"to": address, "data": "0x…", "gas": "0x…"}) -> "0x…"`, that
+  runs `eth_call` at the latest block of that chain. Use an endpoint that you
+  trust: its answer decides who the caller is. Without `eth_call`, `verify`
+  accepts keys only.
 - **A wallet answers for its state now.** An owner that the wallet removed no
   longer signs for it. Do not cache a signature check for longer than you would
   trust a session.
 - **Ask the chain last.** A request costs you a call to the chain only after
   its shape, receiver and freshness passed. If a payer has no credit, answer
   402 before you verify anything on a chain: read `GammaSpentByPayer` first.
+- **Bound what a stranger can make you ask.** A request needs no valid
+  signature to make you ask the chain once: the question is how you learn that
+  the signature is not valid. The reference sends each question with a gas
+  limit (`call_gas`, 3,000,000 by default), and passes it to your `eth_call` in
+  the `gas` field: pass it on to the chain. That bounds one question. To bound
+  how many there are, check the credit of the payer first, as above, and limit
+  the requests of one client as you do for any endpoint.
 - **One call for a wallet that is not deployed.** The reference runs the
   factory's call and the question through Multicall3
   (`0xcA11bde05977b3631167028862bE2a173976CA11`, on Base and nearly every EVM

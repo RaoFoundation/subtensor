@@ -144,6 +144,8 @@ btcli bridge baskets    # each basket: its validators, weights, stake, and what 
 - **Sell.** `btcli bridge sell --token basket` burns the tokens. Bittensor unstakes
   their part from every validator in proportion and pays TAO, tUSD or the stablecoin.
   `--rate-tolerance` sets the least that you accept: below it, the tokens return.
+  A basket does not trade for an alpha token, for credits or for another basket in
+  one order, and an alpha token does not buy a basket: sell for TAO, then buy.
   ```bash
   btcli bridge sell --token basket --basket 1 --amount 0.25                      # the stablecoin
   btcli bridge sell --token basket --basket 1 --amount 0.25 --receive tao        # canonical TAO
@@ -154,8 +156,9 @@ btcli bridge baskets    # each basket: its validators, weights, stake, and what 
   (`Rails.set_basket_weights`). New weights wait 48 hours. Then a rebalance puts them
   in force.
 - **Rebalance.** Anyone can rebalance a basket, once a day (`Rails.rebalance_basket`).
-  It moves stake from the validators above their weight to those below. It fails as a
-  whole if it would lose more than 0.5% of what it moves.
+  It moves stake from the validators above their weight to those below. Before the
+  stake leaves a validator that root took out, the rebalance claims what the basket
+  earned there. It fails as a whole if it would lose more than 0.5% of what it moves.
 - **Caps.** Each validator has two caps: the largest part of the basket, and the most
   TAO. A purchase that the caps leave no room for is refunded. The basket has a cap in
   TAO, and each chain has [limits](#limits) for a basket.
