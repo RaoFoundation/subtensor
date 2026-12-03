@@ -1084,8 +1084,11 @@ fn fixed_pq_pre_admission_prices_exact_validation_fee_and_caps_alpha_scan() {
         );
 
         // Alpha scan cap: when a hotkey has more than MAX_ALPHA_PRE_ADMIT_SCAN
-        // disabled-subtoken entries, `unstake_all` fails closed (Payment before BadProof)
-        // while an explicit single-subnet `remove_stake` still passes pre-admission.
+        // disabled-subtoken entries plus one eligible subnet, pre-admission stops
+        // lazily at the cap and defers to authenticated validation so:
+        // - forged submissions still fail PQ verification (`BadProof`) without a
+        //   full pre-auth storage walk, AND
+        // - validly signed alpha-funded `unstake_all` calls are NOT blocked.
         let alpha_wallet = Wallet::new(127);
         let hotkey = AccountId::new([128; 32]);
         assert_ok!(SubtensorModule::create_account_if_non_existent(
@@ -1137,22 +1140,45 @@ fn fixed_pq_pre_admission_prices_exact_validation_fee_and_caps_alpha_scan() {
             hotkey: hotkey.clone(),
         });
         assert_eq!(
-            forge_alpha(unstake_all)
-                .check(&ChainContext::default())
-                .err(),
-            Some(InvalidTransaction::Payment.into())
+            subtensor_transaction_fee::SubtensorTxFeeHandler::<
+                Balances,
+                subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
+            >::can_pre_admit_alpha_fee::<Runtime>(
+                &alpha_wallet.account, &unstake_all, exact_fee,
+            ),
+            subtensor_transaction_fee::AlphaPreAdmit::Inconclusive
         );
-
         let explicit_remove = RuntimeCall::SubtensorModule(pallet_subtensor::Call::remove_stake {
             hotkey,
             netuid: active_netuid,
             amount_unstaked: subtensor_runtime_common::AlphaBalance::from(1u64),
         });
         assert_eq!(
+            subtensor_transaction_fee::SubtensorTxFeeHandler::<
+                Balances,
+                subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
+            >::can_pre_admit_alpha_fee::<Runtime>(
+                &alpha_wallet.account,
+                &explicit_remove,
+                exact_fee,
+            ),
+            subtensor_transaction_fee::AlphaPreAdmit::Eligible
+        );
+        // Forged submissions hit BadProof without running full pre-auth scan.
+        assert_eq!(
+            forge_alpha(unstake_all.clone())
+                .check(&ChainContext::default())
+                .err(),
+            Some(InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
             forge_alpha(explicit_remove)
                 .check(&ChainContext::default())
                 .err(),
             Some(InvalidTransaction::BadProof.into())
         );
+        // Validly signed alpha-funded `unstake_all` succeeds via authenticated fallback.
+        assert_ok!(Executive::apply_extrinsic(alpha_wallet.sign(unstake_all)).unwrap());
+        assert!(Balances::free_balance(&alpha_wallet.account) > TaoBalance::new(0));
     });
 }

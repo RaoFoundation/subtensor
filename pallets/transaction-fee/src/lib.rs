@@ -331,9 +331,23 @@ pub struct SubtensorTxFeeHandler<F, OU>(PhantomData<(F, OU)>);
 
 pub struct SubtensorEvmFeeHandler<F, OU>(PhantomData<(F, OU)>);
 
-/// Maximum number of `Alpha` prefix entries visited by unauthenticated
-/// stateless PQ pre-admission before failing closed.
-pub const MAX_ALPHA_PRE_ADMIT_SCAN: usize = 8;
+/// Maximum number of raw `AlphaV2`/`Alpha` storage keys visited by
+/// unauthenticated stateless PQ pre-admission before deferring to
+/// authenticated fee validation.
+pub const MAX_ALPHA_PRE_ADMIT_SCAN: usize = 16;
+
+/// Outcome of the bounded unauthenticated alpha-fee pre-admission check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlphaPreAdmit {
+    /// Confirmed eligible single-subnet alpha position covers the exact fee.
+    Eligible,
+    /// Confirmed unable to pay the exact fee in alpha (reject before PQ verify).
+    Ineligible,
+    /// Lazy raw storage scan hit [`MAX_ALPHA_PRE_ADMIT_SCAN`] without proving
+    /// ineligibility; authenticate the signature first so full fee validation
+    /// runs only for authenticated signers and never blocks valid unstake calls.
+    Inconclusive,
+}
 
 enum AlphaFeeTarget<'a, AccountId> {
     Single(&'a AccountId, NetUid),
@@ -422,65 +436,55 @@ impl<F, OU> SubtensorTxFeeHandler<F, OU> {
         }
     }
 
-    /// Bounded pre-admission check verifying whether `who` holds enough usable,
-    /// unlocked alpha in the call's eligible single-subnet stake position to
-    /// cover `tao_amount`. Rejects accounts with no staking hotkeys in O(1),
-    /// caps all-subnet prefix walks at [`MAX_ALPHA_PRE_ADMIT_SCAN`] visited
-    /// entries independently of matches (failing closed on inconclusive scans),
-    /// exits as soon as a multi-subnet call matches two active subnets (which
-    /// `can_withdraw_in_alpha` prohibits), and reuses `can_withdraw_in_alpha`
-    /// so pre-admission matches actual fee validation.
+    /// Bounded, lazy pre-admission check verifying whether `who` holds enough
+    /// usable, unlocked alpha in the call's eligible single-subnet stake
+    /// position to cover `tao_amount`. Rejects accounts with no staking hotkeys
+    /// in O(1), caps raw `AlphaV2`/`Alpha` storage iteration at
+    /// [`MAX_ALPHA_PRE_ADMIT_SCAN`] entries without materializing either prefix,
+    /// and returns [`AlphaPreAdmit::Inconclusive`] if the cap is reached so
+    /// authenticated fee validation handles edge-case accounts without blocking
+    /// valid alpha-funded unstake calls.
     pub fn can_pre_admit_alpha_fee<T>(
         who: &AccountIdOf<T>,
         call: &CallOf<T>,
         tao_amount: TaoBalance,
-    ) -> bool
+    ) -> AlphaPreAdmit
     where
         T: frame_system::Config + pallet_subtensor::Config,
         CallOf<T>: IsSubType<pallet_subtensor::Call<T>>,
         OU: AlphaFeeHandler<T>,
     {
         let Some(target) = Self::alpha_fee_target::<T>(call) else {
-            return false;
+            return AlphaPreAdmit::Ineligible;
         };
         if pallet_subtensor::StakingHotkeys::<T>::decode_len(who).unwrap_or(0) == 0 {
-            return false;
+            return AlphaPreAdmit::Ineligible;
         }
         let position = match target {
             AlphaFeeTarget::Single(hotkey, netuid) => (hotkey.clone(), netuid),
             AlphaFeeTarget::AllForHotkey(hotkey) => {
-                let mut matched = None;
-                let mut visited: usize = 0;
-                for (netuid, _) in pallet_subtensor::Pallet::<T>::alpha_iter_prefix((hotkey, who)) {
-                    visited = visited.saturating_add(1);
-                    if visited > MAX_ALPHA_PRE_ADMIT_SCAN {
-                        // Inconclusive scan before authentication: fail closed
-                        // so unauthenticated submissions cannot force an
-                        // unbounded stake walk or bypass affordability checks.
-                        return false;
+                match pallet_subtensor::Pallet::<T>::find_unique_enabled_alpha_subnet_bounded(
+                    hotkey,
+                    who,
+                    MAX_ALPHA_PRE_ADMIT_SCAN,
+                ) {
+                    pallet_subtensor::staking::helpers::BoundedAlphaLookup::Unique(netuid) => {
+                        (hotkey.clone(), netuid)
                     }
-                    if !pallet_subtensor::SubtokenEnabled::<T>::get(netuid) {
-                        continue;
+                    pallet_subtensor::staking::helpers::BoundedAlphaLookup::NoneOrMultiple => {
+                        return AlphaPreAdmit::Ineligible;
                     }
-                    if pallet_subtensor::Pallet::<T>::get_stake_for_hotkey_and_coldkey_on_subnet(
-                        hotkey, who, netuid,
-                    ) == 0.into()
-                    {
-                        continue;
+                    pallet_subtensor::staking::helpers::BoundedAlphaLookup::ScanLimitExceeded => {
+                        return AlphaPreAdmit::Inconclusive;
                     }
-                    if matched.is_some() {
-                        // Multi-subnet alpha fee deduction is prohibited.
-                        return false;
-                    }
-                    matched = Some(netuid);
                 }
-                let Some(netuid) = matched else {
-                    return false;
-                };
-                (hotkey.clone(), netuid)
             }
         };
-        OU::can_withdraw_in_alpha(who, &[position], tao_amount)
+        if OU::can_withdraw_in_alpha(who, &[position], tao_amount) {
+            AlphaPreAdmit::Eligible
+        } else {
+            AlphaPreAdmit::Ineligible
+        }
     }
 }
 

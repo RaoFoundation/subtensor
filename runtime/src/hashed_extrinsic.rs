@@ -311,11 +311,14 @@ fn pre_admit_stateless_pq(
                 WithdrawConsequence::Success
             );
             if !can_pay_tao
-                && !subtensor_transaction_fee::SubtensorTxFeeHandler::<
-                    crate::Balances,
-                    subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
-                >::can_pre_admit_alpha_fee::<Runtime>(
-                    &fee_payer, call, exact_fee
+                && matches!(
+                    subtensor_transaction_fee::SubtensorTxFeeHandler::<
+                        crate::Balances,
+                        subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
+                    >::can_pre_admit_alpha_fee::<Runtime>(
+                        &fee_payer, call, exact_fee
+                    ),
+                    subtensor_transaction_fee::AlphaPreAdmit::Ineligible
                 )
             {
                 return Err(InvalidTransaction::Payment.into());
