@@ -59,6 +59,10 @@ pub enum Subcommand {
     #[command(subcommand)]
     Key(sc_cli::KeySubcommand),
 
+    /// Post-quantum and rotating consensus validator key utilities (generate, inspect, insert).
+    #[command(name = "pq-key", subcommand)]
+    PqKey(PqKeyCmd),
+
     // Build a chain specification.
     BuildSpec(sc_cli::BuildSpecCmd),
 
@@ -91,6 +95,88 @@ pub enum Subcommand {
     // Build a patched test chainspec from synced network state.
     #[command(name = "build-patched-spec")]
     CloneState(CloneStateCmd),
+}
+
+/// Role for post-quantum / rotating consensus validator keys.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum PqKeyRole {
+    /// Aura block-production key (`role = 1`).
+    Aura,
+    /// GRANDPA block-finality key (`role = 2`).
+    Grandpa,
+}
+
+/// Subcommands for managing post-quantum and rotating validator consensus keys.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum PqKeyCmd {
+    /// Generate a fresh 24-word BIP39 mnemonic and print its consensus descriptor + PoP.
+    Generate(PqKeyGenerateArgs),
+    /// Inspect an existing mnemonic, hex seed, or dev SURI (`//One`) at a given generation.
+    Inspect(PqKeyInspectArgs),
+    /// Insert a validator consensus key into a node's `pq-keystore` directory (`0600`).
+    Insert(PqKeyInsertArgs),
+}
+
+/// Arguments for `pq-key generate`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct PqKeyGenerateArgs {
+    /// Consensus role (`aura` or `grandpa`).
+    #[arg(long, value_enum)]
+    pub role: PqKeyRole,
+
+    /// Consensus key profile ID (`1,3,4,5,6,7,8,9`) or name
+    /// (e.g. `fixed-mldsa65`, `rotating-mldsa65`, `fixed-falcon1024`,
+    /// `rotating-falcon1024`, `rotating-sr25519`, `rotating-ed25519`).
+    #[arg(long)]
+    pub profile: String,
+}
+
+/// Arguments for `pq-key inspect`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct PqKeyInspectArgs {
+    /// Consensus role (`aura` or `grandpa`).
+    #[arg(long, value_enum)]
+    pub role: PqKeyRole,
+
+    /// Consensus key profile ID (`1,3,4,5,6,7,8,9`) or name.
+    #[arg(long)]
+    pub profile: String,
+
+    /// 24/12-word BIP39 mnemonic, 32-byte hex seed (`0x...`), or dev SURI (`//One`).
+    #[arg(long)]
+    pub suri: String,
+
+    /// Optional BIP39 passphrase.
+    #[arg(long)]
+    pub passphrase: Option<String>,
+
+    /// Key generation counter to inspect (must be `0` for fixed quantum profiles).
+    #[arg(long, default_value_t = 0)]
+    pub generation: u64,
+}
+
+/// Arguments for `pq-key insert`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct PqKeyInsertArgs {
+    /// Consensus role (`aura` or `grandpa`).
+    #[arg(long, value_enum)]
+    pub role: PqKeyRole,
+
+    /// Consensus key profile ID (`1,3,4,5,6,7,8,9`) or name.
+    #[arg(long)]
+    pub profile: String,
+
+    /// 24/12-word BIP39 mnemonic, 32-byte hex seed (`0x...`), or dev SURI (`//One`).
+    #[arg(long)]
+    pub suri: String,
+
+    /// Optional BIP39 passphrase.
+    #[arg(long)]
+    pub passphrase: Option<String>,
+
+    /// Target `pq-keystore` directory path (typically `<base-path>/chains/<chain-id>/pq-keystore`).
+    #[arg(long, value_name = "PATH")]
+    pub keystore_path: PathBuf,
 }
 
 /// Build a patched clone chainspec by syncing state, exporting raw state, and applying test patch.

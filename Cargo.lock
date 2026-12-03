@@ -8768,6 +8768,7 @@ name = "node-subtensor"
 version = "4.0.0-dev"
 dependencies = [
  "async-trait",
+ "bip39",
  "clap",
  "fc-api",
  "fc-aura",
@@ -8804,7 +8805,10 @@ dependencies = [
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc",
  "pallet-transaction-payment-rpc-runtime-api",
+ "parity-scale-codec",
+ "parking_lot 0.12.5",
  "polkadot-sdk",
+ "rand_core 0.6.4",
  "sc-basic-authorship",
  "sc-chain-spec",
  "sc-chain-spec-derive",
@@ -8859,11 +8863,13 @@ dependencies = [
  "subtensor-custom-rpc",
  "subtensor-custom-rpc-runtime-api",
  "subtensor-macros",
+ "subtensor-pq-consensus",
  "subtensor-runtime-common",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "tokio",
  "tracing-subscriber 0.3.20",
+ "zeroize",
 ]
 
 [[package]]
@@ -8920,6 +8926,7 @@ dependencies = [
  "pallet-nomination-pools",
  "pallet-nomination-pools-runtime-api",
  "pallet-offences",
+ "pallet-pq-consensus",
  "pallet-preimage",
  "pallet-safe-mode",
  "pallet-scheduler",
@@ -8980,6 +8987,7 @@ dependencies = [
  "subtensor-custom-rpc-runtime-api",
  "subtensor-hashed",
  "subtensor-macros",
+ "subtensor-pq-consensus",
  "subtensor-precompiles",
  "subtensor-runtime-common",
  "subtensor-swap-interface",
@@ -10866,6 +10874,23 @@ dependencies = [
  "sp-io",
  "sp-runtime",
  "verifiable",
+]
+
+[[package]]
+name = "pallet-pq-consensus"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "log",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-consensus-slots",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "subtensor-pq-consensus",
 ]
 
 [[package]]
@@ -19157,6 +19182,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.106",
+]
+
+[[package]]
+name = "subtensor-pq-consensus"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hkdf",
+ "parity-scale-codec",
+ "scale-info",
+ "serde",
+ "sha2 0.10.9",
+ "sha3 0.10.8",
+ "sp-api",
+ "sp-consensus-slots",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "subtensor-hashed",
+ "zeroize",
 ]
 
 [[package]]

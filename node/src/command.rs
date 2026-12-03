@@ -47,6 +47,9 @@ impl SubstrateCli for Cli {
         Ok(match id {
             "dev" => Box::new(chain_spec::localnet::localnet_config(true)?),
             "local" => Box::new(chain_spec::localnet::localnet_config(false)?),
+            "pq-dev" => Box::new(chain_spec::pq_localnet::pq_dev_config()?),
+            "pq-rotating-dev" => Box::new(chain_spec::pq_localnet::pq_rotating_dev_config()?),
+            "pq-local" => Box::new(chain_spec::pq_localnet::pq_local_config()?),
             "finney" => Box::new(chain_spec::finney::finney_mainnet_config()?),
             "devnet" => Box::new(chain_spec::devnet::devnet_config()?),
             "" | "test_finney" => Box::new(chain_spec::testnet::finney_testnet_config()?),
@@ -66,6 +69,7 @@ pub fn run() -> sc_cli::Result<()> {
 
     match &cli.subcommand {
         Some(Subcommand::Key(cmd)) => cmd.run(&cli),
+        Some(Subcommand::PqKey(cmd)) => crate::pq_keystore::run_pq_key_cmd(cmd),
         Some(Subcommand::BuildSpec(cmd)) => {
             let runner = cli.create_runner(cmd)?;
             runner.sync_run(|config| cmd.run(config.chain_spec, config.network))

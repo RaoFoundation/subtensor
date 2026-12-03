@@ -4,6 +4,7 @@
 pub mod devnet;
 pub mod finney;
 pub mod localnet;
+pub mod pq_localnet;
 pub mod testnet;
 
 use node_subtensor_runtime::{Block, WASM_BINARY};

@@ -4,11 +4,20 @@ mod grandpa_warp_sync;
 mod warp_sync_checkpoint;
 
 use crate::consensus::ConsensusMechanism;
+use crate::consensus::pq_aura::{
+    PqAuraAuthoringParams, PqGatedClassicalKeystore, run_pq_aura_authoring,
+};
+use crate::consensus::pq_grandpa::{
+    PqGrandpaVoterParams, pq_grandpa_peers_set_config, run_pq_grandpa_voter,
+};
+use crate::pq_keystore::{self, PQ_KEYSTORE_DIR_NAME, PqKeystore};
 use futures::{FutureExt, StreamExt as _, channel::mpsc};
 use node_subtensor_runtime::{RuntimeApi, TransactionConverter, opaque::Block};
 use sc_chain_spec::ChainType;
 use sc_client_api::{Backend as BackendT, BlockBackend};
-use sc_consensus::{BasicQueue, BoxBlockImport};
+use sc_consensus::{
+    BasicQueue, BlockCheckParams, BlockImport, BlockImportParams, BoxBlockImport, ImportResult,
+};
 use sc_consensus_grandpa::BlockNumberOps;
 use sc_consensus_slots::BackoffAuthoringOnFinalizedHeadLagging;
 use sc_consensus_slots::SlotProportion;
@@ -343,13 +352,18 @@ where
         sc_consensus_grandpa::grandpa_peers_set_config::<_, NB>(
             grandpa_protocol_name.clone(),
             metrics.clone(),
-            peer_store_handle,
+            peer_store_handle.clone(),
         );
+    let (pq_grandpa_protocol_config, pq_grandpa_notification_service) =
+        pq_grandpa_peers_set_config::<Block, NB>(metrics.clone(), peer_store_handle);
+
+    let pq_keystore = init_pq_keystore(&config)?;
 
     let warp_sync_config = if sealing.is_some() {
         None
     } else {
         net_config.add_notification_protocol(grandpa_protocol_config);
+        net_config.add_notification_protocol(pq_grandpa_protocol_config);
         let trusted_checkpoint =
             warp_sync_checkpoint::trusted_checkpoint(config.chain_spec.as_ref())?;
         if let Some(checkpoint) = trusted_checkpoint.as_ref() {
@@ -495,6 +509,7 @@ where
             keystore_container.keystore(),
             select_chain.clone(),
         )?;
+        rpc_methods.push(pq_keystore::rpc_methods(pq_keystore.clone())?);
         if enable_warp_sync_checkpoint_rpc {
             rpc_methods.push(warp_sync_checkpoint::rpc_methods(
                 config.chain_spec.cloned_box(),
@@ -620,34 +635,88 @@ where
         );
 
         let slot_duration = consensus_mechanism.slot_duration(&client)?;
+        let shared_block_import = ArcBlockImport(Arc::new(block_import));
 
-        let create_inherent_data_providers = move |_, ()| {
-            let keystore = shield_keystore.clone();
-            async move { CM::create_inherent_data_providers(slot_duration, keystore) }
+        let create_inherent_data_providers = {
+            let shield_keystore = shield_keystore.clone();
+            move |_, ()| {
+                let keystore = shield_keystore.clone();
+                async move { CM::create_inherent_data_providers(slot_duration, keystore) }
+            }
         };
+
+        let pq_proposer_factory = sc_basic_authorship::ProposerFactory::new(
+            task_manager.spawn_handle(),
+            client.clone(),
+            transaction_pool.clone(),
+            prometheus_registry.as_ref(),
+            telemetry.as_ref().map(|x| x.handle()),
+            shield_keystore.clone(),
+        );
+        let pq_create_inherent_data_providers = {
+            let shield_keystore = shield_keystore.clone();
+            move |_, ()| {
+                let keystore = shield_keystore.clone();
+                async move { CM::create_inherent_data_providers(slot_duration, keystore) }
+            }
+        };
+
+        let gated_classical_keystore =
+            PqGatedClassicalKeystore::wrap(keystore_container.keystore(), client.clone());
 
         consensus_mechanism.start_authoring(
             &mut task_manager,
             crate::consensus::StartAuthoringParams {
                 slot_duration,
-                client,
-                select_chain,
-                block_import,
+                client: client.clone(),
+                select_chain: select_chain.clone(),
+                block_import: shared_block_import.clone(),
                 proposer_factory,
                 sync_oracle: sync_service.clone(),
                 justification_sync_link: sync_service.clone(),
                 create_inherent_data_providers,
                 force_authoring,
                 backoff_authoring_blocks,
-                keystore: keystore_container.keystore(),
+                keystore: gated_classical_keystore,
                 block_proposal_slot_portion: SlotProportion::new(2f32 / 3f32),
                 max_block_proposal_slot_portion: None,
                 telemetry: telemetry.as_ref().map(|x| x.handle()),
             },
         )?;
+
+        let pq_aura_task = run_pq_aura_authoring(PqAuraAuthoringParams {
+            slot_duration,
+            client: client.clone(),
+            select_chain: select_chain.clone(),
+            block_import: shared_block_import,
+            proposer_factory: pq_proposer_factory,
+            sync_oracle: sync_service.clone(),
+            create_inherent_data_providers: pq_create_inherent_data_providers,
+            force_authoring,
+            pq_keystore: pq_keystore.clone(),
+        });
+        task_manager.spawn_essential_handle().spawn(
+            "pq-aura",
+            Some("block-authoring"),
+            pq_aura_task,
+        );
     }
 
     if enable_grandpa {
+        // Spawn the PQ/rotating GRANDPA finality voter on `/bittensor/pq-grandpa/1`.
+        // Idles silently while `PqGrandpaActive` is false on-chain.
+        let pq_grandpa_voter =
+            run_pq_grandpa_voter::<FullClient, FullBackend>(PqGrandpaVoterParams {
+                client: client.clone(),
+                pq_keystore: pq_keystore.clone(),
+                notification_service: pq_grandpa_notification_service,
+                is_authority: role.is_authority(),
+                round_interval: Duration::from_millis(1000),
+            });
+        task_manager
+            .spawn_essential_handle()
+            .spawn("pq-grandpa-voter", None, pq_grandpa_voter);
+
         // if the node isn't actively participating in consensus then it doesn't
         // need a keystore, regardless of which protocol we use below.
         let keystore = if role.is_authority() {
@@ -943,4 +1012,89 @@ fn copy_keys(
     }
 
     Ok(())
+}
+
+#[derive(Clone)]
+struct ArcBlockImport(Arc<BoxBlockImport<Block>>);
+
+#[async_trait::async_trait]
+impl BlockImport<Block> for ArcBlockImport {
+    type Error = sp_consensus::Error;
+
+    async fn check_block(
+        &self,
+        block: BlockCheckParams<Block>,
+    ) -> Result<ImportResult, Self::Error> {
+        self.0.check_block(block).await
+    }
+
+    async fn import_block(
+        &self,
+        block: BlockImportParams<Block>,
+    ) -> Result<ImportResult, Self::Error> {
+        self.0.import_block(block).await
+    }
+}
+
+fn init_pq_keystore(config: &Configuration) -> Result<Arc<PqKeystore>, ServiceError> {
+    let keystore = match &config.keystore {
+        sc_service::config::KeystoreConfig::Path { path, .. } => {
+            let pq_dir = path
+                .parent()
+                .unwrap_or(path.as_path())
+                .join(PQ_KEYSTORE_DIR_NAME);
+            PqKeystore::open(pq_dir).map_err(ServiceError::Other)?
+        }
+        sc_service::config::KeystoreConfig::InMemory => PqKeystore::new_in_memory(),
+    };
+
+    // Auto-seed dev PQ authorities for local/dev testing (`--dev`, `--alice`, `--bob`, `--charlie`).
+    if let Some(dev_seed) = config.dev_key_seed.as_deref() {
+        use subtensor_pq_consensus::ConsensusKeyProfile;
+        let chain_id = config.chain_spec.id();
+        let dev_authority = match dev_seed {
+            "//Alice" | "//One" => Some((
+                "//One",
+                match chain_id {
+                    "pq_dev" => (
+                        ConsensusKeyProfile::FixedMlDsa65,
+                        ConsensusKeyProfile::FixedMlDsa65,
+                    ),
+                    "pq_rotating_dev" => (
+                        ConsensusKeyProfile::RotatingFalcon1024,
+                        ConsensusKeyProfile::RotatingMlDsa65,
+                    ),
+                    _ => (
+                        ConsensusKeyProfile::RotatingMlDsa65,
+                        ConsensusKeyProfile::RotatingMlDsa65,
+                    ),
+                },
+            )),
+            "//Bob" | "//Two" => Some((
+                "//Two",
+                (
+                    ConsensusKeyProfile::FixedFalcon1024,
+                    ConsensusKeyProfile::FixedFalcon1024,
+                ),
+            )),
+            "//Charlie" | "//Three" => Some((
+                "//Three",
+                (
+                    ConsensusKeyProfile::RotatingSr25519,
+                    ConsensusKeyProfile::RotatingEd25519,
+                ),
+            )),
+            _ => None,
+        };
+        if let Some((suri, (aura_profile, grandpa_profile))) = dev_authority
+            && let Err(e) = keystore.seed_dev_authority(suri, aura_profile, grandpa_profile)
+        {
+            log::warn!(
+                target: LOG_TARGET,
+                "Failed to seed dev PQ authority {suri}: {e}"
+            );
+        }
+    }
+
+    Ok(Arc::new(keystore))
 }

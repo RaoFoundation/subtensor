@@ -18,6 +18,8 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 pallet-hashed-accounts = { path = "../pallets/hashed-accounts", default-features = false }
 subtensor-hashed = { path = "../primitives/hashed", default-features = false }
+pallet-pq-consensus = { path = "../pallets/pq-consensus", default-features = false }
+subtensor-pq-consensus = { path = "../primitives/pq-consensus", default-features = false, features = ["verify"] }
 serde = { workspace = true, features = ["alloc"] }
 subtensor-macros.workspace = true
 subtensor-custom-rpc-runtime-api.workspace = true
@@ -162,6 +164,7 @@ stp-shield.workspace = true
 ethereum.workspace = true
 
 [dev-dependencies]
+subtensor-pq-consensus = { path = "../primitives/pq-consensus", features = ["std", "verify", "signing"] }
 evm = "0.43.4"
 sp-keystore = { workspace = true, features = ["std"] }
 frame-metadata.workspace = true
@@ -184,6 +187,8 @@ fast-runtime = [
 std = [
 	"pallet-hashed-accounts/std",
 	"subtensor-hashed/std",
+	"pallet-pq-consensus/std",
+	"subtensor-pq-consensus/std",
 	"serde/std",
 	"frame-try-runtime?/std",
 	"frame-system-benchmarking?/std",
@@ -298,6 +303,7 @@ std = [
 ]
 runtime-benchmarks = [
 	"pallet-hashed-accounts/runtime-benchmarks",
+	"pallet-pq-consensus/runtime-benchmarks",
 	"frame-benchmarking/runtime-benchmarks",
 	"frame-support/runtime-benchmarks",
 	"frame-system-benchmarking/runtime-benchmarks",
@@ -349,6 +355,7 @@ runtime-benchmarks = [
 ]
 try-runtime = [
 	"pallet-hashed-accounts/try-runtime",
+	"pallet-pq-consensus/try-runtime",
 	"frame-try-runtime/try-runtime",
 	"frame-executive/try-runtime",
 	"frame-system/try-runtime",

@@ -23,6 +23,8 @@ mod hashed_owner;
 mod hashed_tests;
 #[cfg(test)]
 mod mldsa_test_weights;
+#[cfg(test)]
+mod pq_consensus_tests;
 mod proxy_filters;
 pub mod small_order;
 pub mod staking_fee;
@@ -147,16 +149,30 @@ impl frame_system::offchain::SigningTypes for Runtime {
 pub struct FindAuraAuthors;
 impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
     fn find_current_author() -> Option<AuraId> {
+        if PqConsensus::is_pq_aura_active() {
+            let id = PqConsensus::current_aura_author()?;
+            return Some(AuraId::from(sp_core::sr25519::Public::from_raw(id)));
+        }
         let slot = Aura::current_slot_from_digests()?;
         let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
+        if authorities.is_empty() {
+            return None;
+        }
         let author_index = *slot % authorities.len() as u64;
 
         authorities.get(author_index as usize).cloned()
     }
 
     fn find_next_next_author() -> Option<AuraId> {
+        if PqConsensus::is_pq_aura_active() {
+            let id = PqConsensus::future_aura_author(2)?;
+            return Some(AuraId::from(sp_core::sr25519::Public::from_raw(id)));
+        }
         let slot = Aura::current_slot_from_digests()?.checked_add(2)?;
         let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
+        if authorities.is_empty() {
+            return None;
+        }
         let author_index = slot % authorities.len() as u64;
 
         authorities.get(author_index as usize).cloned()
@@ -224,6 +240,12 @@ where
 }
 
 impl frame_system::offchain::CreateBare<pallet_drand::Call<Runtime>> for Runtime {
+    fn create_bare(call: Self::RuntimeCall) -> Self::Extrinsic {
+        UncheckedExtrinsic::new_bare(call)
+    }
+}
+
+impl frame_system::offchain::CreateBare<pallet_pq_consensus::Call<Runtime>> for Runtime {
     fn create_bare(call: Self::RuntimeCall) -> Self::Extrinsic {
         UncheckedExtrinsic::new_bare(call)
     }
@@ -426,6 +448,26 @@ impl pallet_grandpa::Config for Runtime {
     type EquivocationReportSystem = ();
 }
 
+impl pallet_pq_consensus::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type MaxAuraAuthorities = ConstU32<100>;
+    type MaxGrandpaAuthorities = ConstU32<100>;
+    type SlotDurationMs = ConstU64<SLOT_DURATION>;
+    type WeightInfo = pallet_pq_consensus::weights::SubstrateWeight<Runtime>;
+}
+
+/// Routes timestamp slot checks to PQ/rotating Aura once active, preserving legacy Aura beforehand.
+pub struct CombinedTimestampHandler;
+impl OnTimestampSet<u64> for CombinedTimestampHandler {
+    fn on_timestamp_set(moment: u64) {
+        if PqConsensus::is_pq_aura_active() {
+            <PqConsensus as OnTimestampSet<u64>>::on_timestamp_set(moment);
+        } else {
+            <Aura as OnTimestampSet<u64>>::on_timestamp_set(moment);
+        }
+    }
+}
+
 /// Babe epoch duration.
 ///
 /// Staging this Babe constant prior to enacting the full Babe upgrade so the node
@@ -454,7 +496,7 @@ pub const BABE_GENESIS_EPOCH_CONFIG: sp_consensus_babe::BabeEpochConfiguration =
 impl pallet_timestamp::Config for Runtime {
     // A timestamp: milliseconds since the unix epoch.
     type Moment = u64;
-    type OnTimestampSet = Aura;
+    type OnTimestampSet = CombinedTimestampHandler;
     type MinimumPeriod = ConstU64<{ SLOT_DURATION / 2 }>;
     type WeightInfo = pallet_timestamp::weights::SubstrateWeight<Runtime>;
 }
@@ -554,6 +596,19 @@ pub struct BlockAuthorFromAura<F>(core::marker::PhantomData<F>);
 
 impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
     pub fn get_block_author() -> Option<AccountId32> {
+        if PqConsensus::is_pq_aura_active() {
+            let id = PqConsensus::current_aura_author().or_else(|| {
+                let binding = frame_system::Pallet::<Runtime>::digest();
+                let digest_logs = binding.logs();
+                <PqConsensus as FindAuthor<subtensor_pq_consensus::AuthorityIdHash>>::find_author(
+                    digest_logs.iter().filter_map(|d| d.as_pre_runtime()),
+                )
+            })?;
+            return Some(
+                pallet_pq_consensus::ValidatorControllers::<Runtime>::get(id)
+                    .unwrap_or_else(|| AccountId32::new(id)),
+            );
+        }
         let binding = frame_system::Pallet::<Runtime>::digest();
         let digest_logs = binding.logs();
         let author_index = F::find_author(digest_logs.iter().filter_map(|d| d.as_pre_runtime()))?;
@@ -1267,6 +1322,12 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
     where
         I: 'a + IntoIterator<Item = (ConsensusEngineId, &'a [u8])>,
     {
+        if PqConsensus::is_pq_aura_active() {
+            return <PqConsensus as FindAuthor<subtensor_pq_consensus::AuthorityIdHash>>::find_author(
+                digests,
+            )
+            .and_then(|id| id.get(4..24).map(H160::from_slice));
+        }
         if let Some(author_index) = F::find_author(digests) {
             pallet_aura::Authorities::<Runtime>::get()
                 .get(author_index as usize)
@@ -1758,6 +1819,7 @@ construct_runtime!(
         AlphaAssets: pallet_alpha_assets = 31,
         LimitOrders: pallet_limit_orders = 32,
         HashedAccounts: pallet_hashed_accounts = 33,
+        PqConsensus: pallet_pq_consensus = 34,
     }
 );
 
@@ -1919,6 +1981,7 @@ mod benches {
         [pallet_subtensor_utility, Utility]
         [pallet_limit_orders, LimitOrders]
         [pallet_hashed_accounts, HashedAccounts]
+        [pallet_pq_consensus, PqConsensus]
     );
 }
 
@@ -2988,6 +3051,64 @@ impl_runtime_apis! {
 
         fn try_unshield_tx(dec_key_bytes: Vec<u8>, shielded_tx: ShieldedTransaction) -> Option<<Block as BlockT>::Extrinsic> {
             MevShield::try_unshield_tx::<Block>(dec_key_bytes, shielded_tx)
+        }
+    }
+
+    impl subtensor_pq_consensus::PqAuraApi<Block> for Runtime {
+        fn slot_duration() -> sp_consensus_slots::SlotDuration {
+            sp_consensus_slots::SlotDuration::from_millis(SLOT_DURATION)
+        }
+
+        fn is_pq_aura_active() -> bool {
+            PqConsensus::is_pq_aura_active()
+        }
+
+        fn pq_aura_authorities() -> Vec<subtensor_pq_consensus::AuthorityRecord> {
+            PqConsensus::aura_authority_records()
+        }
+
+        fn pq_aura_authority(
+            authority_id: subtensor_pq_consensus::AuthorityIdHash,
+        ) -> Option<subtensor_pq_consensus::AuthorityRecord> {
+            PqConsensus::aura_record(authority_id)
+        }
+    }
+
+    impl subtensor_pq_consensus::PqGrandpaApi<Block> for Runtime {
+        fn is_pq_grandpa_active() -> bool {
+            PqConsensus::is_pq_grandpa_active()
+        }
+
+        fn pq_grandpa_set_id() -> subtensor_pq_consensus::SetId {
+            PqConsensus::grandpa_set_id()
+        }
+
+        fn pq_grandpa_pk_merkle_root() -> [u8; 32] {
+            PqConsensus::grandpa_pk_merkle_root()
+        }
+
+        fn pq_grandpa_authorities(
+        ) -> Vec<(subtensor_pq_consensus::AuthorityRecord, subtensor_pq_consensus::AuthorityWeight)>
+        {
+            PqConsensus::grandpa_authority_records()
+        }
+
+        fn submit_pq_grandpa_equivocation(
+            proof: subtensor_pq_consensus::PqGrandpaEquivocationProof<
+                <Block as BlockT>::Hash,
+                sp_runtime::traits::NumberFor<Block>,
+            >,
+        ) -> Option<()> {
+            if PqConsensus::check_equivocation_proof(&proof).is_err() {
+                return None;
+            }
+            let call = pallet_pq_consensus::Call::<Runtime>::report_pq_grandpa_equivocation {
+                proof,
+            };
+            let xt = <Runtime as frame_system::offchain::CreateBare<
+                pallet_pq_consensus::Call<Runtime>,
+            >>::create_bare(call.into());
+            sp_io::offchain::submit_transaction(xt.encode()).ok()
         }
     }
 }
