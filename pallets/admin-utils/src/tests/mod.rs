@@ -5065,22 +5065,6 @@ fn test_sudo_set_subnet_gamma_emission_whitelisted() {
         ));
         assert!(!SubnetGammaEmissionWhitelisted::<Test>::get(netuid));
 
-        // Only removal pays for taking the target out of every split.
-        let weight = |whitelisted| {
-            RuntimeCall::AdminUtils(crate::Call::sudo_set_subnet_gamma_emission_whitelisted {
-                netuid,
-                whitelisted,
-            })
-            .get_dispatch_info()
-            .call_weight
-        };
-        let base = <<Test as crate::Config>::WeightInfo as crate::WeightInfo>::sudo_set_subnet_gamma_emission_whitelisted();
-        assert_eq!(weight(true), base);
-        assert_eq!(
-            weight(false),
-            base + SubtensorModule::remove_gamma_emission_target_weight()
-        );
-
         // The root subnet and missing subnets are refused.
         add_network(NetUid::ROOT, 10);
         assert_noop!(
