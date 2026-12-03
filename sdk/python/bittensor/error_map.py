@@ -607,6 +607,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "RebalanceSlippage": _C.LIMIT_EXCEEDED,
     "BasketImpaired": _C.DISABLED,
     "BasketAccountInUse": _C.ALREADY_EXISTS,
+    "HarvestTooSmall": _C.TOO_EARLY,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

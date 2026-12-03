@@ -308,4 +308,13 @@ DESCRIPTIONS: dict[str, str] = {
         "someone sent stake to it before the chain protected the hub's accounts. Every sale "
         "of the basket would read that stake. Open the basket under another id."
     ),
+    "HarvestTooSmall": (
+        "The claim would bring the basket less than the least for a harvest "
+        "(`Rails.MinHarvest`), so nothing changed. A claim uses up all that the basket "
+        "earned at the validator and pays nothing for the parts that are too small to "
+        "sell: a small claim would leave much of it with the validator's other stakers. "
+        "Harvest again when the basket has earned more there. "
+        "`BetaBasketRuntimeApi.get_basket_claim_preview` with the basket's account shows "
+        "what a claim would bring now."
+    ),
 }
