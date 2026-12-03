@@ -21,6 +21,24 @@ use crate::{AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance};
 /// tell an account of the hub from any other ([`is_hub_account`]).
 pub const HUB_PALLET_ID: PalletId = PalletId(*b"bt/rails");
 
+/// What tells the account of a validator basket from the other accounts of the hub: the
+/// account of the basket `n` is the sub-account `(BASKET_ACCOUNT_TAG, n)` of
+/// [`HUB_PALLET_ID`].
+pub const BASKET_ACCOUNT_TAG: [u8; 4] = *b"bkt/";
+
+/// The longest list of staking hotkeys that the account of a validator basket may come to
+/// hold. No other account can add a hotkey to the list of an account of the hub, so it
+/// grows only by the hub's own stakes and claims, and the staking pallet lets it grow no
+/// further than this.
+///
+/// Every other coldkey may stake at 256 hotkeys, and can take its stake from one to make
+/// room. The account of a basket has no key. And each unstake reads the stake at every
+/// hotkey of the list: the hub declares the weight of what a basket unstakes for a list
+/// of this length, and that weight must fit in a block with the heaviest root claim. A
+/// basket stakes at 8 validators at most at a time, and a validator that left can stay
+/// in the list, so this leaves room for 56 that left.
+pub const BASKET_MAX_STAKING_HOTKEYS: u32 = 64;
+
 /// Whether `account` is an account of the hub: derived from [`HUB_PALLET_ID`].
 ///
 /// A pallet's account is the bytes `modl`, the pallet id and what tells its accounts
@@ -28,11 +46,23 @@ pub const HUB_PALLET_ID: PalletId = PalletId(*b"bt/rails");
 /// the key's public half or a hash, so nobody can make one that begins with these twelve
 /// bytes.
 pub fn is_hub_account<AccountId: Encode>(account: &AccountId) -> bool {
+    account.using_encoded(|bytes| hub_sub_account(bytes).is_some())
+}
+
+/// Whether `account` is the account of a validator basket of the hub
+/// ([`BASKET_ACCOUNT_TAG`]).
+pub fn is_basket_account<AccountId: Encode>(account: &AccountId) -> bool {
     account.using_encoded(|bytes| {
-        bytes
-            .strip_prefix(b"modl")
-            .is_some_and(|rest| rest.starts_with(&HUB_PALLET_ID.0))
+        hub_sub_account(bytes).is_some_and(|sub| sub.starts_with(&BASKET_ACCOUNT_TAG))
     })
+}
+
+/// What follows the pallet id in the bytes of an account of the hub. `None` for any
+/// other account.
+fn hub_sub_account(bytes: &[u8]) -> Option<&[u8]> {
+    bytes
+        .strip_prefix(b"modl")
+        .and_then(|rest| rest.strip_prefix(&HUB_PALLET_ID.0))
 }
 
 /// Identifies an approved bridge: one portal contract on one origin chain.
@@ -286,14 +316,19 @@ pub trait RailsStaking<AccountId> {
     fn is_unused(account: &AccountId) -> bool;
 
     /// At least the weight of what one unstake reads of the longest list of hotkeys that
-    /// an account can have. A call in a batch is weighed before the batch runs, and the
-    /// calls before it can make a list longer: this bound holds whatever they do.
+    /// the account of a validator basket can come to have
+    /// ([`BASKET_MAX_STAKING_HOTKEYS`]). The staking pallet lets such a list grow no
+    /// further, and only by the hub's own stakes and claims. A call in a batch is weighed
+    /// before the batch runs, and the calls before it can make a list longer: this bound
+    /// holds whatever they do, for an account that staked nowhere when the hub opened its
+    /// basket ([`RailsStaking::is_unused`]).
     fn unstake_walk_bound() -> Weight;
 
     /// At least the weight of what one unstake of `vault` does on top of the hub's
     /// benchmarks: the staking pallet reads the stake at every hotkey that the vault
     /// stakes at. The weight is for the list as it is now and `more` hotkeys: those that
-    /// the hub itself can add before the unstake runs.
+    /// the hub itself can add before the unstake runs. The list grows no further than the
+    /// longest that the account can come to have.
     fn unstake_walk_weight(vault: &AccountId, more: u32) -> Weight;
 
     /// At least the weight of one stake or one unstake on root.
@@ -688,6 +723,17 @@ mod tests {
         for account in [&hub, &vault, &basket] {
             assert!(is_hub_account(account));
         }
+        // Only the account of a basket is one.
+        assert!(is_basket_account(&basket));
+        let any_basket: AccountId32 =
+            HUB_PALLET_ID.into_sub_account_truncating((BASKET_ACCOUNT_TAG, u16::MAX));
+        assert!(is_basket_account(&any_basket));
+        assert!(!is_basket_account(&hub));
+        assert!(!is_basket_account(&vault));
+        // The tag of a basket under another pallet id is no basket of the hub.
+        let elsewhere: AccountId32 =
+            PalletId(*b"bt/cpool").into_sub_account_truncating((BASKET_ACCOUNT_TAG, 1u16));
+        assert!(!is_basket_account(&elsewhere));
         // The account of another pallet, and accounts with keys.
         let other: AccountId32 = PalletId(*b"bt/cpool").into_account_truncating();
         assert!(!is_hub_account(&other));

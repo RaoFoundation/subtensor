@@ -11,7 +11,8 @@ use sp_core::Get;
 use sp_std::{collections::btree_map::BTreeMap, ops::Neg};
 use substrate_fixed::types::{I64F64, I96F32, U64F64, U96F32};
 use subtensor_runtime_common::{
-    AlphaBalance, AuthorshipInfo, NetUid, TaoBalance, Token, rails::is_hub_account,
+    AlphaBalance, AuthorshipInfo, NetUid, TaoBalance, Token,
+    rails::{BASKET_MAX_STAKING_HOTKEYS, is_basket_account, is_hub_account},
 };
 use subtensor_swap_interface::{Order, SwapHandler, SwapResult};
 
@@ -1625,9 +1626,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Refuse to add `hotkey` to `coldkey`'s `StakingHotkeys` when the list is already at
-    /// [`crate::MAX_STAKING_HOTKEYS`]. Staking to a hotkey already on the list is always
-    /// allowed. Protocol credits (dividends, collateral capture) never call this: they only
-    /// touch hotkeys the coldkey already stakes to.
+    /// its cap ([`Self::max_staking_hotkeys`]). Staking to a hotkey already on the list is
+    /// always allowed. Protocol credits (dividends, collateral capture) never call this:
+    /// they only touch hotkeys the coldkey already stakes to.
     pub fn ensure_staking_hotkeys_can_grow(
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
@@ -1635,10 +1636,21 @@ impl<T: Config> Pallet<T> {
         let staking_hotkeys = StakingHotkeys::<T>::get(coldkey);
         ensure!(
             staking_hotkeys.contains(hotkey)
-                || staking_hotkeys.len() < crate::MAX_STAKING_HOTKEYS as usize,
+                || staking_hotkeys.len() < Self::max_staking_hotkeys(coldkey) as usize,
             Error::<T>::TooManyStakingHotkeys
         );
         Ok(())
+    }
+
+    /// The longest `StakingHotkeys` list that `coldkey` may come to hold:
+    /// [`crate::MAX_STAKING_HOTKEYS`], or [`BASKET_MAX_STAKING_HOTKEYS`] for the account
+    /// of a validator basket of the rails.
+    pub fn max_staking_hotkeys(coldkey: &T::AccountId) -> u32 {
+        if is_basket_account(coldkey) {
+            BASKET_MAX_STAKING_HOTKEYS
+        } else {
+            crate::MAX_STAKING_HOTKEYS
+        }
     }
 
     /// Whether `coldkey` refuses a staking hotkey that another account would add to its

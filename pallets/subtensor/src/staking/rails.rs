@@ -22,7 +22,7 @@ use frame_system::RawOrigin;
 use sp_runtime::traits::AccountIdConversion;
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance,
-    rails::{BridgedPayment, RailsStaking, SubnetStatus},
+    rails::{BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, RailsStaking, SubnetStatus},
 };
 #[cfg(feature = "runtime-benchmarks")]
 use subtensor_swap_interface::SwapHandler;
@@ -190,15 +190,22 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
 
     fn unstake_walk_bound() -> Weight {
         // With the read of the list's length, as `unstake_walk_weight` has it: the bound
-        // is no less than that weight for any list.
-        Self::staking_hotkeys_walk_bound().saturating_add(T::DbWeight::get().reads(1))
+        // is no less than that weight for a list within the cap.
+        Self::staking_hotkeys_walk_weight(u64::from(BASKET_MAX_STAKING_HOTKEYS))
+            .saturating_add(T::DbWeight::get().reads(1))
     }
 
     fn unstake_walk_weight(vault: &T::AccountId, more: u32) -> Weight {
         let entries = StakingHotkeys::<T>::decode_len(vault).unwrap_or(0) as u64;
+        // The list grows no further than its cap. One that is at its cap or longer does
+        // not grow at all.
+        let cap = u64::from(Self::max_staking_hotkeys(vault));
+        let grown = entries
+            .saturating_add(u64::from(more))
+            .min(cap)
+            .max(entries);
         // One read for the length, which this function itself does.
-        Self::staking_hotkeys_walk_weight(entries.saturating_add(u64::from(more)))
-            .saturating_add(T::DbWeight::get().reads(1))
+        Self::staking_hotkeys_walk_weight(grown).saturating_add(T::DbWeight::get().reads(1))
     }
 
     fn root_leg_weight() -> Weight {

@@ -5,7 +5,10 @@ use sp_core::{H160, U256};
 use sp_runtime::traits::{AccountIdConversion, Hash};
 use subtensor_runtime_common::{
     AlphaBalance, NetUid, TaoBalance, Token,
-    rails::{BridgedPayment, HUB_PALLET_ID, OriginChain, Payer, RailsStaking, SubnetStatus},
+    rails::{
+        BASKET_ACCOUNT_TAG, BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, HUB_PALLET_ID, OriginChain,
+        Payer, RailsStaking, SubnetStatus,
+    },
 };
 
 use super::claim_root::{flush_baskets, fund_pool, register_on_root, zero_claim_threshold};
@@ -490,7 +493,7 @@ fn what_a_vault_earned_is_claimed_after_its_stake_left() {
 
 /// The account of a basket of the hub, as the hub derives it.
 fn basket_account(basket: u16) -> U256 {
-    HUB_PALLET_ID.into_sub_account_truncating((*b"bkt/", basket))
+    HUB_PALLET_ID.into_sub_account_truncating((BASKET_ACCOUNT_TAG, basket))
 }
 
 /// `sender` stakes `tao` on root at `validator`, and sends that stake to `receiver`.
@@ -648,6 +651,57 @@ fn an_account_of_the_hub_takes_no_stake_at_a_hotkey_that_it_was_given() {
     });
 }
 
+/// The account of a basket has no key: it cannot take its stake from one hotkey to make
+/// room for another. Each unstake of it reads its whole list, and the hub declares the
+/// weight of that for a list of [`BASKET_MAX_STAKING_HOTKEYS`]. So the staking pallet
+/// lets the list of such an account grow no further.
+#[test]
+fn the_account_of_a_basket_stakes_at_no_more_hotkeys_than_its_cap() {
+    new_test_ext(1).execute_with(|| {
+        let validator = root_validator(8_001, 0);
+        let other = root_validator(8_002, 1);
+        let hub = basket_account(7);
+        assert_eq!(
+            SubtensorModule::max_staking_hotkeys(&hub),
+            BASKET_MAX_STAKING_HOTKEYS
+        );
+        // The vault of a subnet stakes at one hotkey, its index hotkey. It has the cap of
+        // every coldkey, and so has an account that is not the hub's.
+        let subnet_vault: U256 = HUB_PALLET_ID.into_sub_account_truncating((*b"vlt/", 2u16));
+        for account in [subnet_vault, vault()] {
+            assert_eq!(
+                SubtensorModule::max_staking_hotkeys(&account),
+                MAX_STAKING_HOTKEYS
+            );
+        }
+        let stake = |account: &U256, at: &U256| {
+            <Staking as RailsStaking<U256>>::stake_root(account, at, TAO.into())
+        };
+        add_balance_to_coldkey_account(&hub, TaoBalance::from(existential_deposit() + 10 * TAO));
+
+        // One place is left: the account stakes at the first validator.
+        let mut list: Vec<U256> = (0..u64::from(BASKET_MAX_STAKING_HOTKEYS) - 1)
+            .map(|place| U256::from(20_000 + place))
+            .collect();
+        StakingHotkeys::<Test>::insert(hub, list.clone());
+        assert_ok!(stake(&hub, &validator));
+        assert_eq!(
+            StakingHotkeys::<Test>::get(hub).len(),
+            BASKET_MAX_STAKING_HOTKEYS as usize
+        );
+        // The list is full. The account stakes more where it stakes already, and
+        // nowhere else.
+        assert_ok!(stake(&hub, &validator));
+        assert_noop!(stake(&hub, &other), Error::<Test>::TooManyStakingHotkeys);
+
+        // An account with a key has the cap of every coldkey.
+        fund_vault(existential_deposit() + 10 * TAO);
+        list.push(validator);
+        StakingHotkeys::<Test>::insert(vault(), list);
+        assert_ok!(stake(&vault(), &other));
+    });
+}
+
 /// The hub opens a basket only at an account that stakes nowhere and owns no hotkey.
 #[test]
 fn an_account_is_unused_while_it_stakes_nowhere_and_owns_no_hotkey() {
@@ -690,10 +744,21 @@ fn the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys() {
         assert_eq!(walk(&vault(), 8), reads(11));
         // Another account has its own list.
         assert_eq!(walk(&U256::from(8_300), 1), reads(1));
-        // The longest list that an account can have bounds the walk of any list.
+
+        // The list of a basket's account grows no further than its cap, so the walk of
+        // the longest such list bounds the walk of any.
         let bound = <Staking as RailsStaking<U256>>::unstake_walk_bound();
-        assert_eq!(bound, reads(u64::from(MAX_STAKING_HOTKEYS)));
-        assert!(bound.all_gte(walk(&vault(), MAX_STAKING_HOTKEYS - 3)));
+        assert_eq!(bound, reads(u64::from(BASKET_MAX_STAKING_HOTKEYS)));
+        let hub = basket_account(7);
+        assert_eq!(walk(&hub, 8), reads(8));
+        assert_eq!(walk(&hub, 1_000), bound);
+        let listed = |length: u64| (0..length).map(U256::from).collect::<Vec<_>>();
+        StakingHotkeys::<Test>::insert(hub, listed(60));
+        assert_eq!(walk(&hub, 0), reads(60));
+        assert_eq!(walk(&hub, 8), bound);
+        // A list that is longer than the cap is read as it is.
+        StakingHotkeys::<Test>::insert(hub, listed(100));
+        assert_eq!(walk(&hub, 8), reads(100));
 
         // A leg on root is no lighter than a stake or an unstake that an account signs.
         let leg = <Staking as RailsStaking<U256>>::root_leg_weight();
