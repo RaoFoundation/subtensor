@@ -77,7 +77,7 @@ are, how to reach them, and how they are paid for:
   `docs` is the url of docs for people.
 - A `gamma` payment accepts the subnet's [gamma](/docs/guides/gamma), spent at
   the service's hotkey. `balance` is the url where a hotkey reads its balance
-  at the service.
+  at the service. A btauth/1 payment may also name an [API keys url](#api-keys).
 - An [`x402`](https://www.x402.org) payment states its price and payee in each
   HTTP 402 response.
 - Readers skip service and payment types they do not know.
@@ -205,7 +205,7 @@ subnet's final totals as those of the block before plus that block's
 `GammaSpent` events at its hotkeys.
 
 A hotkey needs no other account at the service. The first spend credited to it
-opens its account, and its signed requests are its only credential. The
+opens its account, and it authenticates by signing requests. The
 `balance` url answers `GET <balance>?hotkey=<ss58>`, publicly or to a request
 the hotkey signs:
 
@@ -219,6 +219,55 @@ field is optional, and clients show the record as the service returns it. A
 request the balance cannot cover gets HTTP 402 with
 `{ "error": "insufficient_balance" }`, and the service does no work.
 
+### API keys
+
+A service can issue API keys for tools that cannot sign requests. To offer
+them, add `keys` to the btauth/1 Gamma payment in the services document.
+
+```json
+{
+  "type": "gamma",
+  "signature": "btauth/1",
+  "balance": "https://api.example.com/gamma/balance",
+  "keys": "https://api.example.com/gamma/keys"
+}
+```
+
+The collection url has no query or fragment. A relative url resolves against the
+services document. Each request below is signed by the customer's hotkey, with
+the publisher's hotkey as receiver. The signing hotkey determines whose keys
+the service manages. These routes reject bearer authentication and do not
+redirect.
+
+| Request | Success |
+| --- | --- |
+| `POST <keys>` with no body or a JSON object such as `{"name":"claude-code","expires_at":"2026-12-10T00:00:00Z"}` | `201` with `{"key_id":"k1","api_key":"…","name":"claude-code","expires_at":"2026-12-10T00:00:00Z"}` |
+| `GET <keys>` | `200` with `{"keys":[{"key_id":"k1","name":"claude-code","created_at":"2026-12-03T00:00:00Z","expires_at":"2026-12-10T00:00:00Z"}]}` |
+| `DELETE <keys>/{key_id}` | `204` with an empty body. The key stops authenticating within 60 seconds. |
+
+Each create issues a distinct key. An id is an opaque, nonempty URL path segment
+made of ASCII letters, digits, `-`, `_`, `.` or `~`, excluding `.` and `..`.
+Generate the Bearer token with cryptographically secure randomness. Return it
+only on creation, keep it out of logs, and serve the creation response with
+`Cache-Control: no-store`.
+`name` and `expires_at` are optional inputs. Responses always include both
+fields with the actual label and expiry, or `null` for either that was left
+unset or ignored. Timestamps are RFC 3339 UTC. An expired key stops
+authenticating at its expiry.
+
+Errors are JSON objects with an `error` string. Use `402 insufficient_balance`
+if the service requires an existing funded account to issue a key,
+`404 not_found` for a missing key or one owned by a different hotkey, and
+`409 too_many_keys` when the hotkey has reached the service's cap.
+
+The service accepts `Authorization: Bearer <api_key>` on the operations in its
+published API specs, except for the key management routes. The key uses the
+issuing hotkey's balance, prices and spending rules, including
+`402 {"error":"insufficient_balance"}` when the balance cannot cover a request.
+Declare a scheme with `type: http` and `scheme: bearer` and list it as its own
+security alternative alongside existing ones. Include `{}` as an alternative
+on free operations so they remain open. Other headers may also be accepted.
+
 ## Calling a service
 
 ```bash
@@ -230,6 +279,30 @@ btcli gamma spend --netuid 1 --service-hotkey SERVICE --amount-gamma 5 -H HOTKEY
 btcli service call --netuid 1 -H HOTKEY create-chat-completion --model m --messages '[{"role": "user", "content": "Hi"}]'
 btcli service balance --netuid 1 -H HOTKEY
 ```
+
+For a service that advertises API keys, use the signing hotkey with:
+
+```bash
+btcli service key create --netuid 1 --name claude-code --expires 7d
+btcli service key list --netuid 1
+btcli service key revoke --netuid 1 KEY_ID
+btcli service key rotate --netuid 1 KEY_ID
+```
+
+`rotate` carries over the old key's label and expiry, then prints the
+replacement before revoking the old key. If the replacement changes a set
+expiry or revocation cannot be confirmed, the output still has the replacement
+and the command reports an error. Rotation needs room for one extra key. After an
+interrupted create, list the keys before retrying. With `--json`, create, list
+and rotate print the service's JSON answer, and revoke has empty stdout.
+Key commands reject `--dry-run` before signing or sending anything.
+
+`create --for claude-code` prints `ANTHROPIC_BASE_URL` and
+`ANTHROPIC_AUTH_TOKEN` exports for an Anthropic-compatible Messages route.
+`create --for openai` prints `OPENAI_BASE_URL` and `OPENAI_API_KEY` for an
+OpenAI-compatible Chat Completions route. btcli resolves the operation's server
+and Bearer security declaration before issuing a key. Check the returned
+expiry before handing a key to a tool that needs time-limited access.
 
 An operation's inputs follow it as flags (`max_tokens` is `--max-tokens`), or
 all at once as a JSON object with `--inputs '{"max_tokens": 5}'`, which also
@@ -290,6 +363,10 @@ response = await service.call(
     "createChatCompletion", {"model": "m", "messages": messages}, signer=signer
 )
 balance = await service.balance(signer=signer)
+# For a service that offers API keys
+issued = await service.keys.create(signer=signer, name="agent")
+keys = await service.keys.list(signer=signer)
+await service.keys.revoke(issued["key_id"], signer=signer)
 tools = service.tools()  # [{"name", "description", "input_schema"}], for an agent
 auth = {op.tool_name: op.auth for op in service.operations.values()}
 ```

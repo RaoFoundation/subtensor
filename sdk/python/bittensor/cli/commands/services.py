@@ -22,6 +22,8 @@ import tempfile
 import threading
 import unicodedata
 import urllib.parse
+from datetime import datetime, timedelta, timezone
+from enum import Enum
 from pathlib import Path
 from typing import IO, Any, Awaitable, Callable, NoReturn, Optional, TypeVar
 
@@ -54,9 +56,11 @@ from ..output import Output
 app = typer.Typer(
     no_args_is_help=True,
     help="Subnet services: finding them, what they offer, calling them, and your balance "
-    "at them.\n\n"
+    "and API keys at them.\n\n"
     f"Guide: {guide_docs_url('services')}",
 )
+key_app = typer.Typer(no_args_is_help=True, help="Manage API keys for your hotkey at a service.")
+app.add_typer(key_app, name="key")
 
 # Wider records are easier to read as YAML.
 MAX_COLUMNS = 8
@@ -711,6 +715,181 @@ def balance(
             app_ctx.output.value(record)
         else:
             _render(app_ctx.output, f"balance at {_line(service.name)} on netuid {netuid}", record)
+
+
+class _KeyTool(str, Enum):
+    CLAUDE_CODE = "claude-code"
+    OPENAI = "openai"
+
+
+@key_app.command("create", help="Create an API key. Its secret is shown once.")
+@with_globals
+def key_create(
+    ctx: typer.Context,
+    netuid: int = typer.Option(..., "--netuid", help="Subnet of the service."),
+    service_hotkey: Optional[str] = _service_option(),
+    name: Optional[str] = typer.Option(None, "--name", help="Label for the key."),
+    expires: Optional[str] = typer.Option(
+        None, "--expires", help="Lifetime, for example 1h or 7d."
+    ),
+    tool: Optional[_KeyTool] = typer.Option(
+        None, "--for", help="Print shell exports for this tool."
+    ),
+):
+    app_ctx = ctx_of(ctx)
+    expires_at = _key_expiry(app_ctx, expires)
+    service, keys = _key_service(app_ctx, netuid, service_hotkey, spec=tool is not None)
+    base_url = ""
+    if tool is not None:
+        assert isinstance(service, services.Service)
+        with _rendering(app_ctx):
+            base_url = service._gateway_url(tool.value)
+    record = _signing(
+        app_ctx,
+        _hotkey(app_ctx),
+        lambda signer: keys.create(signer=signer, name=name, expires_at=expires_at),
+        "creating an API key…",
+        lambda error: _pay_help(app_ctx, service) if error.status == 402 else None,
+    )
+    if app_ctx.output.json_mode or tool is None:
+        _show_key(app_ctx, record)
+    else:
+        url, token = (
+            ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
+            if tool == _KeyTool.CLAUDE_CODE
+            else ("OPENAI_BASE_URL", "OPENAI_API_KEY")
+        )
+        typer.echo(f"export {url}={shlex.quote(base_url)}")
+        typer.echo(f"export {token}={shlex.quote(record['api_key'])}")
+        typer.echo(
+            f"API key {record['key_id']} · expires {_line(record['expires_at'] or 'never')}",
+            err=True,
+        )
+
+
+@key_app.command("list", help="List your hotkey's API keys.")
+@with_globals
+def key_list(
+    ctx: typer.Context,
+    netuid: int = typer.Option(..., "--netuid", help="Subnet of the service."),
+    service_hotkey: Optional[str] = _service_option(),
+):
+    app_ctx = ctx_of(ctx)
+    _, keys = _key_service(app_ctx, netuid, service_hotkey)
+    record = _signing(
+        app_ctx, _hotkey(app_ctx), lambda signer: keys.list(signer=signer), "reading API keys…"
+    )
+    if app_ctx.output.json_mode:
+        app_ctx.output.value(record)
+    else:
+        _render(app_ctx.output, "API keys", record["keys"])
+
+
+@key_app.command("revoke", help="Revoke one of your hotkey's API keys.")
+@with_globals
+def key_revoke(
+    ctx: typer.Context,
+    key_id: str = typer.Argument(...),
+    netuid: int = typer.Option(..., "--netuid", help="Subnet of the service."),
+    service_hotkey: Optional[str] = _service_option(),
+):
+    app_ctx = ctx_of(ctx)
+    _, keys = _key_service(app_ctx, netuid, service_hotkey)
+    _signing(
+        app_ctx,
+        _hotkey(app_ctx),
+        lambda signer: keys.revoke(key_id, signer=signer),
+        "revoking the API key…",
+    )
+    if not app_ctx.output.json_mode:
+        app_ctx.output.value(f"Revoked API key {key_id}.")
+
+
+@key_app.command("rotate", help="Create a replacement API key, then revoke the old one.")
+@with_globals
+def key_rotate(
+    ctx: typer.Context,
+    key_id: str = typer.Argument(...),
+    netuid: int = typer.Option(..., "--netuid", help="Subnet of the service."),
+    service_hotkey: Optional[str] = _service_option(),
+):
+    app_ctx = ctx_of(ctx)
+    service, keys = _key_service(app_ctx, netuid, service_hotkey)
+
+    async def rotate(signer):
+        record = await keys.list(signer=signer)
+        old = next((key for key in record["keys"] if key["key_id"] == key_id), None)
+        if old is None:
+            raise services.ServiceError("no API key with that id", status=404, code="http")
+        replacement = await keys.create(
+            signer=signer, name=old["name"], expires_at=old["expires_at"]
+        )
+        _show_key(app_ctx, replacement)
+        if replacement["key_id"] == key_id or (
+            old["expires_at"] is not None and replacement["expires_at"] != old["expires_at"]
+        ):
+            raise services.ServiceError(
+                "the service did not return a distinct replacement with the requested expiry. "
+                "Skipped revoking the old key."
+            )
+        try:
+            await keys.revoke(key_id, signer=signer)
+        except services.ServiceError as error:
+            raise services.ServiceError(
+                f"replacement {replacement['key_id']} issued. Could not confirm revocation of "
+                f"{key_id}: {error}",
+                status=error.status,
+                code=error.code,
+            ) from None
+
+    _signing(
+        app_ctx,
+        _hotkey(app_ctx),
+        rotate,
+        "rotating the API key…",
+        lambda error: _pay_help(app_ctx, service) if error.status == 402 else None,
+    )
+
+
+def _key_service(
+    app_ctx: AppContext, netuid: int, service_hotkey: Optional[str], *, spec: bool = False
+) -> tuple[services.ServiceDocument, services._ServiceKeys]:
+    if app_ctx.dry_run:
+        _usage(app_ctx, "--dry-run cannot be used with service key commands")
+    hotkey = (
+        _address(app_ctx, "service_hotkey_ss58", service_hotkey)
+        if service_hotkey is not None
+        else None
+    )
+    load = services.load if spec else services.load_document
+    service = _attempt(app_ctx, lambda client: load(client, netuid, hotkey))
+    with _rendering(app_ctx):
+        return service, service.keys
+
+
+def _key_expiry(app_ctx: AppContext, expires: Optional[str]) -> Optional[str]:
+    if expires is None:
+        return None
+    match = re.fullmatch(r"([1-9][0-9]*)([smhd])", expires)
+    if match:
+        try:
+            seconds = int(match[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]]
+            expiry = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=seconds)
+            return expiry.isoformat().replace("+00:00", "Z")
+        except (ValueError, OverflowError):
+            pass
+    _usage(app_ctx, "--expires needs a positive duration, for example 30m, 1h or 7d")
+
+
+def _show_key(app_ctx: AppContext, record: dict) -> None:
+    if app_ctx.output.json_mode:
+        app_ctx.output.value(record)
+    else:
+        _render(
+            app_ctx.output,
+            "API key",
+            {field: record[field] for field in ("key_id", "api_key", "name", "expires_at")},
+        )
 
 
 Explain = Callable[[services.ServiceError], Optional[str]]
