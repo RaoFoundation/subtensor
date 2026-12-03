@@ -719,6 +719,15 @@ reported, and tells the vault to release only what it burned. Checked end to end
   (`is_unused`, error `BasketAccountInUse`). Tests
   `a_basket_opens_only_at_an_account_that_stakes_nowhere` and
   `an_account_is_unused_while_it_stakes_nowhere_and_owns_no_hotkey`.
+- **I73.** A harvest at a validator of a basket's list brings the basket nothing or at
+  least `MinHarvest` (0.1 TAO on the runtime). A claim that would bring less, and not
+  nothing, fails with `HarvestTooSmall` and changes nothing: the claim is undone with
+  it (`claim_for_basket`). The reason is in risk 62: a claim of the staking pallet
+  uses up all that the basket earned at the validator, and a small claim pays for a
+  small part of it. At a validator that left the list the basket earns no more, so
+  the rule does not hold there. Tests
+  `a_harvest_brings_at_least_the_least_or_changes_nothing` and, on the production
+  runtime, `the_least_harvest_is_far_above_what_a_claim_leaves_unsold`.
 
 ## 7. Known risks and accepted trade-offs
 
@@ -1012,7 +1021,13 @@ reported, and tells the vault to release only what it burned. Checked end to end
     period leaves a part of it too. Who harvests chooses the block, and so the price
     at which the claim sells the subnet alpha. The claim is the chain's own
     (`claim_root_with_hotkey`), with the chain's own limits on that sale. The hub adds
-    none. A harvest takes any validator, and its caller pays for the claim there.
+    none. A harvest takes any validator, and its caller pays for the claim there. On a
+    copy of mainnet's state of 2 December 2026, a harvest at each of the eight
+    validators with the most stake on root declared 0.54 to 0.69 seconds of block
+    time, and was charged 0.16 to 0.21 seconds: 0.04 to 0.05 TAO. It was charged that
+    also when it brought nothing. The cost follows the validator's fund, which had
+    about 130 subnet positions, not what the basket earned. So the operator's keeper
+    harvests, and harvests a validator when the claim is worth its fee (section 11).
 50. **The chain can hold root stake.** `RootStakeUnlockInterval` is zero on mainnet
     now. If governance sets it, the stake at a validator cannot leave for that many
     blocks after the last stake, unstake or claim there. A sale or a rebalance of a
@@ -1091,10 +1106,12 @@ reported, and tells the vault to release only what it burned. Checked end to end
     (the limits, the baskets). No version of it is deployed on a public chain, so
     nothing depends on an older order.
 60. **The measured weights are those of commit `a2db0a7be`.** After that commit the
-    staking pallet got the cap of I70: one comparison more in each stake, with no
-    storage access more. No call of the hub or of the pool changed. So the measured
-    values stand for the code as it is. The next reference run confirms that, or
-    corrects it.
+    staking pallet got the cap of I70. The reference machine then measured the hub and
+    the pool again, for commit `af88d0ba7` (run 47098502032), and the workflow found
+    no value to change. After that run a harvest got its least (I73): one comparison
+    more, with no storage access more. No other call of the hub or of the pool
+    changed. So the measured values stand for the code as it is. The next reference
+    run confirms that, or corrects it.
 61. **Every order costs the gateway the gas of the heaviest route.** `Rails.execute`
     declares the highest of its benchmarks for every order: 19 milliseconds, or
     478,000 gas, with the measured weights. That is the sale of a basket. A deposit
@@ -1102,6 +1119,39 @@ reported, and tells the vault to release only what it burned. Checked end to end
     A weight for each route would lower it. It would also need a proof, for each
     pair of what an order pays with and what it buys, of which benchmark covers it.
     That is not built.
+62. **A claim leaves a part of what the basket earned with the validator's other
+    stakers.** What root stake earns at a validator is a part of the validator's
+    fund: subnet alpha in up to 256 positions. A claim sells the claimant's part of
+    each position for TAO. It does not sell a part that is worth less than 0.0001 TAO
+    (`BasketClaimSliceDustTao`), or a part of a position that is itself small
+    (`BasketClaimRowDustBps`, `BasketClaimRowDustCapTao`), up to 0.01 TAO for one
+    part (`BasketClaimForfeitCapTao`). The claim still uses up all that the claimant
+    earned, so those parts stay in the fund. A staker chooses when to claim. Anyone
+    can harvest a basket, so without a rule anyone could make a basket claim while
+    most of its parts are that small. On a copy of mainnet's state of 2 December
+    2026, at the nine validators with the most stake on root, a claim of 0.005 TAO
+    would leave 8% to 55% of it in the fund, one of 0.02 TAO 6% to 22%, one of 0.1
+    TAO 0.2% to 2.4%, and one of 1 TAO 0% to 1.6%. So a harvest brings at least
+    `MinHarvest`, 0.1 TAO (I73). What remains:
+    - A harvest that brings the least can still leave a few percent. The part that
+      does not shrink with a larger claim is the small positions of the fund, which
+      the staking pallet moves into the fund's TAO over time.
+    - Root sets the staking pallet's floors (`sudo_set_basket_claim_dust`).
+      `MinHarvest` is a constant of the runtime. If root raises a floor, the least
+      must rise with a runtime upgrade. A test holds it to a thousand times the
+      floor of one part, as the runtime ships it.
+    - A small basket harvests rarely. A basket with 20 TAO at a validator that earns
+      8% a year reaches the least there in about three weeks. Until then what it
+      earned is not in the index (risk 49).
+    - At a validator that left the list the rule does not hold, and a small rest can
+      lose a part.
+    - A claim that brings nothing passes: the staking pallet does not carry out a
+      claim below its own least (risk 58). It carries out a claim of any size while
+      the validator's fund holds a position that no pool can buy, to write that
+      position off. Such a claim brings nothing only if no part of it is large enough
+      to sell: less than 0.03 TAO in all. While a fund holds such a position, anyone
+      could make a basket lose that much there, for a fee of 0.04 TAO or more each
+      time.
 
 ## 8. Tests
 
@@ -1109,11 +1159,11 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | --- | --- | --- |
 | tUSD: 18 unit tests, benchmarks as tests | `pallets/tusd/src/tests.rs` | `cargo test -p pallet-tusd --all-features` |
 | Pool: 34 unit tests, benchmarks as tests | `pallets/canonical-pool/src/tests.rs` | `cargo test -p pallet-canonical-pool --all-features` |
-| Hub: 71 unit tests of orders, queues and vaults, 25 of the limits and of credits in one step, 31 of the baskets, and 36 benchmarks as tests | `pallets/rails/src/{tests,tests_limits,tests_baskets,benchmarking}.rs` | `cargo test -p pallet-rails --all-features` |
+| Hub: 71 unit tests of orders, queues and vaults, 25 of the limits and of credits in one step, 32 of the baskets, and 36 benchmarks as tests | `pallets/rails/src/{tests,tests_limits,tests_baskets,benchmarking}.rs` | `cargo test -p pallet-rails --all-features` |
 | Index hotkey: 29 tests on the real pallet, 6 tests of the measurement of the lists of parents, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey longest_parent refresh_index index_refresh_scan` |
 | Credits for a bridged payer, and the two events of a spend: 9 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
 | Staking for the hub, with a real dissolution, staking, unstaking and claiming on root, and the protection of the hub's accounts: 19 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
-| The production runtime through the precompile: 11 tests. A deposit becomes credit in one dispatch, each refund path, a basket with eight validators within the gas limit, the staking pallet's protection of the hub's accounts, the heaviest calls of a basket within the limits of a block, and every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
+| The production runtime through the precompile: 12 tests. A deposit becomes credit in one dispatch, each refund path, a basket with eight validators within the gas limit, the staking pallet's protection of the hub's accounts, the heaviest calls of a basket within the limits of a block, the least harvest against the staking pallet's floor, and every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
 | Precompile and wire format, with golden vectors | `precompiles/src/{rails,rails_wire}.rs` | `cargo test -p subtensor-precompiles --all-features rails` |
 | Contracts: 166 tests. Unit, fuzz (512 runs) and 10 invariants (64 runs of 128 calls). They include the limits under the ceiling, a contract wallet that deposits, sells and is refunded, and the basket token | `contracts/evm/test` | `just rails-contracts` |
 | Requests of a payer on another chain (`btauth/1-evm`): 30 tests, with ERC-1271 and EIP-6492 against a simulated chain | `sdk/python/tests/unit/test_http_auth_evm.py` | `uv run --no-sync pytest tests/unit/test_http_auth_evm.py` in `sdk/python` |
@@ -1135,6 +1185,17 @@ compared each value with its measurement, and `scripts/benchmark_action.py` repl
 the values that the comparison named. Every test of the workspace passes with them,
 and so do the fee baselines, unchanged. No number that another machine measured is in
 the repository.
+
+The hub was also rehearsed on a copy of mainnet's state
+(`scripts/rails/testnet/hub_fork.py`): a fork of a test chain that has Finney's state
+of 2 December 2026, with this branch's runtime. The fork reads the chain and writes
+nothing to it. The script does root's steps of a launch. Then it sends orders for TAO,
+for the alpha of subnets 64 and 51, for credits at a service and for a basket of the
+eight validators with the most stake on root. It sends orders that the hub must
+refund, harvests at each validator, and changes the basket's list twice, each time
+after the 48 hours of the weight delay. A development account stands in for the
+gateway, so the transport and the EVM take no part: the rig tests those. The numbers
+of risks 49 and 62 are from that run.
 
 ## 9. Static analysis of the contracts
 
@@ -1222,4 +1283,4 @@ first five lines by itself and reports the second and the fifth. No line needs r
 | A window of a chain is used up | Orders are refunded with `RateLimited`, and the portal refuses deposits. `btcli bridge limits` shows what each window admits now | It refills over one hour. Root raises the rate (`Rails.set_bridge_limits`), and the timelock raises the portal's ceiling first if the rate is above it |
 | A basket takes no order | Orders are refunded with `BasketImpaired`. `RailsApi.basket_stakes` shows a validator that holds nothing | Root lists the hotkey that holds the stake (`Rails.set_basket_weights`). After 48 hours anyone rebalances (`Rails.rebalance_basket`) |
 | A new list of a basket does not come into force | `Rails.rebalance_basket` fails with `TooManyStakingHotkeys`. `SubtensorModule.StakingHotkeys` of the basket's account has 64 hotkeys | Root sets a list among the validators that the account stakes at (`Rails.set_basket_weights`), or opens a new basket (risk 57) |
-| A basket's stake has earned and nobody claimed | `RailsApi.basket_rate` does not rise | Anyone: `Rails.harvest_basket(basket, validator)`, for each validator, and once for a validator that left the list. A keeper can do it once a day |
+| A basket's stake has earned and nobody claimed | `RailsApi.basket_rate` does not rise | The keeper: `Rails.harvest_basket(basket, validator)`, for each validator, and once for a validator that left the list. It asks first what a claim would bring (`BetaBasketRuntimeApi.get_basket_claim_preview` with the basket's account), and harvests when that is `MinHarvest` or more and worth the fee. A harvest that would bring less fails with `HarvestTooSmall`. See [operate the bridge](docs/guides/bridge-operations.mdx) |

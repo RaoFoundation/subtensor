@@ -141,7 +141,9 @@ btcli bridge baskets    # each basket: its validators, weights, stake, and what 
   basket and staked (`Rails.harvest_basket`: anyone can send it, also for a validator
   that left the basket). It then counts for the tokens evenly over one day, so that
   nobody can buy just before a claim and take a part of what the earlier holders
-  earned.
+  earned. A claim at a validator of the basket brings at least 0.1 TAO, or Bittensor
+  refuses it (`HarvestTooSmall`): the chain pays nothing for the parts of a claim
+  that are too small to sell, and a small claim is mostly such parts.
 - **Sell.** `btcli bridge sell --token basket` burns the tokens. Bittensor unstakes
   their part from every validator in proportion and pays TAO, tUSD or the stablecoin.
   `--rate-tolerance` sets the least that you accept: below it, the tokens return.

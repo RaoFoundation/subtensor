@@ -219,6 +219,66 @@ the USDC, the guardian pauses, and the multisig resumes through the timelock.
 
 Without `--fork`, the deployer needs 0.05 ETH on Base Sepolia.
 
+## Validator baskets: who harvests and rebalances
+
+Two calls keep a validator basket going. Any account can send each of them. The
+account that sends it pays its fee. The basket pays nothing.
+
+| Call | What it does | When |
+| --- | --- | --- |
+| `Rails.harvest_basket(basket, validator)` | Claims what the basket's stake earned at one validator, and stakes it there | When the claim brings 0.1 TAO or more, and is worth its fee |
+| `Rails.rebalance_basket(basket)` | Puts a new list in force, and moves stake to the weights of the list | At most once a day. Needed after root set a new list |
+
+Nobody is paid to send them. Run a keeper for them, with TAO for its fees.
+
+**What a harvest costs.** A harvest is the staking pallet's claim at one validator
+(`claim_root_with_hotkey`). The fee follows the size of the validator's fund, not what
+the basket earned. On a copy of mainnet's state of 2 December 2026, a harvest at each
+of the eight validators with the most stake on root was charged 0.16 to 0.21 seconds
+of block time: 0.04 to 0.05 TAO. It was charged that also when it brought nothing. A
+rebalance that moved stake between two validators was charged 0.02 seconds: 0.006
+TAO.
+
+**When to harvest.** A claim uses up all that the basket earned at the validator. It
+pays nothing for the parts that are too small to sell, and those stay with the
+validator's other stakers. So Bittensor refuses a harvest that would bring less than
+0.1 TAO (`HarvestTooSmall`), and the caller still pays the fee. Ask first what a claim
+would bring:
+
+```text
+BetaBasketRuntimeApi.get_basket_claim_preview(validator, basket's account)
+```
+
+It answers with `redeemable_tao`, what the claim brings, and `forfeited_tao_est`, what
+it leaves behind. Harvest when `redeemable_tao` is 100,000,000 rao or more, and is
+worth the fee. The basket's account is the sub-account `bkt/` and the basket's number
+of the pallet id `bt/rails`: `basket_account` in `scripts/rails/testnet/hub_fork.py`
+derives it.
+
+One extrinsic can declare 2.6 seconds of block time. A harvest at a validator with a
+large fund declared up to 0.69 seconds, so three of them fit in one batch.
+
+What a harvest brings counts for the basket's token evenly over one day. What nobody
+harvested yet is not in the token's price.
+
+## Rehearse on a copy of mainnet
+
+`scripts/rails/testnet/hub_fork.py` runs the hub on a fork of a chain that has
+mainnet's state: real subnets, real validators, and the staking pallet's real funds.
+The fork reads the chain and writes nothing to it. The script does what root does at
+a launch, then buys and sells TAO, two subnets' alpha, credits and a validator basket,
+harvests, and changes the basket's list twice. A development account stands in for
+the gateway, so the transport takes no part.
+
+```bash
+cd sdk/python && source .venv/bin/activate && cd ../..
+python scripts/rails/testnet/hub_fork.py --endpoint ws://TEST_CHAIN:9944 \
+    --wasm target/release/wbuild/node-subtensor-runtime/node_subtensor_runtime.compact.compressed.wasm
+```
+
+The chain must be a copy of mainnet whose root is the development account `//Alice`.
+A first run takes about two hours. The numbers above are from such a run.
+
 ## What to watch
 
 - The balance of each account above.

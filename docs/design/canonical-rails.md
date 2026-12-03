@@ -802,7 +802,7 @@ claims with the chain's own claim (`claim_root_with_hotkey`), as its keyless acc
 | --- | --- |
 | A purchase | Stakes the TAO so that each validator comes to its weight, the one that is furthest below first, within each validator's caps. Mints shares |
 | A sale | Burns the shares. Pays from what is idle in the basket's account first. Unstakes the rest from every validator in proportion to the stake there. Pays TAO, tUSD or the stablecoin, with the order's minimum |
-| A harvest (`Rails.harvest_basket`, anyone) | Claims what the stake earned at one validator. The claim stakes it there. At a validator that is not in the list, the hub unstakes it to the basket's account |
+| A harvest (`Rails.harvest_basket`, anyone) | Claims what the stake earned at one validator. The claim stakes it there. At a validator of the list it brings at least 0.1 TAO, or it changes nothing. At a validator that is not in the list, the hub unstakes it to the basket's account |
 | A rebalance (`Rails.rebalance_basket`, anyone, once in a basket period) | Puts due weights in force. Moves stake from validators above their weight to those below. Stakes what is idle |
 
 **What a basket trades for.** A basket is bought with the stablecoin or with TAO. It
@@ -824,6 +824,38 @@ someone harvests it. If the index rose at a harvest at once, a buyer could come 
 before a harvest and leave just after, with a part of what the earlier holders earned.
 So what a harvest adds is locked, and enters the index evenly over one basket period:
 one day.
+
+**A harvest has a least.** What root stake earns at a validator is a part of the
+validator's fund: subnet alpha in up to 256 positions. A claim of the staking pallet
+sells the claimant's part of each position for TAO. It does not sell a part that is
+too small: one that is worth less than 0.0001 TAO, or a part of a position that is
+itself small. The claim still uses up all that the claimant earned, so those parts
+stay in the fund, for the validator's other stakers. A small claim is mostly such
+parts. A staker chooses when to claim. The holders of a basket cannot: anyone can
+send a harvest. So a harvest at a validator of the list fails with `HarvestTooSmall`,
+and changes nothing, if its claim would bring less than `MinHarvest`: 0.1 TAO. A
+claim that brings nothing passes, because the staking pallet does not carry out a
+claim below its own least.
+
+The numbers are from a copy of mainnet's state of 2 December 2026, at the nine
+validators with the most stake on root. Each fund had about 130 positions.
+
+| The basket earned, and claims | Part that stays in the validator's fund |
+| --- | --- |
+| 0.005 TAO | 8% to 55% |
+| 0.02 TAO | 6% to 22% |
+| 0.05 TAO | 4% to 7% |
+| 0.1 TAO | 0.2% to 2.4% |
+| 1 TAO | 0% to 1.6% |
+
+**A harvest costs its caller a claim.** On the same state, a harvest at each of the
+eight largest validators declared 0.54 to 0.69 seconds of block time and was charged
+0.16 to 0.21 seconds: 0.04 to 0.05 TAO. It was charged that also when it brought
+nothing. The cost follows the size of the validator's fund, not what the basket
+earned. Three such harvests fit in one extrinsic. Nobody is paid to harvest, so the
+operator's keeper does it, when a claim is worth its fee. The staking pallet says what
+a claim would bring (`BetaBasketRuntimeApi.get_basket_claim_preview`, with the
+basket's account).
 
 **The hub measures; it does not trust.** A stake or an unstake on the chain is not
 exact. Staking keeps the existential deposit in the account that pays, once. An
@@ -1063,6 +1095,7 @@ refund. The vault releases the same USDC to the payer. The receipt names the rea
 | Limits of a chain (hub): escrow, one message, hourly rates, least deposit, basket cap | 50,000 / 2,000 / 5,000 / 2,000 / 5 / 25,000 dollars | root |
 | The portal's ceiling for the hub's limits (spoke) | set at deployment, no default | the timelock |
 | Cap of a basket, its validators, weights and caps (hub) | set when opened. New weights wait 48 hours | root |
+| The least that a harvest brings at a validator of a basket's list (hub) | 0.1 TAO | runtime constant |
 | Vault release limit (spoke) | set at deployment | the timelock |
 | Coin at the portal for the transport's charge (spoke) | none until someone pays in | anyone pays in, the timelock takes back |
 | Message reserve and ceiling of a bridge (hub) | not set: the bridge takes no order | root |
@@ -1415,6 +1448,17 @@ holds.
     A basket opens only at an account that stakes nowhere, so nobody can fill its
     list before. The vault of a subnet has no such choice of account: a lower cap
     there would make it cheaper to stop a subnet's market before the upgrade.
+65. **A harvest brings at least 0.1 TAO.** A rehearsal on a copy of mainnet's state
+    showed what a small claim loses (section 3.11): the staking pallet leaves the
+    parts that are too small to sell in the validator's fund. Anyone can harvest, so
+    anyone could make a basket claim while most of what it earned is that small, at
+    the price of the claim's fee. The other choices were worse. A harvest that only
+    root or a keeper may send puts the holders' yield in one party's hands. A limit
+    of one harvest a day does not help a small basket, which earns less than the
+    least in a day. The least is a constant of the runtime, and the staking pallet's
+    floors are root's to set: if root raises them, the least rises with an upgrade.
+    The cost is that a small basket harvests rarely, and that what it earned is not
+    in its index until then.
 
 ## 9. Room for what is not built
 
@@ -1438,6 +1482,10 @@ just rails-down      # stop
 just rails-contracts # the contracts' unit, fuzz and invariant tests
 ```
 
+The rig runs the rails on a new chain. `scripts/rails/testnet/hub_fork.py` runs the
+hub on a fork of a chain that has mainnet's state, with a development account in the
+gateway's place: see [operate the bridge](/docs/guides/bridge-operations).
+
 ## 11. Before mainnet
 
 - Measure what the reference machine has not measured: the weights of the tUSD
@@ -1460,7 +1508,14 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
 - Set the limits of each chain and the portal's ceiling. Decide the least deposit from
   what one delivery costs.
 - For each basket: choose the validators, weights and caps, and the basket's cap.
-  Check `RootStakeUnlockInterval` (section 3.11).
+  Check `RootStakeUnlockInterval` (section 3.11). Run a keeper that harvests when a
+  claim is worth its fee, and check the staking pallet's floors for a claim against
+  the least harvest (decision 65).
+- Rehearse the launch on a copy of mainnet's state, with the runtime that will be
+  deployed (`scripts/rails/testnet/hub_fork.py`). The first rehearsal showed what the
+  rig cannot: what a claim costs and loses at a large validator, that an order above
+  2% of the pool's reserve is refunded whatever the chain's limits allow, and that
+  credits wait for the pool's first hour.
 - For each subnet that gets a market, read `SubtensorModule.StakingHotkeys` and
   `SubtensorModule.OwnedHotkeys` of its vault account before the upgrade and before
   the market opens. The account is the sub-account `vlt/` and the netuid of the
