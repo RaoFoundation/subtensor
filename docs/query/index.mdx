@@ -101,6 +101,21 @@ Reads are free, unsigned, and safe to call at any time. Each CLI command is `btc
 | [`lease`](/docs/query/lease) | A subnet lease by id (beneficiary, emissions share, end block, netuid, cost), or None. |
 | [`leases`](/docs/query/leases) | Every subnet lease on the network. |
 
+## Lending
+
+| Query | Summary |
+| --- | --- |
+| [`lending-market`](/docs/query/lending-market) | A subnet's lending market: its pool, what is borrowed, the room left, and the rates. |
+| [`lending-params`](/docs/query/lending-params) | Whether shorts and longs may open, and every lending parameter in force. |
+| [`long-position`](/docs/query/long-position) | The long a coldkey holds on a subnet, or None. |
+| [`long-positions`](/docs/query/long-positions) | Every long a coldkey holds, on every subnet. Each is as `long_position` gives it. |
+| [`quote-close-long`](/docs/query/quote-close-long) | What closing a coldkey's long would do now. |
+| [`quote-close-short`](/docs/query/quote-close-short) | What closing a coldkey's short would do now. |
+| [`quote-open-long`](/docs/query/quote-open-long) | What a long that borrows `amount_tao` would do now, and the collateral it needs. |
+| [`quote-open-short`](/docs/query/quote-open-short) | What a short of `amount_alpha` would do now, and the collateral it needs. |
+| [`short-position`](/docs/query/short-position) | The short a coldkey holds on a subnet, or None. |
+| [`short-positions`](/docs/query/short-positions) | Every short a coldkey holds, on every subnet. Each is as `short_position` gives it. |
+
 ## Locks & conviction
 
 | Query | Summary |

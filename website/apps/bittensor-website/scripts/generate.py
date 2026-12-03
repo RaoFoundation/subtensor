@@ -382,7 +382,7 @@ def find_error_variant(pallet: str, name: str) -> tuple[str, int] | None:
 # Crates searched for runtime-API implementations, in preference order: the
 # rpc_info modules carry the real logic; runtime/src/lib.rs only has the
 # impl_runtime_apis! glue and is the fallback.
-_RUNTIME_API_DIRS = ("pallets/subtensor", "pallets/swap", "runtime")
+_RUNTIME_API_DIRS = ("pallets/subtensor", "pallets/swap", "pallets/lending", "runtime")
 
 
 @functools.lru_cache(maxsize=None)
@@ -659,6 +659,10 @@ def intent_page(op: str, cls) -> str:
         "trim_subnet": {"max_n": "64"},
         "trim_null_subnet_batch": {"target": "64"},
         "set_gamma_deposit_daily_spend_cap": {"daily_spend_cap_gamma": "10"},
+        "set_short_params": {"cover_bps": "40_000"},
+        "set_long_params": {"dump_cover_bps": "10_000"},
+        "set_lending_params": {"apr_bps": "2_000"},
+        "set_lending_work_budgets": {"max_charges_per_block": "32"},
     }.get(op, {})
     shown = required + [n for n in examples if n not in required]
 

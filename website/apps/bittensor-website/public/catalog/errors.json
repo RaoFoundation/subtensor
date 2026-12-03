@@ -1733,7 +1733,7 @@
     },
     "CoverageNotMet": {
       "code": "insufficient_balance",
-      "description": "The cover of the open is not met. For a short, the collateral plus the sale proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price, read before the short's own sale; the `quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that makes the pool whole if the lifted TAO never comes back and all the subnet's alpha is sold into the pool, plus the alpha that pays the most interest the long can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the two sides as `lifted_alpha` and `required_alpha`: the open needs `collateral_alpha + lifted_alpha >= required_alpha`. Pass more collateral or lift less TAO.",
+      "description": "The cover of the open is not met. For a short, the collateral plus the sale proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price, read before the short's own sale; the `quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that makes the pool whole if the lifted TAO never comes back and all the subnet's alpha is sold into the pool, plus the alpha that pays the most interest the long can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the two sides as `lifted_alpha` and `required_alpha`: the open needs `collateral_alpha + lifted_alpha >= required_alpha`. Pass more collateral or lift less TAO. The cover moves with the pool between the quote and the block of the open: `btcli lending open-short --dry-run` and `open-long --dry-run` show the least collateral now, so lock some more than that.",
       "docs_url": "/docs/errors/chain/CoverageNotMet",
       "markdown_url": "/llms.mdx/docs/errors/chain/CoverageNotMet/content.md",
       "pallets": [
@@ -4114,7 +4114,7 @@
     },
     "LongInterestCapExceeded": {
       "code": "limit_exceeded",
-      "description": "The open would take the lifted TAO of the subnet's open longs (`Lending.LongLiftTotal`) past `max_long_share_bps` of the pool's live TAO after the lift. The `market` runtime API gives the room left as `long_cap_room`. Lift less TAO or wait for other longs to end.",
+      "description": "The open would take the lifted TAO of the subnet's open longs (`Lending.LongLiftTotal`) past `max_long_share_bps` of the pool's live TAO after the lift. The `market` runtime API gives the room left as `long_cap_room`, and `btcli lending market --netuid N` shows it. Lift less TAO or wait for other longs to end.",
       "docs_url": "/docs/errors/chain/LongInterestCapExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/LongInterestCapExceeded/content.md",
       "pallets": [
@@ -4132,7 +4132,7 @@
     },
     "LongingDisabled": {
       "code": "disabled",
-      "description": "`open_long` was called while the `Lending.IsLongingEnabled` switch is off. Root sets it with `set_is_longing_enabled`. Only new opens stop: an open long still closes, pays interest, expires and settles. Shorts have their own switch.",
+      "description": "`open_long` was called while the `Lending.IsLongingEnabled` switch is off. Root sets it with `set_is_longing_enabled`. Only new opens stop: an open long still closes, pays interest, expires and settles. Shorts have their own switch. `btcli lending params` shows both switches.",
       "docs_url": "/docs/errors/chain/LongingDisabled",
       "markdown_url": "/llms.mdx/docs/errors/chain/LongingDisabled/content.md",
       "pallets": [
@@ -4751,7 +4751,7 @@
     },
     "NoPosition": {
       "code": "not_found",
-      "description": "`close_short`, `close_long` or a close quote names a subnet on which the caller has no open position of that side. Read `Lending.Positions` (shorts) or `Lending.LongPositions` (longs) for the subnet and the coldkey. A position that expired, defaulted or was settled at a dissolution is already removed.",
+      "description": "`close_short`, `close_long` or a close quote names a subnet on which the caller has no open position of that side. Read `Lending.Positions` (shorts) or `Lending.LongPositions` (longs) for the subnet and the coldkey, or list them with `btcli lending positions`. A position that expired, defaulted or was settled at a dissolution is already removed.",
       "docs_url": "/docs/errors/chain/NoPosition",
       "markdown_url": "/llms.mdx/docs/errors/chain/NoPosition/content.md",
       "pallets": [
@@ -5597,7 +5597,7 @@
     },
     "PositionExists": {
       "code": "already_exists",
-      "description": "The caller already has a position of this side on this subnet. A coldkey holds at most one short and one long per subnet. Read `Lending.Positions` (shorts) or `Lending.LongPositions` (longs) for the subnet and the coldkey. Close the position before opening another one of the same side.",
+      "description": "The caller already has a position of this side on this subnet. A coldkey holds at most one short and one long per subnet. Read `Lending.Positions` (shorts) or `Lending.LongPositions` (longs) for the subnet and the coldkey, or list them with `btcli lending positions`. Close the position before opening another one of the same side.",
       "docs_url": "/docs/errors/chain/PositionExists",
       "markdown_url": "/llms.mdx/docs/errors/chain/PositionExists/content.md",
       "pallets": [
@@ -6191,7 +6191,7 @@
     },
     "ShortInterestCapExceeded": {
       "code": "limit_exceeded",
-      "description": "The open would take the proceeds of the subnet's open shorts (`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's live TAO after the sale. The `market` runtime API gives the room left as `cap_room`. Open a smaller short or wait for other shorts to end.",
+      "description": "The open would take the proceeds of the subnet's open shorts (`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's live TAO after the sale. The `market` runtime API gives the room left as `cap_room`, and `btcli lending market --netuid N` shows it. Open a smaller short or wait for other shorts to end.",
       "docs_url": "/docs/errors/chain/ShortInterestCapExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/ShortInterestCapExceeded/content.md",
       "pallets": [
@@ -6209,7 +6209,7 @@
     },
     "ShortingDisabled": {
       "code": "disabled",
-      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, pays interest, expires and settles. Longs have their own switch.",
+      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, pays interest, expires and settles. Longs have their own switch. `btcli lending params` shows both switches.",
       "docs_url": "/docs/errors/chain/ShortingDisabled",
       "markdown_url": "/llms.mdx/docs/errors/chain/ShortingDisabled/content.md",
       "pallets": [
@@ -6236,7 +6236,7 @@
     },
     "SlippageExceeded": {
       "code": "insufficient_liquidity",
-      "description": "The trade is worse than the caller's bound. For `open_short`, the sale of the minted alpha pays less than `min_tao_out`. For `close_short`, the buy-back of the alpha costs more than `max_tao_in`, or the pool cannot sell that much alpha at any price. Call the `quote_open_short` or `quote_close_short` runtime API for the current amounts and set the bound from them.",
+      "description": "The trade is worse than the caller's bound. For `open_short`, the sale of the minted alpha pays less than `min_tao_out`. For `close_short`, the buy-back of the alpha costs more than `max_tao_in`, or the pool cannot sell that much alpha at any price. Call the `quote_open_short` or `quote_close_short` runtime API for the current amounts and set the bound from them. `btcli lending open-short` and `close-short` set it from the quote and `--rate-tolerance`; retry, or pass a larger tolerance.",
       "docs_url": "/docs/errors/chain/SlippageExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/SlippageExceeded/content.md",
       "pallets": [
@@ -6506,7 +6506,7 @@
     },
     "SubnetNotInEmission": {
       "code": "disabled",
-      "description": "`open_short` or `open_long` targets a subnet the coinbase does not emit to now: it does not exist, it has no first emission block, its subtoken is disabled, or its registrations are closed. Check `FirstEmissionBlockNumber`, `SubtokenEnabled` and `NetworkRegistrationAllowed` of the subnet.",
+      "description": "`open_short` or `open_long` targets a subnet the coinbase does not emit to now: it does not exist, it has no first emission block, its subtoken is disabled, or its registrations are closed. Check `FirstEmissionBlockNumber`, `SubtokenEnabled` and `NetworkRegistrationAllowed` of the subnet. `btcli lending market --netuid N` says whether positions can open on a subnet.",
       "docs_url": "/docs/errors/chain/SubnetNotInEmission",
       "markdown_url": "/llms.mdx/docs/errors/chain/SubnetNotInEmission/content.md",
       "pallets": [
@@ -6902,7 +6902,7 @@
     },
     "TooManyPositions": {
       "code": "limit_exceeded",
-      "description": "The caller already holds the most positions one coldkey may hold, shorts and longs together: the `Lending.MaxPositionsPerHolder` constant. Read `Lending.HolderPositions` for the coldkey and close a position first.",
+      "description": "The caller already holds the most positions one coldkey may hold, shorts and longs together: the `Lending.MaxPositionsPerHolder` constant. Read `Lending.HolderPositions` for the coldkey, or list its positions with `btcli lending positions`, and close a position first.",
       "docs_url": "/docs/errors/chain/TooManyPositions",
       "markdown_url": "/llms.mdx/docs/errors/chain/TooManyPositions/content.md",
       "pallets": [
