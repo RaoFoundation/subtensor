@@ -9,20 +9,26 @@
 //! under `<chain_base_path>/pq-keystore/` with `0600` POSIX permissions.
 
 use crate::cli::{PqKeyCmd, PqKeyRole};
+use crate::consensus::pq_grandpa::{
+    MAX_PQ_GRANDPA_NOTIFICATION_SIZE, PqWarpSyncProof, verify_pq_warp_sync_proof,
+};
 use bip39::Mnemonic;
-use codec::Encode;
+use codec::{Decode, Encode};
 use jsonrpsee::{RpcModule, types::ErrorObjectOwned};
+use node_subtensor_runtime::opaque::Header;
 use parking_lot::RwLock;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use sp_runtime::traits::Header as HeaderT;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use subtensor_pq_consensus::{
-    AuthorityIdHash, ConsensusDescriptor, ConsensusKeyProfile, ConsensusRole, PqAuraPreDigest,
-    PqAuraSeal, PqGrandpaVote, ProofOfPossession, RoundNumber, SetId, SignedPqGrandpaVote,
+    AuthorityIdHash, AuthorityRecord, AuthorityWeight, ConsensusDescriptor, ConsensusKeyProfile,
+    ConsensusRole, PqAuraPreDigest, PqAuraSeal, PqGrandpaVote, ProofOfPossession, RoundNumber,
+    SetId, SignedPqGrandpaVote,
     signing::{
         build_aura_pre_digest, derive_descriptor, derive_public_key, dev_master_seed,
         sign_aura_seal, sign_grandpa_vote, sign_pop,
@@ -572,12 +578,52 @@ fn persist_key_file(
     Ok(file_path)
 }
 
+/// Summary returned by `pqConsensus_verifyWarpSyncProof`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedWarpSyncResult {
+    /// Active PQ GRANDPA authority-set ID after applying all verified transitions.
+    pub final_set_id: SetId,
+    /// Number of active authorities in the resulting set.
+    pub authority_count: usize,
+    /// Finalized block number proven by the terminal fragment.
+    pub finalized_number: u32,
+    /// Finalized block hash (`0x`-prefixed hex).
+    pub finalized_hash: String,
+}
+
+fn ensure_rpc_safe(ext: &jsonrpsee::Extensions) -> Result<(), ErrorObjectOwned> {
+    match ext.get::<sc_rpc_api::DenyUnsafe>() {
+        Some(deny) => deny.check_if_safe().map_err(ErrorObjectOwned::from),
+        None => Err(ErrorObjectOwned::from(sc_rpc_api::UnsafeRpcError)),
+    }
+}
+
+fn decode_bounded_hex(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input.trim();
+    let stripped = trimmed.strip_prefix("0x").unwrap_or(trimmed);
+    let max_hex_len = usize::try_from(MAX_PQ_GRANDPA_NOTIFICATION_SIZE)
+        .unwrap_or(1024 * 1024)
+        .saturating_mul(2);
+    if stripped.len() > max_hex_len {
+        return Err(format!(
+            "hex payload exceeds maximum allowed size ({max_hex_len} hex chars)"
+        ));
+    }
+    hex::decode(stripped).map_err(|e| format!("invalid hex payload: {e}"))
+}
+
 /// Build the `pqConsensus_*` JSON-RPC methods backed by the node's [`PqKeystore`].
+///
+/// All methods check `sc_rpc_api::DenyUnsafe` from request extensions (failing closed when
+/// absent) so remote/public RPC endpoints cannot generate keys, enumerate local validator keys,
+/// or trigger unbounded PQ verification work.
 pub fn rpc_methods(keystore: Arc<PqKeystore>) -> Result<jsonrpsee::Methods, sc_service::Error> {
     let mut module = RpcModule::new(keystore);
 
     module
-        .register_method("pqConsensus_rotateKeys", |params, ks, _| {
+        .register_method("pqConsensus_rotateKeys", |params, ks, ext| {
+            ensure_rpc_safe(ext)?;
             let (aura_arg, grandpa_arg): (serde_json::Value, serde_json::Value) =
                 params.parse().map_err(|e| {
                     ErrorObjectOwned::owned(
@@ -600,7 +646,8 @@ pub fn rpc_methods(keystore: Arc<PqKeystore>) -> Result<jsonrpsee::Methods, sc_s
         .map_err(|e| sc_service::Error::Other(e.to_string()))?;
 
     module
-        .register_method("pqConsensus_hasKey", |params, ks, _| {
+        .register_method("pqConsensus_hasKey", |params, ks, ext| {
+            ensure_rpc_safe(ext)?;
             let (role_str, id_hex): (String, String) = params.parse().map_err(|e| {
                 ErrorObjectOwned::owned(
                     -32602,
@@ -615,8 +662,41 @@ pub fn rpc_methods(keystore: Arc<PqKeystore>) -> Result<jsonrpsee::Methods, sc_s
         .map_err(|e| sc_service::Error::Other(e.to_string()))?;
 
     module
-        .register_method("pqConsensus_listKeys", |_, ks, _| {
+        .register_method("pqConsensus_listKeys", |_, ks, ext| {
+            ensure_rpc_safe(ext)?;
             Ok::<_, ErrorObjectOwned>(ks.list_keys())
+        })
+        .map_err(|e| sc_service::Error::Other(e.to_string()))?;
+
+    module
+        .register_method("pqConsensus_verifyWarpSyncProof", |params, _ks, ext| {
+            ensure_rpc_safe(ext)?;
+            let (initial_set_id, initial_authorities_hex, proof_hex): (SetId, String, String) =
+                params.parse().map_err(|e| {
+                    ErrorObjectOwned::owned(
+                        -32602,
+                        format!(
+                            "expected [initialSetId, initialAuthoritiesScaleHex, proofScaleHex]: {e}"
+                        ),
+                        None::<()>,
+                    )
+                })?;
+            let auth_bytes = decode_bounded_hex(&initial_authorities_hex).map_err(invalid_params_err)?;
+            let proof_bytes = decode_bounded_hex(&proof_hex).map_err(invalid_params_err)?;
+            let initial_authorities =
+                Vec::<(AuthorityRecord, AuthorityWeight)>::decode(&mut &auth_bytes[..])
+                    .map_err(|e| invalid_params_err(format!("invalid initial authorities SCALE: {e}")))?;
+            let proof = PqWarpSyncProof::<Header>::decode(&mut &proof_bytes[..])
+                .map_err(|e| invalid_params_err(format!("invalid PQ warp sync proof SCALE: {e}")))?;
+            let (final_set_id, final_authorities, final_header) =
+                verify_pq_warp_sync_proof(initial_set_id, &initial_authorities, &proof)
+                    .map_err(invalid_params_err)?;
+            Ok::<_, ErrorObjectOwned>(VerifiedWarpSyncResult {
+                final_set_id,
+                authority_count: final_authorities.len(),
+                finalized_number: *final_header.number(),
+                finalized_hash: format!("0x{}", hex::encode(final_header.hash().as_bytes())),
+            })
         })
         .map_err(|e| sc_service::Error::Other(e.to_string()))?;
 
@@ -870,5 +950,176 @@ mod tests {
             ConsensusKeyProfile::RotatingSr25519
         );
         assert!(parse_profile("invalid").is_err());
+    }
+
+    #[test]
+    fn rpc_methods_enforce_deny_unsafe_fail_closed_and_verify_warp_sync() {
+        use crate::consensus::pq_grandpa::{PqGrandpaJustification, PqWarpSyncFragment};
+        use jsonrpsee::{
+            Extensions, MethodCallback,
+            types::{Id, Params},
+        };
+        use sp_core::H256;
+        use sp_runtime::Digest;
+        use subtensor_pq_consensus::{
+            PqGrandpaVoteKind,
+            signing::{derive_grandpa_authority_input, sign_grandpa_vote},
+        };
+
+        let ks = Arc::new(PqKeystore::new_in_memory());
+        let methods = rpc_methods(ks.clone()).unwrap();
+
+        let invoke_sync = |name: &str, raw_params: Option<&str>, ext: Extensions| {
+            let cb = methods.method(name).unwrap();
+            let MethodCallback::Sync(func) = cb else {
+                panic!("expected sync RPC callback for {name}");
+            };
+            let params = Params::new(raw_params);
+            func(Id::Number(1), params, usize::MAX, ext)
+        };
+
+        // 1. Missing DenyUnsafe extension fails closed on every pqConsensus_* method with zero writes.
+        for (method, params) in [
+            (
+                "pqConsensus_rotateKeys",
+                Some(r#"["mldsa65","falcon1024"]"#),
+            ),
+            ("pqConsensus_listKeys", None),
+            (
+                "pqConsensus_hasKey",
+                Some(
+                    r#"["aura","0x0000000000000000000000000000000000000000000000000000000000000000"]"#,
+                ),
+            ),
+            ("pqConsensus_verifyWarpSyncProof", Some(r#"[0,"0x","0x"]"#)),
+        ] {
+            let resp = invoke_sync(method, params, Extensions::new());
+            assert!(
+                !resp.is_success(),
+                "{method} must fail closed when DenyUnsafe extension is absent"
+            );
+        }
+        assert!(ks.list_keys().is_empty());
+
+        // 2. DenyUnsafe::Yes (external RPC) rejects every pqConsensus_* method with zero writes.
+        let mut deny_ext = Extensions::new();
+        deny_ext.insert(sc_rpc_api::DenyUnsafe::Yes);
+        for (method, params) in [
+            (
+                "pqConsensus_rotateKeys",
+                Some(r#"["mldsa65","falcon1024"]"#),
+            ),
+            ("pqConsensus_listKeys", None),
+            (
+                "pqConsensus_hasKey",
+                Some(
+                    r#"["aura","0x0000000000000000000000000000000000000000000000000000000000000000"]"#,
+                ),
+            ),
+            ("pqConsensus_verifyWarpSyncProof", Some(r#"[0,"0x","0x"]"#)),
+        ] {
+            let resp = invoke_sync(method, params, deny_ext.clone());
+            assert!(
+                !resp.is_success(),
+                "{method} must reject external callers under DenyUnsafe::Yes"
+            );
+        }
+        assert!(ks.list_keys().is_empty());
+
+        // 3. DenyUnsafe::No (local/unsafe RPC) succeeds for rotateKeys, listKeys, hasKey, and verifyWarpSyncProof.
+        let mut allow_ext = Extensions::new();
+        allow_ext.insert(sc_rpc_api::DenyUnsafe::No);
+
+        let rotate_resp = invoke_sync(
+            "pqConsensus_rotateKeys",
+            Some(r#"["rotating-mldsa65","fixed-falcon1024"]"#),
+            allow_ext.clone(),
+        );
+        assert!(rotate_resp.is_success());
+        let rotate_json: serde_json::Value = serde_json::from_str(rotate_resp.as_result()).unwrap();
+        let rotated: RotatePqKeysResponse =
+            serde_json::from_value(rotate_json.get("result").unwrap().clone()).unwrap();
+        assert_eq!(ks.list_keys().len(), 2);
+
+        let list_resp = invoke_sync("pqConsensus_listKeys", None, allow_ext.clone());
+        assert!(list_resp.is_success());
+
+        let has_params = format!(r#"["aura","{}"]"#, rotated.aura.authority_id);
+        let has_resp = invoke_sync("pqConsensus_hasKey", Some(&has_params), allow_ext.clone());
+        assert!(has_resp.is_success());
+        let has_json: serde_json::Value = serde_json::from_str(has_resp.as_result()).unwrap();
+        assert_eq!(has_json.get("result"), Some(&serde_json::Value::Bool(true)));
+
+        // Verify a real SCALE-encoded single-fragment PQ warp-sync proof via RPC.
+        let seed = [77u8; 32];
+        let input =
+            derive_grandpa_authority_input(&seed, ConsensusKeyProfile::FixedMlDsa65, 1).unwrap();
+        let rec = AuthorityRecord {
+            authority_id: input.descriptor.authority_id(),
+            descriptor: input.descriptor,
+            generation: 0,
+            current_commitment: input.descriptor.initial_commitment,
+            active_public_key: Some(input.active_public_key),
+            next_commitment: None,
+        };
+        let auths = vec![(rec, 1u64)];
+        let hdr = Header::new(
+            42,
+            H256::zero(),
+            H256::zero(),
+            H256::repeat_byte(1),
+            Digest::default(),
+        );
+        let h = hdr.hash();
+        let pc = sign_grandpa_vote(
+            &seed,
+            ConsensusKeyProfile::FixedMlDsa65,
+            0,
+            PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Precommit,
+                target_hash: h,
+                target_number: 42u32,
+            },
+            1,
+            0,
+            &[9u8; 32],
+        )
+        .unwrap();
+        let proof = PqWarpSyncProof {
+            fragments: vec![PqWarpSyncFragment {
+                header: hdr,
+                justification: PqGrandpaJustification {
+                    round: 1,
+                    set_id: 0,
+                    target_hash: h,
+                    target_number: 42,
+                    precommits: vec![pc],
+                    votes_ancestries: Vec::new(),
+                },
+                next_authorities: None,
+            }],
+            is_finished: true,
+        };
+        let warp_params = format!(
+            r#"[0,"0x{}","0x{}"]"#,
+            hex::encode(auths.encode()),
+            hex::encode(proof.encode())
+        );
+        let warp_resp = invoke_sync(
+            "pqConsensus_verifyWarpSyncProof",
+            Some(&warp_params),
+            allow_ext,
+        );
+        assert!(warp_resp.is_success());
+        let warp_json: serde_json::Value = serde_json::from_str(warp_resp.as_result()).unwrap();
+        let verified: VerifiedWarpSyncResult =
+            serde_json::from_value(warp_json.get("result").unwrap().clone()).unwrap();
+        assert_eq!(verified.final_set_id, 0);
+        assert_eq!(verified.authority_count, 1);
+        assert_eq!(verified.finalized_number, 42);
+        assert_eq!(
+            verified.finalized_hash,
+            format!("0x{}", hex::encode(h.as_bytes()))
+        );
     }
 }

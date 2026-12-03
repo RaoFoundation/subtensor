@@ -719,8 +719,13 @@ where
 
         // if the node isn't actively participating in consensus then it doesn't
         // need a keystore, regardless of which protocol we use below.
+        // Wrap with `PqGatedClassicalKeystore` so classical GRANDPA yields cleanly once
+        // `PqGrandpaActive` is enacted on-chain.
         let keystore = if role.is_authority() {
-            Some(keystore_container.keystore())
+            Some(PqGatedClassicalKeystore::wrap(
+                keystore_container.keystore(),
+                client.clone(),
+            ))
         } else {
             None
         };

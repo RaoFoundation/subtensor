@@ -29,7 +29,8 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtensor_pq_consensus::{
-    ConsensusRole, PQ_AURA_ENGINE_ID, PqAuraApi, PqAuraPreDigest, PqAuraSeal, verify_aura_seal,
+    ConsensusRole, PQ_AURA_ENGINE_ID, PqAuraApi, PqAuraPreDigest, PqAuraSeal, PqGrandpaApi,
+    verify_aura_seal,
 };
 
 const LOG_TARGET: &str = "pq-aura";
@@ -168,7 +169,21 @@ where
             ));
         }
 
-        // 6. Enforce wall-clock slot bound and verify inherents when block body is imported.
+        // 6. Enforce strict slot monotonicity against parent, wall-clock bound, and inherents.
+        if pre.slot == 0 {
+            return Err("PQ Aura block slot must be non-zero".to_string());
+        }
+        if let Ok(Some(parent_header)) = self.client.header(parent_hash)
+            && is_pq_aura_digest(parent_header.digest())
+        {
+            let parent_pre = extract_pre_digest(parent_header.digest())?;
+            if pre.slot <= parent_pre.slot {
+                return Err(format!(
+                    "PQ Aura slot {} is not strictly greater than parent slot {}",
+                    pre.slot, parent_pre.slot
+                ));
+            }
+        }
         let idp = self
             .create_inherent_data_providers
             .create_inherent_data_providers(parent_hash, ())
@@ -274,15 +289,14 @@ pub async fn run_pq_aura_authoring<B, C, SC, I, PF, SO, CIDP, E>(
 
     loop {
         let now_ms = current_unix_millis();
-        let current_slot = now_ms.checked_div(slot_ms).unwrap_or(0);
-        let next_slot_ms = current_slot.saturating_add(1).saturating_mul(slot_ms);
+        let wall_slot = now_ms.checked_div(slot_ms).unwrap_or(0);
+        let next_slot_ms = wall_slot.saturating_add(1).saturating_mul(slot_ms);
         let wait_ms = next_slot_ms.saturating_sub(now_ms).max(50);
 
-        if last_authored_slot == Some(current_slot) {
+        if last_authored_slot == Some(wall_slot) {
             tokio::time::sleep(Duration::from_millis(wait_ms)).await;
             continue;
         }
-        last_authored_slot = Some(current_slot);
 
         if !force_authoring && sync_oracle.is_major_syncing() {
             tokio::time::sleep(Duration::from_millis(wait_ms)).await;
@@ -324,6 +338,33 @@ pub async fn run_pq_aura_authoring<B, C, SC, I, PF, SO, CIDP, E>(
             }
         };
 
+        // Derive the authoring slot directly from the timestamp inherent provider so the
+        // pre-runtime digest slot always matches `OnTimestampSet` even across slot boundaries.
+        let idp = match create_inherent_data_providers
+            .create_inherent_data_providers(best_hash, ())
+            .await
+        {
+            Ok(idp) => idp,
+            Err(e) => {
+                log::error!(target: LOG_TARGET, "Failed to create inherent providers: {e}");
+                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                continue;
+            }
+        };
+        let current_slot = u64::from(idp.slot());
+        if current_slot == 0 || last_authored_slot == Some(current_slot) {
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+            continue;
+        }
+        if is_pq_aura_digest(best_header.digest())
+            && let Ok(parent_pre) = extract_pre_digest(best_header.digest())
+            && current_slot <= parent_pre.slot
+        {
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+            continue;
+        }
+        last_authored_slot = Some(current_slot);
+
         let auth_len = authorities.len() as u64;
         let slot_idx = match usize::try_from(current_slot.checked_rem(auth_len).unwrap_or(0)) {
             Ok(idx) => idx,
@@ -355,17 +396,6 @@ pub async fn run_pq_aura_authoring<B, C, SC, I, PF, SO, CIDP, E>(
             }
         };
 
-        let idp = match create_inherent_data_providers
-            .create_inherent_data_providers(best_hash, ())
-            .await
-        {
-            Ok(idp) => idp,
-            Err(e) => {
-                log::error!(target: LOG_TARGET, "Failed to create inherent providers: {e}");
-                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-                continue;
-            }
-        };
         let inherent_data = match idp.create_inherent_data().await {
             Ok(data) => data,
             Err(e) => {
@@ -468,8 +498,9 @@ fn current_unix_millis() -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
-/// Keystore wrapper passed to classical `sc-consensus-aura` so classical authoring yields cleanly
-/// the instant `PqAuraActive` becomes `true` on-chain (preventing duplicate/conflicting proposals).
+/// Keystore wrapper passed to classical `sc-consensus-aura` and `sc-consensus-grandpa` so
+/// classical block authoring and finality voting yield cleanly the instant `PqAuraActive` /
+/// `PqGrandpaActive` become `true` on-chain (preventing duplicate/conflicting proposals or votes).
 pub struct PqGatedClassicalKeystore<B, C> {
     inner: KeystorePtr,
     client: Arc<C>,
@@ -480,9 +511,10 @@ impl<B, C> PqGatedClassicalKeystore<B, C>
 where
     B: BlockT,
     C: ProvideRuntimeApi<B> + HeaderBackend<B> + Send + Sync + 'static,
-    C::Api: PqAuraApi<B>,
+    C::Api: PqAuraApi<B> + PqGrandpaApi<B>,
 {
-    /// Wrap `inner` so classical `AURA` keys are hidden whenever `PqAuraActive` is true.
+    /// Wrap `inner` so classical `AURA` and `GRANDPA` keys are hidden whenever their PQ
+    /// replacements are active on-chain.
     pub fn wrap(inner: KeystorePtr, client: Arc<C>) -> KeystorePtr {
         Arc::new(Self {
             inner,
@@ -498,16 +530,29 @@ where
             .is_pq_aura_active(best)
             .unwrap_or(false)
     }
+
+    fn pq_grandpa_is_active(&self) -> bool {
+        let finalized = self.client.info().finalized_hash;
+        self.client
+            .runtime_api()
+            .is_pq_grandpa_active(finalized)
+            .unwrap_or(false)
+    }
+
+    fn is_key_type_gated(&self, key_type: KeyTypeId) -> bool {
+        (key_type == sp_runtime::key_types::AURA && self.pq_aura_is_active())
+            || (key_type == sp_runtime::key_types::GRANDPA && self.pq_grandpa_is_active())
+    }
 }
 
 impl<B, C> Keystore for PqGatedClassicalKeystore<B, C>
 where
     B: BlockT,
     C: ProvideRuntimeApi<B> + HeaderBackend<B> + Send + Sync + 'static,
-    C::Api: PqAuraApi<B>,
+    C::Api: PqAuraApi<B> + PqGrandpaApi<B>,
 {
     fn sr25519_public_keys(&self, key_type: KeyTypeId) -> Vec<sp_core::sr25519::Public> {
-        if key_type == sp_runtime::key_types::AURA && self.pq_aura_is_active() {
+        if self.is_key_type_gated(key_type) {
             return Vec::new();
         }
         self.inner.sr25519_public_keys(key_type)
@@ -527,7 +572,7 @@ where
         public: &sp_core::sr25519::Public,
         msg: &[u8],
     ) -> Result<Option<sp_core::sr25519::Signature>, KeystoreError> {
-        if id == sp_runtime::key_types::AURA && self.pq_aura_is_active() {
+        if self.is_key_type_gated(id) {
             return Ok(None);
         }
         self.inner.sr25519_sign(id, public, msg)
@@ -552,6 +597,9 @@ where
     }
 
     fn ed25519_public_keys(&self, key_type: KeyTypeId) -> Vec<sp_core::ed25519::Public> {
+        if self.is_key_type_gated(key_type) {
+            return Vec::new();
+        }
         self.inner.ed25519_public_keys(key_type)
     }
 
@@ -569,6 +617,9 @@ where
         public: &sp_core::ed25519::Public,
         msg: &[u8],
     ) -> Result<Option<sp_core::ed25519::Signature>, KeystoreError> {
+        if self.is_key_type_gated(id) {
+            return Ok(None);
+        }
         self.inner.ed25519_sign(id, public, msg)
     }
 
@@ -607,17 +658,17 @@ where
     }
 
     fn keys(&self, key_type: KeyTypeId) -> Result<Vec<Vec<u8>>, KeystoreError> {
-        if key_type == sp_runtime::key_types::AURA && self.pq_aura_is_active() {
+        if self.is_key_type_gated(key_type) {
             return Ok(Vec::new());
         }
         self.inner.keys(key_type)
     }
 
     fn has_keys(&self, public_keys: &[(Vec<u8>, KeyTypeId)]) -> bool {
-        if self.pq_aura_is_active()
+        if !public_keys.is_empty()
             && public_keys
                 .iter()
-                .all(|(_, kt)| *kt == sp_runtime::key_types::AURA)
+                .any(|(_, kt)| self.is_key_type_gated(*kt))
         {
             return false;
         }

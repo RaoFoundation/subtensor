@@ -341,3 +341,390 @@ fn unsigned_pq_grandpa_equivocation_verifies_and_rejects_duplicates() {
         );
     });
 }
+
+#[test]
+fn advance_grandpa_key_generation_defers_record_mutation_until_on_finalize() {
+    new_test_ext().execute_with(|| {
+        let alice = signing::dev_master_seed("//Alice");
+        let bob = signing::dev_master_seed("//Bob");
+
+        let g_alice = signing::derive_grandpa_authority_input(
+            &alice,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+        )
+        .unwrap();
+        let g_bob =
+            signing::derive_grandpa_authority_input(&bob, ConsensusKeyProfile::FixedFalcon1024, 1)
+                .unwrap();
+        let alice_id = g_alice.descriptor.authority_id();
+        let initial_comm = g_alice.descriptor.initial_commitment;
+
+        let bounded: BoundedVec<_, ConstU32<100>> = vec![g_alice, g_bob].try_into().unwrap();
+        assert_ok!(PqConsensus::schedule_pq_grandpa_change(
+            RuntimeOrigin::root(),
+            bounded,
+            0,
+            true
+        ));
+        PqConsensus::on_finalize(1);
+        assert_eq!(GrandpaSetId::<Test>::get(), 1);
+        assert_ok!(PqConsensus::set_validator_controller(
+            RuntimeOrigin::root(),
+            alice_id,
+            42
+        ));
+
+        // Calling advance_grandpa_key_generation stages PendingGrandpaChange without mutating
+        // active GrandpaRecords until on_finalize enacts set_id = 2.
+        System::set_block_number(2);
+        let pop1 = signing::sign_pop(
+            &alice,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+            &[0x41; 32],
+        )
+        .unwrap();
+        assert_ok!(PqConsensus::advance_grandpa_key_generation(
+            RuntimeOrigin::signed(42),
+            alice_id,
+            pop1
+        ));
+
+        assert_eq!(GrandpaSetId::<Test>::get(), 1);
+        assert!(PendingGrandpaChange::<Test>::get().is_some());
+        let pre_finalize_rec = GrandpaRecords::<Test>::get(alice_id).unwrap();
+        assert_eq!(pre_finalize_rec.generation, 0);
+        assert_eq!(pre_finalize_rec.current_commitment, initial_comm);
+
+        // Once on_finalize runs, set_id advances to 2, generation advances to 1, and both
+        // historical set 1 (gen 0) and set 2 (gen 1) are preserved in GrandpaHistoricalRecords.
+        PqConsensus::on_finalize(2);
+        assert_eq!(GrandpaSetId::<Test>::get(), 2);
+        assert!(PendingGrandpaChange::<Test>::get().is_none());
+        assert_eq!(GrandpaRecords::<Test>::get(alice_id).unwrap().generation, 1);
+        assert_eq!(
+            GrandpaHistoricalRecords::<Test>::get(1, alice_id)
+                .unwrap()
+                .generation,
+            0
+        );
+        assert_eq!(
+            GrandpaHistoricalRecords::<Test>::get(2, alice_id)
+                .unwrap()
+                .generation,
+            1
+        );
+    });
+}
+
+#[test]
+fn equivocation_verifies_across_key_rotation_and_removes_offender_from_active_set() {
+    new_test_ext().execute_with(|| {
+        let alice = signing::dev_master_seed("//Alice");
+        let bob = signing::dev_master_seed("//Bob");
+        let charlie = signing::dev_master_seed("//Charlie");
+
+        let g_alice = signing::derive_grandpa_authority_input(
+            &alice,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+        )
+        .unwrap();
+        let g_bob =
+            signing::derive_grandpa_authority_input(&bob, ConsensusKeyProfile::FixedFalcon1024, 1)
+                .unwrap();
+        let g_charlie = signing::derive_grandpa_authority_input(
+            &charlie,
+            ConsensusKeyProfile::RotatingSr25519,
+            1,
+        )
+        .unwrap();
+        let alice_id = g_alice.descriptor.authority_id();
+        let bob_id = g_bob.descriptor.authority_id();
+        let charlie_id = g_charlie.descriptor.authority_id();
+
+        let bounded: BoundedVec<_, ConstU32<100>> =
+            vec![g_alice, g_bob, g_charlie].try_into().unwrap();
+        assert_ok!(PqConsensus::schedule_pq_grandpa_change(
+            RuntimeOrigin::root(),
+            bounded,
+            0,
+            true
+        ));
+        PqConsensus::on_finalize(1);
+        assert_eq!(GrandpaSetId::<Test>::get(), 1);
+
+        assert_ok!(PqConsensus::set_validator_controller(
+            RuntimeOrigin::root(),
+            alice_id,
+            42
+        ));
+        assert_ok!(PqConsensus::set_validator_controller(
+            RuntimeOrigin::root(),
+            charlie_id,
+            44
+        ));
+
+        // Build equivocation proofs for Alice (gen 0) and Charlie (gen 0) in set_id = 1.
+        let vote_a = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::Prevote,
+            target_hash: H256::repeat_byte(0xAA),
+            target_number: 10u64,
+        };
+        let vote_b = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::Prevote,
+            target_hash: H256::repeat_byte(0xBB),
+            target_number: 10u64,
+        };
+        let alice_sig_a = signing::sign_grandpa_vote(
+            &alice,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            vote_a,
+            3,
+            1,
+            &[0x51; 32],
+        )
+        .unwrap();
+        let alice_sig_b = signing::sign_grandpa_vote(
+            &alice,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            vote_b,
+            3,
+            1,
+            &[0x52; 32],
+        )
+        .unwrap();
+        let alice_proof = PqGrandpaEquivocationProof {
+            set_id: 1,
+            round: 3,
+            authority_id: alice_id,
+            profile: ConsensusKeyProfile::RotatingMlDsa65,
+            generation: 0,
+            first_vote: vote_a,
+            first_signature: alice_sig_a.signature,
+            second_vote: vote_b,
+            second_signature: alice_sig_b.signature,
+        };
+
+        let charlie_sig_a = signing::sign_grandpa_vote(
+            &charlie,
+            ConsensusKeyProfile::RotatingSr25519,
+            0,
+            vote_a,
+            4,
+            1,
+            &[0x53; 32],
+        )
+        .unwrap();
+        let charlie_sig_b = signing::sign_grandpa_vote(
+            &charlie,
+            ConsensusKeyProfile::RotatingSr25519,
+            0,
+            vote_b,
+            4,
+            1,
+            &[0x54; 32],
+        )
+        .unwrap();
+        let charlie_proof = PqGrandpaEquivocationProof {
+            set_id: 1,
+            round: 4,
+            authority_id: charlie_id,
+            profile: ConsensusKeyProfile::RotatingSr25519,
+            generation: 0,
+            first_vote: vote_a,
+            first_signature: charlie_sig_a.signature,
+            second_vote: vote_b,
+            second_signature: charlie_sig_b.signature,
+        };
+
+        // Advance Alice to generation 1 (set_id = 2) and rotate Charlie completely to a new key (set_id = 3).
+        System::set_block_number(2);
+        let alice_pop1 = signing::sign_pop(
+            &alice,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+            &[0x55; 32],
+        )
+        .unwrap();
+        assert_ok!(PqConsensus::advance_grandpa_key_generation(
+            RuntimeOrigin::signed(42),
+            alice_id,
+            alice_pop1
+        ));
+        PqConsensus::on_finalize(2);
+        assert_eq!(GrandpaSetId::<Test>::get(), 2);
+
+        System::set_block_number(3);
+        let charlie_new_seed = signing::dev_master_seed("//CharlieNew");
+        let charlie_new_desc = signing::derive_descriptor(
+            &charlie_new_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::FixedMlDsa65,
+        )
+        .unwrap();
+        let charlie_new_id = charlie_new_desc.authority_id();
+        let charlie_new_pop = signing::sign_pop(
+            &charlie_new_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::FixedMlDsa65,
+            0,
+            &[0x56; 32],
+        )
+        .unwrap();
+        assert_ok!(PqConsensus::rotate_controller_consensus_key(
+            RuntimeOrigin::signed(44),
+            ConsensusRole::Grandpa,
+            charlie_id,
+            charlie_new_desc,
+            charlie_new_pop
+        ));
+        PqConsensus::on_finalize(3);
+        assert_eq!(GrandpaSetId::<Test>::get(), 3);
+        assert!(GrandpaRecords::<Test>::get(charlie_id).is_none());
+
+        // Future set_id proof (> current set_id) must be rejected.
+        let mut future_proof = alice_proof.clone();
+        future_proof.set_id = 4;
+        assert_noop!(
+            PqConsensus::report_pq_grandpa_equivocation(RuntimeOrigin::none(), future_proof),
+            Error::<Test>::InvalidEquivocationProof
+        );
+
+        // Historical proof for rotated-out Charlie still verifies and is recorded!
+        System::set_block_number(4);
+        assert_ok!(PqConsensus::report_pq_grandpa_equivocation(
+            RuntimeOrigin::none(),
+            charlie_proof
+        ));
+        assert_eq!(EquivocatedAuthorities::<Test>::get(charlie_id), Some(1));
+        assert!(PendingGrandpaChange::<Test>::get().is_none());
+
+        // Historical gen-0 proof for active Alice (now on gen 1!) verifies AND schedules immediate
+        // offender removal from the active GRANDPA set!
+        assert_ok!(PqConsensus::report_pq_grandpa_equivocation(
+            RuntimeOrigin::none(),
+            alice_proof
+        ));
+        assert_eq!(EquivocatedAuthorities::<Test>::get(alice_id), Some(1));
+        assert!(PendingGrandpaChange::<Test>::get().is_some());
+
+        PqConsensus::on_finalize(4);
+        assert_eq!(GrandpaSetId::<Test>::get(), 4);
+        assert!(GrandpaRecords::<Test>::get(alice_id).is_none());
+        let remaining: Vec<AuthorityIdHash> = GrandpaAuthorities::<Test>::get()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(remaining, vec![bob_id, charlie_new_id]);
+    });
+}
+
+#[test]
+#[should_panic(expected = "PQ Aura block must carry a PqAuraPreDigest")]
+fn pq_aura_on_initialize_panics_on_missing_pre_digest() {
+    new_test_ext().execute_with(|| {
+        let alice = signing::dev_master_seed("//Alice");
+        let a_in = signing::derive_aura_authority_input(&alice, ConsensusKeyProfile::FixedMlDsa65)
+            .unwrap();
+        let bounded: BoundedVec<_, ConstU32<100>> = vec![a_in].try_into().unwrap();
+        assert_ok!(PqConsensus::set_pq_aura_authorities(
+            RuntimeOrigin::root(),
+            bounded,
+            true
+        ));
+        System::initialize(&2, &H256::repeat_byte(1), &Digest::default());
+        PqConsensus::on_initialize(2);
+    });
+}
+
+#[test]
+#[should_panic(expected = "must be strictly greater than previous slot")]
+fn pq_aura_on_initialize_panics_on_non_monotonic_slot() {
+    new_test_ext().execute_with(|| {
+        let alice = signing::dev_master_seed("//Alice");
+        let a_in = signing::derive_aura_authority_input(&alice, ConsensusKeyProfile::FixedMlDsa65)
+            .unwrap();
+        let bounded: BoundedVec<_, ConstU32<100>> = vec![a_in].try_into().unwrap();
+        assert_ok!(PqConsensus::set_pq_aura_authorities(
+            RuntimeOrigin::root(),
+            bounded,
+            true
+        ));
+
+        let pre5 = signing::build_aura_pre_digest(&alice, ConsensusKeyProfile::FixedMlDsa65, 0, 5)
+            .unwrap();
+        let digest5 = Digest {
+            logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre5.encode())],
+        };
+        System::initialize(&2, &H256::repeat_byte(1), &digest5);
+        PqConsensus::on_initialize(2);
+
+        // Reusing slot 5 must panic during block execution.
+        System::initialize(&3, &H256::repeat_byte(2), &digest5);
+        PqConsensus::on_initialize(3);
+    });
+}
+
+#[test]
+#[should_panic(expected = "PQ Aura pre-digest authority mismatch")]
+fn pq_aura_on_initialize_panics_on_wrong_slot_author() {
+    new_test_ext().execute_with(|| {
+        let alice = signing::dev_master_seed("//Alice");
+        let bob = signing::dev_master_seed("//Bob");
+        let a_in = signing::derive_aura_authority_input(&alice, ConsensusKeyProfile::FixedMlDsa65)
+            .unwrap();
+        let b_in =
+            signing::derive_aura_authority_input(&bob, ConsensusKeyProfile::FixedMlDsa65).unwrap();
+        let bounded: BoundedVec<_, ConstU32<100>> = vec![a_in, b_in].try_into().unwrap();
+        assert_ok!(PqConsensus::set_pq_aura_authorities(
+            RuntimeOrigin::root(),
+            bounded,
+            true
+        ));
+
+        // Slot 1 % 2 == 1 belongs to Bob; submitting Alice's pre-digest must panic.
+        let wrong_pre =
+            signing::build_aura_pre_digest(&alice, ConsensusKeyProfile::FixedMlDsa65, 0, 1)
+                .unwrap();
+        let digest = Digest {
+            logs: vec![DigestItem::PreRuntime(
+                PQ_AURA_ENGINE_ID,
+                wrong_pre.encode(),
+            )],
+        };
+        System::initialize(&2, &H256::repeat_byte(1), &digest);
+        PqConsensus::on_initialize(2);
+    });
+}
+
+#[test]
+#[should_panic(expected = "differs from timestamp slot")]
+fn pq_aura_on_timestamp_set_panics_on_slot_mismatch() {
+    new_test_ext().execute_with(|| {
+        let alice = signing::dev_master_seed("//Alice");
+        let a_in = signing::derive_aura_authority_input(&alice, ConsensusKeyProfile::FixedMlDsa65)
+            .unwrap();
+        let bounded: BoundedVec<_, ConstU32<100>> = vec![a_in].try_into().unwrap();
+        assert_ok!(PqConsensus::set_pq_aura_authorities(
+            RuntimeOrigin::root(),
+            bounded,
+            true
+        ));
+
+        let pre3 = signing::build_aura_pre_digest(&alice, ConsensusKeyProfile::FixedMlDsa65, 0, 3)
+            .unwrap();
+        let digest = Digest {
+            logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre3.encode())],
+        };
+        System::initialize(&2, &H256::repeat_byte(1), &digest);
+        PqConsensus::on_initialize(2);
+        // Timestamp corresponds to slot 4 while pre-digest is slot 3 -> must panic.
+        <PqConsensus as OnTimestampSet<u64>>::on_timestamp_set(4 * 12_000);
+    });
+}

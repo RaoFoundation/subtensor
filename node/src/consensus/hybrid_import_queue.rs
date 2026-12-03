@@ -147,6 +147,7 @@ struct HybridVerifier<B: BlockT, C, CIDP, N, SC> {
     inner_aura: AuraVerifier<C, AuraAuthorityPair, CIDP, N>,
     inner_pq_aura: PqAuraVerifier<C, CIDP, B>,
     inner_babe: BabeVerifier<B, C, SC, CIDP>,
+    client: Arc<C>,
 }
 
 impl<B: BlockT, C, CIDP, N, SC> HybridVerifier<B, C, CIDP, N, SC>
@@ -199,6 +200,7 @@ where
             inner_aura,
             inner_pq_aura,
             inner_babe,
+            client,
         }
     }
 }
@@ -218,7 +220,28 @@ where
     async fn verify(&self, block: BlockImportParams<B>) -> Result<BlockImportParams<B>, String> {
         let number: NumberFor<B> = *block.post_header().number();
         log::debug!("Verifying block: {number:?}");
-        if is_pq_aura_digest(block.header.digest()) {
+        let parent_hash = *block.header.parent_hash();
+        let has_pq_api = self
+            .client
+            .runtime_api()
+            .has_api::<dyn PqAuraApi<B>>(parent_hash)
+            .map_err(|e| format!("runtime API error checking PqAuraApi support: {e}"))?;
+        let pq_active = if has_pq_api {
+            self.client
+                .runtime_api()
+                .is_pq_aura_active(parent_hash)
+                .map_err(|e| format!("runtime API error querying is_pq_aura_active: {e}"))?
+        } else {
+            false
+        };
+        let is_pq_digest = is_pq_aura_digest(block.header.digest());
+        if pq_active && !is_pq_digest {
+            return Err("rejected non-PQ Aura block while PqAuraActive is true".to_string());
+        }
+        if !pq_active && is_pq_digest {
+            return Err("rejected PQ Aura block while PqAuraActive is false".to_string());
+        }
+        if is_pq_digest {
             self.inner_pq_aura.verify(block).await
         } else if is_babe_digest(block.header.digest()) {
             self.inner_babe.verify(block).await

@@ -37,6 +37,11 @@ pub mod weights;
 pub use pallet::*;
 pub use weights::WeightInfo;
 
+/// Number of past PQ GRANDPA authority sets whose per-authority records are retained in
+/// [`GrandpaHistoricalRecords`] so equivocation proofs remain verifiable across key rotations
+/// and set transitions.
+pub const MAX_HISTORICAL_GRANDPA_SETS: u64 = 16;
+
 /// Staged GRANDPA authority set change enacted in `on_finalize` at `scheduled_at + delay`.
 #[derive(
     Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
@@ -152,6 +157,26 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// Historical per-`set_id` GRANDPA authority records retained for the last
+    /// [`MAX_HISTORICAL_GRANDPA_SETS`] authority sets so equivocation proofs from recent
+    /// sets (including prior rotating generations and rotated-out keys) remain verifiable.
+    #[pallet::storage]
+    pub type GrandpaHistoricalRecords<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        SetId,
+        Blake2_128Concat,
+        AuthorityIdHash,
+        AuthorityRecord,
+        OptionQuery,
+    >;
+
+    /// Authorities proven to have equivocated in PQ/rotating GRANDPA, mapped to the `set_id`
+    /// of the reported offense.
+    #[pallet::storage]
+    pub type EquivocatedAuthorities<T: Config> =
+        StorageMap<_, Blake2_128Concat, AuthorityIdHash, SetId, OptionQuery>;
+
     #[pallet::genesis_config]
     #[derive(frame_support::DefaultNoBound)]
     pub struct GenesisConfig<T: Config> {
@@ -242,6 +267,12 @@ pub mod pallet {
             round: RoundNumber,
             authority_id: AuthorityIdHash,
         },
+        /// Equivocating PQ/rotating GRANDPA authority scheduled for immediate removal.
+        PqGrandpaOffenderRemoved {
+            authority_id: AuthorityIdHash,
+            set_id: SetId,
+            next_set_id: SetId,
+        },
     }
 
     #[pallet::error]
@@ -289,49 +320,59 @@ pub mod pallet {
                 return Weight::zero();
             }
             let Some(pre) = Self::extract_pq_aura_pre_digest() else {
-                return Weight::zero();
+                panic!("PQ Aura block must carry a PqAuraPreDigest when PqAuraActive is true");
             };
 
             let prev_slot = AuraCurrentSlot::<T>::get();
-            if pre.slot <= prev_slot {
-                log::warn!(
-                    target: "runtime::pq-consensus",
-                    "PQ Aura pre-digest slot {} is not strictly greater than previous slot {}",
-                    pre.slot,
-                    prev_slot
-                );
-            } else {
-                AuraCurrentSlot::<T>::put(pre.slot);
-            }
+            assert!(
+                pre.slot > prev_slot,
+                "PQ Aura pre-digest slot {} must be strictly greater than previous slot {}",
+                pre.slot,
+                prev_slot
+            );
+            AuraCurrentSlot::<T>::put(pre.slot);
 
             let authorities = AuraAuthorities::<T>::get();
-            if authorities.is_empty() {
-                return T::DbWeight::get().reads_writes(3, 1);
-            }
+            assert!(
+                !authorities.is_empty(),
+                "PQ Aura authority set must be non-empty when PqAuraActive is true"
+            );
             let Some(rem) = pre.slot.checked_rem(authorities.len() as u64) else {
-                return T::DbWeight::get().reads_writes(3, 1);
+                panic!("PQ Aura authority count must be non-zero");
             };
             let idx = rem as usize;
             let expected_id = authorities.get(idx).copied();
-            if expected_id != Some(pre.authority_id) {
-                log::warn!(
-                    target: "runtime::pq-consensus",
-                    "PQ Aura pre-digest authority mismatch at slot {}",
-                    pre.slot
-                );
-                return T::DbWeight::get().reads_writes(3, 1);
-            }
+            assert!(
+                expected_id == Some(pre.authority_id),
+                "PQ Aura pre-digest authority mismatch at slot {}",
+                pre.slot
+            );
 
             // Advance rotating Aura authorities' on-chain generation & commitment atomically
             // with block execution so every fork carries exact per-branch key state.
-            if let Some(mut record) = AuraRecords::<T>::get(pre.authority_id)
-                && record.descriptor.profile.is_rotating()
-                && record.generation == pre.generation
-                && let Some(next_comm) = pre.next_commitment
-                && next_comm != [0u8; COMMITMENT_LEN]
-                && next_comm != record.current_commitment
-                && let Some(next_gen) = record.generation.checked_add(1)
-            {
+            let Some(mut record) = AuraRecords::<T>::get(pre.authority_id) else {
+                panic!(
+                    "PQ Aura authority record missing for expected author at slot {}",
+                    pre.slot
+                );
+            };
+            if record.descriptor.profile.is_rotating() {
+                assert!(
+                    record.generation == pre.generation,
+                    "PQ Aura pre-digest generation {} does not match on-chain generation {}",
+                    pre.generation,
+                    record.generation
+                );
+                let Some(next_comm) = pre.next_commitment else {
+                    panic!("rotating PQ Aura pre-digest missing next_commitment");
+                };
+                assert!(
+                    next_comm != [0u8; COMMITMENT_LEN] && next_comm != record.current_commitment,
+                    "rotating PQ Aura pre-digest has invalid next_commitment"
+                );
+                let Some(next_gen) = record.generation.checked_add(1) else {
+                    panic!("rotating PQ Aura key generation overflow");
+                };
                 record.generation = next_gen;
                 record.current_commitment = next_comm;
                 record.active_public_key = None;
@@ -344,6 +385,10 @@ pub mod pallet {
                 return T::DbWeight::get().reads_writes(5, 3);
             }
 
+            assert!(
+                pre.generation == 0 && pre.next_commitment.is_none(),
+                "fixed PQ Aura pre-digest must use generation 0 with no next_commitment"
+            );
             T::DbWeight::get().reads_writes(4, 1)
         }
 
@@ -527,16 +572,21 @@ pub mod pallet {
             record.current_commitment = revealed_comm;
             record.active_public_key = Some(pop.public_key.clone());
             record.next_commitment = pop.next_commitment;
-            GrandpaRecords::<T>::insert(authority_id, record);
 
             // Rebuild authority inputs & schedule immediate set_id bump at block finalization.
+            // Do not mutate `GrandpaRecords` until `on_finalize` enacts `next_set_id` so the
+            // active set record remains consistent with `GrandpaSetId` throughout block execution.
             let current_list = GrandpaAuthorities::<T>::get();
             let mut next_inputs =
                 BoundedVec::<GrandpaAuthorityInput, T::MaxGrandpaAuthorities>::new();
             let mut digest_list = Vec::with_capacity(current_list.len());
             let mut merkle_leaves = Vec::with_capacity(current_list.len());
             for (id, weight) in current_list.iter() {
-                let rec = GrandpaRecords::<T>::get(id).ok_or(Error::<T>::UnknownAuthority)?;
+                let rec = if *id == authority_id {
+                    record.clone()
+                } else {
+                    GrandpaRecords::<T>::get(id).ok_or(Error::<T>::UnknownAuthority)?
+                };
                 let active_pk = rec
                     .active_public_key
                     .clone()
@@ -1033,23 +1083,31 @@ impl<T: Config> Pallet<T> {
             )
             .map_err(|_| Error::<T>::InvalidPublicKey)?;
 
-            // Preserve advancing generation when updating an existing rotating authority.
+            // Preserve unchanged generation on carry-over and advance by 1 when enacting a
+            // pre-committed rotating key generation.
             let generation = GrandpaRecords::<T>::get(id)
                 .filter(|prev| prev.descriptor == entry.descriptor)
-                .map(|prev| prev.generation)
+                .map(|prev| {
+                    if prev.current_commitment == comm {
+                        prev.generation
+                    } else if prev.next_commitment == Some(comm) {
+                        prev.generation.saturating_add(1)
+                    } else {
+                        0
+                    }
+                })
                 .unwrap_or(0);
 
-            GrandpaRecords::<T>::insert(
-                id,
-                AuthorityRecord {
-                    authority_id: id,
-                    descriptor: entry.descriptor,
-                    generation,
-                    current_commitment: comm,
-                    active_public_key: Some(entry.active_public_key),
-                    next_commitment: entry.next_commitment,
-                },
-            );
+            let record = AuthorityRecord {
+                authority_id: id,
+                descriptor: entry.descriptor,
+                generation,
+                current_commitment: comm,
+                active_public_key: Some(entry.active_public_key),
+                next_commitment: entry.next_commitment,
+            };
+            GrandpaRecords::<T>::insert(id, record.clone());
+            GrandpaHistoricalRecords::<T>::insert(set_id, id, record);
             new_ids.push(id);
             merkle_leaves.push((id, entry.descriptor.profile, comm, entry.weight));
             new_list
@@ -1061,6 +1119,15 @@ impl<T: Config> Pallet<T> {
             if !new_ids.contains(old_id) {
                 GrandpaRecords::<T>::remove(old_id);
             }
+        }
+
+        if let Some(expired_set) = set_id.checked_sub(MAX_HISTORICAL_GRANDPA_SETS.saturating_add(1))
+        {
+            let _ = GrandpaHistoricalRecords::<T>::clear_prefix(
+                expired_set,
+                T::MaxGrandpaAuthorities::get(),
+                None,
+            );
         }
 
         let pk_merkle_root = authority_set_pk_root(&merkle_leaves);
@@ -1094,6 +1161,12 @@ impl<T: Config> Pallet<T> {
     pub fn check_equivocation_proof(
         proof: &PqGrandpaEquivocationProof<T::Hash, BlockNumberFor<T>>,
     ) -> DispatchResult {
+        let current_set = GrandpaSetId::<T>::get();
+        let min_set = current_set.saturating_sub(MAX_HISTORICAL_GRANDPA_SETS);
+        ensure!(
+            proof.set_id <= current_set && proof.set_id >= min_set,
+            Error::<T>::InvalidEquivocationProof
+        );
         ensure!(
             !ReportedEquivocations::<T>::contains_key(
                 (proof.set_id, proof.round),
@@ -1101,7 +1174,14 @@ impl<T: Config> Pallet<T> {
             ),
             Error::<T>::DuplicateEquivocationReport
         );
-        let record = GrandpaRecords::<T>::get(proof.authority_id)
+        let record = GrandpaHistoricalRecords::<T>::get(proof.set_id, proof.authority_id)
+            .or_else(|| {
+                if proof.set_id == current_set {
+                    GrandpaRecords::<T>::get(proof.authority_id)
+                } else {
+                    None
+                }
+            })
             .ok_or(Error::<T>::InvalidEquivocationProof)?;
         ensure!(
             verify_grandpa_equivocation(&record, proof),
@@ -1115,11 +1195,92 @@ impl<T: Config> Pallet<T> {
     ) -> DispatchResult {
         Self::check_equivocation_proof(proof)?;
         ReportedEquivocations::<T>::insert((proof.set_id, proof.round), proof.authority_id, ());
+        EquivocatedAuthorities::<T>::insert(proof.authority_id, proof.set_id);
         Self::deposit_event(Event::PqGrandpaEquivocationReported {
             set_id: proof.set_id,
             round: proof.round,
             authority_id: proof.authority_id,
         });
+
+        // Immediately schedule removal of an equivocating authority when no change is pending
+        // and at least one honest authority remains in the active GRANDPA set.
+        if PendingGrandpaChange::<T>::get().is_none() {
+            let current_list = GrandpaAuthorities::<T>::get();
+            if current_list.len() > 1
+                && current_list.iter().any(|(id, _)| *id == proof.authority_id)
+            {
+                let mut next_inputs =
+                    BoundedVec::<GrandpaAuthorityInput, T::MaxGrandpaAuthorities>::new();
+                let mut digest_list = Vec::with_capacity(current_list.len().saturating_sub(1));
+                let mut merkle_leaves = Vec::with_capacity(current_list.len().saturating_sub(1));
+                let mut valid = true;
+
+                for (id, weight) in current_list.iter() {
+                    if *id == proof.authority_id {
+                        continue;
+                    }
+                    let Some(rec) = GrandpaRecords::<T>::get(id) else {
+                        valid = false;
+                        break;
+                    };
+                    let Some(active_pk) = rec.active_public_key.clone() else {
+                        valid = false;
+                        break;
+                    };
+                    merkle_leaves.push((
+                        *id,
+                        rec.descriptor.profile,
+                        rec.current_commitment,
+                        *weight,
+                    ));
+                    digest_list.push((*id, *weight));
+                    if next_inputs
+                        .try_push(GrandpaAuthorityInput {
+                            descriptor: rec.descriptor,
+                            active_public_key: active_pk,
+                            next_commitment: rec.next_commitment,
+                            weight: *weight,
+                        })
+                        .is_err()
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+
+                if valid
+                    && !next_inputs.is_empty()
+                    && let Some(next_set_id) = GrandpaSetId::<T>::get().checked_add(1)
+                {
+                    let pk_merkle_root = authority_set_pk_root(&merkle_leaves);
+                    let now = frame_system::Pallet::<T>::block_number();
+                    PendingGrandpaChange::<T>::put(PendingGrandpaChangeRecord {
+                        scheduled_at: now,
+                        delay: Zero::zero(),
+                        next_set_id,
+                        activate: PqGrandpaActive::<T>::get(),
+                        next_authorities: next_inputs,
+                        pk_merkle_root,
+                    });
+                    ValidatorControllers::<T>::remove(proof.authority_id);
+                    frame_system::Pallet::<T>::deposit_log(DigestItem::Consensus(
+                        PQ_GRANDPA_ENGINE_ID,
+                        PqGrandpaConsensusLog::ScheduledChange {
+                            set_id: next_set_id,
+                            next_authorities: digest_list,
+                            pk_merkle_root,
+                            delay: 0,
+                        }
+                        .encode(),
+                    ));
+                    Self::deposit_event(Event::PqGrandpaOffenderRemoved {
+                        authority_id: proof.authority_id,
+                        set_id: proof.set_id,
+                        next_set_id,
+                    });
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -1130,20 +1291,19 @@ impl<T: Config> OnTimestampSet<u64> for Pallet<T> {
             return;
         }
         let slot_duration = T::SlotDurationMs::get();
-        if slot_duration == 0 {
-            return;
-        }
-        if let Some(pre) = Self::extract_pq_aura_pre_digest()
-            && let Some(timestamp_slot) = moment.checked_div(slot_duration)
-            && pre.slot != timestamp_slot
-        {
-            log::warn!(
-                target: "runtime::pq-consensus",
-                "PQ Aura pre-digest slot {} differs from timestamp slot {}",
-                pre.slot,
-                timestamp_slot
-            );
-        }
+        assert!(slot_duration > 0, "PQ Aura slot duration must be non-zero");
+        let Some(pre) = Self::extract_pq_aura_pre_digest() else {
+            panic!("PQ Aura block missing pre-runtime digest during on_timestamp_set");
+        };
+        let Some(timestamp_slot) = moment.checked_div(slot_duration) else {
+            panic!("PQ Aura slot duration division failed");
+        };
+        assert!(
+            pre.slot == timestamp_slot,
+            "PQ Aura pre-digest slot {} differs from timestamp slot {}",
+            pre.slot,
+            timestamp_slot
+        );
     }
 }
 
