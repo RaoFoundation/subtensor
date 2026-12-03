@@ -116,6 +116,7 @@ impl pallet_shield::Config for Test {
     type DecryptedExtrinsicExecutor = ();
     type IbeKeyVerifier = ();
     type WeightInfo = ();
+    type ConditionEvaluator = ();
 }
 
 pub struct NoNestingCallFilter;

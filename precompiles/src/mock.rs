@@ -209,6 +209,7 @@ impl pallet_shield::Config for Runtime {
     type IbeEncryptedTxDecryptor = ();
     type DecryptedExtrinsicExecutor = ();
     type IbeKeyVerifier = ();
+    type ConditionEvaluator = ();
 }
 
 impl pallet_preimage::Config for Runtime {

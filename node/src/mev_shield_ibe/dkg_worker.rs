@@ -1691,6 +1691,7 @@ mod comprehensive_green_path_tests {
                     round.genesis_hash,
                     bundle,
                     target_block,
+                    stp_mev_shield_ibe::IbeIdentityKind::Block,
                     atom,
                     finalized_number,
                     finalized_hash,
@@ -1712,6 +1713,7 @@ mod comprehensive_green_path_tests {
             round.genesis_hash,
             &bundles[0].public,
             target_block,
+            stp_mev_shield_ibe::IbeIdentityKind::Block,
             Some(finalized_hash),
             &partial_identity_shares,
         )

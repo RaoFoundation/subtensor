@@ -180,6 +180,7 @@ impl pallet_shield::Config for Runtime {
     type SubmissionDeposit = MevShieldIbeSubmissionDeposit;
     type IbeDkgAuthorityProvider =
         mev_shield_dkg_authority_provider::RuntimeIbeDkgAuthorityProvider;
+    type ConditionEvaluator = mev_shield_ibe::RuntimeConditionEvaluator;
 }
 
 parameter_types! {
@@ -681,6 +682,7 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
                         pallet_shield::Call::submit_encrypted { .. }
                             | pallet_shield::Call::store_encrypted { .. }
                             | pallet_shield::Call::submit_conditional_encrypted { .. }
+                            | pallet_shield::Call::submit_conditional_encrypted_with_mode { .. }
                     )
                     | RuntimeCall::SubtensorModule(pallet_subtensor::Call::transfer_stake { .. })
                     | RuntimeCall::SubtensorModule(
@@ -695,6 +697,7 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
                         pallet_shield::Call::submit_encrypted { .. }
                             | pallet_shield::Call::store_encrypted { .. }
                             | pallet_shield::Call::submit_conditional_encrypted { .. }
+                            | pallet_shield::Call::submit_conditional_encrypted_with_mode { .. }
                     )
                     | RuntimeCall::SubtensorModule(pallet_subtensor::Call::add_stake { .. })
                     | RuntimeCall::SubtensorModule(pallet_subtensor::Call::add_stake_limit { .. })
@@ -2835,6 +2838,19 @@ impl mev_shield_ibe_runtime_api::MevShieldIbeApi<Block> for Runtime {
         MevShield::has_ibe_block_key(epoch, target_block, key_id)
     }
 
+    fn has_ibe_identity_key(
+        epoch: u64,
+        target_block: u64,
+        key_id: [u8; stp_mev_shield_ibe::KEY_ID_LEN],
+        identity_kind: stp_mev_shield_ibe::IbeIdentityKind,
+    ) -> bool {
+        MevShield::has_ibe_identity_key(epoch, target_block, key_id, identity_kind)
+    }
+
+    fn triggerable_keeper_conditionals(limit: u32) -> (Vec<u32>, Vec<u32>) {
+        MevShield::triggerable_keeper_conditionals(limit)
+    }
+
     fn pending_encrypted_queue_len() -> u32 {
         MevShield::pending_encrypted_queue_len()
     }
@@ -2896,7 +2912,10 @@ impl mev_shield_ibe_runtime_api::MevShieldIbeApi<Block> for Runtime {
                 | pallet_shield::Call::store_encrypted {
                     encrypted_call: ciphertext,
                 }
-                | pallet_shield::Call::submit_conditional_encrypted { ciphertext, .. },
+                | pallet_shield::Call::submit_conditional_encrypted { ciphertext, .. }
+                | pallet_shield::Call::submit_conditional_encrypted_with_mode {
+                    ciphertext, ..
+                },
             ) => {
                 if IbeEncryptedExtrinsicV1::is_v2_prefixed(ciphertext.as_slice())
                     && let Ok(envelope) = IbeEncryptedExtrinsicV1::decode_v2(ciphertext.as_slice())

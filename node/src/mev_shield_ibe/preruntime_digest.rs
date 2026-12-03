@@ -200,7 +200,12 @@ where
 
     match api.due_ibe_queue_head(parent_hash, child_block) {
         Ok(Some(identity)) => {
-            let id = (identity.epoch, identity.target_block, identity.key_id);
+            let id = (
+                identity.epoch,
+                identity.target_block,
+                identity.key_id,
+                identity.identity_kind,
+            );
             due_identity = Some(id);
             wanted_identities.insert(id);
         }
@@ -220,7 +225,12 @@ where
                 .into_iter()
                 .filter(|identity| identity.target_block <= child_block)
             {
-                wanted_identities.insert((identity.epoch, identity.target_block, identity.key_id));
+                wanted_identities.insert((
+                    identity.epoch,
+                    identity.target_block,
+                    identity.key_id,
+                    identity.identity_kind,
+                ));
             }
         }
         Err(error) => {
@@ -241,15 +251,28 @@ where
         .try_combine_ready_keys()
         .into_iter()
         .filter(|key| key.target_block <= child_block)
-        .filter(|key| wanted_identities.contains(&(key.epoch, key.target_block, key.key_id)))
-        .filter(|key| seen.insert((key.epoch, key.target_block, key.key_id)))
         .filter(|key| {
-            match api.has_ibe_block_key(parent_hash, key.epoch, key.target_block, key.key_id) {
+            wanted_identities.contains(&(
+                key.epoch,
+                key.target_block,
+                key.key_id,
+                key.identity_kind,
+            ))
+        })
+        .filter(|key| seen.insert((key.epoch, key.target_block, key.key_id, key.identity_kind)))
+        .filter(|key| {
+            match api.has_ibe_identity_key(
+                parent_hash,
+                key.epoch,
+                key.target_block,
+                key.key_id,
+                key.identity_kind,
+            ) {
                 Ok(already_present) => !already_present,
                 Err(error) => {
                     log::warn!(
                         target: LOG_TARGET,
-                        "failed to query parent IBE block-key state: {:?}",
+                        "failed to query parent IBE identity-key state: {:?}",
                         error,
                     );
                     false
@@ -259,12 +282,18 @@ where
         .collect();
 
     keys.sort_by_key(|key| {
-        let id = (key.epoch, key.target_block, key.key_id);
+        let id = (key.epoch, key.target_block, key.key_id, key.identity_kind);
         let due_rank = match due_identity {
             Some(due) if due == id => 0u8,
             _ => 1u8,
         };
-        (due_rank, key.target_block, key.epoch, key.key_id)
+        (
+            due_rank,
+            key.target_block,
+            key.epoch,
+            key.key_id,
+            key.identity_kind,
+        )
     });
 
     let max_keys = usize::try_from(MAX_IBE_BLOCK_KEYS_PER_DIGEST).unwrap_or(32);

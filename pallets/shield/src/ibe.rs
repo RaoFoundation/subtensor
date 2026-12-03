@@ -699,15 +699,52 @@ impl<T: Config> Pallet<T> {
         if epoch_key.key_id != key.key_id {
             return false;
         }
-        if key.target_block < epoch_key.first_block || key.target_block > epoch_key.last_block {
-            return false;
-        }
 
         let Some(expected_finalized) = key.target_block.checked_sub(1) else {
             return false;
         };
         if key.finalized_ordering_block_number != expected_finalized {
             return false;
+        }
+
+        match key.identity_kind {
+            IbeIdentityKind::Block => {
+                if key.target_block < epoch_key.first_block
+                    || key.target_block > epoch_key.last_block
+                {
+                    return false;
+                }
+            }
+            IbeIdentityKind::Conditional {
+                condition_hash,
+                not_before_block,
+            } => {
+                if not_before_block < epoch_key.first_block
+                    || not_before_block > epoch_key.last_block
+                {
+                    return false;
+                }
+                let epoch_len = T::EpochLength::get().max(1);
+                let max_retention_block = epoch_key
+                    .last_block
+                    .saturating_add(epoch_len.saturating_mul(MAX_CONDITIONAL_RETENTION_EPOCHS))
+                    .saturating_add(MAX_CONDITIONAL_PREEMPTION_GRACE_BLOCKS);
+                if key.target_block > max_retention_block {
+                    return false;
+                }
+                let cond_key = conditional_key_storage_key(
+                    key.epoch,
+                    key.key_id,
+                    not_before_block,
+                    condition_hash,
+                );
+                let Some((fired_at, count)) = FiredConditionalIdentities::<T>::get(cond_key) else {
+                    return false;
+                };
+                if count == 0 || key.finalized_ordering_block_number < fired_at {
+                    return false;
+                }
+            }
         }
 
         // Verify the finalized ordering block hash matches canonical on-chain ancestry
@@ -725,10 +762,11 @@ impl<T: Config> Pallet<T> {
         }
 
         let genesis_hash = frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero());
-        T::IbeKeyVerifier::verify_block_identity_key(
+        T::IbeKeyVerifier::verify_identity_key(
             genesis_hash,
             &epoch_key,
             key.target_block,
+            key.identity_kind,
             key.identity_decryption_key.as_slice(),
         )
     }
@@ -755,12 +793,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidIbeBlockDecryptionKey
         );
         ensure!(
-            IbeBlockDecryptionKeys::<T>::get(block_key_storage_key(
-                key.epoch,
-                key.target_block,
-                key.key_id,
-            ))
-            .is_none(),
+            !Self::has_ibe_identity_key(key.epoch, key.target_block, key.key_id, key.identity_kind),
             Error::<T>::IbeKeyAlreadyPublished
         );
         Ok(())
@@ -769,17 +802,41 @@ impl<T: Config> Pallet<T> {
     pub fn store_ibe_block_decryption_key_from_preruntime_digest(
         key: IbeBlockDecryptionKeyV1,
     ) -> Result<bool, Error<T>> {
-        let storage_key = block_key_storage_key(key.epoch, key.target_block, key.key_id);
-        if IbeBlockDecryptionKeys::<T>::contains_key(storage_key) {
+        if Self::has_ibe_identity_key(key.epoch, key.target_block, key.key_id, key.identity_kind) {
             return Ok(false);
         }
         Self::validate_ibe_block_decryption_key_release(&key)?;
-        IbeBlockDecryptionKeys::<T>::insert(storage_key, key.clone());
-        Self::deposit_event(Event::IbeBlockDecryptionKeySubmitted {
-            epoch: key.epoch,
-            target_block: key.target_block,
-            key_id: key.key_id,
-        });
+        match key.identity_kind {
+            IbeIdentityKind::Block => {
+                let storage_key = block_key_storage_key(key.epoch, key.target_block, key.key_id);
+                IbeBlockDecryptionKeys::<T>::insert(storage_key, key.clone());
+                Self::deposit_event(Event::IbeBlockDecryptionKeySubmitted {
+                    epoch: key.epoch,
+                    target_block: key.target_block,
+                    key_id: key.key_id,
+                });
+            }
+            IbeIdentityKind::Conditional {
+                condition_hash,
+                not_before_block,
+            } => {
+                let storage_key = conditional_key_storage_key(
+                    key.epoch,
+                    key.key_id,
+                    not_before_block,
+                    condition_hash,
+                );
+                let now: u64 = frame_system::Pallet::<T>::block_number().saturated_into();
+                IbeConditionalDecryptionKeys::<T>::insert(storage_key, key.clone());
+                ReleasedConditionKeys::<T>::insert(storage_key, now);
+                Self::deposit_event(Event::IbeConditionalDecryptionKeySubmitted {
+                    epoch: key.epoch,
+                    key_id: key.key_id,
+                    not_before_block,
+                    condition_hash,
+                });
+            }
+        }
         Ok(true)
     }
 
@@ -789,8 +846,8 @@ impl<T: Config> Pallet<T> {
         Self::verify_ibe_block_decryption_key_material(key)
     }
 
-    /// Opportunistically prune stale historical block decryption keys so
-    /// `IbeBlockDecryptionKeys` does not grow without bound over chain lifetime.
+    /// Opportunistically prune stale historical block & conditional decryption keys so
+    /// key storage does not grow without bound over chain lifetime.
     pub(crate) fn prune_stale_ibe_block_decryption_keys() -> Weight {
         if PendingExtrinsics::<T>::count() > 0 || PendingConditionalIbeQueue::<T>::count() > 0 {
             return T::DbWeight::get().reads(2);
@@ -809,10 +866,41 @@ impl<T: Config> Pallet<T> {
                 }
             }
         }
-        let removed = u64::try_from(stale.len()).unwrap_or(0);
+        let mut removed = u64::try_from(stale.len()).unwrap_or(0);
         for key in stale {
             IbeBlockDecryptionKeys::<T>::remove(key);
         }
+
+        let mut stale_cond = Vec::new();
+        for (storage_key, value) in IbeConditionalDecryptionKeys::<T>::iter() {
+            if value.target_block < cutoff {
+                stale_cond.push(storage_key);
+                if stale_cond.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        removed = removed.saturating_add(u64::try_from(stale_cond.len()).unwrap_or(0));
+        for key in stale_cond {
+            IbeConditionalDecryptionKeys::<T>::remove(key);
+        }
+
+        let mut stale_released = Vec::new();
+        for storage_key in ReleasedConditionKeys::<T>::iter_keys() {
+            // Since new submissions require `not_before_block >= now + 2`, once
+            // `not_before_block < cutoff` no future submission can ever reuse this identity.
+            if storage_key.2 < cutoff {
+                stale_released.push(storage_key);
+                if stale_released.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        removed = removed.saturating_add(u64::try_from(stale_released.len()).unwrap_or(0));
+        for key in stale_released {
+            ReleasedConditionKeys::<T>::remove(key);
+        }
+
         T::DbWeight::get().reads_writes(2u64.saturating_add(removed), removed)
     }
 
@@ -1004,6 +1092,41 @@ impl<T: Config> Pallet<T> {
         IbeBlockDecryptionKeys::<T>::get(block_key_storage_key(epoch, target_block, key_id))
     }
 
+    pub fn ibe_conditional_decryption_key(
+        epoch: u64,
+        key_id: [u8; KEY_ID_LEN],
+        not_before_block: u64,
+        condition_hash: sp_core::H256,
+    ) -> Option<IbeBlockDecryptionKeyV1> {
+        IbeConditionalDecryptionKeys::<T>::get(conditional_key_storage_key(
+            epoch,
+            key_id,
+            not_before_block,
+            condition_hash,
+        ))
+    }
+
+    pub fn has_ibe_identity_key(
+        epoch: u64,
+        target_block: u64,
+        key_id: [u8; KEY_ID_LEN],
+        identity_kind: IbeIdentityKind,
+    ) -> bool {
+        match identity_kind {
+            IbeIdentityKind::Block => Self::has_ibe_block_key(epoch, target_block, key_id),
+            IbeIdentityKind::Conditional {
+                condition_hash,
+                not_before_block,
+            } => Self::ibe_conditional_decryption_key(
+                epoch,
+                key_id,
+                not_before_block,
+                condition_hash,
+            )
+            .is_some(),
+        }
+    }
+
     pub fn pending_ibe_identities(limit: u32) -> Vec<IbePendingIdentity> {
         let limit_usize = if limit == 0 {
             usize::MAX
@@ -1014,7 +1137,7 @@ impl<T: Config> Pallet<T> {
         let count: u32 = PendingExtrinsics::<T>::count();
         let start_index = Self::pending_queue_start_index(next_index, count);
         let mut identities = sp_std::collections::btree_map::BTreeMap::<
-            (u64, u64, [u8; KEY_ID_LEN]),
+            (u64, u64, [u8; KEY_ID_LEN], IbeIdentityKind),
             (u32, u32),
         >::new();
 
@@ -1025,7 +1148,12 @@ impl<T: Config> Pallet<T> {
             let Some(meta) = PendingIbeMetadata::<T>::get(index) else {
                 continue;
             };
-            let key = (meta.epoch, meta.target_block, meta.key_id);
+            let key = (
+                meta.epoch,
+                meta.target_block,
+                meta.key_id,
+                IbeIdentityKind::Block,
+            );
             identities
                 .entry(key)
                 .and_modify(|range| {
@@ -1035,10 +1163,9 @@ impl<T: Config> Pallet<T> {
                 .or_insert((index, index));
         }
 
-        // Section 8 conditional entries use the same block-identity key release
-        // path. Iterate in deterministic numeric index order (avoiding little-endian
-        // Identity hasher starvation) and expose AtBlock entries at `now + 1` so
-        // finality at `target_block - 1` unlocks keys in time for `target_block`.
+        // Section 8 `AtBlock` conditional entries use the standard block-identity key
+        // release path. Iterate in deterministic numeric index order and expose `AtBlock`
+        // entries at `now + 1` so finality at `target_block - 1` unlocks keys in time.
         let now: u64 = frame_system::Pallet::<T>::block_number().saturated_into::<u64>();
         let next_block = now.saturating_add(1);
         let mut cond_indices: Vec<u32> = PendingConditionalIbeQueue::<T>::iter_keys().collect();
@@ -1050,12 +1177,20 @@ impl<T: Config> Pallet<T> {
             let Some(entry) = PendingConditionalIbeQueue::<T>::get(index) else {
                 continue;
             };
+            if entry.condition.uses_conditional_identity() {
+                continue;
+            }
             if now > entry.expires_at
                 || !(entry.condition.is_fired(now) || entry.condition.is_fired(next_block))
             {
                 continue;
             }
-            let key = (entry.epoch, entry.target_block, entry.key_id);
+            let key = (
+                entry.epoch,
+                entry.target_block,
+                entry.key_id,
+                IbeIdentityKind::Block,
+            );
             identities
                 .entry(key)
                 .and_modify(|range| {
@@ -1065,17 +1200,49 @@ impl<T: Config> Pallet<T> {
                 .or_insert((index, index));
         }
 
+        // Generic fired conditional identities (EvmStaticCall / StorageCompare / Combinator):
+        // O(fired_groups) discovery via `FiredConditionalIdentities`. Each identity unlocks
+        // for `target_block = fired_at + 1` once block `fired_at` finalizes.
+        let mut fired_entries: Vec<_> = FiredConditionalIdentities::<T>::iter().collect();
+        fired_entries.sort_by_key(|((epoch, key_id, not_before, hash), (fired_at, _))| {
+            (*fired_at, *epoch, *not_before, *key_id, *hash)
+        });
+        for ((epoch, key_id, not_before_block, condition_hash), (fired_at, count)) in fired_entries
+        {
+            if identities.len() >= limit_usize {
+                break;
+            }
+            if count == 0 {
+                continue;
+            }
+            let storage_key =
+                conditional_key_storage_key(epoch, key_id, not_before_block, condition_hash);
+            if IbeConditionalDecryptionKeys::<T>::contains_key(storage_key) {
+                continue;
+            }
+            let identity_kind = IbeIdentityKind::Conditional {
+                condition_hash,
+                not_before_block,
+            };
+            let target_block = fired_at.saturating_add(1);
+            identities
+                .entry((epoch, target_block, key_id, identity_kind))
+                .or_insert((0, count.saturating_sub(1)));
+        }
+
         identities
             .into_iter()
             .map(
-                |((epoch, target_block, key_id), (first_queue_index, last_queue_index))| {
-                    IbePendingIdentity {
-                        epoch,
-                        target_block,
-                        key_id,
-                        first_queue_index,
-                        last_queue_index,
-                    }
+                |(
+                    (epoch, target_block, key_id, identity_kind),
+                    (first_queue_index, last_queue_index),
+                )| IbePendingIdentity {
+                    epoch,
+                    target_block,
+                    key_id,
+                    identity_kind,
+                    first_queue_index,
+                    last_queue_index,
                 },
             )
             .collect()
@@ -1137,6 +1304,7 @@ impl<T: Config> Pallet<T> {
             epoch: meta.epoch,
             target_block: meta.target_block,
             key_id: meta.key_id,
+            identity_kind: IbeIdentityKind::Block,
             first_queue_index: index,
             last_queue_index: index,
         })

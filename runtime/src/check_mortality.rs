@@ -94,6 +94,7 @@ where
                 ShieldCall::submit_encrypted { .. }
                     | ShieldCall::store_encrypted { .. }
                     | ShieldCall::submit_conditional_encrypted { .. }
+                    | ShieldCall::submit_conditional_encrypted_with_mode { .. }
             )
         ) {
             let era_too_long = match self.0 {

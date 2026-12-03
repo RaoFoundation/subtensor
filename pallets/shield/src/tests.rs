@@ -1612,6 +1612,7 @@ fn ibe_block_key_release_bundle_requires_exact_predecessor_finality_point_before
             epoch: 10,
             target_block: 20,
             key_id,
+            identity_kind: stp_mev_shield_ibe::IbeIdentityKind::Block,
             identity_decryption_key: BoundedVec::truncate_from(vec![
                 0x77;
                 stp_mev_shield_ibe::COMPRESSED_IDENTITY_KEY_LEN
@@ -1675,12 +1676,20 @@ fn fired_conditional_entries_are_visible_to_ibe_key_discovery() {
         System::set_block_number(10);
         let key_id = [9u8; stp_mev_shield_ibe::KEY_ID_LEN];
         let commitment = sp_core::H256::repeat_byte(7);
+        let condition = crate::ConditionalIbeCondition::AtBlock { block: 10 };
+        let condition_hash = condition.condition_hash();
+        let eval_weight = condition.estimated_eval_weight();
         crate::PendingConditionalIbeQueue::<Test>::insert(
             0,
             crate::PendingConditionalIbe::<Test> {
                 who: 1,
                 encrypted_call: BoundedVec::truncate_from(vec![0xAA; 32]),
-                condition: crate::ConditionalIbeCondition::AtBlock { block: 10 },
+                condition,
+                condition_hash,
+                trigger_mode: crate::TriggerMode::AutoPoll,
+                state: crate::ConditionalEntryState::Pending,
+                eval_weight,
+                consecutive_eval_errors: 0,
                 submitted_at: 1,
                 expires_at: 20,
                 epoch: 3,
@@ -1689,6 +1698,7 @@ fn fired_conditional_entries_are_visible_to_ibe_key_discovery() {
                 commitment,
             },
         );
+        crate::ActiveConditionalWatchlist::<Test>::insert(0, ());
 
         let identities = MevShield::pending_ibe_identities(16);
         assert!(identities.iter().any(|identity| {
@@ -1704,12 +1714,20 @@ fn conditional_queue_processes_sparse_indices_in_numeric_order() {
         let key_id = [0x42; stp_mev_shield_ibe::KEY_ID_LEN];
 
         for index in [256u32, 1u32] {
+            let condition = crate::ConditionalIbeCondition::AtBlock { block: 10 };
+            let condition_hash = condition.condition_hash();
+            let eval_weight = condition.estimated_eval_weight();
             crate::PendingConditionalIbeQueue::<Test>::insert(
                 index,
                 crate::PendingConditionalIbe::<Test> {
                     who: 1,
                     encrypted_call: test_ibe_envelope(4, 10, key_id, 0xAA),
-                    condition: crate::ConditionalIbeCondition::AtBlock { block: 10 },
+                    condition,
+                    condition_hash,
+                    trigger_mode: crate::TriggerMode::AutoPoll,
+                    state: crate::ConditionalEntryState::Pending,
+                    eval_weight,
+                    consecutive_eval_errors: 0,
                     submitted_at: 1,
                     expires_at: 20,
                     epoch: 4,
@@ -1718,6 +1736,7 @@ fn conditional_queue_processes_sparse_indices_in_numeric_order() {
                     commitment: sp_core::H256::repeat_byte(u8::try_from(index).unwrap_or(u8::MAX)),
                 },
             );
+            crate::ActiveConditionalWatchlist::<Test>::insert(index, ());
         }
 
         let _ = MevShield::process_conditional_ibe_queue();
@@ -1743,12 +1762,20 @@ fn fired_conditional_entry_postpones_when_dispatch_would_exceed_budget() {
         let key_id = [0x43; stp_mev_shield_ibe::KEY_ID_LEN];
         OnInitializeWeight::<Test>::put(crate::CONDITIONAL_IBE_EVAL_WEIGHT_REF_TIME);
 
+        let condition = crate::ConditionalIbeCondition::AtBlock { block: 10 };
+        let condition_hash = condition.condition_hash();
+        let eval_weight = condition.estimated_eval_weight();
         crate::PendingConditionalIbeQueue::<Test>::insert(
             0,
             crate::PendingConditionalIbe::<Test> {
                 who: 1,
                 encrypted_call: test_ibe_envelope(4, 10, key_id, 0xAA),
-                condition: crate::ConditionalIbeCondition::AtBlock { block: 10 },
+                condition,
+                condition_hash,
+                trigger_mode: crate::TriggerMode::AutoPoll,
+                state: crate::ConditionalEntryState::Pending,
+                eval_weight,
+                consecutive_eval_errors: 0,
                 submitted_at: 1,
                 expires_at: 20,
                 epoch: 4,
@@ -1757,6 +1784,7 @@ fn fired_conditional_entry_postpones_when_dispatch_would_exceed_budget() {
                 commitment: sp_core::H256::repeat_byte(0x43),
             },
         );
+        crate::ActiveConditionalWatchlist::<Test>::insert(0, ());
 
         let _ = MevShield::process_conditional_ibe_queue();
 
@@ -1774,12 +1802,20 @@ fn expired_conditional_entries_are_not_key_release_identities() {
     new_test_ext().execute_with(|| {
         System::set_block_number(30);
         let key_id = [8u8; stp_mev_shield_ibe::KEY_ID_LEN];
+        let condition = crate::ConditionalIbeCondition::AtBlock { block: 10 };
+        let condition_hash = condition.condition_hash();
+        let eval_weight = condition.estimated_eval_weight();
         crate::PendingConditionalIbeQueue::<Test>::insert(
             0,
             crate::PendingConditionalIbe::<Test> {
                 who: 1,
                 encrypted_call: BoundedVec::truncate_from(vec![0xBB; 32]),
-                condition: crate::ConditionalIbeCondition::AtBlock { block: 10 },
+                condition,
+                condition_hash,
+                trigger_mode: crate::TriggerMode::AutoPoll,
+                state: crate::ConditionalEntryState::Pending,
+                eval_weight,
+                consecutive_eval_errors: 0,
                 submitted_at: 1,
                 expires_at: 29,
                 epoch: 4,
@@ -1788,6 +1824,7 @@ fn expired_conditional_entries_are_not_key_release_identities() {
                 commitment: sp_core::H256::repeat_byte(8),
             },
         );
+        crate::ActiveConditionalWatchlist::<Test>::insert(0, ());
 
         let identities = MevShield::pending_ibe_identities(16);
         assert!(!identities.iter().any(|identity| {
@@ -2511,5 +2548,483 @@ fn missing_conditional_key_releases_plaintext_preemption_after_grace_window() {
         // Past grace window, plaintext traffic is no longer halted indefinitely.
         run_mev_shield_on_initialize_at(12 + crate::MAX_CONDITIONAL_PREEMPTION_GRACE_BLOCKS + 1);
         assert!(!MevShield::has_fired_conditional_ibe());
+    });
+}
+
+fn authorized_subtensor_storage_key(
+    item: &[u8],
+) -> BoundedVec<u8, frame_support::pallet_prelude::ConstU32<128>> {
+    let mut raw = Vec::with_capacity(32);
+    raw.extend_from_slice(&sp_io::hashing::twox_128(b"SubtensorModule"));
+    raw.extend_from_slice(&sp_io::hashing::twox_128(item));
+    BoundedVec::truncate_from(raw)
+}
+
+#[test]
+fn generic_storage_compare_autopoll_fires_unlocks_identity_and_executes() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x90; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(0, key_id, 0, 99),
+        ));
+
+        // Unauthorized pallet prefix (`System`) must be rejected.
+        let mut forbidden_key = Vec::with_capacity(32);
+        forbidden_key.extend_from_slice(&sp_io::hashing::twox_128(b"System"));
+        forbidden_key.extend_from_slice(&sp_io::hashing::twox_128(b"Number"));
+        let bad_cond = crate::ConditionalIbeCondition::StorageCompare {
+            key: BoundedVec::truncate_from(forbidden_key),
+            op: crate::StorageCompareOp::Exists,
+        };
+        let inner = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(1),
+            call: RuntimeCall::System(frame_system::Call::remark {
+                remark: b"generic-cond".to_vec(),
+            }),
+        };
+        assert_noop!(
+            MevShield::submit_conditional_encrypted(
+                RuntimeOrigin::signed(1),
+                test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xA1, &inner),
+                bad_cond,
+                20,
+            ),
+            Error::<Test>::InvalidConditionalIbeCondition
+        );
+
+        // `EvmStaticCall` returns `UnsupportedCondition` on the default `()` evaluator.
+        assert_noop!(
+            MevShield::submit_conditional_encrypted(
+                RuntimeOrigin::signed(1),
+                test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xA2, &inner),
+                crate::ConditionalIbeCondition::EvmStaticCall {
+                    target: sp_core::H160::repeat_byte(0x11),
+                    input: Default::default(),
+                    gas_limit: 50_000,
+                },
+                20,
+            ),
+            Error::<Test>::UnsupportedCondition
+        );
+
+        // Authorized `SubtensorModule` storage predicate: fires when u64 value >= 100.
+        let price_key = authorized_subtensor_storage_key(b"AlphaPriceTest");
+        sp_io::storage::set(price_key.as_slice(), &50u64.to_le_bytes());
+
+        let condition = crate::ConditionalIbeCondition::StorageCompare {
+            key: price_key.clone(),
+            op: crate::StorageCompareOp::U64 {
+                op: crate::CompareOp::Ge,
+                value: 100,
+            },
+        };
+        let cond_hash = condition.condition_hash();
+        let balance_before = Balances::free_balance(1);
+
+        assert_ok!(MevShield::submit_conditional_encrypted(
+            RuntimeOrigin::signed(1),
+            test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xA3, &inner),
+            condition.clone(),
+            20,
+        ));
+        assert!(crate::ActiveAutoPollWeight::<Test>::get().ref_time() > 0);
+        assert_eq!(Balances::reserved_balance(1), 10);
+
+        // Unsolicited conditional key for an unfired condition must be rejected.
+        set_accept_conditional_key(true);
+        let unsolicited_key = stp_mev_shield_ibe::IbeBlockDecryptionKeyV1 {
+            version: stp_mev_shield_ibe::MEV_SHIELD_IBE_VERSION,
+            epoch: 0,
+            target_block: 14,
+            key_id,
+            identity_kind: stp_mev_shield_ibe::IbeIdentityKind::Conditional {
+                condition_hash: cond_hash,
+                not_before_block: 12,
+            },
+            identity_decryption_key: BoundedVec::truncate_from(vec![
+                0x33;
+                stp_mev_shield_ibe::COMPRESSED_IDENTITY_KEY_LEN
+            ]),
+            finalized_ordering_block_number: 13,
+            finalized_ordering_block_hash: sp_core::H256::repeat_byte(0x13),
+        };
+        System::set_block_number(14);
+        assert!(matches!(
+            MevShield::store_ibe_block_decryption_key_from_preruntime_digest(unsolicited_key),
+            Err(Error::<Test>::InvalidIbeBlockDecryptionKey)
+        ));
+
+        // At block 14, price is still 50 (< 100) -> stays Pending and does not fire.
+        run_mev_shield_on_initialize_at(14);
+        assert_eq!(
+            crate::PendingConditionalIbeQueue::<Test>::get(0)
+                .unwrap()
+                .state,
+            crate::ConditionalEntryState::Pending
+        );
+        assert!(MevShield::pending_ibe_identities(16).is_empty());
+
+        // Price rises to 120 (>= 100) -> fires in block 15 `on_initialize`.
+        sp_io::storage::set(price_key.as_slice(), &120u64.to_le_bytes());
+        run_mev_shield_on_initialize_at(15);
+        assert_eq!(
+            crate::PendingConditionalIbeQueue::<Test>::get(0)
+                .unwrap()
+                .state,
+            crate::ConditionalEntryState::Fired { fired_at: 15 }
+        );
+        // ActiveAutoPollWeight is released on fire, and block 15 itself is NOT preempted.
+        assert_eq!(
+            crate::ActiveAutoPollWeight::<Test>::get(),
+            frame_support::weights::Weight::zero()
+        );
+        assert!(!MevShield::has_fired_conditional_ibe());
+
+        // Discovery exposes the conditional identity targeting block 16 (= fired_at + 1).
+        let pending_ids = MevShield::pending_ibe_identities(16);
+        assert_eq!(pending_ids.len(), 1);
+        assert_eq!(pending_ids[0].target_block, 16);
+        assert_eq!(
+            pending_ids[0].identity_kind,
+            stp_mev_shield_ibe::IbeIdentityKind::Conditional {
+                condition_hash: cond_hash,
+                not_before_block: 12,
+            }
+        );
+
+        // Deliver conditional key at block 16 -> decrypts, executes, refunds deposit!
+        System::set_block_number(16);
+        let cond_key = stp_mev_shield_ibe::IbeBlockDecryptionKeyV1 {
+            version: stp_mev_shield_ibe::MEV_SHIELD_IBE_VERSION,
+            epoch: 0,
+            target_block: 16,
+            key_id,
+            identity_kind: stp_mev_shield_ibe::IbeIdentityKind::Conditional {
+                condition_hash: cond_hash,
+                not_before_block: 12,
+            },
+            identity_decryption_key: BoundedVec::truncate_from(vec![
+                0x44;
+                stp_mev_shield_ibe::COMPRESSED_IDENTITY_KEY_LEN
+            ]),
+            finalized_ordering_block_number: 15,
+            finalized_ordering_block_hash: sp_core::H256::repeat_byte(0x15),
+        };
+        assert!(matches!(
+            MevShield::store_ibe_block_decryption_key_from_preruntime_digest(cond_key),
+            Ok(true)
+        ));
+        assert!(crate::ReleasedConditionKeys::<Test>::contains_key((
+            0, key_id, 12, cond_hash,
+        )));
+
+        run_mev_shield_on_initialize_at(16);
+        assert_eq!(crate::PendingConditionalIbeQueue::<Test>::count(), 0);
+        assert!(
+            crate::FiredConditionalIdentities::<Test>::get((0, key_id, 12, cond_hash)).is_none()
+        );
+        assert_eq!(Balances::free_balance(1), balance_before);
+        assert_eq!(Balances::reserved_balance(1), 0);
+        System::assert_has_event(
+            crate::Event::<Test>::ConditionalIbeExecuted {
+                index: 0,
+                success: true,
+            }
+            .into(),
+        );
+
+        // Replay protection: if a conditional identity key was already released for a
+        // future `not_before_block`, new submissions targeting it are rejected.
+        crate::ReleasedConditionKeys::<Test>::insert((0, key_id, 18, cond_hash), 16);
+        assert_noop!(
+            MevShield::submit_conditional_encrypted(
+                RuntimeOrigin::signed(1),
+                test_conditional_ibe_envelope_with_inner(0, 18, key_id, 0xA4, &inner),
+                condition,
+                20,
+            ),
+            Error::<Test>::ConditionKeyAlreadyReleased
+        );
+    });
+}
+
+#[test]
+fn generic_keeper_triggered_has_zero_autopoll_overhead_and_pays_bounty() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x91; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(0, key_id, 0, 99),
+        ));
+
+        let flag_key = authorized_subtensor_storage_key(b"KeeperFlag");
+        let condition = crate::ConditionalIbeCondition::StorageCompare {
+            key: flag_key.clone(),
+            op: crate::StorageCompareOp::Exists,
+        };
+        let cond_hash = condition.condition_hash();
+        let inner = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(1),
+            call: RuntimeCall::System(frame_system::Call::remark {
+                remark: b"keeper-exec".to_vec(),
+            }),
+        };
+
+        let submitter_before = Balances::free_balance(1);
+        let keeper_before = Balances::free_balance(2);
+
+        assert_ok!(MevShield::submit_conditional_encrypted_with_mode(
+            RuntimeOrigin::signed(1),
+            test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xB1, &inner),
+            condition,
+            50,
+            crate::TriggerMode::KeeperTriggered { keeper_bounty: 500 },
+        ));
+
+        // Zero AutoPoll overhead: absent from watchlist & ActiveAutoPollWeight == 0.
+        assert_eq!(
+            crate::ActiveAutoPollWeight::<Test>::get(),
+            frame_support::weights::Weight::zero()
+        );
+        assert!(!crate::ActiveConditionalWatchlist::<Test>::contains_key(0));
+        assert_eq!(crate::PendingKeeperConditionalCount::<Test>::get(), 1);
+        assert_eq!(Balances::reserved_balance(1), 510);
+
+        // Before condition is met, triggerable RPC returns empty and trigger fails.
+        System::set_block_number(12);
+        assert_eq!(
+            MevShield::triggerable_keeper_conditionals(16),
+            (vec![], vec![])
+        );
+        assert_noop!(
+            MevShield::trigger_conditional(RuntimeOrigin::signed(2), 0),
+            Error::<Test>::ConditionNotMet
+        );
+
+        // Satisfy condition -> keeper discovers & triggers it, earning the 500 bounty!
+        sp_io::storage::set(flag_key.as_slice(), &[1u8]);
+        assert_eq!(
+            MevShield::triggerable_keeper_conditionals(16),
+            (vec![0], vec![])
+        );
+        assert_ok!(MevShield::trigger_conditional(RuntimeOrigin::signed(2), 0));
+        assert_eq!(Balances::free_balance(2), keeper_before + 500);
+        assert_eq!(Balances::reserved_balance(1), 10);
+        assert!(crate::ActiveConditionalWatchlist::<Test>::contains_key(0));
+
+        // Re-triggering or cancelling an already-fired entry must fail.
+        assert_noop!(
+            MevShield::trigger_conditional(RuntimeOrigin::signed(2), 0),
+            Error::<Test>::ConditionalAlreadyFired
+        );
+        assert_noop!(
+            MevShield::cancel_conditional_encrypted(RuntimeOrigin::signed(1), 0),
+            Error::<Test>::ConditionalAlreadyFired
+        );
+
+        // Deliver conditional key at block 13 and execute!
+        set_accept_conditional_key(true);
+        System::set_block_number(13);
+        let cond_key = stp_mev_shield_ibe::IbeBlockDecryptionKeyV1 {
+            version: stp_mev_shield_ibe::MEV_SHIELD_IBE_VERSION,
+            epoch: 0,
+            target_block: 13,
+            key_id,
+            identity_kind: stp_mev_shield_ibe::IbeIdentityKind::Conditional {
+                condition_hash: cond_hash,
+                not_before_block: 12,
+            },
+            identity_decryption_key: BoundedVec::truncate_from(vec![
+                0x55;
+                stp_mev_shield_ibe::COMPRESSED_IDENTITY_KEY_LEN
+            ]),
+            finalized_ordering_block_number: 12,
+            finalized_ordering_block_hash: sp_core::H256::repeat_byte(0x12),
+        };
+        assert!(matches!(
+            MevShield::store_ibe_block_decryption_key_from_preruntime_digest(cond_key),
+            Ok(true)
+        ));
+        run_mev_shield_on_initialize_at(13);
+
+        assert_eq!(crate::PendingConditionalIbeQueue::<Test>::count(), 0);
+        assert_eq!(crate::PendingKeeperConditionalCount::<Test>::get(), 0);
+        // Submitter paid the 500 bounty and got the 10 execution deposit refunded.
+        assert_eq!(Balances::free_balance(1), submitter_before - 500);
+        assert_eq!(Balances::reserved_balance(1), 0);
+    });
+}
+
+#[test]
+fn generic_combinator_cancel_expire_eval_errors_and_budget_caps() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x92; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(0, key_id, 0, 99),
+        ));
+
+        let k1 = authorized_subtensor_storage_key(b"CombA");
+        let k2 = authorized_subtensor_storage_key(b"CombB");
+        let inner = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(1),
+            call: RuntimeCall::System(frame_system::Call::remark {
+                remark: b"comb".to_vec(),
+            }),
+        };
+
+        // Invalid combinators: empty leaves, `Not` with 2 leaves.
+        assert_noop!(
+            MevShield::submit_conditional_encrypted(
+                RuntimeOrigin::signed(1),
+                test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xC1, &inner),
+                crate::ConditionalIbeCondition::Combinator {
+                    op: crate::CombinatorOp::All,
+                    leaves: Default::default(),
+                },
+                10,
+            ),
+            Error::<Test>::InvalidConditionalIbeCondition
+        );
+        assert_noop!(
+            MevShield::submit_conditional_encrypted(
+                RuntimeOrigin::signed(1),
+                test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xC2, &inner),
+                crate::ConditionalIbeCondition::Combinator {
+                    op: crate::CombinatorOp::Not,
+                    leaves: BoundedVec::truncate_from(vec![
+                        crate::ConditionalLeaf::AtBlock { block: 12 },
+                        crate::ConditionalLeaf::AtBlock { block: 13 },
+                    ]),
+                },
+                10,
+            ),
+            Error::<Test>::InvalidConditionalIbeCondition
+        );
+
+        // Phase-1 retention horizon check: epoch_key.last_block = 99, EpochLength = 100,
+        // MAX_CONDITIONAL_RETENTION_EPOCHS = 3 => max_retention = 399.
+        // At block 10, lifetime 390 => expires_at = 400 > 399 => rejected!
+        assert_noop!(
+            MevShield::submit_conditional_encrypted(
+                RuntimeOrigin::signed(1),
+                test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xC3, &inner),
+                crate::ConditionalIbeCondition::StorageCompare {
+                    key: k1.clone(),
+                    op: crate::StorageCompareOp::Exists,
+                },
+                390,
+            ),
+            Error::<Test>::InvalidConditionalIbeCondition
+        );
+
+        // Valid `All([Exists(k1), AtBlock(15)])` submitted in `AutoPoll`.
+        let comb_all = crate::ConditionalIbeCondition::Combinator {
+            op: crate::CombinatorOp::All,
+            leaves: BoundedVec::truncate_from(vec![
+                crate::ConditionalLeaf::StorageCompare {
+                    key: k1.clone(),
+                    op: crate::StorageCompareOp::Exists,
+                },
+                crate::ConditionalLeaf::AtBlock { block: 15 },
+            ]),
+        };
+        assert_ok!(MevShield::submit_conditional_encrypted(
+            RuntimeOrigin::signed(1),
+            test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xC4, &inner),
+            comb_all,
+            20,
+        ));
+        // Non-submitter cannot cancel.
+        assert_noop!(
+            MevShield::cancel_conditional_encrypted(RuntimeOrigin::signed(2), 0),
+            Error::<Test>::NotConditionalSubmitter
+        );
+        // Submitter cancels cleanly -> refunds deposit & frees ActiveAutoPollWeight.
+        assert_ok!(MevShield::cancel_conditional_encrypted(
+            RuntimeOrigin::signed(1),
+            0
+        ));
+        assert_eq!(
+            crate::ActiveAutoPollWeight::<Test>::get(),
+            frame_support::weights::Weight::zero()
+        );
+        assert_eq!(Balances::reserved_balance(1), 0);
+
+        // Test `KeeperTriggered` expiry bounty via `expire_conditional`.
+        let keeper_before = Balances::free_balance(2);
+        assert_ok!(MevShield::submit_conditional_encrypted_with_mode(
+            RuntimeOrigin::signed(1),
+            test_conditional_ibe_envelope_with_inner(0, 12, key_id, 0xC5, &inner),
+            crate::ConditionalIbeCondition::StorageCompare {
+                key: k1.clone(),
+                op: crate::StorageCompareOp::Exists,
+            },
+            5, // expires_at = 15
+            crate::TriggerMode::KeeperTriggered { keeper_bounty: 250 },
+        ));
+        System::set_block_number(15);
+        assert_noop!(
+            MevShield::expire_conditional(RuntimeOrigin::signed(2), 1),
+            Error::<Test>::ConditionalNotExpired
+        );
+        System::set_block_number(16);
+        assert_eq!(
+            MevShield::triggerable_keeper_conditionals(16),
+            (vec![], vec![1])
+        );
+        assert_ok!(MevShield::expire_conditional(RuntimeOrigin::signed(2), 1));
+        assert_eq!(Balances::free_balance(2), keeper_before + 250);
+        assert_eq!(Balances::reserved_balance(1), 0);
+        assert_eq!(crate::PendingKeeperConditionalCount::<Test>::get(), 0);
+
+        // Test consecutive evaluation error auto-expiry (5 errors -> auto-removed + deposit refunded).
+        // Put 3 bytes (wrong length for u64!) at `k2` -> evaluates to `ConditionEvalOutcome::Error`.
+        sp_io::storage::set(k2.as_slice(), &[1u8, 2, 3]);
+        assert_ok!(MevShield::submit_conditional_encrypted(
+            RuntimeOrigin::signed(1),
+            test_conditional_ibe_envelope_with_inner(0, 18, key_id, 0xC6, &inner),
+            crate::ConditionalIbeCondition::StorageCompare {
+                key: k2,
+                op: crate::StorageCompareOp::U64 {
+                    op: crate::CompareOp::Eq,
+                    value: 1,
+                },
+            },
+            20,
+        ));
+        for block in 18u64..22u64 {
+            run_mev_shield_on_initialize_at(block);
+            assert!(crate::PendingConditionalIbeQueue::<Test>::contains_key(2));
+        }
+        // 5th consecutive error at block 22 auto-expires entry 2 and refunds deposit.
+        run_mev_shield_on_initialize_at(22);
+        assert!(!crate::PendingConditionalIbeQueue::<Test>::contains_key(2));
+        assert_eq!(Balances::reserved_balance(1), 0);
+        System::assert_has_event(
+            crate::Event::<Test>::ConditionalIbeEvalFailed { index: 2 }.into(),
+        );
+
+        // Test `AutoPollWeightBudgetExceeded` cap.
+        crate::ActiveAutoPollWeight::<Test>::put(frame_support::weights::Weight::from_parts(
+            crate::MAX_CONDITIONAL_AUTOPOLL_WEIGHT_PER_BLOCK,
+            0,
+        ));
+        assert_noop!(
+            MevShield::submit_conditional_encrypted(
+                RuntimeOrigin::signed(1),
+                test_conditional_ibe_envelope_with_inner(0, 24, key_id, 0xC7, &inner),
+                crate::ConditionalIbeCondition::StorageCompare {
+                    key: k1,
+                    op: crate::StorageCompareOp::Exists,
+                },
+                10,
+            ),
+            Error::<Test>::AutoPollWeightBudgetExceeded
+        );
     });
 }

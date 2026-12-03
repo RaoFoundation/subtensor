@@ -8,7 +8,7 @@ use scale_info::TypeInfo;
 use sp_core::H256;
 use sp_runtime::RuntimeDebug;
 use stp_mev_shield_ibe::{
-    IbeDkgPublicShareAtomV1, IbeEpochPublicKey, IbePendingIdentity, KEY_ID_LEN,
+    IbeDkgPublicShareAtomV1, IbeEpochPublicKey, IbeIdentityKind, IbePendingIdentity, KEY_ID_LEN,
 };
 
 /// Runtime-side classification used by node block import.  The node must not
@@ -228,6 +228,15 @@ sp_api::decl_runtime_apis! {
         fn ibe_v2_submission_bootstrap_ready(current_block: u64) -> bool;
         fn due_ibe_queue_head(block_number: u64) -> Option<IbePendingIdentity>;
         fn has_ibe_block_key(epoch: u64, target_block: u64, key_id: [u8; KEY_ID_LEN]) -> bool;
+        fn has_ibe_identity_key(
+            epoch: u64,
+            target_block: u64,
+            key_id: [u8; KEY_ID_LEN],
+            identity_kind: IbeIdentityKind,
+        ) -> bool;
+        /// Returns `(ready_to_trigger_indices, ready_to_expire_indices)` for `KeeperTriggered`
+        /// conditional entries, allowing off-chain keepers/nodes to discover pokes in 1 RPC call.
+        fn triggerable_keeper_conditionals(limit: u32) -> (Vec<u32>, Vec<u32>);
         fn pending_encrypted_queue_len() -> u32;
         fn classify_extrinsic(encoded_xt: Vec<u8>) -> MevShieldExtrinsicClass;
 

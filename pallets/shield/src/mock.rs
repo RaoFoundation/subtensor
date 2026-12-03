@@ -84,6 +84,7 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
     static MOCK_CURRENT: RefCell<Option<AuraId>> = const { RefCell::new(None) };
     static MOCK_NEXT_NEXT: RefCell<Option<Option<AuraId>>> = const { RefCell::new(None) };
+    static MOCK_ACCEPT_CONDITIONAL_KEY: RefCell<bool> = const { RefCell::new(false) };
 }
 
 pub struct MockFindAuthors;
@@ -186,6 +187,66 @@ impl pallet_shield::IbeEncryptedTxDecryptor<MockInnerExtrinsic> for MockIbeEncry
             _ => pallet_shield::IbeDecryptOutcome::InvalidAfterKeyAvailable,
         }
     }
+
+    fn decrypt_conditional(
+        data: &[u8],
+        condition_hash: sp_core::H256,
+    ) -> pallet_shield::IbeDecryptOutcome<MockInnerExtrinsic> {
+        let Ok(envelope) = stp_mev_shield_ibe::IbeEncryptedExtrinsicV1::decode_v2(data) else {
+            return pallet_shield::IbeDecryptOutcome::InvalidAfterKeyAvailable;
+        };
+        if envelope.ciphertext.first().copied() == Some(0xEE) {
+            let key = pallet_shield::Pallet::<Test>::ibe_conditional_decryption_key(
+                envelope.epoch,
+                envelope.key_id,
+                envelope.target_block,
+                condition_hash,
+            );
+            if key.is_none() {
+                return pallet_shield::IbeDecryptOutcome::NotReady;
+            }
+            return match MockInnerExtrinsic::decode(&mut &envelope.ciphertext[1..]) {
+                Ok(inner) => pallet_shield::IbeDecryptOutcome::Ready(inner),
+                Err(_) => pallet_shield::IbeDecryptOutcome::InvalidAfterKeyAvailable,
+            };
+        }
+        Self::decrypt(data)
+    }
+}
+
+pub struct MockIbeKeyVerifier;
+impl<HashT> pallet_shield::IbeKeyVerifier<HashT> for MockIbeKeyVerifier {
+    fn validate_public_key_point(point_bytes: &[u8]) -> bool {
+        point_bytes.len() == stp_mev_shield_ibe::COMPRESSED_MASTER_PUBLIC_KEY_LEN
+            && point_bytes.iter().any(|&b| b != 0)
+    }
+
+    fn verify_block_identity_key(
+        _genesis_hash: HashT,
+        _epoch_key: &stp_mev_shield_ibe::IbeEpochPublicKey,
+        _target_block: u64,
+        _identity_decryption_key: &[u8],
+    ) -> bool {
+        false
+    }
+
+    fn verify_identity_key(
+        _genesis_hash: HashT,
+        _epoch_key: &stp_mev_shield_ibe::IbeEpochPublicKey,
+        _target_block: u64,
+        identity_kind: stp_mev_shield_ibe::IbeIdentityKind,
+        identity_decryption_key: &[u8],
+    ) -> bool {
+        match identity_kind {
+            stp_mev_shield_ibe::IbeIdentityKind::Block => false,
+            stp_mev_shield_ibe::IbeIdentityKind::Conditional { .. } => {
+                MOCK_ACCEPT_CONDITIONAL_KEY.with(|flag| *flag.borrow())
+                    && identity_decryption_key.len()
+                        == stp_mev_shield_ibe::COMPRESSED_IDENTITY_KEY_LEN
+                    && identity_decryption_key.iter().any(|&b| b != 0)
+            }
+        }
+    }
 }
 
 pub struct MockDecryptedExtrinsicExecutor;
@@ -272,7 +333,7 @@ impl pallet_shield::Config for Test {
     type InnerExtrinsic = MockInnerExtrinsic;
     type IbeEncryptedTxDecryptor = MockIbeEncryptedTxDecryptor;
     type DecryptedExtrinsicExecutor = MockDecryptedExtrinsicExecutor;
-    type IbeKeyVerifier = ();
+    type IbeKeyVerifier = MockIbeKeyVerifier;
     type WeightInfo = ();
 
     type EpochLength = TestIbeEpochLength;
@@ -281,10 +342,12 @@ impl pallet_shield::Config for Test {
     type Currency = Balances;
     type SubmissionDeposit = TestIbeSubmissionDeposit;
     type IbeDkgAuthorityProvider = MockIbeDkgAuthorityProvider;
+    type ConditionEvaluator = ();
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {
     MOCK_DKG_AUTHORITIES.with(|slot| slot.borrow_mut().clear());
+    MOCK_ACCEPT_CONDITIONAL_KEY.with(|flag| *flag.borrow_mut() = false);
     let mut storage = RuntimeGenesisConfig::default()
         .build_storage()
         .expect("valid genesis");
@@ -322,6 +385,9 @@ pub fn author(n: u8) -> AuraId {
 
 pub fn set_dkg_authorities(authorities: Vec<mev_shield_ibe_runtime_api::DkgAuthorityInfo>) {
     MOCK_DKG_AUTHORITIES.with(|slot| *slot.borrow_mut() = authorities);
+}
+pub fn set_accept_conditional_key(accept: bool) {
+    MOCK_ACCEPT_CONDITIONAL_KEY.with(|flag| *flag.borrow_mut() = accept);
 }
 pub fn set_authors(current: Option<AuraId>, next_next: Option<AuraId>) {
     MOCK_CURRENT.with(|c| *c.borrow_mut() = current);
@@ -411,6 +477,27 @@ pub fn test_ibe_envelope_with_inner(
         version: stp_mev_shield_ibe::MEV_SHIELD_IBE_VERSION,
         epoch,
         target_block,
+        key_id,
+        commitment: sp_core::H256::repeat_byte(commitment_byte),
+        ciphertext,
+    };
+    BoundedVec::truncate_from(codec::Encode::encode(&envelope))
+}
+
+pub fn test_conditional_ibe_envelope_with_inner(
+    epoch: u64,
+    not_before_block: u64,
+    key_id: [u8; stp_mev_shield_ibe::KEY_ID_LEN],
+    commitment_byte: u8,
+    inner: &MockInnerExtrinsic,
+) -> BoundedVec<u8, crate::MaxEncryptedCallSize> {
+    let mut ciphertext = vec![0xEE];
+    ciphertext.extend_from_slice(&codec::Encode::encode(inner));
+    let envelope = stp_mev_shield_ibe::IbeEncryptedExtrinsicV1 {
+        magic: stp_mev_shield_ibe::MEV_SHIELD_IBE_MAGIC,
+        version: stp_mev_shield_ibe::MEV_SHIELD_IBE_VERSION,
+        epoch,
+        target_block: not_before_block,
         key_id,
         commitment: sp_core::H256::repeat_byte(commitment_byte),
         ciphertext,

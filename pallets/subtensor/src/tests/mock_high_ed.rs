@@ -98,6 +98,7 @@ impl pallet_shield::Config for Test {
     type DecryptedExtrinsicExecutor = ();
     type IbeKeyVerifier = ();
     type WeightInfo = ();
+    type ConditionEvaluator = ();
 }
 
 #[derive_impl(frame_system::config_preludes::TestDefaultConfig)]

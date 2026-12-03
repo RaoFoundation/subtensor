@@ -28,6 +28,39 @@ pub fn target_block_for_submission(current_block: u64) -> u64 {
 }
 
 pub const IBE_DOMAIN: &[u8] = b"bittensor.mev-shield.v2.block-identity";
+pub const IBE_CONDITIONAL_DOMAIN: &[u8] = b"bittensor.mev-shield.v2.conditional-identity";
+
+/// Discriminates standard per-block IBE identities from content-addressed
+/// generic conditional IBE identities.
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    Eq,
+    PartialEq,
+    Ord,
+    PartialOrd,
+    Debug,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    TypeInfo,
+    MaxEncodedLen,
+)]
+pub enum IbeIdentityKind {
+    /// Standard per-block identity (regular MEV Shield v2 queue and `AtBlock` fast-path).
+    #[default]
+    #[codec(index = 0)]
+    Block,
+    /// Content-addressed generic conditional identity bound to `(not_before_block, condition_hash)`.
+    /// All entries sharing `(epoch, key_id, not_before_block, condition_hash)` unlock together
+    /// using a single combined IBE key once the condition fires and finalizes.
+    #[codec(index = 1)]
+    Conditional {
+        condition_hash: H256,
+        not_before_block: u64,
+    },
+}
 
 /// Pre-runtime digest engine id used to deliver threshold-IBE block-key release
 /// bundles before runtime initialization.
@@ -125,7 +158,7 @@ pub struct IbeDkgPublicShareAtomV1 {
 pub type BoundedDkgPublicShareAtoms =
     BoundedVec<IbeDkgPublicShareAtomV1, ConstU32<MAX_DKG_PUBLIC_SHARE_ATOMS>>;
 
-#[subtensor_macros::freeze_struct("8b8dbad2d6b33368")]
+#[subtensor_macros::freeze_struct("783b1b2664cb324")]
 #[derive(
     Clone, Eq, PartialEq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
@@ -134,11 +167,12 @@ pub struct IbeBlockDecryptionKeyV1 {
     pub epoch: u64,
     pub target_block: u64,
     pub key_id: [u8; KEY_ID_LEN],
+    pub identity_kind: IbeIdentityKind,
 
     /// d_id = H(identity)^msk.
     pub identity_decryption_key: BoundedIdentityKey,
 
-    /// Finalized block proving the encrypted ordering was locked before release.
+    /// Finalized block proving the encrypted ordering (or condition trigger) was locked before release.
     pub finalized_ordering_block_number: u64,
     pub finalized_ordering_block_hash: H256,
 }
@@ -265,23 +299,25 @@ pub fn expected_dkg_atom_weights(
     Ok((total_atoms, threshold))
 }
 
-#[subtensor_macros::freeze_struct("637a2b7834d1086")]
+#[subtensor_macros::freeze_struct("749056dc9a029c85")]
 #[derive(Clone, Eq, PartialEq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct IbePendingIdentity {
     pub epoch: u64,
     pub target_block: u64,
     pub key_id: [u8; KEY_ID_LEN],
+    pub identity_kind: IbeIdentityKind,
     pub first_queue_index: u32,
     pub last_queue_index: u32,
 }
 
-#[subtensor_macros::freeze_struct("ab897b1f761e7743")]
+#[subtensor_macros::freeze_struct("8d559db7b948f6fb")]
 #[derive(Clone, Eq, PartialEq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct IbePartialDecryptionKeyShareV1 {
     pub version: u16,
     pub epoch: u64,
     pub target_block: u64,
     pub key_id: [u8; KEY_ID_LEN],
+    pub identity_kind: IbeIdentityKind,
 
     pub finalized_ordering_block_number: u64,
     pub finalized_ordering_block_hash: H256,
@@ -313,12 +349,70 @@ pub fn block_identity_bytes(
     (IBE_DOMAIN, genesis_hash, epoch, target_block, key_id).encode()
 }
 
+/// Content-addressed IBE identity for generic conditional encrypted transactions.
+/// Domain-separated from `IBE_DOMAIN` and bound to `(not_before_block, condition_hash)`.
+pub fn conditional_identity_bytes(
+    genesis_hash: H256,
+    epoch: u64,
+    key_id: [u8; KEY_ID_LEN],
+    not_before_block: u64,
+    condition_hash: H256,
+) -> Vec<u8> {
+    (
+        IBE_CONDITIONAL_DOMAIN,
+        genesis_hash,
+        epoch,
+        key_id,
+        not_before_block,
+        condition_hash,
+    )
+        .encode()
+}
+
+pub fn identity_domain(kind: IbeIdentityKind) -> &'static [u8] {
+    match kind {
+        IbeIdentityKind::Block => IBE_DOMAIN,
+        IbeIdentityKind::Conditional { .. } => IBE_CONDITIONAL_DOMAIN,
+    }
+}
+
+pub fn identity_bytes(
+    genesis_hash: H256,
+    epoch: u64,
+    target_block: u64,
+    key_id: [u8; KEY_ID_LEN],
+    kind: IbeIdentityKind,
+) -> Vec<u8> {
+    match kind {
+        IbeIdentityKind::Block => block_identity_bytes(genesis_hash, epoch, target_block, key_id),
+        IbeIdentityKind::Conditional {
+            condition_hash,
+            not_before_block,
+        } => conditional_identity_bytes(
+            genesis_hash,
+            epoch,
+            key_id,
+            not_before_block,
+            condition_hash,
+        ),
+    }
+}
+
 pub fn block_key_storage_key(
     epoch: u64,
     target_block: u64,
     key_id: [u8; KEY_ID_LEN],
 ) -> (u64, u64, [u8; KEY_ID_LEN]) {
     (epoch, target_block, key_id)
+}
+
+pub fn conditional_key_storage_key(
+    epoch: u64,
+    key_id: [u8; KEY_ID_LEN],
+    not_before_block: u64,
+    condition_hash: H256,
+) -> (u64, [u8; KEY_ID_LEN], u64, H256) {
+    (epoch, key_id, not_before_block, condition_hash)
 }
 
 #[cfg(test)]
@@ -374,6 +468,17 @@ mod mev_shield_ibe_primitive_unit_tests {
         assert_ne!(
             identity,
             block_identity_bytes(genesis, 1, 10, [3; KEY_ID_LEN])
+        );
+        let cond_hash = H256::repeat_byte(0xAB);
+        let cond_id = conditional_identity_bytes(genesis, 1, [2; KEY_ID_LEN], 10, cond_hash);
+        assert_ne!(identity, cond_id);
+        assert_ne!(
+            cond_id,
+            conditional_identity_bytes(genesis, 1, [2; KEY_ID_LEN], 11, cond_hash)
+        );
+        assert_ne!(
+            cond_id,
+            conditional_identity_bytes(genesis, 1, [2; KEY_ID_LEN], 10, H256::repeat_byte(0xAC))
         );
     }
 

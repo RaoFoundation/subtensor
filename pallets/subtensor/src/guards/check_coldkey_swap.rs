@@ -83,6 +83,7 @@ where
                     pallet_shield::Call::submit_encrypted { .. }
                         | pallet_shield::Call::store_encrypted { .. }
                         | pallet_shield::Call::submit_conditional_encrypted { .. }
+                        | pallet_shield::Call::submit_conditional_encrypted_with_mode { .. }
                 )
             );
 

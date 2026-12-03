@@ -13,7 +13,7 @@ use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{
     dispatch::{GetDispatchInfo, PostDispatchInfo},
     pallet_prelude::*,
-    traits::{ConstU64, Currency, IsSubType, IsType, ReservableCurrency},
+    traits::{BalanceStatus, ConstU64, Currency, IsSubType, IsType, ReservableCurrency},
 };
 use frame_system::{ensure_none, ensure_root, ensure_signed, pallet_prelude::*};
 use mev_shield_ibe_runtime_api::{
@@ -36,9 +36,10 @@ use sp_runtime::{
 use stp_mev_shield_ibe::{
     BoundedDkgPublicShareAtoms, BoundedMasterPublicKey, COMPRESSED_MASTER_PUBLIC_KEY_LEN,
     IBE_BLOCK_DECRYPTION_KEYS_ENGINE_ID, IbeBlockDecryptionKeyPreRuntimeDigestData,
-    IbeBlockDecryptionKeyV1, IbeEncryptedExtrinsicV1, IbeEpochPublicKey, IbePendingIdentity,
-    KEY_ID_LEN, MAX_DKG_AUTHORITIES, MEV_SHIELD_IBE_VERSION, block_key_storage_key,
-    ceil_two_thirds, expected_dkg_atom_weights, threshold_atoms_for_active_stake,
+    IbeBlockDecryptionKeyV1, IbeEncryptedExtrinsicV1, IbeEpochPublicKey, IbeIdentityKind,
+    IbePendingIdentity, KEY_ID_LEN, MAX_DKG_AUTHORITIES, MEV_SHIELD_IBE_VERSION,
+    block_key_storage_key, ceil_two_thirds, conditional_key_storage_key, expected_dkg_atom_weights,
+    threshold_atoms_for_active_stake,
 };
 use stp_shield::{
     INHERENT_IDENTIFIER, InherentType, LOG_TARGET, MLKEM768_ENC_KEY_LEN, ShieldEncKey,
@@ -106,6 +107,82 @@ pub const IBE_DECRYPT_WEIGHT_REF_TIME: u64 = 10_000_000;
 /// Maximum number of blocks a fired conditional entry with a missing key may block
 /// plaintext non-operational transactions before plaintext liveness resumes.
 pub const MAX_CONDITIONAL_PREEMPTION_GRACE_BLOCKS: u64 = 4;
+
+/// Generic conditional execution bounds & weights.
+pub const MAX_CONDITION_INPUT_BYTES: u32 = 512;
+pub const MAX_CONDITION_STORAGE_KEY_BYTES: u32 = 128;
+pub const MAX_CONDITION_COMPARE_BYTES: u32 = 64;
+pub const MAX_CONDITION_COMBINATOR_LEAVES: u32 = 8;
+pub const MAX_CONDITION_GAS_LIMIT: u64 = 200_000;
+pub const MAX_CONSECUTIVE_CONDITION_EVAL_ERRORS: u8 = 5;
+/// Phase-1 epoch retention horizon for conditional encrypted transactions before §8.6 handoff.
+pub const MAX_CONDITIONAL_RETENTION_EPOCHS: u64 = 3;
+/// Maximum lifetime for `KeeperTriggered` conditional entries (bounded further by retention horizon).
+pub const MAX_KEEPER_CONDITIONAL_LIFETIME_BLOCKS: u32 = 50_000;
+/// Maximum total per-block `ref_time` across all live `AutoPoll` conditional entries (100 ms).
+pub const MAX_CONDITIONAL_AUTOPOLL_WEIGHT_PER_BLOCK: u64 = 100_000_000_000;
+/// Maximum live `KeeperTriggered` conditional entries (zero per-block `on_initialize` CPU).
+pub const MAX_KEEPER_CONDITIONAL_ENTRIES: u32 = 10_000;
+pub const CONDITIONAL_STORAGE_COMPARE_EVAL_WEIGHT_REF_TIME: u64 = 25_000_000;
+pub const CONDITIONAL_STORAGE_COMPARE_PROOF_SIZE: u64 = 4_096;
+pub const CONDITIONAL_EVM_BASE_OVERHEAD_REF_TIME: u64 = 150_000_000;
+pub const CONDITIONAL_EVM_WEIGHT_PER_GAS_ESTIMATE: u64 = 40_000;
+pub const CONDITIONAL_EVM_PROOF_SIZE_PER_GAS: u64 = 16;
+
+/// Result of evaluating a generic user-supplied on-chain condition.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub enum ConditionEvalOutcome {
+    /// Condition is not yet satisfied.
+    False,
+    /// Condition is satisfied and the entry should transition to `Fired`.
+    True,
+    /// Evaluation failed deterministically (e.g. EVM revert, OOG, bad ABI return, missing code).
+    Error,
+}
+
+/// Validation error returned by `ConditionEvaluator::validate_and_weight`.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub enum ConditionValidationError {
+    /// Syntax, bounds, gas limit, or unauthorized storage key violation.
+    InvalidCondition,
+    /// Condition variant is not enabled on this runtime evaluator.
+    UnsupportedCondition,
+}
+
+/// Generic trait decoupled from EVM / storage / application specifics.
+///
+/// The runtime implements this once for generic user-supplied primitives (`AtBlock`,
+/// `EvmStaticCall`, `StorageCompare`, and flat `Combinator`); individual use cases never
+/// need dedicated pallet `impl` blocks.
+pub trait ConditionEvaluator<AccountId> {
+    /// Validate syntax, bounds, and compute worst-case per-evaluation `Weight`
+    /// (both `ref_time` and `proof_size`).
+    fn validate_and_weight(
+        submitter: Option<&AccountId>,
+        condition: &ConditionalIbeCondition,
+        trigger_mode: TriggerMode,
+        now: u64,
+    ) -> Result<Weight, ConditionValidationError>;
+
+    /// Pure, deterministic, side-effect-free evaluation of a user-supplied condition.
+    /// Implementations MUST NOT persist any state changes or events.
+    fn evaluate(condition: &ConditionalIbeCondition, now: u64) -> (ConditionEvalOutcome, Weight);
+}
+
+impl<AccountId> ConditionEvaluator<AccountId> for () {
+    fn validate_and_weight(
+        _submitter: Option<&AccountId>,
+        condition: &ConditionalIbeCondition,
+        _trigger_mode: TriggerMode,
+        _now: u64,
+    ) -> Result<Weight, ConditionValidationError> {
+        conditional::validate_default_condition_and_weight(condition, false)
+    }
+
+    fn evaluate(condition: &ConditionalIbeCondition, now: u64) -> (ConditionEvalOutcome, Weight) {
+        conditional::evaluate_default_condition(condition, now)
+    }
+}
 
 pub trait IbeDkgAuthorityProvider {
     fn authorities_for_epoch(epoch: u64) -> Vec<DkgAuthorityInfo>;
@@ -202,6 +279,15 @@ pub enum IbeDecryptOutcome<InnerExtrinsic> {
 
 pub trait IbeEncryptedTxDecryptor<InnerExtrinsic> {
     fn decrypt(data: &[u8]) -> IbeDecryptOutcome<InnerExtrinsic>;
+
+    /// Decrypt a generic conditional MEV Shield v2 ciphertext using the verified key
+    /// for `(envelope.epoch, envelope.key_id, envelope.target_block /* not_before */, condition_hash)`.
+    fn decrypt_conditional(
+        data: &[u8],
+        _condition_hash: sp_core::H256,
+    ) -> IbeDecryptOutcome<InnerExtrinsic> {
+        Self::decrypt(data)
+    }
 }
 
 impl<InnerExtrinsic> IbeEncryptedTxDecryptor<InnerExtrinsic> for () {
@@ -259,6 +345,25 @@ pub trait IbeKeyVerifier<HashT> {
         target_block: u64,
         identity_decryption_key: &[u8],
     ) -> bool;
+
+    /// Verifies either a per-block or a content-addressed conditional IBE decryption key.
+    fn verify_identity_key(
+        genesis_hash: HashT,
+        epoch_key: &IbeEpochPublicKey,
+        target_block: u64,
+        identity_kind: IbeIdentityKind,
+        identity_decryption_key: &[u8],
+    ) -> bool {
+        match identity_kind {
+            IbeIdentityKind::Block => Self::verify_block_identity_key(
+                genesis_hash,
+                epoch_key,
+                target_block,
+                identity_decryption_key,
+            ),
+            IbeIdentityKind::Conditional { .. } => false,
+        }
+    }
 }
 
 impl<HashT> IbeKeyVerifier<HashT> for () {
@@ -282,7 +387,7 @@ enum PendingProcess {
     /// `(budget_weight, reported_weight)`
     Break(Weight, Weight),
 }
-mod conditional;
+pub mod conditional;
 mod deposits;
 mod ibe;
 #[frame_support::pallet]
@@ -341,6 +446,9 @@ pub mod pallet {
         type SubmissionDeposit: Get<BalanceOf<Self>>;
 
         type IbeDkgAuthorityProvider: crate::IbeDkgAuthorityProvider;
+
+        /// Generic runtime evaluator for user-supplied conditional predicates.
+        type ConditionEvaluator: crate::ConditionEvaluator<Self::AccountId>;
     }
 
     #[pallet::pallet]
@@ -521,6 +629,40 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// Published/reconstructed MEVShield v2 content-addressed conditional decryption keys,
+    /// keyed by `(epoch, key_id, not_before_block, condition_hash)`.
+    #[pallet::storage]
+    pub type IbeConditionalDecryptionKeys<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        (u64, [u8; KEY_ID_LEN], u64, sp_core::H256),
+        IbeBlockDecryptionKeyV1,
+        OptionQuery,
+    >;
+
+    /// Active fired conditional identities awaiting key release / decryption, mapped to
+    /// `(fired_at_block, active_entry_count)`. Allows `pending_ibe_identities` and pre-runtime
+    /// digest key verification to operate in O(fired_groups) instead of scanning all pending entries.
+    #[pallet::storage]
+    pub type FiredConditionalIdentities<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        (u64, [u8; KEY_ID_LEN], u64, sp_core::H256),
+        (u64, u32),
+        OptionQuery,
+    >;
+
+    /// Replay guard recording conditional identity keys that have already been published on-chain.
+    /// Prevents future submissions from encrypting under an already-public conditional identity.
+    #[pallet::storage]
+    pub type ReleasedConditionKeys<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        (u64, [u8; KEY_ID_LEN], u64, sp_core::H256),
+        u64,
+        OptionQuery,
+    >;
+
     /// True only while the pallet is applying decrypted MEV Shield v2 queue entries.
     ///
     /// The transaction extension uses this guard to distinguish encrypted-queue
@@ -541,12 +683,170 @@ pub mod pallet {
     #[pallet::storage]
     pub type HasFiredConditionalIbePending<T: Config> = StorageValue<_, bool, ValueQuery>;
 
-    /// Section 8 conditional encrypted transaction condition.
+    #[derive(
+        Clone,
+        Copy,
+        Eq,
+        PartialEq,
+        Debug,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub enum CompareOp {
+        #[codec(index = 0)]
+        Eq,
+        #[codec(index = 1)]
+        Ne,
+        #[codec(index = 2)]
+        Lt,
+        #[codec(index = 3)]
+        Le,
+        #[codec(index = 4)]
+        Gt,
+        #[codec(index = 5)]
+        Ge,
+    }
+
+    impl CompareOp {
+        pub fn eval_u64(self, lhs: u64, rhs: u64) -> bool {
+            match self {
+                Self::Eq => lhs == rhs,
+                Self::Ne => lhs != rhs,
+                Self::Lt => lhs < rhs,
+                Self::Le => lhs <= rhs,
+                Self::Gt => lhs > rhs,
+                Self::Ge => lhs >= rhs,
+            }
+        }
+
+        pub fn eval_u128(self, lhs: u128, rhs: u128) -> bool {
+            match self {
+                Self::Eq => lhs == rhs,
+                Self::Ne => lhs != rhs,
+                Self::Lt => lhs < rhs,
+                Self::Le => lhs <= rhs,
+                Self::Gt => lhs > rhs,
+                Self::Ge => lhs >= rhs,
+            }
+        }
+    }
+
+    #[derive(
+        Clone, Eq, PartialEq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+    )]
+    pub enum StorageCompareOp {
+        #[codec(index = 0)]
+        Exists,
+        #[codec(index = 1)]
+        NotExists,
+        #[codec(index = 2)]
+        EqBytes(BoundedVec<u8, ConstU32<MAX_CONDITION_COMPARE_BYTES>>),
+        #[codec(index = 3)]
+        U64 { op: CompareOp, value: u64 },
+        #[codec(index = 4)]
+        U128 { op: CompareOp, value: u128 },
+    }
+
+    #[derive(
+        Clone,
+        Copy,
+        Eq,
+        PartialEq,
+        Debug,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub enum CombinatorOp {
+        #[codec(index = 0)]
+        All,
+        #[codec(index = 1)]
+        Any,
+        #[codec(index = 2)]
+        Not,
+    }
+
+    #[derive(
+        Clone,
+        Copy,
+        Default,
+        Eq,
+        PartialEq,
+        Debug,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub enum TriggerMode {
+        /// Automatically polled every block in `on_initialize` (censorship-resistant, budget-capped).
+        #[default]
+        #[codec(index = 0)]
+        AutoPoll,
+        /// Zero per-block `on_initialize` CPU; evaluated on-chain when poked via `trigger_conditional`
+        /// (with an optional user-funded bounty paid to the caller who triggers or cleans up).
+        #[codec(index = 1)]
+        KeeperTriggered { keeper_bounty: u128 },
+    }
+
+    /// Non-recursive generic leaf condition used directly or composed inside `Combinator`.
+    #[derive(
+        Clone, Eq, PartialEq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+    )]
+    pub enum ConditionalLeaf {
+        #[codec(index = 0)]
+        AtBlock { block: u64 },
+        #[codec(index = 1)]
+        EvmStaticCall {
+            target: sp_core::H160,
+            input: BoundedVec<u8, ConstU32<MAX_CONDITION_INPUT_BYTES>>,
+            gas_limit: u64,
+        },
+        #[codec(index = 2)]
+        StorageCompare {
+            key: BoundedVec<u8, ConstU32<MAX_CONDITION_STORAGE_KEY_BYTES>>,
+            op: StorageCompareOp,
+        },
+    }
+
+    impl ConditionalLeaf {
+        pub fn estimated_eval_weight(&self) -> Weight {
+            match self {
+                Self::AtBlock { .. } => Weight::from_parts(CONDITIONAL_IBE_EVAL_WEIGHT_REF_TIME, 0),
+                Self::StorageCompare { .. } => Weight::from_parts(
+                    CONDITIONAL_STORAGE_COMPARE_EVAL_WEIGHT_REF_TIME,
+                    CONDITIONAL_STORAGE_COMPARE_PROOF_SIZE,
+                ),
+                Self::EvmStaticCall { gas_limit, .. } => {
+                    let capped_gas = (*gas_limit).min(MAX_CONDITION_GAS_LIMIT);
+                    let ref_time = CONDITIONAL_EVM_BASE_OVERHEAD_REF_TIME.saturating_add(
+                        capped_gas.saturating_mul(CONDITIONAL_EVM_WEIGHT_PER_GAS_ESTIMATE),
+                    );
+                    let proof_size = capped_gas
+                        .saturating_mul(CONDITIONAL_EVM_PROOF_SIZE_PER_GAS)
+                        .saturating_add(8_192);
+                    Weight::from_parts(ref_time, proof_size)
+                }
+            }
+        }
+    }
+
+    /// Section 8 generic user-supplied conditional encrypted transaction predicate.
     ///
-    /// MVP supports only block-height conditions. The variant has an explicit
-    /// SCALE codec index so future typed variants can be appended without
-    /// changing the `submit_conditional_encrypted(..., condition, ...)` call
-    /// shape or changing the encoding of existing `AtBlock` clients.
+    /// - `AtBlock` (`index = 0`): zero-overhead block-height gate (backwards-compatible).
+    /// - `EvmStaticCall` (`index = 1`): arbitrary read-only Solidity / Subtensor-precompile call
+    ///   executed in EVM `STATICCALL` mode inside a rolled-back transaction boundary.
+    /// - `StorageCompare` (`index = 2`): native Substrate storage read + comparison against
+    ///   whitelisted domain pallet prefixes without EVM VM startup overhead.
+    /// - `Combinator` (`index = 3`): flat boolean combination (`All`/`Any`/`Not`, max 8 leaves),
+    ///   enabling two-branch decoy limit orders, multi-clause governance, and compound triggers.
+    /// - `index = 4`: reserved for optional future ink! / Revive read-only contract calls.
     #[derive(
         Clone, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen, Eq, PartialEq, Debug,
     )]
@@ -554,40 +854,141 @@ pub mod pallet {
         /// Fire once the current block is at least `block`.
         #[codec(index = 0)]
         AtBlock { block: u64 },
+        /// Arbitrary user-defined read-only EVM call returning a 32-byte ABI-encoded `bool`.
+        #[codec(index = 1)]
+        EvmStaticCall {
+            target: sp_core::H160,
+            input: BoundedVec<u8, ConstU32<MAX_CONDITION_INPUT_BYTES>>,
+            gas_limit: u64,
+        },
+        /// Ultra-cheap native storage comparison against a whitelisted Substrate storage key.
+        #[codec(index = 2)]
+        StorageCompare {
+            key: BoundedVec<u8, ConstU32<MAX_CONDITION_STORAGE_KEY_BYTES>>,
+            op: StorageCompareOp,
+        },
+        /// Flat boolean combinator over up to 8 non-recursive leaves.
+        #[codec(index = 3)]
+        Combinator {
+            op: CombinatorOp,
+            leaves: BoundedVec<ConditionalLeaf, ConstU32<MAX_CONDITION_COMBINATOR_LEAVES>>,
+        },
     }
 
     impl ConditionalIbeCondition {
-        pub fn target_block(&self) -> u64 {
-            match self {
-                Self::AtBlock { block } => *block,
+        pub fn condition_hash(&self) -> sp_core::H256 {
+            sp_core::H256::from(sp_core::blake2_256(&self.encode()))
+        }
+
+        /// Returns `true` for generic predicates that use a content-addressed conditional
+        /// IBE identity rather than a shared per-block identity.
+        pub fn uses_conditional_identity(&self) -> bool {
+            !matches!(self, Self::AtBlock { .. })
+        }
+
+        pub fn identity_kind(&self, not_before_block: u64) -> IbeIdentityKind {
+            if self.uses_conditional_identity() {
+                IbeIdentityKind::Conditional {
+                    condition_hash: self.condition_hash(),
+                    not_before_block,
+                }
+            } else {
+                IbeIdentityKind::Block
             }
+        }
+
+        pub fn fixed_target_block(&self) -> Option<u64> {
+            match self {
+                Self::AtBlock { block } => Some(*block),
+                _ => None,
+            }
+        }
+
+        pub fn target_block(&self) -> u64 {
+            self.fixed_target_block().unwrap_or(0)
         }
 
         pub fn encoded_condition_len(&self) -> u64 {
             u64::try_from(self.encode().len()).unwrap_or(u64::MAX)
         }
 
+        pub fn estimated_eval_weight(&self) -> Weight {
+            match self {
+                Self::AtBlock { .. } => Weight::from_parts(CONDITIONAL_IBE_EVAL_WEIGHT_REF_TIME, 0),
+                Self::StorageCompare { .. } => Weight::from_parts(
+                    CONDITIONAL_STORAGE_COMPARE_EVAL_WEIGHT_REF_TIME,
+                    CONDITIONAL_STORAGE_COMPARE_PROOF_SIZE,
+                ),
+                Self::EvmStaticCall { gas_limit, .. } => {
+                    let capped_gas = (*gas_limit).min(MAX_CONDITION_GAS_LIMIT);
+                    let ref_time = CONDITIONAL_EVM_BASE_OVERHEAD_REF_TIME.saturating_add(
+                        capped_gas.saturating_mul(CONDITIONAL_EVM_WEIGHT_PER_GAS_ESTIMATE),
+                    );
+                    let proof_size = capped_gas
+                        .saturating_mul(CONDITIONAL_EVM_PROOF_SIZE_PER_GAS)
+                        .saturating_add(8_192);
+                    Weight::from_parts(ref_time, proof_size)
+                }
+                Self::Combinator { leaves, .. } => {
+                    let mut total = Weight::from_parts(CONDITIONAL_IBE_EVAL_WEIGHT_REF_TIME, 0);
+                    for leaf in leaves.iter() {
+                        total = total.saturating_add(leaf.estimated_eval_weight());
+                    }
+                    total
+                }
+            }
+        }
+
         pub fn condition_eval_weight_ref_time(&self) -> u64 {
-            CONDITIONAL_IBE_EVAL_WEIGHT_REF_TIME
+            self.estimated_eval_weight().ref_time()
         }
 
         pub fn is_fired(&self, current_block: u64) -> bool {
             match self {
                 Self::AtBlock { block } => current_block >= *block,
+                _ => false,
             }
         }
     }
+
+    #[derive(
+        Clone,
+        Copy,
+        Default,
+        Eq,
+        PartialEq,
+        Debug,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        TypeInfo,
+        MaxEncodedLen,
+    )]
+    pub enum ConditionalEntryState {
+        #[default]
+        #[codec(index = 0)]
+        Pending,
+        #[codec(index = 1)]
+        Fired { fired_at: u64 },
+    }
+
     /// A conditional encrypted entry stored separately from the regular v2 FIFO queue.
-    #[freeze_struct("2145ee11edb219e2")]
+    #[freeze_struct("a8881228ecf68991")]
     #[derive(Clone, Encode, Decode, DecodeWithMemTracking, TypeInfo, PartialEq, Debug)]
     #[scale_info(skip_type_params(T))]
     pub struct PendingConditionalIbe<T: Config> {
         pub who: T::AccountId,
         pub encrypted_call: BoundedVec<u8, MaxEncryptedCallSize>,
         pub condition: ConditionalIbeCondition,
+        pub condition_hash: sp_core::H256,
+        pub trigger_mode: TriggerMode,
+        pub state: ConditionalEntryState,
+        pub eval_weight: Weight,
+        pub consecutive_eval_errors: u8,
         pub submitted_at: BlockNumberFor<T>,
         pub expires_at: u64,
         pub epoch: u64,
+        /// For `AtBlock`: target block T. For generic conditions: `not_before_block`.
         pub target_block: u64,
         pub key_id: [u8; KEY_ID_LEN],
         pub commitment: sp_core::H256,
@@ -596,6 +997,25 @@ pub mod pallet {
     #[pallet::storage]
     pub type PendingConditionalIbeQueue<T: Config> =
         CountedStorageMap<_, Identity, u32, PendingConditionalIbe<T>, OptionQuery>;
+
+    /// Indices that need `on_initialize` attention: all `Pending` `AutoPoll` entries plus
+    /// all `Fired` entries (both `AutoPoll` and `KeeperTriggered`). Pending `KeeperTriggered`
+    /// entries are intentionally absent, giving them zero per-block `on_initialize` overhead.
+    #[pallet::storage]
+    pub type ActiveConditionalWatchlist<T: Config> = StorageMap<_, Identity, u32, (), OptionQuery>;
+
+    /// Total per-block evaluation weight currently committed across all `Pending` `AutoPoll` entries.
+    #[pallet::storage]
+    pub type ActiveAutoPollWeight<T: Config> = StorageValue<_, Weight, ValueQuery>;
+
+    /// Number of currently queued `KeeperTriggered` conditional entries.
+    #[pallet::storage]
+    pub type PendingKeeperConditionalCount<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    /// Reserved keeper bounties for `KeeperTriggered` entries, keyed by conditional queue index.
+    #[pallet::storage]
+    pub type PendingConditionalIbeKeeperBounties<T: Config> =
+        StorageMap<_, Identity, u32, (T::AccountId, BalanceOf<T>), OptionQuery>;
 
     #[pallet::storage]
     pub type NextPendingConditionalIbeIndex<T: Config> = StorageValue<_, u32, ValueQuery>;
@@ -761,6 +1181,28 @@ pub mod pallet {
             index: u32,
             success: bool,
         },
+        /// Generic conditional identity decryption key verified and stored on-chain.
+        IbeConditionalDecryptionKeySubmitted {
+            epoch: u64,
+            key_id: [u8; KEY_ID_LEN],
+            not_before_block: u64,
+            condition_hash: sp_core::H256,
+        },
+        /// Conditional predicate evaluated to `True` and unlocked its IBE identity for release.
+        ConditionalIbeTriggered {
+            index: u32,
+            triggered_by: Option<T::AccountId>,
+            fired_at: u64,
+        },
+        /// Submitter cancelled a pending conditional encrypted transaction before it fired.
+        ConditionalIbeCancelled {
+            index: u32,
+            who: T::AccountId,
+        },
+        /// Conditional entry auto-expired after hitting consecutive evaluation errors.
+        ConditionalIbeEvalFailed {
+            index: u32,
+        },
     }
 
     #[pallet::error]
@@ -805,6 +1247,28 @@ pub mod pallet {
         NestedShieldCallNotAllowed,
         /// `MevShield::shieldable` may only execute when decrypted from the MEV Shield queue.
         ShieldableCallMustBeEncrypted,
+        /// Global per-block `AutoPoll` evaluation weight budget is full.
+        AutoPollWeightBudgetExceeded,
+        /// Submitted `AutoPoll` condition is already satisfied at admission time.
+        ConditionAlreadySatisfied,
+        /// Condition evaluated to `False` on `trigger_conditional`.
+        ConditionNotMet,
+        /// Condition evaluation reverted or returned malformed output.
+        ConditionEvaluationFailed,
+        /// Conditional queue entry does not exist.
+        ConditionalEntryNotFound,
+        /// Conditional entry has already fired and cannot be cancelled or re-triggered.
+        ConditionalAlreadyFired,
+        /// Conditional entry has not expired yet.
+        ConditionalNotExpired,
+        /// Caller is not the submitter of this conditional entry.
+        NotConditionalSubmitter,
+        /// Condition variant is not supported by the active `ConditionEvaluator`.
+        UnsupportedCondition,
+        /// This conditional IBE identity key has already been released on-chain.
+        ConditionKeyAlreadyReleased,
+        /// Too many pending `KeeperTriggered` conditional entries.
+        TooManyKeeperConditionals,
     }
 
     #[pallet::hooks]
@@ -1095,17 +1559,16 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Submit a conditional MEV Shield v2 encrypted transaction.
+        /// Submit a conditional MEV Shield v2 encrypted transaction in `AutoPoll` mode.
         ///
-        /// MVP condition support is `AtBlock { block }`: the submitter pays the
-        /// condition-evaluation weight up front for `lifetime_blocks`, the entry
-        /// is checked each block, and it decrypts/executes once the block gate
-        /// fires and the threshold IBE key is available.
+        /// Supports any generic `ConditionalIbeCondition` (`AtBlock`, `EvmStaticCall`,
+        /// `StorageCompare`, or flat `Combinator`). Backwards-compatible entry point.
         #[pallet::call_index(8)]
-        #[pallet::weight(Pallet::<T>::conditional_encrypted_submission_weight_for_len(
+        #[pallet::weight(Pallet::<T>::conditional_encrypted_submission_weight_for_len_and_mode(
             ciphertext.len(),
             condition,
-            *lifetime_blocks
+            *lifetime_blocks,
+            TriggerMode::AutoPoll,
         ))]
         pub fn submit_conditional_encrypted(
             origin: OriginFor<T>,
@@ -1114,7 +1577,13 @@ pub mod pallet {
             lifetime_blocks: u32,
         ) -> DispatchResult {
             let who = ensure_signed(origin)?;
-            Self::submit_conditional_encrypted_inner(who, ciphertext, condition, lifetime_blocks)
+            Self::submit_conditional_encrypted_inner(
+                who,
+                ciphertext,
+                condition,
+                lifetime_blocks,
+                TriggerMode::AutoPoll,
+            )
         }
 
         /// Explicitly opt a signed inner call into third-party MEV Shield submission
@@ -1152,6 +1621,67 @@ pub mod pallet {
             );
             let _ = relayer;
             (*call).dispatch(origin)
+        }
+
+        /// Submit a generic conditional MEV Shield v2 encrypted transaction with an explicit
+        /// `TriggerMode` (`AutoPoll` or `KeeperTriggered { keeper_bounty }`).
+        #[pallet::call_index(12)]
+        #[pallet::weight(Pallet::<T>::conditional_encrypted_submission_weight_for_len_and_mode(
+            ciphertext.len(),
+            condition,
+            *lifetime_blocks,
+            *trigger_mode,
+        ))]
+        pub fn submit_conditional_encrypted_with_mode(
+            origin: OriginFor<T>,
+            ciphertext: BoundedVec<u8, MaxEncryptedCallSize>,
+            condition: ConditionalIbeCondition,
+            lifetime_blocks: u32,
+            trigger_mode: TriggerMode,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::submit_conditional_encrypted_inner(
+                who,
+                ciphertext,
+                condition,
+                lifetime_blocks,
+                trigger_mode,
+            )
+        }
+
+        /// Permissionless trigger for a pending conditional encrypted transaction.
+        ///
+        /// Evaluates the entry's generic user-supplied condition on-chain inside the read-only
+        /// sandbox; if satisfied, transitions the entry to `Fired`, unlocks its conditional IBE
+        /// identity for threshold key release after finality, and pays any reserved `keeper_bounty`
+        /// to the caller.
+        #[pallet::call_index(13)]
+        #[pallet::weight(Pallet::<T>::trigger_conditional_weight(*index))]
+        pub fn trigger_conditional(origin: OriginFor<T>, index: u32) -> DispatchResult {
+            let caller = ensure_signed(origin)?;
+            Self::trigger_conditional_inner(caller, index)
+        }
+
+        /// Cancel a `Pending` (not yet fired) conditional encrypted transaction.
+        ///
+        /// Only the original submitter may cancel; refunds the reserved submission deposit
+        /// and any keeper bounty and releases any committed `AutoPoll` weight budget.
+        #[pallet::call_index(14)]
+        #[pallet::weight(T::WeightInfo::set_max_pending_extrinsics_number().saturating_add(T::DbWeight::get().reads_writes(4, 6)))]
+        pub fn cancel_conditional_encrypted(origin: OriginFor<T>, index: u32) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::cancel_conditional_inner(who, index)
+        }
+
+        /// Permissionless garbage collection for an expired conditional encrypted transaction.
+        ///
+        /// Refunds the submitter's execution deposit and pays any reserved `keeper_bounty` to
+        /// the caller as a cleanup incentive.
+        #[pallet::call_index(15)]
+        #[pallet::weight(T::WeightInfo::set_max_pending_extrinsics_number().saturating_add(T::DbWeight::get().reads_writes(4, 6)))]
+        pub fn expire_conditional(origin: OriginFor<T>, index: u32) -> DispatchResult {
+            let caller = ensure_signed(origin)?;
+            Self::expire_conditional_inner(caller, index)
         }
     }
 

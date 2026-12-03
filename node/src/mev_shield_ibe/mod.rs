@@ -15,7 +15,8 @@ use futures::{StreamExt, channel::mpsc};
 use parking_lot::Mutex;
 use sp_core::H256;
 use stp_mev_shield_ibe::{
-    IbeBlockDecryptionKeyV1, IbeEpochPublicKey, IbePartialDecryptionKeyShareV1, IbePendingIdentity,
+    IbeBlockDecryptionKeyV1, IbeEpochPublicKey, IbeIdentityKind, IbePartialDecryptionKeyShareV1,
+    IbePendingIdentity,
 };
 
 use self::{
@@ -29,12 +30,13 @@ pub struct SharePoolConfig {
     pub max_pending_identities: u32,
 }
 
-#[subtensor_macros::freeze_struct("97623adccd5a1f9b")]
+#[subtensor_macros::freeze_struct("a4ca93f9fd48ada9")]
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Debug, Encode, Decode)]
 pub struct IdentityRound {
     pub epoch: u64,
     pub target_block: u64,
     pub key_id: [u8; 16],
+    pub identity_kind: IbeIdentityKind,
 }
 
 impl From<&IbePendingIdentity> for IdentityRound {
@@ -43,6 +45,7 @@ impl From<&IbePendingIdentity> for IdentityRound {
             epoch: identity.epoch,
             target_block: identity.target_block,
             key_id: identity.key_id,
+            identity_kind: identity.identity_kind,
         }
     }
 }
@@ -258,6 +261,7 @@ impl MevShieldIbeSharePool {
                 self.inner.genesis_hash,
                 &bundle,
                 round.target_block,
+                round.identity_kind,
                 atom,
                 finalized_ordering_block_number,
                 finalized_ordering_block_hash,
@@ -287,6 +291,7 @@ impl MevShieldIbeSharePool {
             epoch: share.epoch,
             target_block: share.target_block,
             key_id: share.key_id,
+            identity_kind: share.identity_kind,
         };
 
         // Premature remote threshold-IBE shares are rejected, not cached.
@@ -383,6 +388,7 @@ impl MevShieldIbeSharePool {
                 self.inner.genesis_hash,
                 &public_output,
                 round.target_block,
+                round.identity_kind,
                 Some(expected_ordering_hash),
                 &shares,
             ) else {
@@ -565,6 +571,7 @@ mod share_pool_hardening_tests {
                 epoch: 1,
                 target_block,
                 key_id,
+                identity_kind: IbeIdentityKind::Block,
                 first_queue_index: 0,
                 last_queue_index: 0,
             };
@@ -580,6 +587,7 @@ mod share_pool_hardening_tests {
                 genesis,
                 &b2,
                 target_block,
+                IbeIdentityKind::Block,
                 &b2.local_atoms[0],
                 target_block - 1,
                 H256::repeat_byte(0xFF),
@@ -593,6 +601,7 @@ mod share_pool_hardening_tests {
                     genesis,
                     &b2,
                     target_block,
+                    IbeIdentityKind::Block,
                     atom,
                     target_block - 1,
                     ordering_hash,
@@ -645,6 +654,7 @@ mod share_pool_hardening_tests {
                 epoch: 1,
                 target_block,
                 key_id,
+                identity_kind: IbeIdentityKind::Block,
                 first_queue_index: 0,
                 last_queue_index: 0,
             },
@@ -659,6 +669,7 @@ mod share_pool_hardening_tests {
                     genesis,
                     bundle,
                     target_block,
+                    IbeIdentityKind::Block,
                     atom,
                     target_block - 1,
                     ordering_hash,
@@ -677,6 +688,120 @@ mod share_pool_hardening_tests {
     }
 
     #[test]
+    fn conditional_identity_round_derives_combines_and_separates_from_block_identity() {
+        let genesis = H256::repeat_byte(0xCC);
+        let (b1, b2) = make_two_validator_bundles(genesis);
+        let key_id = b1.public.epoch_key.key_id;
+
+        let dir = std::env::temp_dir().join(format!(
+            "mev-shield-conditional-round-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dkg = Arc::new(ProductionDkgKeySource::new(genesis, &dir).unwrap());
+        dkg.upsert_public_output(b1.public.clone()).unwrap();
+        dkg.upsert_secret_bundle(b1.clone()).unwrap();
+
+        let (pool, _out_rx, _in_tx) = MevShieldIbeSharePool::new(
+            SharePoolConfig {
+                max_pending_identities: 16,
+            },
+            dkg,
+        )
+        .unwrap();
+
+        let cond_kind = IbeIdentityKind::Conditional {
+            condition_hash: H256::repeat_byte(0x77),
+            not_before_block: 15,
+        };
+        let target_block = 40u64;
+        let ordering_hash = H256::repeat_byte(0x40);
+
+        pool.mark_finalized_identity_unlocked(
+            IbePendingIdentity {
+                epoch: 1,
+                target_block,
+                key_id,
+                identity_kind: cond_kind,
+                first_queue_index: 0,
+                last_queue_index: 0,
+            },
+            target_block - 1,
+            ordering_hash,
+            target_block,
+        );
+        pool.mark_finalized_identity_unlocked(
+            IbePendingIdentity {
+                epoch: 1,
+                target_block,
+                key_id,
+                identity_kind: IbeIdentityKind::Block,
+                first_queue_index: 0,
+                last_queue_index: 0,
+            },
+            target_block - 1,
+            ordering_hash,
+            target_block,
+        );
+
+        for atom in &b2.local_atoms {
+            let cond_share = derive_partial_identity_key(
+                genesis,
+                &b2,
+                target_block,
+                cond_kind,
+                atom,
+                target_block - 1,
+                ordering_hash,
+            )
+            .unwrap();
+            assert!(pool.import_share(cond_share));
+
+            let block_share = derive_partial_identity_key(
+                genesis,
+                &b2,
+                target_block,
+                IbeIdentityKind::Block,
+                atom,
+                target_block - 1,
+                ordering_hash,
+            )
+            .unwrap();
+            assert!(pool.import_share(block_share));
+        }
+
+        let ready = pool.try_combine_ready_keys();
+        let cond_key = ready
+            .iter()
+            .find(|k| k.identity_kind == cond_kind)
+            .expect("conditional identity key combined");
+        let block_key = ready
+            .iter()
+            .find(|k| k.identity_kind == IbeIdentityKind::Block)
+            .expect("block identity key combined");
+        assert_ne!(
+            cond_key.identity_decryption_key, block_key.identity_decryption_key,
+            "conditional and block IBE identities must produce distinct decryption keys"
+        );
+        assert!(crypto::verify_identity_key(
+            genesis,
+            &b1.public.epoch_key,
+            target_block,
+            cond_kind,
+            &cond_key.identity_decryption_key
+        ));
+        assert!(!crypto::verify_identity_key(
+            genesis,
+            &b1.public.epoch_key,
+            target_block,
+            IbeIdentityKind::Block,
+            &cond_key.identity_decryption_key
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn max_combined_key_preruntime_digest_fits_well_under_128_kib() {
         let mut keys = Vec::new();
         for i in 0..MAX_IBE_BLOCK_KEYS_PER_DIGEST {
@@ -685,6 +810,7 @@ mod share_pool_hardening_tests {
                 epoch: 1,
                 target_block: 100 + u64::from(i),
                 key_id: [1u8; KEY_ID_LEN],
+                identity_kind: IbeIdentityKind::Block,
                 finalized_ordering_block_number: 99 + u64::from(i),
                 finalized_ordering_block_hash: H256::repeat_byte(i as u8),
                 identity_decryption_key: vec![0xAAu8; 48].try_into().unwrap(),

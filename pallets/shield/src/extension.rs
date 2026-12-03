@@ -43,6 +43,7 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
         ciphertext: &[u8],
         condition: &crate::ConditionalIbeCondition,
         lifetime_blocks: u32,
+        trigger_mode: crate::TriggerMode,
     ) -> Result<(), TransactionValidityError> {
         let envelope = IbeEncryptedExtrinsicV1::decode_v2(ciphertext)
             .map_err(|_| Self::shield_validation_error())?;
@@ -53,7 +54,9 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
             condition,
             now,
             lifetime_blocks,
+            trigger_mode,
         )
+        .map(|_| ())
         .map_err(|_| Self::shield_validation_error())
     }
 
@@ -104,6 +107,24 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
                 ciphertext.as_slice(),
                 condition,
                 *lifetime_blocks,
+                crate::TriggerMode::AutoPoll,
+            )?;
+            return Ok(());
+        }
+
+        if let Some(Call::submit_conditional_encrypted_with_mode {
+            ciphertext,
+            condition,
+            lifetime_blocks,
+            trigger_mode,
+        }) = IsSubType::<Call<T>>::is_sub_type(call)
+        {
+            Self::validate_v2_conditional_envelope(
+                signer,
+                ciphertext.as_slice(),
+                condition,
+                *lifetime_blocks,
+                *trigger_mode,
             )?;
             return Ok(());
         }
@@ -483,12 +504,20 @@ mod tests {
 
     fn seed_fired_conditional_ibe(current_block: u64, fire_block: u64) {
         System::set_block_number(current_block);
+        let condition = crate::ConditionalIbeCondition::AtBlock { block: fire_block };
+        let condition_hash = condition.condition_hash();
+        let eval_weight = condition.estimated_eval_weight();
         crate::PendingConditionalIbeQueue::<Test>::insert(
             0,
             crate::PendingConditionalIbe::<Test> {
                 who: 1,
                 encrypted_call: BoundedVec::truncate_from(vec![0xA5; 32]),
-                condition: crate::ConditionalIbeCondition::AtBlock { block: fire_block },
+                condition,
+                condition_hash,
+                trigger_mode: crate::TriggerMode::AutoPoll,
+                state: crate::ConditionalEntryState::Pending,
+                eval_weight,
+                consecutive_eval_errors: 0,
                 submitted_at: current_block,
                 expires_at: current_block.saturating_add(10),
                 epoch: 0,
@@ -497,6 +526,7 @@ mod tests {
                 commitment: sp_core::H256::repeat_byte(0x22),
             },
         );
+        crate::ActiveConditionalWatchlist::<Test>::insert(0, ());
         crate::HasFiredConditionalIbePending::<Test>::put(fire_block <= current_block);
     }
 

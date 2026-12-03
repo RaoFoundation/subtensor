@@ -6,8 +6,9 @@ use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use codec::{Decode, Encode};
 use sp_core::H256;
 use stp_mev_shield_ibe::{
-    BoundedIdentityKey, IbeBlockDecryptionKeyV1, IbeEpochPublicKey, IbePartialDecryptionKeyShareV1,
-    KEY_ID_LEN, MEV_SHIELD_IBE_VERSION, block_identity_bytes,
+    BoundedIdentityKey, IbeBlockDecryptionKeyV1, IbeEpochPublicKey, IbeIdentityKind,
+    IbePartialDecryptionKeyShareV1, KEY_ID_LEN, MEV_SHIELD_IBE_VERSION, identity_bytes,
+    identity_domain,
 };
 use tle::{curves::drand::TinyBLS381, ibe::fullident::Identity};
 use w3f_bls::EngineBLS;
@@ -41,12 +42,13 @@ pub fn verify_secret_atom(atom: &WeightedSecretShareAtom) -> bool {
     <PublicShare as Group>::generator().mul(scalar) == public_share
 }
 
-/// Verify a combined block identity key `sk_id` against `epoch_key.master_public_key`
-/// via `e(MPK, H(id)) == e(g2, sk_id)`, rejecting identity points.
-pub fn verify_block_identity_key(
+/// Verify a combined per-block or content-addressed conditional identity key `sk_id`
+/// against `epoch_key.master_public_key` via `e(MPK, H(id)) == e(g2, sk_id)`.
+pub fn verify_identity_key(
     genesis_hash: H256,
     epoch_key: &IbeEpochPublicKey,
     target_block: u64,
+    identity_kind: IbeIdentityKind,
     identity_decryption_key: &[u8],
 ) -> bool {
     let Ok(master_public) =
@@ -65,11 +67,12 @@ pub fn verify_block_identity_key(
     if identity_key.is_zero() {
         return false;
     }
-    let id = identity(
+    let id = identity_for_kind(
         genesis_hash,
         epoch_key.epoch,
         target_block,
         epoch_key.key_id,
+        identity_kind,
     );
     let q_id = id.public::<TinyBLS381>();
     let g2 = <PublicShare as Group>::generator();
@@ -139,32 +142,36 @@ impl EpochSecretShareBundle {
     }
 }
 
-pub fn identity(
+pub fn identity_for_kind(
     genesis_hash: H256,
     epoch: u64,
     target_block: u64,
     key_id: [u8; KEY_ID_LEN],
+    identity_kind: IbeIdentityKind,
 ) -> Identity {
-    let identity_bytes = block_identity_bytes(genesis_hash, epoch, target_block, key_id);
+    let bytes = identity_bytes(genesis_hash, epoch, target_block, key_id, identity_kind);
+    let domain = identity_domain(identity_kind);
 
-    Identity::new(stp_mev_shield_ibe::IBE_DOMAIN, vec![identity_bytes])
+    Identity::new(domain, vec![bytes])
 }
 
 pub fn derive_partial_identity_key(
     genesis_hash: H256,
     bundle: &EpochSecretShareBundle,
     target_block: u64,
+    identity_kind: IbeIdentityKind,
     atom: &WeightedSecretShareAtom,
     finalized_ordering_block_number: u64,
     finalized_ordering_block_hash: H256,
 ) -> Result<IbePartialDecryptionKeyShareV1, String> {
     let epoch_key = bundle.epoch_key();
 
-    let id = identity(
+    let id = identity_for_kind(
         genesis_hash,
         epoch_key.epoch,
         target_block,
         epoch_key.key_id,
+        identity_kind,
     );
 
     let scalar = Scalar::deserialize_compressed(&mut &atom.secret_scalar[..])
@@ -183,6 +190,7 @@ pub fn derive_partial_identity_key(
         epoch: epoch_key.epoch,
         target_block,
         key_id: epoch_key.key_id,
+        identity_kind,
         finalized_ordering_block_number,
         finalized_ordering_block_hash,
         share_id: atom.public.share_id,
@@ -213,7 +221,13 @@ pub fn verify_partial_identity_key(
         return false;
     }
 
-    let id = identity(genesis_hash, share.epoch, share.target_block, share.key_id);
+    let id = identity_for_kind(
+        genesis_hash,
+        share.epoch,
+        share.target_block,
+        share.key_id,
+        share.identity_kind,
+    );
 
     let Ok(public_share) = PublicShare::deserialize_compressed(&mut &share.public_share[..]) else {
         return false;
@@ -263,6 +277,7 @@ pub fn combine_identity_key(
     genesis_hash: H256,
     public_output: &EpochDkgPublicOutput,
     target_block: u64,
+    identity_kind: IbeIdentityKind,
     expected_ordering_hash: Option<H256>,
     shares: &[IbePartialDecryptionKeyShareV1],
 ) -> Result<IbeBlockDecryptionKeyV1, String> {
@@ -278,6 +293,7 @@ pub fn combine_identity_key(
             || share.epoch != epoch_key.epoch
             || share.target_block != target_block
             || share.key_id != epoch_key.key_id
+            || share.identity_kind != identity_kind
             || share.finalized_ordering_block_number != expected_finalized_ordering_block_number
             || share.finalized_ordering_block_hash == H256::zero()
         {
@@ -347,10 +363,11 @@ pub fn combine_identity_key(
 
     // Verify the combined key against the epoch master public key; if an unverified
     // or corrupted share slipped in, fall back to pairing-filtering individual shares.
-    if !verify_block_identity_key(
+    if !verify_identity_key(
         genesis_hash,
         epoch_key,
         target_block,
+        identity_kind,
         &identity_decryption_key,
     ) {
         let mut verified = Vec::new();
@@ -384,10 +401,11 @@ pub fn combine_identity_key(
         verified_acc
             .serialize_compressed(&mut identity_decryption_key)
             .map_err(|e| format!("serialize verified combined identity key: {e:?}"))?;
-        if !verify_block_identity_key(
+        if !verify_identity_key(
             genesis_hash,
             epoch_key,
             target_block,
+            identity_kind,
             &identity_decryption_key,
         ) {
             return Err("verified combined identity key failed MPK pairing check".into());
@@ -403,6 +421,7 @@ pub fn combine_identity_key(
         epoch: epoch_key.epoch,
         target_block,
         key_id: epoch_key.key_id,
+        identity_kind,
         identity_decryption_key: bounded_key,
         finalized_ordering_block_number: finalized_number,
         finalized_ordering_block_hash: finalized_hash,
