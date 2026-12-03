@@ -12,7 +12,7 @@ use pallet_subtensor::rpc_info::{
     delegate_info::DelegateInfo,
     dynamic_info::DynamicInfo,
     gamma_info::GammaDepositInfo,
-    metagraph::{Metagraph, SelectiveMetagraph},
+    metagraph::{Metagraph, SelectiveMetagraph, SelectiveMetagraphIndex},
     neuron_info::{NeuronInfo, NeuronInfoLite},
     show_subnet::SubnetState,
     stake_info::{StakeAvailability, StakeInfo},
@@ -81,6 +81,29 @@ sp_api::decl_runtime_apis! {
         /// no split, both give the default vector, and this no shares.
         #[api_version(4)]
         fn get_subnet_emission_weights_v2(netuid: NetUid) -> Option<SubnetEmissionWeightsInfoV2>;
+        /// Supported selective metagraph and mechagraph field selectors as
+        /// `(index, field_name)` pairs. Indices match the numeric selectors accepted by
+        /// `get_selective_metagraph` and `get_selective_mechagraph`, and names match the
+        /// corresponding fields of `SelectiveMetagraph`.
+        #[api_version(5)]
+        fn get_selective_metagraph_fields() -> Vec<(u16, Vec<u8>)>;
+        /// Typed selective metagraph query using metadata-discoverable
+        /// `SelectiveMetagraphIndex` selectors. Preserves the numeric
+        /// `get_selective_metagraph` API for existing callers.
+        #[api_version(5)]
+        fn get_selective_metagraph_v2(
+            netuid: NetUid,
+            fields: Vec<SelectiveMetagraphIndex>,
+        ) -> Option<SelectiveMetagraph<AccountId32>>;
+        /// Typed selective mechagraph query using metadata-discoverable
+        /// `SelectiveMetagraphIndex` selectors. Preserves the numeric
+        /// `get_selective_mechagraph` API for existing callers.
+        #[api_version(5)]
+        fn get_selective_mechagraph_v2(
+            netuid: NetUid,
+            mecid: MechId,
+            fields: Vec<SelectiveMetagraphIndex>,
+        ) -> Option<SelectiveMetagraph<AccountId32>>;
     }
 
     pub trait StakeInfoRuntimeApi {

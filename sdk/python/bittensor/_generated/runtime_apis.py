@@ -172,6 +172,9 @@ class SubnetInfoRuntimeApi:
     get_subnet_hyperparams_v3 = Method('SubnetInfoRuntimeApi', 'get_subnet_hyperparams_v3')
     get_subnet_emission_weights = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights')
     get_subnet_emission_weights_v2 = Method('SubnetInfoRuntimeApi', 'get_subnet_emission_weights_v2')
+    get_selective_metagraph_fields = Method('SubnetInfoRuntimeApi', 'get_selective_metagraph_fields')
+    get_selective_metagraph_v2 = Method('SubnetInfoRuntimeApi', 'get_selective_metagraph_v2')
+    get_selective_mechagraph_v2 = Method('SubnetInfoRuntimeApi', 'get_selective_mechagraph_v2')
 
 class SubnetRegistrationRuntimeApi:
     get_network_registration_cost = Method('SubnetRegistrationRuntimeApi', 'get_network_registration_cost')

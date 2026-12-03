@@ -109,4 +109,105 @@ mod tests {
         assert!(!v16.types.types.iter().any(|t| matches!(&t.ty.type_def,
             scale_info::TypeDef::Array(a) if a.len == 3309)));
     }
+
+    #[test]
+    fn selective_metagraph_indices_are_discoverable_in_v15_and_v16_metadata() {
+        use pallet_subtensor::rpc_info::metagraph::SelectiveMetagraphIndex;
+
+        let check_api_and_types =
+            |version: u32,
+             types: &scale_info::PortableRegistry,
+             api_methods: &[(&str, Vec<u32>, u32)]| {
+                let mut by_name = std::collections::BTreeMap::new();
+                for (name, inputs, output) in api_methods {
+                    by_name.insert(*name, (inputs.as_slice(), *output));
+                }
+                // Existing numeric methods are preserved.
+                assert!(by_name.contains_key("get_selective_metagraph"));
+                assert!(by_name.contains_key("get_selective_mechagraph"));
+                // Discovery + typed methods are exposed.
+                assert!(by_name.contains_key("get_selective_metagraph_fields"));
+                let (meta_inputs, _) = by_name
+                    .get("get_selective_metagraph_v2")
+                    .expect("get_selective_metagraph_v2 missing");
+                let (mecha_inputs, _) = by_name
+                    .get("get_selective_mechagraph_v2")
+                    .expect("get_selective_mechagraph_v2 missing");
+                assert_eq!(meta_inputs.len(), 2);
+                assert_eq!(mecha_inputs.len(), 3);
+
+                // Follow Vec<SelectiveMetagraphIndex> from both typed method signatures.
+                for vec_ty_id in [meta_inputs[1], mecha_inputs[2]] {
+                    let vec_ty = types.resolve(vec_ty_id).unwrap();
+                    let scale_info::TypeDef::Sequence(seq) = &vec_ty.type_def else {
+                        panic!("V{version}: expected Vec<SelectiveMetagraphIndex> sequence type");
+                    };
+                    let enum_ty = types.resolve(seq.type_param.id).unwrap();
+                    assert_eq!(
+                        enum_ty.path.ident().as_deref(),
+                        Some("SelectiveMetagraphIndex"),
+                        "V{version}: unexpected selector enum ident"
+                    );
+                    let scale_info::TypeDef::Variant(variants) = &enum_ty.type_def else {
+                        panic!("V{version}: SelectiveMetagraphIndex must be a variant type");
+                    };
+                    assert_eq!(
+                        variants.variants.len(),
+                        SelectiveMetagraphIndex::ALL.len(),
+                        "V{version}: variant count mismatch"
+                    );
+                    for (pos, &selector) in SelectiveMetagraphIndex::ALL.iter().enumerate() {
+                        let variant = &variants.variants[pos];
+                        assert_eq!(
+                            u16::from(variant.index),
+                            selector.as_index(),
+                            "V{version}: variant {} index mismatch",
+                            variant.name
+                        );
+                    }
+                }
+            };
+
+        let RuntimeMetadata::V15(v15) = metadata(15) else {
+            panic!("expected V15")
+        };
+        let v15_api = v15
+            .apis
+            .iter()
+            .find(|api| api.name == "SubnetInfoRuntimeApi")
+            .unwrap();
+        let v15_methods: Vec<_> = v15_api
+            .methods
+            .iter()
+            .map(|m| {
+                (
+                    m.name.as_str(),
+                    m.inputs.iter().map(|i| i.ty.id).collect::<Vec<_>>(),
+                    m.output.id,
+                )
+            })
+            .collect();
+        check_api_and_types(15, &v15.types, &v15_methods);
+
+        let RuntimeMetadata::V16(v16) = metadata(16) else {
+            panic!("expected V16")
+        };
+        let v16_api = v16
+            .apis
+            .iter()
+            .find(|api| api.name == "SubnetInfoRuntimeApi")
+            .unwrap();
+        let v16_methods: Vec<_> = v16_api
+            .methods
+            .iter()
+            .map(|m| {
+                (
+                    m.name.as_str(),
+                    m.inputs.iter().map(|i| i.ty.id).collect::<Vec<_>>(),
+                    m.output.id,
+                )
+            })
+            .collect();
+        check_api_and_types(16, &v16.types, &v16_methods);
+    }
 }

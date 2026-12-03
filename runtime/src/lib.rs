@@ -48,7 +48,7 @@ pub use pallet_shield;
 use pallet_subtensor::rpc_info::{
     delegate_info::DelegateInfo,
     dynamic_info::DynamicInfo,
-    metagraph::{Metagraph, SelectiveMetagraph},
+    metagraph::{Metagraph, SelectiveMetagraph, SelectiveMetagraphIndex},
     neuron_info::{NeuronInfo, NeuronInfoLite},
     show_subnet::SubnetState,
     stake_info::{StakeAvailability, StakeInfo},
@@ -2604,7 +2604,7 @@ impl_runtime_apis! {
         }
     }
 
-    #[api_version(4)]
+    #[api_version(5)]
     impl subtensor_custom_rpc_runtime_api::SubnetInfoRuntimeApi<Block> for Runtime {
         fn get_subnet_info(netuid: NetUid) -> Option<SubnetInfo<AccountId32>> {
             SubtensorModule::get_subnet_info(netuid)
@@ -2701,6 +2701,25 @@ impl_runtime_apis! {
 
         fn get_subnet_emission_weights_v2(netuid: NetUid) -> Option<SubnetEmissionWeightsInfoV2> {
             SubtensorModule::get_subnet_emission_weights_info_v2(netuid)
+        }
+
+        fn get_selective_metagraph_fields() -> Vec<(u16, Vec<u8>)> {
+            SubtensorModule::get_selective_metagraph_fields()
+        }
+
+        fn get_selective_metagraph_v2(
+            netuid: NetUid,
+            fields: Vec<SelectiveMetagraphIndex>,
+        ) -> Option<SelectiveMetagraph<AccountId32>> {
+            SubtensorModule::get_selective_metagraph_v2(netuid, fields)
+        }
+
+        fn get_selective_mechagraph_v2(
+            netuid: NetUid,
+            mecid: MechId,
+            fields: Vec<SelectiveMetagraphIndex>,
+        ) -> Option<SelectiveMetagraph<AccountId32>> {
+            SubtensorModule::get_selective_mechagraph_v2(netuid, mecid, fields)
         }
     }
 

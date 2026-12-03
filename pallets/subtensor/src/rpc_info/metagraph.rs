@@ -485,84 +485,86 @@ where
     }
 }
 
+#[derive(Decode, Encode, TypeInfo, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
 pub enum SelectiveMetagraphIndex {
-    Netuid,
-    Name,
-    Symbol,
-    Identity,
-    NetworkRegisteredAt,
-    OwnerHotkey,
-    OwnerColdkey,
-    Block,
-    Tempo,
-    LastStep,
-    BlocksSinceLastStep,
-    SubnetEmission,
-    AlphaIn,
-    AlphaOut,
-    TaoIn,
-    AlphaOutEmission,
-    AlphaInEmission,
-    TaoInEmission,
-    PendingAlphaEmission,
-    PendingRootEmission,
-    SubnetVolume,
-    MovingPrice,
-    Rho,
-    Kappa,
-    MinAllowedWeights,
-    MaxWeightsLimit,
-    WeightsVersion,
-    WeightsRateLimit,
-    ActivityCutoff,
-    MaxValidators,
-    NumUids,
-    MaxUids,
-    Burn,
-    Difficulty,
-    RegistrationAllowed,
-    PowRegistrationAllowed,
-    ImmunityPeriod,
-    MinDifficulty,
-    MaxDifficulty,
-    MinBurn,
-    MaxBurn,
-    AdjustmentAlpha,
-    AdjustmentInterval,
-    TargetRegsPerInterval,
-    MaxRegsPerBlock,
-    ServingRateLimit,
-    CommitRevealWeightsEnabled,
-    CommitRevealPeriod,
-    LiquidAlphaEnabled,
-    AlphaHigh,
-    AlphaLow,
-    BondsMovingAvg,
-    Hotkeys,
-    Coldkeys,
-    Identities,
-    Axons,
-    Active,
-    ValidatorPermit,
-    PruningScore,
-    LastUpdate,
-    Emission,
-    Dividends,
-    Incentives,
-    Consensus,
-    Trust,
-    Rank,
-    BlockAtRegistration,
-    AlphaStake,
-    TaoStake,
-    TotalStake,
-    TaoDividendsPerHotkey,
-    AlphaDividendsPerHotkey,
-    Validators,
-    Commitments,
-    CollateralLocked,
-    CollateralMin,
-    CollateralEarned,
+    Netuid = 0,
+    Name = 1,
+    Symbol = 2,
+    Identity = 3,
+    NetworkRegisteredAt = 4,
+    OwnerHotkey = 5,
+    OwnerColdkey = 6,
+    Block = 7,
+    Tempo = 8,
+    LastStep = 9,
+    BlocksSinceLastStep = 10,
+    SubnetEmission = 11,
+    AlphaIn = 12,
+    AlphaOut = 13,
+    TaoIn = 14,
+    AlphaOutEmission = 15,
+    AlphaInEmission = 16,
+    TaoInEmission = 17,
+    PendingAlphaEmission = 18,
+    PendingRootEmission = 19,
+    SubnetVolume = 20,
+    MovingPrice = 21,
+    Rho = 22,
+    Kappa = 23,
+    MinAllowedWeights = 24,
+    MaxWeightsLimit = 25,
+    WeightsVersion = 26,
+    WeightsRateLimit = 27,
+    ActivityCutoff = 28,
+    MaxValidators = 29,
+    NumUids = 30,
+    MaxUids = 31,
+    Burn = 32,
+    Difficulty = 33,
+    RegistrationAllowed = 34,
+    PowRegistrationAllowed = 35,
+    ImmunityPeriod = 36,
+    MinDifficulty = 37,
+    MaxDifficulty = 38,
+    MinBurn = 39,
+    MaxBurn = 40,
+    AdjustmentAlpha = 41,
+    AdjustmentInterval = 42,
+    TargetRegsPerInterval = 43,
+    MaxRegsPerBlock = 44,
+    ServingRateLimit = 45,
+    CommitRevealWeightsEnabled = 46,
+    CommitRevealPeriod = 47,
+    LiquidAlphaEnabled = 48,
+    AlphaHigh = 49,
+    AlphaLow = 50,
+    BondsMovingAvg = 51,
+    Hotkeys = 52,
+    Coldkeys = 53,
+    Identities = 54,
+    Axons = 55,
+    Active = 56,
+    ValidatorPermit = 57,
+    PruningScore = 58,
+    LastUpdate = 59,
+    Emission = 60,
+    Dividends = 61,
+    Incentives = 62,
+    Consensus = 63,
+    Trust = 64,
+    Rank = 65,
+    BlockAtRegistration = 66,
+    AlphaStake = 67,
+    TaoStake = 68,
+    TotalStake = 69,
+    TaoDividendsPerHotkey = 70,
+    AlphaDividendsPerHotkey = 71,
+    Validators = 72,
+    Commitments = 73,
+    CollateralLocked = 74,
+    CollateralMin = 75,
+    CollateralEarned = 76,
 }
 
 /// Evaluate each requested field once without restricting legacy input lengths.
@@ -574,86 +576,178 @@ pub fn normalize_metagraph_indices(mut indices: Vec<u16>) -> Vec<u16> {
 }
 
 impl SelectiveMetagraphIndex {
-    fn from_index(index: usize) -> Option<Self> {
-        match index {
-            0 => Some(SelectiveMetagraphIndex::Netuid),
-            1 => Some(SelectiveMetagraphIndex::Name),
-            2 => Some(SelectiveMetagraphIndex::Symbol),
-            3 => Some(SelectiveMetagraphIndex::Identity),
-            4 => Some(SelectiveMetagraphIndex::NetworkRegisteredAt),
-            5 => Some(SelectiveMetagraphIndex::OwnerHotkey),
-            6 => Some(SelectiveMetagraphIndex::OwnerColdkey),
-            7 => Some(SelectiveMetagraphIndex::Block),
-            8 => Some(SelectiveMetagraphIndex::Tempo),
-            9 => Some(SelectiveMetagraphIndex::LastStep),
-            10 => Some(SelectiveMetagraphIndex::BlocksSinceLastStep),
-            11 => Some(SelectiveMetagraphIndex::SubnetEmission),
-            12 => Some(SelectiveMetagraphIndex::AlphaIn),
-            13 => Some(SelectiveMetagraphIndex::AlphaOut),
-            14 => Some(SelectiveMetagraphIndex::TaoIn),
-            15 => Some(SelectiveMetagraphIndex::AlphaOutEmission),
-            16 => Some(SelectiveMetagraphIndex::AlphaInEmission),
-            17 => Some(SelectiveMetagraphIndex::TaoInEmission),
-            18 => Some(SelectiveMetagraphIndex::PendingAlphaEmission),
-            19 => Some(SelectiveMetagraphIndex::PendingRootEmission),
-            20 => Some(SelectiveMetagraphIndex::SubnetVolume),
-            21 => Some(SelectiveMetagraphIndex::MovingPrice),
-            22 => Some(SelectiveMetagraphIndex::Rho),
-            23 => Some(SelectiveMetagraphIndex::Kappa),
-            24 => Some(SelectiveMetagraphIndex::MinAllowedWeights),
-            25 => Some(SelectiveMetagraphIndex::MaxWeightsLimit),
-            26 => Some(SelectiveMetagraphIndex::WeightsVersion),
-            27 => Some(SelectiveMetagraphIndex::WeightsRateLimit),
-            28 => Some(SelectiveMetagraphIndex::ActivityCutoff),
-            29 => Some(SelectiveMetagraphIndex::MaxValidators),
-            30 => Some(SelectiveMetagraphIndex::NumUids),
-            31 => Some(SelectiveMetagraphIndex::MaxUids),
-            32 => Some(SelectiveMetagraphIndex::Burn),
-            33 => Some(SelectiveMetagraphIndex::Difficulty),
-            34 => Some(SelectiveMetagraphIndex::RegistrationAllowed),
-            35 => Some(SelectiveMetagraphIndex::PowRegistrationAllowed),
-            36 => Some(SelectiveMetagraphIndex::ImmunityPeriod),
-            37 => Some(SelectiveMetagraphIndex::MinDifficulty),
-            38 => Some(SelectiveMetagraphIndex::MaxDifficulty),
-            39 => Some(SelectiveMetagraphIndex::MinBurn),
-            40 => Some(SelectiveMetagraphIndex::MaxBurn),
-            41 => Some(SelectiveMetagraphIndex::AdjustmentAlpha),
-            42 => Some(SelectiveMetagraphIndex::AdjustmentInterval),
-            43 => Some(SelectiveMetagraphIndex::TargetRegsPerInterval),
-            44 => Some(SelectiveMetagraphIndex::MaxRegsPerBlock),
-            45 => Some(SelectiveMetagraphIndex::ServingRateLimit),
-            46 => Some(SelectiveMetagraphIndex::CommitRevealWeightsEnabled),
-            47 => Some(SelectiveMetagraphIndex::CommitRevealPeriod),
-            48 => Some(SelectiveMetagraphIndex::LiquidAlphaEnabled),
-            49 => Some(SelectiveMetagraphIndex::AlphaHigh),
-            50 => Some(SelectiveMetagraphIndex::AlphaLow),
-            51 => Some(SelectiveMetagraphIndex::BondsMovingAvg),
-            52 => Some(SelectiveMetagraphIndex::Hotkeys),
-            53 => Some(SelectiveMetagraphIndex::Coldkeys),
-            54 => Some(SelectiveMetagraphIndex::Identities),
-            55 => Some(SelectiveMetagraphIndex::Axons),
-            56 => Some(SelectiveMetagraphIndex::Active),
-            57 => Some(SelectiveMetagraphIndex::ValidatorPermit),
-            58 => Some(SelectiveMetagraphIndex::PruningScore),
-            59 => Some(SelectiveMetagraphIndex::LastUpdate),
-            60 => Some(SelectiveMetagraphIndex::Emission),
-            61 => Some(SelectiveMetagraphIndex::Dividends),
-            62 => Some(SelectiveMetagraphIndex::Incentives),
-            63 => Some(SelectiveMetagraphIndex::Consensus),
-            64 => Some(SelectiveMetagraphIndex::Trust),
-            65 => Some(SelectiveMetagraphIndex::Rank),
-            66 => Some(SelectiveMetagraphIndex::BlockAtRegistration),
-            67 => Some(SelectiveMetagraphIndex::AlphaStake),
-            68 => Some(SelectiveMetagraphIndex::TaoStake),
-            69 => Some(SelectiveMetagraphIndex::TotalStake),
-            70 => Some(SelectiveMetagraphIndex::TaoDividendsPerHotkey),
-            71 => Some(SelectiveMetagraphIndex::AlphaDividendsPerHotkey),
-            72 => Some(SelectiveMetagraphIndex::Validators),
-            73 => Some(SelectiveMetagraphIndex::Commitments),
-            74 => Some(SelectiveMetagraphIndex::CollateralLocked),
-            75 => Some(SelectiveMetagraphIndex::CollateralMin),
-            76 => Some(SelectiveMetagraphIndex::CollateralEarned),
-            _ => None,
+    /// All supported selective metagraph/mechagraph field selectors in canonical
+    /// index order (`0..ALL.len()`).
+    pub const ALL: [Self; 77] = [
+        Self::Netuid,
+        Self::Name,
+        Self::Symbol,
+        Self::Identity,
+        Self::NetworkRegisteredAt,
+        Self::OwnerHotkey,
+        Self::OwnerColdkey,
+        Self::Block,
+        Self::Tempo,
+        Self::LastStep,
+        Self::BlocksSinceLastStep,
+        Self::SubnetEmission,
+        Self::AlphaIn,
+        Self::AlphaOut,
+        Self::TaoIn,
+        Self::AlphaOutEmission,
+        Self::AlphaInEmission,
+        Self::TaoInEmission,
+        Self::PendingAlphaEmission,
+        Self::PendingRootEmission,
+        Self::SubnetVolume,
+        Self::MovingPrice,
+        Self::Rho,
+        Self::Kappa,
+        Self::MinAllowedWeights,
+        Self::MaxWeightsLimit,
+        Self::WeightsVersion,
+        Self::WeightsRateLimit,
+        Self::ActivityCutoff,
+        Self::MaxValidators,
+        Self::NumUids,
+        Self::MaxUids,
+        Self::Burn,
+        Self::Difficulty,
+        Self::RegistrationAllowed,
+        Self::PowRegistrationAllowed,
+        Self::ImmunityPeriod,
+        Self::MinDifficulty,
+        Self::MaxDifficulty,
+        Self::MinBurn,
+        Self::MaxBurn,
+        Self::AdjustmentAlpha,
+        Self::AdjustmentInterval,
+        Self::TargetRegsPerInterval,
+        Self::MaxRegsPerBlock,
+        Self::ServingRateLimit,
+        Self::CommitRevealWeightsEnabled,
+        Self::CommitRevealPeriod,
+        Self::LiquidAlphaEnabled,
+        Self::AlphaHigh,
+        Self::AlphaLow,
+        Self::BondsMovingAvg,
+        Self::Hotkeys,
+        Self::Coldkeys,
+        Self::Identities,
+        Self::Axons,
+        Self::Active,
+        Self::ValidatorPermit,
+        Self::PruningScore,
+        Self::LastUpdate,
+        Self::Emission,
+        Self::Dividends,
+        Self::Incentives,
+        Self::Consensus,
+        Self::Trust,
+        Self::Rank,
+        Self::BlockAtRegistration,
+        Self::AlphaStake,
+        Self::TaoStake,
+        Self::TotalStake,
+        Self::TaoDividendsPerHotkey,
+        Self::AlphaDividendsPerHotkey,
+        Self::Validators,
+        Self::Commitments,
+        Self::CollateralLocked,
+        Self::CollateralMin,
+        Self::CollateralEarned,
+    ];
+
+    /// Numeric selector accepted by `get_selective_metagraph` and `get_selective_mechagraph`.
+    pub const fn as_index(self) -> u16 {
+        self as u16
+    }
+
+    /// Resolve a numeric field index to its typed selector.
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    /// Corresponding field name on [`SelectiveMetagraph`].
+    pub const fn field_name(self) -> &'static str {
+        match self {
+            Self::Netuid => "netuid",
+            Self::Name => "name",
+            Self::Symbol => "symbol",
+            Self::Identity => "identity",
+            Self::NetworkRegisteredAt => "network_registered_at",
+            Self::OwnerHotkey => "owner_hotkey",
+            Self::OwnerColdkey => "owner_coldkey",
+            Self::Block => "block",
+            Self::Tempo => "tempo",
+            Self::LastStep => "last_step",
+            Self::BlocksSinceLastStep => "blocks_since_last_step",
+            Self::SubnetEmission => "subnet_emission",
+            Self::AlphaIn => "alpha_in",
+            Self::AlphaOut => "alpha_out",
+            Self::TaoIn => "tao_in",
+            Self::AlphaOutEmission => "alpha_out_emission",
+            Self::AlphaInEmission => "alpha_in_emission",
+            Self::TaoInEmission => "tao_in_emission",
+            Self::PendingAlphaEmission => "pending_alpha_emission",
+            Self::PendingRootEmission => "pending_root_emission",
+            Self::SubnetVolume => "subnet_volume",
+            Self::MovingPrice => "moving_price",
+            Self::Rho => "rho",
+            Self::Kappa => "kappa",
+            Self::MinAllowedWeights => "min_allowed_weights",
+            Self::MaxWeightsLimit => "max_weights_limit",
+            Self::WeightsVersion => "weights_version",
+            Self::WeightsRateLimit => "weights_rate_limit",
+            Self::ActivityCutoff => "activity_cutoff",
+            Self::MaxValidators => "max_validators",
+            Self::NumUids => "num_uids",
+            Self::MaxUids => "max_uids",
+            Self::Burn => "burn",
+            Self::Difficulty => "difficulty",
+            Self::RegistrationAllowed => "registration_allowed",
+            Self::PowRegistrationAllowed => "pow_registration_allowed",
+            Self::ImmunityPeriod => "immunity_period",
+            Self::MinDifficulty => "min_difficulty",
+            Self::MaxDifficulty => "max_difficulty",
+            Self::MinBurn => "min_burn",
+            Self::MaxBurn => "max_burn",
+            Self::AdjustmentAlpha => "adjustment_alpha",
+            Self::AdjustmentInterval => "adjustment_interval",
+            Self::TargetRegsPerInterval => "target_regs_per_interval",
+            Self::MaxRegsPerBlock => "max_regs_per_block",
+            Self::ServingRateLimit => "serving_rate_limit",
+            Self::CommitRevealWeightsEnabled => "commit_reveal_weights_enabled",
+            Self::CommitRevealPeriod => "commit_reveal_period",
+            Self::LiquidAlphaEnabled => "liquid_alpha_enabled",
+            Self::AlphaHigh => "alpha_high",
+            Self::AlphaLow => "alpha_low",
+            Self::BondsMovingAvg => "bonds_moving_avg",
+            Self::Hotkeys => "hotkeys",
+            Self::Coldkeys => "coldkeys",
+            Self::Identities => "identities",
+            Self::Axons => "axons",
+            Self::Active => "active",
+            Self::ValidatorPermit => "validator_permit",
+            Self::PruningScore => "pruning_score",
+            Self::LastUpdate => "last_update",
+            Self::Emission => "emission",
+            Self::Dividends => "dividends",
+            Self::Incentives => "incentives",
+            Self::Consensus => "consensus",
+            Self::Trust => "trust",
+            Self::Rank => "rank",
+            Self::BlockAtRegistration => "block_at_registration",
+            Self::AlphaStake => "alpha_stake",
+            Self::TaoStake => "tao_stake",
+            Self::TotalStake => "total_stake",
+            Self::TaoDividendsPerHotkey => "tao_dividends_per_hotkey",
+            Self::AlphaDividendsPerHotkey => "alpha_dividends_per_hotkey",
+            Self::Validators => "validators",
+            Self::Commitments => "commitments",
+            Self::CollateralLocked => "collateral_locked",
+            Self::CollateralMin => "collateral_min",
+            Self::CollateralEarned => "collateral_earned",
         }
     }
 }
@@ -882,6 +976,37 @@ impl<T: Config> Pallet<T> {
             }
         }
         metagraphs
+    }
+
+    /// Supported selective metagraph/mechagraph field selectors as `(index, field_name)` pairs.
+    pub fn get_selective_metagraph_fields() -> Vec<(u16, Vec<u8>)> {
+        SelectiveMetagraphIndex::ALL
+            .iter()
+            .map(|field| (field.as_index(), field.field_name().as_bytes().to_vec()))
+            .collect()
+    }
+
+    pub fn get_selective_metagraph_v2(
+        netuid: NetUid,
+        fields: Vec<SelectiveMetagraphIndex>,
+    ) -> Option<SelectiveMetagraph<T::AccountId>> {
+        let metagraph_indexes = fields
+            .into_iter()
+            .map(SelectiveMetagraphIndex::as_index)
+            .collect();
+        Self::get_selective_metagraph(netuid, metagraph_indexes)
+    }
+
+    pub fn get_selective_mechagraph_v2(
+        netuid: NetUid,
+        mecid: MechId,
+        fields: Vec<SelectiveMetagraphIndex>,
+    ) -> Option<SelectiveMetagraph<T::AccountId>> {
+        let metagraph_indexes = fields
+            .into_iter()
+            .map(SelectiveMetagraphIndex::as_index)
+            .collect();
+        Self::get_selective_mechagraph(netuid, mecid, metagraph_indexes)
     }
 
     pub fn get_selective_metagraph(
@@ -1780,4 +1905,133 @@ fn test_selective_metagraph() {
     assert!(metagraph.alpha_low.is_none());
     metagraph.merge_value(&metagraph_alpha_low, alph_low_index);
     assert!(metagraph.alpha_low.is_some());
+}
+
+#[test]
+fn selective_metagraph_index_matches_scale_discriminants_and_struct_fields() {
+    use crate::tests::mock::SubtensorModule;
+
+    let fields = SubtensorModule::get_selective_metagraph_fields();
+    assert_eq!(fields.len(), SelectiveMetagraphIndex::ALL.len());
+
+    let mut registry = scale_info::Registry::new();
+    let struct_ty_id = registry.register_type(&scale_info::meta_type::<SelectiveMetagraph<u32>>());
+    let enum_ty_id = registry.register_type(&scale_info::meta_type::<SelectiveMetagraphIndex>());
+    let portable: scale_info::PortableRegistry = registry.into();
+
+    let Some(struct_ty) = portable.resolve(struct_ty_id.id) else {
+        panic!("SelectiveMetagraph type missing from registry");
+    };
+    let scale_info::TypeDef::Composite(struct_fields) = &struct_ty.type_def else {
+        panic!("SelectiveMetagraph must be a composite struct");
+    };
+    let Some(enum_ty) = portable.resolve(enum_ty_id.id) else {
+        panic!("SelectiveMetagraphIndex type missing from registry");
+    };
+    let scale_info::TypeDef::Variant(enum_variants) = &enum_ty.type_def else {
+        panic!("SelectiveMetagraphIndex must be an enum");
+    };
+
+    assert_eq!(
+        struct_fields.fields.len(),
+        SelectiveMetagraphIndex::ALL.len()
+    );
+    assert_eq!(
+        enum_variants.variants.len(),
+        SelectiveMetagraphIndex::ALL.len()
+    );
+
+    for (pos, &selector) in SelectiveMetagraphIndex::ALL.iter().enumerate() {
+        let Ok(expected_u16) = u16::try_from(pos) else {
+            panic!("variant position overflowed u16");
+        };
+        let Ok(expected_u8) = u8::try_from(pos) else {
+            panic!("variant position overflowed u8");
+        };
+        assert_eq!(selector.as_index(), expected_u16);
+        assert_eq!(SelectiveMetagraphIndex::from_index(pos), Some(selector));
+        assert_eq!(selector.encode(), vec![expected_u8]);
+        assert_eq!(
+            SelectiveMetagraphIndex::decode(&mut &[expected_u8][..]),
+            Ok(selector)
+        );
+        assert_eq!(
+            fields.get(pos),
+            Some(&(expected_u16, selector.field_name().as_bytes().to_vec()))
+        );
+        assert_eq!(
+            struct_fields
+                .fields
+                .get(pos)
+                .and_then(|f| f.name.as_deref()),
+            Some(selector.field_name())
+        );
+        assert_eq!(
+            enum_variants.variants.get(pos).map(|v| v.index),
+            Some(expected_u8)
+        );
+    }
+
+    assert_eq!(
+        SelectiveMetagraphIndex::from_index(SelectiveMetagraphIndex::ALL.len()),
+        None
+    );
+}
+
+#[test]
+fn selective_graph_v2_matches_numeric_getters() {
+    use crate::tests::mock::{SubtensorModule, add_network, new_test_ext};
+    use sp_core::U256;
+
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let missing = NetUid::from(99);
+        add_network(netuid, 1, 0);
+        SubtensorModule::append_neuron(netuid, &U256::from(30), 0);
+
+        let subset = vec![
+            SelectiveMetagraphIndex::Identities,
+            SelectiveMetagraphIndex::Hotkeys,
+            SelectiveMetagraphIndex::Name,
+            SelectiveMetagraphIndex::Hotkeys,
+            SelectiveMetagraphIndex::LastUpdate,
+            SelectiveMetagraphIndex::Incentives,
+            SelectiveMetagraphIndex::TotalStake,
+        ];
+        let numeric: Vec<u16> = subset.iter().map(|s| s.as_index()).collect();
+
+        assert_eq!(
+            SubtensorModule::get_selective_metagraph_v2(netuid, subset.clone()),
+            SubtensorModule::get_selective_metagraph(netuid, numeric.clone())
+        );
+        assert_eq!(
+            SubtensorModule::get_selective_mechagraph_v2(netuid, MechId::from(0), subset.clone()),
+            SubtensorModule::get_selective_mechagraph(netuid, MechId::from(0), numeric.clone())
+        );
+        assert_eq!(
+            SubtensorModule::get_selective_metagraph_v2(
+                netuid,
+                SelectiveMetagraphIndex::ALL.to_vec()
+            ),
+            SubtensorModule::get_selective_metagraph(
+                netuid,
+                SelectiveMetagraphIndex::ALL
+                    .iter()
+                    .map(|s| s.as_index())
+                    .collect()
+            )
+        );
+        assert_eq!(
+            SubtensorModule::get_selective_metagraph_v2(netuid, vec![]),
+            SubtensorModule::get_selective_metagraph(netuid, vec![])
+        );
+        assert_eq!(
+            SubtensorModule::get_selective_metagraph_v2(missing, subset.clone()),
+            None
+        );
+        assert_eq!(
+            SubtensorModule::get_selective_mechagraph_v2(missing, MechId::from(0), subset),
+            None
+        );
+    });
 }
