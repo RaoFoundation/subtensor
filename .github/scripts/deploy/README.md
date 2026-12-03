@@ -55,14 +55,16 @@ same hardened, network-disabled container CI uses:
 
 ```
 ./scripts/metadata-exporter/export.sh \
-  --wasm <path/to/subtensor.wasm> --out-dir <out-dir>
+  --wasm <path/to/subtensor.wasm> --out-dir <out-dir> \
+  --commit <release-commit>
 ```
 
 Or directly via the node CLI:
 
 ```
 SKIP_WASM_BUILD=1 cargo run --locked -p node-subtensor -- export-wasm-metadata \
-  --wasm <path/to/subtensor.wasm> --out-dir <out-dir>
+  --wasm <path/to/subtensor.wasm> --out-dir <out-dir> \
+  --commit <release-commit>
 ```
 
 Before promoting a release, `watch-mainnet-release.yml` independently

@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -70,12 +72,18 @@ def _make_metadata_manifest(
     }
 
 
+META_MANIFEST_SHA256 = hashlib.sha256(
+    json.dumps(_make_metadata_manifest()).encode()
+).hexdigest()
+
+
 def _write_expected_metadata_dir(
     directory: Path,
     *,
     v15: bytes = META_V15,
     v16: bytes = META_V16,
     manifest_mutator=None,
+    manifest_raw: bytes | None = None,
 ) -> Path:
     out = directory / "expected-metadata"
     out.mkdir(parents=True, exist_ok=True)
@@ -84,7 +92,9 @@ def _write_expected_metadata_dir(
         manifest_mutator(meta_manifest)
     (out / "metadata-v15.scale").write_bytes(v15)
     (out / "metadata-v16.scale").write_bytes(v16)
-    (out / "metadata-manifest.json").write_text(json.dumps(meta_manifest))
+    (out / "metadata-manifest.json").write_bytes(
+        manifest_raw if manifest_raw is not None else json.dumps(meta_manifest).encode()
+    )
     return out
 
 
@@ -183,7 +193,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
             self.assertEqual(result["metadata"], _make_metadata_entries())
             self.assertTrue(result["metadata_bound"])
 
-    def test_accepts_valid_archive_bound_by_expected_metadata_hashes(self) -> None:
+    def test_accepts_valid_archive_bound_by_all_three_expected_digests(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             archive = _write_archive(Path(tmp), include_metadata=True)
             result = MODULE.verify_archive(
@@ -196,9 +206,91 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     "v15": META_V15_SHA256,
                     "v16": META_V16_SHA256,
                 },
+                expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
             )
             self.assertEqual(result["metadata"], _make_metadata_entries())
             self.assertTrue(result["metadata_bound"])
+
+    def test_rejects_two_digest_hash_binding_without_manifest_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = _write_archive(Path(tmp), include_metadata=True)
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
+                    expected_metadata_hashes={
+                        "v15": META_V15_SHA256,
+                        "v16": META_V16_SHA256,
+                    },
+                )
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
+                    expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
+                )
+
+            cli = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    str(archive),
+                    "--spec",
+                    str(SPEC_VERSION),
+                    "--commit",
+                    COMMIT,
+                    "--code-hash",
+                    WASM_CODE_HASH,
+                    "--repo",
+                    REPO,
+                    "--expected-v15-sha256",
+                    META_V15_SHA256,
+                    "--expected-v16-sha256",
+                    META_V16_SHA256,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(cli.returncode, 0)
+            self.assertIn("--expected-manifest-sha256", cli.stderr)
+
+    def test_rejects_differently_formatted_manifest_json_in_directory_mode(
+        self,
+    ) -> None:
+        """Directory mode enforces raw byte equality so it matches raw SHA-256 publication."""
+        pretty_manifest = (
+            json.dumps(_make_metadata_manifest(), indent=2, sort_keys=True) + "\n"
+        ).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(
+                root,
+                include_metadata=True,
+                overrides={"metadata-manifest.json": pretty_manifest},
+            )
+            expected_dir = _write_expected_metadata_dir(root)
+            self.assertNotEqual(
+                (expected_dir / "metadata-manifest.json").read_bytes(),
+                pretty_manifest,
+            )
+            with self.assertRaisesRegex(
+                MODULE.ValidationError, "metadata-manifest.json bytes do not match"
+            ):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
+                    expected_metadata_dir=expected_dir,
+                )
 
     def test_fails_closed_when_archive_metadata_has_no_independent_binding(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -300,6 +392,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                         "v15": META_V15_SHA256,
                         "v16": META_V16_SHA256,
                     },
+                    expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
                 )
 
     def test_rejects_expected_metadata_dir_with_wrong_wasm_binding(self) -> None:
@@ -364,6 +457,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                         "v15": META_V15_SHA256,
                         "v16": META_V16_SHA256,
                     },
+                    expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
                 )
 
     def test_defer_metadata_binding_allows_candidate_lookup_and_rejects_conflict(
@@ -392,6 +486,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                         "v15": META_V15_SHA256,
                         "v16": META_V16_SHA256,
                     },
+                    expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
                     defer_metadata_binding=True,
                 )
 
@@ -406,6 +501,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_code_hash=WASM_CODE_HASH,
                     expected_repo=REPO,
                     expected_metadata_hashes={"v15": META_V15_SHA256},
+                    expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
                 )
 
     def test_rejects_missing_metadata_member_when_partially_present(self) -> None:
@@ -566,9 +662,6 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                 )
 
             good_archive = _write_archive(root, include_metadata=True)
-            manifest_sha = hashlib.sha256(
-                json.dumps(_make_metadata_manifest()).encode()
-            ).hexdigest()
             result = MODULE.verify_archive(
                 good_archive,
                 expected_spec=SPEC_VERSION,
@@ -579,7 +672,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     "v15": META_V15_SHA256,
                     "v16": META_V16_SHA256,
                 },
-                expected_metadata_manifest_sha256=manifest_sha,
+                expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
             )
             self.assertTrue(result["metadata_bound"])
             with self.assertRaises(MODULE.ValidationError):

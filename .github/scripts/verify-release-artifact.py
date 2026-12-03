@@ -103,21 +103,19 @@ def _verify_expected_metadata_dir(
     wasm_sha256: str,
     wasm_code_hash: str,
     metadata_blobs: dict[str, bytes],
-    archive_manifest: dict[str, Any],
+    archive_manifest_bytes: bytes,
 ) -> None:
     """Compare archive metadata byte-for-byte against an isolated WASM export."""
     if expected_dir.is_symlink() or not expected_dir.is_dir():
         raise ValidationError(
             "expected metadata directory must be a non-symlink directory"
         )
-    ref_manifest = _object(
-        _read_regular_file(
-            expected_dir / METADATA_MANIFEST,
-            max_size=MAX_JSON_SIZE,
-            name=f"expected {METADATA_MANIFEST}",
-        ),
-        f"expected {METADATA_MANIFEST}",
+    ref_manifest_bytes = _read_regular_file(
+        expected_dir / METADATA_MANIFEST,
+        max_size=MAX_JSON_SIZE,
+        name=f"expected {METADATA_MANIFEST}",
     )
+    ref_manifest = _object(ref_manifest_bytes, f"expected {METADATA_MANIFEST}")
     _require_equal(
         ref_manifest.get("kind"),
         "runtime-metadata-manifest",
@@ -185,11 +183,10 @@ def _verify_expected_metadata_dir(
                 f"{filename} does not match independently exported metadata for verified WASM"
             )
 
-    _require_equal(
-        archive_manifest,
-        ref_manifest,
-        "archive metadata-manifest.json vs isolated WASM export",
-    )
+    if archive_manifest_bytes != ref_manifest_bytes:
+        raise ValidationError(
+            "archive metadata-manifest.json bytes do not match isolated WASM export"
+        )
 
 
 def verify_archive(
@@ -224,8 +221,18 @@ def verify_archive(
             "defer_metadata_binding cannot be combined with expected metadata bindings"
         )
 
+    if (expected_metadata_hashes is None) != (
+        expected_metadata_manifest_sha256 is None
+    ):
+        raise ValidationError(
+            "hash-based metadata binding requires all three digests: "
+            "expected_metadata_hashes ('v15', 'v16') and expected_metadata_manifest_sha256"
+        )
+
     normalized_expected_hashes: dict[str, str] | None = None
+    normalized_expected_manifest_sha256: str | None = None
     if expected_metadata_hashes is not None:
+        assert expected_metadata_manifest_sha256 is not None
         expected_keys = {key for key, _, _ in METADATA_SPECS}
         if set(expected_metadata_hashes.keys()) != expected_keys:
             raise ValidationError(
@@ -235,9 +242,6 @@ def verify_archive(
             key: _hash(str(expected_metadata_hashes[key]), f"expected metadata {key} sha256")
             for key in sorted(expected_keys)
         }
-
-    normalized_expected_manifest_sha256: str | None = None
-    if expected_metadata_manifest_sha256 is not None:
         normalized_expected_manifest_sha256 = _hash(
             expected_metadata_manifest_sha256,
             "expected metadata manifest sha256",
@@ -479,6 +483,7 @@ def verify_archive(
         # supplied (unless explicitly deferred for candidate selection only).
         bound = False
         if expected_metadata_dir is not None:
+            assert metadata_manifest_bytes is not None
             _verify_expected_metadata_dir(
                 expected_metadata_dir,
                 expected_spec=expected_spec,
@@ -486,28 +491,29 @@ def verify_archive(
                 wasm_sha256=wasm_sha256,
                 wasm_code_hash=wasm_code_hash,
                 metadata_blobs=metadata_blobs,
-                archive_manifest=metadata_manifest,
+                archive_manifest_bytes=metadata_manifest_bytes,
             )
             bound = True
         if normalized_expected_hashes is not None:
+            assert normalized_expected_manifest_sha256 is not None
+            assert metadata_manifest_bytes is not None
             for key, _, _ in METADATA_SPECS:
                 _require_equal(
                     verified_metadata[key]["sha256"],
                     normalized_expected_hashes[key],
                     f"verified metadata {key} sha256",
                 )
-            bound = True
-        if normalized_expected_manifest_sha256 is not None:
-            assert metadata_manifest_bytes is not None
             _require_equal(
                 hashlib.sha256(metadata_manifest_bytes).hexdigest(),
                 normalized_expected_manifest_sha256,
                 "verified metadata-manifest.json sha256",
             )
+            bound = True
         if not bound and not defer_metadata_binding:
             raise ValidationError(
                 "archive contains metadata that is not bound to the verified runtime; "
-                "supply --expected-metadata-dir or --expected-v15-sha256/--expected-v16-sha256"
+                "supply --expected-metadata-dir or all three of "
+                "--expected-v15-sha256/--expected-v16-sha256/--expected-manifest-sha256"
             )
 
         result["metadata"] = verified_metadata
@@ -572,13 +578,21 @@ def main() -> int:
     arguments = parser.parse_args()
 
     expected_hashes: dict[str, str] | None = None
-    if arguments.expected_v15_sha256 is not None or arguments.expected_v16_sha256 is not None:
-        if arguments.expected_v15_sha256 is None or arguments.expected_v16_sha256 is None:
+    hash_args = (
+        arguments.expected_v15_sha256,
+        arguments.expected_v16_sha256,
+        arguments.expected_manifest_sha256,
+    )
+    if any(arg is not None for arg in hash_args):
+        if any(arg is None for arg in hash_args):
             print(
-                "invalid release artifact: --expected-v15-sha256 and --expected-v16-sha256 must be supplied together",
+                "invalid release artifact: --expected-v15-sha256, --expected-v16-sha256, "
+                "and --expected-manifest-sha256 must all be supplied together",
                 file=sys.stderr,
             )
             return 1
+        assert arguments.expected_v15_sha256 is not None
+        assert arguments.expected_v16_sha256 is not None
         expected_hashes = {
             "v15": arguments.expected_v15_sha256,
             "v16": arguments.expected_v16_sha256,
