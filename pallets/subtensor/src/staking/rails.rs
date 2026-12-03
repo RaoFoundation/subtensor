@@ -22,13 +22,21 @@ use frame_system::RawOrigin;
 use sp_runtime::traits::AccountIdConversion;
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance,
-    rails::{BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, RailsStaking, SubnetStatus},
+    rails::{BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, RailsStaking, RootClaim, SubnetStatus},
 };
 #[cfg(feature = "runtime-benchmarks")]
 use subtensor_swap_interface::SwapHandler;
 
 use super::*;
 use crate::weights::WeightInfo;
+
+impl<T: Config> Pallet<T> {
+    /// What [`RailsStaking::claim_root`] reads on top of the claim itself: the record of
+    /// what the vault claimed at the validator, before the claim and after it.
+    fn claim_mark_reads() -> Weight {
+        T::DbWeight::get().reads(2)
+    }
+}
 
 impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
     fn subnet_status(netuid: NetUid) -> SubnetStatus {
@@ -164,24 +172,38 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
     fn claim_root(
         vault: &T::AccountId,
         validator: &T::AccountId,
-    ) -> Result<Weight, (DispatchError, Weight)> {
+    ) -> Result<RootClaim, (DispatchError, Weight)> {
         let declared = Self::claim_root_weight(validator);
+        let marks = Self::claim_mark_reads();
+        // The pallet's record of the fund shares that the vault has claimed at the
+        // validator. A claim that is carried out moves it by the shares that it used up,
+        // which are more than none. A claim that is not carried out leaves it as it is.
+        let claimed = BasketClaimed::<T>::get(validator, vault);
         // The claim of the extrinsic, signed by the vault: it stakes what it realizes on
         // root at the validator, for the vault.
         match Self::claim_root_with_hotkey(
             RawOrigin::Signed(vault.clone()).into(),
             validator.clone(),
         ) {
-            Ok(post) => Ok(post.actual_weight.unwrap_or(declared)),
+            Ok(post) => Ok(RootClaim {
+                weight: post
+                    .actual_weight
+                    .map_or(declared, |used| used.saturating_add(marks)),
+                used_up: BasketClaimed::<T>::get(validator, vault) != claimed,
+            }),
             Err(failure) => Err((
                 failure.error,
-                failure.post_info.actual_weight.unwrap_or(declared),
+                failure
+                    .post_info
+                    .actual_weight
+                    .map_or(declared, |used| used.saturating_add(marks)),
             )),
         }
     }
 
     fn claim_root_weight(validator: &T::AccountId) -> Weight {
         Self::root_claim_hotkey_declared_weight_for(validator)
+            .saturating_add(Self::claim_mark_reads())
     }
 
     fn is_unused(account: &T::AccountId) -> bool {

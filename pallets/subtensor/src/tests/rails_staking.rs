@@ -3,6 +3,7 @@
 use frame_support::{assert_err, assert_noop, assert_ok, weights::Weight};
 use sp_core::{H160, U256};
 use sp_runtime::traits::{AccountIdConversion, Hash};
+use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{
     AlphaBalance, NetUid, TaoBalance, Token,
     rails::{
@@ -417,8 +418,9 @@ fn a_claim_on_root_stakes_what_the_vault_earned() {
         assert!(SubtensorModule::get_basket_owed_shares(&validator, &vault()) > 0);
 
         let declared = <Staking as RailsStaking<U256>>::claim_root_weight(&validator);
-        let used = <Staking as RailsStaking<U256>>::claim_root(&vault(), &validator).unwrap();
-        assert!(used.all_lte(declared) && !used.is_zero());
+        let claim = <Staking as RailsStaking<U256>>::claim_root(&vault(), &validator).unwrap();
+        assert!(claim.weight.all_lte(declared) && !claim.weight.is_zero());
+        assert!(claim.used_up);
         let earned = root_staked(&validator) - 2 * TAO;
         assert!(earned > 0);
         // The TAO is staked: none of it rests in the vault's balance.
@@ -430,6 +432,58 @@ fn a_claim_on_root_stakes_what_the_vault_earned() {
             &validator
         ));
         assert!(root_staked(&validator) - (2 * TAO + earned) <= 1);
+    });
+}
+
+/// The staking pallet does not carry out a claim that would pay less than its least. Such
+/// a claim uses up nothing: the vault is still owed all that it earned. A claim that the
+/// pallet carries out uses up all of it. The hub must know which: it lets no harvest
+/// stand that used up what a basket earned for less than the hub's own least.
+#[test]
+fn a_claim_says_whether_it_used_up_what_the_vault_earned() {
+    new_test_ext(1).execute_with(|| {
+        let owner_coldkey = U256::from(OWNER_COLDKEY);
+        let hotkey = U256::from(OWNER_HOTKEY);
+        let netuid = add_dynamic_network(&hotkey, &owner_coldkey);
+        remove_owner_registration_stake(netuid);
+        fund_pool(netuid);
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &owner_coldkey,
+            netuid,
+            10_000_000u64.into(),
+        );
+        SubtensorModule::set_tao_weight(u64::MAX);
+        let validator = root_validator(OWNER_HOTKEY, 0);
+        fund_vault(existential_deposit() + 2 * TAO);
+        assert_eq!(stake_root(&validator, 2 * TAO), Ok(2 * TAO));
+        let claim = || <Staking as RailsStaking<U256>>::claim_root(&vault(), &validator).unwrap();
+        let owed = || SubtensorModule::get_basket_owed_shares(&validator, &vault());
+
+        // The vault has earned nothing yet.
+        assert!(!claim().used_up);
+
+        SubtensorModule::distribute_emission(
+            netuid,
+            AlphaBalance::ZERO,
+            AlphaBalance::ZERO,
+            1_000_000u64.into(),
+            AlphaBalance::ZERO,
+        );
+        flush_baskets();
+        let earned = owed();
+        assert!(earned > 0);
+
+        // The pallet's least for a claim is above what the vault earned.
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(TAO));
+        assert!(!claim().used_up);
+        assert_eq!((owed(), root_staked(&validator)), (earned, 2 * TAO));
+
+        zero_claim_threshold();
+        assert!(claim().used_up);
+        // No more is owed than what rounding left.
+        assert!(owed() <= 1);
+        assert!(root_staked(&validator) > 2 * TAO);
     });
 }
 

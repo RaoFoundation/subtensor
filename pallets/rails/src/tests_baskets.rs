@@ -1553,9 +1553,10 @@ fn a_harvest_whose_claim_fails_changes_nothing() {
 
 /// A claim of the staking pallet uses up all that a staker earned at a validator, and
 /// pays nothing for the parts of it that are too small to sell. A small claim is mostly
-/// such parts. Anyone can send a harvest. So a harvest at a validator of the list brings
-/// at least the least for one, or it changes nothing. What the basket earned at a
-/// validator that left the list is claimed at any size: the basket earns no more there.
+/// such parts. Anyone can send a harvest. So a harvest at a validator of the list that
+/// uses up what the basket earned there brings at least the least for one, or it changes
+/// nothing. What the basket earned at a validator that left the list is claimed at any
+/// size: the basket earns no more there.
 #[test]
 fn a_harvest_brings_at_least_the_least_or_changes_nothing() {
     new_test_ext().execute_with(|| {
@@ -1584,10 +1585,24 @@ fn a_harvest_brings_at_least_the_least_or_changes_nothing() {
         assert_eq!(owed(V1), 0);
         assert_eq!(staked(), 100 * TAO + MIN_HARVEST);
 
-        // A claim that brings nothing used up nothing. It succeeds and changes nothing.
+        // A claim that the staking pallet does not carry out uses up nothing. The
+        // harvest succeeds and changes nothing.
         let before = state();
         harvest(V2);
         assert_eq!(state(), before);
+
+        // A claim can use up what the basket earned and bring nothing for it: the
+        // validator's fund holds only what no pool can buy. That is no harvest either.
+        accrue_root(BETA, V3, 5 * TAO);
+        RootClaimPaysNothing::insert(V3, ());
+        let before = state();
+        let failure = Rails::harvest_basket(RuntimeOrigin::signed(BOB), BETA, V3).unwrap_err();
+        assert_eq!(failure.error, Error::<Test>::HarvestTooSmall.into());
+        assert_eq!(owed(V3), 5 * TAO);
+        assert_eq!(state(), before);
+        RootClaimPaysNothing::remove(V3);
+        harvest(V3);
+        assert_eq!((owed(V3), staked()), (0, 105 * TAO + MIN_HARVEST));
 
         // The basket earns no more at a validator that is not in its list. What it is
         // owed there comes to its account, however little it is.

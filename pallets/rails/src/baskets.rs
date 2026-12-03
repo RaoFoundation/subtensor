@@ -41,8 +41,8 @@
 //! a part that is too small to sell: that part stays in the fund, for the validator's
 //! other stakers. A small claim is mostly such parts. A staker chooses when to claim.
 //! The holders of a basket cannot, because anyone can send a harvest. So a harvest at a
-//! validator of the list fails, and changes nothing, if its claim would bring less than
-//! [`Config::MinHarvest`].
+//! validator of the list fails, and changes nothing, if its claim would use up what the
+//! basket earned there and bring less than [`Config::MinHarvest`].
 //!
 //! ## What a basket holds
 //!
@@ -705,15 +705,15 @@ impl<T: Config> Pallet<T> {
     /// Returns that and the weight that the claim and the unstake used, or why it failed
     /// and the weight used until then. A failure changes nothing.
     ///
-    /// Without `sweep`, a claim that brings less than [`Config::MinHarvest`], and not
-    /// nothing, fails. A claim that brings nothing passes: the staking pallet does not
-    /// carry out a claim below its own least, so nothing was used up. There is one
-    /// case in which it carries out a claim of any size: while the validator's fund
-    /// holds a position that no pool can buy, to write that position off. Such a claim
-    /// brings nothing only if no part of it is large enough to sell, which is less
-    /// than 0.03 TAO in all with the pallet's floors as they ship. At a validator that
-    /// left the list the basket earns no more, so what it earned there is claimed at
-    /// any size.
+    /// Without `sweep`, a claim that used up what the basket earned at the validator
+    /// brings at least [`Config::MinHarvest`], or it fails. The staking pallet says
+    /// whether it carried the claim out (`RootClaim::used_up`): it carries none out
+    /// that would pay less than its own least, and such a claim uses up nothing and
+    /// passes. The hub does not judge by what the claim brought alone. The pallet
+    /// carries out a claim of any size while the validator's fund holds a position that
+    /// no pool can buy, to write that position off, and such a claim can use up what
+    /// the basket earned and bring nothing. At a validator that left the list the basket
+    /// earns no more, so what it earned there is claimed at any size.
     fn claim_for_basket(
         vault: &T::AccountId,
         record: &mut Basket<T::AccountId>,
@@ -723,13 +723,14 @@ impl<T: Config> Pallet<T> {
         let before = Self::basket_holdings(vault, record).assets();
         let mut used = Weight::zero();
         let after = with_storage_layer(|| {
-            match T::Staking::claim_root(vault, validator) {
-                Ok(weight) => used = weight,
+            let claim = match T::Staking::claim_root(vault, validator) {
+                Ok(claim) => claim,
                 Err((error, weight)) => {
                     used = weight;
                     return Err(error);
                 }
-            }
+            };
+            used = claim.weight;
             if sweep {
                 // The list is read here, after the claim: the claim can have added the
                 // validator to it.
@@ -741,8 +742,9 @@ impl<T: Config> Pallet<T> {
             }
             let after = Self::basket_holdings(vault, record);
             let earned = after.assets().saturating_sub(before);
+            let nothing_happened = earned == 0 && !claim.used_up;
             ensure!(
-                sweep || earned == 0 || earned >= T::MinHarvest::get().to_u64(),
+                sweep || nothing_happened || earned >= T::MinHarvest::get().to_u64(),
                 Error::<T>::HarvestTooSmall
             );
             Ok(after)

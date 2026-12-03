@@ -22,7 +22,7 @@ use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance,
     rails::{
         BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, ChainLimits, HUB_PALLET_ID, OriginChain, Payer,
-        StableAsset,
+        RootClaim, StableAsset,
     },
 };
 
@@ -233,6 +233,11 @@ pub type RootUnstakeRounding =
 /// The validators at which a claim fails.
 #[storage_alias]
 pub type RootClaimFails = StorageMap<MockStaking, Blake2_128Concat, AccountId, ()>;
+
+/// The validators at which a claim uses up what was earned and pays nothing for it: the
+/// validator's fund holds only what no pool can buy.
+#[storage_alias]
+pub type RootClaimPaysNothing = StorageMap<MockStaking, Blake2_128Concat, AccountId, ()>;
 
 /// How many hotkeys each account stakes at, for the weight of its unstakes. The mock
 /// does not keep the list itself: a test sets its length.
@@ -480,7 +485,7 @@ impl RailsStaking<AccountId> for MockStaking {
     fn claim_root(
         vault: &AccountId,
         validator: &AccountId,
-    ) -> Result<Weight, (DispatchError, Weight)> {
+    ) -> Result<RootClaim, (DispatchError, Weight)> {
         let key = (vault.clone(), validator.clone());
         // A claim that fails has done a part of its work by then, and undone none of it:
         // the hub must roll it back.
@@ -488,8 +493,13 @@ impl RailsStaking<AccountId> for MockStaking {
         if RootClaimFails::contains_key(validator) {
             return Err((CLAIM_FAILS, Weight::from_parts(CLAIM_WEIGHT / 2, 0)));
         }
-        RootStaked::mutate(key, |stake| *stake += earned);
-        Ok(Self::claim_root_weight(validator))
+        if !RootClaimPaysNothing::contains_key(validator) {
+            RootStaked::mutate(key, |stake| *stake += earned);
+        }
+        Ok(RootClaim {
+            weight: Self::claim_root_weight(validator),
+            used_up: earned != 0,
+        })
     }
 
     fn claim_root_weight(_validator: &AccountId) -> Weight {

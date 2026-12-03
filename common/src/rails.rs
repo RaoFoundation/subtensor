@@ -292,6 +292,18 @@ pub enum SubnetStatus {
     Absent,
 }
 
+/// What a claim on root did ([`RailsStaking::claim_root`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootClaim {
+    /// The weight that the claim used.
+    pub weight: Weight,
+    /// Whether the claim used up what the vault had earned at the validator. A claim that
+    /// the staking pallet carries out uses up all of it, also the parts that it does not
+    /// pay for because they are too small to sell. A claim that the pallet does not carry
+    /// out, because it would pay less than the pallet's least, uses up nothing.
+    pub used_up: bool,
+}
+
 /// What the hub of the rails needs from staking. The subtensor pallet implements it; the hub
 /// does not depend on that pallet.
 pub trait RailsStaking<AccountId> {
@@ -400,13 +412,12 @@ pub trait RailsStaking<AccountId> {
     ) -> Result<TaoBalance, DispatchError>;
 
     /// Claims what `vault` has earned on root at `validator`: its part of the validator's
-    /// basket is sold for TAO, and the TAO is staked on root at `validator`. Returns the
-    /// weight that the claim used, or why it failed and the weight that it used until
-    /// then.
+    /// basket is sold for TAO, and the TAO is staked on root at `validator`. Returns what
+    /// the claim did, or why it failed and the weight that it used until then.
     fn claim_root(
         vault: &AccountId,
         validator: &AccountId,
-    ) -> Result<Weight, (DispatchError, Weight)>;
+    ) -> Result<RootClaim, (DispatchError, Weight)>;
 
     /// At least the weight of [`RailsStaking::claim_root`] at `validator` now.
     fn claim_root_weight(validator: &AccountId) -> Weight;

@@ -350,7 +350,7 @@ pub mod pallet {
         /// validator, and pays nothing for the parts of it that are too small to sell:
         /// those stay in the validator's fund, for its other stakers. The smaller the
         /// claim, the larger that part. Anyone can send a harvest, so the hub takes
-        /// none that brings less than this.
+        /// none that uses up what a basket earned and brings less than this.
         #[pallet::constant]
         type MinHarvest: Get<TaoBalance>;
 
@@ -865,8 +865,8 @@ pub mod pallet {
         /// The account of a basket with this number stakes somewhere already: someone
         /// sent stake to it. The basket opens under another number.
         BasketAccountInUse,
-        /// The claim would bring the basket less than the least for a harvest. Too much
-        /// of what the basket earned at the validator would stay with the validator's
+        /// The claim would use up what the basket earned at the validator and bring less
+        /// than the least for a harvest. Too much of it would stay with the validator's
         /// other stakers. The harvest waits until the basket has earned more there.
         HarvestTooSmall,
     }
@@ -1706,8 +1706,9 @@ pub mod pallet {
         ///
         /// At a validator of the basket's list, a claim that would bring less than
         /// [`Config::MinHarvest`] fails with [`Error::HarvestTooSmall`] and changes
-        /// nothing. A claim that brings nothing succeeds: the staking pallet does not
-        /// carry out a claim below its own least.
+        /// nothing. A claim that the staking pallet does not carry out, because it is
+        /// below the pallet's own least, uses up nothing: the harvest succeeds and
+        /// brings nothing.
         #[pallet::call_index(26)]
         #[pallet::weight(
             <T as Config>::WeightInfo::harvest_basket()
