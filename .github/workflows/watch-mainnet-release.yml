@@ -437,14 +437,14 @@ jobs:
               --expected-manifest-sha256 "$EXPECTED_MANIFEST_SHA"
             )
           fi
+          rm -rf wasm
           python3 .github/scripts/verify-release-artifact.py artifact.zip \
             --spec "$spec" \
             --commit "${{ needs.check.outputs.sha }}" \
             --code-hash "${{ needs.check.outputs.code_hash }}" \
             --repo "$GITHUB_REPOSITORY" \
+            --extract-verified-dir wasm \
             "${verify_args[@]}"
-          mkdir -p wasm
-          unzip -o artifact.zip -d wasm
           ls -la wasm
 
       # The network-branch-mirrors ruleset admits only deploy keys, so the

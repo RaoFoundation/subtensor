@@ -754,6 +754,97 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                         expected_metadata_dir=expected_dir,
                     )
 
+    def test_rejects_normalized_zip_collisions_and_unexpected_members(self) -> None:
+        for bad_name in ("./metadata-v15.scale", "./subtensor.wasm", "extra.txt"):
+            with self.subTest(bad_name=bad_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = _write_archive(
+                    root,
+                    include_metadata=True,
+                    overrides={bad_name: b"attacker-overwrite"},
+                )
+                expected_dir = _write_expected_metadata_dir(root)
+                with self.assertRaises(MODULE.ValidationError):
+                    MODULE.verify_archive(
+                        archive,
+                        expected_spec=SPEC_VERSION,
+                        expected_commit=COMMIT,
+                        expected_code_hash=WASM_CODE_HASH,
+                        expected_repo=REPO,
+                        expected_metadata_dir=expected_dir,
+                    )
+
+    def test_extract_verified_dir_writes_only_validated_bytes_into_fresh_dir(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(root, include_metadata=True)
+            out_dir = root / "verified-out"
+            MODULE.verify_archive(
+                archive,
+                expected_spec=SPEC_VERSION,
+                expected_commit=COMMIT,
+                expected_code_hash=WASM_CODE_HASH,
+                expected_repo=REPO,
+                expected_metadata_hashes={
+                    "v15": META_V15_SHA256,
+                    "v16": META_V16_SHA256,
+                },
+                expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
+                extract_verified_dir=out_dir,
+            )
+            self.assertEqual(
+                sorted(p.name for p in out_dir.iterdir()),
+                [
+                    "metadata-manifest.json",
+                    "metadata-v15.scale",
+                    "metadata-v16.scale",
+                    "pending-release.json",
+                    "proxy_proxy_blob.hex",
+                    "subtensor-digest.json",
+                    "subtensor.wasm",
+                    "upgrade-manifest.json",
+                ],
+            )
+            self.assertEqual((out_dir / "subtensor.wasm").read_bytes(), WASM)
+            self.assertEqual((out_dir / "metadata-v15.scale").read_bytes(), META_V15)
+            self.assertEqual((out_dir / "metadata-v16.scale").read_bytes(), META_V16)
+
+            # Must refuse an already-existing output directory.
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
+                    expected_metadata_hashes={
+                        "v15": META_V15_SHA256,
+                        "v16": META_V16_SHA256,
+                    },
+                    expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
+                    extract_verified_dir=out_dir,
+                )
+
+            # Must write nothing when verification fails.
+            failed_dir = root / "failed-out"
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash="0x" + "0" * 64,
+                    expected_repo=REPO,
+                    expected_metadata_hashes={
+                        "v15": META_V15_SHA256,
+                        "v16": META_V16_SHA256,
+                    },
+                    expected_metadata_manifest_sha256=META_MANIFEST_SHA256,
+                    extract_verified_dir=failed_dir,
+                )
+            self.assertFalse(failed_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

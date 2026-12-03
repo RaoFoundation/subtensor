@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import re
+import stat
 import sys
 import zipfile
 from pathlib import Path
@@ -202,6 +203,7 @@ def verify_archive(
     expected_metadata_manifest_sha256: str | None = None,
     defer_metadata_binding: bool = False,
     extract_verified_wasm: Path | None = None,
+    extract_verified_dir: Path | None = None,
 ) -> dict[str, object]:
     """Validate an Actions artifact zip and return its verified identity."""
     if expected_spec < 0:
@@ -263,6 +265,7 @@ def verify_archive(
     metadata_manifest: dict[str, Any] | None = None
     metadata_manifest_bytes: bytes | None = None
     metadata_blobs: dict[str, bytes] = {}
+    verified_files: dict[str, bytes] = {}
     with artifact:
         files: dict[str, zipfile.ZipInfo] = {}
         total_size = 0
@@ -270,12 +273,16 @@ def verify_archive(
             if member.is_dir():
                 continue
             name = member.filename
-            parts = Path(name).parts
+            mode = member.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                raise ValidationError(f"artifact contains symlink member {name!r}")
             if (
-                name.startswith(("/", "\\"))
+                not name
+                or "/" in name
                 or "\\" in name
-                or ".." in parts
-                or len(parts) != 1
+                or "\x00" in name
+                or name in {".", ".."}
+                or Path(name).name != name
             ):
                 raise ValidationError(f"artifact contains unsafe member {name!r}")
             if name in files:
@@ -304,15 +311,23 @@ def verify_archive(
         call_data_info = files["proxy_proxy_blob.hex"]
         if not 0 < call_data_info.file_size <= MAX_CALL_DATA_SIZE:
             raise ValidationError("proxy_proxy_blob.hex has an invalid size")
+        call_data_bytes = artifact.read(call_data_info)
 
-        pending = _object(
-            artifact.read(files["pending-release.json"]), "pending-release.json"
-        )
-        digest = _object(
-            artifact.read(files["subtensor-digest.json"]), "subtensor-digest.json"
-        )
-        manifest = _object(
-            artifact.read(files["upgrade-manifest.json"]), "upgrade-manifest.json"
+        pending_bytes = artifact.read(files["pending-release.json"])
+        pending = _object(pending_bytes, "pending-release.json")
+        digest_bytes = artifact.read(files["subtensor-digest.json"])
+        digest = _object(digest_bytes, "subtensor-digest.json")
+        manifest_bytes = artifact.read(files["upgrade-manifest.json"])
+        manifest = _object(manifest_bytes, "upgrade-manifest.json")
+
+        verified_files.update(
+            {
+                "subtensor.wasm": wasm,
+                "subtensor-digest.json": digest_bytes,
+                "proxy_proxy_blob.hex": call_data_bytes,
+                "pending-release.json": pending_bytes,
+                "upgrade-manifest.json": manifest_bytes,
+            }
         )
 
         metadata_members = {
@@ -329,6 +344,12 @@ def verify_archive(
             or "metadata" in manifest
             or has_metadata_assets
         )
+        allowed_members = required | (metadata_members if has_metadata else set())
+        unexpected = sorted(files.keys() - allowed_members)
+        if unexpected:
+            raise ValidationError(
+                f"artifact contains unexpected member(s): {', '.join(unexpected)}"
+            )
         if has_metadata:
             missing_meta = sorted(metadata_members - files.keys())
             if missing_meta:
@@ -337,11 +358,14 @@ def verify_archive(
                 )
             metadata_manifest_bytes = artifact.read(files[METADATA_MANIFEST])
             metadata_manifest = _object(metadata_manifest_bytes, METADATA_MANIFEST)
+            verified_files[METADATA_MANIFEST] = metadata_manifest_bytes
             for _, _, filename in METADATA_SPECS:
                 info = files[filename]
                 if not 0 < info.file_size <= MAX_METADATA_SIZE:
                     raise ValidationError(f"{filename} has an invalid size")
-                metadata_blobs[filename] = artifact.read(info)
+                blob = artifact.read(info)
+                metadata_blobs[filename] = blob
+                verified_files[filename] = blob
 
     _require_equal(
         pending.get("expected_spec_version"),
@@ -525,6 +549,15 @@ def verify_archive(
         extract_verified_wasm.parent.mkdir(parents=True, exist_ok=True)
         extract_verified_wasm.write_bytes(wasm)
 
+    if extract_verified_dir is not None:
+        if extract_verified_dir.is_symlink() or extract_verified_dir.exists():
+            raise ValidationError(
+                "extract_verified_dir must be a fresh path that does not already exist"
+            )
+        extract_verified_dir.mkdir(parents=True, exist_ok=False)
+        for filename, payload in sorted(verified_files.items()):
+            (extract_verified_dir / filename).write_bytes(payload)
+
     return result
 
 
@@ -575,6 +608,15 @@ def main() -> int:
         default=None,
         help="Write the verified subtensor.wasm bytes to this path after validation succeeds.",
     )
+    parser.add_argument(
+        "--extract-verified-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Create this fresh directory and write only the exact validated archive "
+            "members from memory after validation succeeds."
+        ),
+    )
     arguments = parser.parse_args()
 
     expected_hashes: dict[str, str] | None = None
@@ -611,6 +653,7 @@ def main() -> int:
             expected_metadata_manifest_sha256=arguments.expected_manifest_sha256,
             defer_metadata_binding=arguments.defer_metadata_binding,
             extract_verified_wasm=arguments.extract_verified_wasm,
+            extract_verified_dir=arguments.extract_verified_dir,
         )
     except ValidationError as error:
         print(f"invalid release artifact: {error}", file=sys.stderr)
