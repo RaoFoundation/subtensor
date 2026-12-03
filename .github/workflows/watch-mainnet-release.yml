@@ -480,6 +480,14 @@ jobs:
               echo "finalized=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            if [ "$HAS_METADATA" != "true" ]; then
+              release_id=$(jq -er '.id' <<<"$release_json")
+              stale_meta=$(gh api --paginate \
+                "repos/$GITHUB_REPOSITORY/releases/${release_id}/assets?per_page=100" \
+                | jq -sr '[.[][].name | select(. == "metadata-v15.scale" or . == "metadata-v16.scale" or . == "metadata-manifest.json")] | join(", ")')
+              [ -z "$stale_meta" ] \
+                || { echo "pre-release $tag already carries unverified metadata asset(s): $stale_meta; refusing legacy promotion"; exit 1; }
+            fi
           else
             # Create only a pre-release here. If a later asset upload fails,
             # the next watcher run can safely resume instead of finding an
