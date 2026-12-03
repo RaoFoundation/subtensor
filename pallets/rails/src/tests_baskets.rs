@@ -934,6 +934,70 @@ fn what_is_at_a_validator_that_a_new_list_leaves_out_comes_to_the_basket() {
     });
 }
 
+/// The account of a basket stakes at 64 hotkeys at most, with those of validators that
+/// left and still owe it a rest. That bounds what its unstakes read. A list that names a
+/// validator more than the account has room for does not come into force: the rebalance
+/// fails as a whole, and the basket goes on with the list that it has.
+#[test]
+fn a_list_that_the_basket_account_has_no_room_for_does_not_come_into_force() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        let minted = buy(100 * TAO);
+        // The account's list is full: the four validators, and sixty that left.
+        StakingHotkeys::insert(Rails::basket_account(BETA), MOST_STAKING_HOTKEYS as u32);
+
+        let with_a_fifth = list(vec![
+            constituent(V1, 40, 60, 1_000),
+            constituent(V2, 30, 50, 1_000),
+            constituent(V3, 20, 40, 1_000),
+            constituent(V4, 0, 30, 1_000),
+            constituent(V5, 10, 30, 1_000),
+        ]);
+        assert_ok!(Rails::set_basket_weights(
+            RuntimeOrigin::root(),
+            BETA,
+            with_a_fifth.clone()
+        ));
+        pass_blocks(BASKET_WEIGHT_DELAY);
+        assert_noop!(
+            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
+            TOO_MANY
+        );
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators, weights());
+        assert_eq!(
+            PendingBasketWeights::<Test>::get(BETA).unwrap().validators,
+            with_a_fifth
+        );
+        // The basket trades as before.
+        assert_eq!(
+            sell(minted / 4, Destination::NativeTao { to: BOB }),
+            minted / 4
+        );
+        assert_eq!(buy(10 * TAO), 10 * TAO);
+
+        // The admin sets weights among the validators that the account stakes at, and
+        // they come into force.
+        let among_the_four = list(vec![
+            constituent(V1, 30, 60, 1_000),
+            constituent(V2, 30, 50, 1_000),
+            constituent(V3, 30, 40, 1_000),
+            constituent(V4, 10, 30, 1_000),
+        ]);
+        assert_ok!(Rails::set_basket_weights(
+            RuntimeOrigin::root(),
+            BETA,
+            among_the_four.clone()
+        ));
+        pass_blocks(BASKET_WEIGHT_DELAY);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        assert_eq!(
+            Baskets::<Test>::get(BETA).unwrap().validators,
+            among_the_four
+        );
+        assert_invariants();
+    });
+}
+
 // ---------------------------------------------------------------- refunds
 
 #[test]
@@ -1660,6 +1724,14 @@ fn the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys() {
             .get_dispatch_info()
             .call_weight;
         assert_eq!(declared, rebalance);
+        // The staking pallet lets the list of a basket's account grow no further than its
+        // cap, so no walk is declared for a longer one.
+        StakingHotkeys::insert(Rails::basket_account(BETA), 60);
+        assert_eq!(
+            Rails::rebalance_weight(BETA),
+            benchmark + leg * 16 + walk(MOST_STAKING_HOTKEYS) * 44
+        );
+        StakingHotkeys::insert(Rails::basket_account(BETA), 13);
 
         // A harvest declares what the hub does around the claim, the claim, and what
         // follows the claim at a validator that is not in the list: one unstake. Calls

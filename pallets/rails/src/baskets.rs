@@ -87,7 +87,7 @@ use sp_core::Get;
 use sp_runtime::{DispatchError, DispatchResult, Permill, traits::AccountIdConversion};
 use subtensor_runtime_common::{
     TaoBalance, Token,
-    rails::{BasketId, BridgeId},
+    rails::{BASKET_ACCOUNT_TAG, BasketId, BridgeId},
 };
 
 use crate::{
@@ -332,7 +332,7 @@ impl<T: Config> Pallet<T> {
     /// The account that stakes for the basket `basket`. It has no key. Staking keeps the
     /// existential deposit in it: its first stake uses that much less than it was given.
     pub fn basket_account(basket: BasketId) -> T::AccountId {
-        <T as Config>::PalletId::get().into_sub_account_truncating((*b"bkt/", basket))
+        <T as Config>::PalletId::get().into_sub_account_truncating((BASKET_ACCOUNT_TAG, basket))
     }
 
     /// What `basket` holds now: the stake at the validators of its list, and what is
@@ -652,6 +652,8 @@ impl<T: Config> Pallet<T> {
     /// - The most stakes and unstakes beyond those moves ([`MAX_REBALANCE_LEGS`]).
     /// - What each unstake reads of the list of hotkeys that the basket's account stakes
     ///   at, for the list as it is and what the hub can add to it before that unstake.
+    ///   The staking pallet lets the list grow no further than its cap, so this is never
+    ///   more than [`MAX_REBALANCE_UNSTAKES`] walks of the longest list.
     pub fn rebalance_weight(basket: BasketId) -> Weight {
         let walk =
             T::Staking::unstake_walk_weight(&Self::basket_account(basket), REBALANCE_LIST_GROWTH);
@@ -668,7 +670,8 @@ impl<T: Config> Pallet<T> {
     /// not in the basket's list, whatever ran before it: it unstakes what the basket has
     /// there. A harvest declares this. A call in a batch is weighed before the batch
     /// runs, and the calls before it can make the list of the account's hotkeys longer:
-    /// so this counts the longest list that an account can have.
+    /// so this counts the longest list that the account of a basket can come to have
+    /// ([`RailsStaking::unstake_walk_bound`]).
     pub fn sweep_weight_bound() -> Weight {
         T::Staking::root_leg_weight()
             .saturating_add(T::Staking::unstake_walk_bound().saturating_mul(WALKS_PER_ROOT_UNSTAKE))

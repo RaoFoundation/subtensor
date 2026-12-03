@@ -20,7 +20,10 @@ use sp_runtime::{
 };
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance, TusdBalance,
-    rails::{BridgedPayment, ChainLimits, HUB_PALLET_ID, OriginChain, Payer, StableAsset},
+    rails::{
+        BASKET_MAX_STAKING_HOTKEYS, BridgedPayment, ChainLimits, HUB_PALLET_ID, OriginChain, Payer,
+        StableAsset,
+    },
 };
 
 use crate::{EnsureGuardian, RailsStaking, SubnetStatus};
@@ -83,13 +86,16 @@ pub const NOT_LIVE: DispatchError = DispatchError::Unavailable;
 pub const NO_SERVICE: DispatchError = DispatchError::CannotLookup;
 /// What it answers for a stake or an unstake on root of less than the least.
 pub const TOO_LITTLE: DispatchError = DispatchError::Exhausted;
+/// Why the mock refuses a stake at one hotkey more than the account of a basket may have.
+pub const TOO_MANY: DispatchError = DispatchError::TooManyConsumers;
 /// Why a claim on root fails in the mock.
 pub const CLAIM_FAILS: DispatchError = DispatchError::Corruption;
 /// The weights that the mock staking reports, in units of execution time.
 pub const CLAIM_WEIGHT: u64 = 2_000;
 pub const WALK_WEIGHT_PER_HOTKEY: u64 = 1_000;
-/// The most hotkeys that an account stakes at, as the staking pallet has it.
-pub const MOST_STAKING_HOTKEYS: u64 = 256;
+/// The most hotkeys that the account of a basket comes to stake at, as the staking pallet
+/// has it.
+pub const MOST_STAKING_HOTKEYS: u64 = BASKET_MAX_STAKING_HOTKEYS as u64;
 pub const ROOT_LEG_WEIGHT: u64 = 3_000;
 
 /// The bridge to Base: Hyperlane domain 8453, with the portal below.
@@ -427,9 +433,17 @@ impl RailsStaking<AccountId> for MockStaking {
         if u64::from(tao) < MIN_ROOT_STAKE {
             return Err(TOO_LITTLE);
         }
+        // The staking pallet lets the list of a basket's account grow no further than its
+        // cap. The mock keeps only the length that a test set.
+        let position = (vault.clone(), validator.clone());
+        if RootStaked::get(&position) == 0
+            && u64::from(StakingHotkeys::get(vault)) >= MOST_STAKING_HOTKEYS
+        {
+            return Err(TOO_MANY);
+        }
         let tao = Self::pay_in_to(vault, &ROOT_POOL, tao)?;
         let staked = u64::from(tao) - Permill::from_parts(RootStakeLoss::get()) * u64::from(tao);
-        RootStaked::mutate((vault.clone(), validator.clone()), |stake| *stake += staked);
+        RootStaked::mutate(position, |stake| *stake += staked);
         Ok(staked.into())
     }
 
@@ -488,10 +502,11 @@ impl RailsStaking<AccountId> for MockStaking {
     }
 
     fn unstake_walk_weight(vault: &AccountId, more: u32) -> Weight {
-        Weight::from_parts(
-            WALK_WEIGHT_PER_HOTKEY * u64::from(StakingHotkeys::get(vault) + more),
-            0,
-        )
+        let entries = u64::from(StakingHotkeys::get(vault));
+        let grown = (entries + u64::from(more))
+            .min(MOST_STAKING_HOTKEYS)
+            .max(entries);
+        Weight::from_parts(WALK_WEIGHT_PER_HOTKEY * grown, 0)
     }
 
     fn root_leg_weight() -> Weight {
