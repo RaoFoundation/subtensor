@@ -420,16 +420,10 @@ fn ensure_mech_weight_delegates_satisfy(
     floor: pallet_hashed_accounts::SecurityFloor,
     error: DispatchError,
 ) -> DispatchResult {
-    let max_mechs =
-        usize::from(pallet_subtensor::subnets::mechanism::MAX_MECHANISM_COUNT_PER_SUBNET);
     for netuid in pallet_subtensor::Pallet::<Runtime>::get_all_subnet_netuids() {
-        for (seen, mecid) in
-            pallet_subtensor::MechWeightDelegateTargets::<Runtime>::iter_key_prefix((
-                netuid, account,
-            ))
-            .enumerate()
-        {
-            ensure!(seen < max_mechs, error);
+        for mecid in pallet_subtensor::MechWeightDelegateTargets::<Runtime>::iter_key_prefix((
+            netuid, account,
+        )) {
             let index =
                 pallet_subtensor::Pallet::<Runtime>::get_mechanism_storage_index(netuid, mecid);
             if let Some(delegate) =
@@ -689,7 +683,6 @@ fn registration_extrinsic_length_context_restores_nested_and_finished_scopes() {
 
 impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
     fn register_extra_weight() -> Weight {
-        use codec::MaxEncodedLen;
         // Account for storage probes added to `prepare_hashed_alias` and
         // `ensure_mech_weight_delegates_satisfy` after the reference registration
         // benchmarks were captured:
@@ -698,34 +691,12 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
         //   `Owner`, `HotkeySwapBasketCredits`),
         // - per active subnet: `NetworksAdded` (2r across both scans),
         //   `ColdkeyGammaHotkeys` (1r), `GammaBalances` take+credit (2r, 2w),
-        //   `MechWeightDelegateTargets` prefix terminator (1r),
-        // - per indexed mechanism up to `MAX_MECHANISM_COUNT_PER_SUBNET` (16):
-        //   `MechWeightDelegateTargets` entry (1r), `MechWeightDelegate` (1r),
-        //   and `HashedAccounts::authority_meets` (3 identity-map reads across
-        //   `Accounts`, `MlDsaAccounts`, and `DerivedAuthorities`).
+        //   `MechWeightDelegateTargets` (1r), and `MechWeightDelegate` (2r).
         let subnets =
             u64::from(pallet_subtensor::TotalNetworks::<Runtime>::get()).saturating_add(1);
-        let max_mechs =
-            u64::from(pallet_subtensor::subnets::mechanism::MAX_MECHANISM_COUNT_PER_SUBNET);
-        let reads_per_subnet = 6u64.saturating_add(5u64.saturating_mul(max_mechs));
-        let reads = 6u64.saturating_add(reads_per_subnet.saturating_mul(subnets));
+        let reads = 6u64.saturating_add(8u64.saturating_mul(subnets));
         let writes = 2u64.saturating_mul(subnets);
-        let per_delegate_proof =
-            160u64
-                .saturating_add(180)
-                .saturating_add(
-                    112u64.saturating_add(
-                        pallet_hashed_accounts::AccountRecord::max_encoded_len() as u64
-                    ),
-                )
-                .saturating_add(112u64.saturating_add(
-                    pallet_hashed_accounts::MlDsaAccountRecord::max_encoded_len() as u64,
-                ))
-                .saturating_add(112u64.saturating_add(
-                    pallet_hashed_accounts::DerivedAuthorityRecord::max_encoded_len() as u64,
-                ));
-        let proof_per_subnet = 600u64.saturating_add(per_delegate_proof.saturating_mul(max_mechs));
-        let proof_size = 4_096u64.saturating_add(proof_per_subnet.saturating_mul(subnets));
+        let proof_size = 4_096u64.saturating_add(600u64.saturating_mul(subnets));
         <Runtime as frame_system::Config>::DbWeight::get()
             .reads_writes(reads, writes)
             .add_proof_size(proof_size)
@@ -1454,41 +1425,31 @@ fn setup_pq_registration_benchmark(account: &AccountId) -> DispatchResult {
     }
     approvals.highest_nonce = Some(7);
     pallet_limit_orders::ApprovedOrders::<Runtime>::insert(account, approvals);
+    pallet_subtensor::MechWeightDelegateTargets::<Runtime>::insert(
+        (
+            subtensor_runtime_common::NetUid::ROOT,
+            account,
+            subtensor_runtime_common::MechId::MAIN,
+        ),
+        (),
+    );
+    let root_index = pallet_subtensor::Pallet::<Runtime>::get_mechanism_storage_index(
+        subtensor_runtime_common::NetUid::ROOT,
+        subtensor_runtime_common::MechId::MAIN,
+    );
+    pallet_subtensor::MechWeightDelegate::<Runtime>::insert((root_index, account), &owner);
     Ok(())
 }
 
 /// Registration probes every subnet for a gamma deposit at the account's old
-/// alias backing account, moves its gamma balance on each, and verifies every
-/// indexed mechanism weight delegate up to `MAX_MECHANISM_COUNT_PER_SUBNET`.
+/// alias backing account and moves its gamma balance on each: root and as many
+/// more as `SubnetLimit` admits.
 #[cfg(feature = "runtime-benchmarks")]
 fn setup_alias_gamma_benchmark(account: &AccountId) -> AccountId {
     use pallet_evm::AddressMapping;
-    use pallet_hashed_accounts::{
-        DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor, DerivedSignatories,
-    };
     let alias = sp_core::H160::from(crate::HashedAccounts::evm_alias(account));
     let backing =
         pallet_evm::HashedAddressMapping::<sp_runtime::traits::BlakeTwo256>::into_account_id(alias);
-    // Build a maximal-size DerivedAuthorityRecord so each distinct delegate
-    // triggers worst-case three-map identity lookups (Accounts miss,
-    // MlDsaAccounts miss, DerivedAuthorities hit) and proof sizes.
-    let mut members = Vec::with_capacity(100);
-    for i in 0u32..100 {
-        members.push(AccountId::new(sp_io::hashing::blake2_256(
-            &(b"pq/benchmark/mech-delegate-member", account, i).encode(),
-        )));
-    }
-    members.sort();
-    let signatories = DerivedSignatories::truncate_from(members);
-    let record = DerivedAuthorityRecord {
-        descriptor: DerivedDescriptor::Multisig {
-            threshold: 100,
-            signatories: signatories.clone(),
-        },
-        pq_dependencies: signatories,
-        depth: 15,
-        nodes: 1023,
-    };
     for netuid in 0..=pallet_subtensor::SubnetLimit::<Runtime>::get() {
         let netuid = subtensor_runtime_common::NetUid::from(netuid);
         pallet_subtensor::NetworksAdded::<Runtime>::insert(netuid, true);
@@ -1497,20 +1458,6 @@ fn setup_alias_gamma_benchmark(account: &AccountId) -> AccountId {
             &backing,
             subtensor_runtime_common::GammaBalance::from(1),
         );
-        for mecid in 0..pallet_subtensor::subnets::mechanism::MAX_MECHANISM_COUNT_PER_SUBNET {
-            let mecid = subtensor_runtime_common::MechId::from(mecid);
-            let delegate = AccountId::new(sp_io::hashing::blake2_256(
-                &(b"pq/benchmark/mech-delegate", account, netuid, mecid).encode(),
-            ));
-            DerivedAuthorities::<Runtime>::insert(&delegate, record.clone());
-            pallet_subtensor::MechWeightDelegateTargets::<Runtime>::insert(
-                (netuid, account, mecid),
-                (),
-            );
-            let index =
-                pallet_subtensor::Pallet::<Runtime>::get_mechanism_storage_index(netuid, mecid);
-            pallet_subtensor::MechWeightDelegate::<Runtime>::insert((index, account), &delegate);
-        }
     }
     backing
 }
