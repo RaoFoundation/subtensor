@@ -213,3 +213,4 @@ class Rails:
     LimitPeriod = Item('Rails', 'LimitPeriod')
     BasketPeriod = Item('Rails', 'BasketPeriod')
     BasketWeightDelay = Item('Rails', 'BasketWeightDelay')
+    MinHarvest = Item('Rails', 'MinHarvest')

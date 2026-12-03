@@ -178,6 +178,7 @@
     "GatewayNotFunded",
     "GenerationExhausted",
     "GrandpaChangeDelayMustBeZero",
+    "HarvestTooSmall",
     "HotKeyAccountNotExists",
     "HotKeyAlreadyDelegate",
     "HotKeyAlreadyRegisteredInSubNet",

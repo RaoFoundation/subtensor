@@ -556,4 +556,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (36, 45): ErrorInfo('Rails', 'RebalanceSlippage', 'The rebalance would lose more of what it moves than the limit.'),
     (36, 46): ErrorInfo('Rails', 'BasketImpaired', "The validators of the basket hold less for it than the hub left there: something outside moved the stake, as a validator that swaps its hotkey does. The basket takes no order, harvest or rebalance until the admin's weights list the validators that hold the stake and a rebalance puts them in force."),
     (36, 47): ErrorInfo('Rails', 'BasketAccountInUse', 'The account of a basket with this number stakes somewhere already: someone sent stake to it. The basket opens under another number.'),
+    (36, 48): ErrorInfo('Rails', 'HarvestTooSmall', "The claim would bring the basket less than the least for a harvest. Too much of what the basket earned at the validator would stay with the validator's other stakers. The harvest waits until the basket has earned more there."),
 }
