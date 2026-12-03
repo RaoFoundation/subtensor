@@ -854,3 +854,180 @@ fn fixed_pq_zero_tao_real_pays_fee_and_registered_hotkey_still_admit() {
         assert!(hotkey.sign(serve).check(&ChainContext::default()).is_ok());
     });
 }
+
+#[test]
+fn drained_fixed_pq_with_nonce_retention_still_enforces_fee_free_guards() {
+    ext().execute_with(|| {
+        setup();
+        let wallet = Wallet::new(116);
+        let sink = AccountId::new([117; 32]);
+        fund(&wallet.account);
+        // Drain the account completely; its nonce-retention `sufficients` ref remains > 0.
+        assert_ok!(
+            Executive::apply_extrinsic(wallet.sign(RuntimeCall::Balances(
+                BalancesCall::transfer_all {
+                    dest: sink.into(),
+                    keep_alive: false,
+                },
+            )))
+            .unwrap()
+        );
+        assert_eq!(Balances::free_balance(&wallet.account), TaoBalance::new(0));
+        assert!(System::account(&wallet.account).sufficients > 0);
+        assert_eq!(System::account_nonce(&wallet.account), 1);
+
+        let forge_for = |call: RuntimeCall| {
+            let mut tx = wallet.sign(call);
+            let UncheckedExtrinsic::Legacy(ref mut legacy) = tx;
+            let Preamble::Signed(Address::Raw(raw), _, _) = &mut legacy.0.preamble else {
+                panic!("raw fixed ML-DSA signer");
+            };
+            raw[100] ^= 0xff;
+            *raw.last_mut().unwrap() ^= 0xff;
+            tx
+        };
+
+        // Empty batch (`Pays::No`) must be rejected BEFORE PQ verification even with sufficients > 0.
+        let empty_batch = RuntimeCall::Utility(pallet_utility::Call::batch { calls: vec![] });
+        assert_eq!(
+            forge_for(empty_batch).check(&ChainContext::default()).err(),
+            Some(InvalidTransaction::Payment.into())
+        );
+
+        // Unguarded inherent (`Pays::No`) must be rejected BEFORE PQ verification.
+        let inherent_call = RuntimeCall::Timestamp(pallet_timestamp::Call::set { now: 1 });
+        assert_eq!(
+            forge_for(inherent_call)
+                .check(&ChainContext::default())
+                .err(),
+            Some(InvalidTransaction::Payment.into())
+        );
+
+        // Unauthorized `set_weights` (`Pays::No`) must be rejected BEFORE PQ verification.
+        let unbacked_set_weights =
+            RuntimeCall::SubtensorModule(pallet_subtensor::Call::set_weights {
+                netuid: NetUid::from(1),
+                dests: vec![0],
+                weights: vec![1],
+                version_key: 0,
+            });
+        assert!(matches!(
+            forge_for(unbacked_set_weights)
+                .check(&ChainContext::default())
+                .err(),
+            Some(
+                sp_runtime::transaction_validity::TransactionValidityError::Invalid(
+                    InvalidTransaction::Custom(_) | InvalidTransaction::Payment
+                )
+            )
+        ));
+
+        // Non-sudo caller submitting `Sudo::sudo` (`Pays::No`) must fail with BadSigner before BadProof.
+        let bad_sudo = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(call()),
+        });
+        assert_eq!(
+            forge_for(bad_sudo).check(&ChainContext::default()).err(),
+            Some(InvalidTransaction::BadSigner.into())
+        );
+    });
+}
+
+#[test]
+fn fixed_pq_alpha_fallback_checks_usable_alpha_affordability_before_verification() {
+    ext().execute_with(|| {
+        setup();
+        let wallet = Wallet::new(118);
+        let hotkey = AccountId::new([119; 32]);
+        let other_hotkey = AccountId::new([120; 32]);
+        let netuid = NetUid::from(9);
+        SubtensorModule::init_new_network(netuid, 100);
+        pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
+        pallet_subtensor::SubnetTAO::<Runtime>::insert(netuid, TaoBalance::new(100_000_000_000));
+        pallet_subtensor::SubnetAlphaIn::<Runtime>::insert(
+            netuid,
+            subtensor_runtime_common::AlphaBalance::from(100_000_000_000u64),
+        );
+        // Zero TAO balance, but `StakingHotkeys` populated with only 1 rao of dust alpha.
+        assert_eq!(Balances::free_balance(&wallet.account), TaoBalance::new(0));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &wallet.account,
+            &hotkey
+        ));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &wallet.account,
+            netuid,
+            subtensor_runtime_common::AlphaBalance::from(1u64),
+        );
+        assert!(
+            pallet_subtensor::StakingHotkeys::<Runtime>::decode_len(&wallet.account).unwrap_or(0)
+                > 0
+        );
+
+        let forge_for = |call: RuntimeCall| {
+            let mut tx = wallet.sign(call);
+            let UncheckedExtrinsic::Legacy(ref mut legacy) = tx;
+            let Preamble::Signed(Address::Raw(raw), _, _) = &mut legacy.0.preamble else {
+                panic!("raw fixed ML-DSA signer");
+            };
+            raw[100] ^= 0xff;
+            *raw.last_mut().unwrap() ^= 0xff;
+            tx
+        };
+
+        // 1. Dust alpha cannot cover `min_fee`: rejected with Payment before BadProof.
+        let remove_dust = RuntimeCall::SubtensorModule(pallet_subtensor::Call::remove_stake {
+            hotkey: hotkey.clone(),
+            netuid,
+            amount_unstaked: subtensor_runtime_common::AlphaBalance::from(1u64),
+        });
+        assert_eq!(
+            forge_for(remove_dust.clone())
+                .check(&ChainContext::default())
+                .err(),
+            Some(InvalidTransaction::Payment.into())
+        );
+        let unstake_all_dust = RuntimeCall::SubtensorModule(pallet_subtensor::Call::unstake_all {
+            hotkey: hotkey.clone(),
+        });
+        assert_eq!(
+            forge_for(unstake_all_dust.clone())
+                .check(&ChainContext::default())
+                .err(),
+            Some(InvalidTransaction::Payment.into())
+        );
+
+        // 2. Targeting an unrelated hotkey also fails with Payment before BadProof.
+        let remove_wrong_hk = RuntimeCall::SubtensorModule(pallet_subtensor::Call::remove_stake {
+            hotkey: other_hotkey,
+            netuid,
+            amount_unstaked: subtensor_runtime_common::AlphaBalance::from(1u64),
+        });
+        assert_eq!(
+            forge_for(remove_wrong_hk)
+                .check(&ChainContext::default())
+                .err(),
+            Some(InvalidTransaction::Payment.into())
+        );
+
+        // 3. Once the position has enough usable alpha to cover `min_fee`, pre-admission
+        // passes and the corrupted proof reaches PQ verification (`BadProof`).
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &wallet.account,
+            netuid,
+            subtensor_runtime_common::AlphaBalance::from(10_000_000_000u64),
+        );
+        assert_eq!(
+            forge_for(remove_dust).check(&ChainContext::default()).err(),
+            Some(InvalidTransaction::BadProof.into())
+        );
+        assert_eq!(
+            forge_for(unstake_all_dust)
+                .check(&ChainContext::default())
+                .err(),
+            Some(InvalidTransaction::BadProof.into())
+        );
+    });
+}

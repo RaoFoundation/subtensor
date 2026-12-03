@@ -44,6 +44,14 @@ fn mldsa_registration_benchmark_exercises_all_delegates_announcements_and_alias_
                 &delegate.delegate
             ));
         }
+        assert_eq!(
+            pallet_subtensor::MechWeightDelegateTargets::<Runtime>::iter_key_prefix((
+                NetUid::ROOT,
+                &account
+            ))
+            .count(),
+            pallet_subtensor::subnets::mechanism::MAX_MECHANISM_COUNT_PER_SUBNET as usize
+        );
         let before = Balances::free_balance(&account);
         assert_ok!(HashedAccounts::register(
             RuntimeOrigin::signed(payer),

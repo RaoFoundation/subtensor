@@ -278,14 +278,7 @@ fn pre_admit_stateless_pq(
     if tx_nonce.checked_add(1).is_none() {
         return Err(InvalidTransaction::ExhaustsResources.into());
     }
-    let has_state_backing = !account_info.providers.is_zero()
-        || !account_info.sufficients.is_zero()
-        || pallet_subtensor::StakingHotkeys::<Runtime>::decode_len(account).unwrap_or(0) > 0;
-
     if info.pays_fee == Pays::Yes {
-        if !has_state_backing {
-            return Err(InvalidTransaction::Payment.into());
-        }
         let (fee_payer, tip) = extension.1.0.pre_admit_fee_payer_and_tip(account, call);
         let discount = <Runtime as crate::transaction_payment_wrapper::FeeWeightDiscount<
             RuntimeCall,
@@ -306,30 +299,32 @@ fn pre_admit_stateless_pq(
                 <crate::Balances as Inspect<AccountId>>::can_withdraw(&fee_payer, min_fee),
                 WithdrawConsequence::Success
             );
-            if !can_pay_tao {
-                let can_pay_alpha = !subtensor_transaction_fee::SubtensorTxFeeHandler::<
+            if !can_pay_tao
+                && !subtensor_transaction_fee::SubtensorTxFeeHandler::<
                     crate::Balances,
                     subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
-                >::fees_in_alpha::<Runtime>(&fee_payer, call)
-                .is_empty()
-                    && pallet_subtensor::StakingHotkeys::<Runtime>::decode_len(&fee_payer)
-                        .unwrap_or(0)
-                        > 0;
-                if !can_pay_alpha {
-                    return Err(InvalidTransaction::Payment.into());
-                }
+                >::can_pre_admit_alpha_fee::<Runtime>(&fee_payer, call, min_fee)
+            {
+                return Err(InvalidTransaction::Payment.into());
             }
+        } else if fee_payer == *account
+            && account_info.providers.is_zero()
+            && account_info.sufficients.is_zero()
+            && pallet_subtensor::StakingHotkeys::<Runtime>::decode_len(account).unwrap_or(0) == 0
+        {
+            return Err(InvalidTransaction::Payment.into());
         }
-    } else if !has_state_backing {
-        if matches!(call, RuntimeCall::Sudo(_)) {
-            if pallet_sudo::Key::<Runtime>::get().as_ref() != Some(account) {
-                return Err(InvalidTransaction::BadSigner.into());
-            }
-        } else {
-            pallet_subtensor::SubtensorTransactionExtension::<Runtime>::pre_admit_fee_free_call(
-                account, call,
-            )?;
+    } else if matches!(call, RuntimeCall::Sudo(_)) {
+        if pallet_sudo::Key::<Runtime>::get().as_ref() != Some(account) {
+            return Err(InvalidTransaction::BadSigner.into());
         }
+    } else {
+        // Apply call-specific fee-free guards unconditionally — even when the
+        // signer retains a nonce-retention `sufficients` reference after being
+        // drained to zero balance.
+        pallet_subtensor::SubtensorTransactionExtension::<Runtime>::pre_admit_fee_free_call(
+            account, call,
+        )?;
     }
     Ok(())
 }
