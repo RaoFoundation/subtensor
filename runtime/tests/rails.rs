@@ -840,6 +840,21 @@ fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() 
             })
         ));
 
+        // Each of a sale's eight unstakes reads the stake at every hotkey that the
+        // basket's account stakes at: the eight validators. The weight of the order
+        // counts that list as it is, on top of the benchmarks.
+        let hotkeys = pallet_subtensor::StakingHotkeys::<Runtime>::get(&vault).len() as u64;
+        assert_eq!(hotkeys, 8);
+        let one_unstake = hotkeys * pallet_subtensor::STAKING_HOTKEYS_WALK_READS_PER_ENTRY + 2;
+        assert_eq!(
+            Rails::unstake_walks(SpokeAsset::Basket(BASKET)),
+            <Runtime as frame_system::Config>::DbWeight::get().reads(one_unstake * 8)
+        );
+        assert_eq!(
+            Rails::unstake_walks(SpokeAsset::Stable),
+            frame_support::weights::Weight::zero()
+        );
+
         // Anyone harvests and rebalances. There is nothing to claim and nothing to move.
         assert_ok!(Rails::harvest_basket(
             RuntimeOrigin::signed(seller.clone()),
@@ -855,6 +870,81 @@ fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() 
         assert_ok!(Rails::do_try_state());
         assert_ok!(CanonicalPool::do_try_state());
         assert_ok!(Tusd::do_try_state());
+    });
+}
+
+/// The staking pallet knows the accounts of the hub on this runtime: no other account
+/// adds a hotkey to the list of the hotkeys that a vault stakes at. Each unstake of the
+/// vault reads the stake at every hotkey of that list.
+#[test]
+fn no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub() {
+    rails_ext().execute_with(|| {
+        let rejects = SubtensorModule::account_rejects_staking_hotkey_growth;
+        for hub_account in [
+            Rails::vault_account(NetUid::from(NETUID)),
+            Rails::vault_account(NetUid::from(u16::MAX)),
+            Rails::basket_account(0),
+            Rails::basket_account(BASKET),
+            Rails::basket_account(u16::MAX),
+            Rails::hub_account(),
+            Rails::reserve_account(),
+            Rails::message_account(BASE),
+        ] {
+            assert!(rejects(&hub_account));
+        }
+        // Other accounts decide for themselves, and so do the accounts of other pallets.
+        assert!(!rejects(&account(0xB0)));
+        assert!(!rejects(&CanonicalPool::account_id()));
+
+        // Someone stakes on root and sends the stake to the account of a basket.
+        let validators = [root_validator(0xD0), root_validator(0xD1)];
+        open_basket(&validators);
+        let vault = Rails::basket_account(BASKET);
+        let sender = account(0xB1);
+        fund(&sender, 100 * UNIT);
+        assert_ok!(SubtensorModule::add_stake(
+            RuntimeOrigin::signed(sender.clone()),
+            validators[0].clone(),
+            NetUid::ROOT,
+            UNIT.into()
+        ));
+        let send = || {
+            SubtensorModule::transfer_stake(
+                RuntimeOrigin::signed(sender.clone()),
+                vault.clone(),
+                validators[0].clone(),
+                NetUid::ROOT,
+                NetUid::ROOT,
+                (UNIT / 2).into(),
+            )
+        };
+        assert_eq!(
+            send().unwrap_err().error,
+            pallet_subtensor::Error::<Runtime>::AccountRejectsStakingHotkeyGrowth.into()
+        );
+        assert!(pallet_subtensor::StakingHotkeys::<Runtime>::get(&vault).is_empty());
+
+        // The basket stakes there itself after a purchase. A gift to that stake adds no
+        // hotkey to the list: it passes, and raises what a share is worth.
+        let (status, shares, _) = deliver(&order(
+            0,
+            4_000 * UNIT,
+            Destination::Basket {
+                basket: BASKET,
+                to: wallet(),
+            },
+        ));
+        assert_eq!(status, 1);
+        let listed = pallet_subtensor::StakingHotkeys::<Runtime>::get(&vault);
+        assert_eq!(listed.len(), 2);
+        assert_ok!(send());
+        assert_eq!(
+            pallet_subtensor::StakingHotkeys::<Runtime>::get(&vault),
+            listed
+        );
+        assert_eq!(basket_staked(), shares + UNIT / 2);
+        assert!(Rails::basket_rate(BASKET).unwrap() > 1_000_000_000_000_000_000);
+        assert_ok!(Rails::do_try_state());
     });
 }
 
