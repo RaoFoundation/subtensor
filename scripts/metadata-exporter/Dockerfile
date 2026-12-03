@@ -1,9 +1,9 @@
-# syntax=docker/dockerfile:1
-
 # Isolated, multi-stage builder and runtime image for exporting versioned SCALE
 # metadata (V15/V16) directly from a built Subtensor runtime WASM blob.
 #
 # Security properties:
+# - Uses the builder's bundled Dockerfile frontend (no mutable external syntax
+#   frontend image resolution).
 # - Base images are pinned by immutable SHA-256 digest (no floating tags and no
 #   runtime curl|sh downloads).
 # - Cargo build scripts, proc-macros, and native compilation execute strictly
@@ -61,7 +61,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && groupadd --system --gid 10001 exporter \
   && useradd --system --uid 10001 --gid 10001 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin exporter
 
-COPY --from=builder --chmod=0755 /build/target/debug/node-subtensor /usr/local/bin/node-subtensor
+COPY --from=builder /build/target/debug/node-subtensor /usr/local/bin/node-subtensor
+RUN chmod 0755 /usr/local/bin/node-subtensor
 
 USER 10001:10001
 WORKDIR /

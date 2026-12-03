@@ -17,6 +17,7 @@ assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+REPO = "RaoFoundation/subtensor"
 COMMIT = "850f2755bb05a3851f948489f0ab27b0645cebce"
 SPEC_VERSION = 499
 WASM = b"\x00asm\x01\x00\x00\x00subtensor-test-wasm"
@@ -98,9 +99,12 @@ def _write_archive(
     meta_manifest_mutator=None,
 ) -> Path:
     entries = _make_metadata_entries(v15, v16)
-    base = f"https://github.com/RaoFoundation/subtensor/releases/download/v{SPEC_VERSION}"
+    tag = f"v{SPEC_VERSION}"
+    base = f"https://github.com/{REPO}/releases/download/{tag}"
     manifest: dict[str, object] = {
         "kind": "runtime-upgrade-proposal",
+        "repo": REPO,
+        "tag": tag,
         "spec_version": SPEC_VERSION,
         "commit": COMMIT,
         "wasm_sha256": WASM_SHA256,
@@ -168,6 +172,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                 expected_spec=SPEC_VERSION,
                 expected_commit=COMMIT,
                 expected_code_hash=WASM_CODE_HASH,
+                expected_repo=REPO,
                 require_metadata=True,
                 expected_metadata_dir=expected_dir,
             )
@@ -186,6 +191,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                 expected_spec=SPEC_VERSION,
                 expected_commit=COMMIT,
                 expected_code_hash=WASM_CODE_HASH,
+                expected_repo=REPO,
                 expected_metadata_hashes={
                     "v15": META_V15_SHA256,
                     "v16": META_V16_SHA256,
@@ -203,6 +209,65 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
+                )
+
+    def test_rejects_redirected_asset_urls_or_mismatched_repo_and_tag(self) -> None:
+        bad_mutators = [
+            lambda m: m["assets"].update(
+                {"metadata_v15": "https://attacker.example/v499/metadata-v15.scale"}
+            ),
+            lambda m: m["assets"].update(
+                {
+                    "metadata_v16": (
+                        "https://github.com/evil/subtensor/releases/download/v499/"
+                        "metadata-v16.scale"
+                    )
+                }
+            ),
+            lambda m: m["assets"].update(
+                {
+                    "metadata_manifest": (
+                        f"https://github.com/{REPO}/releases/download/v498/"
+                        "metadata-manifest.json"
+                    )
+                }
+            ),
+            lambda m: m["assets"].update(
+                {"wasm": "https://attacker.example/v499/subtensor.wasm"}
+            ),
+            lambda m: m.update({"repo": "evil/subtensor"}),
+            lambda m: m.update({"tag": "v498"}),
+        ]
+        for idx, mutator in enumerate(bad_mutators):
+            with self.subTest(case=idx), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = _write_archive(
+                    root, include_metadata=True, manifest_mutator=mutator
+                )
+                expected_dir = _write_expected_metadata_dir(root)
+                with self.assertRaises(MODULE.ValidationError):
+                    MODULE.verify_archive(
+                        archive,
+                        expected_spec=SPEC_VERSION,
+                        expected_commit=COMMIT,
+                        expected_code_hash=WASM_CODE_HASH,
+                        expected_repo=REPO,
+                        expected_metadata_dir=expected_dir,
+                    )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = _write_archive(root, include_metadata=True)
+            expected_dir = _write_expected_metadata_dir(root)
+            with self.assertRaises(MODULE.ValidationError):
+                MODULE.verify_archive(
+                    archive,
+                    expected_spec=SPEC_VERSION,
+                    expected_commit=COMMIT,
+                    expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=None,
+                    expected_metadata_dir=expected_dir,
                 )
 
     def test_rejects_self_consistent_substituted_metadata_for_real_wasm(self) -> None:
@@ -221,6 +286,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_dir=expected_dir,
                 )
             with self.assertRaises(MODULE.ValidationError):
@@ -229,6 +295,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_hashes={
                         "v15": META_V15_SHA256,
                         "v16": META_V16_SHA256,
@@ -249,6 +316,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_dir=bad_dir,
                 )
 
@@ -263,6 +331,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                 expected_spec=SPEC_VERSION,
                 expected_commit=COMMIT,
                 expected_code_hash=WASM_CODE_HASH,
+                expected_repo=REPO,
             )
             self.assertNotIn("metadata", result)
             with self.assertRaises(MODULE.ValidationError):
@@ -271,6 +340,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     require_metadata=True,
                 )
             expected_dir = _write_expected_metadata_dir(root)
@@ -280,6 +350,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_dir=expected_dir,
                 )
             with self.assertRaises(MODULE.ValidationError):
@@ -288,6 +359,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_hashes={
                         "v15": META_V15_SHA256,
                         "v16": META_V16_SHA256,
@@ -305,6 +377,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                 expected_spec=SPEC_VERSION,
                 expected_commit=COMMIT,
                 expected_code_hash=WASM_CODE_HASH,
+                expected_repo=REPO,
                 defer_metadata_binding=True,
             )
             self.assertFalse(result["metadata_bound"])
@@ -314,6 +387,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_hashes={
                         "v15": META_V15_SHA256,
                         "v16": META_V16_SHA256,
@@ -330,6 +404,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_hashes={"v15": META_V15_SHA256},
                 )
 
@@ -349,6 +424,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                         expected_spec=SPEC_VERSION,
                         expected_commit=COMMIT,
                         expected_code_hash=WASM_CODE_HASH,
+                        expected_repo=REPO,
                         defer_metadata_binding=True,
                     )
 
@@ -365,6 +441,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     defer_metadata_binding=True,
                 )
 
@@ -393,6 +470,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     defer_metadata_binding=True,
                 )
 
@@ -417,6 +495,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                         expected_spec=SPEC_VERSION,
                         expected_commit=COMMIT,
                         expected_code_hash=WASM_CODE_HASH,
+                        expected_repo=REPO,
                         defer_metadata_binding=True,
                     )
 
@@ -434,6 +513,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     defer_metadata_binding=True,
                 )
 
@@ -447,6 +527,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                 expected_spec=SPEC_VERSION,
                 expected_commit=COMMIT,
                 expected_code_hash=WASM_CODE_HASH,
+                expected_repo=REPO,
                 defer_metadata_binding=True,
                 extract_verified_wasm=out_wasm,
             )
@@ -459,6 +540,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash="0x" + "0" * 64,
+                    expected_repo=REPO,
                     defer_metadata_binding=True,
                     extract_verified_wasm=failed_wasm,
                 )
@@ -479,6 +561,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_dir=expected_dir,
                 )
 
@@ -491,6 +574,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                 expected_spec=SPEC_VERSION,
                 expected_commit=COMMIT,
                 expected_code_hash=WASM_CODE_HASH,
+                expected_repo=REPO,
                 expected_metadata_hashes={
                     "v15": META_V15_SHA256,
                     "v16": META_V16_SHA256,
@@ -504,6 +588,7 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
                     expected_spec=SPEC_VERSION,
                     expected_commit=COMMIT,
                     expected_code_hash=WASM_CODE_HASH,
+                    expected_repo=REPO,
                     expected_metadata_hashes={
                         "v15": META_V15_SHA256,
                         "v16": META_V16_SHA256,

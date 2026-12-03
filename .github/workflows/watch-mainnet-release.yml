@@ -318,6 +318,7 @@ jobs:
             --spec "$SPEC" \
             --commit "$RELEASE_SHA" \
             --code-hash "$CODE_HASH" \
+            --repo "$GITHUB_REPOSITORY" \
             --defer-metadata-binding \
             --extract-verified-wasm wasm-in/subtensor.wasm)
           has_metadata=$(jq -r 'has("metadata")' <<<"$summary")
@@ -354,6 +355,7 @@ jobs:
               --spec "$SPEC" \
               --commit "$RELEASE_SHA" \
               --code-hash "$CODE_HASH" \
+              --repo "$GITHUB_REPOSITORY" \
               --require-metadata \
               --expected-metadata-dir expected-metadata
             v15_sha=$(sha256sum expected-metadata/metadata-v15.scale | awk '{print $1}')
@@ -369,7 +371,8 @@ jobs:
             python3 .github/scripts/verify-release-artifact.py artifact.zip \
               --spec "$SPEC" \
               --commit "$RELEASE_SHA" \
-              --code-hash "$CODE_HASH"
+              --code-hash "$CODE_HASH" \
+              --repo "$GITHUB_REPOSITORY"
             {
               echo "metadata_v15_sha256="
               echo "metadata_v16_sha256="
@@ -438,6 +441,7 @@ jobs:
             --spec "$spec" \
             --commit "${{ needs.check.outputs.sha }}" \
             --code-hash "${{ needs.check.outputs.code_hash }}" \
+            --repo "$GITHUB_REPOSITORY" \
             "${verify_args[@]}"
           mkdir -p wasm
           unzip -o artifact.zip -d wasm
@@ -961,7 +965,8 @@ jobs:
           if [ -n "$ARTIFACT_ID" ]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > artifact.zip
             sha256=$(python3 .github/scripts/verify-release-artifact.py artifact.zip \
-              --spec "$SPEC" --commit "$SHA" --code-hash "$CODE_HASH" | jq -er '.wasm_sha256')
+              --spec "$SPEC" --commit "$SHA" --code-hash "$CODE_HASH" \
+              --repo "$GITHUB_REPOSITORY" --defer-metadata-binding | jq -er '.wasm_sha256')
           else
             gh release download "v${SPEC}" --repo "$GITHUB_REPOSITORY" \
               --pattern subtensor-digest.json --dir "$RUNNER_TEMP"

@@ -15,6 +15,7 @@ from typing import Any
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 HASH_RE = re.compile(r"^(?:0x)?([0-9a-f]{64})$")
+REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 MAX_ARCHIVE_SIZE = 100 * 1024 * 1024
 MAX_JSON_SIZE = 2 * 1024 * 1024
 MAX_WASM_SIZE = 50 * 1024 * 1024
@@ -25,6 +26,13 @@ METADATA_MANIFEST = "metadata-manifest.json"
 METADATA_SPECS = (
     ("v15", 15, "metadata-v15.scale"),
     ("v16", 16, "metadata-v16.scale"),
+)
+CORE_ASSET_KEYS = (
+    ("wasm", "subtensor.wasm"),
+    ("digest", "subtensor-digest.json"),
+    ("call_data", "proxy_proxy_blob.hex"),
+    ("pending_release", "pending-release.json"),
+    ("manifest", "upgrade-manifest.json"),
 )
 METADATA_ASSET_KEYS = (
     ("metadata_v15", "metadata-v15.scale"),
@@ -173,6 +181,7 @@ def verify_archive(
     expected_spec: int,
     expected_commit: str,
     expected_code_hash: str,
+    expected_repo: str | None = None,
     require_metadata: bool = False,
     expected_metadata_dir: Path | None = None,
     expected_metadata_hashes: dict[str, str] | None = None,
@@ -186,6 +195,8 @@ def verify_archive(
     if SHA_RE.fullmatch(expected_commit) is None:
         raise ValidationError("expected commit must be a lowercase 40-byte Git SHA")
     code_hash = _hash(expected_code_hash, "expected code hash")
+    if expected_repo is not None and REPO_RE.fullmatch(expected_repo) is None:
+        raise ValidationError("expected repo must be in 'owner/name' format")
 
     if defer_metadata_binding and (
         expected_metadata_dir is not None
@@ -335,6 +346,26 @@ def verify_archive(
         "manifest wasm_sha256",
     )
 
+    expected_tag = f"v{expected_spec}"
+    expected_release_base: str | None = None
+    if expected_repo is not None:
+        expected_release_base = (
+            f"https://github.com/{expected_repo}/releases/download/{expected_tag}"
+        )
+        if "repo" in manifest:
+            _require_equal(manifest.get("repo"), expected_repo, "manifest repo")
+        if "tag" in manifest:
+            _require_equal(manifest.get("tag"), expected_tag, "manifest tag")
+        manifest_assets = manifest.get("assets")
+        if isinstance(manifest_assets, dict):
+            for asset_key, expected_name in CORE_ASSET_KEYS:
+                if asset_key in manifest_assets:
+                    _require_equal(
+                        manifest_assets.get(asset_key),
+                        f"{expected_release_base}/{expected_name}",
+                        f"upgrade manifest assets.{asset_key}",
+                    )
+
     result: dict[str, object] = {
         "spec_version": expected_spec,
         "commit": expected_commit,
@@ -409,15 +440,22 @@ def verify_archive(
             entries,
             "upgrade manifest metadata",
         )
+        if expected_repo is None or expected_release_base is None:
+            raise ValidationError(
+                "expected_repo is required to bind upgrade manifest metadata asset URLs"
+            )
+        _require_equal(manifest.get("repo"), expected_repo, "upgrade manifest repo")
+        _require_equal(manifest.get("tag"), expected_tag, "upgrade manifest tag")
         manifest_assets = manifest.get("assets")
         if not isinstance(manifest_assets, dict):
             raise ValidationError("upgrade manifest missing 'assets' object")
         for asset_key, expected_name in METADATA_ASSET_KEYS:
-            url = manifest_assets.get(asset_key)
-            if not isinstance(url, str) or not url.endswith(f"/{expected_name}"):
-                raise ValidationError(
-                    f"upgrade manifest assets.{asset_key} has unexpected URL {url!r}"
-                )
+            expected_url = f"{expected_release_base}/{expected_name}"
+            _require_equal(
+                manifest_assets.get(asset_key),
+                expected_url,
+                f"upgrade manifest assets.{asset_key}",
+            )
 
         # Bind the archive's metadata bytes to an independent isolated export
         # from the verified WASM. Fail closed if no independent binding was
@@ -473,6 +511,11 @@ def main() -> int:
     parser.add_argument("--spec", type=int, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--code-hash", required=True)
+    parser.add_argument(
+        "--repo",
+        required=True,
+        help="GitHub repository slug ('owner/name') expected in upgrade-manifest.json asset URLs.",
+    )
     parser.add_argument("--require-metadata", action="store_true")
     parser.add_argument(
         "--expected-metadata-dir",
@@ -530,6 +573,7 @@ def main() -> int:
             expected_spec=arguments.spec,
             expected_commit=arguments.commit,
             expected_code_hash=arguments.code_hash,
+            expected_repo=arguments.repo,
             require_metadata=arguments.require_metadata,
             expected_metadata_dir=arguments.expected_metadata_dir,
             expected_metadata_hashes=expected_hashes,

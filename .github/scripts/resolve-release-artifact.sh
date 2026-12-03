@@ -99,6 +99,7 @@ while (( i < count )); do
       --spec "$spec" \
       --commit "$expected_commit" \
       --code-hash "$expected_code_hash" \
+      --repo "$GITHUB_REPOSITORY" \
       --defer-metadata-binding >&2; then
     echo "skip artifact $art_id: contents do not match finalized release" >&2
     continue
