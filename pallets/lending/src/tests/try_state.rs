@@ -118,7 +118,7 @@ fn invariant_8_no_collateral_with_interest_due() {
                 pos.accrual.due = 1;
             });
         },
-        "8: a position has no collateral and interest due",
+        "8: a position that is not overdue has no collateral and interest due",
     );
     // Either one alone is a state the pallet reaches.
     assert_eq!(
@@ -126,6 +126,22 @@ fn invariant_8_no_collateral_with_interest_due() {
             Positions::<Test>::mutate(netuid, alice(), |pos| {
                 pos.as_mut().unwrap().accrual.due = 1;
             });
+        }),
+        Ok(())
+    );
+    // So is an overdue short with both: the expiry the chain could not close charged
+    // it, and its next scheduled charge defaults it.
+    assert_eq!(
+        broken(|netuid| {
+            let pos = position(alice(), netuid).unwrap();
+            Expiries::<Test>::remove((Side::Short, pos.opened_at.to_be_bytes(), netuid, alice()));
+            Positions::<Test>::mutate(netuid, alice(), |pos| {
+                let pos = pos.as_mut().unwrap();
+                pos.overdue = true;
+                pos.collateral = 0;
+                pos.accrual.due = 1;
+            });
+            Lending::burn(&custody(alice(), netuid), COLLATERAL);
         }),
         Ok(())
     );
@@ -201,6 +217,25 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
             Expiries::<Test>::remove((Side::Short, pos.opened_at.to_be_bytes(), netuid, alice()));
         },
         "10: position missing from the expiry index",
+    );
+    // An overdue short is out of the expiry index: the walk took its entry.
+    fails_with(
+        |netuid| {
+            Positions::<Test>::mutate(netuid, alice(), |pos| {
+                pos.as_mut().unwrap().overdue = true;
+            });
+        },
+        "10: an overdue short is in the expiry index",
+    );
+    assert_eq!(
+        broken(|netuid| {
+            let pos = position(alice(), netuid).unwrap();
+            Expiries::<Test>::remove((Side::Short, pos.opened_at.to_be_bytes(), netuid, alice()));
+            Positions::<Test>::mutate(netuid, alice(), |pos| {
+                pos.as_mut().unwrap().overdue = true;
+            });
+        }),
+        Ok(())
     );
     fails_with(
         |netuid| Due::<Test>::insert(9_999, (Side::Short, netuid, carol()), ()),

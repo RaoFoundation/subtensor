@@ -20,6 +20,7 @@ use crate::{
     ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     math::{BPS, Price},
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    positions::CloseBy,
     types::{LongPosition, Position, Side},
 };
 
@@ -378,11 +379,14 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
     ) -> Result<CloseQuote, DispatchError> {
         with_transaction(|| {
-            let quote = Self::do_close_short(who, netuid, u64::MAX).map(|closed| CloseQuote {
-                interest: closed.interest,
-                cost: closed.cost,
-                refund: closed.refund,
-            });
+            let quote =
+                Self::do_close_short(who, netuid, u64::MAX, CloseBy::Holder).map(|closed| {
+                    CloseQuote {
+                        interest: closed.interest,
+                        cost: closed.cost,
+                        refund: closed.refund,
+                    }
+                });
             TransactionOutcome::Rollback(quote)
         })
     }

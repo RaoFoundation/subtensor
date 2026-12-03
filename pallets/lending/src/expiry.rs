@@ -9,10 +9,18 @@
 //! the order of expiry: `on_initialize` reads each side from its start and stops at the first
 //! position that is not due.
 //!
-//! An expiry closes a short like a full close, with no slippage bound: it settles the
-//! accrued interest, buys `q` back from the proceeds and then the collateral, burns it and
-//! refunds the rest. If the proceeds and collateral cannot buy all of `q`, it is handled like
-//! a default: what they buy is burned and the rest of `q` moves to `ResidualAlpha`.
+//! An expiry closes a short as its holder's close does, with no slippage bound: it settles
+//! the accrued interest, buys all of `q` back from the proceeds and then the collateral,
+//! burns it and refunds the rest. The close is all or nothing. No part of `q` is written
+//! off at an expiry.
+//!
+//! A short the chain cannot close in full stays open and becomes overdue. Its interest up
+//! to that block is charged at its own rate, and from the next block it accrues at the
+//! rate cap. Its entry in the expiry index is gone: the chain tries the full close again
+//! at each of its scheduled interest charges (`interest`), every `charge_interval_blocks`
+//! on its own grid and within `max_charges_per_block`, after the charge. The short ends
+//! when a close goes through, when its holder closes it, or when a scheduled charge leaves
+//! its collateral at zero with interest still due: then it defaults as any short does.
 //!
 //! An expiry defaults a long (`longs`): its accrued interest is charged first, and the chain
 //! does not take the lifted TAO from the holder.
@@ -30,6 +38,7 @@ use crate::{
     Config, Event, Expiries, LendingParamsStore, LongParamsStore, LongPositions, Pallet, Positions,
     ShortParamsStore,
     params::LendingParams,
+    positions::CloseBy,
     types::{Position, Side},
 };
 
@@ -146,10 +155,35 @@ impl<T: Config> Pallet<T> {
         taken
     }
 
-    /// Closes one expired short: settles its interest, buys back what its proceeds and
-    /// collateral can, up to `q`, burns it, moves any rest of `q` to `ResidualAlpha`, refunds
-    /// what is left of custody and removes the position.
+    /// Closes one expired short in full, as its holder's close does and with no slippage
+    /// bound. If the close fails, for any reason, nothing of it is left and the short
+    /// becomes overdue ([`Self::mark_overdue`]).
     fn expire_short(
+        netuid: NetUid,
+        who: &T::AccountId,
+        pos: Position<BlockNumberFor<T>>,
+        now: BlockNumberFor<T>,
+        lending: &LendingParams,
+    ) {
+        if Self::retry_close(netuid, who) {
+            return;
+        }
+        Self::mark_overdue(netuid, who, pos, now, lending);
+    }
+
+    /// The chain's full close of a short that has reached its maximum duration: all of `q`
+    /// or nothing, with no slippage bound. A close that fails leaves nothing behind.
+    /// Returns whether the short was closed.
+    pub(crate) fn retry_close(netuid: NetUid, who: &T::AccountId) -> bool {
+        Self::do_close_short(who, netuid, u64::MAX, CloseBy::Chain).is_ok()
+    }
+
+    /// Makes a short the chain could not close at its expiry overdue. Its interest up to
+    /// `now` is charged at its own rate first, so the rate cap applies from the next block
+    /// and to no block before the expiry. The short keeps its scheduled charge, where the
+    /// chain tries the close again. It does not default here: only a scheduled charge
+    /// defaults a short.
+    fn mark_overdue(
         netuid: NetUid,
         who: &T::AccountId,
         mut pos: Position<BlockNumberFor<T>>,
@@ -159,17 +193,11 @@ impl<T: Config> Pallet<T> {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
         Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
-        let funds = pos.proceeds.saturating_add(pos.collateral);
-        let (alpha_bought, tao_spent, refund) = Self::buy_back(netuid, who, &custody, pos.q, funds);
-        let residual_alpha = pos.q.saturating_sub(alpha_bought);
-        Self::retire(netuid, who, &pos, residual_alpha);
-        Self::deposit_event(Event::ShortExpired {
+        pos.overdue = true;
+        Positions::<T>::insert(netuid, who, pos);
+        Self::deposit_event(Event::ShortOverdue {
             who: who.clone(),
             netuid,
-            alpha_bought,
-            tao_spent,
-            refund,
-            residual_alpha,
         });
     }
 }

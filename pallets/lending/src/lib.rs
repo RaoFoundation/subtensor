@@ -31,7 +31,8 @@
 //! - [`longs`]: `open_long`, `close_long`, the interest of a long and its default;
 //! - [`interest`]: the debt index interest accrues on, the due index, the scheduled charge
 //!   and the default of a short;
-//! - [`expiry`]: the expiry index, the automatic close of a short and the expiry of a long;
+//! - [`expiry`]: the expiry index, the chain's full close of a short, the overdue short
+//!   it could not close, and the expiry of a long;
 //! - [`dissolution`]: the settlement of a dissolved subnet's positions;
 //! - [`hooks`]: what `pallet_subtensor` calls (`LendingInterface`);
 //! - [`params`]: the root-settable parameters;
@@ -94,6 +95,7 @@ pub mod pallet {
         math::Price,
         migrations,
         params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+        positions::CloseBy,
         types::{DebtIndex, LongPosition, Position, Side},
     };
 
@@ -219,8 +221,8 @@ pub mod pallet {
     #[pallet::storage]
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// Minted alpha that defaulted and expired shorts could not buy back, in rao. It stays in
-    /// the subnet's alpha issuance and is never burned.
+    /// Minted alpha that defaulted shorts could not buy back, in rao. It stays in the
+    /// subnet's alpha issuance and is never burned.
     #[pallet::storage]
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -267,10 +269,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type NextDue<T> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
 
-    /// The expiry index: every open position of a live subnet, by its side and then ordered
-    /// by its opening block (the block number in big-endian bytes, stored as it is). Every
-    /// position of one side has the same maximum duration, so within a side this is also the
-    /// order of expiry.
+    /// The expiry index: every open position of a live subnet that has not reached its
+    /// expiry walk, by its side and then ordered by its opening block (the block number in
+    /// big-endian bytes, stored as it is). Every position of one side has the same maximum
+    /// duration, so within a side this is also the order of expiry. An overdue short has
+    /// no entry: its scheduled charges retry its close.
     #[pallet::storage]
     pub type Expiries<T: Config> = StorageNMap<
         _,
@@ -340,17 +343,21 @@ pub mod pallet {
             tao_spent: u64,
             residual_alpha: u64,
         },
-        /// A short reached its maximum duration and the chain closed it: `alpha_bought` was
-        /// bought back for `tao_spent` and burned, `refund` went back to the holder and
-        /// `residual_alpha` moved to `ResidualAlpha`.
+        /// A short reached its maximum duration and the chain closed it in full, at that
+        /// block or at a later retry: `alpha_bought`, all of its `q`, was bought back for
+        /// `tao_spent` and burned, and `refund` went back to the holder.
         ShortExpired {
             who: T::AccountId,
             netuid: NetUid,
             alpha_bought: u64,
             tao_spent: u64,
             refund: u64,
-            residual_alpha: u64,
         },
+        /// A short reached its maximum duration and the chain could not close it in full.
+        /// It stays open and is overdue: it accrues at the rate cap from the next block,
+        /// and the chain tries the full close again after each of its scheduled charges,
+        /// until the close goes through or the short defaults.
+        ShortOverdue { who: T::AccountId, netuid: NetUid },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
         /// the subnet's moving price at the settlement. `paid` went into the subnet's pot
         /// and `refund` back to the holder.
@@ -521,18 +528,19 @@ pub mod pallet {
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         /// Makes the pending lending parameters live if their block has come, adds this
-        /// block to the debt index of every subnet with open positions, ends the positions
-        /// that have expired (a short is closed, a long defaults) and runs the interest
-        /// charges that are due. Expiries and charges each run within their per-block
-        /// budget, which shorts and longs share; the rest carries over.
+        /// block to the debt index of every subnet with open positions, takes the positions
+        /// that have expired (a short is closed in full or becomes overdue, a long
+        /// defaults) and runs the interest charges that are due. Expiries and charges each
+        /// run within their per-block budget, which shorts and longs share; the rest
+        /// carries over.
         ///
         /// The weight is the measured idle hook plus the measured parts that ran on top of
         /// it, each side by its own measurement. A part that had nothing to do adds nothing:
         /// the idle hook's measurement has its fixed cost. A skipped index entry (a position
         /// of a subnet being dissolved) is charged as the work it replaces. A charge and an
-        /// expiry of a long are charged at the heaviest way each can end, with their
-        /// searches at their limits (`Self::long_charges_weight`,
-        /// `Self::long_expiries_weight`).
+        /// expiry are charged at the heaviest way each can end (`Self::short_charges_weight`,
+        /// `Self::short_expiries_weight`), and those of a long with their searches at their
+        /// limits (`Self::long_charges_weight`, `Self::long_expiries_weight`).
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             let applied = Self::apply_pending_lending_params(now);
             let indexed = Self::step_debt_indexes(now);
@@ -553,15 +561,9 @@ pub mod pallet {
             }
             weight
                 .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
-                .saturating_add(part(
-                    expired.shorts,
-                    <T as Config>::WeightInfo::expire_shorts,
-                ))
+                .saturating_add(part(expired.shorts, Self::short_expiries_weight))
                 .saturating_add(part(expired.longs, Self::long_expiries_weight))
-                .saturating_add(part(
-                    collected.charges,
-                    <T as Config>::WeightInfo::charge_due,
-                ))
+                .saturating_add(part(collected.charges, Self::short_charges_weight))
                 .saturating_add(part(collected.long_charges, Self::long_charges_weight))
                 .saturating_add(part(
                     collected.buckets,
@@ -619,7 +621,7 @@ pub mod pallet {
             max_tao_in: u64,
         ) -> DispatchResult {
             let who = ensure_signed(origin)?;
-            Self::do_close_short(&who, netuid, max_tao_in).map(|_| ())
+            Self::do_close_short(&who, netuid, max_tao_in, CloseBy::Holder).map(|_| ())
         }
 
         /// Opens a long on `netuid`: locks `collateral_alpha` of the caller's stake on

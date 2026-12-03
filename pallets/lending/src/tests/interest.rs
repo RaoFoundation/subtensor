@@ -885,11 +885,23 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
             ));
         }
         System::set_block_number(1_801);
+        // A charge of a short is weighed as the heavier of a charge that defaults and a
+        // charge of an overdue short that is then closed. An expiry of a short is weighed
+        // as the heavier of a full close and a close that fails.
+        assert_eq!(
+            Lending::short_charges_weight(5),
+            <() as WeightInfo>::charge_due(5).max(<() as WeightInfo>::charge_due_overdue(5))
+        );
+        assert_eq!(
+            Lending::short_expiries_weight(5),
+            <() as WeightInfo>::expire_shorts(5)
+                .max(<() as WeightInfo>::expire_shorts_underwater(5))
+        );
         // The one debt index of the subnet, and five charges out of one bucket.
         assert_eq!(
             Lending::on_initialize(1_801),
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
-                .saturating_add(<() as WeightInfo>::charge_due(5))
+                .saturating_add(Lending::short_charges_weight(5))
                 .saturating_add(<() as WeightInfo>::collect_due_buckets(1))
         );
         // The index, five expiries, and the 64 empty buckets the cursor read on its way to
@@ -910,7 +922,7 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         assert_eq!(
             weight,
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
-                .saturating_add(<() as WeightInfo>::expire_shorts(5))
+                .saturating_add(Lending::short_expiries_weight(5))
                 .saturating_add(<() as WeightInfo>::collect_due_buckets(64))
         );
     });

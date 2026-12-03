@@ -320,15 +320,18 @@ fn run(seed: u64, steps: u32) -> Seen {
                         alpha_bought,
                         residual_alpha,
                         ..
-                    }
-                    | Event::ShortExpired {
-                        netuid,
-                        alpha_bought,
-                        residual_alpha,
-                        ..
                     } => {
                         expected[at(netuid)].alpha_issuance -= alpha_bought;
                         expected[at(netuid)].residual += residual_alpha;
+                        seen.short_ends += 1;
+                    }
+                    // An expiry buys all of `q` back and writes nothing off.
+                    Event::ShortExpired {
+                        netuid,
+                        alpha_bought,
+                        ..
+                    } => {
+                        expected[at(netuid)].alpha_issuance -= alpha_bought;
                         seen.short_ends += 1;
                     }
                     Event::InterestCharged {

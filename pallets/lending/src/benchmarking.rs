@@ -41,7 +41,7 @@ use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
-    BenchmarkHelper, Call, Config, DebtIndexes, Due, HolderPositions, IsLongingEnabled,
+    BenchmarkHelper, Call, Config, DebtIndexes, Due, Expiries, HolderPositions, IsLongingEnabled,
     IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, NextDue,
     Pallet, PendingLendingParams, Positions, ShortParamsStore, ShortProceedsTotal,
     SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
@@ -275,6 +275,29 @@ fn drain_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
     Pallet::<T>::burn(&custody, pos.collateral.saturating_sub(1));
     pos.collateral = 1;
     Positions::<T>::insert(netuid, who, pos);
+}
+
+/// Raises the pool price of `netuid` six times, so that the holdings of the benchmark short
+/// on it cannot buy its alpha back: the chain's full close of it fails.
+fn sink_short<T: Config>(netuid: NetUid) {
+    SubnetAlphaIn::<T>::insert(
+        netuid,
+        AlphaBalance::from(POOL_ALPHA.checked_div(6).unwrap_or_default()),
+    );
+}
+
+/// Makes the short of `who` on `netuid` overdue, as an expiry the chain could not close
+/// leaves it: flagged, and out of the expiry index.
+fn make_overdue<T: Config>(netuid: NetUid, who: &T::AccountId) {
+    let mut pos = Positions::<T>::get(netuid, who).expect("the short is open");
+    pos.overdue = true;
+    Positions::<T>::insert(netuid, who, pos);
+    Expiries::<T>::remove((
+        Side::Short,
+        Pallet::<T>::block_key(pos.opened_at),
+        netuid,
+        who.clone(),
+    ));
 }
 
 /// Stores a short of `who` on `netuid` with its custody funded and its index entries, without
@@ -552,6 +575,29 @@ mod benchmarks {
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
+    /// `n` scheduled charges of overdue shorts in one block, each of them the costliest
+    /// kind that does not default: the charge burns its interest at the rate cap, the short
+    /// is stored and scheduled again, and then the chain's full close of it goes through:
+    /// all of `q` bought back and burned, the rest of custody refunded. A charge that
+    /// defaults is [`charge_due`]. Each short is on a subnet of its own.
+    #[benchmark]
+    fn charge_due_overdue(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
+        let holders = open_shorts_on_own_subnets::<T>(n);
+        for (index, who) in (0u32..).zip(&holders) {
+            make_overdue::<T>(subnet_of(index), who);
+        }
+        let now = advance::<T>(LendingParamsStore::<T>::get().charge_interval_blocks);
+        let collected;
+
+        #[block]
+        {
+            collected = Pallet::<T>::collect_due(now);
+        }
+
+        assert_eq!((collected.charges, collected.defaults), (n, 0));
+        assert_eq!(TotalPositions::<T>::get(), 0);
+    }
+
     /// `n` scheduled charges of longs in one block, each of which sells collateral into the
     /// pool for its interest, burns the TAO the sale paid and is scheduled again. Each long
     /// is on a subnet of its own.
@@ -648,6 +694,31 @@ mod benchmarks {
 
         assert_eq!(taken.shorts, n);
         assert_eq!(TotalPositions::<T>::get(), 0);
+    }
+
+    /// `n` expiries in one block, each of a short the chain cannot close in full: the close
+    /// is tried and rolled back, the interest is burned and the short becomes overdue.
+    /// Each short is on a subnet of its own.
+    #[benchmark]
+    fn expire_shorts_underwater(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
+        let holders = open_shorts_on_own_subnets::<T>(n);
+        for index in 0..n {
+            sink_short::<T>(subnet_of(index));
+        }
+        let now = advance::<T>(ShortParamsStore::<T>::get().max_short_duration_blocks);
+        let taken;
+
+        #[block]
+        {
+            taken = Pallet::<T>::expire_due(now);
+        }
+
+        assert_eq!(taken.shorts, n);
+        assert_eq!(TotalPositions::<T>::get(), n);
+        for (index, who) in (0u32..).zip(&holders) {
+            let pos = Positions::<T>::get(subnet_of(index), who).expect("the short is open");
+            assert!(pos.overdue && pos.collateral > 0);
+        }
     }
 
     /// `n` expiries of longs in one block. Each sells collateral for the interest of its

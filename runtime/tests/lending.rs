@@ -663,10 +663,14 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
     assert_eq!(subnets, 128);
     let worst_expiries = worst_split(
         expiries,
-        Weights::expire_shorts,
+        Lending::short_expiries_weight,
         Lending::long_expiries_weight,
     );
-    let worst_charges = worst_split(charges, Weights::charge_due, Lending::long_charges_weight);
+    let worst_charges = worst_split(
+        charges,
+        Lending::short_charges_weight,
+        Lending::long_charges_weight,
+    );
     let worst_on_initialize = Weights::on_initialize_idle()
         + Weights::apply_pending_lending_params()
         + Weights::step_debt_indexes(u32::from(subnets))
@@ -683,12 +687,12 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
         + Weights::step_debt_indexes(u32::from(subnets))
         + worst_split(
             launch.max_expiries_per_block,
-            Weights::expire_shorts,
+            Lending::short_expiries_weight,
             Lending::long_expiries_weight,
         )
         + worst_split(
             launch.max_charges_per_block,
-            Weights::charge_due,
+            Lending::short_charges_weight,
             Lending::long_charges_weight,
         )
         + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);
@@ -698,9 +702,19 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
         worst_on_initialize.ref_time() <= MAXIMUM_BLOCK_WEIGHT.ref_time() / 10,
         "on_initialize at the hard maxima: {worst_on_initialize:?}"
     );
-    // A long costs no less than a short in each part, so the worst block is all longs.
+    // A side is weighed at the heaviest way its items can end: no single measurement of a
+    // short is above the weight the hook charges for that many shorts.
     assert!(
-        Lending::long_charges_weight(charges).ref_time() >= Weights::charge_due(charges).ref_time()
+        Lending::short_charges_weight(charges).ref_time()
+            >= Weights::charge_due(charges)
+                .ref_time()
+                .max(Weights::charge_due_overdue(charges).ref_time())
+    );
+    assert!(
+        Lending::short_expiries_weight(expiries).ref_time()
+            >= Weights::expire_shorts(expiries)
+                .ref_time()
+                .max(Weights::expire_shorts_underwater(expiries).ref_time())
     );
     // The launch budgets are within the hard maxima.
     assert!(launch.max_charges_per_block <= charges);

@@ -54,6 +54,15 @@ pub struct Sale {
     pub cover: Option<u64>,
 }
 
+/// Who closes a short in full.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CloseBy {
+    /// Its holder, with `close_short`.
+    Holder,
+    /// The chain, at the short's maximum duration or at a later retry.
+    Chain,
+}
+
 /// What a close did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Closed {
@@ -114,9 +123,9 @@ impl<T: Config> Pallet<T> {
     /// collateral pays. Then writes the books down to what custody holds, if the burn left
     /// dust the chain removed. Returns the interest burned.
     ///
-    /// This is the accrual of a close, of a scheduled charge, of an expiry and of a
-    /// settlement. It never defaults the position: interest the collateral cannot pay stays
-    /// due.
+    /// This is the accrual of a close, of a scheduled charge, of an expiry (the chain's
+    /// close, and the accrual of a short it could not close) and of a settlement. It never
+    /// defaults the position: interest the collateral cannot pay stays due.
     pub(crate) fn settle_interest(
         netuid: NetUid,
         who: &T::AccountId,
@@ -147,10 +156,11 @@ impl<T: Config> Pallet<T> {
         burned
     }
 
-    /// Removes every record of a short that ended (a close, an expiry, a default or a
-    /// dissolution settlement): the position, its scheduled charge, its expiry entry, the
-    /// holder's entry and the count, and takes it off the subnet's books. `residual` is the
-    /// part of `q` that was not bought back; it moves to `ResidualAlpha`. Moves no funds.
+    /// Removes every record of a short that ended (a close by its holder or by the chain,
+    /// a default or a dissolution settlement): the position, its scheduled charge, its
+    /// expiry entry, the holder's entry and the count, and takes it off the subnet's books.
+    /// `residual` is the part of `q` that was not bought back; it moves to `ResidualAlpha`.
+    /// Moves no funds.
     pub(crate) fn retire(
         netuid: NetUid,
         who: &T::AccountId,
@@ -265,9 +275,9 @@ impl<T: Config> Pallet<T> {
     /// everything else custody holds to `who`. Returns the alpha bought, the TAO spent and
     /// the TAO refunded.
     ///
-    /// This is the buy-back of the paths that must not fail (a default, an expiry). It is
-    /// total: if the pool cannot execute the buy, nothing is bought, nothing is spent and
-    /// the TAO goes back to the holder. The refund leaves custody before the buy does, so
+    /// This is the buy-back of a default, which must not fail. It is total: if the pool
+    /// cannot execute the buy, nothing is bought, nothing is spent and the TAO goes back to
+    /// the holder. The refund leaves custody before the buy does, so
     /// the buy never leaves a remainder below the existential deposit behind.
     pub(crate) fn buy_back(
         netuid: NetUid,
@@ -470,22 +480,26 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// `close_short`: settles the accrued interest, buys exactly `q` back for at most
-    /// `max_tao_in`, burns it, refunds the rest of custody and removes the position. The
-    /// interest is burned before the checks on the buy-back, so the whole call is one storage
-    /// layer: a refused close leaves nothing behind.
+    /// The full close of a short, by its holder (`close_short`) or by the chain (an expiry,
+    /// and the retries of an overdue short): settles the accrued interest, buys exactly `q`
+    /// back for at most `max_tao_in`, burns it, refunds the rest of custody and removes the
+    /// position. It is all or nothing. The interest is burned before the checks on the
+    /// buy-back, so the whole close is one storage layer: a refused close leaves nothing
+    /// behind.
     pub(crate) fn do_close_short(
         who: &T::AccountId,
         netuid: NetUid,
         max_tao_in: u64,
+        by: CloseBy,
     ) -> Result<Closed, DispatchError> {
-        with_storage_layer(|| Self::close_short_in_layer(who, netuid, max_tao_in))
+        with_storage_layer(|| Self::close_short_in_layer(who, netuid, max_tao_in, by))
     }
 
     fn close_short_in_layer(
         who: &T::AccountId,
         netuid: NetUid,
         max_tao_in: u64,
+        by: CloseBy,
     ) -> Result<Closed, DispatchError> {
         ensure!(
             !Self::is_dissolving(netuid),
@@ -517,12 +531,21 @@ impl<T: Config> Pallet<T> {
         ensure!(burned.to_u64() == pos.q, Error::<T>::SlippageExceeded);
         Self::retire(netuid, who, &pos, 0);
         let refund = refund.saturating_add(Self::sweep(&custody, who));
-        Self::deposit_event(Event::PositionClosed {
-            who: who.clone(),
-            netuid,
-            alpha: pos.q,
-            cost,
-            refund,
+        Self::deposit_event(match by {
+            CloseBy::Holder => Event::PositionClosed {
+                who: who.clone(),
+                netuid,
+                alpha: pos.q,
+                cost,
+                refund,
+            },
+            CloseBy::Chain => Event::ShortExpired {
+                who: who.clone(),
+                netuid,
+                alpha_bought: pos.q,
+                tao_spent: cost,
+                refund,
+            },
         });
         Ok(Closed {
             interest,

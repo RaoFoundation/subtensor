@@ -34,6 +34,10 @@
 //! after `now`, so a charge that ran late rejoins the grid instead of drifting, and a change
 //! of the interval applies from each position's next charge.
 //!
+//! An overdue short (`expiry`) accrues at the rate cap. Each of its scheduled charges that
+//! it can pay is followed by the chain's full close of it, tried again. If that close goes
+//! through, the short has ended; if not, the short waits for its next charge.
+//!
 //! The default. A scheduled charge is the only place a short defaults: when it leaves the
 //! collateral at zero with interest still due. The proceeds buy the minted alpha back, up to
 //! `q`, and the alpha bought is burned; what the proceeds could not buy moves to
@@ -198,6 +202,27 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// The weight of `count` scheduled charges of shorts. A charge burns interest and is
+    /// scheduled again, or defaults the short. A charge of an overdue short that does not
+    /// default is followed by the chain's full close of it, which goes through or is rolled
+    /// back. The weight is the larger of the two measurements for that many shorts, each
+    /// the heaviest way of its kind (a default; a charge and then a close that goes
+    /// through), so it covers any mix.
+    #[must_use]
+    pub fn short_charges_weight(count: u32) -> Weight {
+        <T as Config>::WeightInfo::charge_due(count)
+            .max(<T as Config>::WeightInfo::charge_due_overdue(count))
+    }
+
+    /// The weight of `count` expiries of shorts. An expiry closes the short in full, or
+    /// its close is rolled back and the short is charged and becomes overdue. The weight is
+    /// the larger of the two measurements for that many shorts, so it covers any mix.
+    #[must_use]
+    pub fn short_expiries_weight(count: u32) -> Weight {
+        <T as Config>::WeightInfo::expire_shorts(count)
+            .max(<T as Config>::WeightInfo::expire_shorts_underwater(count))
+    }
+
     /// The weight of `count` scheduled charges of longs. A charge sells collateral for its
     /// interest and is scheduled again, or sells all of it and defaults. The weight is the
     /// larger of the two measurements for that many longs, so it covers any mix, plus the
@@ -296,7 +321,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Charges one short whose `Due` entry was just taken, and schedules its next charge or
-    /// defaults it. Returns whether it defaulted. Nothing here can fail.
+    /// defaults it. An overdue short that paid its charge is then closed in full, if the
+    /// chain's close of it goes through now. Returns whether it defaulted. Nothing here can
+    /// fail.
     pub(crate) fn charge_due(
         netuid: NetUid,
         who: &T::AccountId,
@@ -320,6 +347,11 @@ impl<T: Config> Pallet<T> {
         pos.charge_at = Self::grid_block(pos.opened_at, now, lending.charge_interval_blocks);
         Positions::<T>::insert(netuid, who, pos);
         Self::schedule_charge(Side::Short, netuid, who, pos.charge_at);
+        if pos.overdue {
+            // The short is stored with its charge paid and its next one scheduled. A close
+            // that goes through removes both; one that fails leaves them.
+            Self::retry_close(netuid, who);
+        }
         false
     }
 

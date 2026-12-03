@@ -238,9 +238,11 @@ impl<T: Config> Pallet<T> {
                 sums.covers(&pos.accrual.seen),
                 "a position has accrued past its subnet's debt sums"
             );
+            // An overdue short can carry interest its collateral could not pay at its
+            // expiry: its next scheduled charge defaults it.
             ensure!(
-                !(pos.collateral == 0 && pos.accrual.due > 0),
-                "8: a position has no collateral and interest due"
+                pos.overdue || !(pos.collateral == 0 && pos.accrual.due > 0),
+                "8: a position that is not overdue has no collateral and interest due"
             );
             ensure!(
                 pos.accrual.remainder < ACCRUAL_DEN,
@@ -258,11 +260,12 @@ impl<T: Config> Pallet<T> {
 
     /// Invariant 10 of the shorts and 9 of the longs, the part storage can show, and the
     /// schedule: every open position of a live subnet is in the expiry index of its side at
-    /// its opening block, so the walk reaches every overdue position, and has exactly one
-    /// scheduled charge, at its `charge_at`, not before `NextDue`. A position of a subnet
-    /// being dissolved may have lost either entry: the dissolution settles it. No entry of
-    /// either index is stale, and `HolderPositions` and `TotalPositions` list exactly the
-    /// open positions.
+    /// its opening block, so the walk reaches every position that has reached its maximum
+    /// duration, and has exactly one scheduled charge, at its `charge_at`, not before
+    /// `NextDue`. An overdue short is the exception: the walk has taken its entry, and its
+    /// scheduled charge retries its close. A position of a subnet being dissolved may have
+    /// lost either entry: the dissolution settles it. No entry of either index is stale,
+    /// and `HolderPositions` and `TotalPositions` list exactly the open positions.
     fn check_indexes() -> Result<(), TryRuntimeError> {
         // The charge block and the opening block of an open position.
         let blocks = |side: Side, netuid: NetUid, who: &T::AccountId| match side {
@@ -294,12 +297,21 @@ impl<T: Config> Pallet<T> {
                 "10: expiry entry is not at the position's opening block"
             );
         }
-        let shorts = Positions::<T>::iter()
-            .map(|(netuid, who, pos)| (Side::Short, netuid, who, pos.charge_at, pos.opened_at));
-        let longs = LongPositions::<T>::iter()
-            .map(|(netuid, who, pos)| (Side::Long, netuid, who, pos.charge_at, pos.opened_at));
+        let shorts = Positions::<T>::iter().map(|(netuid, who, pos)| {
+            (
+                Side::Short,
+                netuid,
+                who,
+                pos.charge_at,
+                pos.opened_at,
+                pos.overdue,
+            )
+        });
+        let longs = LongPositions::<T>::iter().map(|(netuid, who, pos)| {
+            (Side::Long, netuid, who, pos.charge_at, pos.opened_at, false)
+        });
         let mut open = 0u32;
-        for (side, netuid, who, charge_at, opened_at) in shorts.chain(longs) {
+        for (side, netuid, who, charge_at, opened_at, overdue) in shorts.chain(longs) {
             open = open.saturating_add(1);
             ensure!(
                 HolderPositions::<T>::get(&who).contains(&(side, netuid)),
@@ -312,9 +324,15 @@ impl<T: Config> Pallet<T> {
                 Due::<T>::contains_key(charge_at, (side, netuid, who.clone())),
                 "position without a scheduled charge"
             );
+            let indexed =
+                Expiries::<T>::contains_key((side, Self::block_key(opened_at), netuid, who));
             ensure!(
-                Expiries::<T>::contains_key((side, Self::block_key(opened_at), netuid, who)),
+                overdue || indexed,
                 "10: position missing from the expiry index"
+            );
+            ensure!(
+                !(overdue && indexed),
+                "10: an overdue short is in the expiry index"
             );
         }
         let mut listed = 0u32;

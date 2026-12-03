@@ -42,7 +42,7 @@ fn ensure_range<V: PartialOrd>(
 }
 
 /// Short parameters (`set_short_params`).
-#[freeze_struct("dd18e406fdd5bb08")]
+#[freeze_struct("d4a81a732cbf8f97")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -53,7 +53,8 @@ pub struct ShortParams {
     /// The open-interest cap in bps: the proceeds of a subnet's open shorts may be at most
     /// this share of its live pool TAO, measured right after each open.
     pub max_short_share_bps: u32,
-    /// Blocks after which a short expires and the chain closes it.
+    /// Blocks after which a short expires: the chain closes it in full, or it becomes
+    /// overdue.
     pub max_short_duration_blocks: u32,
 }
 
@@ -215,9 +216,10 @@ pub struct WorkBudgets {
 
 impl Default for WorkBudgets {
     /// The launch budgets, from the benchmarks, each at its worst. 32 charges take about
-    /// 98 ms: each one on a subnet of its own, a short that defaults or a long with its
-    /// search at its limit. 16 expiries take about 89 ms: each one a long on a subnet of its
-    /// own (16 shorts take about 49 ms). The settlement of a dissolved subnet has no
+    /// 104 ms: each one on a subnet of its own, a short that defaults, an overdue short
+    /// that is charged and then closed, or a long with its search at its limit. 16 expiries
+    /// take about 92 ms: each one a long on a subnet of its own (16 shorts take about
+    /// 49 ms). The settlement of a dissolved subnet has no
     /// budget: it runs whole in one block.
     fn default() -> Self {
         Self {

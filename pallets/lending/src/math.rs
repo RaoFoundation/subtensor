@@ -393,6 +393,25 @@ pub fn accrue(q: u64, holdings: u128, window: &DebtSums, remainder: u128) -> Acc
     }
 }
 
+/// The interest a short of `q` alpha owes over `window` at the rate cap in every block:
+/// `q * window.capped`, the cap branch of [`accrue`]. This is the accrual of a short that
+/// is past its maximum duration and could not be closed in full.
+///
+/// `remainder` is the value the previous accrual returned (below `ACCRUAL_DEN`).
+#[must_use]
+pub fn accrue_at_cap(q: u64, window: &DebtSums, remainder: u128) -> Accrued {
+    let total = U256::from(q)
+        .saturating_mul(window.capped)
+        .saturating_add(U256::from(remainder));
+    let den = U256::from(ACCRUAL_DEN);
+    let owed = total.checked_div(den).unwrap_or_default();
+    let rest = total.checked_rem(den).unwrap_or_default();
+    Accrued {
+        owed: u64::try_from(owed).unwrap_or(u64::MAX),
+        remainder: rest.low_u128(),
+    }
+}
+
 /// The interest, in rao TAO, a long with `lifted` TAO owes over `window`, the rate sums added
 /// between two of its accruals. `sale` is the sale value of its collateral, read at this
 /// accrual.

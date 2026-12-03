@@ -805,7 +805,7 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
         assert_eq!(
             Lending::on_initialize(1_801),
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
-                .saturating_add(<() as WeightInfo>::charge_due(1))
+                .saturating_add(Lending::short_charges_weight(1))
                 .saturating_add(long_charges)
                 .saturating_add(<() as WeightInfo>::collect_due_buckets(1))
         );

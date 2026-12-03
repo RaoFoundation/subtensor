@@ -5,7 +5,9 @@ use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use subtensor_macros::freeze_struct;
 
-use crate::math::{DebtSums, Price, RateSums, accrue, accrue_long, rate_bps, value_floor};
+use crate::math::{
+    DebtSums, Price, RateSums, accrue, accrue_at_cap, accrue_long, rate_bps, value_floor,
+};
 
 /// The side of a position. A coldkey holds at most one position of each side on a subnet.
 /// The side is part of the keys of the indexes that shorts and longs share, and of the seed
@@ -59,7 +61,7 @@ pub struct Accrual {
 
 /// A short position. Its custody account is derived from its holder, its subnet and
 /// `opened_at` (`Pallet::custody_of`) and holds exactly `collateral + proceeds`.
-#[freeze_struct("2c2da231dbd29852")]
+#[freeze_struct("bec464b3b329eb70")]
 #[derive(
     Clone,
     Copy,
@@ -85,6 +87,10 @@ pub struct Position<BlockNumber> {
     pub accrual: Accrual,
     /// Block of the position's one scheduled interest charge (its `Due` entry).
     pub charge_at: BlockNumber,
+    /// Whether the short reached its maximum duration and the chain could not close it in
+    /// full. An overdue short accrues at the rate cap, and the chain tries the full close
+    /// again after each of its scheduled charges. It stays overdue until it ends.
+    pub overdue: bool,
 }
 
 impl<BlockNumber: Copy> Position<BlockNumber> {
@@ -110,6 +116,7 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
                 due: 0,
             },
             charge_at,
+            overdue: false,
         }
     }
 
@@ -127,9 +134,12 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
 
     /// The yearly rate in bps of the position as it stands at the spot price `spot`, on a
     /// subnet whose base rate is `base_bps`: `min(cap, base * max(1, u))` with
-    /// `u = q * spot / (C + P)`.
+    /// `u = q * spot / (C + P)`. An overdue position is at the cap.
     #[must_use]
     pub fn rate_bps(&self, spot: Price, base_bps: u32, cap_bps: u32) -> u32 {
+        if self.overdue {
+            return cap_bps;
+        }
         rate_bps(
             base_bps,
             cap_bps,
@@ -139,19 +149,20 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     }
 
     /// Accrues the position to the debt sums `sums` of its subnet: adds the interest of the
-    /// blocks since its last accrual (`math::accrue`) to what it owes and takes `min(due, C)`
-    /// from the collateral. Interest the collateral cannot pay stays in `accrual.due`.
+    /// blocks since its last accrual (`math::accrue`, or `math::accrue_at_cap` for an
+    /// overdue position) to what it owes and takes `min(due, C)` from the collateral.
+    /// Interest the collateral cannot pay stays in `accrual.due`.
     ///
     /// Returns what the collateral pays, which the caller burns. Accruing never defaults a
     /// position: only the scheduled charge acts on a collateral of zero with interest still
     /// due.
     pub fn accrue_to(&mut self, sums: &DebtSums) -> u64 {
-        let accrued = accrue(
-            self.q,
-            self.holdings(),
-            &sums.since(&self.accrual.seen),
-            self.accrual.remainder,
-        );
+        let window = sums.since(&self.accrual.seen);
+        let accrued = if self.overdue {
+            accrue_at_cap(self.q, &window, self.accrual.remainder)
+        } else {
+            accrue(self.q, self.holdings(), &window, self.accrual.remainder)
+        };
         let due = self.accrual.due.saturating_add(accrued.owed);
         let amount = due.min(self.collateral);
         self.collateral = self.collateral.saturating_sub(amount);
