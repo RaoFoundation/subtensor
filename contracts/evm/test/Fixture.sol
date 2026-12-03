@@ -76,7 +76,8 @@ abstract contract Fixture is Test {
                                 HUB_DOMAIN,
                                 GATEWAY,
                                 vault,
-                                initialCeiling()
+                                initialCeiling(),
+                                initialLabel()
                             )
                         )
                     )
@@ -109,6 +110,11 @@ abstract contract Fixture is Test {
     /// The hard ceiling the portal is deployed with: above every limit of these tests.
     function initialCeiling() internal pure virtual returns (Portal.Ceiling memory) {
         return Portal.Ceiling(WIDE, WIDE, WIDE, WIDE, WIDE);
+    }
+
+    /// The label the portal is deployed with: none, as at the canonical deployment.
+    function initialLabel() internal pure virtual returns (Portal.Label memory) {
+        return Portal.Label("", "");
     }
 
     /// Whether the hub sends wide limits before a test starts. The tests of the limits

@@ -9,7 +9,14 @@ import {RailsToken} from "./RailsToken.sol";
 /// @title Canonical TAO.
 /// @notice One token is one TAO that the hub holds in its reserve on Bittensor.
 contract CanonicalTao is RailsToken, ERC20Permit {
-    constructor() ERC20("Bittensor", "TAO") ERC20Permit("Bittensor") {}
+    /// @param namePrefix What the portal's label puts before the name. Empty at the
+    /// canonical deployment: the token is then "Bittensor".
+    /// @param symbolPrefix What the label puts before the symbol. Empty at the canonical
+    /// deployment: the token is then "TAO".
+    constructor(string memory namePrefix, string memory symbolPrefix)
+        ERC20(string.concat(namePrefix, "Bittensor"), string.concat(symbolPrefix, "TAO"))
+        ERC20Permit(string.concat(namePrefix, "Bittensor"))
+    {}
 
     function decimals() public pure override(ERC20, RailsToken) returns (uint8) {
         return RailsToken.decimals();

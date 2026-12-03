@@ -180,7 +180,8 @@ contract GovernanceTest is Fixture {
                                 HUB_DOMAIN,
                                 GATEWAY,
                                 vault,
-                                initialCeiling()
+                                initialCeiling(),
+                                initialLabel()
                             )
                         )
                     )
@@ -201,7 +202,8 @@ contract GovernanceTest is Fixture {
             1,
             bytes32(0),
             vault,
-            initialCeiling()
+            initialCeiling(),
+            initialLabel()
         );
 
         Portal logic = new Portal();
@@ -215,7 +217,8 @@ contract GovernanceTest is Fixture {
             1,
             bytes32(0),
             vault,
-            initialCeiling()
+            initialCeiling(),
+            initialLabel()
         );
     }
 

@@ -23,9 +23,13 @@ library TokenDeployer {
     /// and a basket of the same number have tokens at other addresses.
     bytes32 private constant TAO_SALT = keccak256("TAO");
 
-    /// @notice Creates canonical TAO. Reverts if the caller has created it before.
-    function createTao() external returns (CanonicalTao) {
-        return new CanonicalTao{salt: TAO_SALT}();
+    /// @notice Creates canonical TAO, with the caller's label before its name and its
+    /// symbol. Reverts if the caller has created it before.
+    function createTao(string calldata namePrefix, string calldata symbolPrefix)
+        external
+        returns (CanonicalTao)
+    {
+        return new CanonicalTao{salt: TAO_SALT}(namePrefix, symbolPrefix);
     }
 
     /// @notice Creates the alpha token of `netuid`. Reverts if the caller has created it

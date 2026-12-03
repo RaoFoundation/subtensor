@@ -39,6 +39,10 @@ import {MockStable} from "../src/mocks/MockStable.sol";
 ///   default hook. On a network where that hook charges for gas, name the Mailbox's
 ///   merkle tree hook: the protocol's relayers carry the rails' messages without a
 ///   payment on this chain.
+/// - `NAME_PREFIX`, `SYMBOL_PREFIX`: the deployment's label: what the portal puts before
+///   the name and before the symbol of every token that it creates. Leave both unset at
+///   the canonical deployment. Any other deployment on a public network names itself:
+///   a test sets "TEST unofficial " and "TEST-".
 /// - `OUTPUT`: where to write the addresses, under `deployments/`.
 contract DeploySpoke is Script {
     function run() external {
@@ -103,7 +107,11 @@ contract DeploySpoke is Script {
                 uint32(vm.envUint("HUB_DOMAIN")),
                 bytes32(uint256(uint160(vm.envAddress("GATEWAY")))),
                 vault,
-                _ceiling()
+                _ceiling(),
+                Portal.Label({
+                    name: vm.envOr("NAME_PREFIX", string("")),
+                    symbol: vm.envOr("SYMBOL_PREFIX", string(""))
+                })
             )
         );
         return Portal(payable(address(new ERC1967Proxy(address(implementation), initialize))));

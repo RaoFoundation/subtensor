@@ -97,6 +97,15 @@ contract Portal is
         uint64 basketHourly;
     }
 
+    /// @notice What a deployment puts before the name and before the symbol of every
+    /// token that its portal creates. Both are empty at the canonical deployment. Any
+    /// other deployment names itself here, as a test does ("TEST unofficial " and
+    /// "TEST-"), so that no wallet shows its tokens under the canonical names.
+    struct Label {
+        string name;
+        string symbol;
+    }
+
     /// @notice The hourly rate of a subnet, where the hub gave it one of its own.
     /// @param version The version of the hub's limits that set it.
     struct NetuidLimit {
@@ -192,6 +201,10 @@ contract Portal is
     /// @dev For a deposit that names a basket: the basket's id plus one, by the order's
     /// nonce. As `_depositSubnetPlusOne`.
     mapping(uint64 order => uint256) private _depositBasketPlusOne;
+
+    /// @notice This deployment's label: see `Label`. Set once, when the portal is
+    /// initialized, and nothing changes it.
+    Label public label;
 
     event OrderSent(
         uint64 indexed nonce,
@@ -296,7 +309,8 @@ contract Portal is
         uint32 hubDomain_,
         bytes32 gateway_,
         Vault vault_,
-        Ceiling calldata ceiling_
+        Ceiling calldata ceiling_,
+        Label calldata label_
     ) external initializer {
         __Ownable_init(owner_);
         __Ownable2Step_init();
@@ -325,7 +339,8 @@ contract Portal is
         uint8 decimals = IERC20Metadata(address(vault_.stable())).decimals();
         if (decimals > 9) revert UnsupportedDecimals(decimals);
         stableScale = 10 ** (9 - decimals);
-        tao = TokenDeployer.createTao();
+        label = label_;
+        tao = TokenDeployer.createTao(label_.name, label_.symbol);
         emit GatewaySet(gateway_);
         emit GuardianSet(guardian_);
         emit InterchainSecurityModuleSet(interchainSecurityModule_);
@@ -727,6 +742,7 @@ contract Portal is
         AlphaToken token = TokenDeployer.createAlpha(register.netuid);
         alphaTokens[register.netuid] = token;
         _netuidPlusOne[address(token)] = uint256(register.netuid) + 1;
+        _label(register);
         emit TokenCreated(register.netuid, address(token), register.name, register.symbol);
         // The token is where this portal creates it, whatever the hub lists. A difference
         // is a mistake in the hub's registry, which its admin corrects there.
@@ -734,6 +750,13 @@ contract Portal is
             emit RegistryMismatch(register.netuid, register.token, address(token));
         }
         token.initialize(register.netuid, register.name, register.symbol);
+    }
+
+    /// @dev Puts this deployment's label before the name and the symbol that the hub
+    /// gave a token.
+    function _label(Wire.RegisterToken memory register) private view {
+        register.name = string.concat(label.name, register.name);
+        register.symbol = string.concat(label.symbol, register.symbol);
     }
 
     /// @notice The address of the alpha token of `netuid`, whether it exists yet or not.
@@ -753,6 +776,7 @@ contract Portal is
         BasketToken token = TokenDeployer.createBasket(basket);
         basketTokens[basket] = token;
         _basketPlusOne[address(token)] = uint256(basket) + 1;
+        _label(register);
         emit BasketTokenCreated(basket, address(token), register.name, register.symbol);
         if (register.token != address(token)) {
             emit RegistryMismatch(basket, register.token, address(token));

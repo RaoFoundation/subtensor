@@ -3,8 +3,10 @@ pragma solidity ^0.8.24;
 
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 
+import {Portal} from "../src/Portal.sol";
 import {Wire} from "../src/Wire.sol";
 import {AlphaToken} from "../src/tokens/AlphaToken.sol";
+import {BasketToken} from "../src/tokens/BasketToken.sol";
 import {IndexToken} from "../src/tokens/IndexToken.sol";
 import {RailsToken} from "../src/tokens/RailsToken.sol";
 import {Fixture} from "./Fixture.sol";
@@ -256,5 +258,59 @@ contract TokensTest is Fixture {
             }
             assertLe(total, added);
         }
+    }
+}
+
+/// A deployment that is not the canonical one: its portal has a label.
+contract LabelledTokensTest is Fixture {
+    event TokenCreated(uint16 indexed netuid, address token, string name, string symbol);
+    event BasketTokenCreated(uint16 indexed basket, address token, string name, string symbol);
+
+    function initialLabel() internal pure override returns (Portal.Label memory) {
+        return Portal.Label("TEST unofficial ", "TEST-");
+    }
+
+    function test_ThePortalKeepsItsLabel() public view {
+        (string memory name, string memory symbol) = portal.label();
+        assertEq(name, "TEST unofficial ");
+        assertEq(symbol, "TEST-");
+    }
+
+    function test_CanonicalTaoHasTheLabel() public view {
+        assertEq(tao.name(), "TEST unofficial Bittensor");
+        assertEq(tao.symbol(), "TEST-TAO");
+        // A permit is signed for the name that a wallet shows.
+        (, string memory signedName,,,,,) = tao.eip712Domain();
+        assertEq(signedName, "TEST unofficial Bittensor");
+    }
+
+    function test_AnAlphaTokenHasTheLabelBeforeTheHubsName() public {
+        vm.expectEmit(address(portal));
+        emit TokenCreated(
+            CHUTES, portal.alphaTokenAddress(CHUTES), "TEST unofficial Chutes", "TEST-CHUTES"
+        );
+        AlphaToken chutes = registerToken(CHUTES, "Chutes", "CHUTES");
+        assertEq(chutes.name(), "TEST unofficial Chutes");
+        assertEq(chutes.symbol(), "TEST-CHUTES");
+    }
+
+    function test_ABasketTokenHasTheLabelBeforeTheHubsName() public {
+        vm.expectEmit(address(portal));
+        emit BasketTokenCreated(
+            7,
+            portal.basketTokenAddress(7),
+            "TEST unofficial Bittensor Validator Basket",
+            "TEST-BETA"
+        );
+        BasketToken beta = registerBasket(7, "Bittensor Validator Basket", "BETA");
+        assertEq(beta.name(), "TEST unofficial Bittensor Validator Basket");
+        assertEq(beta.symbol(), "TEST-BETA");
+    }
+
+    /// The label is not part of a token's address: the hub lists the same address for a
+    /// subnet's token whatever the deployment calls it.
+    function test_TheLabelDoesNotMoveATokensAddress() public {
+        address expected = portal.alphaTokenAddress(CHUTES);
+        assertEq(address(registerToken(CHUTES, "Chutes", "CHUTES")), expected);
     }
 }
