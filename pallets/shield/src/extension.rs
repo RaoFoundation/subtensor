@@ -99,6 +99,12 @@ impl<T: Config + Send + Sync + TypeInfo> CheckShieldedTxValidity<T> {
             return Ok(());
         }
 
+        if let Some(Call::shieldable { call: inner, .. }) = IsSubType::<Call<T>>::is_sub_type(call)
+            && IsSubType::<Call<T>>::is_sub_type(inner.as_ref()).is_some()
+        {
+            return Err(InvalidTransaction::Call.into());
+        }
+
         // Non-Shield unsigned/inherent calls are outside this signed-user
         // priority extension. Shield admission calls above are still validated
         // without relying on the origin signer because transaction-pool
@@ -567,6 +573,24 @@ mod tests {
             crate::IbeQueueDrainInProgress::<Test>::put(true);
             let plain_call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
             assert!(validate_ext(Some(1), &plain_call, TransactionSource::InBlock).is_ok());
+        });
+    }
+
+    #[test]
+    fn nested_mev_shield_inside_shieldable_is_rejected() {
+        new_test_ext().execute_with(|| {
+            let nested = RuntimeCall::MevShield(crate::Call::shieldable {
+                relayer: None,
+                call: Box::new(make_submit_call([0xFF; 16])),
+            });
+            assert_eq!(
+                validate_ext(Some(1), &nested, TransactionSource::External),
+                Err(InvalidTransaction::Call.into())
+            );
+            assert_eq!(
+                prepare_ext(Some(1), &nested),
+                Err(InvalidTransaction::Call.into())
+            );
         });
     }
 }

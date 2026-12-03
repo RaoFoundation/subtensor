@@ -1,7 +1,8 @@
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::dispatch::{DispatchInfo, PostDispatchInfo};
-use frame_support::traits::IsSubType;
+use frame_support::traits::{IsSubType, IsType};
 use frame_system::Config;
+use pallet_shield::Call as ShieldCall;
 use pallet_sudo::Call as SudoCall;
 use scale_info::TypeInfo;
 use sp_runtime::impl_tx_ext_default;
@@ -34,12 +35,12 @@ impl<T: Config + Send + Sync + TypeInfo> SudoTransactionExtension<T> {
     }
 }
 
-impl<T: Config + Send + Sync + TypeInfo + pallet_sudo::Config>
+impl<T: Config + Send + Sync + TypeInfo + pallet_sudo::Config + pallet_shield::Config>
     TransactionExtension<<T as Config>::RuntimeCall> for SudoTransactionExtension<T>
 where
     <T as Config>::RuntimeCall: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <T as Config>::RuntimeOrigin: AsSystemOriginSigner<T::AccountId> + Clone,
-    <T as Config>::RuntimeCall: IsSubType<SudoCall<T>>,
+    <T as Config>::RuntimeCall: IsSubType<SudoCall<T>> + IsSubType<ShieldCall<T>>,
 {
     const IDENTIFIER: &'static str = "SudoTransactionExtension";
 
@@ -64,8 +65,14 @@ where
             return Ok((Default::default(), (), origin));
         };
 
+        let inner_call: &<T as Config>::RuntimeCall =
+            match IsSubType::<ShieldCall<T>>::is_sub_type(call) {
+                Some(ShieldCall::shieldable { call: inner, .. }) => inner.as_ref().into_ref(),
+                _ => call,
+            };
+
         // Check validity of the signer for sudo call
-        if let Some(_sudo_call) = IsSubType::<pallet_sudo::Call<T>>::is_sub_type(call) {
+        if let Some(_sudo_call) = IsSubType::<pallet_sudo::Call<T>>::is_sub_type(inner_call) {
             let sudo_key = pallet_sudo::pallet::Key::<T>::get();
 
             // No sudo key configured → reject

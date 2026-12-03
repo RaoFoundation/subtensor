@@ -947,6 +947,14 @@ impl<T: Config> Pallet<T> {
             IbeDecryptOutcome::Ready(inner) => inner,
         };
 
+        if !T::DecryptedExtrinsicExecutor::is_authorized_submitter(&pending.who, &inner) {
+            Self::forfeit_ibe_submission_deposit(index);
+            Self::remove_pending_index(index);
+            weight = weight.saturating_add(remove_weight);
+            Self::deposit_event(Event::IbeEncryptedExtrinsicInvalid { index });
+            return PendingProcess::Continue(weight);
+        }
+
         let Some(info) = T::DecryptedExtrinsicExecutor::dispatch_info(&inner) else {
             Self::forfeit_ibe_submission_deposit(index);
             Self::remove_pending_index(index);

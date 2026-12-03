@@ -249,6 +249,14 @@ impl<T: Config> Pallet<T> {
                     Self::deposit_event(Event::ConditionalIbeInvalid { index });
                 }
                 IbeDecryptOutcome::Ready(inner) => {
+                    if !T::DecryptedExtrinsicExecutor::is_authorized_submitter(&entry.who, &inner) {
+                        let _ = Self::remove_conditional_ibe_entry(index);
+                        consumed = consumed.saturating_add(remove_weight);
+                        Self::forfeit_conditional_ibe_submission_deposit(index);
+                        Self::deposit_event(Event::ConditionalIbeInvalid { index });
+                        continue;
+                    }
+
                     let Some(info) = T::DecryptedExtrinsicExecutor::dispatch_info(&inner) else {
                         let _ = Self::remove_conditional_ibe_entry(index);
                         consumed = consumed.saturating_add(remove_weight);

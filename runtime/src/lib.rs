@@ -638,6 +638,12 @@ parameter_types! {
 
 impl InstanceFilter<RuntimeCall> for ProxyType {
     fn filter(&self, c: &RuntimeCall) -> bool {
+        if let RuntimeCall::MevShield(pallet_shield::Call::shieldable { call, .. }) = c {
+            if matches!(call.as_ref(), RuntimeCall::MevShield(..)) {
+                return false;
+            }
+            return self.filter(call.as_ref());
+        }
         match self {
             ProxyType::Any => true,
             ProxyType::NonTransfer => !matches!(

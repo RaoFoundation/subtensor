@@ -57,11 +57,22 @@ where
     }
 }
 
-impl<T: Config + pallet_proxy::Config + pallet_utility::Config> ChargeTransactionPaymentWrapper<T>
+impl<T: Config + pallet_proxy::Config + pallet_utility::Config + pallet_shield::Config>
+    ChargeTransactionPaymentWrapper<T>
 where
-    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>>
+        + IsSubType<pallet_utility::Call<T>>
+        + IsSubType<pallet_shield::Call<T>>,
     RuntimeOriginOf<T>: AsSystemOriginSigner<AccountIdOf<T>> + Clone,
 {
+    /// Unwrap a single `MevShield::shieldable` wrapper so proxy fee propagation
+    /// continues to resolve `RealPaysFee` when relayed through third-party MEV Shield.
+    fn peel_shieldable(call: &RuntimeCallOf<T>) -> &RuntimeCallOf<T> {
+        match IsSubType::<pallet_shield::Call<T>>::is_sub_type(call) {
+            Some(pallet_shield::Call::shieldable { call: inner, .. }) => inner.as_ref().into_ref(),
+            _ => call,
+        }
+    }
     /// Extract (real, delegate, inner_call) from a `proxy` call.
     /// `signer` is used as the delegate since it is implicit (the caller).
     /// `proxy_announced` is intentionally not handled here; fee propagation
@@ -99,6 +110,7 @@ where
         origin: &RuntimeOriginOf<T>,
     ) -> Option<AccountIdOf<T>> {
         let signer = origin.as_system_origin_signer()?;
+        let call = Self::peel_shieldable(call);
         let (outer_real, delegate, inner_call) = Self::extract_proxy_parts(call, signer)?;
 
         // Check if the outer real account has opted in to pay for the delegate.
@@ -184,12 +196,13 @@ where
     }
 }
 
-impl<T: Config + pallet_proxy::Config + pallet_utility::Config>
+impl<T: Config + pallet_proxy::Config + pallet_utility::Config + pallet_shield::Config>
     TransactionExtension<RuntimeCallOf<T>> for ChargeTransactionPaymentWrapper<T>
 where
     RuntimeCallOf<T>: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
         + IsSubType<pallet_proxy::Call<T>>
-        + IsSubType<pallet_utility::Call<T>>,
+        + IsSubType<pallet_utility::Call<T>>
+        + IsSubType<pallet_shield::Call<T>>,
     RuntimeOriginOf<T>: AsSystemOriginSigner<AccountIdOf<T>>
         + Clone
         + From<frame_system::RawOrigin<AccountIdOf<T>>>,

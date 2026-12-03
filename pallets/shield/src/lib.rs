@@ -3,7 +3,7 @@
 
 extern crate alloc;
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
@@ -13,7 +13,7 @@ use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{
     dispatch::{GetDispatchInfo, PostDispatchInfo},
     pallet_prelude::*,
-    traits::{ConstU64, Currency, IsSubType, ReservableCurrency},
+    traits::{ConstU64, Currency, IsSubType, IsType, ReservableCurrency},
 };
 use frame_system::{ensure_none, ensure_root, ensure_signed, pallet_prelude::*};
 use mev_shield_ibe_runtime_api::{
@@ -209,13 +209,21 @@ pub struct IbeAppliedExtrinsic {
     pub success: bool,
 }
 
-pub trait DecryptedExtrinsicExecutor<InnerExtrinsic> {
+pub trait DecryptedExtrinsicExecutor<AccountId, InnerExtrinsic> {
+    /// Returns `true` iff `outer_submitter` is authorized to submit `inner` for
+    /// decrypted execution in the MEVShield v2 queue.
+    fn is_authorized_submitter(outer_submitter: &AccountId, inner: &InnerExtrinsic) -> bool;
+
     fn dispatch_info(inner: &InnerExtrinsic) -> Option<frame_support::dispatch::DispatchInfo>;
 
     fn apply(inner: InnerExtrinsic) -> IbeAppliedExtrinsic;
 }
 
-impl<InnerExtrinsic> DecryptedExtrinsicExecutor<InnerExtrinsic> for () {
+impl<AccountId, InnerExtrinsic> DecryptedExtrinsicExecutor<AccountId, InnerExtrinsic> for () {
+    fn is_authorized_submitter(_outer_submitter: &AccountId, _inner: &InnerExtrinsic) -> bool {
+        false
+    }
+
     fn dispatch_info(_inner: &InnerExtrinsic) -> Option<frame_support::dispatch::DispatchInfo> {
         None
     }
@@ -300,7 +308,9 @@ pub mod pallet {
         /// The overarching call type for dispatching stored extrinsics.
         type RuntimeCall: Parameter
             + Dispatchable<RuntimeOrigin = Self::RuntimeOrigin, PostInfo = PostDispatchInfo>
-            + GetDispatchInfo;
+            + GetDispatchInfo
+            + IsSubType<Call<Self>>
+            + IsType<<Self as frame_system::Config>::RuntimeCall>;
 
         /// Decryptor for stored extrinsics.
         type ExtrinsicDecryptor: ExtrinsicDecryptor<<Self as Config>::RuntimeCall>;
@@ -312,7 +322,10 @@ pub mod pallet {
         type IbeEncryptedTxDecryptor: IbeEncryptedTxDecryptor<Self::InnerExtrinsic>;
 
         /// Applies decrypted signed inner extrinsics.
-        type DecryptedExtrinsicExecutor: DecryptedExtrinsicExecutor<Self::InnerExtrinsic>;
+        type DecryptedExtrinsicExecutor: DecryptedExtrinsicExecutor<
+            Self::AccountId,
+            Self::InnerExtrinsic,
+        >;
 
         /// Verifies a reconstructed IBE block identity key against the epoch master public key.
         type IbeKeyVerifier: IbeKeyVerifier<Self::Hash>;
@@ -777,6 +790,8 @@ pub mod pallet {
         InvalidConditionalIbeCondition,
         /// Conditional encrypted transaction was submitted after its expiry window.
         ConditionalIbeExpired,
+        /// `MevShield::shieldable` cannot wrap another `MevShield` call.
+        NestedShieldCallNotAllowed,
     }
 
     #[pallet::hooks]
@@ -1041,6 +1056,38 @@ pub mod pallet {
         ) -> DispatchResult {
             let who = ensure_signed(origin)?;
             Self::submit_conditional_encrypted_inner(who, ciphertext, condition, lifetime_blocks)
+        }
+
+        /// Explicitly opt a signed inner call into third-party MEV Shield submission
+        /// (for example, external or personal relays such as tao.app).
+        ///
+        /// - `relayer: None` permits any third-party submitter to wrap this signed extrinsic.
+        /// - `relayer: Some(account)` restricts third-party submission to `account`.
+        ///
+        /// Self-submitted shielded extrinsics (`outer_submitter == inner_signer`) do not
+        /// need this wrapper. Plain unshielded calls without this wrapper cannot be
+        /// hijacked into the MEV Shield queue by third parties.
+        #[pallet::call_index(11)]
+        #[pallet::weight({
+            let dispatch_info = call.get_dispatch_info();
+            (
+                dispatch_info.call_weight,
+                frame_support::dispatch::DispatchClass::Normal,
+                dispatch_info.pays_fee,
+            )
+        })]
+        pub fn shieldable(
+            origin: OriginFor<T>,
+            relayer: Option<T::AccountId>,
+            call: Box<<T as Config>::RuntimeCall>,
+        ) -> DispatchResultWithPostInfo {
+            ensure_signed(origin.clone())?;
+            ensure!(
+                IsSubType::<Call<T>>::is_sub_type(call.as_ref()).is_none(),
+                Error::<T>::NestedShieldCallNotAllowed
+            );
+            let _ = relayer;
+            (*call).dispatch(origin)
         }
     }
 
@@ -1428,6 +1475,57 @@ impl<T: Config> Pallet<T> {
 
     pub fn pending_encrypted_queue_len() -> u32 {
         PendingExtrinsics::<T>::count()
+    }
+
+    /// If `call` is `MevShield::shieldable { relayer, call: inner }` wrapping a
+    /// non-`MevShield` call, return `Some((relayer, inner))`.
+    pub fn unwrap_shieldable(
+        call: &<T as Config>::RuntimeCall,
+    ) -> Option<(&Option<T::AccountId>, &<T as Config>::RuntimeCall)> {
+        match IsSubType::<Call<T>>::is_sub_type(call)? {
+            Call::shieldable {
+                relayer,
+                call: inner,
+            } => {
+                if IsSubType::<Call<T>>::is_sub_type(inner.as_ref()).is_some() {
+                    return None;
+                }
+                Some((relayer, inner.as_ref()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns `true` iff `outer_submitter` is authorized to submit an encrypted
+    /// inner extrinsic signed by `inner_signer` executing `inner_call`:
+    ///
+    /// - Self-submission (`outer_submitter == inner_signer`) is allowed without a wrapper,
+    ///   while still rejecting invalid nested `MevShield::shieldable` calls.
+    /// - Third-party submission (`outer_submitter != inner_signer`, e.g. relays such as
+    ///   tao.app) requires `inner_call` to be wrapped in `MevShield::shieldable { relayer, call }`
+    ///   with `relayer == None` (any relayer) or `relayer == Some(outer_submitter)`.
+    pub fn is_authorized_shield_submission(
+        outer_submitter: &T::AccountId,
+        inner_signer: &T::AccountId,
+        inner_call: &<T as Config>::RuntimeCall,
+    ) -> bool {
+        if outer_submitter == inner_signer {
+            if let Some(Call::shieldable { call: inner, .. }) =
+                IsSubType::<Call<T>>::is_sub_type(inner_call)
+            {
+                return IsSubType::<Call<T>>::is_sub_type(inner.as_ref()).is_none();
+            }
+            return true;
+        }
+
+        let Some((relayer, _inner)) = Self::unwrap_shieldable(inner_call) else {
+            return false;
+        };
+
+        match relayer {
+            None => true,
+            Some(allowed_relayer) => allowed_relayer == outer_submitter,
+        }
     }
 
     pub fn try_decode_shielded_tx<Block: BlockT, Context: Default>(

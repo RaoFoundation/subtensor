@@ -128,36 +128,103 @@ impl pallet_shield::ExtrinsicDecryptor<RuntimeCall> for MockDecryptor {
     }
 }
 
+#[derive(
+    Clone,
+    Eq,
+    PartialEq,
+    Debug,
+    codec::Encode,
+    codec::Decode,
+    codec::DecodeWithMemTracking,
+    scale_info::TypeInfo,
+)]
+pub enum MockInnerSigner {
+    /// Legacy mock shorthand (`0xAA`/`0xBB`) representing a self-submitted inner tx.
+    SameAsOuter,
+    /// Explicit signed inner extrinsic signer.
+    Signed(u64),
+    /// Unsigned / bare inner extrinsic (e.g., `Preamble::Bare`).
+    Unsigned,
+}
+
+#[derive(
+    Clone,
+    Eq,
+    PartialEq,
+    Debug,
+    codec::Encode,
+    codec::Decode,
+    codec::DecodeWithMemTracking,
+    scale_info::TypeInfo,
+)]
+pub struct MockInnerExtrinsic {
+    pub signer: MockInnerSigner,
+    pub call: RuntimeCall,
+}
+
 pub struct MockIbeEncryptedTxDecryptor;
-impl pallet_shield::IbeEncryptedTxDecryptor<RuntimeCall> for MockIbeEncryptedTxDecryptor {
-    fn decrypt(data: &[u8]) -> pallet_shield::IbeDecryptOutcome<RuntimeCall> {
+impl pallet_shield::IbeEncryptedTxDecryptor<MockInnerExtrinsic> for MockIbeEncryptedTxDecryptor {
+    fn decrypt(data: &[u8]) -> pallet_shield::IbeDecryptOutcome<MockInnerExtrinsic> {
         let Ok(envelope) = stp_mev_shield_ibe::IbeEncryptedExtrinsicV1::decode_v2(data) else {
             return pallet_shield::IbeDecryptOutcome::InvalidAfterKeyAvailable;
         };
         match envelope.ciphertext.first().copied() {
-            Some(0xAA) => pallet_shield::IbeDecryptOutcome::Ready(RuntimeCall::System(
-                frame_system::Call::remark { remark: vec![0xAA] },
-            )),
-            Some(0xBB) => pallet_shield::IbeDecryptOutcome::Ready(RuntimeCall::System(
-                frame_system::Call::set_heap_pages { pages: 64 },
-            )),
+            Some(0xAA) => pallet_shield::IbeDecryptOutcome::Ready(MockInnerExtrinsic {
+                signer: MockInnerSigner::SameAsOuter,
+                call: RuntimeCall::System(frame_system::Call::remark { remark: vec![0xAA] }),
+            }),
+            Some(0xBB) => pallet_shield::IbeDecryptOutcome::Ready(MockInnerExtrinsic {
+                signer: MockInnerSigner::SameAsOuter,
+                call: RuntimeCall::System(frame_system::Call::set_heap_pages { pages: 64 }),
+            }),
             Some(0xCC) => pallet_shield::IbeDecryptOutcome::NotReady,
+            Some(0xDD) => match MockInnerExtrinsic::decode(&mut &envelope.ciphertext[1..]) {
+                Ok(inner) => pallet_shield::IbeDecryptOutcome::Ready(inner),
+                Err(_) => pallet_shield::IbeDecryptOutcome::InvalidAfterKeyAvailable,
+            },
             _ => pallet_shield::IbeDecryptOutcome::InvalidAfterKeyAvailable,
         }
     }
 }
 
 pub struct MockDecryptedExtrinsicExecutor;
-impl pallet_shield::DecryptedExtrinsicExecutor<RuntimeCall> for MockDecryptedExtrinsicExecutor {
-    fn dispatch_info(inner: &RuntimeCall) -> Option<frame_support::dispatch::DispatchInfo> {
+impl pallet_shield::DecryptedExtrinsicExecutor<u64, MockInnerExtrinsic>
+    for MockDecryptedExtrinsicExecutor
+{
+    fn is_authorized_submitter(outer_submitter: &u64, inner: &MockInnerExtrinsic) -> bool {
+        match inner.signer {
+            MockInnerSigner::SameAsOuter => {
+                pallet_shield::Pallet::<Test>::is_authorized_shield_submission(
+                    outer_submitter,
+                    outer_submitter,
+                    &inner.call,
+                )
+            }
+            MockInnerSigner::Signed(inner_signer) => {
+                pallet_shield::Pallet::<Test>::is_authorized_shield_submission(
+                    outer_submitter,
+                    &inner_signer,
+                    &inner.call,
+                )
+            }
+            MockInnerSigner::Unsigned => false,
+        }
+    }
+
+    fn dispatch_info(inner: &MockInnerExtrinsic) -> Option<frame_support::dispatch::DispatchInfo> {
         Some(frame_support::dispatch::GetDispatchInfo::get_dispatch_info(
-            inner,
+            &inner.call,
         ))
     }
 
-    fn apply(inner: RuntimeCall) -> pallet_shield::IbeAppliedExtrinsic {
-        let info = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&inner);
-        let result = sp_runtime::traits::Dispatchable::dispatch(inner, RuntimeOrigin::signed(1));
+    fn apply(inner: MockInnerExtrinsic) -> pallet_shield::IbeAppliedExtrinsic {
+        let info = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&inner.call);
+        let origin = match inner.signer {
+            MockInnerSigner::SameAsOuter => RuntimeOrigin::signed(1),
+            MockInnerSigner::Signed(who) => RuntimeOrigin::signed(who),
+            MockInnerSigner::Unsigned => RuntimeOrigin::none(),
+        };
+        let result = sp_runtime::traits::Dispatchable::dispatch(inner.call, origin);
         let success = result.is_ok();
         let consumed_weight = result
             .map(|post_info| post_info.actual_weight.unwrap_or(info.call_weight))
@@ -200,7 +267,7 @@ impl pallet_shield::Config for Test {
     type FindAuthors = MockFindAuthors;
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = MockDecryptor;
-    type InnerExtrinsic = RuntimeCall;
+    type InnerExtrinsic = MockInnerExtrinsic;
     type IbeEncryptedTxDecryptor = MockIbeEncryptedTxDecryptor;
     type DecryptedExtrinsicExecutor = MockDecryptedExtrinsicExecutor;
     type IbeKeyVerifier = ();
@@ -324,6 +391,27 @@ pub fn test_ibe_envelope(
         key_id,
         commitment: sp_core::H256::repeat_byte(commitment_byte),
         ciphertext: vec![commitment_byte; 32],
+    };
+    BoundedVec::truncate_from(codec::Encode::encode(&envelope))
+}
+
+pub fn test_ibe_envelope_with_inner(
+    epoch: u64,
+    target_block: u64,
+    key_id: [u8; stp_mev_shield_ibe::KEY_ID_LEN],
+    commitment_byte: u8,
+    inner: &MockInnerExtrinsic,
+) -> BoundedVec<u8, crate::MaxEncryptedCallSize> {
+    let mut ciphertext = vec![0xDD];
+    ciphertext.extend_from_slice(&codec::Encode::encode(inner));
+    let envelope = stp_mev_shield_ibe::IbeEncryptedExtrinsicV1 {
+        magic: stp_mev_shield_ibe::MEV_SHIELD_IBE_MAGIC,
+        version: stp_mev_shield_ibe::MEV_SHIELD_IBE_VERSION,
+        epoch,
+        target_block,
+        key_id,
+        commitment: sp_core::H256::repeat_byte(commitment_byte),
+        ciphertext,
     };
     BoundedVec::truncate_from(codec::Encode::encode(&envelope))
 }

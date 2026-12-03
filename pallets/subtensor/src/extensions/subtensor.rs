@@ -1,7 +1,7 @@
 use crate::{BalancesCall, Call, Config, Error, Pallet, TransactionType};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::dispatch::{DispatchInfo, PostDispatchInfo};
-use frame_support::traits::IsSubType;
+use frame_support::traits::{IsSubType, IsType};
 use scale_info::TypeInfo;
 use sp_runtime::traits::{
     AsSystemOriginSigner, DispatchInfoOf, Dispatchable, Implication, TransactionExtension,
@@ -87,10 +87,11 @@ where
 
 impl<T> TransactionExtension<CallOf<T>> for SubtensorTransactionExtension<T>
 where
-    T: Config + Send + Sync + TypeInfo + pallet_balances::Config,
+    T: Config + Send + Sync + TypeInfo + pallet_balances::Config + pallet_shield::Config,
     CallOf<T>: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
         + IsSubType<Call<T>>
-        + IsSubType<BalancesCall<T>>,
+        + IsSubType<BalancesCall<T>>
+        + IsSubType<pallet_shield::Call<T>>,
     OriginOf<T>: AsSystemOriginSigner<T::AccountId> + Clone,
 {
     const IDENTIFIER: &'static str = "SubtensorTransactionExtension";
@@ -112,6 +113,11 @@ where
         // Ensure the transaction is signed, else we just skip the extension.
         let Some(who) = origin.as_system_origin_signer() else {
             return Ok((Default::default(), (), origin));
+        };
+
+        let call: &CallOf<T> = match IsSubType::<pallet_shield::Call<T>>::is_sub_type(call) {
+            Some(pallet_shield::Call::shieldable { call: inner, .. }) => inner.as_ref().into_ref(),
+            _ => call,
         };
 
         match call.is_sub_type() {

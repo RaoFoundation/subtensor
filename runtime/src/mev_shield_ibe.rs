@@ -9,7 +9,11 @@ use pallet_shield::{
     IbeKeyVerifier,
 };
 use sp_core::H256;
-use sp_runtime::{DispatchError, traits::UniqueSaturatedInto};
+use sp_runtime::{
+    DispatchError,
+    generic::Preamble,
+    traits::{StaticLookup, UniqueSaturatedInto},
+};
 use sp_std::{vec, vec::Vec};
 use stp_mev_shield_ibe::{
     BoundedIdentityKey, IbeEncryptedExtrinsicV1, IbeEpochPublicKey, IbePartialDecryptionKeyShareV1,
@@ -189,7 +193,27 @@ impl IbeEncryptedTxDecryptor<UncheckedExtrinsic> for MevShieldIbeDecryptor {
 }
 
 pub struct MevShieldInnerExtrinsicExecutor;
-impl DecryptedExtrinsicExecutor<UncheckedExtrinsic> for MevShieldInnerExtrinsicExecutor {
+impl DecryptedExtrinsicExecutor<<Runtime as frame_system::Config>::AccountId, UncheckedExtrinsic>
+    for MevShieldInnerExtrinsicExecutor
+{
+    fn is_authorized_submitter(
+        outer_submitter: &<Runtime as frame_system::Config>::AccountId,
+        inner: &UncheckedExtrinsic,
+    ) -> bool {
+        let Preamble::Signed(ref address, _, _) = inner.0.preamble else {
+            return false;
+        };
+        let Ok(inner_signer) = <Runtime as frame_system::Config>::Lookup::lookup(address.clone())
+        else {
+            return false;
+        };
+        pallet_shield::Pallet::<Runtime>::is_authorized_shield_submission(
+            outer_submitter,
+            &inner_signer,
+            &inner.0.function,
+        )
+    }
+
     fn dispatch_info(inner: &UncheckedExtrinsic) -> Option<DispatchInfo> {
         Some(inner.0.function.get_dispatch_info())
     }
@@ -227,5 +251,112 @@ impl pallet_shield::ExtrinsicDecryptor<RuntimeCall> for LegacyDeferredRuntimeCal
         Err(DispatchError::Other(
             "Legacy deferred runtime call decryptor disabled",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::boxed::Box;
+    use frame_support::traits::InstanceFilter;
+    use sp_runtime::{MultiSignature, generic::Era};
+    use subtensor_runtime_common::{AccountId, ProxyType, TaoBalance};
+
+    use crate::{
+        Address, BalancesCall, SystemCall, TxExtension, check_mortality, check_nonce,
+        sudo_wrapper::SudoTransactionExtension,
+        transaction_payment_wrapper::ChargeTransactionPaymentWrapper,
+    };
+
+    fn dummy_signed_extrinsic(signer: AccountId, call: RuntimeCall) -> UncheckedExtrinsic {
+        let extra: TxExtension = (
+            (
+                frame_system::CheckNonZeroSender::<Runtime>::new(),
+                frame_system::CheckSpecVersion::<Runtime>::new(),
+                frame_system::CheckTxVersion::<Runtime>::new(),
+                frame_system::CheckGenesis::<Runtime>::new(),
+                check_mortality::CheckMortality::<Runtime>::from(Era::Immortal),
+                check_nonce::CheckNonce::<Runtime>::from(0u32).into(),
+                frame_system::CheckWeight::<Runtime>::new(),
+            ),
+            (
+                ChargeTransactionPaymentWrapper::new(TaoBalance::new(0)),
+                SudoTransactionExtension::<Runtime>::new(),
+                pallet_shield::CheckShieldedTxValidity::<Runtime>::new(),
+                pallet_subtensor::SubtensorTransactionExtension::<Runtime>::new(),
+                pallet_drand::drand_priority::DrandPriority::<Runtime>::new(),
+            ),
+            frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(false),
+        );
+        let signature = MultiSignature::Sr25519(sp_core::sr25519::Signature::from_raw([0u8; 64]));
+        UncheckedExtrinsic::new_signed(call, Address::Id(signer), signature, extra)
+    }
+
+    // Verifies runtime UncheckedExtrinsic authorization: blocks MEV bots from wrapping
+    // unshielded or unsigned extrinsics while preserving self-submission and third-party
+    // relay opt-in (`MevShield::shieldable`), and ensures `ProxyType` filters cannot be
+    // bypassed through `MevShield::shieldable`.
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    fn regression_runtime_executor_blocks_unshielded_hijack_and_allows_shieldable_relays() {
+        let victim = AccountId::from([1u8; 32]);
+        let attacker = AccountId::from([2u8; 32]);
+        let relay = AccountId::from([3u8; 32]);
+        let recipient = AccountId::from([4u8; 32]);
+
+        let transfer_call = RuntimeCall::Balances(BalancesCall::transfer_keep_alive {
+            dest: Address::Id(recipient),
+            value: TaoBalance::new(100),
+        });
+
+        let plain_xt = dummy_signed_extrinsic(victim.clone(), transfer_call.clone());
+        assert!(MevShieldInnerExtrinsicExecutor::is_authorized_submitter(
+            &victim, &plain_xt
+        ));
+        assert!(!MevShieldInnerExtrinsicExecutor::is_authorized_submitter(
+            &attacker, &plain_xt
+        ));
+
+        let bare_xt = UncheckedExtrinsic::new_bare(RuntimeCall::System(SystemCall::remark {
+            remark: vec![1],
+        }));
+        assert!(!MevShieldInnerExtrinsicExecutor::is_authorized_submitter(
+            &attacker, &bare_xt
+        ));
+
+        let open_shieldable_xt = dummy_signed_extrinsic(
+            victim.clone(),
+            RuntimeCall::MevShield(pallet_shield::Call::shieldable {
+                relayer: None,
+                call: Box::new(transfer_call.clone()),
+            }),
+        );
+        assert!(MevShieldInnerExtrinsicExecutor::is_authorized_submitter(
+            &relay,
+            &open_shieldable_xt
+        ));
+
+        let pinned_shieldable_xt = dummy_signed_extrinsic(
+            victim,
+            RuntimeCall::MevShield(pallet_shield::Call::shieldable {
+                relayer: Some(relay.clone()),
+                call: Box::new(transfer_call.clone()),
+            }),
+        );
+        assert!(MevShieldInnerExtrinsicExecutor::is_authorized_submitter(
+            &relay,
+            &pinned_shieldable_xt
+        ));
+        assert!(!MevShieldInnerExtrinsicExecutor::is_authorized_submitter(
+            &attacker,
+            &pinned_shieldable_xt
+        ));
+
+        // `NonTransfer` proxy must still reject balance transfers wrapped in `shieldable`.
+        let wrapped_transfer = RuntimeCall::MevShield(pallet_shield::Call::shieldable {
+            relayer: None,
+            call: Box::new(transfer_call),
+        });
+        assert!(!ProxyType::NonTransfer.filter(&wrapped_transfer));
     }
 }

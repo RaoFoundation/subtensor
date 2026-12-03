@@ -2068,3 +2068,332 @@ fn npos_transition_snapshot_hook_validates_and_freezes_authorities() {
             assert!(source.contains("PosBabeRootValidators"));
         });
 }
+
+// Prevents MEV bots from wrapping a victim's intentionally unshielded mempool extrinsic
+// inside MEVShield v2 (`submit_encrypted`) to hijack execution ordering or sandwich it.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn regression_v2_rejects_third_party_wrapping_unshielded_extrinsic_and_forfeits_deposit() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x61; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(61, key_id, 1, 100),
+        ));
+
+        let attacker = 1u64;
+        let victim = 2u64;
+        let recipient = 3u64;
+        let deposit = 10u64;
+
+        let attacker_before = Balances::free_balance(attacker);
+        let victim_before = Balances::free_balance(victim);
+        let recipient_before = Balances::free_balance(recipient);
+
+        // Victim signed a plain unshielded balance transfer (no `MevShield::shieldable` opt-in).
+        let victim_unshielded = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(victim),
+            call: RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: recipient,
+                value: 500,
+            }),
+        };
+        // Attacker wraps victim's unshielded tx in v2 `submit_encrypted`.
+        assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(attacker),
+            test_ibe_envelope_with_inner(61, 12, key_id, 0x01, &victim_unshielded),
+        ));
+
+        // Attacker also attempts to wrap an unsigned / bare inner extrinsic.
+        let bare_inner = MockInnerExtrinsic {
+            signer: MockInnerSigner::Unsigned,
+            call: RuntimeCall::System(frame_system::Call::remark { remark: vec![1] }),
+        };
+        assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(attacker),
+            test_ibe_envelope_with_inner(61, 12, key_id, 0x02, &bare_inner),
+        ));
+
+        run_mev_shield_on_initialize_at(12);
+
+        // Both hijacked entries are rejected, removed, and their deposits forfeited.
+        assert_eq!(PendingExtrinsics::<Test>::count(), 0);
+        assert_eq!(Balances::reserved_balance(attacker), 0);
+        assert_eq!(
+            Balances::free_balance(attacker),
+            attacker_before.saturating_sub(deposit.saturating_mul(2))
+        );
+        // Victim's unshielded transfer must NOT have executed.
+        assert_eq!(Balances::free_balance(victim), victim_before);
+        assert_eq!(Balances::free_balance(recipient), recipient_before);
+
+        System::assert_has_event(
+            crate::Event::<Test>::IbeEncryptedExtrinsicInvalid { index: 0 }.into(),
+        );
+        System::assert_has_event(
+            crate::Event::<Test>::IbeSubmissionDepositForfeited {
+                index: 0,
+                who: attacker,
+                amount: deposit,
+            }
+            .into(),
+        );
+        System::assert_has_event(
+            crate::Event::<Test>::IbeEncryptedExtrinsicInvalid { index: 1 }.into(),
+        );
+        System::assert_has_event(
+            crate::Event::<Test>::IbeSubmissionDepositForfeited {
+                index: 1,
+                who: attacker,
+                amount: deposit,
+            }
+            .into(),
+        );
+    });
+}
+
+// Preserves legitimate third-party MEV Shield relay workflows (e.g. tao.app external and
+// personal relays) via `MevShield::shieldable`, enforces optional relayer pinning against
+// unauthorized bots, and keeps self-submitted shielded extrinsics transparent without wrapping.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn regression_v2_allows_third_party_relay_with_shieldable_and_enforces_relayer_pin() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x62; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(62, key_id, 1, 100),
+        ));
+
+        let open_relay = 1u64;
+        let user = 2u64;
+        let recipient = 3u64;
+        let pinned_relay = 100u64;
+        let unauthorized_bot = 200u64;
+        let deposit = 10u64;
+
+        let open_relay_before = Balances::free_balance(open_relay);
+        let pinned_relay_before = Balances::free_balance(pinned_relay);
+        let bot_before = Balances::free_balance(unauthorized_bot);
+        let user_before = Balances::free_balance(user);
+        let recipient_before = Balances::free_balance(recipient);
+
+        // 1. Open third-party relay (`relayer: None`, e.g. tao.app relay pool) succeeds.
+        let open_relayed = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(user),
+            call: RuntimeCall::MevShield(crate::Call::shieldable {
+                relayer: None,
+                call: Box::new(RuntimeCall::Balances(
+                    pallet_balances::Call::transfer_keep_alive {
+                        dest: recipient,
+                        value: 500,
+                    },
+                )),
+            }),
+        };
+        assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(open_relay),
+            test_ibe_envelope_with_inner(62, 12, key_id, 0x11, &open_relayed),
+        ));
+
+        // 2. Pinned relay (`relayer: Some(pinned_relay)`, e.g. personal relay):
+        //    - unauthorized bot attempting to submit it is rejected and loses its deposit;
+        //    - authorized pinned relay succeeds and receives its deposit refund.
+        let pinned_relayed = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(user),
+            call: RuntimeCall::MevShield(crate::Call::shieldable {
+                relayer: Some(pinned_relay),
+                call: Box::new(RuntimeCall::Balances(
+                    pallet_balances::Call::transfer_keep_alive {
+                        dest: recipient,
+                        value: 250,
+                    },
+                )),
+            }),
+        };
+        assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(unauthorized_bot),
+            test_ibe_envelope_with_inner(62, 12, key_id, 0x12, &pinned_relayed),
+        ));
+        assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(pinned_relay),
+            test_ibe_envelope_with_inner(62, 12, key_id, 0x13, &pinned_relayed),
+        ));
+
+        // 3. Self-submitted v2 tx (`outer_submitter == inner_signer`) needs no wrapper.
+        let self_submitted = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(user),
+            call: RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: recipient,
+                value: 100,
+            }),
+        };
+        assert_ok!(MevShield::submit_encrypted(
+            RuntimeOrigin::signed(user),
+            test_ibe_envelope_with_inner(62, 12, key_id, 0x14, &self_submitted),
+        ));
+
+        run_mev_shield_on_initialize_at(12);
+
+        assert_eq!(PendingExtrinsics::<Test>::count(), 0);
+        // Open relay and pinned relay succeeded and got their deposits refunded.
+        assert_eq!(Balances::free_balance(open_relay), open_relay_before);
+        assert_eq!(Balances::free_balance(pinned_relay), pinned_relay_before);
+        // Unauthorized bot's attempt was rejected and its deposit forfeited.
+        assert_eq!(
+            Balances::free_balance(unauthorized_bot),
+            bot_before.saturating_sub(deposit)
+        );
+        // Exactly 500 + 250 + 100 = 850 transferred from user to recipient (bot's copy did not run).
+        assert_eq!(Balances::free_balance(user), user_before.saturating_sub(850));
+        assert_eq!(
+            Balances::free_balance(recipient),
+            recipient_before.saturating_add(850)
+        );
+
+        System::assert_has_event(
+            crate::Event::<Test>::IbeEncryptedExtrinsicExecuted {
+                index: 0,
+                success: true,
+            }
+            .into(),
+        );
+        System::assert_has_event(
+            crate::Event::<Test>::IbeEncryptedExtrinsicInvalid { index: 1 }.into(),
+        );
+        System::assert_has_event(
+            crate::Event::<Test>::IbeEncryptedExtrinsicExecuted {
+                index: 2,
+                success: true,
+            }
+            .into(),
+        );
+        System::assert_has_event(
+            crate::Event::<Test>::IbeEncryptedExtrinsicExecuted {
+                index: 3,
+                success: true,
+            }
+            .into(),
+        );
+    });
+}
+
+// Ensures the Section 8 conditional encrypted queue enforces the same anti-hijack
+// and third-party `MevShield::shieldable` authorization checks as the regular v2 queue.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn regression_v2_conditional_queue_blocks_unshielded_hijack_and_allows_shieldable_relay() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10);
+        let key_id = [0x63; stp_mev_shield_ibe::KEY_ID_LEN];
+        assert_ok!(MevShield::set_ibe_epoch_public_key(
+            RuntimeOrigin::root(),
+            test_ibe_epoch_key(63, key_id, 1, 100),
+        ));
+
+        let attacker = 1u64;
+        let victim = 2u64;
+        let recipient = 3u64;
+        let relay = 100u64;
+        let deposit = 10u64;
+
+        let attacker_before = Balances::free_balance(attacker);
+        let relay_before = Balances::free_balance(relay);
+        let victim_before = Balances::free_balance(victim);
+        let recipient_before = Balances::free_balance(recipient);
+
+        let hijacked = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(victim),
+            call: RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: recipient,
+                value: 400,
+            }),
+        };
+        assert_ok!(MevShield::submit_conditional_encrypted(
+            RuntimeOrigin::signed(attacker),
+            test_ibe_envelope_with_inner(63, 12, key_id, 0x21, &hijacked),
+            crate::ConditionalIbeCondition::AtBlock { block: 12 },
+            5,
+        ));
+
+        let authorized_relayed = MockInnerExtrinsic {
+            signer: MockInnerSigner::Signed(victim),
+            call: RuntimeCall::MevShield(crate::Call::shieldable {
+                relayer: Some(relay),
+                call: Box::new(RuntimeCall::Balances(
+                    pallet_balances::Call::transfer_keep_alive {
+                        dest: recipient,
+                        value: 300,
+                    },
+                )),
+            }),
+        };
+        assert_ok!(MevShield::submit_conditional_encrypted(
+            RuntimeOrigin::signed(relay),
+            test_ibe_envelope_with_inner(63, 12, key_id, 0x22, &authorized_relayed),
+            crate::ConditionalIbeCondition::AtBlock { block: 12 },
+            5,
+        ));
+
+        run_mev_shield_on_initialize_at(12);
+
+        assert_eq!(crate::PendingConditionalIbeQueue::<Test>::count(), 0);
+        assert_eq!(
+            Balances::free_balance(attacker),
+            attacker_before.saturating_sub(deposit)
+        );
+        assert_eq!(Balances::free_balance(relay), relay_before);
+        // Only the 300 authorized relayed transfer executed; the 400 hijacked transfer did not.
+        assert_eq!(
+            Balances::free_balance(victim),
+            victim_before.saturating_sub(300)
+        );
+        assert_eq!(
+            Balances::free_balance(recipient),
+            recipient_before.saturating_add(300)
+        );
+
+        System::assert_has_event(crate::Event::<Test>::ConditionalIbeInvalid { index: 0 }.into());
+        System::assert_has_event(
+            crate::Event::<Test>::ConditionalIbeExecuted {
+                index: 1,
+                success: true,
+            }
+            .into(),
+        );
+    });
+}
+
+#[test]
+fn shieldable_rejects_nested_mev_shield_calls() {
+    new_test_ext().execute_with(|| {
+        let inner_shield = RuntimeCall::MevShield(crate::Call::submit_encrypted {
+            ciphertext: BoundedVec::truncate_from(vec![0u8; 4]),
+        });
+        assert_noop!(
+            MevShield::shieldable(RuntimeOrigin::signed(1), None, Box::new(inner_shield.clone())),
+            Error::<Test>::NestedShieldCallNotAllowed
+        );
+
+        let nested_shieldable = RuntimeCall::MevShield(crate::Call::shieldable {
+            relayer: None,
+            call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+                remark: vec![1],
+            })),
+        });
+        assert_noop!(
+            MevShield::shieldable(RuntimeOrigin::signed(1), None, Box::new(nested_shieldable)),
+            Error::<Test>::NestedShieldCallNotAllowed
+        );
+        assert!(!MevShield::is_authorized_shield_submission(
+            &1,
+            &1,
+            &RuntimeCall::MevShield(crate::Call::shieldable {
+                relayer: None,
+                call: Box::new(inner_shield),
+            }),
+        ));
+    });
+}
