@@ -8,6 +8,7 @@
 // the norm here, and this crate never runs inside the runtime.
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use ed25519_zebra::{SigningKey, VerificationKey};
 #[cfg(feature = "host")]
 use sodiumoxide::crypto::box_;
 #[cfg(feature = "host")]
@@ -165,6 +166,11 @@ fn as_bytes<T: AsRef<[u8]>>(value: &T) -> Vec<u8> {
     value.as_ref().to_vec()
 }
 
+fn ed25519_public(secret: &Zeroizing<SigningKey>) -> [u8; 32] {
+    let secret: &SigningKey = secret;
+    VerificationKey::from(secret).into()
+}
+
 /// Decode the 32-byte account identity. Hashed identities are commitments, not
 /// signing public keys; the historical function name remains for compatibility.
 pub fn public_key_from_ss58(ss58_address: &str) -> Result<[u8; 32], CoreError> {
@@ -261,13 +267,11 @@ fn ed25519_to_x25519_pk(public_key: &[u8; 32]) -> Result<box_::PublicKey, CoreEr
 }
 
 #[cfg(feature = "host")]
-fn ed25519_x25519_from_pair(
-    pair: &ed25519::Pair,
+fn ed25519_x25519_from_secret(
+    secret: &SigningKey,
 ) -> Result<(box_::PublicKey, box_::SecretKey), CoreError> {
     ensure_sodium()?;
-    let seed_bytes = pair.to_raw_vec();
-    let seed = sign_ed25519::Seed::from_slice(&seed_bytes)
-        .or_else(|| sign_ed25519::Seed::from_slice(&seed_bytes[..32.min(seed_bytes.len())]))
+    let seed = sign_ed25519::Seed::from_slice(secret.as_ref())
         .ok_or_else(|| crypto_err("failed to derive x25519 keypair for decryption"))?;
     let (pk, sk) = sign_ed25519::keypair_from_seed(&seed);
     let x25519_pk = sign_ed25519::to_curve25519_pk(&pk)
@@ -281,7 +285,10 @@ fn ed25519_x25519_from_pair(
 // public-only is irrelevant here.
 #[allow(clippy::large_enum_variant)]
 pub enum KeypairInner {
-    Ed25519(ed25519::Pair),
+    /// Held only by `Zeroizing`, which erases the seed, expanded scalar and
+    /// nonce prefix when dropped. `sp_core::ed25519::Pair` owns the same
+    /// Zebra key without a wiping destructor, so it never holds this secret.
+    Ed25519(Zeroizing<SigningKey>),
     Sr25519(sr25519::Pair),
     Hashed(HashedKeypair),
     Mldsa(MldsaKeypair),
@@ -294,7 +301,7 @@ pub enum KeypairInner {
 impl KeypairInner {
     fn private_key_bytes(&self) -> Option<Vec<u8>> {
         match self {
-            KeypairInner::Ed25519(pair) => Some(pair.to_raw_vec()),
+            KeypairInner::Ed25519(secret) => Some(secret.as_ref().to_vec()),
             KeypairInner::Sr25519(pair) => Some(pair.to_raw_vec()),
             KeypairInner::Hashed(pair) => pair.master_seed().map(|seed| seed.to_vec()),
             KeypairInner::Mldsa(pair) => pair.master_seed().map(|seed| seed.to_vec()),
@@ -418,9 +425,12 @@ impl Keypair {
                 (KeypairInner::Sr25519(pair), seed.to_vec())
             }
             CRYPTO_ED25519 => {
-                let (pair, seed) = ed25519::Pair::from_phrase(mnemonic, password)
+                let (_, seed) = ed25519::Pair::from_phrase(mnemonic, password)
                     .map_err(|e| crypto_err(format!("invalid mnemonic: {e:?}")))?;
-                (KeypairInner::Ed25519(pair), seed.to_vec())
+                (
+                    KeypairInner::Ed25519(Zeroizing::new(SigningKey::from(seed))),
+                    seed.to_vec(),
+                )
             }
             CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => {
                 let (_, seed) = sr25519::Pair::from_phrase(mnemonic, password)
@@ -455,10 +465,10 @@ impl Keypair {
                 sr25519::Pair::from_seed_slice(seed)
                     .map_err(|e| crypto_err(format!("invalid seed: {e:?}")))?,
             ),
-            CRYPTO_ED25519 => KeypairInner::Ed25519(
-                ed25519::Pair::from_seed_slice(seed)
+            CRYPTO_ED25519 => KeypairInner::Ed25519(Zeroizing::new(
+                SigningKey::try_from(seed)
                     .map_err(|e| crypto_err(format!("invalid seed: {e:?}")))?,
-            ),
+            )),
             CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => {
                 KeypairInner::Hashed(HashedKeypair::from_seed(seed, crypto_type)?)
             }
@@ -484,10 +494,11 @@ impl Keypair {
                 sr25519::Pair::from_string(uri, None)
                     .map_err(|e| crypto_err(format!("invalid secret uri: {e:?}")))?,
             ),
-            CRYPTO_ED25519 => KeypairInner::Ed25519(
+            CRYPTO_ED25519 => KeypairInner::Ed25519(Zeroizing::new(SigningKey::from(
                 ed25519::Pair::from_string(uri, None)
-                    .map_err(|e| crypto_err(format!("invalid secret uri: {e:?}")))?,
-            ),
+                    .map_err(|e| crypto_err(format!("invalid secret uri: {e:?}")))?
+                    .seed(),
+            ))),
             other => return Err(crypto_err(format!("unknown crypto type {other}"))),
         };
         // A URI may carry derivation junctions, so neither the phrase nor a
@@ -524,9 +535,9 @@ impl Keypair {
                 } else {
                     return Err(crypto_err("ed25519 private key must be at least 32 bytes"));
                 };
-                KeypairInner::Ed25519(ed25519::Pair::from_seed_slice(seed).map_err(|error| {
-                    crypto_err(format!("invalid ed25519 private key: {error:?}"))
-                })?)
+                KeypairInner::Ed25519(Zeroizing::new(SigningKey::try_from(seed).map_err(
+                    |error| crypto_err(format!("invalid ed25519 private key: {error:?}")),
+                )?))
             }
             other => return Err(crypto_err(format!("unknown crypto type {other}"))),
         };
@@ -582,7 +593,7 @@ impl Keypair {
     /// separately with `hashed_public_key`, only when constructing its proof.
     pub fn public_key_bytes(&self) -> [u8; 32] {
         match &self.inner {
-            KeypairInner::Ed25519(pair) => pair.public().0,
+            KeypairInner::Ed25519(secret) => ed25519_public(secret),
             KeypairInner::Sr25519(pair) => pair.public().0,
             KeypairInner::Hashed(pair) => pair.account_id(),
             KeypairInner::Mldsa(pair) => pair.account_id(),
@@ -625,7 +636,7 @@ impl Keypair {
     /// Sign a message; returns the raw 64-byte signature.
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, CoreError> {
         match &self.inner {
-            KeypairInner::Ed25519(pair) => Ok(as_bytes(&pair.sign(message))),
+            KeypairInner::Ed25519(secret) => Ok(secret.sign(message).to_bytes().to_vec()),
             KeypairInner::Sr25519(pair) => Ok(as_bytes(&pair.sign(message))),
             KeypairInner::Hashed(_) => self.sign_hashed_message(message),
             KeypairInner::Mldsa(_) => Err(crypto_err(
@@ -669,13 +680,13 @@ impl Keypair {
                 "encrypt/decrypt is only supported for ed25519 keypairs",
             ));
         }
-        let KeypairInner::Ed25519(pair) = &self.inner else {
+        let KeypairInner::Ed25519(secret) = &self.inner else {
             return Err(crypto_err(
                 "decryption requires a keypair with a private key",
             ));
         };
         ensure_sodium()?;
-        let (x25519_pk, x25519_sk) = ed25519_x25519_from_pair(pair)?;
+        let (x25519_pk, x25519_sk) = ed25519_x25519_from_secret(secret)?;
         sealedbox::open(ciphertext, &x25519_pk, &x25519_sk)
             .map_err(|_| crypto_err("decryption failed: invalid ciphertext or wrong key"))
     }
@@ -728,7 +739,7 @@ pub fn verify(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use sp_core::crypto::Ss58AddressFormat;
+    use sp_core::crypto::{Ss58AddressFormat, DEV_PHRASE};
 
     use super::*;
 
@@ -811,5 +822,44 @@ mod tests {
         let kp = Keypair::from_uri("//Alice", CRYPTO_SR25519).unwrap();
         let sig = kp.sign(b"<Bytes>hello</Bytes>").unwrap();
         assert!(kp.verify(b"hello", &sig).unwrap());
+    }
+
+    #[test]
+    fn ed25519_secret_has_a_wiping_owner_and_matches_sp_core() {
+        let seed = [7u8; 32];
+        let message = b"hello";
+        for (key, pair) in [
+            (
+                Keypair::from_uri("//Alice", CRYPTO_ED25519).unwrap(),
+                ed25519::Pair::from_string("//Alice", None).unwrap(),
+            ),
+            (
+                Keypair::from_mnemonic(DEV_PHRASE, CRYPTO_ED25519, None).unwrap(),
+                ed25519::Pair::from_phrase(DEV_PHRASE, None).unwrap().0,
+            ),
+            (
+                Keypair::from_seed(&seed, CRYPTO_ED25519).unwrap(),
+                ed25519::Pair::from_seed(&seed),
+            ),
+            (
+                Keypair::from_private_key(&hex::encode(seed), CRYPTO_ED25519).unwrap(),
+                ed25519::Pair::from_seed(&seed),
+            ),
+        ] {
+            // Fails to compile if the variant holds a non-wiping pair again.
+            let KeypairInner::Ed25519(secret) = &key.inner else {
+                panic!("expected an ed25519 keypair");
+            };
+            let _: &Zeroizing<SigningKey> = secret;
+            assert_eq!(key.public_key_bytes(), pair.public().0);
+            assert_eq!(key.private_key_bytes().unwrap(), pair.to_raw_vec());
+            assert_eq!(key.sign(message).unwrap(), pair.sign(message).0.to_vec());
+            #[cfg(feature = "host")]
+            assert_eq!(
+                key.decrypt(&key.encrypt(message).unwrap()).unwrap(),
+                message
+            );
+        }
+        assert!(Keypair::from_seed(&[7; 31], CRYPTO_ED25519).is_err());
     }
 }

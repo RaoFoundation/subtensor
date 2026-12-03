@@ -2,14 +2,16 @@
 //! counter: the chain selects a generation and a wallet derives it independently.
 
 use codec::{Decode, Encode};
-use ed25519_zebra::{SigningKey, VerificationKey};
+use ed25519_zebra::SigningKey;
 use hkdf::Hkdf;
 use sha2::Sha256;
 use sp_core::{crypto::Pair as _, ed25519, sr25519};
 use subtensor_hashed::{account_id, key_commitment, Descriptor, Proof, Scheme, SignerAddress};
 use zeroize::Zeroizing;
 
-use super::{crypto_err, Keypair, KeypairInner, CRYPTO_HASHED, CRYPTO_HASHED_ED25519};
+use super::{
+    crypto_err, ed25519_public, Keypair, KeypairInner, CRYPTO_HASHED, CRYPTO_HASHED_ED25519,
+};
 use crate::error::CoreError;
 
 const VERSION: u8 = 1;
@@ -356,11 +358,6 @@ impl Keypair {
 }
 
 const MESSAGE_MAGIC: &[u8] = b"BTHMSG01";
-
-fn ed25519_public(secret: &Zeroizing<SigningKey>) -> [u8; 32] {
-    let secret: &SigningKey = secret;
-    VerificationKey::from(secret).into()
-}
 
 fn message_payload(account: &[u8; 32], message: &[u8]) -> Vec<u8> {
     let mut payload = b"bittensor/hashed/v1/message".to_vec();
