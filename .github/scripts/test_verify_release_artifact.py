@@ -962,6 +962,109 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
             self.assertIn("artifact_id=100\n", result_env.read_text())
             self.assertIn("has_metadata=true\n", result_env.read_text())
 
+    def test_resolver_skips_newer_legacy_archive_when_require_metadata_is_set(
+        self,
+    ) -> None:
+        """When an existing pre-release already carries metadata, skip legacy candidates."""
+        resolver_src = SCRIPT_PATH.parent / "resolve-release-artifact.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy_dir = root / "legacy"
+            meta_dir = root / "meta"
+            legacy_dir.mkdir()
+            meta_dir.mkdir()
+            legacy_archive = _write_archive(legacy_dir, include_metadata=False)
+            meta_archive = _write_archive(meta_dir, include_metadata=True)
+            expected_src = _write_expected_metadata_dir(root)
+
+            work = root / "work"
+            (work / ".github" / "scripts").mkdir(parents=True)
+            (work / "scripts" / "metadata-exporter").mkdir(parents=True)
+            shutil.copy2(SCRIPT_PATH, work / ".github" / "scripts" / "verify-release-artifact.py")
+            shutil.copy2(resolver_src, work / ".github" / "scripts" / "resolve-release-artifact.sh")
+
+            exporter_stub = work / "scripts" / "metadata-exporter" / "export.sh"
+            exporter_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'out_dir=""\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  if [[ "$1" == "--out-dir" ]]; then out_dir="$2"; shift 2; else shift; fi\n'
+                'done\n'
+                'mkdir -p "$out_dir"\n'
+                f'cp "{expected_src}"/* "$out_dir/"\n'
+            )
+            exporter_stub.chmod(exporter_stub.stat().st_mode | stat.S_IXUSR)
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            gh_stub = bin_dir / "gh"
+            gh_stub.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "endpoint = next(a for a in args[1:] if not a.startswith('-'))\n"
+                f"repo = {REPO!r}\n"
+                f"commit = {COMMIT!r}\n"
+                f"spec = {SPEC_VERSION!r}\n"
+                "if endpoint == f'repos/{repo}':\n"
+                "    print('42' if '--jq' in args else json.dumps({'id': 42}))\n"
+                "elif endpoint.startswith(f'repos/{repo}/actions/artifacts?name=mainnet-upgrade-{spec}'):\n"
+                "    print(json.dumps({'artifacts': [\n"
+                "        {'id': 200, 'expired': False, 'created_at': '2026-12-03T12:00:00Z',\n"
+                "         'workflow_run': {'id': 2, 'head_branch': 'main', 'head_repository_id': 42, 'head_sha': commit}},\n"
+                "        {'id': 100, 'expired': False, 'created_at': '2026-12-03T11:00:00Z',\n"
+                "         'workflow_run': {'id': 1, 'head_branch': 'main', 'head_repository_id': 42, 'head_sha': commit}},\n"
+                "    ]}))\n"
+                "elif endpoint in (f'repos/{repo}/actions/runs/1', f'repos/{repo}/actions/runs/2'):\n"
+                "    print(json.dumps({'event': 'push', 'path': '.github/workflows/release-train.yml',\n"
+                "                      'head_sha': commit, 'head_repository': {'id': 42}}))\n"
+                "elif endpoint == f'repos/{repo}/compare/{commit}...main':\n"
+                "    print('identical')\n"
+                "elif endpoint == f'repos/{repo}/actions/artifacts/200/zip':\n"
+                f"    sys.stdout.buffer.write(Path({str(legacy_archive)!r}).read_bytes())\n"
+                "elif endpoint == f'repos/{repo}/actions/artifacts/100/zip':\n"
+                f"    sys.stdout.buffer.write(Path({str(meta_archive)!r}).read_bytes())\n"
+                "else:\n"
+                "    sys.stderr.write(f'unexpected endpoint: {endpoint}\\n')\n"
+                "    sys.exit(1)\n"
+            )
+            gh_stub.chmod(gh_stub.stat().st_mode | stat.S_IXUSR)
+
+            bind_dir = root / "bound-out"
+            result_env = root / "result.env"
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env["GITHUB_REPOSITORY"] = REPO
+            env["GH_TOKEN"] = "dummy-test-token"
+            env["GITHUB_SHA"] = COMMIT
+
+            proc = subprocess.run(
+                [
+                    "bash",
+                    ".github/scripts/resolve-release-artifact.sh",
+                    "--bind-metadata-dir",
+                    str(bind_dir),
+                    "--result-env",
+                    str(result_env),
+                    "--require-metadata",
+                    str(SPEC_VERSION),
+                    COMMIT,
+                    WASM_CODE_HASH,
+                ],
+                cwd=work,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "100")
+            self.assertIn("skip artifact 200: legacy archive lacks metadata", proc.stderr)
+            self.assertIn("artifact_id=100\n", result_env.read_text())
+            self.assertIn("has_metadata=true\n", result_env.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

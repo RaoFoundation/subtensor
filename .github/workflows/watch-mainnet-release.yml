@@ -313,10 +313,33 @@ jobs:
           CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: |
           set -euo pipefail
+          require_meta_args=()
+          release_err=$(mktemp)
+          if release_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${SPEC}" 2>"$release_err"); then
+            release_id=$(jq -er '.id' <<<"$release_json")
+            assets_json=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/releases/${release_id}/assets?per_page=100")
+            existing_meta=$(jq -sr \
+              '[.[][].name | select(. == "metadata-v15.scale" or . == "metadata-v16.scale" or . == "metadata-manifest.json")] | join(", ")' \
+              <<<"$assets_json")
+            if [ -n "$existing_meta" ]; then
+              echo "pre-release v${SPEC} already carries metadata asset(s) ($existing_meta); skipping legacy candidates"
+              require_meta_args+=(--require-metadata)
+            fi
+          elif grep -q 'HTTP 404' "$release_err"; then
+            echo "no existing v${SPEC} pre-release yet"
+          else
+            cat "$release_err" >&2
+            rm -f "$release_err"
+            exit 1
+          fi
+          rm -f "$release_err"
+
           result_env="$RUNNER_TEMP/resolved-metadata-artifact.env"
           artifact_id=$(.github/scripts/resolve-release-artifact.sh \
             --bind-metadata-dir expected-metadata \
             --result-env "$result_env" \
+            "${require_meta_args[@]}" \
             "$SPEC" "$RELEASE_SHA" "$CODE_HASH")
           : "${artifact_id:?no eligible artifact matched finalized runtime and isolated metadata export}"
           has_metadata=$(sed -n 's/^has_metadata=//p' "$result_env")

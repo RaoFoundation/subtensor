@@ -34,6 +34,7 @@ set -euo pipefail
 
 bind_metadata_dir=""
 result_env=""
+require_metadata=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bind-metadata-dir)
@@ -43,6 +44,10 @@ while [[ $# -gt 0 ]]; do
     --result-env)
       result_env="${2:?--result-env requires a file path}"
       shift 2
+      ;;
+    --require-metadata)
+      require_metadata=true
+      shift
       ;;
     --)
       shift
@@ -148,6 +153,10 @@ while (( i < count )); do
       continue
     fi
     has_metadata=$(jq -r 'has("metadata")' <<<"$summary")
+    if [[ "$has_metadata" != "true" && "$require_metadata" == "true" ]]; then
+      echo "skip artifact $art_id: legacy archive lacks metadata required by existing pre-release" >&2
+      continue
+    fi
     if [[ "$has_metadata" == "true" ]]; then
       if [[ "$exported_metadata" != "true" ]]; then
         env -u GITHUB_TOKEN -u GH_TOKEN -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
@@ -194,11 +203,14 @@ while (( i < count )); do
     # and checks archive structure. watch-mainnet-release.yml's isolated
     # verify-metadata job independently exports V15/V16 from the verified WASM
     # and binds exact digests across eligible candidates before publication.
+    req_args=()
+    [[ "$require_metadata" == "true" ]] && req_args+=(--require-metadata)
     if ! python3 .github/scripts/verify-release-artifact.py "$archive" \
         --spec "$spec" \
         --commit "$expected_commit" \
         --code-hash "$expected_code_hash" \
         --repo "$GITHUB_REPOSITORY" \
+        "${req_args[@]}" \
         --defer-metadata-binding >&2; then
       echo "skip artifact $art_id: contents do not match finalized release" >&2
       continue
