@@ -46,7 +46,7 @@ are, how to reach them, and how they are paid for:
     { "type": "mcp", "endpoint": "https://…/mcp" }
   ],
   "payments": [
-    { "type": "gamma", "signature": "btauth/1", "balance": "https://…/balance" },
+    { "type": "gamma", "signature": "btauth/1", "balance": "https://…/balance", "keys": "https://…/keys" },
     { "type": "x402" }
   ],
   "pricing": "https://…/pricing.json",
@@ -221,25 +221,12 @@ request the balance cannot cover gets HTTP 402 with
 
 ### API keys
 
-A service can issue API keys for tools that cannot sign requests. To offer
-them, add `keys` to the btauth/1 Gamma payment in the services document.
-
-```json
-{
-  "type": "gamma",
-  "signature": "btauth/1",
-  "balance": "https://api.example.com/gamma/balance",
-  "keys": "https://api.example.com/gamma/keys"
-}
-```
-
-The collection url has no query or fragment. A relative url resolves against the
-services document. Key endpoints and tool gateways use HTTPS, with HTTP
-allowed on loopback for local development. Each request below is signed by the
-customer's hotkey, with the publisher's hotkey as receiver. The signing hotkey
-determines whose keys the service manages. These routes reject bearer
-authentication and do not redirect. Serve all their responses with
-`Cache-Control: no-store`.
+The optional `keys` URL has no query or fragment and resolves against the
+services document when relative. Key endpoints and tool gateways use HTTPS,
+or HTTP on local development loopback. The customer signs each request with their hotkey
+and the publisher's hotkey as receiver. Use the signature to authorize that
+customer's keys. Serve these routes directly with `Cache-Control: no-store`
+and require a signature even when a bearer key is supplied.
 
 | Request | Success |
 | --- | --- |
@@ -247,36 +234,32 @@ authentication and do not redirect. Serve all their responses with
 | `GET <keys>` | `200` with `{"keys":[{"key_id":"k1","name":"claude-code","created_at":"2026-12-03T00:00:00Z","expires_at":"2026-12-10T00:00:00Z"}]}` |
 | `DELETE <keys>/{key_id}` | `204` with an empty body. The key stops authenticating within 60 seconds. |
 
-Each create issues a distinct key with an id the service never reuses for that
-hotkey. An id is an opaque, nonempty URL path segment
-made of ASCII letters, digits, `-`, `_`, `.` or `~`, excluding `.` and `..`.
-Generate the Bearer token with cryptographically secure randomness, return it
-only on creation, and keep it out of logs.
-`api_key` uses ASCII letters, digits, `-`, `.`, `_`, `~`, `+` or `/`,
-with optional trailing `=` padding. List entries include `created_at`.
-`name` and `expires_at` are optional inputs. Responses always include both
-fields with the actual label and expiry, or `null` for either that was left
-unset or ignored. Use RFC 3339 UTC timestamps with up to six fractional
-digits and a future instant when requesting expiry. An expired key stops
-authenticating at its expiry.
+Each creation issues a distinct key. Its ID is a nonempty URL path segment of
+ASCII letters, digits, `-`, `_`, `.` or `~`, excluding `.` and `..`.
+Never reuse an ID for the same hotkey. Generate `api_key` with cryptographically
+secure randomness using ASCII letters, digits, `-`, `.`, `_`, `~`, `+` or
+`/` and optional trailing `=` padding. Return it only on creation and keep it out
+of logs. List entries include `created_at`.
+
+Create accepts optional `name` and `expires_at`. Always return their actual
+values or `null` for an unset or ignored field. Timestamps use RFC 3339 UTC
+with up to six fractional digits. Request a future expiry and stop authenticating
+the key at that instant.
 
 Errors are JSON objects with an `error` string. Use `402 insufficient_balance`
 if the service requires an existing funded account to issue a key,
 `404 not_found` for a missing key or one owned by a different hotkey, and
 `409 too_many_keys` when the hotkey has reached the service's cap.
 
-The service accepts `Authorization: Bearer <api_key>` on the operations in its
-published API specs, except for the key management routes. The key uses the
-issuing hotkey's balance, prices and spending rules, including
-`402 {"error":"insufficient_balance"}` when the balance cannot cover a request.
-Declare a scheme with `type: http` and `scheme: bearer` and list it as its own
-security alternative with an empty requirements list. Paid operations that
-previously relied on implicit btauth must declare it when adding Bearer.
-For schemes named `btauth` and `gammaBearer`, use
-`security: [{"btauth":[]},{"gammaBearer":[]}]` for paid routes and
-`security: [{},{"gammaBearer":[]}]` on routes that always work unsigned.
-Include all three alternatives on routes with separate free and signed tiers.
-Other headers may also be accepted.
+Accept `Authorization: Bearer <api_key>` on the published API operations outside
+key management. Charge the issuing hotkey's balance at the same prices and
+rules, including `402 {"error":"insufficient_balance"}`. Other headers may also
+be accepted. Declare `type: http` and `scheme: bearer` in OpenAPI and list it as
+a standalone alternative with an empty requirements list. Make any implicit btauth
+explicit. With schemes named `btauth` and `gammaBearer`, use
+`security: [{"btauth":[]},{"gammaBearer":[]}]` on paid routes,
+`security: [{},{"gammaBearer":[]}]` on unsigned routes, and all three
+alternatives on routes with free and signed tiers.
 
 ## Calling a service
 
@@ -299,31 +282,27 @@ btcli service key revoke --netuid 1 KEY_ID
 btcli service key rotate --netuid 1 KEY_ID
 ```
 
-`rotate` carries over the old key's label and expiry, then prints the
-replacement before revoking the old key. If the replacement changes a set
-expiry or revocation cannot be confirmed, the output still has the replacement
-and the command reports an error. Rotation needs room for one extra key.
-Concurrent rotations can issue more than one replacement. After an interrupted
-create or rotate, list the keys before retrying.
-With `--json`, create and rotate print the issued key record, list prints the
-documented metadata fields, and revoke has empty stdout. When a service omits
-the expiry requested with `--expires` or returns one outside the requested
-lifetime, create reports the key id and exits with an error. The key record
-is still available in ordinary and JSON output.
-Key commands reject `--dry-run` before signing or sending anything.
+`rotate` carries over the old label and expiry and prints the replacement
+before revoking the old key. A changed expiry or unconfirmed revocation exits
+with an error and leaves the replacement in the output. Rotation needs a spare
+key slot. Concurrent rotations can issue multiple replacements, so list the keys
+before retrying an interrupted create or rotate.
 
-`create --for claude-code` prints `ANTHROPIC_BASE_URL` and
-`ANTHROPIC_AUTH_TOKEN` exports for an Anthropic-compatible Messages route.
-`create --for openai` prints `OPENAI_BASE_URL` and `OPENAI_API_KEY` for an
-OpenAI-compatible Chat Completions route. btcli requires a unique destination
-across the publisher's listed specs. The publisher provides the compatible
-route and designates where the tool will send the token. Choose shell setup
-with `--for` or the key record with
-`--json`. The Claude Code snippet clears inherited Anthropic API keys and
-custom headers. Use it with a Claude Code configuration that has no separately
-configured credentials or headers for a different service. If the issued key
-does not meet `--expires`, btcli prints the id for revocation and skips the
-shell setup.
+With `--json`, create and rotate print the issued key record, list prints the
+documented metadata, and revoke has empty stdout. Key commands reject
+`--dry-run` before signing or sending anything.
+
+`create --for claude-code` exports `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`
+for a Messages route. `create --for openai` exports `OPENAI_BASE_URL` and
+`OPENAI_API_KEY` for Chat Completions. The publisher's complete set of OpenAPI
+specs must identify one compatible destination for the tool. Choose these
+shell exports or `--json`. The Claude Code snippet clears inherited Anthropic
+API keys and custom headers. Use a Claude Code configuration free of separate
+credentials or headers for another service.
+
+If a provider returns an expiry outside the requested `--expires` lifetime or
+ignores it, create exits with an error and reports the key ID for revocation.
+Ordinary and JSON output still carry the record. Shell setup is withheld.
 
 An operation's inputs follow it as flags (`max_tokens` is `--max-tokens`), or
 all at once as a JSON object with `--inputs '{"max_tokens": 5}'`, which also

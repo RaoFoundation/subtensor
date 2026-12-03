@@ -532,6 +532,13 @@ class _ServiceKeys:
         url = self._url
         try:
             record = await self._request("POST", url, 201, signer, fields)
+            token = record.get("api_key")
+            if not (
+                _key_record(record)
+                and isinstance(token, str)
+                and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token)
+            ):
+                raise ServiceError("the service returned an invalid API key record")
         except ServiceError as error:
             if error.code == "invalid_argument" or (
                 error.status is not None and 400 <= error.status < 500
@@ -542,14 +549,6 @@ class _ServiceKeys:
                 status=error.status,
                 code=error.code,
             ) from None
-        if (
-            not _key_record(record)
-            or not isinstance(record.get("api_key"), str)
-            or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", record["api_key"])
-        ):
-            raise ServiceError(
-                "the service returned an invalid API key record. List your API keys before retrying"
-            )
         return {name: record[name] for name in ("key_id", "api_key", "name", "expires_at")}
 
     async def list(self, *, signer: Any) -> dict:
@@ -688,7 +687,7 @@ class Service(ServiceDocument):
         """The base URL for a tool using an API key from this service."""
         if self._gateways is None:
             raise ServiceError("could not read all of the service's OpenAPI operations")
-        urls = self._gateways.get(target, set())
+        urls = self._gateways.get(target, ())
         if len(urls) == 1:
             return next(iter(urls))
         detail = "more than one" if urls else "no"
@@ -1138,9 +1137,8 @@ def _service(netuid: Optional[int], hotkey: Optional[str], url: str, local: bool
             remaining_bytes -= len(response.content)
             spec = _Spec(_json_object(response, spec_url, "the OpenAPI spec", nodes))
             spec_url = response.url or spec_url
-            excluded, complete = _operations(spec, spec_url, local, operations, gateways)
-            skipped.extend(excluded)
-            if not complete:
+            skipped.extend(_operations(spec, spec_url, local, operations, gateways))
+            if spec.budget[0] < 0:
                 gateways = None
         except (ServiceError, ValueError) as error:
             if len(named) == 1:
@@ -1289,8 +1287,8 @@ def _operations(
     spec_url: str,
     local: bool,
     operations: dict[str, Operation],
-    gateways: Optional[dict[str, set[str]]],
-) -> tuple[list[Skipped], bool]:
+    gateways: Optional[dict[str, set[str]]] = None,
+) -> list[Skipped]:
     """Add the operations of ``spec`` to ``operations``, by names and tool names of
     their own among them, and return those it does not offer, and why. Reading ends
     where the spec's budget does, and what is left of the spec is one of those."""
@@ -1328,17 +1326,14 @@ def _operations(
             kind = _get(scheme, "type")
             if isinstance(kind, str) and kind in _FOREIGN_SCHEMES and not headers[name]:
                 others.add(name)
-            protocol = _get(scheme, "scheme")
-            if (
-                gateways is not None
-                and kind == "http"
-                and (
+            if gateways is not None and kind == "http":
+                protocol = _get(scheme, "scheme")
+                if (
                     isinstance(protocol, str)
                     and len(protocol) == 6
                     and protocol.lower() == "bearer"
-                )
-            ):
-                bearer.add(name)
+                ):
+                    bearer.add(name)
 
         def btauth(requirement: Any) -> bool:
             """A requirement of btauth/1 headers alone, in one scheme or split over several."""
@@ -1388,8 +1383,7 @@ def _operations(
                 try:
                     if not path.startswith("/") or "?" in path or "#" in path:
                         raise _Unusable("has a path that does not start with / or holds ? or #")
-                    advertised_security = op.get("security", root_security)
-                    security = advertised_security
+                    security = op.get("security", root_security)
                     if not isinstance(security, list):  # malformed, so as if it said nothing
                         security = root_security if isinstance(root_security, list) else None
                     requirements = security or []
@@ -1401,16 +1395,12 @@ def _operations(
                     )
                     if gateways is not None and bearer and method == "post":
                         gateway = _gateway_base(api_url, path)
-                        if (
-                            gateway is not None
-                            and isinstance(advertised_security, list)
-                            and any(
-                                isinstance(r, dict)
-                                and len(r) == 1
-                                and not bearer.isdisjoint(r)
-                                and next(iter(r.values())) == []
-                                for r in advertised_security
-                            )
+                        if gateway is not None and any(
+                            isinstance(r, dict)
+                            and len(r) == 1
+                            and not bearer.isdisjoint(r)
+                            and next(iter(r.values())) == []
+                            for r in _list(op.get("security", root_security))
                         ):
                             tool, base = gateway
                             gateways.setdefault(tool, set()).add(base)
@@ -1491,8 +1481,7 @@ def _operations(
                 "is past what one spec may define, so the rest of it is not read",
             )
         )
-        return skipped, False
-    return skipped, True
+    return skipped
 
 
 def _btauth_header(scheme: Any) -> str:
