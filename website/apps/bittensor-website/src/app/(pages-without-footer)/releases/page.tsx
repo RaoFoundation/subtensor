@@ -25,10 +25,11 @@ const releases: Release[] = [
   {
     tag: 'v499',
     date: 'Proposed',
-    title: 'Runtime and Python SDK',
+    title: 'Yuma Emission Reporting and SDK Key Hardening',
     summary:
-      'Raises the runtime spec to 499 and bumps Python SDK 11.3.9 and bittensor-core 0.1.16 ' +
-      'for the V499 release branch.',
+      'Fixes double-weighted stored Emission aggregation on multi-mechanism Yuma subnets ' +
+      'without changing payouts, and ships Python SDK 11.3.9 / bittensor-core 0.1.16 with ' +
+      'Ed25519 signing key zeroization on drop and secret-free key derivation errors.',
     href: '/releases/v499-upgrade',
   },
   {
