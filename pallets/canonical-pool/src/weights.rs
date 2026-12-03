@@ -1,12 +1,19 @@
 //! Weights for `pallet_canonical_pool`.
 //!
-//! NOT MEASURED. Every value below is a placeholder: the storage accesses of the call at the
-//! runtime's database weight, plus a flat execution allowance. The `run-benchmarks` workflow
-//! measures `benchmarking.rs` on the reference machine. It replaces each value that counts
-//! other storage accesses than the measurement, or that is further from the measurement
-//! than the workflow's tolerance, and it keeps the others. That must happen before a
-//! production network enables the pallet. Remove this note with the commit that brings the
-//! result of that run.
+//! The `run-benchmarks` workflow measured `benchmarking.rs` on the reference machine: run
+//! 47049306653 of 3 December 2026, on an `AMD EPYC 7763`, with 50 steps, 20 repeats and
+//! compiled wasm. The workflow replaces each value that counts other storage accesses than
+//! the measurement, or that is further from the measurement than the workflow's tolerance,
+//! and it keeps the others:
+//!
+//! - `set_enabled`, `set_fee` and `set_swap_caps` have the measured value. They carry the
+//!   comment `Minimum execution time`.
+//! - `add_liquidity`, `remove_liquidity`, `swap_tusd_for_tao` and `swap_tao_for_tusd` have
+//!   the allowance that was here before the run. Each counts the storage accesses that the
+//!   run counted, and its execution time and its proof size are above what the run
+//!   measured.
+//!
+//! Measure again after a change to a call.
 
 #![cfg_attr(rustfmt, rustfmt_skip)]
 #![allow(unused_parens)]
@@ -64,18 +71,33 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(8_u64))
 	}
 	/// Storage: `CanonicalPool::Enabled` (r:0 w:1)
+	/// Proof: `CanonicalPool::Enabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
 	fn set_enabled() -> Weight {
-		Weight::from_parts(30_000_000, 2_000)
+		// Proof Size summary in bytes:
+		//  Measured:  `0`
+		//  Estimated: `0`
+		// Minimum execution time: 5_410_000 picoseconds.
+		Weight::from_parts(5_590_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `CanonicalPool::Fee` (r:0 w:1)
+	/// Proof: `CanonicalPool::Fee` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	fn set_fee() -> Weight {
-		Weight::from_parts(30_000_000, 2_000)
+		// Proof Size summary in bytes:
+		//  Measured:  `0`
+		//  Estimated: `0`
+		// Minimum execution time: 5_290_000 picoseconds.
+		Weight::from_parts(5_521_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `CanonicalPool::Caps` (r:0 w:1)
+	/// Proof: `CanonicalPool::Caps` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	fn set_swap_caps() -> Weight {
-		Weight::from_parts(30_000_000, 2_000)
+		// Proof Size summary in bytes:
+		//  Measured:  `0`
+		//  Estimated: `0`
+		// Minimum execution time: 5_531_000 picoseconds.
+		Weight::from_parts(5_781_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 }
@@ -102,16 +124,34 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(12_u64))
 			.saturating_add(RocksDbWeight::get().writes(8_u64))
 	}
+	/// Storage: `CanonicalPool::Enabled` (r:0 w:1)
+	/// Proof: `CanonicalPool::Enabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
 	fn set_enabled() -> Weight {
-		Weight::from_parts(30_000_000, 2_000)
+		// Proof Size summary in bytes:
+		//  Measured:  `0`
+		//  Estimated: `0`
+		// Minimum execution time: 5_410_000 picoseconds.
+		Weight::from_parts(5_590_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
+	/// Storage: `CanonicalPool::Fee` (r:0 w:1)
+	/// Proof: `CanonicalPool::Fee` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	fn set_fee() -> Weight {
-		Weight::from_parts(30_000_000, 2_000)
+		// Proof Size summary in bytes:
+		//  Measured:  `0`
+		//  Estimated: `0`
+		// Minimum execution time: 5_290_000 picoseconds.
+		Weight::from_parts(5_521_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
+	/// Storage: `CanonicalPool::Caps` (r:0 w:1)
+	/// Proof: `CanonicalPool::Caps` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	fn set_swap_caps() -> Weight {
-		Weight::from_parts(30_000_000, 2_000)
+		// Proof Size summary in bytes:
+		//  Measured:  `0`
+		//  Estimated: `0`
+		// Minimum execution time: 5_531_000 picoseconds.
+		Weight::from_parts(5_781_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 }
