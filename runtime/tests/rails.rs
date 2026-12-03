@@ -841,14 +841,15 @@ fn a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit() 
         ));
 
         // Each of a sale's eight unstakes reads the stake at every hotkey that the
-        // basket's account stakes at: the eight validators. The weight of the order
-        // counts that list as it is, on top of the benchmarks.
+        // basket's account stakes at: the eight validators. It can read them twice: an
+        // unstake that leaves less than a nomination unstakes that rest too. The weight
+        // of the order counts that list as it is, on top of the benchmarks.
         let hotkeys = pallet_subtensor::StakingHotkeys::<Runtime>::get(&vault).len() as u64;
         assert_eq!(hotkeys, 8);
         let one_unstake = hotkeys * pallet_subtensor::STAKING_HOTKEYS_WALK_READS_PER_ENTRY + 2;
         assert_eq!(
             Rails::unstake_walks(SpokeAsset::Basket(BASKET)),
-            <Runtime as frame_system::Config>::DbWeight::get().reads(one_unstake * 8)
+            <Runtime as frame_system::Config>::DbWeight::get().reads(one_unstake * 16)
         );
         assert_eq!(
             Rails::unstake_walks(SpokeAsset::Stable),

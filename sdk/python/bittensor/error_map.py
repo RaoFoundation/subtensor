@@ -605,7 +605,6 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "BasketCapExceeded": _C.LIMIT_EXCEEDED,
     "RebalanceTooSoon": _C.TOO_EARLY,
     "RebalanceSlippage": _C.LIMIT_EXCEEDED,
-    "NotABasketValidator": _C.INVALID_ARGUMENT,
     "BasketImpaired": _C.DISABLED,
     "BasketAccountInUse": _C.ALREADY_EXISTS,
 }

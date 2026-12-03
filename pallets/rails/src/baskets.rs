@@ -73,6 +73,9 @@
 //!
 //! A validator of weight zero is on its way out: a rebalance moves its stake to the
 //! others as far as their caps have room, and it leaves the list when it holds nothing.
+//! What the basket earned there and did not claim is still the basket's. A harvest takes
+//! any validator: at one that is not in the list, the claim's stake would not count, so
+//! the hub unstakes it to the basket's account in the same step.
 
 use alloc::{vec, vec::Vec};
 use core::cmp::Reverse;
@@ -88,9 +91,9 @@ use subtensor_runtime_common::{
 };
 
 use crate::{
-    Basket, BasketSupply, Baskets, BridgeLimits, ChainPortals, Config, Constituent, Constituents,
-    CurrencyOf, Error, Event, MAX_BASKET_VALIDATORS, Pallet, PendingBasketWeights, RailsStaking,
-    SpokeAsset, Tokens, WeightInfo,
+    Basket, BasketSupply, Baskets, BridgeLimits, ChainPortals, Config, Constituent, CurrencyOf,
+    Error, Event, MAX_BASKET_VALIDATORS, Pallet, PendingBasketWeights, RailsStaking, SpokeAsset,
+    Tokens, WeightInfo,
     router::{alpha_for_shares, rate, shares_for_alpha},
 };
 
@@ -110,6 +113,18 @@ pub const MAX_REBALANCE_MOVES: u32 = MAX_BASKET_VALIDATORS.saturating_sub(1);
 /// The most unstakes of one rebalance: one for each move, and what is left at each
 /// validator that leaves. At least one validator has a weight and does not leave.
 pub const MAX_REBALANCE_UNSTAKES: u32 = MAX_REBALANCE_MOVES.saturating_mul(2);
+
+/// How often an unstake at a validator of a basket can read the list of the hotkeys that
+/// the basket's account stakes at. The account is a nominator there. If an unstake leaves
+/// less than the smallest nomination, the staking pallet unstakes that rest too, and
+/// reads the list again.
+pub const WALKS_PER_ROOT_UNSTAKE: u64 = 2;
+
+/// The most hotkeys that the hub can add to the list of a basket's account between the
+/// moment a rebalance is weighed and its last unstake. A batch is weighed before its
+/// first call runs: a purchase in the same batch can stake at each validator of the list
+/// in force, and the rebalance at each validator of a new list.
+pub const REBALANCE_LIST_GROWTH: u32 = MAX_BASKET_VALIDATORS.saturating_mul(2);
 
 /// One validator of a basket as a plan sees it: what is staked there, and its terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -596,65 +611,60 @@ impl<T: Config> Pallet<T> {
         Ok(paid.into())
     }
 
-    /// The weights that the admin set for `basket` and that have waited out their delay: a
-    /// rebalance at block `now` puts them in force.
-    fn due_weights(basket: BasketId, now: u32) -> Option<Constituents<T::AccountId>> {
-        PendingBasketWeights::<T>::get(basket)
-            .filter(|pending| now >= pending.effective_at)
-            .map(|pending| pending.validators)
-    }
-
     /// At least the weight of a rebalance of `basket` now.
     ///
     /// - What the call does with the most moves, which its benchmark measures.
     /// - A stake or an unstake for each validator more: what is left at a validator that
     ///   leaves is unstaked, and what is idle is staked at the validators with a weight.
-    /// - A claim at each validator that leaves.
     /// - What each unstake reads of the list of hotkeys that the basket's account stakes
-    ///   at. The rebalance itself can add the validators of the new list to it.
+    ///   at, for the list as it is and what the hub can add to it before that unstake.
     pub fn rebalance_weight(basket: BasketId) -> Weight {
-        let leaving = Baskets::<T>::get(basket)
-            .map(|record| Self::due_weights(basket, Self::now()).unwrap_or(record.validators))
-            .unwrap_or_default();
-        let claims = leaving
-            .iter()
-            .filter(|constituent| constituent.weight.is_zero())
-            .fold(Weight::zero(), |weight, constituent| {
-                weight.saturating_add(T::Staking::claim_root_weight(&constituent.validator))
-            });
         let walk =
-            T::Staking::unstake_walk_weight(&Self::basket_account(basket), MAX_BASKET_VALIDATORS);
+            T::Staking::unstake_walk_weight(&Self::basket_account(basket), REBALANCE_LIST_GROWTH);
         <T as Config>::WeightInfo::rebalance_basket()
             .saturating_add(
                 T::Staking::root_leg_weight().saturating_mul(u64::from(MAX_BASKET_VALIDATORS)),
             )
-            .saturating_add(claims)
-            .saturating_add(walk.saturating_mul(u64::from(MAX_REBALANCE_UNSTAKES)))
-            // The basket and its pending weights, which this function reads.
-            .saturating_add(<T as frame_system::Config>::DbWeight::get().reads(2))
+            .saturating_add(walk.saturating_mul(
+                u64::from(MAX_REBALANCE_UNSTAKES).saturating_mul(WALKS_PER_ROOT_UNSTAKE),
+            ))
+    }
+
+    /// At least the weight of what a harvest of `basket` does after its claim at a
+    /// validator that is not in the basket's list: it unstakes what the basket has there.
+    /// The claim can add that validator to the list of the account's hotkeys first.
+    pub fn sweep_weight(basket: BasketId) -> Weight {
+        let walk = T::Staking::unstake_walk_weight(&Self::basket_account(basket), 1);
+        T::Staking::root_leg_weight().saturating_add(walk.saturating_mul(WALKS_PER_ROOT_UNSTAKE))
     }
 
     /// Claims what the stake of the basket `record`, whose account is `vault`, has earned
-    /// at `validator`, and locks what the basket holds more after the claim: it enters the
-    /// index over one basket period. Returns that and the weight that the claim used, or
-    /// why the claim failed and the weight that it used until then. A claim that fails
-    /// changes nothing.
+    /// at `validator`. With `sweep`, it then unstakes all that the basket has there: the
+    /// validator is not in the basket's list, and stake at it would not count. Locks what
+    /// the basket holds more after that: it enters the index over one basket period.
+    /// Returns that and the weight that the claim used, or why it failed and the weight
+    /// that the claim used until then. A failure changes nothing.
     fn claim_for_basket(
         vault: &T::AccountId,
         record: &mut Basket<T::AccountId>,
         validator: &T::AccountId,
+        sweep: bool,
     ) -> Result<(u64, Weight), (DispatchError, Weight)> {
         let before = Self::basket_holdings(vault, record).assets();
         let mut used = Weight::zero();
-        with_storage_layer(|| match T::Staking::claim_root(vault, validator) {
-            Ok(weight) => {
-                used = weight;
-                Ok(())
+        with_storage_layer(|| {
+            match T::Staking::claim_root(vault, validator) {
+                Ok(weight) => used = weight,
+                Err((error, weight)) => {
+                    used = weight;
+                    return Err(error);
+                }
             }
-            Err((error, weight)) => {
-                used = weight;
-                Err(error)
+            let there = T::Staking::root_staked(vault, validator);
+            if sweep && there.to_u64() != 0 {
+                T::Staking::unstake_root(vault, validator, there)?;
             }
+            Ok(())
         })
         .map_err(|error| (error, used))?;
         let after = Self::basket_holdings(vault, record);
@@ -668,11 +678,10 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Rebalances `basket`: puts the weights in force that have waited out their delay,
-    /// claims what the basket earned at each validator that leaves, moves stake from the
-    /// validators above their targets to those below, and stakes what is idle. A
-    /// validator of weight zero leaves the basket when its stake is gone and the claim at
-    /// it went through: nothing claims for the basket at a validator that is not in its
-    /// list. Returns what moved.
+    /// moves stake from the validators above their targets to those below, and stakes
+    /// what is idle. A validator of weight zero whose stake is gone leaves the basket.
+    /// What the basket earned there and has not claimed is not lost: a harvest claims it
+    /// at a validator that is not in the list too. Returns what moved.
     pub(crate) fn do_rebalance_basket(basket: BasketId) -> Result<TaoBalance, DispatchError> {
         let mut record = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
         let now = Self::now();
@@ -680,37 +689,17 @@ impl<T: Config> Pallet<T> {
             now.saturating_sub(record.rebalanced_at) >= T::BasketPeriod::get(),
             Error::<T>::RebalanceTooSoon
         );
-        if let Some(validators) = Self::due_weights(basket, now) {
-            record.validators = validators;
+        let due =
+            PendingBasketWeights::<T>::get(basket).filter(|pending| now >= pending.effective_at);
+        if let Some(pending) = due {
+            record.validators = pending.validators;
             PendingBasketWeights::<T>::remove(basket);
             Self::deposit_event(Event::BasketWeightsActivated { basket });
         }
         let vault = Self::basket_account(basket);
         let min_leg = T::Staking::min_root_stake().to_u64();
         // The stake is counted at the validators of the list that is in force now.
-        Self::sound_holdings(&vault, &record)?;
-        // A claim stakes what it realizes at the validator, so it comes before the moves.
-        // If it fails, the validator stays in the list, and a harvest can claim later.
-        let leaving: Vec<T::AccountId> = record
-            .validators
-            .iter()
-            .filter(|constituent| constituent.weight.is_zero())
-            .map(|constituent| constituent.validator.clone())
-            .collect();
-        let mut settled: Vec<T::AccountId> = Vec::new();
-        for validator in leaving {
-            if let Ok((earned, _)) = Self::claim_for_basket(&vault, &mut record, &validator) {
-                if earned != 0 {
-                    Self::deposit_event(Event::BasketHarvested {
-                        basket,
-                        validator: validator.clone(),
-                        tao: earned.into(),
-                    });
-                }
-                settled.push(validator);
-            }
-        }
-        let before = Self::basket_holdings(&vault, &record);
+        let before = Self::sound_holdings(&vault, &record)?;
         let mut moved = 0u64;
         for (from, to, amount) in plan_rebalance(&before.slots, min_leg) {
             let (Some(source), Some(target)) =
@@ -750,12 +739,10 @@ impl<T: Config> Pallet<T> {
             Error::<T>::RebalanceSlippage
         );
         let mut slots = after.slots.iter();
-        record.validators.retain(|constituent| {
-            slots.next().is_some_and(|slot| {
-                !slot.weight.is_zero()
-                    || slot.stake != 0
-                    || !settled.contains(&constituent.validator)
-            })
+        record.validators.retain(|_| {
+            slots
+                .next()
+                .is_some_and(|slot| !slot.weight.is_zero() || slot.stake != 0)
         });
         record.rebalanced_at = now;
         record.booked = after.staked.into();
@@ -769,8 +756,15 @@ impl<T: Config> Pallet<T> {
 
     /// Claims what the stake of `basket` has earned at `validator`, and locks what the
     /// basket holds more after the claim: it enters the index over one basket period.
-    /// Returns that and the weight the claim used, or why it failed and the weight it
-    /// used until then.
+    ///
+    /// The claim stakes what it realizes at the validator. At a validator of the basket's
+    /// list that stake counts, and stays. A validator that left the list can still owe
+    /// the basket what its stake earned there: the claim is the same, and the hub then
+    /// unstakes what the basket has at that validator, so that it is in the basket's
+    /// account and counts.
+    ///
+    /// Returns what the basket holds more and the weight that the claim and the unstake
+    /// used, or why it failed and the weight used until then.
     pub(crate) fn do_harvest_basket(
         basket: BasketId,
         validator: &T::AccountId,
@@ -778,22 +772,25 @@ impl<T: Config> Pallet<T> {
         let none = Weight::zero();
         let mut record =
             Baskets::<T>::get(basket).ok_or((Error::<T>::BasketUnknown.into(), none))?;
+        let vault = Self::basket_account(basket);
+        Self::sound_holdings(&vault, &record).map_err(|error| (error, none))?;
         let listed = record
             .validators
             .iter()
             .any(|constituent| &constituent.validator == validator);
-        if !listed {
-            return Err((Error::<T>::NotABasketValidator.into(), none));
-        }
-        let vault = Self::basket_account(basket);
-        Self::sound_holdings(&vault, &record).map_err(|error| (error, none))?;
-        let (earned, used) = Self::claim_for_basket(&vault, &mut record, validator)?;
+        let sweep = if listed {
+            none
+        } else {
+            Self::sweep_weight(basket)
+        };
+        let (earned, used) = Self::claim_for_basket(&vault, &mut record, validator, !listed)
+            .map_err(|(error, used)| (error, used.saturating_add(sweep)))?;
         Baskets::<T>::insert(basket, record);
         Self::deposit_event(Event::BasketHarvested {
             basket,
             validator: validator.clone(),
             tao: earned.into(),
         });
-        Ok((earned.into(), used))
+        Ok((earned.into(), used.saturating_add(sweep)))
     }
 }

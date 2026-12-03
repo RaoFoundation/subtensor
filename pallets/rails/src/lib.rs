@@ -846,8 +846,6 @@ pub mod pallet {
         RebalanceTooSoon,
         /// The rebalance would lose more of what it moves than the limit.
         RebalanceSlippage,
-        /// The account is not a validator of the basket.
-        NotABasketValidator,
         /// The validators of the basket hold less for it than the hub left there:
         /// something outside moved the stake, as a validator that swaps its hotkey does.
         /// The basket takes no order, harvest or rebalance until the admin's weights list
@@ -1675,10 +1673,10 @@ pub mod pallet {
         }
 
         /// Rebalances `basket`: puts the weights in force that have waited out their
-        /// delay, claims what the basket earned at each validator that leaves, and moves
-        /// stake from the validators above their targets to those below. Anyone may call
-        /// this, once in a basket period, while the hub is not paused. Fails as a whole
-        /// if it would lose more of what it moves than the limit.
+        /// delay, and moves stake from the validators above their targets to those
+        /// below. Anyone may call this, once in a basket period, while the hub is not
+        /// paused. Fails as a whole if it would lose more of what it moves than the
+        /// limit.
         #[pallet::call_index(25)]
         #[pallet::weight(Pallet::<T>::rebalance_weight(*basket))]
         pub fn rebalance_basket(origin: OriginFor<T>, basket: BasketId) -> DispatchResult {
@@ -1689,13 +1687,16 @@ pub mod pallet {
 
         /// Claims what the stake of `basket` has earned at `validator`: its part of the
         /// validator's basket of subnet alpha is sold for TAO and staked at the
-        /// validator. Anyone may call this while the hub is not paused, and pays for the
-        /// claim's weight. What it stakes enters the basket's index evenly over one
-        /// basket period.
+        /// validator. If the validator is not in the basket's list, as one that left it,
+        /// that stake is unstaked to the basket's account, where it counts. Anyone may
+        /// call this while the hub is not paused, and pays for the weight of the claim
+        /// and of that unstake. What the basket holds more enters its index evenly over
+        /// one basket period.
         #[pallet::call_index(26)]
         #[pallet::weight(
             <T as Config>::WeightInfo::harvest_basket()
                 .saturating_add(T::Staking::claim_root_weight(validator))
+                .saturating_add(Pallet::<T>::sweep_weight(*basket))
         )]
         pub fn harvest_basket(
             origin: OriginFor<T>,
@@ -1743,8 +1744,9 @@ impl<T: Config> Pallet<T> {
     ///
     /// This counts the whole list for each unstake, and so counts again what the
     /// benchmarks read of their own vault's list: too much by a few reads, never too
-    /// little. An order that sells stakes nothing for its vault before it unstakes, so
-    /// the list is no longer then than it is now.
+    /// little. An order that sells stakes nothing for its vault before it unstakes, and
+    /// only the gateway sends an order, in a call that is weighed when it runs: the list
+    /// is no longer at the unstake than it is now.
     pub fn unstake_walks(source: SpokeAsset) -> Weight {
         match source {
             SpokeAsset::Stable | SpokeAsset::Tao => Weight::zero(),
@@ -1754,8 +1756,10 @@ impl<T: Config> Pallet<T> {
             }
             // An unstake at each validator.
             SpokeAsset::Basket(basket) => {
-                T::Staking::unstake_walk_weight(&Self::basket_account(basket), 0)
-                    .saturating_mul(u64::from(MAX_BASKET_VALIDATORS))
+                T::Staking::unstake_walk_weight(&Self::basket_account(basket), 0).saturating_mul(
+                    u64::from(MAX_BASKET_VALIDATORS)
+                        .saturating_mul(baskets::WALKS_PER_ROOT_UNSTAKE),
+                )
             }
         }
     }

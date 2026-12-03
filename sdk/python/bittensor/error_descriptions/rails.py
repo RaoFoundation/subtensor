@@ -293,10 +293,6 @@ DESCRIPTIONS: dict[str, str] = {
         "move of stake on root loses nothing: look at what changed in root staking before "
         "you try again."
     ),
-    "NotABasketValidator": (
-        "The account is not one of the basket's validators, so nothing is claimed there for "
-        "the basket. `btcli bridge baskets` lists the validators of each basket."
-    ),
     "BasketImpaired": (
         "The validators of the basket hold less stake for it than the hub left there. "
         "Something outside the hub moved the stake: a validator that swaps its hotkey takes "
