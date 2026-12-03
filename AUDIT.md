@@ -719,15 +719,20 @@ reported, and tells the vault to release only what it burned. Checked end to end
   (`is_unused`, error `BasketAccountInUse`). Tests
   `a_basket_opens_only_at_an_account_that_stakes_nowhere` and
   `an_account_is_unused_while_it_stakes_nowhere_and_owns_no_hotkey`.
-- **I73.** A harvest at a validator of a basket's list brings the basket nothing or at
-  least `MinHarvest` (0.1 TAO on the runtime). A claim that would bring less, and not
-  nothing, fails with `HarvestTooSmall` and changes nothing: the claim is undone with
-  it (`claim_for_basket`). The reason is in risk 62: a claim of the staking pallet
-  uses up all that the basket earned at the validator, and a small claim pays for a
-  small part of it. At a validator that left the list the basket earns no more, so
-  the rule does not hold there. Tests
-  `a_harvest_brings_at_least_the_least_or_changes_nothing` and, on the production
-  runtime, `the_least_harvest_is_far_above_what_a_claim_leaves_unsold`.
+- **I73.** A harvest at a validator of a basket's list that uses up what the basket
+  earned there brings at least `MinHarvest` (0.1 TAO on the runtime). A claim that
+  would bring less fails with `HarvestTooSmall` and changes nothing: the claim is
+  undone with it (`claim_for_basket`). The reason is in risk 62: a claim of the
+  staking pallet uses up all that the basket earned at the validator, and a small
+  claim pays for a small part of it. The staking pallet says whether it carried a
+  claim out (`RootClaim::used_up`, from its record `BasketClaimed`). It carries none
+  out that is below its own least: such a claim uses up nothing, and the harvest
+  succeeds with nothing. So the hub does not judge by what a claim brought alone: a
+  claim that the pallet carries out for nothing is refused too. At a validator that
+  left the list the basket earns no more, so the rule does not hold there. Tests
+  `a_harvest_brings_at_least_the_least_or_changes_nothing`, on the real staking pallet
+  `a_claim_says_whether_it_used_up_what_the_vault_earned`, and on the production
+  runtime `the_least_harvest_is_far_above_what_a_claim_leaves_unsold`.
 
 ## 7. Known risks and accepted trade-offs
 
@@ -1108,10 +1113,12 @@ reported, and tells the vault to release only what it burned. Checked end to end
 60. **The measured weights are those of commit `a2db0a7be`.** After that commit the
     staking pallet got the cap of I70. The reference machine then measured the hub and
     the pool again, for commit `af88d0ba7` (run 47098502032), and the workflow found
-    no value to change. After that run a harvest got its least (I73): one comparison
-    more, with no storage access more. No other call of the hub or of the pool
-    changed. So the measured values stand for the code as it is. The next reference
-    run confirms that, or corrects it.
+    no value to change. After that run a harvest got its least (I73). The hub's part
+    of it is one comparison. The staking pallet's part is two reads of its record of
+    the vault's claims, and the weight of the claim counts them
+    (`claim_root_weight`), so they are not in the hub's measured value and need not
+    be. No other call of the hub or of the pool changed. So the measured values stand
+    for the code as it is. The next reference run confirms that, or corrects it.
 61. **Every order costs the gateway the gas of the heaviest route.** `Rails.execute`
     declares the highest of its benchmarks for every order: 19 milliseconds, or
     478,000 gas, with the measured weights. That is the sale of a basket. A deposit
@@ -1145,13 +1152,13 @@ reported, and tells the vault to release only what it burned. Checked end to end
       earned is not in the index (risk 49).
     - At a validator that left the list the rule does not hold, and a small rest can
       lose a part.
-    - A claim that brings nothing passes: the staking pallet does not carry out a
-      claim below its own least (risk 58). It carries out a claim of any size while
-      the validator's fund holds a position that no pool can buy, to write that
-      position off. Such a claim brings nothing only if no part of it is large enough
-      to sell: less than 0.03 TAO in all. While a fund holds such a position, anyone
-      could make a basket lose that much there, for a fee of 0.04 TAO or more each
-      time.
+    - The hub trusts the staking pallet's word on whether a claim was carried out:
+      the pallet's record of what the vault claimed at the validator moved, or it did
+      not. A claim that the pallet does not carry out, because it is below the
+      pallet's own least (risk 58), uses up nothing and passes. The pallet carries
+      out a claim of any size while the validator's fund holds a position that no
+      pool can buy, to write that position off. Such a claim can bring nothing, and
+      the hub refuses it as it refuses a small one.
 
 ## 8. Tests
 
@@ -1162,7 +1169,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | Hub: 71 unit tests of orders, queues and vaults, 25 of the limits and of credits in one step, 32 of the baskets, and 36 benchmarks as tests | `pallets/rails/src/{tests,tests_limits,tests_baskets,benchmarking}.rs` | `cargo test -p pallet-rails --all-features` |
 | Index hotkey: 29 tests on the real pallet, 6 tests of the measurement of the lists of parents, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey longest_parent refresh_index index_refresh_scan` |
 | Credits for a bridged payer, and the two events of a spend: 9 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
-| Staking for the hub, with a real dissolution, staking, unstaking and claiming on root, and the protection of the hub's accounts: 19 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
+| Staking for the hub, with a real dissolution, staking, unstaking and claiming on root, and the protection of the hub's accounts: 20 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
 | The production runtime through the precompile: 12 tests. A deposit becomes credit in one dispatch, each refund path, a basket with eight validators within the gas limit, the staking pallet's protection of the hub's accounts, the heaviest calls of a basket within the limits of a block, the least harvest against the staking pallet's floor, and every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
 | Precompile and wire format, with golden vectors | `precompiles/src/{rails,rails_wire}.rs` | `cargo test -p subtensor-precompiles --all-features rails` |
 | Contracts: 166 tests. Unit, fuzz (512 runs) and 10 invariants (64 runs of 128 calls). They include the limits under the ceiling, a contract wallet that deposits, sells and is refunded, and the basket token | `contracts/evm/test` | `just rails-contracts` |

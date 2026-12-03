@@ -833,9 +833,10 @@ itself small. The claim still uses up all that the claimant earned, so those par
 stay in the fund, for the validator's other stakers. A small claim is mostly such
 parts. A staker chooses when to claim. The holders of a basket cannot: anyone can
 send a harvest. So a harvest at a validator of the list fails with `HarvestTooSmall`,
-and changes nothing, if its claim would bring less than `MinHarvest`: 0.1 TAO. A
-claim that brings nothing passes, because the staking pallet does not carry out a
-claim below its own least.
+and changes nothing, if its claim would use up what the basket earned there and bring
+less than `MinHarvest`: 0.1 TAO. The staking pallet says whether it carried a claim
+out. It carries none out that is below its own least: such a claim uses up nothing,
+and the harvest succeeds with nothing.
 
 The numbers are from a copy of mainnet's state of 2 December 2026, at the nine
 validators with the most stake on root. Each fund had about 130 positions.
