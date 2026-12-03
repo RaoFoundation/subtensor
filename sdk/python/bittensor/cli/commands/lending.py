@@ -1,0 +1,382 @@
+"""`btcli lending`: shorts and longs on subnet alpha."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+from typing import Any, Optional
+
+import typer
+
+from ...result import ChainError
+from ...settings import tx_docs_url
+from ...timelock import format_duration
+from ..context import AppContext, address_cli_name, ctx_of, ss58_param_help
+from ..globals import with_globals
+from ..tx import intent_command
+
+app = typer.Typer(
+    no_args_is_help=True,
+    help=(
+        "Lending: short a subnet's alpha, or borrow TAO against your stake.\n\n"
+        "A short borrows alpha and sells it for TAO: it gains when the alpha price "
+        "falls. A long locks alpha from your stake and borrows TAO from the subnet "
+        "pool. Both pay interest, take no top-up, and end after a fixed number of "
+        "blocks.\n\n"
+        f"Docs: {tx_docs_url('open_short')}"
+    ),
+)
+
+PANEL_VIEW = "Market & positions"
+PANEL_SHORTS = "Shorts"
+PANEL_LONGS = "Longs"
+PANEL_ROOT = "Root (chain sudo)"
+
+_BPS_PER_UNIT = 10_000
+
+
+def _percent(bps: int) -> str:
+    return f"{bps / 100:,.2f}%"
+
+
+def _yearly(bps: int) -> str:
+    return f"{_percent(bps)} a year"
+
+
+def _times(bps: int) -> str:
+    return f"{bps / _BPS_PER_UNIT:,.2f} times ({bps:,} bps)"
+
+
+def _duration(blocks: int, seconds_per_block: float) -> str:
+    """The time a number of blocks takes, in its two largest units (`6d 23h`)."""
+    parts = format_duration(timedelta(seconds=blocks * seconds_per_block)).split()
+    return " ".join(parts[:2])
+
+
+def _blocks(blocks: int, seconds_per_block: float) -> str:
+    """A number of blocks with the time it takes."""
+    return f"{blocks:,} blocks ({_duration(blocks, seconds_per_block)})"
+
+
+def _at_block(block: int, now: int, seconds_per_block: float) -> str:
+    """A block number with the time until it."""
+    if block <= now:
+        return f"block {block:,} (due)"
+    return f"block {block:,} (in {_duration(block - now, seconds_per_block)})"
+
+
+def _switch(enabled: bool) -> str:
+    return "on" if enabled else "off"
+
+
+def _open_status(enabled: bool, market: dict, side: str) -> str:
+    """Whether a position of `side` can open on the market now, and why not."""
+    if market["is_dissolving"]:
+        return "closed: the subnet is being dissolved"
+    if not market["in_emission_set"]:
+        return "closed: the chain does not emit to this subnet"
+    if not enabled:
+        return f"closed: {side} are switched off"
+    return "open"
+
+
+def _coldkey_option():
+    return typer.Option(
+        None,
+        address_cli_name("coldkey_ss58"),
+        help=f"Coldkey holding the positions. {ss58_param_help('coldkey_ss58')}",
+    )
+
+
+@app.command("market", rich_help_panel=PANEL_VIEW)
+@with_globals
+def show_market(
+    ctx: typer.Context,
+    netuid: int = typer.Option(..., "--netuid", help="Subnet to show."),
+):
+    """Show a subnet's lending market: whether positions can open, the rates, and the room.
+
+    The room is what one more position can add under the cap of its side. With
+    --json it prints the `lending_market` read and the two switches.
+    """
+    app_ctx: AppContext = ctx_of(ctx)
+
+    async def _op(client):
+        view = await client.at()
+        return await asyncio.gather(
+            view.read("lending_market", netuid=netuid), view.read("lending_params")
+        )
+
+    market, params = app_ctx.run(_op)
+    if market is None:
+        app_ctx.output.error(f"netuid {netuid} does not exist")
+        raise typer.Exit(1)
+    short_cap = _percent(params["short"]["max_short_share_bps"])
+    long_cap = _percent(params["long"]["max_long_share_bps"])
+    app_ctx.output.detail(
+        f"lending market on netuid {netuid}",
+        {
+            "pool": f"{market['pool_tao']} and {market['pool_alpha']}",
+            "price": f"{market['spot_price']:,.6f} TAO per alpha",
+            "staker yield": _yearly(market["staker_yield_bps"]),
+            "smallest position": str(params["lending"]["min_notional_tao"]),
+            "shorts": {
+                "new shorts": _open_status(params["shorting_enabled"], market, "shorts"),
+                "base rate": _yearly(market["short_base_rate_bps"]),
+                "alpha owed": str(market["short_alpha_owed"]),
+                "proceeds": str(market["short_proceeds_tao"]),
+                "room": f"{market['short_room_tao']} of proceeds (cap: {short_cap} of the pool)",
+            },
+            "longs": {
+                "new longs": _open_status(params["longing_enabled"], market, "longs"),
+                "base rate": _yearly(market["long_base_rate_bps"]),
+                "borrowed": str(market["long_borrowed_tao"]),
+                "room": f"{market['long_room_tao']} to borrow (cap: {long_cap} of the pool)",
+            },
+        },
+        {
+            **market,
+            "shorting_enabled": params["shorting_enabled"],
+            "longing_enabled": params["longing_enabled"],
+        },
+    )
+
+
+def _interest_fields(group: dict, seconds_per_block: float) -> dict[str, Any]:
+    return {
+        "smallest position": str(group["min_notional_tao"]),
+        "base rate": _yearly(group["apr_bps"]),
+        "margin over staker yield": f"{group['yield_margin_bps'] / 100:,.2f} points",
+        "highest rate": _yearly(group["rate_cap_bps"]),
+        "delay of a rate rise": _blocks(group["rate_delay_blocks"], seconds_per_block),
+        "charge interval": _blocks(group["charge_interval_blocks"], seconds_per_block),
+    }
+
+
+@app.command("params", rich_help_panel=PANEL_VIEW)
+@with_globals
+def show_params(ctx: typer.Context):
+    """Show the two switches and every lending parameter in force.
+
+    With --json it prints the `lending_params` read: rates and shares in basis
+    points, durations in blocks.
+    """
+    app_ctx: AppContext = ctx_of(ctx)
+
+    async def _op(client):
+        view = await client.at()
+        return await asyncio.gather(view.read("lending_params"), view.read("block_time"))
+
+    params, seconds = app_ctx.run(_op)
+    short, long, pending = params["short"], params["long"], params["pending_lending"]
+    fields: dict[str, Any] = {
+        "new shorts": _switch(params["shorting_enabled"]),
+        "new longs": _switch(params["longing_enabled"]),
+        "shorts": {
+            "cover": _times(short["cover_bps"]),
+            "cap": f"{_percent(short['max_short_share_bps'])} of the pool TAO",
+            "longest duration": _blocks(short["max_short_duration_blocks"], seconds),
+        },
+        "longs": {
+            "cover scale": _times(long["dump_cover_bps"]) if long["dump_cover_bps"] else "off",
+            "cap": f"{_percent(long['max_long_share_bps'])} of the pool TAO",
+            "longest duration": _blocks(long["max_long_duration_blocks"], seconds),
+        },
+        "interest and size": _interest_fields(params["lending"], seconds),
+    }
+    if pending is not None:
+        fields["waiting"] = {
+            "live from": f"block {pending['live_from_block']:,}",
+            **_interest_fields(pending, seconds),
+        }
+    fields["work in one block"] = {
+        "interest charges": f"{params['budgets']['max_charges_per_block']:,}",
+        "expiries": f"{params['budgets']['max_expiries_per_block']:,}",
+    }
+    app_ctx.output.detail("lending parameters", fields, params)
+
+
+@app.command("positions", rich_help_panel=PANEL_VIEW)
+@with_globals
+def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_option()):
+    """List every short and long of a coldkey, on every subnet.
+
+    `borrowed` is the alpha a short owes or the TAO a long owes. `collateral` is
+    the TAO a short locked or the alpha a long locked, as it is now.
+    """
+    app_ctx: AppContext = ctx_of(ctx)
+    coldkey = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)
+
+    async def _op(client):
+        view = await client.at()
+        shorts, longs, seconds = await asyncio.gather(
+            view.read("short_positions", coldkey_ss58=coldkey),
+            view.read("long_positions", coldkey_ss58=coldkey),
+            view.read("block_time"),
+        )
+        return view.block, shorts, longs, seconds
+
+    now, shorts, longs, seconds = app_ctx.run(_op)
+    rows = [
+        [
+            "short",
+            short["netuid"],
+            str(short["amount_alpha"]),
+            str(short["collateral_tao"]),
+            _yearly(short["rate_bps"]),
+            _at_block(short["expires_at"], now, seconds),
+        ]
+        for short in shorts
+    ] + [
+        [
+            "long",
+            long["netuid"],
+            str(long["amount_tao"]),
+            str(long["collateral_alpha"]),
+            _yearly(long["rate_bps"]),
+            _at_block(long["expires_at"], now, seconds),
+        ]
+        for long in longs
+    ]
+    app_ctx.output.columns(
+        "lending positions",
+        ["side", "netuid", "borrowed", "collateral", "rate", "expires"],
+        rows,
+        [{"side": "short", **short} for short in shorts]
+        + [{"side": "long", **long} for long in longs],
+        right_align={1, 2, 3, 4},
+    )
+    if rows:
+        app_ctx.output.message("what a close would do now: `btcli lending show --netuid N`")
+
+
+async def _close_quote(view, read: str, **params: Any) -> Any:
+    """A close quote, or the chain error that stops the close."""
+    try:
+        return await view.read(read, **params)
+    except ChainError as error:
+        return error
+
+
+def _close_json(quote: Any) -> dict:
+    if isinstance(quote, ChainError):
+        return {"error": quote.name or str(quote)}
+    return quote
+
+
+def _short_fields(short: dict, close: Any, now: int, seconds: float) -> dict[str, Any]:
+    if isinstance(close, ChainError):
+        closing = f"not possible: {close.name or close}"
+    else:
+        closing = (
+            f"interest {close['interest_tao']}, buy-back ~{close['buyback_cost_tao']}, "
+            f"you get back ~{close['refund_tao']}"
+        )
+    return {
+        "owes": f"{short['amount_alpha']}, worth {short['debt_value_tao']} now",
+        "locked": (
+            f"{short['collateral_tao']} of collateral and {short['proceeds_tao']} of proceeds"
+        ),
+        "rate": _yearly(short["rate_bps"]),
+        "next charge": _at_block(short["next_charge_at"], now, seconds),
+        "expires": _at_block(short["expires_at"], now, seconds),
+        "a close now": closing,
+    }
+
+
+def _long_fields(long: dict, close: Any, now: int, seconds: float) -> dict[str, Any]:
+    if isinstance(close, ChainError):
+        closing = f"not possible: {close.name or close}"
+    else:
+        closing = (
+            f"you repay {close['repay_tao']}, interest {close['interest_tao']}, "
+            f"~{close['collateral_returned_alpha']} goes back to your stake"
+        )
+    return {
+        "owes": str(long["amount_tao"]),
+        "locked": (
+            f"{long['collateral_alpha']} of collateral, worth {long['collateral_value_tao']} now"
+        ),
+        "stake hotkey": long["hotkey"],
+        "rate": _yearly(long["rate_bps"]),
+        "next charge": _at_block(long["next_charge_at"], now, seconds),
+        "expires": _at_block(long["expires_at"], now, seconds),
+        "a close now": closing,
+    }
+
+
+@app.command("show", rich_help_panel=PANEL_VIEW)
+@with_globals
+def show_position(
+    ctx: typer.Context,
+    netuid: int = typer.Option(..., "--netuid", help="Subnet of the positions."),
+    coldkey_ss58: Optional[str] = _coldkey_option(),
+):
+    """Show a coldkey's short and long on a subnet, and what a close would do now.
+
+    A short that is not closed before its expiry is closed by the chain with no
+    price bound. A long that is not closed before its expiry defaults.
+    """
+    app_ctx: AppContext = ctx_of(ctx)
+    coldkey = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)
+
+    position = {"netuid": netuid, "coldkey_ss58": coldkey}
+
+    async def _op(client):
+        view = await client.at()
+        short, long, seconds = await asyncio.gather(
+            view.read("short_position", **position),
+            view.read("long_position", **position),
+            view.read("block_time"),
+        )
+        close_short, close_long = await asyncio.gather(
+            _close_quote(view, "quote_close_short", **position) if short else _none(),
+            _close_quote(view, "quote_close_long", **position) if long else _none(),
+        )
+        return view.block, short, long, close_short, close_long, seconds
+
+    now, short, long, close_short, close_long, seconds = app_ctx.run(_op)
+    out = app_ctx.output
+    if short is None and long is None:
+        out.error(
+            f"{coldkey} has no short and no long on netuid {netuid}",
+            help="list a coldkey's positions with `btcli lending positions`",
+        )
+        raise typer.Exit(1)
+    if out.json_mode:
+        out.value(
+            {
+                "short": short and {**short, "close": _close_json(close_short)},
+                "long": long and {**long, "close": _close_json(close_long)},
+            }
+        )
+        return
+    if short is not None:
+        out.detail(f"short on netuid {netuid}", _short_fields(short, close_short, now, seconds))
+    if long is not None:
+        out.detail(f"long on netuid {netuid}", _long_fields(long, close_long, now, seconds))
+
+
+async def _none() -> None:
+    return None
+
+
+# The calls are the generated intent commands (`tx open-short` etc.), mounted
+# as `btcli stake` mounts its verbs, so both spellings stay in sync.
+for _panel, _commands in (
+    (PANEL_SHORTS, (("open-short", "open_short"), ("close-short", "close_short"))),
+    (PANEL_LONGS, (("open-long", "open_long"), ("close-long", "close_long"))),
+    (
+        PANEL_ROOT,
+        (
+            ("set-shorting-enabled", "set_shorting_enabled"),
+            ("set-longing-enabled", "set_longing_enabled"),
+            ("set-short-params", "set_short_params"),
+            ("set-long-params", "set_long_params"),
+            ("set-lending-params", "set_lending_params"),
+            ("set-work-budgets", "set_lending_work_budgets"),
+        ),
+    ),
+):
+    for _alias, _op in _commands:
+        app.command(_alias, rich_help_panel=_panel)(intent_command(_op))

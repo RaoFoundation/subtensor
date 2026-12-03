@@ -412,6 +412,8 @@ def _make_command(intent_cls: type[Intent]):
             else cli_name
         )
         decls = [flag_name]
+        # Shorter spellings a field declares for its own flag.
+        decls.extend(f.metadata.get("cli_aliases", ()))
         if f.name == amount_alias:
             decls.append("--amount")
         elif f.name == "dest_coldkey_ss58" and "dest_ss58" not in intent_names:

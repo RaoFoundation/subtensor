@@ -43,6 +43,7 @@ from .commands import (
     evm,
     extension,
     gamma,
+    lending,
     lock,
     misc,
     multisig,
@@ -99,12 +100,13 @@ PANEL_CHAIN = "Raw chain access & agents"
 PANEL_ADDITIONAL = "Additional"
 
 # Primary commands, most-used first: everyday wallet, staking, and gamma deposit
-# operations, then subnet inspection, conviction locking, and hyperparameters.
+# operations, then lending, subnet inspection, conviction locking, and hyperparameters.
 app.add_typer(wallet.app, name="wallet")
 app.add_typer(stake.app, name="stake")
 app.add_typer(gamma.app, name="gamma")
 app.add_typer(services.app, name="service")
 app.add_typer(root.app, name="root")
+app.add_typer(lending.app, name="lending")
 app.add_typer(subnets.app, name="subnets")
 app.add_typer(lock.app, name="conviction")
 app.add_typer(sudo.app, name="hparams")
