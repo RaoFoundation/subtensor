@@ -2148,7 +2148,7 @@ class Rails:
 
     @staticmethod
     def set_basket_weights(basket: 'u16', validators: 'BoundedVec') -> Call:
-        'Sets the validators of `basket`, with their weights and caps. They come into force at the first rebalance that is at least [`Config::BasketWeightDelay`] blocks from now, and replace what the admin set before and is not in force yet. Every validator that the basket has now must be in the list: give it a weight of zero to have a rebalance move its stake to the others. Only the admin.'
+        'Sets the validators of `basket`, with their weights and caps. They come into force at the first rebalance that is at least [`Config::BasketWeightDelay`] blocks from now, and replace what the admin set before and is not in force yet. Every validator at which the basket has stake must be in the list: give it a weight of zero to have a rebalance move its stake to the others. A validator at which the basket has nothing can be left out: so the new hotkey of a validator takes the place of its old one. Only the admin.'
         return Call('Rails', 'set_basket_weights', {'basket': basket, 'validators': validators})
 
     @staticmethod
