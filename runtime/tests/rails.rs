@@ -923,9 +923,11 @@ fn the_heaviest_calls_of_a_basket_fit_in_a_block() {
             .collect();
         pallet_subtensor::StakingHotkeys::<Runtime>::insert(&vault, longest);
 
-        // A harvest at a validator whose fund is as large as one claim may handle.
+        // A harvest at a validator whose fund is as large as one claim may handle. The
+        // staking pallet reads its record of the vault's claims before and after.
         let heaviest_harvest = <Runtime as pallet_rails::Config>::WeightInfo::harvest_basket()
             .saturating_add(SubtensorModule::root_claim_hotkey_declared_weight())
+            .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads(2))
             .saturating_add(Rails::sweep_weight_bound());
         assert!(heaviest_harvest.all_lte(most), "{heaviest_harvest:?}");
         let harvest = pallet_rails::Call::<Runtime>::harvest_basket {
