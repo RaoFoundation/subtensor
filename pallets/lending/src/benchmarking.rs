@@ -696,8 +696,7 @@ mod benchmarks {
     }
 
     /// The settlement of a dissolved subnet with `n` longs and no short: each long burns
-    /// its interest out of its share of the pot, leaves its debt in the pot and pays its
-    /// holder.
+    /// its interest out of its share, has its debt deducted and pays its holder.
     #[benchmark]
     fn settle_longs_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);
@@ -713,11 +712,8 @@ mod benchmarks {
         }
 
         assert_eq!((done.shorts, done.longs), (0, n));
-        assert_eq!(
-            done.debts_left_in_pot,
-            u64::from(n).saturating_mul(LONG_LIFT)
-        );
-        assert!(done.pot_taken > 0 && done.long_shares > done.debts_left_in_pot);
+        assert_eq!(done.debts_deducted, u64::from(n).saturating_mul(LONG_LIFT));
+        assert!(done.pot_taken > 0 && done.long_shares > done.debts_deducted);
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 

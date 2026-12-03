@@ -235,8 +235,9 @@ pub mod pallet {
     pub type LongLiftTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The alpha locked as collateral in the open longs of a subnet, in rao: the sum of
-    /// their stored `A`. A dissolution splits the subnet's pot over this alpha with the
-    /// alpha the cleanup counts: collateral is on no stake, so that count misses it.
+    /// their stored `A`. A dissolution splits the subnet's pot, with the lifted TAO of the
+    /// longs counted in it, over this alpha with the alpha the cleanup counts: collateral
+    /// is on no stake, so that count misses it.
     #[pallet::storage]
     pub type LongCollateralTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -432,10 +433,11 @@ pub mod pallet {
             unpaid_interest: u64,
             tao_burned: u64,
         },
-        /// A long was settled when its subnet was dissolved: its collateral got the share of
-        /// the subnet's pot that the same alpha gets as stake. `price` is the TAO one alpha
-        /// got in that split. Of the share, `paid` (the long's debt) stayed in the
-        /// subnet's pot and `refund` went to the holder.
+        /// A long was settled when its subnet was dissolved: its collateral got the share
+        /// the same alpha gets as stake, of the subnet's pot with the lifted TAO of its
+        /// longs counted in it. `price` is the TAO one alpha got in that split. Of the
+        /// share, `paid` (the long's debt, TAO the holder has already) was deducted and
+        /// `refund` went to the holder out of the pot.
         LongSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,

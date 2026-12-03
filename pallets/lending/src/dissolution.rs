@@ -28,26 +28,36 @@
 //!    - `q` leaves `SyntheticOutstanding`, its proceeds leave `ShortProceedsTotal`, and the
 //!      position is removed. The minted alpha stays where the sale put it: none is burned.
 //! 3. Every long is settled. The collateral of a long is ordinary alpha in the split of the
-//!    pot: it gets the share any staked alpha gets. The pot `P` is `SubnetTAO`, with what
-//!    the shorts paid in it. It is split over `N`: the alpha the cleanup counted (the
-//!    alpha value of the stakers and of the protocol), plus the collateral of the subnet's
-//!    longs (`LongCollateralTotal`).
-//!    - its share is `floor(P * A / N)`: what the same alpha would get as stake;
+//!    pot: it gets the share any staked alpha gets, of the pot as it is with the lifted TAO
+//!    of the longs in it. The pot `P` is `SubnetTAO`, with what the shorts paid in it. The
+//!    lifted TAO of the subnet's longs, `LongLiftTotal`, is counted with it: the longs
+//!    took that TAO out of the pool and hold it. `P + LongLiftTotal` is split over `N`:
+//!    the alpha the cleanup counted (the alpha value of the stakers and of the protocol),
+//!    plus the collateral of the subnet's longs (`LongCollateralTotal`).
+//!    - its share is `floor((P + LongLiftTotal) * A / N)`: what the same alpha would get as
+//!      stake if the lifted TAO were in the pot;
 //!    - its interest is accrued to the rate sums and paid out of that share. No collateral
 //!      is sold: the pool is being dissolved. The TAO of the interest leaves the pot and is
 //!      burned, as the proceeds of an interest sale are. Interest above the share is
 //!      unpaid;
-//!    - `V` is what is left of the share. Of `V`, what the long owes (`D`, its lifted TAO
-//!      plus unpaid interest), or all of `V` if it is less, stays in the pot;
-//!    - the rest of `V`, `max(0, V - D)`, is paid to the holder;
+//!    - `V` is what is left of the share. What the long owes (`D`, its lifted TAO plus
+//!      unpaid interest), or all of `V` if it is less, is deducted from it: the holder has
+//!      that TAO already, and the part of the pot it stands for stays with the stakers;
+//!    - the rest of `V`, `max(0, V - D)`, is paid to the holder out of the pot;
 //!    - its lifted TAO leaves `LongLiftTotal`, its collateral leaves `LongCollateralTotal`
 //!      and the position is removed. Its collateral and its lifted alpha are on no stake:
 //!      they are retired with the subnet's alpha. The lifted alpha gets no share.
 //!
 //!    The pot is then lowered by what left it: the interest burned and the holders'
-//!    payments. The cleanup's staker walk splits the rest over the alpha it counted. Per
-//!    alpha that is what the collateral of the longs got before its debt, or more: the
-//!    shares of the longs are rounded down, and their debts stay in the pot.
+//!    payments. The cleanup's staker walk splits the rest over the alpha it counted. A
+//!    long whose share covers its debt leaves the stakers what they would get with the
+//!    lift in the pot and the collateral staked. A long whose share is below its debt gets
+//!    nothing, and the stakers take the gap.
+//!
+//!    The lifted TAO is counted in the split and is not in the pot. So when a long's share
+//!    is below its debt, the payments of the other longs can add up to more than the pot
+//!    holds. Each payment is at most what the pot still holds: the longs are paid in the
+//!    order the settlement reads them, and a later one gets what is left.
 //! 4. The subnet's lending records are dropped.
 //!
 //! Nothing here can fail. Every transfer is one of the operations of `custody`, which move
@@ -78,10 +88,23 @@ pub struct PotSplit {
     /// The pot: `SubnetTAO` with what the shorts paid in it, before any long took its
     /// share, in rao.
     pub pot: u64,
+    /// The lifted TAO of the subnet's longs (`LongLiftTotal`) before any of them is
+    /// settled, in rao: TAO the longs took out of the pool and hold. The shares of the
+    /// longs count it with the pot.
+    pub lifted: u64,
     /// The alpha the pot is split over, in rao: the alpha the cleanup counted (the alpha
     /// value of the subnet's stakers and of the protocol), plus the collateral of the
     /// subnet's longs. The collateral of a long gets the share any staked alpha gets.
     pub alpha: u128,
+}
+
+impl PotSplit {
+    /// What the shares of the longs are computed on: the pot with the lifted TAO of the
+    /// longs counted in it.
+    #[must_use]
+    pub fn with_lifts(&self) -> u64 {
+        self.pot.saturating_add(self.lifted)
+    }
 }
 
 /// What the settlement of a dissolved subnet did. Its weight follows the counts.
@@ -93,9 +116,10 @@ pub struct Dissolved {
     pub longs: u32,
     /// TAO the shorts paid into the pot, in rao.
     pub paid_into_pot: u64,
-    /// TAO of the longs' shares that stayed in the pot for their debts, in rao.
-    pub debts_left_in_pot: u64,
-    /// The shares of the pot the longs were given, in rao.
+    /// The debts deducted from the longs' shares, in rao: TAO the holders have already.
+    /// The part of the pot it stands for stays with the stakers.
+    pub debts_deducted: u64,
+    /// The shares of the longs, in rao, of the pot with their lifted TAO counted in it.
     pub long_shares: u64,
     /// TAO of those shares that left the pot, in rao: the interest that was burned and
     /// what the holders were paid.
@@ -167,6 +191,7 @@ impl<T: Config> Pallet<T> {
         if !longs.is_empty() {
             let split = PotSplit {
                 pot: SubnetTAO::<T>::get(netuid).to_u64(),
+                lifted: LongLiftTotal::<T>::get(netuid),
                 alpha: counted_alpha
                     .saturating_add(u128::from(LongCollateralTotal::<T>::get(netuid))),
             };
@@ -177,7 +202,7 @@ impl<T: Config> Pallet<T> {
                 }
             }
             // What the longs burned and what their holders were paid is no longer in the
-            // pot the cleanup distributes. Their debts are.
+            // pot the cleanup distributes.
             pallet_subtensor::Pallet::<T>::decrease_provided_tao_reserve(
                 netuid,
                 TaoBalance::from(done.pot_taken),
@@ -215,9 +240,10 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Settles one long of a dissolved subnet and removes it. Its collateral gets its share
-    /// of the pot under `split`. The interest is burned out of that share, what the long
-    /// owes out of the rest stays in the pot, and the holder is paid what is left. What
-    /// left the pot is added to `done.pot_taken`.
+    /// under `split`, of the pot with the lifted TAO of the longs counted in it. The
+    /// interest is burned out of that share, what the long owes is deducted from the rest,
+    /// and the holder is paid what is left, out of the pot. What left the pot is added to
+    /// `done.pot_taken`.
     fn settle_long(
         netuid: NetUid,
         who: &T::AccountId,
@@ -237,15 +263,19 @@ impl<T: Config> Pallet<T> {
         );
         let due = pos.accrue_to(rates, sale);
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
-        // What the pot can still pay out, leaving the subnet account alive.
-        let movable = pot.as_ref().map_or(0, |pot| {
-            pallet_subtensor::Pallet::<T>::get_keep_alive_balance(pot).to_u64()
-        });
-        // The share of the collateral: what the same alpha gets as stake, rounded down.
-        let share = pro_rata_floor(split.pot, pos.collateral, split.alpha)
-            .min(split.pot.saturating_sub(done.long_shares));
+        // What can still leave the pot: what it holds after the longs settled before this
+        // one, and no more than the subnet account can pay and stay alive.
+        let movable = pot
+            .as_ref()
+            .map_or(0, |pot| {
+                pallet_subtensor::Pallet::<T>::get_keep_alive_balance(pot).to_u64()
+            })
+            .min(split.pot.saturating_sub(done.pot_taken));
+        // The share of the collateral: what the same alpha gets as stake of the pot with
+        // the lifted TAO in it, rounded down.
+        let share = pro_rata_floor(split.with_lifts(), pos.collateral, split.alpha);
         done.long_shares = done.long_shares.saturating_add(share);
-        let price = pot_price(split.pot, split.alpha);
+        let price = pot_price(split.with_lifts(), split.alpha);
 
         // The interest, out of the share.
         let interest = due.min(share).min(movable);
@@ -266,8 +296,8 @@ impl<T: Config> Pallet<T> {
         }
         let unpaid = due.saturating_sub(burned);
 
-        // `V`: what is left of the share. The long owes its lifted TAO and unpaid interest;
-        // that part stays in the pot. The holder gets the rest.
+        // `V`: what is left of the share. The long owes its lifted TAO and unpaid interest:
+        // the holder has that TAO, so it is deducted. The holder gets the rest.
         let value = share.saturating_sub(burned);
         let paid = pos.lifted_tao.saturating_add(unpaid).min(value);
         let (refund, left_pot) = pot.as_ref().map_or((0, 0), |pot| {
@@ -276,7 +306,7 @@ impl<T: Config> Pallet<T> {
                 .min(movable.saturating_sub(burned));
             (Self::pay(pot, who, amount), amount)
         });
-        done.debts_left_in_pot = done.debts_left_in_pot.saturating_add(paid);
+        done.debts_deducted = done.debts_deducted.saturating_add(paid);
         done.pot_taken = done
             .pot_taken
             .saturating_add(burned)
