@@ -168,9 +168,8 @@ pub fn create_from_encrypted_json(json_data: &str, passphrase: &str) -> Result<K
         Keypair::from_private_key(&secret_hex, CRYPTO_SR25519)
     } else if json_data.encoding.content.iter().any(|c| c == "ed25519") {
         let seed = &private_key[..32];
-        let pair = ed25519::Pair::from_seed_slice(seed).map_err(|error| {
-            value_err(format!("invalid ed25519 seed in encrypted JSON: {error:?}"))
-        })?;
+        let pair = ed25519::Pair::from_seed_slice(seed)
+            .map_err(|_| value_err("invalid ed25519 seed in encrypted JSON"))?;
         if pair.public().0 != public_key {
             return Err(value_err("ed25519 public key mismatch in encrypted JSON"));
         }

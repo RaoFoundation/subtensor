@@ -414,17 +414,17 @@ impl Keypair {
             }
             CRYPTO_SR25519 => {
                 let (pair, seed) = sr25519::Pair::from_phrase(mnemonic, password)
-                    .map_err(|e| crypto_err(format!("invalid mnemonic: {e:?}")))?;
+                    .map_err(|_| crypto_err("invalid mnemonic"))?;
                 (KeypairInner::Sr25519(pair), seed.to_vec())
             }
             CRYPTO_ED25519 => {
                 let (pair, seed) = ed25519::Pair::from_phrase(mnemonic, password)
-                    .map_err(|e| crypto_err(format!("invalid mnemonic: {e:?}")))?;
+                    .map_err(|_| crypto_err("invalid mnemonic"))?;
                 (KeypairInner::Ed25519(pair), seed.to_vec())
             }
             CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => {
                 let (_, seed) = sr25519::Pair::from_phrase(mnemonic, password)
-                    .map_err(|e| crypto_err(format!("invalid mnemonic: {e:?}")))?;
+                    .map_err(|_| crypto_err("invalid mnemonic"))?;
                 (
                     KeypairInner::Hashed(HashedKeypair::from_seed(&seed, crypto_type)?),
                     seed.to_vec(),
@@ -452,12 +452,10 @@ impl Keypair {
                 KeypairInner::Mldsa(MldsaKeypair::from_seed(seed, crypto_type)?)
             }
             CRYPTO_SR25519 => KeypairInner::Sr25519(
-                sr25519::Pair::from_seed_slice(seed)
-                    .map_err(|e| crypto_err(format!("invalid seed: {e:?}")))?,
+                sr25519::Pair::from_seed_slice(seed).map_err(|_| crypto_err("invalid seed"))?,
             ),
             CRYPTO_ED25519 => KeypairInner::Ed25519(
-                ed25519::Pair::from_seed_slice(seed)
-                    .map_err(|e| crypto_err(format!("invalid seed: {e:?}")))?,
+                ed25519::Pair::from_seed_slice(seed).map_err(|_| crypto_err("invalid seed"))?,
             ),
             CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => {
                 KeypairInner::Hashed(HashedKeypair::from_seed(seed, crypto_type)?)
@@ -479,14 +477,15 @@ impl Keypair {
                 "hashed and post-quantum wallets require a mnemonic or a 32-byte master seed; secret URIs are unsupported",
             ));
         }
+        // Don't interpolate the URI error: it carries a copy of the whole URI.
         let inner = match crypto_type {
             CRYPTO_SR25519 => KeypairInner::Sr25519(
                 sr25519::Pair::from_string(uri, None)
-                    .map_err(|e| crypto_err(format!("invalid secret uri: {e:?}")))?,
+                    .map_err(|_| crypto_err("invalid secret uri"))?,
             ),
             CRYPTO_ED25519 => KeypairInner::Ed25519(
                 ed25519::Pair::from_string(uri, None)
-                    .map_err(|e| crypto_err(format!("invalid secret uri: {e:?}")))?,
+                    .map_err(|_| crypto_err("invalid secret uri"))?,
             ),
             other => return Err(crypto_err(format!("unknown crypto type {other}"))),
         };
@@ -513,20 +512,20 @@ impl Keypair {
         }
 
         let inner = match crypto_type {
-            CRYPTO_SR25519 => {
-                KeypairInner::Sr25519(sr25519::Pair::from_seed_slice(&private_key_vec).map_err(
-                    |error| crypto_err(format!("invalid sr25519 private key: {error:?}")),
-                )?)
-            }
+            CRYPTO_SR25519 => KeypairInner::Sr25519(
+                sr25519::Pair::from_seed_slice(&private_key_vec)
+                    .map_err(|_| crypto_err("invalid sr25519 private key"))?,
+            ),
             CRYPTO_ED25519 => {
                 let seed = if private_key_vec.len() >= 32 {
                     &private_key_vec[..32]
                 } else {
                     return Err(crypto_err("ed25519 private key must be at least 32 bytes"));
                 };
-                KeypairInner::Ed25519(ed25519::Pair::from_seed_slice(seed).map_err(|error| {
-                    crypto_err(format!("invalid ed25519 private key: {error:?}"))
-                })?)
+                KeypairInner::Ed25519(
+                    ed25519::Pair::from_seed_slice(seed)
+                        .map_err(|_| crypto_err("invalid ed25519 private key"))?,
+                )
             }
             other => return Err(crypto_err(format!("unknown crypto type {other}"))),
         };
@@ -760,6 +759,23 @@ mod tests {
             kp.ss58_address(),
             "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
         );
+    }
+
+    #[test]
+    fn malformed_uri_error_omits_phrase_and_password() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let password = "disposable-password";
+        let uri = format!("{phrase}///{password}\n");
+        for crypto_type in [CRYPTO_SR25519, CRYPTO_ED25519] {
+            let Err(error) = Keypair::from_uri(&uri, crypto_type) else {
+                panic!("malformed uri accepted for crypto type {crypto_type}");
+            };
+            assert!(matches!(error, CoreError::Crypto(_)));
+            for rendered in [error.to_string(), format!("{error:?}")] {
+                assert!(!rendered.contains("abandon"), "{rendered}");
+                assert!(!rendered.contains(password), "{rendered}");
+            }
+        }
     }
 
     #[test]
