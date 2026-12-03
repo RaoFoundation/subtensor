@@ -638,6 +638,8 @@ block. Anyone can call it for a bridge that is enabled. It does a part of what
   mints, when the hub says so. Only a holder burns, by calling `sell` on the token.
   The portal cannot take tokens from anyone. `AlphaToken` and `BasketToken` share
   their code (`IndexToken`): a token whose number stands still and whose worth grows.
+  A portal puts its label before the name and the symbol of each token that it
+  creates. The canonical deployment has no label. A test has one (decision 66).
 - `TokenDeployer`, a library that the portal runs as its own code. It has the creation
   code of the tokens, which the portal has no room for: a contract's code is at most
   24,576 bytes.
@@ -1460,6 +1462,19 @@ holds.
     floors are root's to set: if root raises them, the least rises with an upgrade.
     The cost is that a small basket harvests rarely, and that what it earned is not
     in its index until then.
+66. **A deployment that is not the canonical one labels its tokens.** A test with real
+    money on a public chain must not create a token that a wallet shows as
+    "Bittensor (TAO)". So a portal takes a label when it is initialized: a text
+    before the name and a text before the symbol of every token that it creates
+    (`Portal.label`). Nothing changes it afterwards. The canonical deployment gives
+    none, and its tokens have the names of section 3.7. The pilot gives
+    `TEST unofficial` and `TEST-`: canonical TAO is there "TEST unofficial Bittensor"
+    (`TEST-TAO`). The label is not part of a token's address, so the hub lists the
+    same address whatever a deployment is called. The other choice was a second set
+    of token contracts for tests: a test would then run other code than the one it
+    tests. The label keeps an honest test apart. It does not stop a dishonest copy:
+    what makes a token canonical is its address in the hub's registry (risk 63 in
+    `AUDIT.md`).
 
 ## 9. Room for what is not built
 
@@ -1486,6 +1501,12 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
 The rig runs the rails on a new chain. `scripts/rails/testnet/hub_fork.py` runs the
 hub on a fork of a chain that has mainnet's state, with a development account in the
 gateway's place: see [operate the bridge](/docs/guides/bridge-operations).
+
+`scripts/rails/pilot` runs the rails as a pilot: a test with real USDC on Base mainnet
+and a copy of Bittensor as the hub, under caps of 100 dollars. It deploys a transport
+of its own on both chains, so nothing of it touches Hyperlane's deployment, and its
+tokens have a label (decision 66). `scripts/rails/pilot/RUNBOOK.md` gives its commands
+in their order.
 
 ## 11. Before mainnet
 

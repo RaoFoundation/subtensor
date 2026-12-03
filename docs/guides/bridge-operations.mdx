@@ -219,6 +219,22 @@ the USDC, the guardian pauses, and the multisig resumes through the timelock.
 
 Without `--fork`, the deployer needs 0.05 ETH on Base Sepolia.
 
+## A pilot with real USDC
+
+`scripts/rails/pilot` runs the bridge as a pilot: a test with real USDC on Base mainnet
+and a copy of Bittensor as the hub. It is not the canonical deployment, and it says so:
+
+- its portal puts `TEST unofficial` before the name of every token that it creates,
+  and `TEST-` before the symbol;
+- its transport is its own: a Mailbox on each chain that carries only the pilot's
+  messages;
+- its caps are 100 dollars in escrow, 20 dollars a message and 50 dollars an hour,
+  because test keys hold every role.
+
+`scripts/rails/pilot/RUNBOOK.md` has the commands in their order: the keys and the
+hub's side, the side of Base, the services, root's calls, the page, and a smoke test
+that moves a dollar or two down every path.
+
 ## Validator baskets: who harvests and rebalances
 
 Two calls keep a validator basket going. Any account can send each of them. The

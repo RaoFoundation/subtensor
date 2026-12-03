@@ -481,6 +481,12 @@ reported, and tells the vault to release only what it burned. Checked end to end
   a nonzero unused field or a value that does not fit its type is refused. Golden
   vectors are shared by `precompiles/src/rails_wire.rs` and
   `contracts/evm/test/Wire.t.sol`.
+- **I74.** A portal puts its label before the name and the symbol of every token that
+  it creates, and nothing changes the label after the portal is initialized. The
+  canonical deployment has no label: canonical TAO is "Bittensor" (`TAO`), and an
+  alpha token and a basket's token have the names that the hub gave. The label is not
+  part of a token's address. Tests `LabelledTokensTest` and
+  `test_CanonicalTaoIsBittensorsTaoWithNineDecimals`.
 
 ### 6.6 The limits of a chain (`pallets/rails/src/limits.rs`, `Portal`)
 
@@ -1159,6 +1165,18 @@ reported, and tells the vault to release only what it burned. Checked end to end
       out a claim of any size while the validator's fund holds a position that no
       pool can buy, to write that position off. Such a claim can bring nothing, and
       the hub refuses it as it refuses a small one.
+63. **A copy of the contracts under the canonical names.** A portal's label keeps an
+    honest test apart from the canonical deployment (I74). It does not stop a
+    dishonest copy: anyone can deploy these contracts with no label, and that
+    portal's tokens then have the canonical names.
+    - What makes a token canonical is its address: the address that the hub's
+      registry lists for the bridge (`Rails.Tokens`), created by the portal that the
+      hub knows (`Tusd.Bridges`). The swap page reads the tokens from the portal of
+      its own configuration, and from no list.
+    - The pilot (`scripts/rails/pilot`) is an honest test of this kind on Base
+      mainnet. Its transport is its own, its portal has the label `TEST unofficial`,
+      its page says that it is a test, and its caps are 100 dollars: test keys hold
+      every role, and root on its hub is a development key that everyone knows.
 
 ## 8. Tests
 
@@ -1172,7 +1190,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | Staking for the hub, with a real dissolution, staking, unstaking and claiming on root, and the protection of the hub's accounts: 20 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
 | The production runtime through the precompile: 12 tests. A deposit becomes credit in one dispatch, each refund path, a basket with eight validators within the gas limit, the staking pallet's protection of the hub's accounts, the heaviest calls of a basket within the limits of a block, the least harvest against the staking pallet's floor, and every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
 | Precompile and wire format, with golden vectors | `precompiles/src/{rails,rails_wire}.rs` | `cargo test -p subtensor-precompiles --all-features rails` |
-| Contracts: 166 tests. Unit, fuzz (512 runs) and 10 invariants (64 runs of 128 calls). They include the limits under the ceiling, a contract wallet that deposits, sells and is refunded, and the basket token | `contracts/evm/test` | `just rails-contracts` |
+| Contracts: 171 tests. Unit, fuzz (512 runs) and 10 invariants (64 runs of 128 calls). They include the limits under the ceiling, a contract wallet that deposits, sells and is refunded, and the basket token | `contracts/evm/test` | `just rails-contracts` |
 | Requests of a payer on another chain (`btauth/1-evm`): 30 tests, with ERC-1271 and EIP-6492 against a simulated chain | `sdk/python/tests/unit/test_http_auth_evm.py` | `uv run --no-sync pytest tests/unit/test_http_auth_evm.py` in `sdk/python` |
 | Both chains and the transport, end to end | `scripts/rails/e2e.py`, `scripts/rails/e2e_cli.py` | `just rails-up && just rails-e2e` |
 
@@ -1203,6 +1221,14 @@ refund, harvests at each validator, and changes the basket's list twice, each ti
 after the 48 hours of the weight delay. A development account stands in for the
 gateway, so the transport and the EVM take no part: the rig tests those. The numbers
 of risks 49 and 62 are from that run.
+
+The pilot's commands (`scripts/rails/pilot`) were rehearsed on one machine, in the
+order of its runbook: a fork of Base mainnet as Base, with Circle's USDC and Safe's
+contracts as they are there, and a local chain of this runtime as the hub. The run
+deployed a transport on both, started the four signers, the relayer and the keeper
+from the pilot's compose file, sent root's calls, and moved one to three dollars down
+every path, from a script and from the page in a browser. Root's calls and orders of
+one and two dollars were also run on the fork of the copy of mainnet's state.
 
 ## 9. Static analysis of the contracts
 
