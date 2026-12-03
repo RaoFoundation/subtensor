@@ -115,6 +115,14 @@ async def test_composes_and_plans_offline(
         )
     if "gamma" in op:
         seed_gamma(substrate, wallet.coldkey.ss58_address)
+    if op in ("open_short", "close_long"):
+        # The collateral of a short and the repayment of a long leave the free balance.
+        substrate.seed(
+            "System",
+            "Account",
+            [wallet.coldkey.ss58_address],
+            {"data": {"free": 10**10}},
+        )
     plan = await client.plan(build(op, INTENT_SAMPLES[op]), wallet)
     assert plan.op == op
     assert plan.summary

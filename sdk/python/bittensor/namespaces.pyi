@@ -388,6 +388,138 @@ class Leasing(_ReadNamespace):
     async def leases(self, *, block: Optional[int] = None) -> list[dict]:
         """Every subnet lease on the network."""
 
+class Lending(_ReadNamespace):
+    """Lending: the switches and parameters, markets, shorts, longs, and quotes."""
+
+    async def lending_market(self, netuid: int, *, block: Optional[int] = None) -> Optional[dict]:
+        """A subnet's lending market: its pool, what is borrowed, the room left, and the rates.
+
+        None when the subnet does not exist. Positions open only while
+        `in_emission_set` is true (the chain emits to the subnet) and `is_dissolving`
+        is false.
+
+        - `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.
+        - `staker_yield_bps`: the yearly yield of the subnet's stakers, in bps.
+        - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
+          utilisation), `short_alpha_owed` (the alpha the open shorts owe),
+          `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
+          proceeds one more short can add under the cap) and `residual_alpha`
+          (minted alpha that defaulted shorts did not buy back).
+        - Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs
+          borrowed) and `long_room_tao` (the most TAO one more long can borrow under
+          the cap).
+        """
+
+    async def lending_params(self, *, block: Optional[int] = None) -> dict:
+        """Whether shorts and longs may open, and every lending parameter in force.
+
+        `shorting_enabled` and `longing_enabled` are the two root switches. A switch
+        stops new opens only: open positions still close, pay interest and expire.
+
+        The parameter groups, with rates and shares in basis points (bps; 10,000 bps
+        are 100%) and durations in blocks:
+
+        - `short`: `cover_bps` (the collateral and the proceeds of a short must reach
+          this multiple of its size), `max_short_share_bps` (the proceeds of a
+          subnet's shorts may be at most this share of its pool TAO) and
+          `max_short_duration_blocks` (a short expires after it).
+        - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
+          check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
+          most this share of its pool TAO) and `max_long_duration_blocks`.
+        - `lending`, for both sides: `min_notional_tao` (the smallest position),
+          `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at
+          least the stakers' yield plus this), `rate_cap_bps` (no rate is above it),
+          `rate_delay_blocks` (a change that raises a rate waits this long) and
+          `charge_interval_blocks` (the blocks between two interest charges).
+        - `pending_lending`: a `lending` group that waits, with `live_from_block`,
+          or None.
+        - `budgets`: the most interest charges and the most expiries the chain runs
+          in one block.
+        """
+
+    async def long_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
+        """The long a coldkey holds on a subnet, or None.
+
+        A coldkey holds at most one long on a subnet. `amount_tao` is the TAO the long
+        borrowed; the close repays it. `collateral_alpha` is the alpha locked from the
+        stake on `hotkey`; interest is paid by sales of it, so it falls, and the close
+        returns the rest to that stake. `collateral_value_tao` is what the pool would
+        pay for the collateral now. `lifted_alpha` is the alpha taken out of the pool
+        with the TAO, which the close puts back. `rate_bps` is its yearly rate now, in
+        bps. `opened_at`, `next_charge_at` and `expires_at` are block numbers; a long
+        that is not closed before `expires_at` defaults.
+        """
+
+    async def long_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
+        """Every long a coldkey holds, on every subnet. Each is as `long_position` gives it."""
+
+    async def quote_close_long(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
+        """What closing a coldkey's long would do now.
+
+        `interest_tao` is the interest the close settles first, and
+        `interest_alpha_sold` is the collateral it would sell to pay it. `repay_tao`
+        is the borrowed TAO the close takes from the holder's free balance.
+        `collateral_returned_alpha` is the collateral that goes back to the holder's
+        stake. `lifted_alpha` is the alpha the close puts back into the pool.
+
+        Raises the chain error that stops the close, such as `NoPosition` or
+        `CloseInsolvent` (the collateral cannot pay the interest).
+        """
+
+    async def quote_close_short(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
+        """What closing a coldkey's short would do now.
+
+        `interest_tao` is the interest the close settles first; it is burned.
+        `buyback_cost_tao` is what buying the owed alpha back would cost.
+        `refund_tao` is what the holder would get back: the collateral and the
+        proceeds, less the interest and the cost.
+
+        Raises the chain error that stops the close, such as `NoPosition` or
+        `CloseInsolvent` (the position cannot pay for the buy-back).
+        """
+
+    async def quote_open_long(self, netuid: int, amount_tao: float, collateral_alpha: float = 0.0, *, block: Optional[int] = None) -> dict:
+        """What a long that borrows `amount_tao` would do now, and the collateral it needs.
+
+        `lifted_alpha` is the alpha the chain takes out of the pool with the TAO, so
+        that the price does not move. `required_alpha` is what the collateral and the
+        lifted alpha together must reach (the cover): 0 when the cover check is off,
+        None when no collateral covers this amount. `min_collateral_alpha` is a
+        collateral that meets the cover now (None when none does). `covered` says
+        whether `collateral_alpha` meets it. The cover moves with the pool, so lock
+        more than the minimum.
+
+        Raises the chain error that stops the open, such as `LongingDisabled`,
+        `SubnetNotInEmission`, `BelowMinNotional` or `LongInterestCapExceeded`.
+        """
+
+    async def quote_open_short(self, netuid: int, amount_alpha: float, *, block: Optional[int] = None) -> dict:
+        """What a short of `amount_alpha` would do now, and the collateral it needs.
+
+        `proceeds_tao` is the TAO the sale of the alpha would pay. `debt_value_tao` is
+        the alpha at the spot price before the sale. `cover_tao` is what the
+        collateral and the proceeds together must reach, and `min_collateral_tao` is
+        the least collateral that meets it now. The cover moves with the price, so
+        lock more than the minimum.
+
+        Raises the chain error that stops the open, such as `ShortingDisabled`,
+        `SubnetNotInEmission`, `BelowMinNotional` or `ShortInterestCapExceeded`.
+        """
+
+    async def short_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
+        """The short a coldkey holds on a subnet, or None.
+
+        A coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the
+        short owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are
+        locked in the `custody` account; interest is taken from the collateral, so it
+        falls. `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is
+        its yearly rate now, in bps. `opened_at`, `next_charge_at` (its next interest
+        charge) and `expires_at` (the chain closes it then) are block numbers.
+        """
+
+    async def short_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
+        """Every short a coldkey holds, on every subnet. Each is as `short_position` gives it."""
+
 class Locks(_ReadNamespace):
     """Stake locks and conviction."""
 
