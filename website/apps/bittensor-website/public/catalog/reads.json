@@ -1323,7 +1323,7 @@
   {
     "name": "lending_market",
     "summary": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.",
-    "description": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.\n\nNone when the subnet does not exist. Positions open only while\n`in_emission_set` is true (the chain emits to the subnet) and `is_dissolving`\nis false.\n\n- `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.\n- `staker_yield_bps`: the yearly yield of the subnet's stakers, in bps.\n- Shorts: `short_base_rate_bps` (the yearly rate of a short before its\n  utilisation), `short_alpha_owed` (the alpha the open shorts owe),\n  `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most\n  proceeds one more short can add under the cap) and `residual_alpha`\n  (minted alpha that defaulted shorts did not buy back).\n- Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs\n  borrowed) and `long_room_tao` (the most TAO one more long can borrow under\n  the cap).",
+    "description": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.\n\nNone when the subnet does not exist. Positions open only while\n`in_emission_set` is true (the chain emits to the subnet) and `is_dissolving`\nis false.\n\n- `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.\n- `staker_yield_bps`: the yearly yield of the subnet's stakers as lending\n  reads it, in bps: twice the subnet's root proportion.\n- Shorts: `short_base_rate_bps` (the yearly rate of a short before its\n  utilisation), `short_alpha_owed` (the alpha the open shorts owe),\n  `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most\n  proceeds one more short can add under the cap) and `residual_alpha`\n  (minted alpha that defaulted shorts did not buy back).\n- Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs\n  borrowed) and `long_room_tao` (the most TAO one more long can borrow under\n  the cap).",
     "params": {
       "netuid": "integer"
     },
@@ -1350,7 +1350,7 @@
   {
     "name": "lending_params",
     "summary": "Whether shorts and longs may open, and every lending parameter in force.",
-    "description": "Whether shorts and longs may open, and every lending parameter in force.\n\n`shorting_enabled` and `longing_enabled` are the two root switches. A switch\nstops new opens only: open positions still close, pay interest and expire.\n\nThe parameter groups, with rates and shares in basis points (bps; 10,000 bps\nare 100%) and durations in blocks:\n\n- `short`: `cover_bps` (the collateral and the proceeds of a short must reach\n  this multiple of its size), `max_short_share_bps` (the proceeds of a\n  subnet's shorts may be at most this share of its pool TAO) and\n  `max_short_duration_blocks` (a short expires after it).\n- `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover\n  check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at\n  most this share of its pool TAO) and `max_long_duration_blocks`.\n- `lending`, for both sides: `min_notional_tao` (the smallest position),\n  `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at\n  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it),\n  `rate_delay_blocks` (a change that raises a rate waits this long) and\n  `charge_interval_blocks` (the blocks between two interest charges).\n- `pending_lending`: a `lending` group that waits, with `live_from_block`,\n  or None.\n- `budgets`: the most interest charges and the most expiries the chain runs\n  in one block.",
+    "description": "Whether shorts and longs may open, and every lending parameter in force.\n\n`shorting_enabled` and `longing_enabled` are the two root switches. A switch\nstops new opens only: open positions still close, pay interest and expire.\n\nThe parameter groups, with rates and shares in basis points (bps; 10,000 bps\nare 100%) and durations in blocks:\n\n- `short`: `cover_bps` (the collateral and the proceeds of a short must reach\n  this multiple of its size), `max_short_share_bps` (the proceeds of a\n  subnet's shorts may be at most this share of its pool TAO) and\n  `max_short_duration_blocks` (a short expires after it).\n- `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover\n  check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at\n  most this share of its pool TAO) and `max_long_duration_blocks`.\n- `lending`, for both sides: `min_notional_tao` (the smallest position),\n  `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at\n  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)\n  and `charge_interval_blocks` (the blocks between two interest charges).\n  A change of a parameter is live at once.\n- `budgets`: the most interest charges and the most expiries the chain runs\n  in one block.",
     "params": {},
     "param_docs": {},
     "category": "Lending",
@@ -1483,9 +1483,9 @@
         "container": "LendingRuntimeApi",
         "name": "longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 306,
-        "end_line": 312,
-        "url": "/code/pallets/lending/src/views.rs#L306-L312",
+        "line": 304,
+        "end_line": 310,
+        "url": "/code/pallets/lending/src/views.rs#L304-L310",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1971,7 +1971,7 @@
   {
     "name": "quote_close_long",
     "summary": "What closing a coldkey's long would do now.",
-    "description": "What closing a coldkey's long would do now.\n\n`interest_tao` is the interest the close settles first, and\n`interest_alpha_sold` is the collateral it would sell to pay it. `repay_tao`\nis the borrowed TAO the close takes from the holder's free balance.\n`collateral_returned_alpha` is the collateral that goes back to the holder's\nstake. `lifted_alpha` is the alpha the close puts back into the pool.\n\nRaises the chain error that stops the close, such as `NoPosition` or\n`CloseInsolvent` (the collateral cannot pay the interest).",
+    "description": "What closing a coldkey's long would do now.\n\n`interest_tao` is the interest the close settles first, and\n`interest_alpha_sold` is the collateral it would sell to pay it. `repay_tao`\nis the borrowed TAO the close takes from the holder's free balance.\n`collateral_returned_alpha` is the collateral that goes back to the holder's\nstake. `lifted_alpha` is the alpha the close puts back into the pool.\n\nRaises the chain error that stops the close, such as `NoPosition`. A close\nof a long is never stopped by its interest.",
     "params": {
       "netuid": "integer",
       "coldkey_ss58": "string"
@@ -1990,9 +1990,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 333,
-        "end_line": 347,
-        "url": "/code/pallets/lending/src/views.rs#L333-L347",
+        "line": 331,
+        "end_line": 345,
+        "url": "/code/pallets/lending/src/views.rs#L331-L345",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2000,7 +2000,7 @@
   {
     "name": "quote_close_short",
     "summary": "What closing a coldkey's short would do now.",
-    "description": "What closing a coldkey's short would do now.\n\n`interest_tao` is the interest the close settles first; it is burned.\n`buyback_cost_tao` is what buying the owed alpha back would cost.\n`refund_tao` is what the holder would get back: the collateral and the\nproceeds, less the interest and the cost.\n\nRaises the chain error that stops the close, such as `NoPosition` or\n`CloseInsolvent` (the position cannot pay for the buy-back).",
+    "description": "What closing a coldkey's short would do now.\n\n`interest_tao` is the interest the close settles first, from the collateral;\nit buys alpha from the pool, and that alpha is burned.\n`buyback_cost_tao` is what buying the owed alpha back would cost.\n`refund_tao` is what the holder would get back: the collateral and the\nproceeds, less the interest and the cost.\n\nRaises the chain error that stops the close, such as `NoPosition` or\n`CloseInsolvent` (the position cannot pay for the buy-back).",
     "params": {
       "netuid": "integer",
       "coldkey_ss58": "string"
@@ -2019,9 +2019,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 377,
-        "end_line": 392,
-        "url": "/code/pallets/lending/src/views.rs#L377-L392",
+        "line": 375,
+        "end_line": 390,
+        "url": "/code/pallets/lending/src/views.rs#L375-L390",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2108,9 +2108,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 318,
-        "end_line": 329,
-        "url": "/code/pallets/lending/src/views.rs#L318-L329",
+        "line": 316,
+        "end_line": 327,
+        "url": "/code/pallets/lending/src/views.rs#L316-L327",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2137,9 +2137,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 352,
-        "end_line": 373,
-        "url": "/code/pallets/lending/src/views.rs#L352-L373",
+        "line": 350,
+        "end_line": 371,
+        "url": "/code/pallets/lending/src/views.rs#L350-L371",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2447,7 +2447,7 @@
   {
     "name": "short_position",
     "summary": "The short a coldkey holds on a subnet, or None.",
-    "description": "The short a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the\nshort owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are\nlocked in the `custody` account; interest is taken from the collateral, so it\nfalls. `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is\nits yearly rate now, in bps. `opened_at`, `next_charge_at` (its next interest\ncharge) and `expires_at` are block numbers. At `expires_at` the chain closes\nthe short in full, if the locked TAO can pay for the whole buy-back. If it\ncannot, the short stays open and `overdue` is true: the short then pays the\nhighest rate, and the chain tries the close again at each `next_charge_at`,\nuntil the close goes through or the short defaults.",
+    "description": "The short a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the\nshort owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are\nlocked in the `custody` account; interest is taken from the collateral, so it\nfalls. The interest buys alpha that is burned; it does not lower\n`amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.\n`rate_bps` is its yearly rate now, in bps. `opened_at`, `next_charge_at` (its\nnext interest charge) and `expires_at` are block numbers. At `expires_at` the\nchain closes the short in full, if the locked TAO can pay for the whole\nbuy-back. If it cannot, the short stays open and `overdue` is true: the short\nthen pays the highest rate, and the chain tries the close again at each\n`next_charge_at`,\nuntil the close goes through or the short defaults.",
     "params": {
       "netuid": "integer",
       "coldkey_ss58": "string"
@@ -2493,9 +2493,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 274,
-        "end_line": 280,
-        "url": "/code/pallets/lending/src/views.rs#L274-L280",
+        "line": 272,
+        "end_line": 278,
+        "url": "/code/pallets/lending/src/views.rs#L272-L278",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]

@@ -8,12 +8,14 @@ description: "The short a coldkey holds on a subnet, or None."
 A coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the
 short owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are
 locked in the `custody` account; interest is taken from the collateral, so it
-falls. `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is
-its yearly rate now, in bps. `opened_at`, `next_charge_at` (its next interest
-charge) and `expires_at` are block numbers. At `expires_at` the chain closes
-the short in full, if the locked TAO can pay for the whole buy-back. If it
-cannot, the short stays open and `overdue` is true: the short then pays the
-highest rate, and the chain tries the close again at each `next_charge_at`,
+falls. The interest buys alpha that is burned; it does not lower
+`amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
+`rate_bps` is its yearly rate now, in bps. `opened_at`, `next_charge_at` (its
+next interest charge) and `expires_at` are block numbers. At `expires_at` the
+chain closes the short in full, if the locked TAO can pay for the whole
+buy-back. If it cannot, the short stays open and `overdue` is true: the short
+then pays the highest rate, and the chain tries the close again at each
+`next_charge_at`,
 until the close goes through or the short defaults.
 
 **Category:** Lending

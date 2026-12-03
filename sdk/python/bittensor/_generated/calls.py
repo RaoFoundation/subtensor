@@ -2034,7 +2034,7 @@ class Lending:
 
     @staticmethod
     def set_lending_params(params: 'LendingParams') -> Call:
-        'Replaces `LendingParams`. A call that tightens the live group (a higher `apr_bps`, `yield_margin_bps` or `rate_cap_bps`, or a shorter `rate_delay_blocks`) is live only after the `rate_delay_blocks` in force at the call, and emits `LendingParamsScheduled`; any other call is live at once.'
+        'Replaces `LendingParams` at once.'
         return Call('Lending', 'set_lending_params', {'params': params})
 
     @staticmethod

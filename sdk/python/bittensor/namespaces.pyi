@@ -399,7 +399,8 @@ class Lending(_ReadNamespace):
         is false.
 
         - `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.
-        - `staker_yield_bps`: the yearly yield of the subnet's stakers, in bps.
+        - `staker_yield_bps`: the yearly yield of the subnet's stakers as lending
+          reads it, in bps: twice the subnet's root proportion.
         - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
           utilisation), `short_alpha_owed` (the alpha the open shorts owe),
           `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
@@ -428,11 +429,9 @@ class Lending(_ReadNamespace):
           most this share of its pool TAO) and `max_long_duration_blocks`.
         - `lending`, for both sides: `min_notional_tao` (the smallest position),
           `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at
-          least the stakers' yield plus this), `rate_cap_bps` (no rate is above it),
-          `rate_delay_blocks` (a change that raises a rate waits this long) and
-          `charge_interval_blocks` (the blocks between two interest charges).
-        - `pending_lending`: a `lending` group that waits, with `live_from_block`,
-          or None.
+          least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
+          and `charge_interval_blocks` (the blocks between two interest charges).
+          A change of a parameter is live at once.
         - `budgets`: the most interest charges and the most expiries the chain runs
           in one block.
         """
@@ -462,14 +461,15 @@ class Lending(_ReadNamespace):
         `collateral_returned_alpha` is the collateral that goes back to the holder's
         stake. `lifted_alpha` is the alpha the close puts back into the pool.
 
-        Raises the chain error that stops the close, such as `NoPosition` or
-        `CloseInsolvent` (the collateral cannot pay the interest).
+        Raises the chain error that stops the close, such as `NoPosition`. A close
+        of a long is never stopped by its interest.
         """
 
     async def quote_close_short(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
         """What closing a coldkey's short would do now.
 
-        `interest_tao` is the interest the close settles first; it is burned.
+        `interest_tao` is the interest the close settles first, from the collateral;
+        it buys alpha from the pool, and that alpha is burned.
         `buyback_cost_tao` is what buying the owed alpha back would cost.
         `refund_tao` is what the holder would get back: the collateral and the
         proceeds, less the interest and the cost.
@@ -512,12 +512,14 @@ class Lending(_ReadNamespace):
         A coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the
         short owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are
         locked in the `custody` account; interest is taken from the collateral, so it
-        falls. `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is
-        its yearly rate now, in bps. `opened_at`, `next_charge_at` (its next interest
-        charge) and `expires_at` are block numbers. At `expires_at` the chain closes
-        the short in full, if the locked TAO can pay for the whole buy-back. If it
-        cannot, the short stays open and `overdue` is true: the short then pays the
-        highest rate, and the chain tries the close again at each `next_charge_at`,
+        falls. The interest buys alpha that is burned; it does not lower
+        `amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
+        `rate_bps` is its yearly rate now, in bps. `opened_at`, `next_charge_at` (its
+        next interest charge) and `expires_at` are block numbers. At `expires_at` the
+        chain closes the short in full, if the locked TAO can pay for the whole
+        buy-back. If it cannot, the short stays open and `overdue` is true: the short
+        then pays the highest rate, and the chain tries the close again at each
+        `next_charge_at`,
         until the close goes through or the short defaults.
         """
 

@@ -20,11 +20,9 @@ are 100%) and durations in blocks:
   most this share of its pool TAO) and `max_long_duration_blocks`.
 - `lending`, for both sides: `min_notional_tao` (the smallest position),
   `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at
-  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it),
-  `rate_delay_blocks` (a change that raises a rate waits this long) and
-  `charge_interval_blocks` (the blocks between two interest charges).
-- `pending_lending`: a `lending` group that waits, with `live_from_block`,
-  or None.
+  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
+  and `charge_interval_blocks` (the blocks between two interest charges).
+  A change of a parameter is live at once.
 - `budgets`: the most interest charges and the most expiries the chain runs
   in one block.
 

@@ -11,8 +11,8 @@ is the borrowed TAO the close takes from the holder's free balance.
 `collateral_returned_alpha` is the collateral that goes back to the holder's
 stake. `lifted_alpha` is the alpha the close puts back into the pool.
 
-Raises the chain error that stops the close, such as `NoPosition` or
-`CloseInsolvent` (the collateral cannot pay the interest).
+Raises the chain error that stops the close, such as `NoPosition`. A close
+of a long is never stopped by its interest.
 
 **Category:** Lending
 
@@ -50,6 +50,6 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.quote_close_long`](/code/pallets/lending/src/views.rs#L333-L347)
+- Runtime API [`LendingRuntimeApi.quote_close_long`](/code/pallets/lending/src/views.rs#L331-L345)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

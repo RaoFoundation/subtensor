@@ -554,7 +554,6 @@ class Lending:
     ShortParamsStore = Item('Lending', 'ShortParamsStore', 'ShortParams')
     LongParamsStore = Item('Lending', 'LongParamsStore', 'LongParams')
     LendingParamsStore = Item('Lending', 'LendingParamsStore', 'LendingParams')
-    PendingLendingParams = Item('Lending', 'PendingLendingParams', '(LendingParams, u32)')
     WorkBudgetsStore = Item('Lending', 'WorkBudgetsStore', 'WorkBudgets')
     Positions = Item('Lending', 'Positions', 'Position')
     LongPositions = Item('Lending', 'LongPositions', 'LongPosition')
