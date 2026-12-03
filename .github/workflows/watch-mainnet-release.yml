@@ -372,8 +372,9 @@ jobs:
     # under one shared group so the inventory check, verified upload, and
     # promotion run atomically inside this job.
     concurrency:
-      group: runtime-github-release
+      group: runtime-github-release-v${{ needs.check.outputs.spec_version }}
       cancel-in-progress: false
+      queue: max
     # No required reviewers: the executed multisig is the approval. The
     # environment admits only main and holds only MIRROR_DEPLOY_KEY.
     environment: mainnet-release

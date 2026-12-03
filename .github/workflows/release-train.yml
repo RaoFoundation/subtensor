@@ -757,8 +757,9 @@ jobs:
     # Serialize GitHub release asset uploads and promotion with
     # watch-mainnet-release.yml and publish-deployed-runtime.yml.
     concurrency:
-      group: runtime-github-release
+      group: runtime-github-release-v${{ needs.build.outputs.spec_version }}
       cancel-in-progress: false
+      queue: max
     environment: mainnet
     timeout-minutes: 30
     permissions:

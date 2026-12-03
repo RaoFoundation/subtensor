@@ -274,8 +274,9 @@ jobs:
     if: needs.verify.outputs.needed == 'true'
     runs-on: ubuntu-latest
     concurrency:
-      group: runtime-github-release
+      group: runtime-github-release-v${{ needs.verify.outputs.spec }}
       cancel-in-progress: false
+      queue: max
     environment: mainnet-release
     permissions:
       contents: write
