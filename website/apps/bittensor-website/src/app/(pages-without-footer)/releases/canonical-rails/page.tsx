@@ -21,8 +21,8 @@ export default function Page() {
         <section className={styles.title_section}>
           <h1 className={styles.paper_title}>Canonical Rails</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
-            Runtime spec 499 · tUSD · the TAO/tUSD pool · index hotkeys · validator baskets · the
-            bridge to Base
+            Runtime spec 499 · Python SDK 11.3.9 · tUSD · the TAO/tUSD pool · index hotkeys ·
+            validator baskets · the bridge to Base
           </p>
         </section>
 
@@ -106,11 +106,14 @@ export default function Page() {
               of more than two thirds of the signers.
             </li>
             <li>
-              <strong>btcli</strong>. <code>btcli bridge</code> has <code>deposit</code>,{' '}
-              <code>sell</code>, <code>status</code>, <code>exit</code>, <code>claim</code>,{' '}
-              <code>flush</code>, <code>tokens</code>, <code>baskets</code>, <code>limits</code> and{' '}
-              <code>list</code>. <code>btcli pool</code> has <code>show</code>, <code>quote</code>,{' '}
-              <code>swap</code>, <code>add</code> and <code>remove</code>.
+              <strong>btcli</strong>, in Python SDK <strong>11.3.9</strong> (with{' '}
+              <code>bittensor-core</code> <strong>0.1.16</strong>). <code>btcli bridge</code> has{' '}
+              <code>deposit</code>, <code>sell</code>, <code>status</code>, <code>exit</code>,{' '}
+              <code>claim</code>, <code>flush</code>, <code>transfer</code>, <code>balance</code>,{' '}
+              <code>tokens</code>, <code>baskets</code>, <code>limits</code> and <code>list</code>.{' '}
+              <code>btcli pool</code> has <code>show</code>, <code>quote</code>, <code>swap</code>,{' '}
+              <code>add</code> and <code>remove</code>. <code>bittensor.http_auth_evm</code> lets a
+              subnet service verify a request that a payer on Base signed.
             </li>
             <li>
               <strong>The swap page</strong>, at{' '}

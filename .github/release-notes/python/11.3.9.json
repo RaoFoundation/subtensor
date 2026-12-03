@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.9"},
+    {"name": "bittensor-core", "version": "0.1.16"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/canonical-rails/page.tsx",
+  "public_path": "/releases/canonical-rails",
+  "audiences": ["Python SDK users", "subnet services", "miners and validators"],
+  "summary": "Bittensor 11.3.9 is the Python SDK for the canonical rails of runtime spec 499. btcli bridge pays USDC from a wallet on Base for canonical TAO, a subnet's alpha token, the token of a validator basket or service credits, and sells a token back: deposit, sell, status, exit, claim, flush, transfer, balance, tokens, baskets, limits and list. btcli pool shows the TAO/tUSD pool, quotes and makes a swap, and adds and removes liquidity. The reads rails_tokens, rails_baskets and bridge_limits give the tokens, the baskets and what the limits of a chain admit now. bittensor.http_auth_evm is the reference for btauth/1-evm: a subnet service verifies a request that a payer on Base signed, with a key or with a contract wallet (ERC-1271, and EIP-6492 before the wallet is deployed), and credits the chain and the address together. The error map names the errors of the three new pallets. Bittensor-core 0.1.16 is a version-only companion release for the paired Python release train."
+}

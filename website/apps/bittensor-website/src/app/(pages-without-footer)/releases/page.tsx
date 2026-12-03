@@ -34,8 +34,8 @@ const releases: Release[] = [
       'against USDC in a vault on Base; a TAO/tUSD pool that root enables; an index hotkey for ' +
       'each subnet; validator baskets, which stake TAO at a weighted set of root validators; ' +
       'limits in dollars on what the bridges of a chain carry; the bridge contracts on Base; ' +
-      'a bridge signer that each validator node runs; btcli bridge and pool commands; and the ' +
-      '/swap page. Everything ships switched off, and root turns it on.',
+      'a bridge signer that each validator node runs; Python SDK 11.3.9 with the btcli bridge ' +
+      'and pool commands; and the /swap page. Everything ships switched off, and root turns it on.',
     href: '/releases/canonical-rails',
   },
   {
