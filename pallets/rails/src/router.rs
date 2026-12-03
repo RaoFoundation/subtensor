@@ -146,14 +146,25 @@ impl<T: Config> Pallet<T> {
             T::Time::now().as_secs() <= order.deadline,
             Error::<T>::Expired
         );
-        let same_asset = match (order.source, &order.destination) {
+        let no_route = match (order.source, &order.destination) {
+            // An order that asks for what it pays with.
             (SpokeAsset::Stable, Destination::Stable { .. }) => true,
             (SpokeAsset::Tao, Destination::Tao { .. }) => true,
             (SpokeAsset::Alpha(sold), Destination::Alpha { netuid, .. }) => sold == *netuid,
-            (SpokeAsset::Basket(sold), Destination::Basket { basket, .. }) => sold == *basket,
+            // A basket is bought with the stablecoin or with TAO, and sold for the
+            // stablecoin, TAO or tUSD. It is not traded for an alpha token, for credits
+            // or for another basket: such a route would unstake at eight validators and
+            // then stake or spend again, and no benchmark of the hub measures that.
+            (SpokeAsset::Basket(_), destination) => matches!(
+                destination,
+                Destination::Alpha { .. }
+                    | Destination::Credits { .. }
+                    | Destination::Basket { .. }
+            ),
+            (SpokeAsset::Alpha(_), Destination::Basket { .. }) => true,
             _ => false,
         };
-        ensure!(!same_asset, Error::<T>::InvalidRoute);
+        ensure!(!no_route, Error::<T>::InvalidRoute);
         Self::ensure_payable(&order.destination)?;
         let funds = Self::collect(bridge, order.source, order.amount)?;
         let (sold, sold_basket) = match order.source {

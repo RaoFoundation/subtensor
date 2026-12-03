@@ -941,6 +941,29 @@ fn anyone_has_the_hub_send_a_portal_its_limits_again() {
             Rails::send_bridge_limits(RuntimeOrigin::signed(BOB), FAUCET, None),
             Error::<Test>::MessagesNotFunded
         );
+        // At a paused hub only the admin queues a message: a change of the limits.
+        assert_ok!(Rails::set_paused(RuntimeOrigin::signed(GUARDIAN), true));
+        assert_noop!(
+            Rails::send_bridge_limits(RuntimeOrigin::signed(BOB), BASE, None),
+            Error::<Test>::Paused
+        );
+        let tighter = ChainLimits {
+            per_message: (100 * UNIT).into(),
+            ..WIDE_LIMITS
+        };
+        assert_ok!(Rails::set_bridge_limits(
+            RuntimeOrigin::root(),
+            BASE_CHAIN,
+            tighter
+        ));
+        assert_ok!(Rails::set_paused(RuntimeOrigin::root(), false));
+        assert_eq!(
+            flush()[0].message,
+            Message::Limits {
+                version: 3,
+                limits: tighter
+            }
+        );
         assert_invariants();
     });
 }

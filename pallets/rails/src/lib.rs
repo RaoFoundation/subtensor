@@ -245,7 +245,7 @@ pub use subtensor_runtime_common::rails::{
 };
 use subtensor_runtime_common::{
     AlphaBalance, GammaBalance, NetUid, TaoBalance, Token, TusdBalance,
-    rails::{BasketId, BridgeId, OriginChain, RateWindow, StableAsset},
+    rails::{BasketId, BridgeId, HUB_PALLET_ID, OriginChain, RateWindow, StableAsset},
 };
 
 pub use pallet::*;
@@ -853,13 +853,22 @@ pub mod pallet {
         /// The basket takes no order, harvest or rebalance until the admin's weights list
         /// the validators that hold the stake and a rebalance puts them in force.
         BasketImpaired,
+        /// The account of a basket with this number stakes somewhere already: someone
+        /// sent stake to it. The basket opens under another number.
+        BasketAccountInUse,
     }
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         /// The hub keeps funds apart by account. The account id must be wide enough for the
-        /// accounts derived from the pallet id to differ.
+        /// accounts derived from the pallet id to differ. And the pallet id must be the one
+        /// that the staking pallet knows: it refuses stake that another account sends to
+        /// an account of the hub at a hotkey where the account has none.
         fn integrity_test() {
+            assert!(
+                <T as Config>::PalletId::get() == HUB_PALLET_ID,
+                "the hub's pallet id is not the one that the staking pallet protects"
+            );
             let accounts = [
                 Self::hub_account(),
                 Self::reserve_account(),
@@ -904,7 +913,9 @@ pub mod pallet {
         ///
         /// The weight is that of the heaviest route. Each of these benchmarks runs an order
         /// to its end, through the staking pallet where the route stakes, unstakes or
-        /// spends, and every other route does a part of what one of them does.
+        /// spends, and every other route that the hub takes does a part of what one of
+        /// them does. On top comes what the order's unstakes read of the vault's list of
+        /// hotkeys ([`Pallet::unstake_walks`]).
         #[pallet::call_index(0)]
         #[pallet::weight(
             <T as Config>::WeightInfo::execute()
@@ -916,6 +927,7 @@ pub mod pallet {
                 .max(<T as Config>::WeightInfo::execute_alpha_for_alpha_refunded())
                 .max(<T as Config>::WeightInfo::execute_stable_for_basket())
                 .max(<T as Config>::WeightInfo::execute_basket_for_stable())
+                .saturating_add(Pallet::<T>::unstake_walks(order.source))
         )]
         pub fn execute(
             origin: OriginFor<T>,
@@ -1031,12 +1043,20 @@ pub mod pallet {
         /// bridge's [`MessageReserve`] in TAO into the bridge's account, for the message.
         ///
         /// The weight is that of the heavier of two routes: a swap and a burn at the
-        /// bridge, or a swap and a stake. Every other route does a part of one of them.
+        /// bridge, or a swap and a stake. Every other route does a part of one of them,
+        /// but a purchase of a validator basket, which stakes at up to eight validators:
+        /// it has the weight of the order that does the same and more
+        /// ([`WeightInfo::execute_stable_for_basket`]).
         #[pallet::call_index(2)]
-        #[pallet::weight(
-            <T as Config>::WeightInfo::bridge_out()
-                .max(<T as Config>::WeightInfo::bridge_out_for_alpha())
-        )]
+        #[pallet::weight({
+            let weight = <T as Config>::WeightInfo::bridge_out()
+                .max(<T as Config>::WeightInfo::bridge_out_for_alpha());
+            if matches!(destination, Destination::Basket { .. }) {
+                weight.max(<T as Config>::WeightInfo::execute_stable_for_basket())
+            } else {
+                weight
+            }
+        })]
         pub fn bridge_out(
             origin: OriginFor<T>,
             bridge: BridgeId,
@@ -1476,6 +1496,7 @@ pub mod pallet {
             netuid: Option<NetUid>,
         ) -> DispatchResult {
             let who = ensure_signed(origin)?;
+            ensure!(!Paused::<T>::get(), Error::<T>::Paused);
             let chain = Self::chain_of(bridge)?;
             let reserve = MessageReserve::<T>::get(bridge).ok_or(Error::<T>::MessagesNotFunded)?;
             let price = MessageCeiling::<T>::get(bridge).max(reserve);
@@ -1534,6 +1555,13 @@ pub mod pallet {
                 Error::<T>::BasketExists
             );
             Self::ensure_valid_weights(&validators, &[])?;
+            // Someone can have sent stake to this account before the runtime protected
+            // the hub's accounts. Each sale would read it for ever: the admin takes
+            // another number.
+            ensure!(
+                T::Staking::is_unused(&Self::basket_account(basket)),
+                Error::<T>::BasketAccountInUse
+            );
             let now = Self::now();
             Baskets::<T>::insert(
                 basket,
@@ -1647,20 +1675,23 @@ pub mod pallet {
         }
 
         /// Rebalances `basket`: puts the weights in force that have waited out their
-        /// delay, and moves stake from the validators above their targets to those
-        /// below. Anyone may call this, once in a basket period. Fails as a whole if it
-        /// would lose more of what it moves than the limit.
+        /// delay, claims what the basket earned at each validator that leaves, and moves
+        /// stake from the validators above their targets to those below. Anyone may call
+        /// this, once in a basket period, while the hub is not paused. Fails as a whole
+        /// if it would lose more of what it moves than the limit.
         #[pallet::call_index(25)]
-        #[pallet::weight(<T as Config>::WeightInfo::rebalance_basket())]
+        #[pallet::weight(Pallet::<T>::rebalance_weight(*basket))]
         pub fn rebalance_basket(origin: OriginFor<T>, basket: BasketId) -> DispatchResult {
             ensure_signed(origin)?;
+            ensure!(!Paused::<T>::get(), Error::<T>::Paused);
             with_storage_layer(|| Self::do_rebalance_basket(basket)).map(|_| ())
         }
 
         /// Claims what the stake of `basket` has earned at `validator`: its part of the
         /// validator's basket of subnet alpha is sold for TAO and staked at the
-        /// validator. Anyone may call this, and pays for the claim's weight. What it
-        /// stakes enters the basket's index evenly over one basket period.
+        /// validator. Anyone may call this while the hub is not paused, and pays for the
+        /// claim's weight. What it stakes enters the basket's index evenly over one
+        /// basket period.
         #[pallet::call_index(26)]
         #[pallet::weight(
             <T as Config>::WeightInfo::harvest_basket()
@@ -1672,6 +1703,7 @@ pub mod pallet {
             validator: T::AccountId,
         ) -> DispatchResultWithPostInfo {
             ensure_signed(origin)?;
+            ensure!(!Paused::<T>::get(), Error::<T>::Paused);
             let own = <T as Config>::WeightInfo::harvest_basket();
             match Self::do_harvest_basket(basket, &validator) {
                 Ok((_, used)) => Ok(Some(own.saturating_add(used)).into()),
@@ -1700,6 +1732,32 @@ impl<T: Config> Pallet<T> {
     /// uses that much less than it was given, once.
     pub fn vault_account(netuid: NetUid) -> T::AccountId {
         <T as Config>::PalletId::get().into_sub_account_truncating((*b"vlt/", netuid))
+    }
+
+    /// At least the weight of what the unstakes of an order that sells `source` do on top
+    /// of the benchmarks of [`Pallet::execute`]: the staking pallet reads the stake at
+    /// every hotkey that the vault stakes at. The benchmarks measure a vault that stakes
+    /// where the hub put its stake for them. A vault can have more hotkeys in its list:
+    /// those of validators that left a basket, and what was sent to the vault before the
+    /// runtime protected the hub's accounts.
+    ///
+    /// This counts the whole list for each unstake, and so counts again what the
+    /// benchmarks read of their own vault's list: too much by a few reads, never too
+    /// little. An order that sells stakes nothing for its vault before it unstakes, so
+    /// the list is no longer then than it is now.
+    pub fn unstake_walks(source: SpokeAsset) -> Weight {
+        match source {
+            SpokeAsset::Stable | SpokeAsset::Tao => Weight::zero(),
+            // One unstake, at the index hotkey.
+            SpokeAsset::Alpha(netuid) => {
+                T::Staking::unstake_walk_weight(&Self::vault_account(netuid), 0)
+            }
+            // An unstake at each validator.
+            SpokeAsset::Basket(basket) => {
+                T::Staking::unstake_walk_weight(&Self::basket_account(basket), 0)
+                    .saturating_mul(u64::from(MAX_BASKET_VALIDATORS))
+            }
+        }
     }
 
     /// The account that holds the TAO for the transport of messages to the spoke of

@@ -76,19 +76,21 @@
 
 use alloc::{vec, vec::Vec};
 use core::cmp::Reverse;
-use frame_support::{ensure, traits::fungible::Inspect, weights::Weight};
+use frame_support::{
+    ensure, storage::with_storage_layer, traits::fungible::Inspect, weights::Weight,
+};
 use sp_arithmetic::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
 use sp_core::Get;
-use sp_runtime::{DispatchError, DispatchResult, Permill};
+use sp_runtime::{DispatchError, DispatchResult, Permill, traits::AccountIdConversion};
 use subtensor_runtime_common::{
     TaoBalance, Token,
     rails::{BasketId, BridgeId},
 };
 
 use crate::{
-    Basket, BasketSupply, Baskets, BridgeLimits, ChainPortals, Config, Constituent, CurrencyOf,
-    Error, Event, MAX_BASKET_VALIDATORS, Pallet, PendingBasketWeights, RailsStaking, SpokeAsset,
-    Tokens,
+    Basket, BasketSupply, Baskets, BridgeLimits, ChainPortals, Config, Constituent, Constituents,
+    CurrencyOf, Error, Event, MAX_BASKET_VALIDATORS, Pallet, PendingBasketWeights, RailsStaking,
+    SpokeAsset, Tokens, WeightInfo,
     router::{alpha_for_shares, rate, shares_for_alpha},
 };
 
@@ -100,6 +102,14 @@ pub const BASKET_MAX_SLIPPAGE: Permill = Permill::from_parts(5_000);
 /// single rao. A validator that takes the stake away takes all that the basket has
 /// there, which is more unless the basket has almost nothing there.
 pub const BASKET_STAKE_TOLERANCE: Permill = Permill::from_parts(100);
+
+/// The most moves of one rebalance: each move brings one validator to its target, so with
+/// eight validators the eighth is at its target after seven.
+pub const MAX_REBALANCE_MOVES: u32 = MAX_BASKET_VALIDATORS.saturating_sub(1);
+
+/// The most unstakes of one rebalance: one for each move, and what is left at each
+/// validator that leaves. At least one validator has a weight and does not leave.
+pub const MAX_REBALANCE_UNSTAKES: u32 = MAX_REBALANCE_MOVES.saturating_mul(2);
 
 /// One validator of a basket as a plan sees it: what is staked there, and its terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,8 +257,9 @@ pub fn plan_redemption(stakes: &[u64], tao: u64, min_leg: u64) -> Option<Vec<u64
 
 /// The moves of a rebalance, each `(from, to, tao)`: stake goes from the validator that
 /// is furthest above its target to the one that is furthest below, until what is left to
-/// move is less than `min_leg`. Each move brings one of the two to its target, and there
-/// are no more moves than validators.
+/// move is less than `min_leg`. Each move brings one of the two to its target. A move
+/// needs one validator above its target and one below, so there are fewer moves than
+/// validators.
 pub fn plan_rebalance(slots: &[Slot], min_leg: u64) -> Vec<(usize, usize, u64)> {
     let mut moves = Vec::new();
     let Some(total) = slots
@@ -258,7 +269,7 @@ pub fn plan_rebalance(slots: &[Slot], min_leg: u64) -> Vec<(usize, usize, u64)> 
         return moves;
     };
     let mut stakes: Vec<u64> = slots.iter().map(|slot| slot.stake).collect();
-    for _ in 0..slots.len() {
+    for _ in 1..slots.len() {
         let furthest = |above: bool| {
             slots
                 .iter()
@@ -297,7 +308,6 @@ impl<T: Config> Pallet<T> {
     /// The account that stakes for the basket `basket`. It has no key. Staking keeps the
     /// existential deposit in it: its first stake uses that much less than it was given.
     pub fn basket_account(basket: BasketId) -> T::AccountId {
-        use sp_runtime::traits::AccountIdConversion;
         <T as Config>::PalletId::get().into_sub_account_truncating((*b"bkt/", basket))
     }
 
@@ -586,10 +596,83 @@ impl<T: Config> Pallet<T> {
         Ok(paid.into())
     }
 
+    /// The weights that the admin set for `basket` and that have waited out their delay: a
+    /// rebalance at block `now` puts them in force.
+    fn due_weights(basket: BasketId, now: u32) -> Option<Constituents<T::AccountId>> {
+        PendingBasketWeights::<T>::get(basket)
+            .filter(|pending| now >= pending.effective_at)
+            .map(|pending| pending.validators)
+    }
+
+    /// At least the weight of a rebalance of `basket` now.
+    ///
+    /// - What the call does with the most moves, which its benchmark measures.
+    /// - A stake or an unstake for each validator more: what is left at a validator that
+    ///   leaves is unstaked, and what is idle is staked at the validators with a weight.
+    /// - A claim at each validator that leaves.
+    /// - What each unstake reads of the list of hotkeys that the basket's account stakes
+    ///   at. The rebalance itself can add the validators of the new list to it.
+    pub fn rebalance_weight(basket: BasketId) -> Weight {
+        let leaving = Baskets::<T>::get(basket)
+            .map(|record| Self::due_weights(basket, Self::now()).unwrap_or(record.validators))
+            .unwrap_or_default();
+        let claims = leaving
+            .iter()
+            .filter(|constituent| constituent.weight.is_zero())
+            .fold(Weight::zero(), |weight, constituent| {
+                weight.saturating_add(T::Staking::claim_root_weight(&constituent.validator))
+            });
+        let walk =
+            T::Staking::unstake_walk_weight(&Self::basket_account(basket), MAX_BASKET_VALIDATORS);
+        <T as Config>::WeightInfo::rebalance_basket()
+            .saturating_add(
+                T::Staking::root_leg_weight().saturating_mul(u64::from(MAX_BASKET_VALIDATORS)),
+            )
+            .saturating_add(claims)
+            .saturating_add(walk.saturating_mul(u64::from(MAX_REBALANCE_UNSTAKES)))
+            // The basket and its pending weights, which this function reads.
+            .saturating_add(<T as frame_system::Config>::DbWeight::get().reads(2))
+    }
+
+    /// Claims what the stake of the basket `record`, whose account is `vault`, has earned
+    /// at `validator`, and locks what the basket holds more after the claim: it enters the
+    /// index over one basket period. Returns that and the weight that the claim used, or
+    /// why the claim failed and the weight that it used until then. A claim that fails
+    /// changes nothing.
+    fn claim_for_basket(
+        vault: &T::AccountId,
+        record: &mut Basket<T::AccountId>,
+        validator: &T::AccountId,
+    ) -> Result<(u64, Weight), (DispatchError, Weight)> {
+        let before = Self::basket_holdings(vault, record).assets();
+        let mut used = Weight::zero();
+        with_storage_layer(|| match T::Staking::claim_root(vault, validator) {
+            Ok(weight) => {
+                used = weight;
+                Ok(())
+            }
+            Err((error, weight)) => {
+                used = weight;
+                Err(error)
+            }
+        })
+        .map_err(|error| (error, used))?;
+        let after = Self::basket_holdings(vault, record);
+        let earned = after.assets().saturating_sub(before);
+        if earned != 0 {
+            record.locked = Self::basket_locked(record).saturating_add(earned).into();
+            record.locked_at = Self::now();
+        }
+        record.booked = after.staked.into();
+        Ok((earned, used))
+    }
+
     /// Rebalances `basket`: puts the weights in force that have waited out their delay,
-    /// moves stake from the validators above their targets to those below, and stakes
-    /// what is idle. A validator of weight zero whose stake is gone leaves the basket.
-    /// Returns what moved.
+    /// claims what the basket earned at each validator that leaves, moves stake from the
+    /// validators above their targets to those below, and stakes what is idle. A
+    /// validator of weight zero leaves the basket when its stake is gone and the claim at
+    /// it went through: nothing claims for the basket at a validator that is not in its
+    /// list. Returns what moved.
     pub(crate) fn do_rebalance_basket(basket: BasketId) -> Result<TaoBalance, DispatchError> {
         let mut record = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
         let now = Self::now();
@@ -597,17 +680,37 @@ impl<T: Config> Pallet<T> {
             now.saturating_sub(record.rebalanced_at) >= T::BasketPeriod::get(),
             Error::<T>::RebalanceTooSoon
         );
-        let due =
-            PendingBasketWeights::<T>::get(basket).filter(|pending| now >= pending.effective_at);
-        if let Some(pending) = due {
-            record.validators = pending.validators;
+        if let Some(validators) = Self::due_weights(basket, now) {
+            record.validators = validators;
             PendingBasketWeights::<T>::remove(basket);
             Self::deposit_event(Event::BasketWeightsActivated { basket });
         }
         let vault = Self::basket_account(basket);
         let min_leg = T::Staking::min_root_stake().to_u64();
         // The stake is counted at the validators of the list that is in force now.
-        let before = Self::sound_holdings(&vault, &record)?;
+        Self::sound_holdings(&vault, &record)?;
+        // A claim stakes what it realizes at the validator, so it comes before the moves.
+        // If it fails, the validator stays in the list, and a harvest can claim later.
+        let leaving: Vec<T::AccountId> = record
+            .validators
+            .iter()
+            .filter(|constituent| constituent.weight.is_zero())
+            .map(|constituent| constituent.validator.clone())
+            .collect();
+        let mut settled: Vec<T::AccountId> = Vec::new();
+        for validator in leaving {
+            if let Ok((earned, _)) = Self::claim_for_basket(&vault, &mut record, &validator) {
+                if earned != 0 {
+                    Self::deposit_event(Event::BasketHarvested {
+                        basket,
+                        validator: validator.clone(),
+                        tao: earned.into(),
+                    });
+                }
+                settled.push(validator);
+            }
+        }
+        let before = Self::basket_holdings(&vault, &record);
         let mut moved = 0u64;
         for (from, to, amount) in plan_rebalance(&before.slots, min_leg) {
             let (Some(source), Some(target)) =
@@ -647,10 +750,12 @@ impl<T: Config> Pallet<T> {
             Error::<T>::RebalanceSlippage
         );
         let mut slots = after.slots.iter();
-        record.validators.retain(|_| {
-            slots
-                .next()
-                .is_some_and(|slot| !slot.weight.is_zero() || slot.stake != 0)
+        record.validators.retain(|constituent| {
+            slots.next().is_some_and(|slot| {
+                !slot.weight.is_zero()
+                    || slot.stake != 0
+                    || !settled.contains(&constituent.validator)
+            })
         });
         record.rebalanced_at = now;
         record.booked = after.staked.into();
@@ -681,21 +786,14 @@ impl<T: Config> Pallet<T> {
             return Err((Error::<T>::NotABasketValidator.into(), none));
         }
         let vault = Self::basket_account(basket);
-        let before = Self::sound_holdings(&vault, &record).map_err(|error| (error, none))?;
-        let used = T::Staking::claim_root(&vault, validator)?;
-        let after = Self::basket_holdings(&vault, &record);
-        let tao = after.assets().saturating_sub(before.assets());
-        if tao != 0 {
-            record.locked = Self::basket_locked(&record).saturating_add(tao).into();
-            record.locked_at = Self::now();
-        }
-        record.booked = after.staked.into();
+        Self::sound_holdings(&vault, &record).map_err(|error| (error, none))?;
+        let (earned, used) = Self::claim_for_basket(&vault, &mut record, validator)?;
         Baskets::<T>::insert(basket, record);
         Self::deposit_event(Event::BasketHarvested {
             basket,
             validator: validator.clone(),
-            tao: tao.into(),
+            tao: earned.into(),
         });
-        Ok((tao.into(), used))
+        Ok((earned.into(), used))
     }
 }
