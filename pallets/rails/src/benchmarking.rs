@@ -280,6 +280,11 @@ fn basket_name() -> (TokenName, TokenSymbol) {
 /// As many validators on root as a basket can have. The first has the weight
 /// `first`, and the others share the rest in equal parts. None has a cap that binds.
 fn validators<T: Config>(first: Permill) -> Constituents<T::AccountId> {
+    validators_from::<T>(0, first)
+}
+
+/// As [`validators`], with the root validators from number `start` on.
+fn validators_from<T: Config>(start: u16, first: Permill) -> Constituents<T::AccountId> {
     let others = MAX_BASKET_VALIDATORS - 1;
     let rest = Permill::one().deconstruct() - first.deconstruct();
     let list: Vec<_> = (0..MAX_BASKET_VALIDATORS)
@@ -291,7 +296,7 @@ fn validators<T: Config>(first: Permill) -> Constituents<T::AccountId> {
                 _ => rest / others,
             };
             Constituent {
-                validator: T::Staking::benchmark_root_validator(index as u16),
+                validator: T::Staking::benchmark_root_validator(start + index as u16),
                 weight: Permill::from_parts(parts),
                 max_share: Permill::one(),
                 max_stake: TaoBalance::from(u64::MAX / 2),
@@ -1046,12 +1051,14 @@ mod benchmarks {
         Ok(())
     }
 
-    /// New weights for a basket of eight validators.
+    /// New weights for a basket of eight validators, at their worst: eight other
+    /// validators. The basket has no stake, so the list may leave out every validator
+    /// that it has, and the hub reads the stake at each of them.
     #[benchmark]
     fn set_basket_weights() -> Result<(), BenchmarkError> {
         let gateway = rails::<T>()?;
         basket::<T>(&gateway)?;
-        let list = validators::<T>(Permill::from_parts(300_000));
+        let list = validators_from::<T>(MAX_BASKET_VALIDATORS as u16, Permill::from_parts(300_000));
 
         #[extrinsic_call]
         _(admin::<T>()? as T::RuntimeOrigin, BASKET, list);

@@ -22,8 +22,8 @@ use crate::{
     NativeAsset, Outcome, PendingBasketWeights, Receipts, SpokeAsset, TokenInfo, TokenName,
     TokenSymbol, Tokens, WeightInfo,
     baskets::{
-        BASKET_STAKE_TOLERANCE, MAX_REBALANCE_UNSTAKES, REBALANCE_LIST_GROWTH, Slot, plan_purchase,
-        plan_rebalance, plan_redemption,
+        BASKET_STAKE_TOLERANCE, MAX_REBALANCE_LEGS, MAX_REBALANCE_UNSTAKES, REBALANCE_LIST_GROWTH,
+        Slot, plan_purchase, plan_rebalance, plan_redemption,
     },
     mock::*,
     router::{RATE_SCALE, rate},
@@ -41,6 +41,10 @@ const V2: AccountId = account(112);
 const V3: AccountId = account(113);
 const V4: AccountId = account(114);
 const V5: AccountId = account(115);
+const V6: AccountId = account(116);
+const V7: AccountId = account(117);
+const V8: AccountId = account(118);
+const V9: AccountId = account(119);
 
 fn name() -> TokenName {
     BoundedVec::truncate_from(b"Bittensor Validator Basket".to_vec())
@@ -797,6 +801,139 @@ fn a_basket_whose_stake_moved_takes_no_order_until_its_weights_follow() {
     });
 }
 
+/// A basket with the most validators has no place for one more. When one of its
+/// validators takes a new hotkey, the stake is at that hotkey and the basket has nothing
+/// at the old one. So the admin's list names the new hotkey in the place of the old one.
+#[test]
+fn a_full_basket_follows_a_validator_to_its_new_hotkey() {
+    new_test_ext().execute_with(|| {
+        let eight = [V1, V2, V3, V4, V5, V6, V7, V8];
+        let full = |validators: [AccountId; 8]| {
+            list(
+                validators
+                    .into_iter()
+                    .enumerate()
+                    .map(|(place, validator)| {
+                        constituent(validator, if place < 4 { 13 } else { 12 }, 20, 1_000)
+                    })
+                    .collect(),
+            )
+        };
+        for validator in [V6, V7, V8, V9] {
+            add_root_validator(validator);
+        }
+        open_with(full(eight.clone()));
+        let minted = buy(100 * TAO);
+        assert_eq!(stake_at(V1), 13 * TAO);
+
+        // The first validator takes a new hotkey, and the basket's 13 TAO go with it.
+        swap_root_hotkey(BETA, V1, V9);
+        let impaired: DispatchError = Error::<Test>::BasketImpaired.into();
+        let to_bob = || Destination::NativeTao { to: BOB };
+        assert_eq!(
+            refunded(SpokeAsset::Basket(BETA), minted / 2, to_bob()),
+            impaired
+        );
+        flush();
+
+        // A list of nine cannot be: the new hotkey takes the place of the old one, at
+        // which the basket has nothing.
+        let mut followed = eight.clone();
+        followed[0] = V9;
+        assert_ok!(Rails::set_basket_weights(
+            RuntimeOrigin::root(),
+            BETA,
+            full(followed.clone())
+        ));
+        // A validator at which the basket has stake is still not left out.
+        let mut without_the_second = followed.clone();
+        without_the_second[1] = V1;
+        assert_noop!(
+            Rails::set_basket_weights(RuntimeOrigin::root(), BETA, full(without_the_second)),
+            Error::<Test>::InvalidBasketWeights
+        );
+
+        // Until the list is in force, the basket takes no order and no rebalance.
+        pass_blocks(BASKET_PERIOD);
+        assert_noop!(
+            Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA),
+            Error::<Test>::BasketImpaired
+        );
+        pass_blocks(BASKET_WEIGHT_DELAY);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+        assert_eq!(
+            Baskets::<Test>::get(BETA).unwrap().validators,
+            full(followed)
+        );
+
+        // The basket trades again with all of its stake, and a share is worth what it
+        // was.
+        assert_eq!((stake_at(V1), stake_at(V9)), (0, 13 * TAO));
+        assert_eq!(rate_now(), RATE_SCALE);
+        assert_eq!(sell(minted / 2, to_bob()), minted / 2);
+        assert_eq!(buy(10 * TAO), 10 * TAO);
+        assert_invariants();
+    });
+}
+
+/// A list can leave out a validator at which the basket has nothing. The basket can have
+/// stake there again when the list comes into force: a purchase by the weights that were
+/// in force, or a gift. The rebalance takes that to the basket's account and stakes it by
+/// the new weights. No stake is left out of the count.
+#[test]
+fn what_is_at_a_validator_that_a_new_list_leaves_out_comes_to_the_basket() {
+    new_test_ext().execute_with(|| {
+        open_beta();
+        // The basket holds nothing yet, so the list may leave out the fourth validator.
+        let three = list(vec![
+            constituent(V1, 50, 60, 1_000),
+            constituent(V2, 30, 50, 1_000),
+            constituent(V3, 20, 40, 1_000),
+        ]);
+        assert_ok!(Rails::set_basket_weights(
+            RuntimeOrigin::root(),
+            BETA,
+            three.clone()
+        ));
+
+        // A purchase before the list is in force stakes 10 TAO at the fourth validator,
+        // and someone gives the basket 1 TAO of stake there.
+        let minted = buy(100 * TAO);
+        give_root_stake(BETA, V4, TAO);
+        assert_eq!(stakes(), [40 * TAO, 30 * TAO, 20 * TAO, 11 * TAO]);
+        let worth = rate_now();
+        assert_eq!(worth, rate(101 * TAO, 100 * TAO));
+
+        pass_blocks(BASKET_WEIGHT_DELAY);
+        assert_ok!(Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA));
+
+        // The 11 TAO left the fourth validator, and all 101 are staked by the new
+        // weights. A share is worth what it was.
+        assert_eq!(Baskets::<Test>::get(BETA).unwrap().validators, three);
+        assert_eq!(
+            stakes(),
+            [
+                50 * TAO + TAO / 2,
+                30 * TAO + 3 * TAO / 10,
+                20 * TAO + TAO / 5,
+                0
+            ]
+        );
+        assert_eq!((idle(), rate_now()), (0, worth));
+        System::assert_last_event(
+            Event::BasketRebalanced {
+                basket: BETA,
+                // 11 TAO from the validator that left, 5 between the three, and the 11
+                // staked again.
+                moved: (27 * TAO).into(),
+            }
+            .into(),
+        );
+        assert!(sell(minted / 2, Destination::NativeTao { to: BOB }) > minted / 2);
+        assert_invariants();
+    });
+}
+
 // ---------------------------------------------------------------- refunds
 
 #[test]
@@ -1099,8 +1236,8 @@ fn new_weights_wait_out_their_delay_and_come_into_force_at_a_rebalance() {
         open_beta();
         buy(100 * TAO);
 
-        // The admin replaces the fourth validator with a fifth. A validator that the
-        // basket has now cannot be left out: its weight is zero.
+        // The admin replaces the fourth validator with a fifth. A validator at which the
+        // basket has stake cannot be left out: its weight is zero.
         let next = list(vec![
             constituent(V1, 40, 60, 1_000),
             constituent(V2, 30, 50, 1_000),
@@ -1321,12 +1458,8 @@ fn a_harvest_whose_claim_fails_changes_nothing() {
         let own = <Test as crate::Config>::WeightInfo::harvest_basket();
         let until_it_failed = Weight::from_parts(CLAIM_WEIGHT / 2, 0);
 
-        for (validator, earned, more) in [
-            (V1, 5 * TAO, Weight::zero()),
-            // What the hub would do after the claim at a validator that is not in the
-            // list is in the weight too.
-            (V5, 2 * TAO, Rails::sweep_weight(BETA)),
-        ] {
+        // At the validator that is not in the list, the hub did not get to its unstake.
+        for (validator, earned) in [(V1, 5 * TAO), (V5, 2 * TAO)] {
             let owed = || RootEarned::get((vault.clone(), validator.clone()));
             RootClaimFails::insert(validator.clone(), ());
             let before = (Baskets::<Test>::get(BETA).unwrap(), staked(), idle());
@@ -1334,10 +1467,7 @@ fn a_harvest_whose_claim_fails_changes_nothing() {
                 Rails::harvest_basket(RuntimeOrigin::signed(BOB), BETA, validator.clone())
                     .unwrap_err();
             assert_eq!(failure.error, CLAIM_FAILS);
-            assert_eq!(
-                failure.post_info.actual_weight,
-                Some(own + until_it_failed + more)
-            );
+            assert_eq!(failure.post_info.actual_weight, Some(own + until_it_failed));
             // The mock's claim takes what was earned before it fails. All of it is back.
             assert_eq!(owed(), earned);
             assert_eq!(
@@ -1509,26 +1639,34 @@ fn the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys() {
         StakingHotkeys::insert(Rails::basket_account(BETA), 13);
         assert_eq!(weight_of(SpokeAsset::Basket(BETA)), base + walk(13) * 16);
 
-        // A rebalance: its benchmark, a leg for each validator more, and the list for
-        // each of its 14 unstakes, twice. Before its last unstake the list can be 16
-        // hotkeys longer than when the call was weighed: a purchase in the same batch
-        // stakes at the validators of the list in force, and the rebalance itself at
-        // those of a new list.
-        assert_eq!((MAX_REBALANCE_UNSTAKES, REBALANCE_LIST_GROWTH), (14, 16));
-        let rebalance = <Test as crate::Config>::WeightInfo::rebalance_basket()
-            + Weight::from_parts(ROOT_LEG_WEIGHT * 8, 0)
-            + walk(13 + 16) * 28;
+        // A rebalance declares its benchmark, the most stakes and unstakes beyond the
+        // moves that the benchmark measures, and the list for each of its unstakes, twice.
+        // Before its last unstake the list can be 16 hotkeys longer than when the call
+        // was weighed: a purchase in the same batch stakes at the validators of the list
+        // in force, and the rebalance itself at those of a new list.
+        assert_eq!(
+            (
+                MAX_REBALANCE_UNSTAKES,
+                MAX_REBALANCE_LEGS,
+                REBALANCE_LIST_GROWTH
+            ),
+            (22, 16, 16)
+        );
+        let benchmark = <Test as crate::Config>::WeightInfo::rebalance_basket();
+        let leg = Weight::from_parts(ROOT_LEG_WEIGHT, 0);
+        let rebalance = benchmark + leg * 16 + walk(13 + 16) * 44;
         assert_eq!(Rails::rebalance_weight(BETA), rebalance);
         let declared = crate::Call::<Test>::rebalance_basket { basket: BETA }
             .get_dispatch_info()
             .call_weight;
         assert_eq!(declared, rebalance);
 
-        // A harvest: what the hub does around the claim, the claim, and what follows the
-        // claim at a validator that is not in the list: one unstake, of a list that the
-        // claim can have made one hotkey longer.
-        let sweep = Weight::from_parts(ROOT_LEG_WEIGHT, 0) + walk(13 + 1) * 2;
-        assert_eq!(Rails::sweep_weight(BETA), sweep);
+        // A harvest declares what the hub does around the claim, the claim, and what
+        // follows the claim at a validator that is not in the list: one unstake. Calls
+        // before it in a batch can make the list longer, so it declares the longest list
+        // that an account can have.
+        let bound = leg + walk(MOST_STAKING_HOTKEYS) * 2;
+        assert_eq!(Rails::sweep_weight_bound(), bound);
         let declared = crate::Call::<Test>::harvest_basket {
             basket: BETA,
             validator: V1,
@@ -1537,16 +1675,44 @@ fn the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys() {
         .call_weight;
         let own = <Test as crate::Config>::WeightInfo::harvest_basket();
         let claim = Weight::from_parts(CLAIM_WEIGHT, 0);
-        assert_eq!(declared, own + claim + sweep);
-        // A harvest at a validator of the list unstakes nothing, and gives that part
-        // back. One at another validator keeps it.
+        assert_eq!(declared, own + claim + bound);
+        // It is charged what it did. At a validator of the list it unstakes nothing. At
+        // another it unstakes once, and reads the list as it is.
         let used = |validator: AccountId| {
             Rails::harvest_basket(RuntimeOrigin::signed(BOB), BETA, validator)
                 .unwrap()
                 .actual_weight
         };
         assert_eq!(used(V1), Some(own + claim));
-        assert_eq!(used(V5), Some(own + claim + sweep));
+        assert_eq!(used(V5), Some(own + claim + leg + walk(13) * 2));
+
+        // A rebalance is charged what it did too. One that finds nothing to move is
+        // charged its benchmark.
+        pass_blocks(BASKET_PERIOD);
+        let nothing_moved = Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA).unwrap();
+        assert_eq!(nothing_moved.actual_weight, Some(benchmark));
+        // One move reads the list once more than the benchmark, and what is idle after
+        // a gift is staked at each of the four validators.
+        buy(100 * TAO);
+        fund_tao(Rails::basket_account(BETA), 10 * TAO);
+        assert_ok!(Rails::set_basket_weights(
+            RuntimeOrigin::root(),
+            BETA,
+            list(vec![
+                constituent(V1, 50, 60, 1_000),
+                constituent(V2, 30, 50, 1_000),
+                constituent(V3, 10, 40, 1_000),
+                constituent(V4, 10, 30, 1_000),
+            ])
+        ));
+        pass_blocks(BASKET_WEIGHT_DELAY);
+        let one_move = Rails::rebalance_basket(RuntimeOrigin::signed(BOB), BETA).unwrap();
+        assert_eq!(stakes(), [55 * TAO, 33 * TAO, 11 * TAO, 11 * TAO]);
+        assert_eq!(
+            one_move.actual_weight,
+            Some(benchmark + walk(13) * 2 + leg * 4)
+        );
+        assert!(Rails::rebalance_weight(BETA).all_gte(one_move.actual_weight.unwrap()));
 
         // A purchase of a basket from Bittensor stakes at up to eight validators: it has
         // the weight of the order that does the same and more.

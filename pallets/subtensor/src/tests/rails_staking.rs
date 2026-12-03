@@ -690,6 +690,10 @@ fn the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys() {
         assert_eq!(walk(&vault(), 8), reads(11));
         // Another account has its own list.
         assert_eq!(walk(&U256::from(8_300), 1), reads(1));
+        // The longest list that an account can have bounds the walk of any list.
+        let bound = <Staking as RailsStaking<U256>>::unstake_walk_bound();
+        assert_eq!(bound, reads(u64::from(MAX_STAKING_HOTKEYS)));
+        assert!(bound.all_gte(walk(&vault(), MAX_STAKING_HOTKEYS - 3)));
 
         // A leg on root is no lighter than a stake or an unstake that an account signs.
         let leg = <Staking as RailsStaking<U256>>::root_leg_weight();

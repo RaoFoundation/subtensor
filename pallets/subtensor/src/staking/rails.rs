@@ -188,6 +188,12 @@ impl<T: Config> RailsStaking<T::AccountId> for Pallet<T> {
         Self::is_unused_account(account)
     }
 
+    fn unstake_walk_bound() -> Weight {
+        // With the read of the list's length, as `unstake_walk_weight` has it: the bound
+        // is no less than that weight for any list.
+        Self::staking_hotkeys_walk_bound().saturating_add(T::DbWeight::get().reads(1))
+    }
+
     fn unstake_walk_weight(vault: &T::AccountId, more: u32) -> Weight {
         let entries = StakingHotkeys::<T>::decode_len(vault).unwrap_or(0) as u64;
         // One read for the length, which this function itself does.

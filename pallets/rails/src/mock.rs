@@ -88,6 +88,8 @@ pub const CLAIM_FAILS: DispatchError = DispatchError::Corruption;
 /// The weights that the mock staking reports, in units of execution time.
 pub const CLAIM_WEIGHT: u64 = 2_000;
 pub const WALK_WEIGHT_PER_HOTKEY: u64 = 1_000;
+/// The most hotkeys that an account stakes at, as the staking pallet has it.
+pub const MOST_STAKING_HOTKEYS: u64 = 256;
 pub const ROOT_LEG_WEIGHT: u64 = 3_000;
 
 /// The bridge to Base: Hyperlane domain 8453, with the portal below.
@@ -479,6 +481,10 @@ impl RailsStaking<AccountId> for MockStaking {
 
     fn is_unused(account: &AccountId) -> bool {
         StakingHotkeys::get(account) == 0
+    }
+
+    fn unstake_walk_bound() -> Weight {
+        Weight::from_parts(WALK_WEIGHT_PER_HOTKEY * MOST_STAKING_HOTKEYS, 0)
     }
 
     fn unstake_walk_weight(vault: &AccountId, more: u32) -> Weight {

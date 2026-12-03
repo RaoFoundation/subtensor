@@ -1543,7 +1543,7 @@ pub mod pallet {
                 !Baskets::<T>::contains_key(basket),
                 Error::<T>::BasketExists
             );
-            Self::ensure_valid_weights(&validators, &[])?;
+            Self::ensure_valid_weights(&validators, &[], &Self::basket_account(basket))?;
             // Someone can have sent stake to this account before the runtime protected
             // the hub's accounts. Each sale would read it for ever: the admin takes
             // another number.
@@ -1573,9 +1573,10 @@ pub mod pallet {
         /// Sets the validators of `basket`, with their weights and caps. They come into
         /// force at the first rebalance that is at least [`Config::BasketWeightDelay`]
         /// blocks from now, and replace what the admin set before and is not in force
-        /// yet. Every validator that the basket has now must be in the list: give it a
-        /// weight of zero to have a rebalance move its stake to the others. Only the
-        /// admin.
+        /// yet. Every validator at which the basket has stake must be in the list: give
+        /// it a weight of zero to have a rebalance move its stake to the others. A
+        /// validator at which the basket has nothing can be left out: so the new hotkey
+        /// of a validator takes the place of its old one. Only the admin.
         #[pallet::call_index(22)]
         #[pallet::weight(<T as Config>::WeightInfo::set_basket_weights())]
         pub fn set_basket_weights(
@@ -1585,7 +1586,8 @@ pub mod pallet {
         ) -> DispatchResult {
             <T as Config>::AdminOrigin::ensure_origin(origin)?;
             let current = Baskets::<T>::get(basket).ok_or(Error::<T>::BasketUnknown)?;
-            Self::ensure_valid_weights(&validators, &current.validators)?;
+            let vault = Self::basket_account(basket);
+            Self::ensure_valid_weights(&validators, &current.validators, &vault)?;
             let effective_at = Self::now().saturating_add(T::BasketWeightDelay::get());
             PendingBasketWeights::<T>::insert(
                 basket,
@@ -1670,10 +1672,14 @@ pub mod pallet {
         /// limit.
         #[pallet::call_index(25)]
         #[pallet::weight(Pallet::<T>::rebalance_weight(*basket))]
-        pub fn rebalance_basket(origin: OriginFor<T>, basket: BasketId) -> DispatchResult {
+        pub fn rebalance_basket(
+            origin: OriginFor<T>,
+            basket: BasketId,
+        ) -> DispatchResultWithPostInfo {
             ensure_signed(origin)?;
             ensure!(!Paused::<T>::get(), Error::<T>::Paused);
-            with_storage_layer(|| Self::do_rebalance_basket(basket)).map(|_| ())
+            let (_, used) = with_storage_layer(|| Self::do_rebalance_basket(basket))?;
+            Ok(Some(<T as Config>::WeightInfo::rebalance_basket().saturating_add(used)).into())
         }
 
         /// Claims what the stake of `basket` has earned at `validator`: its part of the
@@ -1687,7 +1693,7 @@ pub mod pallet {
         #[pallet::weight(
             <T as Config>::WeightInfo::harvest_basket()
                 .saturating_add(T::Staking::claim_root_weight(validator))
-                .saturating_add(Pallet::<T>::sweep_weight(*basket))
+                .saturating_add(Pallet::<T>::sweep_weight_bound())
         )]
         pub fn harvest_basket(
             origin: OriginFor<T>,

@@ -266,8 +266,10 @@ DESCRIPTIONS: dict[str, str] = {
     "InvalidBasketWeights": (
         "The validators of a basket are one to eight, each once. Their weights add up to "
         "exactly one, and each weight is within that validator's largest share. The list keeps "
-        "every validator that the basket has now: give a validator that leaves the weight "
-        "zero, and a rebalance moves its stake out and drops it."
+        "every validator at which the basket has stake: give a validator that leaves the weight "
+        "zero, and a rebalance moves its stake out and drops it. A validator at which the "
+        "basket has nothing can be left out, as the old hotkey of a validator that took a new "
+        "one."
     ),
     "NotARootValidator": (
         "A validator that has a weight in the basket is not registered on the root network. "

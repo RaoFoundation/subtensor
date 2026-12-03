@@ -285,6 +285,11 @@ pub trait RailsStaking<AccountId> {
     /// ([`RailsStaking::unstake_walk_weight`]).
     fn is_unused(account: &AccountId) -> bool;
 
+    /// At least the weight of what one unstake reads of the longest list of hotkeys that
+    /// an account can have. A call in a batch is weighed before the batch runs, and the
+    /// calls before it can make a list longer: this bound holds whatever they do.
+    fn unstake_walk_bound() -> Weight;
+
     /// At least the weight of what one unstake of `vault` does on top of the hub's
     /// benchmarks: the staking pallet reads the stake at every hotkey that the vault
     /// stakes at. The weight is for the list as it is now and `more` hotkeys: those that
