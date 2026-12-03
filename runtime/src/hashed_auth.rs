@@ -682,39 +682,6 @@ fn registration_extrinsic_length_context_restores_nested_and_finished_scopes() {
 }
 
 impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
-    fn register_extra_weight() -> Weight {
-        // Account for storage probes added to `prepare_hashed_alias` and
-        // `ensure_mech_weight_delegates_satisfy` after the reference registration
-        // benchmarks were captured:
-        // - 1 read for `TotalNetworks`,
-        // - 5 fixed reads (`EVM::AccountNonces`, `StakingHotkeys`, `OwnedHotkeys`,
-        //   `Owner`, `HotkeySwapBasketCredits`),
-        // - per active subnet: `NetworksAdded` (2r across both scans),
-        //   `ColdkeyGammaHotkeys` (1r), `GammaBalances` take+credit (2r, 2w),
-        //   `MechWeightDelegateTargets` (1r), and `MechWeightDelegate` (2r).
-        let subnets =
-            u64::from(pallet_subtensor::TotalNetworks::<Runtime>::get()).saturating_add(1);
-        let reads = 6u64.saturating_add(8u64.saturating_mul(subnets));
-        let writes = 2u64.saturating_mul(subnets);
-        let proof_size = 4_096u64.saturating_add(600u64.saturating_mul(subnets));
-        <Runtime as frame_system::Config>::DbWeight::get()
-            .reads_writes(reads, writes)
-            .add_proof_size(proof_size)
-    }
-
-    fn register_pq_extra_weight() -> Weight {
-        use codec::MaxEncodedLen;
-        // `prepare_pq_authority` additionally reads `LimitOrders::ApprovedOrders`
-        // and `Timestamp::Now` beyond `register_extra_weight`.
-        let approval_proof = 16u64
-            .saturating_add(32)
-            .saturating_add(pallet_limit_orders::AccountOrderApprovals::max_encoded_len() as u64)
-            .saturating_add(64);
-        Self::register_extra_weight()
-            .saturating_add(<Runtime as frame_system::Config>::DbWeight::get().reads(2))
-            .add_proof_size(approval_proof)
-    }
-
     fn on_sponsored_deposit(
         account: &AccountId,
         payer: &AccountId,
@@ -1195,9 +1162,6 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
         );
         crate::HashedAccounts::register_derived_with_sponsor(spawner, descriptor)
     }
-    fn create_protected_pure_extra_weight() -> Weight {
-        <OnHashedRegistered as pallet_hashed_accounts::OnRegister>::register_pq_extra_weight()
-    }
     /// The benchmark creates the pure proxy with the default type at index 0.
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_protected_benchmark(account: &AccountId) -> Result<AccountId, DispatchError> {
@@ -1263,9 +1227,6 @@ impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPol
             DispatchError::Other("InvalidProtectedDerivative")
         );
         crate::HashedAccounts::register_derived_with_sponsor(parent, descriptor)
-    }
-    fn protected_derivative_extra_weight() -> Weight {
-        <OnHashedRegistered as pallet_hashed_accounts::OnRegister>::register_pq_extra_weight()
     }
     /// The benchmark uses the derivative at index 0.
     #[cfg(feature = "runtime-benchmarks")]
@@ -1409,35 +1370,6 @@ fn setup_pq_registration_benchmark(account: &AccountId) -> DispatchResult {
     }
     let backing = setup_alias_gamma_benchmark(account);
     let _ = crate::Balances::make_free_balance_be(&backing, crate::TaoBalance::new(1_000_000_000));
-    // Seed an expired approval record and a PQ mechanism weight delegate so
-    // reference benchmarks capture both storage checks.
-    let mut approvals = pallet_limit_orders::AccountOrderApprovals::default();
-    for nonce in 0u64..8 {
-        let _ = approvals.orders.try_insert(
-            nonce,
-            pallet_limit_orders::OrderApproval {
-                id: sp_core::H256::repeat_byte(nonce as u8),
-                commitment: [nonce as u8; 64],
-                expiry: 0,
-                status: Some(pallet_limit_orders::OrderStatus::Cancelled),
-            },
-        );
-    }
-    approvals.highest_nonce = Some(7);
-    pallet_limit_orders::ApprovedOrders::<Runtime>::insert(account, approvals);
-    pallet_subtensor::MechWeightDelegateTargets::<Runtime>::insert(
-        (
-            subtensor_runtime_common::NetUid::ROOT,
-            account,
-            subtensor_runtime_common::MechId::MAIN,
-        ),
-        (),
-    );
-    let root_index = pallet_subtensor::Pallet::<Runtime>::get_mechanism_storage_index(
-        subtensor_runtime_common::NetUid::ROOT,
-        subtensor_runtime_common::MechId::MAIN,
-    );
-    pallet_subtensor::MechWeightDelegate::<Runtime>::insert((root_index, account), &owner);
     Ok(())
 }
 

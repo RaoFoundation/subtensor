@@ -26,7 +26,6 @@ use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::{
     dispatch::DispatchResult,
     traits::{Currency, ReservableCurrency},
-    weights::Weight,
 };
 use scale_info::TypeInfo;
 use sp_runtime::AccountId32;
@@ -80,19 +79,6 @@ pub trait OnRegister {
         Err(sp_runtime::DispatchError::Other(
             "DerivedSponsorshipUnsupported",
         ))
-    }
-
-    /// Additional runtime-dependent DB weight performed by `on_register` beyond
-    /// the static reference benchmark (for example, per-subnet alias scans and
-    /// additional storage probes added after the reference benchmark run).
-    fn register_extra_weight() -> Weight {
-        Weight::zero()
-    }
-
-    /// Additional runtime-dependent DB weight performed by `on_register_mldsa`
-    /// and `on_register_derived` beyond their static reference benchmarks.
-    fn register_pq_extra_weight() -> Weight {
-        Self::register_extra_weight()
     }
 
     #[cfg(feature = "runtime-benchmarks")]
@@ -306,12 +292,9 @@ pub mod pallet {
         /// Idempotent registration never changes an existing authorization.
         #[pallet::call_index(0)]
         #[pallet::weight((match descriptor {
-            RegistrationDescriptor::Classical(_) => T::WeightInfo::register()
-                .saturating_add(T::OnRegister::register_extra_weight()),
-            RegistrationDescriptor::MlDsa65(_) => T::WeightInfo::register_mldsa65()
-                .saturating_add(T::OnRegister::register_pq_extra_weight()),
-            RegistrationDescriptor::Falcon(_) => T::WeightInfo::register_falcon()
-                .saturating_add(T::OnRegister::register_pq_extra_weight()),
+            RegistrationDescriptor::Classical(_) => T::WeightInfo::register(),
+            RegistrationDescriptor::MlDsa65(_) => T::WeightInfo::register_mldsa65(),
+            RegistrationDescriptor::Falcon(_) => T::WeightInfo::register_falcon(),
         }).saturating_add(T::DbWeight::get().reads(1)))]
         #[transactional]
         pub fn register(
@@ -375,9 +358,7 @@ pub mod pallet {
         }
 
         #[pallet::call_index(2)]
-        #[pallet::weight(T::WeightInfo::register_derived()
-            .saturating_add(T::OnRegister::register_pq_extra_weight())
-            .saturating_add(T::DbWeight::get().reads(1)))]
+        #[pallet::weight(T::WeightInfo::register_derived().saturating_add(T::DbWeight::get().reads(1)))]
         #[transactional]
         pub fn register_derived(
             origin: OriginFor<T>,
@@ -390,9 +371,7 @@ pub mod pallet {
         /// Register through the derived account's own authority while an
         /// explicitly consenting outer signer pays the permanent deposit.
         #[pallet::call_index(3)]
-        #[pallet::weight(T::WeightInfo::register_derived_sponsored()
-            .saturating_add(T::OnRegister::register_pq_extra_weight())
-            .saturating_add(T::DbWeight::get().reads(1)))]
+        #[pallet::weight(T::WeightInfo::register_derived_sponsored().saturating_add(T::DbWeight::get().reads(1)))]
         #[transactional]
         pub fn register_derived_sponsored(
             origin: OriginFor<T>,

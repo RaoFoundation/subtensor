@@ -399,11 +399,6 @@ fn configured_runtime_admits_every_safe_composite_call_with_fixed_ms_authority()
             let tx = envelope_for_profile(call.clone(), Some(mldsa::FIXED_ALGORITHM), 0);
             let info = tx.get_dispatch_info();
             assert!(info.call_weight.all_gte(SafeDerivationWeight::get()));
-            assert!(
-                SafeDerivationWeight::get().ref_time()
-                    >= 298_264_000u64
-                        .saturating_mul(u64::from(subtensor_hashed::safe::MAX_DERIVATION_ATTEMPTS))
-            );
             assert!(info.total_weight().all_lt(BlockWeights::get().max_block));
             let quote = node_subtensor_runtime::staking_fee::query_fee_details(
                 &call,

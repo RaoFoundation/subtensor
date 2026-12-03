@@ -16,8 +16,6 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-use std::time::{Duration, Instant};
-
 // Substrate
 use sc_client_api::backend::{Backend, StorageProvider};
 use sc_transaction_pool_api::{InPoolTransaction, TransactionPool};
@@ -28,7 +26,6 @@ use sp_inherents::{CreateInherentDataProviders, InherentData, InherentDataProvid
 use sp_runtime::{
 	generic::Digest,
 	traits::{Block as BlockT, Header as HeaderT, One},
-	transaction_validity::{InvalidTransaction, TransactionValidityError},
 	TransactionOutcome,
 };
 
@@ -36,54 +33,6 @@ use crate::eth::Eth;
 use fp_rpc::EthereumRuntimeRPCApi;
 
 const LOG_TARGET: &str = "eth-pending";
-/// Hard cap on ready-pool extrinsics replayed during a single `"pending"` RPC call.
-const MAX_PENDING_EXTRINSICS: usize = 1024;
-/// Stop replaying pool extrinsics after this many consecutive `ExhaustsResources`
-/// rejections without an applied transaction (mirrors Substrate block authorship).
-const MAX_RESOURCE_EXHAUSTED_SKIPS: usize = 8;
-/// Wall-clock budget for pool extrinsic replay during `"pending"` RPC execution.
-const PENDING_BUILD_TIMEOUT: Duration = Duration::from_millis(500);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingOutcome {
-	Applied,
-	Skipped,
-	ResourceExhausted,
-}
-
-struct PendingReplayBudget {
-	started: Instant,
-	timeout: Duration,
-	max_resource_exhausted_skips: usize,
-	consecutive_resource_exhausted: usize,
-}
-
-impl PendingReplayBudget {
-	fn new(max_resource_exhausted_skips: usize, timeout: Duration) -> Self {
-		Self {
-			started: Instant::now(),
-			timeout,
-			max_resource_exhausted_skips,
-			consecutive_resource_exhausted: 0,
-		}
-	}
-
-	fn is_exhausted(&self) -> bool {
-		self.consecutive_resource_exhausted >= self.max_resource_exhausted_skips
-			|| self.started.elapsed() >= self.timeout
-	}
-
-	fn record(&mut self, outcome: PendingOutcome) {
-		match outcome {
-			PendingOutcome::Applied => self.consecutive_resource_exhausted = 0,
-			PendingOutcome::ResourceExhausted => {
-				self.consecutive_resource_exhausted =
-					self.consecutive_resource_exhausted.saturating_add(1);
-			}
-			PendingOutcome::Skipped => {}
-		}
-	}
-}
 
 /// Only a pool transaction's validity failure permits it to be skipped. An API
 /// failure says nothing about validity and must not produce a successful,
@@ -91,21 +40,18 @@ impl PendingReplayBudget {
 fn pending_extrinsic_outcome(
 	result: Result<sp_runtime::ApplyExtrinsicResult, sp_api::ApiError>,
 	is_inherent: bool,
-) -> TransactionOutcome<Result<PendingOutcome, Error>> {
+) -> TransactionOutcome<Result<(), Error>> {
 	match result {
 		Ok(Ok(Err(error))) if is_inherent => {
 			TransactionOutcome::Rollback(Err(Error::InherentDispatch(error)))
 		}
 		// Included user transactions consume their nonce and fee even when their
 		// inner call fails. Keep those effects in the pending overlay.
-		Ok(Ok(_)) => TransactionOutcome::Commit(Ok(PendingOutcome::Applied)),
+		Ok(Ok(_)) => TransactionOutcome::Commit(Ok(())),
 		Ok(Err(validity)) if is_inherent => {
 			TransactionOutcome::Rollback(Err(ApplyExtrinsicFailed::Validity(validity).into()))
 		}
-		Ok(Err(TransactionValidityError::Invalid(InvalidTransaction::ExhaustsResources))) => {
-			TransactionOutcome::Rollback(Ok(PendingOutcome::ResourceExhausted))
-		}
-		Ok(Err(_)) => TransactionOutcome::Rollback(Ok(PendingOutcome::Skipped)),
+		Ok(Err(_)) => TransactionOutcome::Rollback(Ok(())),
 		Err(error) => TransactionOutcome::Rollback(Err(Error::from(error))),
 	}
 }
@@ -141,11 +87,10 @@ where
 	/// Creates a pending runtime API.
 	pub(crate) async fn pending_runtime_api(&self) -> Result<(B::Hash, ApiRef<'_, C::Api>), Error> {
 		let api = self.client.runtime_api();
-		// Pin a bounded prefix of the ready pool for this pending-state reconstruction.
+		// Pin the complete ready pool for this pending-state reconstruction.
 		let extrinsics: Vec<_> = self
 			.graph
 			.ready()
-			.take(MAX_PENDING_EXTRINSICS)
 			.map(|tx| tx.data().as_ref().clone())
 			.collect();
 
@@ -203,27 +148,14 @@ where
 			TransactionOutcome::Rollback(api.inherent_extrinsics(best_hash, inherent_data))
 		})?;
 		log::debug!(target: LOG_TARGET, "Pending runtime API: inherent len = {}, pool len = {}", inherents.len(), extrinsics.len());
-		for ext in inherents {
+		for (ext, is_inherent) in inherents
+			.into_iter()
+			.map(|ext| (ext, true))
+			.chain(extrinsics.into_iter().map(|ext| (ext, false)))
+		{
 			api.execute_in_transaction(|api| {
-				pending_extrinsic_outcome(api.apply_extrinsic(best_hash, ext), true)
+				pending_extrinsic_outcome(api.apply_extrinsic(best_hash, ext), is_inherent)
 			})?;
-		}
-		let mut budget =
-			PendingReplayBudget::new(MAX_RESOURCE_EXHAUSTED_SKIPS, PENDING_BUILD_TIMEOUT);
-		for ext in extrinsics {
-			if budget.is_exhausted() {
-				log::debug!(
-					target: LOG_TARGET,
-					"Pending runtime API: stopped pool replay early (exhausted_skips={}, elapsed={:?})",
-					budget.consecutive_resource_exhausted,
-					budget.started.elapsed(),
-				);
-				break;
-			}
-			let outcome = api.execute_in_transaction(|api| {
-				pending_extrinsic_outcome(api.apply_extrinsic(best_hash, ext), false)
-			})?;
-			budget.record(outcome);
 		}
 
 		Ok((best_hash, api))
@@ -252,11 +184,7 @@ mod tests {
 	fn invalid_pool_transactions_are_skipped_but_invalid_inherents_abort() {
 		assert!(matches!(
 			pending_extrinsic_outcome(Ok(Err(InvalidTransaction::Stale.into())), false),
-			TransactionOutcome::Rollback(Ok(PendingOutcome::Skipped))
-		));
-		assert!(matches!(
-			pending_extrinsic_outcome(Ok(Err(InvalidTransaction::ExhaustsResources.into())), false),
-			TransactionOutcome::Rollback(Ok(PendingOutcome::ResourceExhausted))
+			TransactionOutcome::Rollback(Ok(()))
 		));
 		assert!(matches!(
 			pending_extrinsic_outcome(Ok(Err(InvalidTransaction::BadMandatory.into())), true),
@@ -268,7 +196,7 @@ mod tests {
 	fn included_user_dispatch_errors_keep_fees_and_nonce_but_inherent_errors_abort() {
 		assert!(matches!(
 			pending_extrinsic_outcome(Ok(Ok(Err(DispatchError::BadOrigin))), false),
-			TransactionOutcome::Commit(Ok(PendingOutcome::Applied))
+			TransactionOutcome::Commit(Ok(()))
 		));
 		assert!(matches!(
 			pending_extrinsic_outcome(Ok(Ok(Err(DispatchError::BadOrigin))), true),
@@ -277,32 +205,9 @@ mod tests {
 		for is_inherent in [false, true] {
 			assert!(matches!(
 				pending_extrinsic_outcome(Ok(Ok(Ok(()))), is_inherent),
-				TransactionOutcome::Commit(Ok(PendingOutcome::Applied))
+				TransactionOutcome::Commit(Ok(()))
 			));
 		}
-	}
-
-	#[test]
-	fn replay_budget_stops_on_consecutive_resource_exhaustion_and_resets_on_apply() {
-		let mut budget = PendingReplayBudget::new(3, Duration::from_secs(60));
-		assert!(!budget.is_exhausted());
-		budget.record(PendingOutcome::ResourceExhausted);
-		budget.record(PendingOutcome::Skipped);
-		budget.record(PendingOutcome::ResourceExhausted);
-		assert!(!budget.is_exhausted());
-		// A successfully applied transaction resets the consecutive-skip counter.
-		budget.record(PendingOutcome::Applied);
-		assert!(!budget.is_exhausted());
-		budget.record(PendingOutcome::ResourceExhausted);
-		budget.record(PendingOutcome::ResourceExhausted);
-		budget.record(PendingOutcome::ResourceExhausted);
-		assert!(budget.is_exhausted());
-	}
-
-	#[test]
-	fn replay_budget_stops_when_timeout_elapses() {
-		let budget = PendingReplayBudget::new(100, Duration::ZERO);
-		assert!(budget.is_exhausted());
 	}
 }
 

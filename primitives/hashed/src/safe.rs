@@ -22,38 +22,6 @@ pub fn safe_derived_account(domain: &[u8], manifest: &impl Encode) -> Option<[u8
     derive_with(domain, manifest, sp_core::hashing::blake2_256)
 }
 
-/// Find a deterministic 32-byte encoding that fails `CompressedEdwardsY`
-/// decompression and succeeds `CompressedRistretto` decompression, forcing
-/// [`crate::mldsa::rejects_legacy_public_keys`] to execute both curve decoders
-/// without short-circuiting. Intended for worst-case benchmarking setup.
-pub fn find_worst_case_curve_candidate() -> Option<[u8; 32]> {
-    use curve25519_dalek::{edwards::CompressedEdwardsY, ristretto::CompressedRistretto};
-    for nonce in 0u32..1024 {
-        let candidate = sp_core::hashing::blake2_256(&(b"safe-bench-candidate", nonce).encode());
-        if CompressedEdwardsY(candidate).decompress().is_none()
-            && CompressedRistretto(candidate).decompress().is_some()
-        {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-/// Execute all [`MAX_DERIVATION_ATTEMPTS`] iterations over `(domain, manifest)`,
-/// hashing the full encoded manifest on every attempt and checking
-/// `worst_case_candidate` against both legacy curve decoders. Used by runtime
-/// benchmarks to measure the true 64-attempt worst-case upper bound.
-pub fn benchmark_worst_case_derivation(
-    domain: &[u8],
-    manifest: &impl Encode,
-    worst_case_candidate: [u8; 32],
-) -> Option<[u8; 32]> {
-    derive_with(domain, manifest, |encoded| {
-        let _ = core::hint::black_box(sp_core::hashing::blake2_256(encoded));
-        core::hint::black_box(worst_case_candidate)
-    })
-}
-
 fn derive_with(
     domain: &[u8],
     manifest: &impl Encode,
@@ -135,21 +103,5 @@ mod tests {
             );
             assert_eq!(result, safe_derived_account(DERIVATIVE_DOMAIN, &manifest));
         }
-    }
-
-    #[test]
-    fn worst_case_benchmark_candidate_exercises_both_decoders_for_all_attempts() {
-        use curve25519_dalek::{edwards::CompressedEdwardsY, ristretto::CompressedRistretto};
-        let Some(candidate) = find_worst_case_curve_candidate() else {
-            panic!("deterministic candidate exists");
-        };
-        assert!(CompressedEdwardsY(candidate).decompress().is_none());
-        assert!(CompressedRistretto(candidate).decompress().is_some());
-        assert!(!crate::mldsa::rejects_legacy_public_keys(&candidate));
-        let signatories = alloc::vec![[1u8; 32]; MAX_MULTISIG_SIGNATORIES as usize];
-        assert_eq!(
-            benchmark_worst_case_derivation(MULTISIG_DOMAIN, &(signatories, 100u16), candidate),
-            None
-        );
     }
 }

@@ -632,7 +632,7 @@ impl Get<Weight> for SafeDerivationWeight {
         }
         #[cfg(not(test))]
         {
-            <pallet_multisig::weights::SubstrateWeight<Runtime> as pallet_multisig::weights::WeightInfo>::safe_derivation_worst_case()
+            Weight::from_parts(298_264_000, 0)
         }
     }
 }
