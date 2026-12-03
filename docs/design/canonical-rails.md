@@ -802,8 +802,8 @@ claims with the chain's own claim (`claim_root_with_hotkey`), as its keyless acc
 | --- | --- |
 | A purchase | Stakes the TAO so that each validator comes to its weight, the one that is furthest below first, within each validator's caps. Mints shares |
 | A sale | Burns the shares. Pays from what is idle in the basket's account first. Unstakes the rest from every validator in proportion to the stake there. Pays TAO, tUSD or the stablecoin, with the order's minimum |
-| A harvest (`Rails.harvest_basket`, anyone) | Claims what the stake earned at one validator. The claim stakes it there |
-| A rebalance (`Rails.rebalance_basket`, anyone, once in a basket period) | Puts due weights in force. Claims what the stake earned at each validator that leaves. Moves stake from validators above their weight to those below. Stakes what is idle |
+| A harvest (`Rails.harvest_basket`, anyone) | Claims what the stake earned at one validator. The claim stakes it there. At a validator that is not in the list, the hub unstakes it to the basket's account |
+| A rebalance (`Rails.rebalance_basket`, anyone, once in a basket period) | Puts due weights in force. Moves stake from validators above their weight to those below. Stakes what is idle |
 
 **What a basket trades for.** A basket is bought with the stablecoin or with TAO. It
 is sold for the stablecoin, TAO or tUSD. The hub takes no order that trades a basket
@@ -864,13 +864,14 @@ stake.
 it would lose more than 0.5% of what it moves. On root a move loses nothing. The limit
 holds if that ever changes.
 
-**A validator that leaves is claimed first.** Only a validator of the list can be
-harvested. So before a rebalance moves the stake out of a validator of weight zero, it
-claims what the basket earned there. The claim stakes what it realizes at that
-validator, and the moves take it along. If the claim fails, the rebalance goes on and
-the validator stays in the list with the weight zero: a harvest can still claim there,
-and a later rebalance lets the validator go. It leaves the list only when its stake is
-gone and a claim at it went through.
+**A validator that left can still be harvested.** A validator leaves the list when its
+stake is gone. The basket can have earned there since the last harvest. So a harvest
+takes any validator, not only one of the list. The claim is the same, and it stakes
+what it realizes at that validator. Stake outside the list does not count for the
+shares. So after a claim at a validator that is not in the list, the hub unstakes all
+that the basket has there, in the same step. It is then in the basket's account: it
+counts, it pays the next sale, and the next rebalance stakes it. A harvest at an
+account where the basket has nothing changes nothing, and its caller pays for it.
 
 **The list of hotkeys of a vault, and the weight.** The staking pallet keeps, for each
 account, the list of the hotkeys that it stakes at. Each unstake reads the stake at
@@ -880,23 +881,31 @@ the length of the list of a vault is a part of the weight of those calls.
 
 - **No other account can make the list longer.** An account that has a key can refuse
   stake that others send to it at a new hotkey. An account of the hub has no key. So
-  the staking pallet refuses for it: it knows an account of the hub by its first
-  bytes (`is_hub_account`), and no transfer of stake and no swap of a coldkey adds a
-  hotkey to its list. A gift at a hotkey where the vault stakes already adds none,
-  and stays allowed.
+  the staking pallet refuses for it. It knows an account of the hub by its first
+  bytes (`is_hub_account`). It takes no transfer of stake to such an account at a
+  hotkey that is not in the list. And it takes no swap of a coldkey into such an
+  account: a swap would hand over hotkeys and subnets, and what those earn is staked
+  for their owner with no check. A gift at a hotkey where the vault stakes already
+  adds no hotkey, and stays allowed.
 - **The weight counts the list as it is.** The benchmarks measure a vault that stakes
   only where the hub put its stake for them. The list can be longer. A validator that
   left a basket can stay in it: the staking pallet keeps a hotkey while a rounding
   rest of a claim is owed there. And someone can have sent stake to a future vault
-  before the runtime had the rule above. So `Rails.execute` and
-  `Rails.rebalance_basket` add, for each unstake that they can do, the reads of the
-  whole list as it is when the call is weighed (`unstake_walks`, `rebalance_weight`).
-  That counts again what the benchmarks read of their own list: too much by a few
-  reads, never too little.
+  before the runtime had the rule above. So `Rails.execute`, `Rails.rebalance_basket`
+  and `Rails.harvest_basket` add, for each unstake that they can do, the reads of the
+  whole list (`unstake_walks`, `rebalance_weight`, `sweep_weight`). An unstake of a
+  basket's account counts twice: the account is a nominator, and an unstake that
+  leaves less than the smallest nomination unstakes that rest too. A rebalance
+  counts 16 hotkeys more than the list has when the call is weighed: a call in a
+  batch is weighed before the batch runs, and a purchase before it and the rebalance
+  itself can each add eight. All of this counts again what the benchmarks read of
+  their own list: too much by a few reads, never too little.
 - **A basket opens only at an account that stakes nowhere** (`BasketAccountInUse`). If
   someone sent stake to the account of a basket's number before the rule, root opens
   the basket under another number. A subnet has one vault, so the hub does not refuse
-  it: the weight covers its list.
+  it: the weight covers its list. A list that is full, with 256 hotkeys, is the
+  exception: the vault then cannot stake at its index hotkey, and only a migration
+  helps (section 11).
 
 An account stakes at 256 hotkeys at most. So a basket can list a new validator only
 while its account has fewer than 256 in its list, with those that stayed after they
@@ -1347,22 +1356,27 @@ holds.
     reads the stake at every hotkey of the account's list, so the list of a vault is
     a part of the weight of every sale. An account of the hub cannot set the flag
     that refuses hotkeys from others. The staking pallet knows such an account by the
-    first bytes of its id and refuses for it. A flag in storage for each vault was
-    the other choice: it would need a write when a vault is made, and it would miss
-    a vault that the hub has not made yet.
+    first bytes of its id and refuses for it: a transfer of stake at a new hotkey,
+    and every swap of a coldkey into it. A flag in storage for each vault was the
+    other choice: it would need a write when a vault is made, and it would miss a
+    vault that the hub has not made yet.
 60. **The weight counts the list of a vault as it is.** The other choice was to
     refuse a vault that has hotkeys which the hub did not put there. Stake that was
-    sent before the runtime had decision 59 would then stop the market of a subnet
-    for good, at the price of a small transfer. A basket has another number to open
-    under, so there the hub does refuse (`BasketAccountInUse`).
+    sent before the runtime had decision 59 would then stop the market of a subnet,
+    at the price of a small transfer. A basket has another number to open under, so
+    there the hub does refuse (`BasketAccountInUse`). A list that was filled to its
+    256 hotkeys before the upgrade still stops a subnet's vault: the check before
+    mainnet looks for it (section 11).
 61. **A basket trades for the stablecoin, TAO and tUSD, and nothing else.** The hub
     takes only the routes that a benchmark measures. A trade of a basket for an alpha
     token is two orders.
-62. **A validator that leaves a basket is claimed first, and leaves only then.** The
-    other choice was to let it go when its stake is gone, as before. Then what the
-    basket earned there since the last harvest would stay behind, because only a
-    validator of the list can be harvested. The price is a place in the list for a
-    validator whose claim fails (risk 58 in `AUDIT.md`).
+62. **A harvest takes any validator.** A validator leaves a basket's list when its
+    stake is gone, and what the basket earned there since the last harvest is claimed
+    by a harvest at it afterwards. The other choice was to claim inside the rebalance
+    and to keep the validator until its claim went through. Then the rebalance must
+    declare the weight of each such claim, which for a validator with a large fund is
+    most of a block: two of them and no rebalance fits a block. And a validator whose
+    claim fails would keep one of the eight places.
 
 ## 9. Room for what is not built
 
@@ -1407,12 +1421,17 @@ just rails-contracts # the contracts' unit, fuzz and invariant tests
   what one delivery costs.
 - For each basket: choose the validators, weights and caps, and the basket's cap.
   Check `RootStakeUnlockInterval` (section 3.11).
-- For each subnet that gets a market, read `SubtensorModule.StakingHotkeys` of its
-  vault account before the upgrade and before the market opens. The account is the
-  sub-account `vlt/` and the netuid of the pallet id `bt/rails`: `vault_account` in
-  `scripts/rails/rig.py` derives it. The list is empty unless someone sent stake there
-  before the runtime protected the hub's accounts. Each hotkey in it costs every sale
-  of that subnet's alpha token 14 reads, for ever (section 3.11).
+- For each subnet that gets a market, read `SubtensorModule.StakingHotkeys` and
+  `SubtensorModule.OwnedHotkeys` of its vault account before the upgrade and before
+  the market opens. The account is the sub-account `vlt/` and the netuid of the
+  pallet id `bt/rails`: `vault_account` in `scripts/rails/rig.py` derives it. Both
+  lists are empty unless someone sent stake there, or swapped a coldkey into the
+  account, before the runtime protected the hub's accounts. Each staking hotkey costs
+  every sale of that subnet's alpha token 14 reads, for ever, and 256 of them stop
+  the vault from staking. A hotkey that the account owns earns stake for it. If a
+  list holds anything, clear the account by a migration before the market opens
+  (section 3.11). Do the same for the account of each basket's number (`bkt/`), or
+  take another number.
 - Deploy the timelocks, the gateway, the vault and the portal, and transfer nothing to
   a plain account.
 - Set the caps low at the start. Enable the bridge, then the pool.

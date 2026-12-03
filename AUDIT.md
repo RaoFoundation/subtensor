@@ -609,16 +609,17 @@ reported, and tells the vault to release only what it burned. Checked end to end
 - **I64.** A basket's list has one to eight validators, each once, with weights that
   add up to one and are each within the validator's largest share
   (`ensure_well_formed_weights`, `do_try_state`). Root's new list keeps every
-  validator of the list in force. A validator leaves the list only when it has weight
-  zero, holds nothing, and a claim at it went through in that rebalance
-  (`ensure_valid_weights`, `do_rebalance_basket`). So a change of the list leaves no
-  stake of the basket out of its count, and nothing that the basket earned behind at
-  a validator that only the list lets it claim at. Tests
-  `only_the_admin_opens_a_basket_and_sets_its_terms`,
+  validator of the list in force, and a validator leaves the list only when it has
+  weight zero and holds nothing (`ensure_valid_weights`, `do_rebalance_basket`). So
+  no stake of the basket is left out of its count by a change of the list. What the
+  basket earned at a validator that left, and did not claim, is still claimed: a
+  harvest takes any validator, and at one that is not in the list the hub unstakes
+  what the basket has there to the basket's account, where it counts
+  (`do_harvest_basket`). Tests `only_the_admin_opens_a_basket_and_sets_its_terms`,
   `new_weights_wait_out_their_delay_and_come_into_force_at_a_rebalance`,
   `a_validator_that_leaves_takes_no_stake_with_it`,
-  `a_rebalance_claims_what_the_basket_earned_at_a_validator_that_leaves` and
-  `a_validator_whose_claim_fails_stays_in_the_list`.
+  `what_a_basket_earned_at_a_validator_that_left_is_harvested` and
+  `a_harvest_whose_claim_fails_changes_nothing`.
 - **I65.** New weights come into force no sooner than `BasketWeightDelay` blocks after
   root set them, and only at a rebalance. A basket is rebalanced at most once in
   `BasketPeriod` blocks. A rebalance that would lose more than 0.5% of what it moves
@@ -648,23 +649,44 @@ reported, and tells the vault to release only what it burned. Checked end to end
   `test_SharesAreNotTradedForATokenOrForCredits`.
 - **I70.** No account but the hub's own adds a hotkey to the list of the hotkeys that
   an account of the hub stakes at (`StakingHotkeys`). The staking pallet knows an
-  account of the hub by its first bytes (`is_hub_account`), and treats it as an
-  account that refuses such growth: a transfer of stake to it at a new hotkey fails,
-  and so does a swap of a coldkey into it. The hub's pallet id is the one that the
-  staking pallet knows (`integrity_test`). A gift at a hotkey of the list adds none
-  and passes. Tests `no_other_account_adds_a_staking_hotkey_to_an_account_of_the_hub`,
+  account of the hub by its first bytes (`is_hub_account`).
+  - It refuses a transfer of stake to such an account at a hotkey that is not in its
+    list, also at a hotkey that the account owns
+    (`ensure_third_party_staking_hotkeys_can_grow`).
+  - It refuses every swap of a coldkey into such an account
+    (`check_coldkey_swap_destination`, error `CannotUseSystemAccount`). A swap hands
+    over the hotkeys and the subnets that the source owns, and what those earn is
+    staked for their owner with no check.
+  - A gift at a hotkey of the list adds no hotkey, and passes.
+
+  The hub's pallet id is the one that the staking pallet knows (`integrity_test`).
+  Tests `no_other_account_adds_a_staking_hotkey_to_an_account_of_the_hub`,
+  `no_coldkey_is_swapped_into_an_account_of_the_hub`,
+  `an_account_of_the_hub_takes_no_stake_at_a_hotkey_that_it_was_given`,
   `an_account_of_the_hub_is_told_by_its_first_bytes`, and on the production runtime
   `no_other_account_adds_a_staking_hotkey_to_a_vault_of_the_hub`.
 - **I71.** The weight of a call covers what its unstakes read of the vault's list of
-  hotkeys, for the list as it is when the call is weighed: 14 reads for each hotkey
-  and each unstake. `Rails.execute` adds it for one unstake of an alpha token's vault
-  and for eight of a basket's (`unstake_walks`). `Rails.rebalance_basket` adds it for
-  14 unstakes of a list that the rebalance can make eight hotkeys longer, a stake or
-  an unstake for each validator beyond the moves of its benchmark, and a claim for
-  each validator that leaves (`rebalance_weight`). A purchase of a basket from
-  Bittensor has the weight of the order that stakes at eight validators. Tests
-  `the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys` and
-  `the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys`.
+  hotkeys: 14 reads for each hotkey of the list and each unstake. An unstake of a
+  basket's account counts twice: the account is a nominator at its validators, and
+  an unstake that leaves less than the smallest nomination unstakes that rest too.
+  - `Rails.execute` adds one unstake for the vault of an alpha token, which owns its
+    index hotkey, and eight for a basket (`unstake_walks`), for the list as it is.
+    The gateway's call is weighed when it runs.
+  - `Rails.rebalance_basket` adds 14 unstakes, for a list 16 hotkeys longer than it
+    is when the call is weighed, and a stake or an unstake for each validator beyond
+    the moves of its benchmark (`rebalance_weight`). A call in a batch is weighed
+    before the batch runs: a purchase before it and the rebalance itself can each
+    add eight hotkeys.
+  - `Rails.harvest_basket` adds the claim, and for a validator that is not in the
+    list one unstake of a list one hotkey longer (`sweep_weight`). It gives that
+    part back when the validator is in the list.
+  - A purchase of a basket from Bittensor has the weight of the order that stakes at
+    eight validators.
+
+  Tests `the_weight_of_what_unstakes_covers_the_vaults_list_of_hotkeys`,
+  `the_weight_of_an_unstake_follows_the_vaults_list_of_hotkeys`, and on the
+  production runtime
+  `a_deposit_buys_a_validator_basket_and_its_shares_sell_within_the_gas_limit`.
 - **I72.** A basket opens only at an account that stakes nowhere and owns no hotkey
   (`is_unused`, error `BasketAccountInUse`). Tests
   `a_basket_opens_only_at_an_account_that_stakes_nowhere` and
@@ -945,7 +967,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
     period leaves a part of it too. Who harvests chooses the block, and so the price
     at which the claim sells the subnet alpha. The claim is the chain's own
     (`claim_root_with_hotkey`), with the chain's own limits on that sale. The hub adds
-    none.
+    none. A harvest takes any validator, and its caller pays for the claim there.
 50. **The chain can hold root stake.** `RootStakeUnlockInterval` is zero on mainnet
     now. If governance sets it, the stake at a validator cannot leave for that many
     blocks after the last stake, unstake or claim there. A sale or a rebalance of a
@@ -989,25 +1011,29 @@ reported, and tells the vault to release only what it burned. Checked end to end
       hotkey while a rest of a claim is owed there, and rounding leaves such a rest:
       a test on the real pallet found 2 fund shares after a claim and an unstake of
       everything. So the weight of a sale of a basket grows with each validator that
-      the basket ever had: 8 unstakes of 14 reads each. An account stakes at 256
+      the basket ever had: up to 16 times 14 reads each. An account stakes at 256
       hotkeys at most. After that the basket can list no new validator, and root
       opens a new basket.
-    - Someone can send stake to the account of a future vault before the runtime
-      protects the hub's accounts (I70): up to 128 hotkeys by transfers. A basket
-      does not open at such an account (I72). A subnet has one vault, so its market
-      opens all the same, and each sale of its alpha token pays for the list: at 128
-      hotkeys about 1,800 reads. The design document says what to read before a
-      market opens (section 11).
-58. **A validator whose claim fails keeps its place in the list.** A basket has eight
-    places. A validator of weight zero leaves only after a claim at it went through
-    (I64): the hub never drops what the basket earned. The claim is the chain's own,
-    and it can fail: while the chain holds back the validator's dividend credits
-    (`BasketDepositPending`), or if the validator's fund is more than one claim may
-    handle (`RootClaimTooHeavy`). If the claim at a validator fails every time, the
-    validator keeps a place with no stake, and root cannot drop it: a new list must
-    name every validator of the list in force. The basket goes on with its other
-    validators. No funds are at risk. If too many places are taken so, root opens a
-    new basket.
+    - Someone can fill the lists of a future vault before the runtime protects the
+      hub's accounts (I70): up to 128 hotkeys by transfers of stake, and up to 256,
+      with their ownership, by a swap of a coldkey into the account. A basket does
+      not open at such an account (I72). A subnet has one vault. With fewer than 256
+      hotkeys its market opens, and each sale of its alpha token pays for the list:
+      at 128 hotkeys about 1,800 reads. With 256 the vault cannot stake at its index
+      hotkey, and every purchase is refunded. A hotkey that the account owns earns
+      stake for it with no check. Only a migration clears such an account. So read
+      `StakingHotkeys` and `OwnedHotkeys` of every future vault before the upgrade
+      and before a market opens (design document, section 11).
+58. **A claim can fail, and it pays nothing below the chain's threshold.** The claim
+    is the chain's own. It fails while the chain holds back the validator's dividend
+    credits (`BasketDepositPending`), or if the validator's fund is more than one
+    claim may handle (`RootClaimTooHeavy`). The harvest then changes nothing, and
+    anyone harvests again later. A claim of less than `RootClaimableThreshold`
+    (0.0005 TAO by default) pays nothing, and that stays owed. At a validator that
+    left a basket the stake is gone, so what is owed there does not grow: a rest
+    below the threshold is never claimed. A harvest at a validator that is not in the
+    list moves all that the basket has there to its account: also stake that someone
+    gave the basket there.
 59. **An upgrade must keep the storage of the portal and the gateway in place.** Both
     are behind a proxy, and their state has no reserved gaps: a new version adds its
     variables after the last one. The portal's storage changed while this work grew
@@ -1023,7 +1049,7 @@ reported, and tells the vault to release only what it burned. Checked end to end
 | Hub: 71 unit tests of orders, queues and vaults, 25 of the limits and of credits in one step, 28 of the baskets, and 36 benchmarks as tests | `pallets/rails/src/{tests,tests_limits,tests_baskets,benchmarking}.rs` | `cargo test -p pallet-rails --all-features` |
 | Index hotkey: 29 tests on the real pallet, 6 tests of the measurement of the lists of parents, and 2 benchmarks of its idle step as tests | `pallets/subtensor/src/tests/index_hotkey.rs`, `pallets/subtensor/src/migrations/migrate_measure_longest_parent_keys.rs`, `pallets/subtensor/src/benchmarks/benchmarks.rs` | `cargo test -p pallet-subtensor --all-features -- index_hotkey longest_parent refresh_index index_refresh_scan` |
 | Credits for a bridged payer, and the two events of a spend: 9 tests | `pallets/subtensor/src/tests/gamma_credits.rs` | `cargo test -p pallet-subtensor --all-features gamma_credits` |
-| Staking for the hub, with a real dissolution, staking, unstaking and claiming on root, and the protection of the hub's accounts: 15 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
+| Staking for the hub, with a real dissolution, staking, unstaking and claiming on root, and the protection of the hub's accounts: 17 tests | `pallets/subtensor/src/tests/rails_staking.rs` | `cargo test -p pallet-subtensor --all-features rails_staking` |
 | The production runtime through the precompile: 10 tests. A deposit becomes credit in one dispatch, each refund path, a basket with eight validators within the gas limit, the staking pallet's protection of the hub's accounts, and every route of the hub's benchmarks on the fixtures that they use | `runtime/tests/rails.rs` | `cargo test -p node-subtensor-runtime --all-features --test rails` |
 | Precompile and wire format, with golden vectors | `precompiles/src/{rails,rails_wire}.rs` | `cargo test -p subtensor-precompiles --all-features rails` |
 | Contracts: 166 tests. Unit, fuzz (512 runs) and 10 invariants (64 runs of 128 calls). They include the limits under the ceiling, a contract wallet that deposits, sells and is refunded, and the basket token | `contracts/evm/test` | `just rails-contracts` |
@@ -1107,7 +1133,8 @@ reviewed:
     longer (I70)? The weights count the list as it is (I71), so a longer list is paid
     for, but it makes every sale dearer for the protocol. Look at the callers of
     `account_rejects_staking_hotkey_growth` and of `ensure_staking_hotkeys_can_grow`
-    in the staking pallet.
+    in the staking pallet, and at every write of `Owner` and `SubnetOwner`: what a
+    hotkey or a subnet earns is staked for its owner with no check.
 18. Does any route of `Rails.execute` do more than the heaviest benchmark and the
     reads of I71 (I69)? Look at `route_order` and at the weight of `execute`.
 
@@ -1131,4 +1158,4 @@ first five lines by itself and reports the second and the fifth. No line needs r
 | The portal has no coin for the transport's charge | Deposits and sales revert with `TransportNotFunded`. `Portal.transportFee()` is above the portal's balance | Anyone sends the portal coin |
 | A window of a chain is used up | Orders are refunded with `RateLimited`, and the portal refuses deposits. `btcli bridge limits` shows what each window admits now | It refills over one hour. Root raises the rate (`Rails.set_bridge_limits`), and the timelock raises the portal's ceiling first if the rate is above it |
 | A basket takes no order | Orders are refunded with `BasketImpaired`. `RailsApi.basket_stakes` shows a validator that holds nothing | Root lists the hotkey that holds the stake (`Rails.set_basket_weights`). After 48 hours anyone rebalances (`Rails.rebalance_basket`) |
-| A basket's stake has earned and nobody claimed | `RailsApi.basket_rate` does not rise | Anyone: `Rails.harvest_basket(basket, validator)`, for each validator. A keeper can do it once a day |
+| A basket's stake has earned and nobody claimed | `RailsApi.basket_rate` does not rise | Anyone: `Rails.harvest_basket(basket, validator)`, for each validator, and once for a validator that left the list. A keeper can do it once a day |
