@@ -404,7 +404,7 @@ def verify_archive(
         manifest_assets = manifest.get("assets")
         if isinstance(manifest_assets, dict):
             for asset_key, expected_name in CORE_ASSET_KEYS:
-                if asset_key in manifest_assets:
+                if has_metadata or asset_key in manifest_assets:
                     _require_equal(
                         manifest_assets.get(asset_key),
                         f"{expected_release_base}/{expected_name}",

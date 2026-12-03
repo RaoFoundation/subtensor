@@ -331,6 +331,8 @@ class VerifyReleaseArtifactTests(unittest.TestCase):
             lambda m: m["assets"].update(
                 {"wasm": "https://attacker.example/v499/subtensor.wasm"}
             ),
+            lambda m: m["assets"].pop("wasm"),
+            lambda m: m["assets"].pop("call_data"),
             lambda m: m.update({"repo": "evil/subtensor"}),
             lambda m: m.update({"tag": "v498"}),
         ]
