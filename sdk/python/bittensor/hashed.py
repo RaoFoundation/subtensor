@@ -20,7 +20,13 @@ from .receiving import (
     is_receiving_address,
     parse_recipient,
 )
-from .sp_core import Keypair, is_stateless_pq, is_stateless_pq_descriptor, requires_registration
+from .sp_core import (
+    Keypair,
+    descriptor_requires_upfront_registration,
+    is_stateless_pq,
+    is_stateless_pq_descriptor,
+    requires_registration,
+)
 
 _REGISTRATION_TARGETS = {
     "transfer": "dest_ss58",
@@ -37,6 +43,11 @@ _REGISTRATION_TARGETS = {
 # Association needs descriptor/ownership checks, but must not implicitly create
 # an account under a potentially incompatible owner.
 _DESCRIPTOR_TARGETS = {**_REGISTRATION_TARGETS, "associate_hotkey": "hotkey_ss58"}
+
+# Operations where the runtime enforces `compatible_authority(old, target)` on the
+# destination (e.g. `HashedHotkeyOwnerPolicy::allows_coldkey_swap`), so even an
+# off-curve rotating destination MUST have its descriptor committed in HashedAccounts.
+_POLICY_REGISTERED_TARGETS = frozenset({"announce_coldkey_swap", "swap_coldkey_announced"})
 
 
 async def hashed_accounts_enabled(substrate, *, block_hash=None):
@@ -556,6 +567,14 @@ async def with_recipient_registration(
         if record is not None:
             if descriptor_bytes(record["descriptor"]) != descriptor:
                 raise ValueError("registered hashed descriptor does not match the destination")
+        elif (
+            intent.op not in _POLICY_REGISTERED_TARGETS
+            and not descriptor_requires_upfront_registration(descriptor)
+        ):
+            # Off-curve rotating accounts cannot be impersonated by legacy Ed25519/Sr25519
+            # signatures and auto-register on first spend, so skip HashedAccounts.register
+            # for operations that do not require an on-chain destination authority policy.
+            continue
         else:
             if await descriptor_registration_enabled(substrate, descriptor) is not True:
                 raise ValueError("new account registrations are not enabled on this chain")
@@ -608,6 +627,10 @@ async def with_recipient_registration(
         # Registrations cannot be removed or have their descriptor changed.
         # Finality therefore supplies the safety normally provided by the guard.
         return call, {"hashed_registration_finalized_at": finalized_hash}
+    if not registrations:
+        # All unregistered recipients are off-curve rotating accounts that auto-register
+        # on first spend; submit the call directly with no registration batch or deposit.
+        return (await atomic_calls(substrate, call) if as_calls else call), {}
     # A check-only guard fails closed after a reorg without granting proxies the
     # authority to sponsor registration. Only first-use registration reserves.
     guarded = [*registrations, *await atomic_calls(substrate, call)]

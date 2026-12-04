@@ -15,6 +15,7 @@ from bittensor.client import Client
 from bittensor.hashed import descriptor_storage, descriptor_value
 from bittensor.receiving import receiving_address
 from bittensor.sp_core import Keypair
+from tests.harness.receiving import off_curve_seed, on_curve_seed
 from tests.unit import test_cli
 
 fake = test_cli.fake
@@ -24,7 +25,7 @@ runner = CliRunner()
 
 
 def make_recipient(fake, code):
-    key = Keypair.create_from_seed(bytes([67]) * 32, code)
+    key = Keypair.create_from_seed(on_curve_seed(67, code), code)
     fake.seed("AdminUtils", "HashedAccountsEnabled", [], True)
     fake.seed_constant("HashedAccounts", "MldsaAccountProfiles", "0x0405")
     fake.seed_constant("HashedAccounts", "RegistrationDeposit", 200_000_000)
@@ -71,6 +72,18 @@ def test_standard_ms_transfer_needs_no_sponsorship_prompt(fake, monkeypatch, dry
     else:
         assert fake.last_call.module == "Balances"
         assert fake.last_call.params["dest"] == key.ss58_address
+
+
+@pytest.mark.parametrize("code", [4, 6, 7])
+def test_off_curve_rotating_transfer_skips_registration_sponsorship(fake, monkeypatch, code):
+    make_recipient(fake, code)
+    key = Keypair.create_from_seed(off_curve_seed(67, code), code)
+    monkeypatch.setattr(Output, "confirm", lambda *a, **k: pytest.fail("must not prompt"))
+    result = runner.invoke(app, command(key))
+    assert result.exit_code == 0, result.output
+    assert "permanently" not in result.output
+    assert fake.last_call.module == "Balances"
+    assert fake.last_call.params["dest"] == key.ss58_address
 
 
 def test_yes_alone_does_not_consent(recipient, fake):

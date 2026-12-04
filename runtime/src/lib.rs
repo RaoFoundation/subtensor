@@ -23,6 +23,8 @@ mod hashed_owner;
 mod hashed_tests;
 #[cfg(test)]
 mod mldsa_test_weights;
+#[cfg(test)]
+mod pq_consensus_tests;
 mod proxy_filters;
 pub mod small_order;
 pub mod staking_fee;
@@ -147,19 +149,13 @@ impl frame_system::offchain::SigningTypes for Runtime {
 pub struct FindAuraAuthors;
 impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
     fn find_current_author() -> Option<AuraId> {
-        let slot = Aura::current_slot_from_digests()?;
-        let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
-        let author_index = *slot % authorities.len() as u64;
-
-        authorities.get(author_index as usize).cloned()
+        let id = PqConsensus::current_aura_author()?;
+        Some(AuraId::from(sp_core::sr25519::Public::from_raw(id)))
     }
 
     fn find_next_next_author() -> Option<AuraId> {
-        let slot = Aura::current_slot_from_digests()?.checked_add(2)?;
-        let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
-        let author_index = slot % authorities.len() as u64;
-
-        authorities.get(author_index as usize).cloned()
+        let id = PqConsensus::future_aura_author(2)?;
+        Some(AuraId::from(sp_core::sr25519::Public::from_raw(id)))
     }
 }
 
@@ -224,6 +220,12 @@ where
 }
 
 impl frame_system::offchain::CreateBare<pallet_drand::Call<Runtime>> for Runtime {
+    fn create_bare(call: Self::RuntimeCall) -> Self::Extrinsic {
+        UncheckedExtrinsic::new_bare(call)
+    }
+}
+
+impl frame_system::offchain::CreateBare<pallet_pq_consensus::Call<Runtime>> for Runtime {
     fn create_bare(call: Self::RuntimeCall) -> Self::Extrinsic {
         UncheckedExtrinsic::new_bare(call)
     }
@@ -426,6 +428,135 @@ impl pallet_grandpa::Config for Runtime {
     type EquivocationReportSystem = ();
 }
 
+pub struct RuntimeAuraBridge;
+impl pallet_pq_consensus::AuraBridge for RuntimeAuraBridge {
+    fn authorities() -> Vec<subtensor_pq_consensus::AuthorityIdHash> {
+        pallet_aura::Authorities::<Runtime>::get()
+            .iter()
+            .map(|id| sp_core::sr25519::Public::from(id.clone()).0)
+            .collect()
+    }
+
+    fn current_slot() -> u64 {
+        *pallet_aura::CurrentSlot::<Runtime>::get()
+    }
+
+    fn set_current_slot(slot: u64) {
+        pallet_aura::CurrentSlot::<Runtime>::put(sp_consensus_slots::Slot::from(slot));
+    }
+
+    fn classical_slot_from_digests() -> Option<u64> {
+        Aura::current_slot_from_digests().map(|s| *s)
+    }
+
+    fn change_authorities(
+        authorities: Vec<subtensor_pq_consensus::AuthorityIdHash>,
+    ) -> sp_runtime::DispatchResult {
+        let converted: Vec<AuraId> = authorities
+            .into_iter()
+            .map(|id| AuraId::from(sp_core::sr25519::Public::from_raw(id)))
+            .collect();
+        let bounded = BoundedVec::<AuraId, ConstU32<32>>::try_from(converted)
+            .map_err(|_| sp_runtime::DispatchError::Other("TooManyAuraAuthorities"))?;
+        Aura::change_authorities(bounded);
+        Ok(())
+    }
+}
+
+pub struct RuntimeGrandpaBridge;
+impl pallet_pq_consensus::GrandpaBridge<BlockNumber> for RuntimeGrandpaBridge {
+    fn authorities() -> Vec<(
+        subtensor_pq_consensus::AuthorityIdHash,
+        subtensor_pq_consensus::AuthorityWeight,
+    )> {
+        Grandpa::grandpa_authorities()
+            .into_iter()
+            .map(|(id, w)| (sp_core::ed25519::Public::from(id).0, w))
+            .collect()
+    }
+
+    fn current_set_id() -> subtensor_pq_consensus::SetId {
+        Grandpa::current_set_id()
+    }
+
+    fn has_pending_change() -> bool {
+        pallet_grandpa::PendingChange::<Runtime>::exists()
+    }
+
+    fn schedule_immediate_change(
+        next_authorities: Vec<(
+            subtensor_pq_consensus::AuthorityIdHash,
+            subtensor_pq_consensus::AuthorityWeight,
+        )>,
+    ) -> Result<subtensor_pq_consensus::SetId, sp_runtime::DispatchError> {
+        let list: sp_consensus_grandpa::AuthorityList = next_authorities
+            .into_iter()
+            .map(|(id, w)| {
+                (
+                    pallet_grandpa::AuthorityId::from(sp_core::ed25519::Public::from_raw(id)),
+                    w,
+                )
+            })
+            .collect();
+        let next_set_id = Grandpa::current_set_id()
+            .checked_add(1)
+            .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+        Grandpa::schedule_change(list, 0, None)?;
+        pallet_grandpa::CurrentSetId::<Runtime>::put(next_set_id);
+        Ok(next_set_id)
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn set_authorities_for_benchmark(
+        authorities: Vec<(
+            subtensor_pq_consensus::AuthorityIdHash,
+            subtensor_pq_consensus::AuthorityWeight,
+        )>,
+    ) {
+        let list: sp_consensus_grandpa::AuthorityList = authorities
+            .into_iter()
+            .map(|(id, w)| {
+                (
+                    pallet_grandpa::AuthorityId::from(sp_core::ed25519::Public::from_raw(id)),
+                    w,
+                )
+            })
+            .collect();
+        let bounded = pallet_grandpa::BoundedAuthorityList::<ConstU32<32>>::force_from(list, None);
+        pallet_grandpa::Authorities::<Runtime>::put(bounded);
+        pallet_grandpa::PendingChange::<Runtime>::kill();
+    }
+}
+
+pub struct RuntimeHashedAccountBridge;
+impl pallet_pq_consensus::HashedAccountBridge for RuntimeHashedAccountBridge {
+    fn registered_descriptor(
+        id: &subtensor_pq_consensus::AuthorityIdHash,
+    ) -> Option<subtensor_pq_consensus::RegistrationDescriptor> {
+        let account = AccountId::from(*id);
+        if let Some(rec) = pallet_hashed_accounts::Accounts::<Runtime>::get(&account) {
+            return Some(subtensor_pq_consensus::RegistrationDescriptor::Classical(
+                rec.descriptor,
+            ));
+        }
+        if let Some(rec) = pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&account) {
+            return Some(subtensor_pq_consensus::RegistrationDescriptor::from(
+                rec.descriptor,
+            ));
+        }
+        None
+    }
+}
+
+impl pallet_pq_consensus::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type MaxAuthorities = ConstU32<32>;
+    type AuraBridge = RuntimeAuraBridge;
+    type GrandpaBridge = RuntimeGrandpaBridge;
+    type HashedAccountBridge = RuntimeHashedAccountBridge;
+    type WeightInfo = pallet_pq_consensus::weights::SubstrateWeight<Runtime>;
+}
+
 /// Babe epoch duration.
 ///
 /// Staging this Babe constant prior to enacting the full Babe upgrade so the node
@@ -549,18 +680,34 @@ impl pallet_balances::Config for Runtime {
 impl pallet_alpha_assets::Config for Runtime {}
 
 // Implement AuthorshipInfo trait for Runtime to satisfy pallet transaction
-// fee OnUnbalanced trait bounds
+// fee OnUnbalanced trait bounds.
+//
+// Security note: When `ValidatorControllers` is set for an authority ID, block fee tips credit
+// the separate controller account rather than the validator host's session wallet. Falling back
+// to `AccountId32::new(id)` preserves backward compatibility with legacy classical chains;
+// operators running PQ or rotating consensus keys MUST bind a separate cold `ValidatorControllers`
+// wallet so fee tips and funds never accumulate on validator session keys.
 pub struct BlockAuthorFromAura<F>(core::marker::PhantomData<F>);
 
 impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
     pub fn get_block_author() -> Option<AccountId32> {
+        if let Some(id) = PqConsensus::current_aura_author() {
+            return Some(
+                pallet_pq_consensus::ValidatorControllers::<Runtime>::get(id)
+                    .unwrap_or_else(|| AccountId32::new(id)),
+            );
+        }
         let binding = frame_system::Pallet::<Runtime>::digest();
         let digest_logs = binding.logs();
         let author_index = F::find_author(digest_logs.iter().filter_map(|d| d.as_pre_runtime()))?;
         let authority_id = pallet_aura::Authorities::<Runtime>::get()
             .get(author_index as usize)?
             .clone();
-        Some(AccountId32::new(authority_id.to_raw_vec().try_into().ok()?))
+        let raw: [u8; 32] = authority_id.to_raw_vec().try_into().ok()?;
+        Some(
+            pallet_pq_consensus::ValidatorControllers::<Runtime>::get(raw)
+                .unwrap_or_else(|| AccountId32::new(raw)),
+        )
     }
 }
 
@@ -1220,6 +1367,14 @@ impl pallet_admin_utils::GrandpaInterface<Runtime> for GrandpaInterfaceImpl {
         in_blocks: BlockNumber,
         forced: Option<BlockNumber>,
     ) -> sp_runtime::DispatchResult {
+        let raw: Vec<(
+            subtensor_pq_consensus::AuthorityIdHash,
+            subtensor_pq_consensus::AuthorityWeight,
+        )> = next_authorities
+            .iter()
+            .map(|(id, w)| (sp_core::ed25519::Public::from(id.clone()).0, *w))
+            .collect();
+        PqConsensus::validate_grandpa_change(&raw)?;
         let next_set_id = Grandpa::current_set_id()
             .checked_add(1)
             .ok_or(sp_runtime::ArithmeticError::Overflow)?;
@@ -1227,6 +1382,7 @@ impl pallet_admin_utils::GrandpaInterface<Runtime> for GrandpaInterfaceImpl {
         // This runtime does not use pallet-session, so mirror the bookkeeping performed by
         // pallet-grandpa's session handler after it successfully schedules an authority change.
         pallet_grandpa::CurrentSetId::<Runtime>::put(next_set_id);
+        PqConsensus::note_grandpa_change_scheduled(next_set_id, forced);
         Ok(())
     }
 }
@@ -1267,7 +1423,15 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
     where
         I: 'a + IntoIterator<Item = (ConsensusEngineId, &'a [u8])>,
     {
-        if let Some(author_index) = F::find_author(digests) {
+        let collected: Vec<(ConsensusEngineId, &'a [u8])> = digests.into_iter().collect();
+        if let Some(id) =
+            <PqConsensus as FindAuthor<subtensor_pq_consensus::AuthorityIdHash>>::find_author(
+                collected.iter().copied(),
+            )
+        {
+            return id.get(4..24).map(H160::from_slice);
+        }
+        if let Some(author_index) = F::find_author(collected) {
             pallet_aura::Authorities::<Runtime>::get()
                 .get(author_index as usize)
                 .and_then(|authority_id| {
@@ -1758,6 +1922,7 @@ construct_runtime!(
         AlphaAssets: pallet_alpha_assets = 31,
         LimitOrders: pallet_limit_orders = 32,
         HashedAccounts: pallet_hashed_accounts = 33,
+        PqConsensus: pallet_pq_consensus = 34,
     }
 );
 
@@ -1919,6 +2084,7 @@ mod benches {
         [pallet_subtensor_utility, Utility]
         [pallet_limit_orders, LimitOrders]
         [pallet_hashed_accounts, HashedAccounts]
+        [pallet_pq_consensus, PqConsensus]
     );
 }
 
@@ -2988,6 +3154,67 @@ impl_runtime_apis! {
 
         fn try_unshield_tx(dec_key_bytes: Vec<u8>, shielded_tx: ShieldedTransaction) -> Option<<Block as BlockT>::Extrinsic> {
             MevShield::try_unshield_tx::<Block>(dec_key_bytes, shielded_tx)
+        }
+    }
+
+    impl subtensor_pq_consensus::PqAuraApi<Block> for Runtime {
+        fn slot_duration() -> sp_consensus_slots::SlotDuration {
+            sp_consensus_slots::SlotDuration::from_millis(SLOT_DURATION)
+        }
+
+        fn aura_authorities() -> Vec<subtensor_pq_consensus::AuraAuthorityEntry> {
+            PqConsensus::aura_authority_entries()
+        }
+
+        fn aura_authority(
+            authority_id: subtensor_pq_consensus::AuthorityIdHash,
+        ) -> Option<subtensor_pq_consensus::AuraAuthorityEntry> {
+            PqConsensus::aura_authority_entry(authority_id)
+        }
+
+        fn is_pq_or_rotating_aura_authority(
+            authority_id: subtensor_pq_consensus::AuthorityIdHash,
+        ) -> bool {
+            PqConsensus::requires_pq_aura(&authority_id)
+        }
+    }
+
+    impl subtensor_pq_consensus::PqGrandpaApi<Block> for Runtime {
+        fn is_unified_grandpa_active() -> bool {
+            PqConsensus::is_unified_grandpa_active()
+        }
+
+        fn grandpa_set_id() -> subtensor_pq_consensus::SetId {
+            PqConsensus::grandpa_set_id()
+        }
+
+        fn grandpa_pk_merkle_root() -> [u8; 32] {
+            PqConsensus::grandpa_pk_merkle_root()
+        }
+
+        fn grandpa_authorities() -> Vec<(
+            subtensor_pq_consensus::GrandpaAuthorityEntry,
+            subtensor_pq_consensus::AuthorityWeight,
+        )> {
+            PqConsensus::grandpa_authority_entries()
+        }
+
+        fn submit_pq_grandpa_equivocation(
+            proof: subtensor_pq_consensus::PqGrandpaEquivocationProof<
+                <Block as BlockT>::Hash,
+                sp_runtime::traits::NumberFor<Block>,
+            >,
+        ) -> Option<()> {
+            if PqConsensus::check_equivocation_proof(&proof).is_err() {
+                return None;
+            }
+            let call = pallet_pq_consensus::Call::<Runtime>::report_pq_grandpa_equivocation {
+                proof,
+            };
+            let xt = <Runtime as frame_system::offchain::CreateBare<
+                pallet_pq_consensus::Call<Runtime>,
+            >>::create_bare(call.into());
+            sp_io::offchain::submit_transaction(xt.encode()).ok()
         }
     }
 }

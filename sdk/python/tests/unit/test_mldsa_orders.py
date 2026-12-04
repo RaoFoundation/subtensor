@@ -240,9 +240,10 @@ async def test_authorized_order_relays_preserve_fee_descriptors(route):
     from bittensor.hashed import descriptor_value
     from bittensor.limit_orders import authorized_order
     from bittensor.receiving import receiving_address
+    from tests.harness.receiving import on_curve_seed
     from tests.harness.samples import dev_wallet
 
-    key = Keypair.create_from_seed(bytes([45]) * 32, 7)
+    key = Keypair.create_from_seed(on_curve_seed(45, 7), 7)
     value = order(BOB)
     value["V1"]["fee_recipient"] = receiving_address(key)
     signature = "AccountApproved"

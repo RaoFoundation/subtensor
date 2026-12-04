@@ -134,6 +134,20 @@ impl Keypair {
         keys::Keypair::generate_mnemonic(n_words).map_err(to_py_err)
     }
 
+    /// Generate a fresh mnemonic whose derived account is guaranteed off-curve for rotating wallet
+    /// types, enabling registration-free auto-registration on first use.
+    #[staticmethod]
+    #[pyo3(signature = (n_words=12, crypto_type=CRYPTO_SR25519, account_type=None))]
+    fn generate_off_curve_mnemonic(
+        n_words: usize,
+        crypto_type: u8,
+        account_type: Option<&str>,
+    ) -> PyResult<String> {
+        let crypto_type =
+            keys::account_crypto_type(crypto_type, account_type).map_err(to_py_err)?;
+        keys::Keypair::generate_off_curve_mnemonic(n_words, crypto_type).map_err(to_py_err)
+    }
+
     /// Import a keypair from a PolkadotJS encrypted JSON keystore (v3).
     #[staticmethod]
     #[pyo3(signature = (json_data, passphrase))]
@@ -210,6 +224,18 @@ impl Keypair {
     /// Network-independent receiving address containing only the descriptor and checksum.
     fn hashed_receiving_address(&self) -> PyResult<String> {
         self.inner.hashed_receiving_address().map_err(to_py_err)
+    }
+
+    /// Return True iff this keypair's 32-byte AccountId is off both Ed25519 and Ristretto255.
+    #[getter]
+    fn is_off_curve(&self) -> bool {
+        self.inner.is_off_curve()
+    }
+
+    /// Return True iff this keypair is an on-curve rotating wallet requiring upfront registration.
+    #[getter]
+    fn requires_upfront_registration(&self) -> bool {
+        self.inner.requires_upfront_registration()
     }
 
     #[getter]
@@ -583,6 +609,14 @@ fn encode_password_for_environment(env_var_name: &str, password: &str) -> PyResu
         .map_err(to_py_err)
 }
 
+/// Return True iff a 32-byte account ID is off both Ed25519 (ZIP-215) and Ristretto255 (Sr25519).
+#[pyfunction]
+fn rejects_legacy_public_keys(account: &[u8]) -> PyResult<bool> {
+    let bytes = <[u8; 32]>::try_from(account)
+        .map_err(|_| value_err("account ID must be exactly 32 bytes"))?;
+    Ok(keys::rejects_legacy_public_keys(&bytes))
+}
+
 #[pyfunction]
 fn save_password_to_environment(env_var_name: &str, password: &str) -> PyResult<String> {
     keyfiles::save_password_to_environment(env_var_name, password).map_err(to_py_err)
@@ -594,6 +628,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(verify_strict, m)?)?;
     m.add_function(wrap_pyfunction!(ss58_decode, m)?)?;
     m.add_function(wrap_pyfunction!(ss58_encode, m)?)?;
+    m.add_function(wrap_pyfunction!(rejects_legacy_public_keys, m)?)?;
     m.add_function(wrap_pyfunction!(encode_hashed_receiving_address, m)?)?;
     m.add_function(wrap_pyfunction!(decode_hashed_receiving_address, m)?)?;
     m.add_function(wrap_pyfunction!(encode_mldsa_receiving_address, m)?)?;

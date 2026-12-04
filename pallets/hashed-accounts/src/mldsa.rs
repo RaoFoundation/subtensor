@@ -32,6 +32,15 @@ pub struct ValidatedMlDsaProof {
     generation: u64,
     commitment: [u8; 64],
     next_commitment: [u8; 64],
+    auto_register_descriptor: Option<subtensor_hashed::mldsa::Descriptor>,
+}
+
+impl ValidatedMlDsaProof {
+    /// True when this generation-0 proof will auto-register an off-curve rotating
+    /// ML-DSA or Falcon account atomically during transaction preparation.
+    pub fn is_auto_register(&self) -> bool {
+        self.auto_register_descriptor.is_some()
+    }
 }
 
 #[derive(
@@ -156,6 +165,10 @@ impl<T: Config> Pallet<T> {
         Self::authentication_kind(account) != AuthenticationKind::Ordinary
     }
 
+    pub fn is_registered_mldsa(account: &AccountId32) -> bool {
+        MlDsaAccounts::<T>::contains_key(account)
+    }
+
     pub fn authority_meets(account: &AccountId32, floor: SecurityFloor) -> bool {
         match floor {
             SecurityFloor::Unrestricted => true,
@@ -173,7 +186,7 @@ impl<T: Config> Pallet<T> {
         T::DbWeight::get().reads(3)
     }
 
-    fn check_new_kind(account: &AccountId32) -> DispatchResult {
+    pub(crate) fn check_new_kind(account: &AccountId32) -> DispatchResult {
         ensure!(
             !Self::is_protected(account),
             Error::<T>::AuthenticationKindConflict
@@ -414,7 +427,30 @@ impl<T: Config> Pallet<T> {
         generation: u64,
         next_commitment: [u8; 64],
     ) -> Result<ValidatedMlDsaProof, DispatchError> {
-        ensure!(T::Enabled::get(), Error::<T>::Disabled);
+        Self::check_mldsa_authorization_with_override(
+            account,
+            profile,
+            public_key,
+            generation,
+            next_commitment,
+            false,
+        )
+    }
+
+    /// Same as [`Self::check_mldsa_authorization`], optionally permitting an active Sudo call
+    /// when `T::Enabled` is `false` so a quantum Sudo key can never brick itself.
+    pub fn check_mldsa_authorization_with_override(
+        account: &AccountId32,
+        profile: u8,
+        public_key: &[u8],
+        generation: u64,
+        next_commitment: [u8; 64],
+        allow_when_disabled: bool,
+    ) -> Result<ValidatedMlDsaProof, DispatchError> {
+        ensure!(
+            allow_when_disabled || T::Enabled::get(),
+            Error::<T>::Disabled
+        );
         if profile == subtensor_hashed::mldsa::FIXED_ALGORITHM {
             let header = subtensor_hashed::mldsa::Header {
                 account: account.clone().into(),
@@ -433,6 +469,7 @@ impl<T: Config> Pallet<T> {
                 generation,
                 commitment: next_commitment,
                 next_commitment,
+                auto_register_descriptor: None,
             });
         }
         if subtensor_hashed::falcon::is_fixed_profile(profile) {
@@ -451,6 +488,7 @@ impl<T: Config> Pallet<T> {
                 generation,
                 commitment: next_commitment,
                 next_commitment,
+                auto_register_descriptor: None,
             });
         }
         let commitment = if subtensor_hashed::falcon::is_supported_profile(profile) {
@@ -466,35 +504,92 @@ impl<T: Config> Pallet<T> {
                 .map_err(|_| Error::<T>::WrongCommitment)?;
             subtensor_hashed::mldsa::key_commitment(public_key)
         };
-        let record = MlDsaAccounts::<T>::get(account).ok_or(Error::<T>::NotRegistered)?;
+        if let Some(record) = MlDsaAccounts::<T>::get(account) {
+            ensure!(
+                record.descriptor.is_supported() && record.descriptor.algorithm == profile,
+                Error::<T>::UnsupportedDescriptor
+            );
+            ensure!(
+                record.generation != u64::MAX,
+                Error::<T>::GenerationExhausted
+            );
+            ensure!(record.generation == generation, Error::<T>::WrongGeneration);
+            ensure!(record.commitment == commitment, Error::<T>::WrongCommitment);
+            ensure!(
+                record
+                    .descriptor
+                    .accepts_next_commitment(&record.commitment, &next_commitment),
+                Error::<T>::InvalidNextCommitment
+            );
+            return Ok(ValidatedMlDsaProof {
+                account: account.clone(),
+                profile,
+                generation,
+                commitment: record.commitment,
+                next_commitment,
+                auto_register_descriptor: None,
+            });
+        }
+
+        // Unregistered rotating ML-DSA/Falcon account: allow zero-registration generation-0
+        // auto-register ONLY when the 32-byte account ID is strictly off-curve.
+        // Check cheap state prerequisites (generation + deposit backing) before curve decompression.
+        ensure!(generation == 0, Error::<T>::NotRegistered);
+        if !allow_when_disabled {
+            let deposit = HashedAccountRegistrationDeposit::<T>::get();
+            ensure!(
+                T::Currency::can_reserve(account, deposit),
+                Error::<T>::NotRegistered
+            );
+        }
         ensure!(
-            record.descriptor.is_supported() && record.descriptor.algorithm == profile,
+            subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
+            Error::<T>::NotRegistered
+        );
+        Self::check_new_kind(account)?;
+        let descriptor = subtensor_hashed::mldsa::Descriptor {
+            version: subtensor_hashed::mldsa::VERSION,
+            algorithm: profile,
+            initial_commitment: commitment,
+        };
+        ensure!(
+            descriptor.is_supported() && !descriptor.is_stateless(),
             Error::<T>::UnsupportedDescriptor
         );
         ensure!(
-            record.generation != u64::MAX,
-            Error::<T>::GenerationExhausted
+            AccountId32::new(subtensor_hashed::mldsa::account_id(&descriptor)) == *account,
+            Error::<T>::WrongCommitment
         );
-        ensure!(record.generation == generation, Error::<T>::WrongGeneration);
-        ensure!(record.commitment == commitment, Error::<T>::WrongCommitment);
         ensure!(
-            record
-                .descriptor
-                .accepts_next_commitment(&record.commitment, &next_commitment),
+            descriptor.accepts_next_commitment(&commitment, &next_commitment),
             Error::<T>::InvalidNextCommitment
         );
+        T::OnRegister::can_auto_register(account, true, None)?;
         Ok(ValidatedMlDsaProof {
             account: account.clone(),
             profile,
-            generation,
-            commitment: record.commitment,
+            generation: 0,
+            commitment,
             next_commitment,
+            auto_register_descriptor: Some(descriptor),
         })
     }
 
     /// Consume in transaction-extension preparation, outside inner-call rollback.
     pub fn advance_mldsa(validated: &ValidatedMlDsaProof) -> DispatchResult {
-        ensure!(T::Enabled::get(), Error::<T>::Disabled);
+        Self::advance_mldsa_with_override(validated, false)
+    }
+
+    /// Same as [`Self::advance_mldsa`], optionally permitting an active Sudo call when
+    /// `T::Enabled` is `false`.
+    pub fn advance_mldsa_with_override(
+        validated: &ValidatedMlDsaProof,
+        allow_when_disabled: bool,
+    ) -> DispatchResult {
+        ensure!(
+            allow_when_disabled || T::Enabled::get(),
+            Error::<T>::Disabled
+        );
         if validated.profile == subtensor_hashed::mldsa::FIXED_ALGORITHM
             || subtensor_hashed::falcon::is_fixed_profile(validated.profile)
         {
@@ -506,6 +601,53 @@ impl<T: Config> Pallet<T> {
                 frame_system::Pallet::<T>::inc_sufficients(&validated.account);
             }
             return Ok(());
+        }
+        if let Some(descriptor) = validated.auto_register_descriptor {
+            ensure!(validated.generation == 0, Error::<T>::WrongGeneration);
+            ensure!(
+                descriptor.algorithm == validated.profile
+                    && descriptor
+                        .accepts_next_commitment(&validated.commitment, &validated.next_commitment),
+                Error::<T>::InvalidNextCommitment
+            );
+            return frame_support::storage::with_transaction(|| {
+                let result = (|| -> DispatchResult {
+                    Self::check_new_kind(&validated.account)?;
+                    let deposit = if allow_when_disabled {
+                        Default::default()
+                    } else {
+                        let deposit = HashedAccountRegistrationDeposit::<T>::get();
+                        T::Currency::reserve(&validated.account, deposit)?;
+                        deposit
+                    };
+                    T::OnRegister::on_auto_register(&validated.account, true, None)?;
+                    // Do not bump `account_nonce` here: `CheckNonce::prepare` immediately
+                    // validates and increments the nonce from 0 -> 1 in this same extrinsic.
+                    frame_system::Pallet::<T>::inc_providers(&validated.account);
+                    EvmAliases::<T>::insert(
+                        Self::evm_alias(&validated.account),
+                        &validated.account,
+                    );
+                    MlDsaAccounts::<T>::insert(
+                        &validated.account,
+                        MlDsaAccountRecord {
+                            descriptor,
+                            generation: 1,
+                            commitment: validated.next_commitment,
+                        },
+                    );
+                    Self::deposit_event(Event::RegisteredMlDsa {
+                        account: validated.account.clone(),
+                        sponsor: validated.account.clone(),
+                        deposit,
+                    });
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                    Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+                }
+            });
         }
         let generation = validated
             .generation

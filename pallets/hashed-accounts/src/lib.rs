@@ -81,6 +81,27 @@ pub trait OnRegister {
         ))
     }
 
+    /// Read-only guard checked during transaction validation before an off-curve
+    /// rotating account auto-registers on its first generation-0 extrinsic.
+    /// Implementations must not mutate storage.
+    fn can_auto_register(
+        _: &AccountId32,
+        _is_pq: bool,
+        _v1_scheme: Option<Scheme>,
+    ) -> DispatchResult {
+        Ok(())
+    }
+
+    /// Transactional runtime hook executed during transaction preparation when an
+    /// off-curve rotating account auto-registers on its first generation-0 extrinsic.
+    fn on_auto_register(
+        _: &AccountId32,
+        _is_pq: bool,
+        _v1_scheme: Option<Scheme>,
+    ) -> DispatchResult {
+        Ok(())
+    }
+
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_benchmark(_: &AccountId32, _: &AccountId32, _: &Descriptor) -> DispatchResult {
         Ok(())
@@ -143,6 +164,15 @@ pub struct ValidatedProof {
     generation: u64,
     commitment: [u8; 32],
     next_commitment: [u8; 32],
+    auto_register_descriptor: Option<Descriptor>,
+}
+
+impl ValidatedProof {
+    /// True when this generation-0 proof will auto-register an off-curve rotating
+    /// account atomically during transaction preparation.
+    pub fn is_auto_register(&self) -> bool {
+        self.auto_register_descriptor.is_some()
+    }
 }
 
 #[frame_support::pallet]
@@ -517,30 +547,96 @@ pub mod pallet {
             generation: u64,
             next_commitment: [u8; 32],
         ) -> Result<ValidatedProof, DispatchError> {
-            ensure!(T::Enabled::get(), Error::<T>::Disabled);
-            let record = Accounts::<T>::get(account).ok_or(Error::<T>::NotRegistered)?;
+            Self::check_authorization_with_override(
+                account,
+                scheme,
+                public_key,
+                generation,
+                next_commitment,
+                false,
+            )
+        }
+
+        /// Same as [`Self::check_authorization`], optionally permitting an active Sudo call
+        /// when `T::Enabled` is `false` so a rotating Sudo key can never brick itself.
+        ///
+        /// For unregistered accounts whose 32-byte `AccountId` strictly satisfies
+        /// `rejects_legacy_public_keys`, validates generation-0 auto-registration against
+        /// the reconstructed immutable descriptor so no separate `register` call is required.
+        pub fn check_authorization_with_override(
+            account: &AccountId32,
+            scheme: Scheme,
+            public_key: &[u8; 32],
+            generation: u64,
+            next_commitment: [u8; 32],
+            allow_when_disabled: bool,
+        ) -> Result<ValidatedProof, DispatchError> {
             ensure!(
-                record.descriptor.is_supported() && record.descriptor.scheme == scheme,
-                Error::<T>::UnsupportedDescriptor
+                allow_when_disabled || T::Enabled::get(),
+                Error::<T>::Disabled
             );
+            let commitment = subtensor_hashed::key_commitment(scheme, public_key);
+            if let Some(record) = Accounts::<T>::get(account) {
+                ensure!(
+                    record.descriptor.is_supported() && record.descriptor.scheme == scheme,
+                    Error::<T>::UnsupportedDescriptor
+                );
+                ensure!(
+                    record.generation != u64::MAX,
+                    Error::<T>::GenerationExhausted
+                );
+                ensure!(record.generation == generation, Error::<T>::WrongGeneration);
+                ensure!(record.commitment == commitment, Error::<T>::WrongCommitment);
+                ensure!(
+                    next_commitment != [0; 32] && next_commitment != record.commitment,
+                    Error::<T>::InvalidNextCommitment
+                );
+                return Ok(ValidatedProof {
+                    account: account.clone(),
+                    generation,
+                    commitment: record.commitment,
+                    next_commitment,
+                    auto_register_descriptor: None,
+                });
+            }
+
+            // Unregistered rotating V1 account: allow zero-registration generation-0 auto-register
+            // ONLY when the account ID is strictly off-curve (never a classical Sr25519/Ed25519 PK).
+            // Check cheap state prerequisites (generation + deposit backing) before curve decompression.
+            ensure!(generation == 0, Error::<T>::NotRegistered);
+            if !allow_when_disabled {
+                let deposit = HashedAccountRegistrationDeposit::<T>::get();
+                ensure!(
+                    T::Currency::can_reserve(account, deposit),
+                    Error::<T>::NotRegistered
+                );
+            }
             ensure!(
-                record.generation != u64::MAX,
-                Error::<T>::GenerationExhausted
+                subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
+                Error::<T>::NotRegistered
             );
-            ensure!(record.generation == generation, Error::<T>::WrongGeneration);
+            Self::check_new_kind(account)?;
+            let descriptor = Descriptor {
+                version: subtensor_hashed::VERSION,
+                scheme,
+                initial_commitment: commitment,
+            };
+            ensure!(descriptor.is_supported(), Error::<T>::UnsupportedDescriptor);
             ensure!(
-                record.commitment == subtensor_hashed::key_commitment(scheme, public_key),
+                AccountId32::new(subtensor_hashed::account_id(&descriptor)) == *account,
                 Error::<T>::WrongCommitment
             );
             ensure!(
-                next_commitment != [0; 32] && next_commitment != record.commitment,
+                next_commitment != [0; 32] && next_commitment != commitment,
                 Error::<T>::InvalidNextCommitment
             );
+            T::OnRegister::can_auto_register(account, false, Some(scheme))?;
             Ok(ValidatedProof {
                 account: account.clone(),
-                generation,
-                commitment: record.commitment,
+                generation: 0,
+                commitment,
                 next_commitment,
+                auto_register_descriptor: Some(descriptor),
             })
         }
 
@@ -549,7 +645,64 @@ pub mod pallet {
         /// consumed if the inner call fails. Never call from the inner call's
         /// transactional scope, and never roll it back in post-dispatch.
         pub fn advance(validated: &ValidatedProof) -> DispatchResult {
-            ensure!(T::Enabled::get(), Error::<T>::Disabled);
+            Self::advance_with_override(validated, false)
+        }
+
+        /// Same as [`Self::advance`], optionally permitting an active Sudo call when
+        /// `T::Enabled` is `false`.
+        pub fn advance_with_override(
+            validated: &ValidatedProof,
+            allow_when_disabled: bool,
+        ) -> DispatchResult {
+            ensure!(
+                allow_when_disabled || T::Enabled::get(),
+                Error::<T>::Disabled
+            );
+            if let Some(descriptor) = validated.auto_register_descriptor {
+                ensure!(validated.generation == 0, Error::<T>::WrongGeneration);
+                return frame_support::storage::with_transaction(|| {
+                    let result = (|| -> DispatchResult {
+                        Self::check_new_kind(&validated.account)?;
+                        let deposit = if allow_when_disabled {
+                            Default::default()
+                        } else {
+                            let deposit = HashedAccountRegistrationDeposit::<T>::get();
+                            T::Currency::reserve(&validated.account, deposit)?;
+                            deposit
+                        };
+                        T::OnRegister::on_auto_register(
+                            &validated.account,
+                            false,
+                            Some(descriptor.scheme),
+                        )?;
+                        // Do not bump `account_nonce` here: `CheckNonce::prepare` immediately
+                        // validates and increments the nonce from 0 -> 1 in this same extrinsic.
+                        frame_system::Pallet::<T>::inc_providers(&validated.account);
+                        EvmAliases::<T>::insert(
+                            Self::evm_alias(&validated.account),
+                            &validated.account,
+                        );
+                        Accounts::<T>::insert(
+                            &validated.account,
+                            AccountRecord {
+                                descriptor,
+                                generation: 1,
+                                commitment: validated.next_commitment,
+                            },
+                        );
+                        Self::deposit_event(Event::Registered {
+                            account: validated.account.clone(),
+                            sponsor: validated.account.clone(),
+                            deposit,
+                        });
+                        Ok(())
+                    })();
+                    match result {
+                        Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                        Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+                    }
+                });
+            }
             let generation = validated
                 .generation
                 .checked_add(1)

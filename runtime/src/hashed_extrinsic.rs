@@ -267,9 +267,14 @@ fn ensure_within_block_length(
     u32::try_from(encoded_len).map_err(|_| InvalidTransaction::ExhaustsResources.into())
 }
 
-/// Cheap state-backed pre-admission for registrationless fixed-key PQ signers.
-/// Rejects unfunded, stale, and unbacked fee-free spam before running pure-Wasm
-/// curve decompression (`is_valid_stateless`) or ML-DSA/Falcon verification.
+/// Cheap state-backed pre-admission for registrationless fixed-key PQ signers
+/// and generation-0 auto-registering off-curve rotating signers (both v1
+/// classical rotating and v2 ML-DSA/Falcon rotating).
+/// Rejects unfunded, stale, and unbacked fee-free spam — including accounts
+/// unable to cover `exact_fee + registration_deposit` — before running pure-Wasm
+/// curve decompression (`rejects_legacy_public_keys`), subnet alias scans
+/// (`can_auto_register`), or ML-DSA/Falcon verification.
+#[allow(clippy::too_many_arguments)]
 fn pre_admit_stateless_pq(
     account: &AccountId,
     call: &RuntimeCall,
@@ -277,12 +282,17 @@ fn pre_admit_stateless_pq(
     info: &DispatchInfo,
     encoded_len: u32,
     auth_weight: frame_support::weights::Weight,
+    extra_reserve: crate::TaoBalance,
+    sudo_override: bool,
 ) -> Result<(), TransactionValidityError> {
     use frame_support::{
         dispatch::Pays,
-        traits::tokens::{WithdrawConsequence, fungible::Inspect},
+        traits::{
+            ReservableCurrency,
+            tokens::{WithdrawConsequence, fungible::Inspect},
+        },
     };
-    use sp_runtime::traits::Zero;
+    use sp_runtime::traits::{Saturating, Zero};
 
     let account_info = frame_system::Account::<Runtime>::get(account);
     let tx_nonce = extension.0.5.0;
@@ -302,6 +312,11 @@ fn pre_admit_stateless_pq(
     {
         return Err(InvalidTransaction::BadSigner.into());
     }
+    if !extra_reserve.is_zero()
+        && !<crate::Balances as ReservableCurrency<AccountId>>::can_reserve(account, extra_reserve)
+    {
+        return Err(InvalidTransaction::Payment.into());
+    }
     if info.pays_fee == Pays::Yes {
         let (fee_payer, tip) = extension.1.0.pre_admit_fee_payer_and_tip(account, call);
         // Mirror `UncheckedExtrinsic::get_dispatch_info()` +
@@ -315,13 +330,33 @@ fn pre_admit_stateless_pq(
         let fee_info = crate::transaction_payment_wrapper::fee_dispatch_info(&full_info, discount);
         let exact_fee =
             pallet_transaction_payment::Pallet::<Runtime>::compute_fee(encoded_len, &fee_info, tip);
-        if !exact_fee.is_zero() {
+        let combined_tao = if fee_payer == *account {
+            exact_fee.saturating_add(extra_reserve)
+        } else {
+            exact_fee
+        };
+        if !combined_tao.is_zero() {
             let can_pay_tao = matches!(
-                <crate::Balances as Inspect<AccountId>>::can_withdraw(&fee_payer, exact_fee),
+                <crate::Balances as Inspect<AccountId>>::can_withdraw(&fee_payer, combined_tao),
                 WithdrawConsequence::Success
             );
-            if !can_pay_tao
-                && matches!(
+            if !can_pay_tao {
+                if !extra_reserve.is_zero() && fee_payer == *account {
+                    // Registration deposit must come from native TAO, so check whether
+                    // fee_payer can cover exact_fee via alpha AND account can reserve deposit.
+                    let alpha_ineligible = matches!(
+                        subtensor_transaction_fee::SubtensorTxFeeHandler::<
+                            crate::Balances,
+                            subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
+                        >::can_pre_admit_alpha_fee::<Runtime>(
+                            &fee_payer, call, exact_fee
+                        ),
+                        subtensor_transaction_fee::AlphaPreAdmit::Ineligible
+                    );
+                    if alpha_ineligible {
+                        return Err(InvalidTransaction::Payment.into());
+                    }
+                } else if matches!(
                     subtensor_transaction_fee::SubtensorTxFeeHandler::<
                         crate::Balances,
                         subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
@@ -329,9 +364,9 @@ fn pre_admit_stateless_pq(
                         &fee_payer, call, exact_fee
                     ),
                     subtensor_transaction_fee::AlphaPreAdmit::Ineligible
-                )
-            {
-                return Err(InvalidTransaction::Payment.into());
+                ) {
+                    return Err(InvalidTransaction::Payment.into());
+                }
             }
         } else if fee_payer == *account
             && !has_provider_backing
@@ -339,7 +374,7 @@ fn pre_admit_stateless_pq(
         {
             return Err(InvalidTransaction::Payment.into());
         }
-    } else if !has_provider_backing {
+    } else if !has_provider_backing && !sudo_override {
         // Apply call-specific fee-free guards whenever the signer lacks an
         // economic provider reference (including drained accounts retaining
         // only a nonce-retention `sufficients` reference).
@@ -373,6 +408,8 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 let encoded_len =
                     ensure_within_block_length(address, signature, extension, call_len, &info)?;
                 let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
+                let sudo_override =
+                    crate::hashed_auth::is_active_sudo_call(&account, &xt.0.function);
                 let mut validated_stateless = None;
                 match &authorization {
                     AccountAuthorization::V1(address) => {
@@ -384,23 +421,79 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         if !matches {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        if crate::hashed_auth::v1_authorization_weight(address.scheme, len)
-                            .any_gt(max_block)
-                        {
+                        let auth_weight = crate::hashed_auth::v1_authorization_weight(
+                            address.scheme,
+                            address.generation,
+                            len,
+                        );
+                        if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        crate::HashedAccounts::check_authorization(
+                        let is_unregistered = !crate::HashedAccounts::is_registered(&account);
+                        if is_unregistered {
+                            if !sudo_override
+                                && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                            {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            if address.generation != 0 {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            // Bind the claimed generation-0 public key to `account` first
+                            // (pure Blake2b, zero DB reads) so mutated accounts/keys fail with
+                            // `BadProof` before reading balances or running `can_auto_register`.
+                            let candidate_descriptor = subtensor_hashed::Descriptor {
+                                version: subtensor_hashed::VERSION,
+                                scheme: address.scheme,
+                                initial_commitment: subtensor_hashed::key_commitment(
+                                    address.scheme,
+                                    &address.public_key,
+                                ),
+                            };
+                            if subtensor_hashed::account_id(&candidate_descriptor)
+                                != *AsRef::<[u8; 32]>::as_ref(&account)
+                            {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            let extra_reserve = if sudo_override {
+                                crate::TaoBalance::new(0)
+                            } else {
+                                pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get()
+                            };
+                            pre_admit_stateless_pq(
+                                &account,
+                                &xt.0.function,
+                                &extension.0,
+                                &info,
+                                encoded_len,
+                                auth_weight,
+                                extra_reserve,
+                                sudo_override,
+                            )?;
+                            // Verify the cheap classical signature BEFORE `can_auto_register`
+                            // runs the all-subnet alias availability check.
+                            if !signature.verify(
+                                signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
+                                &AccountId::new(address.public_key),
+                            ) {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                        }
+                        crate::HashedAccounts::check_authorization_with_override(
                             &account,
                             address.scheme,
                             &address.public_key,
                             address.generation,
                             address.next_commitment,
+                            sudo_override,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
-                        if !signature.verify(
-                            signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
-                            &AccountId::new(address.public_key),
-                        ) {
+                        if !is_unregistered
+                            && !signature.verify(
+                                signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
+                                &AccountId::new(address.public_key),
+                            )
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
                     }
@@ -410,19 +503,31 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        if !<Runtime as pallet_hashed_accounts::Config>::Enabled::get() {
+                        if !sudo_override
+                            && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        let auth_weight =
-                            crate::hashed_auth::falcon_authorization_weight(header.algorithm, len);
+                        let auth_weight = crate::hashed_auth::falcon_authorization_weight(
+                            header.algorithm,
+                            header.generation,
+                            len,
+                        );
                         if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
                         let is_fixed = subtensor_hashed::falcon::is_fixed_profile(header.algorithm);
-                        if is_fixed {
+                        let is_unregistered_rotating =
+                            !is_fixed && !crate::HashedAccounts::is_registered_mldsa(&account);
+                        if is_fixed || is_unregistered_rotating {
                             if header.generation != 0 {
                                 return Err(InvalidTransaction::BadProof.into());
                             }
+                            let extra_reserve = if is_unregistered_rotating && !sudo_override {
+                                pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get()
+                            } else {
+                                crate::TaoBalance::new(0)
+                            };
                             pre_admit_stateless_pq(
                                 &account,
                                 &xt.0.function,
@@ -430,16 +535,20 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                                 &info,
                                 encoded_len,
                                 auth_weight,
+                                extra_reserve,
+                                sudo_override,
                             )?;
                         }
-                        let ticket = crate::HashedAccounts::check_mldsa_authorization(
-                            &account,
-                            header.algorithm,
-                            &header.public_key,
-                            header.generation,
-                            header.next_commitment,
-                        )
-                        .map_err(|_| InvalidTransaction::BadProof)?;
+                        let ticket =
+                            crate::HashedAccounts::check_mldsa_authorization_with_override(
+                                &account,
+                                header.algorithm,
+                                &header.public_key,
+                                header.generation,
+                                header.next_commitment,
+                                sudo_override,
+                            )
+                            .map_err(|_| InvalidTransaction::BadProof)?;
                         let address = subtensor_hashed::falcon::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
@@ -456,21 +565,33 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        if !<Runtime as pallet_hashed_accounts::Config>::Enabled::get() {
+                        if !sudo_override
+                            && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
                         // Fail before matrix expansion when the protocol is disabled,
                         // state is stale, or calibrated verification cannot fit a block.
-                        let auth_weight =
-                            crate::hashed_auth::mldsa_authorization_weight(header.algorithm, len);
+                        let auth_weight = crate::hashed_auth::mldsa_authorization_weight(
+                            header.algorithm,
+                            header.generation,
+                            len,
+                        );
                         if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
                         let is_fixed = header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM;
-                        if is_fixed {
+                        let is_unregistered_rotating =
+                            !is_fixed && !crate::HashedAccounts::is_registered_mldsa(&account);
+                        if is_fixed || is_unregistered_rotating {
                             if header.generation != 0 {
                                 return Err(InvalidTransaction::BadProof.into());
                             }
+                            let extra_reserve = if is_unregistered_rotating && !sudo_override {
+                                pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get()
+                            } else {
+                                crate::TaoBalance::new(0)
+                            };
                             pre_admit_stateless_pq(
                                 &account,
                                 &xt.0.function,
@@ -478,16 +599,20 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                                 &info,
                                 encoded_len,
                                 auth_weight,
+                                extra_reserve,
+                                sudo_override,
                             )?;
                         }
-                        let ticket = crate::HashedAccounts::check_mldsa_authorization(
-                            &account,
-                            header.algorithm,
-                            &header.public_key,
-                            header.generation,
-                            header.next_commitment,
-                        )
-                        .map_err(|_| InvalidTransaction::BadProof)?;
+                        let ticket =
+                            crate::HashedAccounts::check_mldsa_authorization_with_override(
+                                &account,
+                                header.algorithm,
+                                &header.public_key,
+                                header.generation,
+                                header.next_commitment,
+                                sudo_override,
+                            )
+                            .map_err(|_| InvalidTransaction::BadProof)?;
                         let address = subtensor_hashed::mldsa::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);

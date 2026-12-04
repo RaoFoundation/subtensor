@@ -22,6 +22,7 @@ from .sp_core import (
     PQ_CRYPTO_TYPES,
     REGISTERED_CRYPTO_TYPES,
     account_crypto_type,
+    generate_mnemonic_for_crypto_type,
 )
 
 DEFAULT_WALLET_PATH = str(Path.home() / ".bittensor" / "wallets")
@@ -437,7 +438,7 @@ class Wallet:
         words = (24 if crypto_type in PQ_CRYPTO_TYPES else 12) if n_words is None else n_words
         if crypto_type in PQ_CRYPTO_TYPES and words != 24:
             raise ValueError("post-quantum wallets require a fresh 24-word mnemonic")
-        mnemonic = Keypair.generate_mnemonic(words)
+        mnemonic = generate_mnemonic_for_crypto_type(words, crypto_type)
         keypair = Keypair.create_from_mnemonic(mnemonic, crypto_type)
         # on_mnemonic lets a caller (the CLI) render the mnemonic itself
         # instead of this library printing it raw to stdout.
@@ -472,7 +473,7 @@ class Wallet:
         words = (24 if crypto_type in PQ_CRYPTO_TYPES else 12) if n_words is None else n_words
         if crypto_type in PQ_CRYPTO_TYPES and words != 24:
             raise ValueError("post-quantum wallets require a fresh 24-word mnemonic")
-        mnemonic = Keypair.generate_mnemonic(words)
+        mnemonic = generate_mnemonic_for_crypto_type(words, crypto_type)
         keypair = Keypair.create_from_mnemonic(mnemonic, crypto_type)
         if on_mnemonic is not None:
             on_mnemonic(mnemonic)

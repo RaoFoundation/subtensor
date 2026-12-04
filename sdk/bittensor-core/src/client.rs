@@ -557,6 +557,13 @@ impl Client {
         shielded: bool,
     ) -> Result<SigningContext, CoreError> {
         let runtime = self.runtime()?;
+        let is_sudo_key_at = |state_hash: &str| -> bool {
+            match self.query_with_runtime(&runtime, "Sudo", "Key", &[], Some(state_hash)) {
+                Ok(Value::Str(s)) => s == signer.ss58_address(),
+                Ok(ref v) => value_bytes(v).as_deref() == Some(&signer.public_key_bytes()[..]),
+                Err(_) => false,
+            }
+        };
         let mut registered = None;
         let mut authority_block = None;
         let stateless = crate::keys::is_fixed_pq_crypto(signer.crypto_type());
@@ -574,6 +581,7 @@ impl Client {
                 &[],
                 Some(&state_hash),
             )? != Value::Bool(true)
+                && !is_sudo_key_at(&state_hash)
             {
                 return Err(CoreError::Policy(
                     "post-quantum authorization is not active".into(),
@@ -599,7 +607,12 @@ impl Client {
             let query = |pallet, storage, params: &[Value]| {
                 self.query_with_runtime(&runtime, pallet, storage, params, Some(&state_hash))
             };
-            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true) {
+            let mut cached_is_sudo: Option<bool> = None;
+            let mut check_is_sudo =
+                || -> bool { *cached_is_sudo.get_or_insert_with(|| is_sudo_key_at(&state_hash)) };
+            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true)
+                && !check_is_sudo()
+            {
                 return Err(CoreError::Policy(
                     "hashed account authorization is not active".into(),
                 ));
@@ -610,41 +623,55 @@ impl Client {
                 if mldsa { "MlDsaAccounts" } else { "Accounts" },
                 &address,
             )?;
-            if mldsa {
-                let descriptor = field(&record, "descriptor")
-                    .ok_or_else(|| CoreError::Codec("post-quantum descriptor missing".into()))?;
-                let expected = signer.mldsa_descriptor()?;
-                if field(descriptor, "version").and_then(as_u128) != Some(u128::from(expected[0]))
-                    || field(descriptor, "algorithm").and_then(as_u128)
-                        != Some(u128::from(expected[1]))
-                    || field(descriptor, "initial_commitment")
-                        .and_then(value_bytes)
-                        .as_deref()
-                        != Some(&expected[2..])
-                {
+            let account = query("System", "Account", &address)?;
+            let free_balance = field(&account, "data")
+                .and_then(|d| field(d, "free"))
+                .and_then(as_u128)
+                .unwrap_or(0);
+            let auto_registering = matches!(record, Value::Null)
+                && crate::keys::rejects_legacy_public_keys(&signer.public_key_bytes())
+                && (free_balance > 0 || check_is_sudo());
+            let (generation, active) = if auto_registering {
+                (0u64, signer.at_generation(0)?)
+            } else {
+                if mldsa {
+                    let descriptor = field(&record, "descriptor").ok_or_else(|| {
+                        CoreError::Codec("post-quantum descriptor missing".into())
+                    })?;
+                    let expected = signer.mldsa_descriptor()?;
+                    if field(descriptor, "version").and_then(as_u128)
+                        != Some(u128::from(expected[0]))
+                        || field(descriptor, "algorithm").and_then(as_u128)
+                            != Some(u128::from(expected[1]))
+                        || field(descriptor, "initial_commitment")
+                            .and_then(value_bytes)
+                            .as_deref()
+                            != Some(&expected[2..])
+                    {
+                        return Err(CoreError::Policy(
+                            "post-quantum descriptor does not match this wallet".into(),
+                        ));
+                    }
+                }
+                let generation = field(&record, "generation")
+                    .and_then(as_u128)
+                    .and_then(|value| u64::try_from(value).ok())
+                    .ok_or_else(|| {
+                        CoreError::Policy("hashed account must be registered before use".into())
+                    })?;
+                let active = signer.at_generation(generation)?;
+                let commitment = field(&record, "commitment")
+                    .and_then(value_bytes)
+                    .ok_or_else(|| CoreError::Codec("hashed account commitment missing".into()))?;
+                if commitment != active.authorization_current_commitment()? {
                     return Err(CoreError::Policy(
-                        "post-quantum descriptor does not match this wallet".into(),
+                        "hashed account commitment does not match this mnemonic".into(),
                     ));
                 }
-            }
-            let generation = field(&record, "generation")
-                .and_then(as_u128)
-                .and_then(|value| u64::try_from(value).ok())
-                .ok_or_else(|| {
-                    CoreError::Policy("hashed account must be registered before use".into())
-                })?;
-            let active = signer.at_generation(generation)?;
-            let commitment = field(&record, "commitment")
-                .and_then(value_bytes)
-                .ok_or_else(|| CoreError::Codec("hashed account commitment missing".into()))?;
-            if commitment != active.authorization_current_commitment()? {
-                return Err(CoreError::Policy(
-                    "hashed account commitment does not match this mnemonic".into(),
-                ));
-            }
+                (generation, active)
+            };
             // Nonce and authority must come from the same state. A pool nonce
             // cannot be combined with an older finalized signing generation.
-            let account = query("System", "Account", &address)?;
             let confirmed_nonce = field(&account, "nonce")
                 .and_then(as_u128)
                 .and_then(|value| u64::try_from(value).ok())
@@ -2421,6 +2448,8 @@ mod registered_signing_tests {
         account.value_type = account_ty;
         let mut authority = account.clone();
         authority.prefix = "HashedAccounts".into();
+        authority.modifier = "Optional".into();
+        authority.default_bytes.clear();
         authority.name = if is_pq_crypto(crypto) {
             "MlDsaAccounts"
         } else {
@@ -2434,6 +2463,13 @@ mod registered_signing_tests {
             .find(|p| p.name == "HashedAccounts")
             .unwrap()
             .storage = vec![authority];
+        let account_id_ty = add_type(
+            &mut runtime,
+            TypeDef::Array(TypeDefArray {
+                len: 32,
+                type_param: u8_ty.into(),
+            }),
+        );
         runtime
             .pallets
             .iter_mut()
@@ -2449,6 +2485,35 @@ mod registered_signing_tests {
                 value_type: bool_ty,
                 default_bytes: vec![0],
             });
+        if let Some(sudo_pallet) = runtime.pallets.iter_mut().find(|p| p.name == "Sudo") {
+            sudo_pallet.storage.push(StorageInfo {
+                name: "Key".into(),
+                prefix: "Sudo".into(),
+                modifier: "Optional".into(),
+                hashers: vec![],
+                key_types: vec![],
+                value_type: account_id_ty,
+                default_bytes: vec![],
+            });
+        } else {
+            runtime.pallets.push(crate::runtime::PalletInfo {
+                name: "Sudo".into(),
+                index: 250,
+                calls_type: None,
+                events_type: None,
+                errors_type: None,
+                storage: vec![StorageInfo {
+                    name: "Key".into(),
+                    prefix: "Sudo".into(),
+                    modifier: "Optional".into(),
+                    hashers: vec![],
+                    key_types: vec![],
+                    value_type: account_id_ty,
+                    default_bytes: vec![],
+                }],
+                constants: vec![],
+            });
+        }
         runtime
     }
 
@@ -2459,6 +2524,9 @@ mod registered_signing_tests {
         pending: bool,
         advance_after_inner: bool,
         consume_nonce_on_advance: bool,
+        unregistered_authority: bool,
+        hashed_accounts_disabled: bool,
+        sudo_key: Option<[u8; 32]>,
         nonce_reads: usize,
         finalized_reads: usize,
         authority_reads: Vec<String>,
@@ -2499,6 +2567,7 @@ mod registered_signing_tests {
                 )
             };
             let enabled_key = storage_key("AdminUtils", "HashedAccountsEnabled", &[]);
+            let sudo_key = storage_key("Sudo", "Key", &[]);
             let authority_key = storage_key(
                 "HashedAccounts",
                 if is_pq_crypto(crypto) {
@@ -2628,20 +2697,37 @@ mod registered_signing_tests {
                                 let new = block == hex_prefixed(&ADVANCED_HASH);
                                 assert!(new || block == hex_prefixed(&PINNED_HASH));
                                 if key == enabled_key {
-                                    json!("0x01")
+                                    json!(if state.hashed_accounts_disabled {
+                                        "0x00"
+                                    } else {
+                                        "0x01"
+                                    })
+                                } else if key == sudo_key {
+                                    match state.sudo_key {
+                                        Some(pk) => json!(hex_prefixed(&pk)),
+                                        None => JsonValue::Null,
+                                    }
                                 } else if key == authority_key {
                                     state.authority_reads.push(block.into());
-                                    json!(hex_prefixed(if new && state.consume_nonce_on_advance {
-                                        &new_authority
+                                    if state.unregistered_authority {
+                                        JsonValue::Null
                                     } else {
-                                        &old_authority
-                                    }))
+                                        json!(hex_prefixed(
+                                            if new && state.consume_nonce_on_advance {
+                                                &new_authority
+                                            } else {
+                                                &old_authority
+                                            }
+                                        ))
+                                    }
                                 } else if key == account_key {
                                     state.account_reads.push(block.into());
-                                    json!(hex_prefixed(
-                                        &(NONCE + u64::from(new && state.consume_nonce_on_advance))
-                                            .encode()
-                                    ))
+                                    let nonce = if state.unregistered_authority {
+                                        0u64
+                                    } else {
+                                        NONCE + u64::from(new && state.consume_nonce_on_advance)
+                                    };
+                                    json!(hex_prefixed(&nonce.encode()))
                                 } else {
                                     panic!("unexpected storage key {key}")
                                 }
@@ -3192,6 +3278,55 @@ mod registered_signing_tests {
                 .unwrap();
             assert_proof(&node, &signer, &next, &call, GENERATION + 1, NONCE + 1);
             assert!(node.state.lock().unwrap().submitted.is_empty());
+        }
+    }
+
+    #[test]
+    fn unfunded_off_curve_rotating_sudo_signs_generation_zero() {
+        let rotating_modes = [
+            crate::keys::CRYPTO_HASHED,
+            crate::keys::CRYPTO_HASHED_ED25519,
+            crate::keys::CRYPTO_MLDSA65,
+            crate::keys::CRYPTO_FALCON512_HASHED,
+            crate::keys::CRYPTO_FALCON1024_HASHED,
+        ];
+        for crypto in rotating_modes {
+            let signer = (1u8..=255)
+                .map(|b| Keypair::from_seed(&[b; 32], crypto).unwrap())
+                .find(Keypair::is_off_curve)
+                .expect("off-curve rotating keypair");
+            for disabled in [false, true] {
+                let node = MockNode::new(&signer);
+                {
+                    let mut state = node.state.lock().unwrap();
+                    state.unregistered_authority = true;
+                    state.hashed_accounts_disabled = disabled;
+                    state.sudo_key = Some(signer.public_key_bytes());
+                    state.nonce_override = Some(0);
+                }
+                let call = node.call();
+                let (signed, _) = node.client.sign_extrinsic(&call, &signer, 0, None).unwrap();
+                assert_proof(&node, &signer, &signed, &call, 0, 0);
+            }
+
+            // Unfunded non-Sudo off-curve rotating account must still be rejected.
+            let node = MockNode::new(&signer);
+            {
+                let mut state = node.state.lock().unwrap();
+                state.unregistered_authority = true;
+                state.hashed_accounts_disabled = false;
+                state.sudo_key = Some([0xFFu8; 32]);
+                state.nonce_override = Some(0);
+            }
+            let call = node.call();
+            let err = node
+                .client
+                .sign_extrinsic(&call, &signer, 0, None)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("registered") || err.to_string().contains("descriptor"),
+                "unexpected error for unfunded non-Sudo rotating wallet: {err}"
+            );
         }
     }
 }

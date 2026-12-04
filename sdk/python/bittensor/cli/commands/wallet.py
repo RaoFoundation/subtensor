@@ -567,9 +567,6 @@ def create(
             creating=True,
         )
     )
-    prepared = _prepare_hashed_creation(
-        app_ctx, {"coldkey": coldkey_crypto, "hotkey": hotkey_crypto}, registration_payer
-    )
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(role: str, mnemonic: str) -> None:
@@ -591,6 +588,16 @@ def create(
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
+    on_curve_roles = {
+        role: pub.crypto_type
+        for role, pub in (("coldkey", wallet.coldkeypub), ("hotkey", wallet.hotkeypub))
+        if wallets.requires_upfront_registration(pub)
+    }
+    prepared = (
+        _prepare_hashed_creation(app_ctx, on_curve_roles, registration_payer)
+        if on_curve_roles
+        else None
+    )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
         "coldkey": app_ctx.wallet_name,
@@ -641,7 +648,6 @@ def new_coldkey(
     app_ctx: AppContext = ctx_of(ctx)
     confirm_wallet(app_ctx, help_text="Wallet to create the coldkey in.", must_exist=False)
     crypto = _resolve_crypto_type(app_ctx, crypto_type, account_type, creating=True)
-    prepared = _prepare_hashed_creation(app_ctx, {"coldkey": crypto}, registration_payer)
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(mnemonic: str) -> None:
@@ -661,6 +667,11 @@ def new_coldkey(
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
+    prepared = (
+        _prepare_hashed_creation(app_ctx, {"coldkey": crypto}, registration_payer)
+        if wallets.requires_upfront_registration(wallet.coldkeypub)
+        else None
+    )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
         "wallet": app_ctx.wallet_name,
@@ -705,9 +716,6 @@ def new_hotkey(
         hotkey_must_exist=False,
     )
     crypto = _resolve_crypto_type(app_ctx, crypto_type, account_type, creating=True)
-    prepared = _prepare_hashed_creation(
-        app_ctx, {"hotkey": crypto}, registration_payer, use_existing_coldkey=True
-    )
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(mnemonic: str) -> None:
@@ -722,6 +730,13 @@ def new_hotkey(
         overwrite=overwrite,
         crypto_type=crypto,
         on_mnemonic=_on_mnemonic,
+    )
+    prepared = (
+        _prepare_hashed_creation(
+            app_ctx, {"hotkey": crypto}, registration_payer, use_existing_coldkey=True
+        )
+        if wallets.requires_upfront_registration(wallet.hotkeypub)
+        else None
     )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
@@ -759,7 +774,11 @@ def register_wallet(
     wallet = app_ctx.wallet()
     roles = ("coldkey", "hotkey") if key == "both" else (key,)
     try:
-        crypto_types = {role: getattr(wallet, role + "pub").crypto_type for role in roles}
+        crypto_types = {
+            role: pub.crypto_type
+            for role in roles
+            if wallets.requires_upfront_registration(pub := getattr(wallet, role + "pub"))
+        }
     except (KeyfileError, ValueError, OSError) as error:
         _report_unlock_error(app_ctx, error)
     prepared = _prepare_hashed_creation(
@@ -767,7 +786,10 @@ def register_wallet(
     )
     result = _finish_hashed_creation(app_ctx, wallet, prepared)
     if result is None:
-        app_ctx.output.message("These standard keys do not require hashed-account registration.")
+        app_ctx.output.message(
+            "These keys do not require hashed-account registration "
+            "(standard and off-curve rotating keys do not require upfront registration)."
+        )
         return
     fields: dict[str, Any] = {"wallet": app_ctx.wallet_name}
     for role in result.roles:

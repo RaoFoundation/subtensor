@@ -547,3 +547,13 @@ class HashedAccounts:
     EvmAliases = Item('HashedAccounts', 'EvmAliases', 'AccountId32')
     MlDsaAccounts = Item('HashedAccounts', 'MlDsaAccounts', 'MlDsaAccountRecord')
     DerivedAuthorities = Item('HashedAccounts', 'DerivedAuthorities', 'DerivedAuthorityRecord')
+
+class PqConsensus:
+    UnifiedGrandpaActive = Item('PqConsensus', 'UnifiedGrandpaActive', 'bool')
+    AuraRecords = Item('PqConsensus', 'AuraRecords', 'AuthorityRecord')
+    GrandpaRecords = Item('PqConsensus', 'GrandpaRecords', 'AuthorityRecord')
+    GrandpaPkMerkleRoot = Item('PqConsensus', 'GrandpaPkMerkleRoot', '[u8; 32]')
+    PendingGrandpaEnactment = Item('PqConsensus', 'PendingGrandpaEnactment', 'PendingGrandpaEnactmentRecord')
+    ValidatorControllers = Item('PqConsensus', 'ValidatorControllers', 'AccountId32')
+    ReportedEquivocations = Item('PqConsensus', 'ReportedEquivocations', '()')
+    GrandpaHistoricalSets = Item('PqConsensus', 'GrandpaHistoricalSets', 'GrandpaAuthorityEntry')

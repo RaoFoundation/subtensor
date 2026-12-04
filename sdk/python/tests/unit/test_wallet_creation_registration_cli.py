@@ -1,4 +1,4 @@
-"""Hashed creation requires deposit consent before generating any wallet keys."""
+"""Off-curve rotating creation stays offline; on-curve wallet registration requires consent."""
 
 from __future__ import annotations
 
@@ -14,9 +14,10 @@ from bittensor.cli import context
 from bittensor.cli.commands import wallet as wallet_commands
 from bittensor.cli.main import app
 from bittensor.cli.output import Output
-from bittensor.sp_core import Keypair
+from bittensor.sp_core import CRYPTO_HASHED, Keypair, is_off_curve
 from bittensor.wallet import Wallet
 from tests.harness.fake_substrate import FakeSubstrate
+from tests.harness.receiving import off_curve_seed, on_curve_seed
 
 DEPOSIT = Balance.from_tao("0.73")
 FINALIZED_HASH = "0x" + "ab" * 32
@@ -37,6 +38,26 @@ def keyfiles(wallet):
 
 def snapshot(wallet):
     return {path: path.read_bytes() for path in keyfiles(wallet) if path.exists()}
+
+
+def create_on_curve_wallet(
+    path: Path,
+    *,
+    cold_crypto: int = CRYPTO_HASHED,
+    hot_crypto: int = CRYPTO_HASHED,
+    cold_off_curve: bool = False,
+    hot_off_curve: bool = False,
+) -> Wallet:
+    wallet = Wallet("created", path=str(path))
+    cold_seed = (
+        off_curve_seed(51, cold_crypto) if cold_off_curve else on_curve_seed(51, cold_crypto)
+    )
+    hot_seed = off_curve_seed(52, hot_crypto) if hot_off_curve else on_curve_seed(52, hot_crypto)
+    wallet.regenerate_coldkey(
+        seed=cold_seed, crypto_type=cold_crypto, use_password=False, overwrite=True, suppress=True
+    )
+    wallet.regenerate_hotkey(seed=hot_seed, crypto_type=hot_crypto, overwrite=True, suppress=True)
+    return wallet
 
 
 @pytest.fixture
@@ -142,7 +163,7 @@ def invoke(command="create", *extra, answer="y\n", global_options=(), payer="pay
 
 def forbid_generation(monkeypatch):
     def fail(*_args, **_kwargs):
-        pytest.fail("wallet keys must not be generated before deposit consent")
+        pytest.fail("wallet keys must not be generated during registration")
 
     monkeypatch.setattr(Wallet, "create_new_coldkey", fail)
     monkeypatch.setattr(Wallet, "create_new_hotkey", fail)
@@ -152,48 +173,95 @@ def forbid_generation(monkeypatch):
     "command,roles",
     [("create", ("coldkey", "hotkey")), ("new-coldkey", ("coldkey",)), ("new-hotkey", ("hotkey",))],
 )
-def test_yes_creates_then_registers_exact_roles_with_approved_live_deposit(
-    creation, command, roles
+def test_new_hashed_creation_generates_off_curve_keys_without_registration(
+    creation, monkeypatch, command, roles
 ):
-    result = invoke(command)
+    def no_client(*_args, **_kwargs):
+        pytest.fail("off-curve rotating key creation must not contact the chain")
+
+    monkeypatch.setattr(context, "Client", no_client)
+    result = invoke(command, payer=None)
     assert result.exit_code == 0, result.output
-    assert "0.73" in result.output
-    assert creation.payer.coldkeypub.ss58_address in "".join(result.output.split())
-    assert len(creation.registrations) == 1
-    wallet, options = creation.registrations[0]
-    assert options["roles"] == roles
-    assert options["payer"].ss58_address == creation.payer.coldkeypub.ss58_address
-    assert options["max_registration_deposit"] == DEPOSIT
-    assert creation.events[0] == ("quote", (wallets.CRYPTO_HASHED,) * len(roles))
-    assert creation.events[1] == ("unlock", "payer")
-    assert creation.events[2:-1] == [("mnemonic", role) for role in roles]
-    assert creation.events[-1] == ("register",)
+    assert not creation.registrations
+    creation.quote.assert_not_awaited()
+    wallet = creation.target
     for role in roles:
         public = getattr(wallet, role + "pub")
         private = getattr(wallet, role)
+        assert is_off_curve(public)
+        assert not wallets.requires_upfront_registration(public)
         recovered = Keypair.create_from_mnemonic(creation.mnemonics[role], private.crypto_type)
         assert public.ss58_address == private.ss58_address == recovered.ss58_address
-        prefix = role + "_" if command == "create" else ""
-        assert creation.details[-1][prefix + "registration"] == "registered"
-        assert creation.details[-1][prefix + "registration_block_hash"] == FINALIZED_HASH
     assert not creation.chain.submissions
 
 
 @pytest.mark.parametrize(
-    "extra,roles",
+    "key_option,roles",
+    [("both", ("coldkey", "hotkey")), ("coldkey", ("coldkey",)), ("hotkey", ("hotkey",))],
+)
+def test_yes_registers_exact_on_curve_roles_with_approved_live_deposit(
+    creation, monkeypatch, key_option, roles
+):
+    wallet = create_on_curve_wallet(creation.path)
+    forbid_generation(monkeypatch)
+    result = invoke("register", "--key", key_option)
+    assert result.exit_code == 0, result.output
+    assert "0.73" in result.output
+    assert creation.payer.coldkeypub.ss58_address in "".join(result.output.split())
+    assert len(creation.registrations) == 1
+    registered_wallet, options = creation.registrations[0]
+    assert options["roles"] == roles
+    assert options["payer"].ss58_address == creation.payer.coldkeypub.ss58_address
+    assert options["max_registration_deposit"] == DEPOSIT
+    assert creation.events == [
+        ("quote", (wallets.CRYPTO_HASHED,) * len(roles)),
+        ("unlock", "payer"),
+        ("register",),
+    ]
+    for role in roles:
+        public = getattr(registered_wallet, role + "pub")
+        assert public.ss58_address == getattr(wallet, role + "pub").ss58_address
+        assert creation.details[-1][role + "_registration"] == "registered"
+        assert creation.details[-1][role + "_registration_block_hash"] == FINALIZED_HASH
+    assert not creation.chain.submissions
+
+
+@pytest.mark.parametrize(
+    "cold_crypto,hot_crypto,cold_off_curve,hot_off_curve,roles",
     [
-        (("--hotkey-type", "standard"), ("coldkey",)),
-        (("--type", "standard", "--hotkey-type", "hashed"), ("hotkey",)),
+        (wallets.CRYPTO_HASHED, wallets.CRYPTO_SR25519, False, False, ("coldkey",)),
+        (wallets.CRYPTO_SR25519, wallets.CRYPTO_HASHED, False, False, ("hotkey",)),
+        (wallets.CRYPTO_HASHED, wallets.CRYPTO_HASHED, False, True, ("coldkey",)),
+        (wallets.CRYPTO_HASHED, wallets.CRYPTO_HASHED, True, False, ("hotkey",)),
     ],
 )
-def test_mixed_wallet_only_registers_the_rotating_key(creation, extra, roles):
-    result = invoke("create", *extra)
+def test_mixed_wallet_only_registers_the_on_curve_rotating_key(
+    creation, cold_crypto, hot_crypto, cold_off_curve, hot_off_curve, roles
+):
+    create_on_curve_wallet(
+        creation.path,
+        cold_crypto=cold_crypto,
+        hot_crypto=hot_crypto,
+        cold_off_curve=cold_off_curve,
+        hot_off_curve=hot_off_curve,
+    )
+    result = invoke("register", "--key", "both")
     assert result.exit_code == 0, result.output
     wallet, options = creation.registrations[0]
     assert options["roles"] == roles
     assert creation.events[0] == ("quote", (wallets.CRYPTO_HASHED,))
-    assert wallets.requires_registration(wallet.coldkeypub) is ("coldkey" in roles)
-    assert wallets.requires_registration(wallet.hotkeypub) is ("hotkey" in roles)
+    assert wallets.requires_upfront_registration(wallet.coldkeypub) is ("coldkey" in roles)
+    assert wallets.requires_upfront_registration(wallet.hotkeypub) is ("hotkey" in roles)
+
+
+def test_register_command_skips_off_curve_rotating_keys(creation, monkeypatch):
+    create_on_curve_wallet(creation.path, cold_off_curve=True, hot_off_curve=True)
+    forbid_generation(monkeypatch)
+    result = invoke("register", "--key", "both", payer=None)
+    assert result.exit_code == 0, result.output
+    assert "do not require" in result.output
+    creation.quote.assert_not_awaited()
+    assert not creation.registrations
 
 
 @pytest.mark.parametrize(
@@ -204,13 +272,13 @@ def test_mixed_wallet_only_registers_the_rotating_key(creation, extra, roles):
     ],
 )
 def test_cli_type_creates_wallet_and_public_descriptors(creation, hotkey_option, expected_hotkey):
-    result = invoke("create", *hotkey_option, global_options=("--yes",))
+    result = invoke("create", *hotkey_option, global_options=("--yes",), payer=None)
     assert result.exit_code == 0, result.output
     wallet = creation.target
     assert wallet.coldkeypub.crypto_type == wallets.CRYPTO_HASHED
+    assert is_off_curve(wallet.coldkeypub)
     assert wallet.hotkeypub.crypto_type == expected_hotkey
-    assert len(creation.registrations) == 1
-    assert creation.details[-1]["coldkey_registration"] == "registered"
+    assert not creation.registrations
     assert "tao_" in result.output
     assert wallet.coldkeypub.ss58_address in result.output
     assert result.output.index("tao_") < result.output.index(wallet.coldkeypub.ss58_address)
@@ -219,17 +287,15 @@ def test_cli_type_creates_wallet_and_public_descriptors(creation, hotkey_option,
     assert "explorers display the same account as SS58" in result.output
 
 
-@pytest.mark.parametrize("command", ["create", "new-coldkey", "new-hotkey"])
+@pytest.mark.parametrize("key_option", ["both", "coldkey", "hotkey"])
 @pytest.mark.parametrize("answer", ["n\n", "\n", ""])
-def test_decline_empty_and_eof_preserve_overwrite_targets_before_unlock_or_generation(
-    creation, monkeypatch, command, answer
+def test_decline_empty_and_eof_preserve_keys_before_unlock_or_submission(
+    creation, monkeypatch, key_option, answer
 ):
-    existing = wallets.create(
-        name="created", path=str(creation.path), use_password=False, on_mnemonic=lambda *_: None
-    )
+    existing = create_on_curve_wallet(creation.path)
     before = snapshot(existing)
     forbid_generation(monkeypatch)
-    result = invoke(command, "--overwrite", answer=answer, global_options=("--yes",))
+    result = invoke("register", "--key", key_option, answer=answer, global_options=("--yes",))
     assert result.exit_code != 0, result.output
     assert "Cancelled" in result.output
     assert snapshot(existing) == before
@@ -240,60 +306,68 @@ def test_decline_empty_and_eof_preserve_overwrite_targets_before_unlock_or_gener
 
 @pytest.mark.parametrize("mode", ["json", "noninteractive", "quiet"])
 def test_noninteractive_modes_cannot_bypass_specific_consent(creation, monkeypatch, mode):
+    existing = create_on_curve_wallet(creation.path)
+    before = snapshot(existing)
     forbid_generation(monkeypatch)
     extra = ("--yes",)
     if mode == "noninteractive":
         monkeypatch.setattr("typer.testing._NamedTextIOWrapper.isatty", lambda _: False)
     else:
         extra += ("--" + mode,)
-    result = invoke(global_options=extra)
+    result = invoke("register", global_options=extra)
     assert result.exit_code != 0, result.output
     assert "explicit y/n" in result.output
-    assert not snapshot(creation.target)
+    assert snapshot(existing) == before
     creation.quote.assert_not_awaited()
     assert not creation.registrations
 
 
-def test_disabled_chain_quote_stops_before_keys_or_unlock(creation, monkeypatch):
+def test_disabled_chain_quote_stops_before_unlock_or_submission(creation, monkeypatch):
+    existing = create_on_curve_wallet(creation.path)
+    before = snapshot(existing)
     creation.quote.side_effect = ValueError("account registration is not enabled on this chain")
     forbid_generation(monkeypatch)
-    result = invoke()
+    result = invoke("register")
     assert result.exit_code != 0, result.output
     assert "not enabled" in result.output
-    assert not snapshot(creation.target)
+    assert snapshot(existing) == before
     assert not creation.events
     assert not creation.registrations
 
 
-def test_dry_run_refuses_before_quote_unlock_or_key_generation(creation, monkeypatch):
+def test_dry_run_refuses_before_quote_or_unlock(creation, monkeypatch):
+    existing = create_on_curve_wallet(creation.path)
+    before = snapshot(existing)
     forbid_generation(monkeypatch)
-    result = invoke(global_options=("--dry-run", "--yes"))
+    result = invoke("register", global_options=("--dry-run", "--yes"))
     assert result.exit_code != 0, result.output
     assert "--dry-run is not supported" in result.output
     creation.quote.assert_not_awaited()
     assert not creation.events
-    assert not snapshot(creation.target)
+    assert snapshot(existing) == before
 
 
-def test_payer_identity_mismatch_prevents_key_generation_after_consent(creation, monkeypatch):
+def test_payer_identity_mismatch_prevents_registration_after_consent(creation, monkeypatch):
+    existing = create_on_curve_wallet(creation.path)
+    before = snapshot(existing)
     previous = snapshot(creation.payer)
     wrong_private = Keypair.create_from_seed(bytes([83]) * 32, wallets.CRYPTO_SR25519)
     monkeypatch.setattr(signing, "signing_keypair", lambda *_args, **_kwargs: wrong_private)
     forbid_generation(monkeypatch)
-    result = invoke()
+    result = invoke("register")
     assert result.exit_code != 0, result.output
     assert "does not match" in result.output
     assert snapshot(creation.payer) == previous
-    assert not snapshot(creation.target)
+    assert snapshot(existing) == before
     assert not creation.registrations
 
 
-def test_new_hotkey_can_use_its_existing_coldkey_as_payer(creation):
-    existing = wallets.new_coldkey(
-        name="created", path=str(creation.path), use_password=False, on_mnemonic=lambda *_: None
+def test_register_hotkey_can_use_its_existing_coldkey_as_payer(creation):
+    existing = create_on_curve_wallet(
+        creation.path, cold_crypto=wallets.CRYPTO_SR25519, hot_crypto=wallets.CRYPTO_HASHED
     )
     before = snapshot(existing)
-    result = invoke("new-hotkey", payer=None)
+    result = invoke("register", "--key", "hotkey", payer=None)
     assert result.exit_code == 0, result.output
     _, options = creation.registrations[0]
     assert options["payer"].ss58_address == existing.coldkeypub.ss58_address
@@ -316,31 +390,21 @@ def test_standard_and_fixed_pq_creation_remains_offline(creation, monkeypatch, s
     assert not creation.registrations
 
 
-def test_failed_registration_preserves_keys_and_phrases_and_retry_reuses_them(
-    creation, monkeypatch
-):
+def test_failed_registration_preserves_keys_and_retry_reuses_them(creation, monkeypatch):
+    existing = create_on_curve_wallet(creation.path)
+    saved = snapshot(existing)
     creation.error = ValueError("MEV Shield unavailable")
-    result = invoke()
+    forbid_generation(monkeypatch)
+    result = invoke("register", "--key", "both")
     assert result.exit_code != 0, result.output
     assert "key files are saved" in result.output
     assert "wallet register" in result.output
-    created = creation.registrations[0][0]
-    saved = snapshot(created)
-    assert len(saved) == 4
-    assert set(creation.mnemonics) == {"coldkey", "hotkey"}
-    output = " ".join(result.output.split())
-    for role, phrase in creation.mnemonics.items():
-        key = getattr(created, role)
-        assert phrase in output
-        assert (
-            Keypair.create_from_mnemonic(phrase, key.crypto_type).ss58_address == key.ss58_address
-        )
+    assert snapshot(existing) == saved
 
-    forbid_generation(monkeypatch)
     creation.error = None
     retried = invoke("register", "--key", "both")
     assert retried.exit_code == 0, retried.output
-    assert snapshot(created) == saved
+    assert snapshot(existing) == saved
     original, retried_wallet = (item[0] for item in creation.registrations)
     for role in ("coldkey", "hotkey"):
         assert (

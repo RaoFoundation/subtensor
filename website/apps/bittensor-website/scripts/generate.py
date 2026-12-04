@@ -219,6 +219,7 @@ REPO_ROOT = APP_DIR.parents[2]
 # chain error catalog) -> in-repo crate directory.
 PALLET_DIRS = {
     "HashedAccounts": "pallets/hashed-accounts",
+    "PqConsensus": "pallets/pq-consensus",
     "SubtensorModule": "pallets/subtensor",
     "AdminUtils": "pallets/admin-utils",
     "Commitments": "pallets/commitments",

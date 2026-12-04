@@ -133,6 +133,12 @@ subtensor-custom-rpc-runtime-api = { workspace = true, features = ["std"] }
 pallet-subtensor-swap-rpc = { workspace = true, features = ["std"] }
 pallet-subtensor-swap-runtime-api = { workspace = true, features = ["std"] }
 subtensor-macros.workspace = true
+subtensor-pq-consensus = { path = "../primitives/pq-consensus", features = ["std", "verify", "signing"] }
+codec = { workspace = true, features = ["derive", "std"] }
+bip39 = "2.2.0"
+parking_lot = "0.12.5"
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+zeroize = "1.8.2"
 
 # Optional global allocator (off by default). Archive nodes serving sustained RPC load show
 # unbounded anonymous-memory growth (~3-4 GB/h) that fits the glibc-malloc arena-fragmentation
