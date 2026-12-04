@@ -7,7 +7,10 @@ DESCRIPTIONS: dict[str, str] = {
         "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root "
         "sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still "
         "closes, pays interest, expires and settles. Longs have their own switch. "
-        "`btcli lending params` shows both switches."
+        "`btcli lending params` shows both switches. The error also comes in the block in "
+        "which root turned on the first switch of the pallet: the chain has no record of "
+        "the pool at the start of that block, which the checks of an open read. Retry in "
+        "the next block."
     ),
     "BuyLongingDisabled": (
         "`open_buy_long` was called while the `Lending.IsBuyLongingEnabled` switch is off. "
@@ -72,18 +75,19 @@ DESCRIPTIONS: dict[str, str] = {
         "set it from the quote and `--rate-tolerance`; retry, or pass a larger tolerance."
     ),
     "BelowMinNotional": (
-        "The position is too small. For a short, `q` times the pool's spot price, read "
-        "before the short's own sale, is below `min_notional` of "
-        "`Lending.LendingParamsStore`; the `quote_open_short` runtime API gives the size as "
-        "`notional`. For a long, `lifted_tao` is below `min_notional`. Open a larger "
-        "position."
+        "The position is too small. For a short, `q` times the pool's spot price at the "
+        "start of the block is below `min_notional` of `Lending.LendingParamsStore`; a buy "
+        "earlier in the same block does not raise that price. The `quote_open_short` "
+        "runtime API gives the size as `notional`, on the pool as it is when the quote "
+        "runs. For a long, `lifted_tao` is below `min_notional`. Open a larger position."
     ),
     "ShortInterestCapExceeded": (
         "The open would take the proceeds of the subnet's open shorts "
-        "(`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's live TAO "
-        "after the sale. The `market` runtime API gives the room left as `cap_room`, and "
-        "`btcli lending market --netuid N` shows it. Open a smaller short or wait for other "
-        "shorts to end."
+        "(`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's TAO at the "
+        "start of the block, less the proceeds of this short. A buy earlier in the same "
+        "block does not add room. The `market` runtime API gives the room left as "
+        "`cap_room`, and `btcli lending market --netuid N` shows it. Open a smaller short "
+        "or wait for other shorts to end."
     ),
     "LongInterestCapExceeded": (
         "The open would take the lifted TAO of the subnet's open longs "
@@ -95,7 +99,7 @@ DESCRIPTIONS: dict[str, str] = {
     "CoverageNotMet": (
         "The cover of the open is not met. For a short, the collateral plus the sale "
         "proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds "
-        "and `q` times the pool's spot price, read before the short's own sale; the "
+        "and `q` times the pool's spot price at the start of the block; the "
         "`quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, "
         "the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of "
         "the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that "

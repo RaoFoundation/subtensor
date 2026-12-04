@@ -31,7 +31,7 @@ A coldkey holds at most one long on a subnet. A plan's `preview` holds
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L691-L702) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L710-L721) |
 
 ## Parameters
 
@@ -83,7 +83,7 @@ result = sub.execute_tool("open_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_long` — [`pallets/lending/src/lib.rs#L693`](/code/pallets/lending/src/lib.rs#L691-L702):
+`Lending.open_long` — [`pallets/lending/src/lib.rs#L712`](/code/pallets/lending/src/lib.rs#L710-L721):
 
 ```rust
 #[pallet::call_index(2)]
@@ -100,6 +100,6 @@ pub fn open_long(
 }
 ```
 
-Delegates to [`do_open_long`](/code/pallets/lending/src/longs.rs#L556).
+Delegates to [`do_open_long`](/code/pallets/lending/src/longs.rs#L561).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

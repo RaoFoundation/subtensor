@@ -357,8 +357,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 534,
-          "url": "/code/pallets/lending/src/lib.rs#L534",
+          "line": 547,
+          "url": "/code/pallets/lending/src/lib.rs#L547",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -779,7 +779,7 @@
     },
     "BelowMinNotional": {
       "code": "invalid_argument",
-      "description": "The position is too small. For a short, `q` times the pool's spot price, read before the short's own sale, is below `min_notional` of `Lending.LendingParamsStore`; the `quote_open_short` runtime API gives the size as `notional`. For a long, `lifted_tao` is below `min_notional`. Open a larger position.",
+      "description": "The position is too small. For a short, `q` times the pool's spot price at the start of the block is below `min_notional` of `Lending.LendingParamsStore`; a buy earlier in the same block does not raise that price. The `quote_open_short` runtime API gives the size as `notional`, on the pool as it is when the quote runs. For a long, `lifted_tao` is below `min_notional`. Open a larger position.",
       "docs_url": "/docs/errors/chain/BelowMinNotional",
       "markdown_url": "/llms.mdx/docs/errors/chain/BelowMinNotional/content.md",
       "pallets": [
@@ -789,8 +789,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 540,
-          "url": "/code/pallets/lending/src/lib.rs#L540",
+          "line": 553,
+          "url": "/code/pallets/lending/src/lib.rs#L553",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -951,8 +951,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 576,
-          "url": "/code/pallets/lending/src/lib.rs#L576",
+          "line": 590,
+          "url": "/code/pallets/lending/src/lib.rs#L590",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -969,8 +969,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 572,
-          "url": "/code/pallets/lending/src/lib.rs#L572",
+          "line": 586,
+          "url": "/code/pallets/lending/src/lib.rs#L586",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1257,8 +1257,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 558,
-          "url": "/code/pallets/lending/src/lib.rs#L558",
+          "line": 572,
+          "url": "/code/pallets/lending/src/lib.rs#L572",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1769,7 +1769,7 @@
     },
     "CoverageNotMet": {
       "code": "insufficient_balance",
-      "description": "The cover of the open is not met. For a short, the collateral plus the sale proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price, read before the short's own sale; the `quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that makes the pool whole if the lifted TAO never comes back and all the subnet's alpha is sold into the pool, plus the alpha that pays the most interest the long can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the two sides as `lifted_alpha` and `required_alpha`: the open needs `collateral_alpha + lifted_alpha >= required_alpha`. `btcli lending short open` locks the least TAO the short quote needs, and `btcli lending borrow open --tao` locks the least alpha the long quote needs. The cover moves with the pool between the quote and the block of the open, so a move in that gap can still reject the open.",
+      "description": "The cover of the open is not met. For a short, the collateral plus the sale proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price at the start of the block; the `quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that makes the pool whole if the lifted TAO never comes back and all the subnet's alpha is sold into the pool, plus the alpha that pays the most interest the long can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the two sides as `lifted_alpha` and `required_alpha`: the open needs `collateral_alpha + lifted_alpha >= required_alpha`. `btcli lending short open` locks the least TAO the short quote needs, and `btcli lending borrow open --tao` locks the least alpha the long quote needs. The cover moves with the pool between the quote and the block of the open, so a move in that gap can still reject the open.",
       "docs_url": "/docs/errors/chain/CoverageNotMet",
       "markdown_url": "/llms.mdx/docs/errors/chain/CoverageNotMet/content.md",
       "pallets": [
@@ -1779,8 +1779,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 550,
-          "url": "/code/pallets/lending/src/lib.rs#L550",
+          "line": 564,
+          "url": "/code/pallets/lending/src/lib.rs#L564",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -2056,8 +2056,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 521,
-          "url": "/code/pallets/lending/src/lib.rs#L521",
+          "line": 534,
+          "url": "/code/pallets/lending/src/lib.rs#L534",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3072,8 +3072,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 553,
-          "url": "/code/pallets/lending/src/lib.rs#L553",
+          "line": 567,
+          "url": "/code/pallets/lending/src/lib.rs#L567",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3152,8 +3152,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 570,
-          "url": "/code/pallets/lending/src/lib.rs#L570",
+          "line": 584,
+          "url": "/code/pallets/lending/src/lib.rs#L584",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3206,8 +3206,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 532,
-          "url": "/code/pallets/lending/src/lib.rs#L532",
+          "line": 545,
+          "url": "/code/pallets/lending/src/lib.rs#L545",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3575,8 +3575,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 560,
-          "url": "/code/pallets/lending/src/lib.rs#L560",
+          "line": 574,
+          "url": "/code/pallets/lending/src/lib.rs#L574",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4178,8 +4178,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 567,
-          "url": "/code/pallets/lending/src/lib.rs#L567",
+          "line": 581,
+          "url": "/code/pallets/lending/src/lib.rs#L581",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4196,8 +4196,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 564,
-          "url": "/code/pallets/lending/src/lib.rs#L564",
+          "line": 578,
+          "url": "/code/pallets/lending/src/lib.rs#L578",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4815,8 +4815,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 530,
-          "url": "/code/pallets/lending/src/lib.rs#L530",
+          "line": 543,
+          "url": "/code/pallets/lending/src/lib.rs#L543",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5517,8 +5517,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 562,
-          "url": "/code/pallets/lending/src/lib.rs#L562",
+          "line": 576,
+          "url": "/code/pallets/lending/src/lib.rs#L576",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5661,8 +5661,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 526,
-          "url": "/code/pallets/lending/src/lib.rs#L526",
+          "line": 539,
+          "url": "/code/pallets/lending/src/lib.rs#L539",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6245,7 +6245,7 @@
     },
     "ShortInterestCapExceeded": {
       "code": "limit_exceeded",
-      "description": "The open would take the proceeds of the subnet's open shorts (`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's live TAO after the sale. The `market` runtime API gives the room left as `cap_room`, and `btcli lending market --netuid N` shows it. Open a smaller short or wait for other shorts to end.",
+      "description": "The open would take the proceeds of the subnet's open shorts (`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's TAO at the start of the block, less the proceeds of this short. A buy earlier in the same block does not add room. The `market` runtime API gives the room left as `cap_room`, and `btcli lending market --netuid N` shows it. Open a smaller short or wait for other shorts to end.",
       "docs_url": "/docs/errors/chain/ShortInterestCapExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/ShortInterestCapExceeded/content.md",
       "pallets": [
@@ -6255,15 +6255,15 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 543,
-          "url": "/code/pallets/lending/src/lib.rs#L543",
+          "line": 557,
+          "url": "/code/pallets/lending/src/lib.rs#L557",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
     "ShortingDisabled": {
       "code": "disabled",
-      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, pays interest, expires and settles. Longs have their own switch. `btcli lending params` shows both switches.",
+      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, pays interest, expires and settles. Longs have their own switch. `btcli lending params` shows both switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block, which the checks of an open read. Retry in the next block.",
       "docs_url": "/docs/errors/chain/ShortingDisabled",
       "markdown_url": "/llms.mdx/docs/errors/chain/ShortingDisabled/content.md",
       "pallets": [
@@ -6273,8 +6273,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 518,
-          "url": "/code/pallets/lending/src/lib.rs#L518",
+          "line": 531,
+          "url": "/code/pallets/lending/src/lib.rs#L531",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6300,8 +6300,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 537,
-          "url": "/code/pallets/lending/src/lib.rs#L537",
+          "line": 550,
+          "url": "/code/pallets/lending/src/lib.rs#L550",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6570,8 +6570,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 524,
-          "url": "/code/pallets/lending/src/lib.rs#L524",
+          "line": 537,
+          "url": "/code/pallets/lending/src/lib.rs#L537",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6966,8 +6966,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 528,
-          "url": "/code/pallets/lending/src/lib.rs#L528",
+          "line": 541,
+          "url": "/code/pallets/lending/src/lib.rs#L541",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]

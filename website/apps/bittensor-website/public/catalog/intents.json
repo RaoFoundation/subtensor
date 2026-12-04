@@ -869,9 +869,9 @@
         "pallet": "Lending",
         "call": "close_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 712,
-        "end_line": 715,
-        "url": "/code/pallets/lending/src/lib.rs#L708-L715",
+        "line": 731,
+        "end_line": 734,
+        "url": "/code/pallets/lending/src/lib.rs#L727-L734",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -915,9 +915,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 679,
-        "end_line": 686,
-        "url": "/code/pallets/lending/src/lib.rs#L677-L686",
+        "line": 698,
+        "end_line": 705,
+        "url": "/code/pallets/lending/src/lib.rs#L696-L705",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2881,9 +2881,9 @@
         "pallet": "Lending",
         "call": "open_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 693,
-        "end_line": 702,
-        "url": "/code/pallets/lending/src/lib.rs#L691-L702",
+        "line": 712,
+        "end_line": 721,
+        "url": "/code/pallets/lending/src/lib.rs#L710-L721",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2941,9 +2941,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 663,
-        "end_line": 672,
-        "url": "/code/pallets/lending/src/lib.rs#L661-L672",
+        "line": 682,
+        "end_line": 691,
+        "url": "/code/pallets/lending/src/lib.rs#L680-L691",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5046,9 +5046,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 740,
-        "end_line": 743,
-        "url": "/code/pallets/lending/src/lib.rs#L738-L743",
+        "line": 759,
+        "end_line": 762,
+        "url": "/code/pallets/lending/src/lib.rs#L757-L762",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5094,9 +5094,9 @@
         "pallet": "Lending",
         "call": "set_work_budgets",
         "path": "pallets/lending/src/lib.rs",
-        "line": 749,
-        "end_line": 752,
-        "url": "/code/pallets/lending/src/lib.rs#L747-L752",
+        "line": 768,
+        "end_line": 771,
+        "url": "/code/pallets/lending/src/lib.rs#L766-L771",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5146,9 +5146,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 769,
-        "end_line": 772,
-        "url": "/code/pallets/lending/src/lib.rs#L767-L772",
+        "line": 788,
+        "end_line": 791,
+        "url": "/code/pallets/lending/src/lib.rs#L786-L791",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5192,9 +5192,9 @@
         "pallet": "Lending",
         "call": "set_is_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 759,
-        "end_line": 764,
-        "url": "/code/pallets/lending/src/lib.rs#L757-L764",
+        "line": 778,
+        "end_line": 783,
+        "url": "/code/pallets/lending/src/lib.rs#L776-L783",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5638,9 +5638,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 732,
-        "end_line": 735,
-        "url": "/code/pallets/lending/src/lib.rs#L730-L735",
+        "line": 751,
+        "end_line": 754,
+        "url": "/code/pallets/lending/src/lib.rs#L749-L754",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5684,9 +5684,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 722,
-        "end_line": 727,
-        "url": "/code/pallets/lending/src/lib.rs#L720-L727",
+        "line": 741,
+        "end_line": 746,
+        "url": "/code/pallets/lending/src/lib.rs#L739-L746",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
