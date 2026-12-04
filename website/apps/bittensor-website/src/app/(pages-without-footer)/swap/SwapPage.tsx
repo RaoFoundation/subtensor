@@ -22,6 +22,7 @@ import {
   creditsOf,
   deposit,
   loadHolding,
+  ASSET_STABLE,
   findAnswer,
   loadTokens,
   orderStatus,
@@ -337,15 +338,16 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   }, [kind, mock]);
 
   const liveTrackingKey =
-    kind === 'live' && activeOrder && activeOrder.finishedAt === null && account
-      ? `${activeOrder.nonce}:${activeOrder.block}:${activeOrder.stays ?? ''}`
+    kind === 'live' && activeOrder && activeOrder.finishedAt === null
+      ? `${activeOrder.nonce}:${activeOrder.block}:${activeOrder.stays ?? ''}:${activeOrder.account}`
       : null;
 
   useEffect(() => {
-    if (!liveTrackingKey || !rails || !activeOrder || !account) return;
+    if (!liveTrackingKey || !rails || !activeOrder) return;
     const nonce = BigInt(activeOrder.nonce);
     const fromBlock = activeOrder.block;
     const stays = activeOrder.stays;
+    const orderOwner = activeOrder.account;
     let cancelled = false;
     const poll = async () => {
       try {
@@ -411,7 +413,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               },
             };
           });
-          updateOrder(account, String(nonce), {
+          updateOrder(orderOwner, String(nonce), {
             status: current.status,
             amountOut: current.amountOut.toString(),
             finishedAt,
@@ -455,17 +457,27 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           return;
         }
 
-        // Credited ≠ paid. Vault may only release part (or none); remainder sits in owed.
-        const remaining = await stableOwed(rails, account);
-        if (cancelled) return;
         const explorer = config.spoke.explorer;
         const creditLink = {
           hash: answer.hash,
           url: explorer ? `${explorer}/tx/${answer.hash}` : null,
-          label: answer.refund ? 'Refund credit on Base' : 'Credit on Base',
+          label:
+            answer.asset === ASSET_STABLE
+              ? answer.refund
+                ? 'Refund credit on Base'
+                : 'USDC credit on Base'
+              : answer.refund
+                ? 'Refund token mint on Base'
+                : 'Token mint on Base',
         };
 
-        if (remaining > ZERO) {
+        // Only USDC credits can leave vault debt. Token assets mint directly.
+        // Always check owed for the Credited recipient — never the currently connected wallet.
+        const remaining =
+          answer.asset === ASSET_STABLE ? await stableOwed(rails, answer.to) : ZERO;
+        if (cancelled) return;
+
+        if (answer.asset === ASSET_STABLE && remaining > ZERO) {
           setActiveOrder((prev) => {
             if (!prev || prev.nonce !== String(nonce)) return prev;
             return {
@@ -491,12 +503,12 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                 },
                 payoutTx: {
                   ...creditLink,
-                  label: `${creditLink.label} — ${formatAmount(remaining, STABLE_DECIMALS, 2)} USDC still claimable`,
+                  label: `${creditLink.label} to ${answer.to.slice(0, 6)}…${answer.to.slice(-4)} — ${formatAmount(remaining, STABLE_DECIMALS, 2)} USDC still claimable`,
                 },
               },
             };
           });
-          updateOrder(account, String(nonce), {
+          updateOrder(orderOwner, String(nonce), {
             status: current.status,
             amountOut: current.amountOut.toString(),
             finishedAt: null,
@@ -531,14 +543,15 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               },
               payoutTx: {
                 ...creditLink,
-                label: answer.refund
-                  ? 'Refund credit released (nothing left to claim)'
-                  : 'Payout credit released (nothing left to claim)',
+                label:
+                  answer.asset === ASSET_STABLE
+                    ? `${creditLink.label} to ${answer.to.slice(0, 6)}…${answer.to.slice(-4)} — nothing left to claim`
+                    : `${creditLink.label} to ${answer.to.slice(0, 6)}…${answer.to.slice(-4)}`,
               },
             },
           };
         });
-        updateOrder(account, String(nonce), {
+        updateOrder(orderOwner, String(nonce), {
           status: current.status,
           amountOut: current.amountOut.toString(),
           finishedAt,
@@ -554,9 +567,9 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
       cancelled = true;
       clearInterval(timer);
     };
-    // Track by nonce/block/stays only — step updates must not restart the poller.
+    // Track by nonce/block/stays/owner — step updates must not restart the poller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveTrackingKey, rails, account, refresh, config.spoke.explorer, config.signers.threshold]);
+  }, [liveTrackingKey, rails, refresh, config.spoke.explorer, config.signers.threshold]);
 
   // Invalidate an open review if the live wallet session drifts from the reviewed one.
   useEffect(() => {
@@ -1710,8 +1723,9 @@ function Minimum({
       {bad && <p className={styles.problem}>Not an amount.</p>}
       {tooMuch && (
         <p className={styles.note}>
-          That is more than Bittensor would deliver now. The order would refund exactly what you
-          paid.
+          That is more than Bittensor would deliver now. The hub would undo the trade and return
+          what you paid — once signers process it and Base delivers the credit. Any USDC the vault
+          cannot release yet stays claimable.
         </p>
       )}
     </>
@@ -1782,8 +1796,9 @@ function QuoteBox({
             <span className={styles.value}>updated {quoteAge}s ago</span>
           </p>
           <p className={styles.note}>
-            The protocol pays to carry the order. If the price moves past the minimum, you get back
-            exactly what you paid.
+            The protocol pays to carry the order. If the hub settles past your minimum, it undoes
+            the trade and returns what you paid — after signer quorum and delivery to Base. USDC
+            the vault cannot release yet stays claimable.
           </p>
         </div>
       );

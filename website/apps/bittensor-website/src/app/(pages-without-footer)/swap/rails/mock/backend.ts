@@ -594,6 +594,9 @@ export function createMockBackend(
         amount: order.amountOut ?? ZERO,
         refund: order.status === 'refunded',
         hash: order.proofs.payoutTx.hash,
+        to: order.account,
+        // Mock payouts are USDC credits (or refunds); token stays skip Base payout.
+        asset: 0,
       };
     },
     getActiveOrder: () => state.activeOrder,
