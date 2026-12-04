@@ -132,7 +132,7 @@ use pallet_evm::{
 
 // Drand
 impl pallet_drand::Config for Runtime {
-    type AuthorityId = pallet_drand::crypto::TestAuthId;
+    type AuthorityId = subtensor_runtime_common::Sr25519AppCrypto;
     type Verifier = pallet_drand::verifier::QuicknetVerifier;
     type UnsignedPriority = ConstU64<{ 1 << 20 }>;
     type HttpFetchTimeout = ConstU64<1_000>;
@@ -1207,6 +1207,16 @@ use crate::transaction_payment_wrapper::ChargeTransactionPaymentWrapper;
 use sp_runtime::BoundedVec;
 
 pub struct AuraPalletIntrf;
+impl pallet_pq_keys::Config for Runtime {
+    type MigrationProofVerifier = pallet_pq_keys::DisabledVerifier;
+    type FreezeOrigin = EnsureRoot<AccountId>;
+    type MaxPqPublicKeyLen = ConstU32<1952>;
+    type MaxMigrationProofLen = ConstU32<65536>;
+    type MigrationLongevity = ConstU64<16>;
+    type MigrationPriority = ConstU64<1000>;
+    type WeightInfo = ();
+}
+
 impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf {
     fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) {
         Aura::change_authorities(new);
@@ -1758,6 +1768,7 @@ construct_runtime!(
         AlphaAssets: pallet_alpha_assets = 31,
         LimitOrders: pallet_limit_orders = 32,
         HashedAccounts: pallet_hashed_accounts = 33,
+        PqKeys: pallet_pq_keys = 34,
     }
 );
 
@@ -1783,6 +1794,7 @@ pub type CustomTxExtension<const AUTHORIZED: bool = false> = (
     pallet_shield::CheckShieldedTxValidity<Runtime>,
     pallet_subtensor::SubtensorTransactionExtension<Runtime>,
     pallet_drand::drand_priority::DrandPriority<Runtime>,
+    pallet_pq_keys::CheckPqBinding<Runtime>,
 );
 pub type TxExtension<const AUTHORIZED: bool = false> = (
     SystemTxExtension,

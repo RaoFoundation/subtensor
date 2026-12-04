@@ -231,12 +231,41 @@ impl<'de> serde::Deserialize<'de> for UncheckedExtrinsic {
     }
 }
 
-pub struct CheckedExtrinsic(LegacyChecked);
+pub struct CheckedExtrinsic {
+    inner: LegacyChecked,
+    // Set only by the PQ signature-checking branch; not present in the wire format.
+    pq_signed: bool,
+}
 impl Checkable<ChainContext> for UncheckedExtrinsic {
     type Checked = CheckedExtrinsic;
     fn check(self, context: &ChainContext) -> Result<Self::Checked, TransactionValidityError> {
         let Self::Legacy(mut xt) = self;
         if let Preamble::Signed(address, signature, extension) = &mut xt.0.preamble {
+            if let Signature::PqMlDsa65 { signer, sig } = signature {
+                if matches!(address, Address::Id(account) if account == signer)
+                    && !xt.0.function.is_self_contained()
+                {
+                    let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
+                    if !crate::PqKeys::verify_account_signature(
+                        signer,
+                        pallet_pq_keys::PqScheme::MlDsa65,
+                        sig,
+                        &payload.encode(),
+                    ) {
+                        return Err(InvalidTransaction::BadProof.into());
+                    }
+                    return Ok(CheckedExtrinsic {
+                        inner: LegacyChecked {
+                            signed: fp_self_contained::CheckedSignature::GenericDelegated(
+                                ExtrinsicFormat::Signed(signer.clone(), extension.clone()),
+                            ),
+                            function: xt.0.function,
+                        },
+                        pq_signed: true,
+                    });
+                }
+                return Err(InvalidTransaction::BadProof.into());
+            }
             // Context is derived only from the signed address, never caller-supplied state.
             extension.1 = None;
             if let Address::Raw(bytes) = address {
@@ -327,15 +356,21 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                     }
                 }
                 extension.1 = Some(authorization);
-                return Ok(CheckedExtrinsic(LegacyChecked {
-                    signed: fp_self_contained::CheckedSignature::GenericDelegated(
-                        ExtrinsicFormat::Signed(account, extension.clone()),
-                    ),
-                    function: xt.0.function,
-                }));
+                return Ok(CheckedExtrinsic {
+                    inner: LegacyChecked {
+                        signed: fp_self_contained::CheckedSignature::GenericDelegated(
+                            ExtrinsicFormat::Signed(account, extension.clone()),
+                        ),
+                        function: xt.0.function,
+                    },
+                    pq_signed: false,
+                });
             }
         }
-        Ok(CheckedExtrinsic(xt.check(context)?))
+        Ok(CheckedExtrinsic {
+            inner: xt.check(context)?,
+            pq_signed: false,
+        })
     }
     #[cfg(feature = "try-runtime")]
     fn unchecked_into_checked_i_know_what_i_am_doing(
@@ -343,24 +378,29 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         context: &ChainContext,
     ) -> Result<Self::Checked, TransactionValidityError> {
         let Self::Legacy(xt) = &self;
-        if matches!(&xt.0.preamble, Preamble::Signed(Address::Raw(_), _, _)) {
+        if matches!(
+            &xt.0.preamble,
+            Preamble::Signed(Address::Raw(_), _, _)
+                | Preamble::Signed(_, Signature::PqMlDsa65 { .. }, _)
+        ) {
             return self.check(context);
         }
         let Self::Legacy(xt) = self;
-        Ok(CheckedExtrinsic(
-            xt.unchecked_into_checked_i_know_what_i_am_doing(context)?,
-        ))
+        Ok(CheckedExtrinsic {
+            inner: xt.unchecked_into_checked_i_know_what_i_am_doing(context)?,
+            pq_signed: false,
+        })
     }
 }
 impl GetDispatchInfo for CheckedExtrinsic {
     fn get_dispatch_info(&self) -> DispatchInfo {
-        let mut info = self.0.function.get_dispatch_info();
+        let mut info = self.inner.function.get_dispatch_info();
         if let fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(
             _,
             extension,
-        )) = &self.0.signed
+        )) = &self.inner.signed
         {
-            info.extension_weight = extension.weight(&self.0.function);
+            info.extension_weight = extension.weight(&self.inner.function);
         }
         info
     }
@@ -373,7 +413,9 @@ impl Applyable for CheckedExtrinsic {
         info: &DispatchInfoOf<RuntimeCall>,
         len: usize,
     ) -> TransactionValidity {
-        self.0.validate::<U>(source, info, len)
+        pallet_pq_keys::with_pq_authorization(self.pq_signed, || {
+            self.inner.validate::<U>(source, info, len)
+        })
     }
     fn apply<U: ValidateUnsigned<Call = RuntimeCall>>(
         self,
@@ -381,13 +423,16 @@ impl Applyable for CheckedExtrinsic {
         len: usize,
     ) -> sp_runtime::ApplyExtrinsicResultWithInfo<PostDispatchInfoOf<RuntimeCall>> {
         crate::hashed_auth::with_registration_extrinsic_length(len, || {
-            let authorized = matches!(&self.0.signed,
+            let pq_signed = self.pq_signed;
+            let authorized = matches!(&self.inner.signed,
                 fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
-            if !authorized {
-                return self.0.apply::<U>(info, len);
+            if !authorized && !pq_signed {
+                return self.inner.apply::<U>(info, len);
             }
             frame_support::storage::transactional::with_transaction_opaque_err(|| {
-                let result = self.0.apply::<U>(info, len);
+                let result = pallet_pq_keys::with_pq_authorization(pq_signed, || {
+                    self.inner.apply::<U>(info, len)
+                });
                 if result.is_ok() {
                     frame_support::storage::TransactionOutcome::Commit(result)
                 } else {
@@ -398,7 +443,7 @@ impl Applyable for CheckedExtrinsic {
         })
     }
     fn call(&self) -> &RuntimeCall {
-        &self.0.function
+        &self.inner.function
     }
 }
 

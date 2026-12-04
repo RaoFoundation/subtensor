@@ -1,0 +1,94 @@
+use crate::Config;
+use codec::{Decode, DecodeWithMemTracking, Encode};
+use frame_support::{
+    dispatch::{DispatchInfo, PostDispatchInfo},
+    pallet_prelude::*,
+    traits::IsSubType,
+    weights::Weight,
+};
+use scale_info::TypeInfo;
+use sp_runtime::{
+    traits::{
+        AsSystemOriginSigner, DispatchInfoOf, DispatchOriginOf, Dispatchable, Implication,
+        TransactionExtension, ValidateResult,
+    },
+    transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
+};
+
+// State checks belong here because `Verify` alone cannot distinguish a raw signature's origin.
+environmental::environmental!(pq_authorization: bool);
+
+/// Set only by runtime code after it has verified the bound PQ signature.
+pub fn with_pq_authorization<R>(mut authorized: bool, f: impl FnOnce() -> R) -> R {
+    pq_authorization::using(&mut authorized, f)
+}
+
+#[derive(Default, Encode, Decode, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]
+#[scale_info(skip_type_params(T))]
+pub struct CheckPqBinding<T: Config + Send + Sync + TypeInfo>(PhantomData<T>);
+
+impl<T: Config + Send + Sync + TypeInfo> sp_std::fmt::Debug for CheckPqBinding<T> {
+    fn fmt(&self, f: &mut sp_std::fmt::Formatter<'_>) -> sp_std::fmt::Result {
+        f.write_str("CheckPqBinding")
+    }
+}
+
+impl<T: Config + Send + Sync + TypeInfo> CheckPqBinding<T> {
+    pub fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<T: Config + Send + Sync + TypeInfo>
+    TransactionExtension<<T as frame_system::Config>::RuntimeCall> for CheckPqBinding<T>
+where
+    <T as frame_system::Config>::RuntimeCall:
+        Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo> + IsSubType<crate::Call<T>>,
+    <<T as frame_system::Config>::RuntimeCall as Dispatchable>::RuntimeOrigin:
+        AsSystemOriginSigner<T::AccountId>,
+{
+    const IDENTIFIER: &'static str = "CheckPqBinding";
+    type Implicit = ();
+    type Val = ();
+    type Pre = ();
+
+    fn weight(&self, _call: &<T as frame_system::Config>::RuntimeCall) -> Weight {
+        T::DbWeight::get().reads(2)
+    }
+
+    fn validate(
+        &self,
+        origin: DispatchOriginOf<<T as frame_system::Config>::RuntimeCall>,
+        _call: &<T as frame_system::Config>::RuntimeCall,
+        _info: &DispatchInfoOf<<T as frame_system::Config>::RuntimeCall>,
+        _len: usize,
+        _self_implicit: Self::Implicit,
+        _inherited_implication: &impl Implication,
+        _source: TransactionSource,
+    ) -> ValidateResult<Self::Val, <T as frame_system::Config>::RuntimeCall> {
+        let Some(account) = origin.as_system_origin_signer() else {
+            // Inherents, unsigned calls, and root governance are not EC authentication.
+            return Ok((Default::default(), (), origin));
+        };
+        if !pq_authorization::with(|authorized| *authorized).unwrap_or(false) {
+            if crate::EcFrozen::<T>::get() {
+                return Err(InvalidTransaction::Call.into());
+            }
+            if crate::PqKeyOf::<T>::contains_key(account) {
+                return Err(InvalidTransaction::BadSigner.into());
+            }
+        }
+        Ok((Default::default(), (), origin))
+    }
+
+    fn prepare(
+        self,
+        _val: Self::Val,
+        _origin: &DispatchOriginOf<<T as frame_system::Config>::RuntimeCall>,
+        _call: &<T as frame_system::Config>::RuntimeCall,
+        _info: &DispatchInfoOf<<T as frame_system::Config>::RuntimeCall>,
+        _len: usize,
+    ) -> Result<Self::Pre, TransactionValidityError> {
+        Ok(())
+    }
+}

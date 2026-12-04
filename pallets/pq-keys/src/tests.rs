@@ -1,0 +1,328 @@
+#![allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+
+use super::mock::*;
+use crate::*;
+use codec::Encode;
+use frame_support::{
+    assert_noop, assert_ok, dispatch::DispatchInfo, pallet_prelude::ValidateUnsigned,
+};
+use sp_runtime::{
+    AccountId32,
+    traits::{Dispatchable, TransactionExtension, TxBaseImplication},
+    transaction_validity::{InvalidTransaction, TransactionSource},
+};
+
+fn key(seed: u8) -> (Vec<u8>, [u8; 32]) {
+    let seed = [seed; 32];
+    (ml_dsa_65_public_from_seed(&seed).to_vec(), seed)
+}
+
+fn migration(account: AccountId32, public: Vec<u8>, proof: &[u8]) -> RuntimeCall {
+    RuntimeCall::PqKeys(Call::migrate_with_proof {
+        address: account,
+        scheme: PqScheme::MlDsa65,
+        pq_public: public.try_into().expect("bounded public key"),
+        proof: proof.to_vec().try_into().expect("bounded proof"),
+    })
+}
+
+fn extension_validate(
+    who: Option<AccountId32>,
+) -> Result<(), sp_runtime::transaction_validity::TransactionValidityError> {
+    let origin = who.map_or(RuntimeOrigin::none(), RuntimeOrigin::signed);
+    CheckPqBinding::<Test>::new()
+        .validate(
+            origin,
+            &RuntimeCall::System(frame_system::Call::remark { remark: vec![] }),
+            &DispatchInfo::default(),
+            0,
+            (),
+            &TxBaseImplication(()),
+            TransactionSource::External,
+        )
+        .map(|_| ())
+}
+
+#[test]
+fn proof_binds_and_emits_event() {
+    new_test_ext().execute_with(|| {
+        let who = account(1);
+        let (public, _) = key(1);
+        assert_ok!(PqKeys::migrate_with_proof(
+            RuntimeOrigin::none(),
+            who.clone(),
+            PqScheme::MlDsa65,
+            public.clone().try_into().unwrap(),
+            b"valid mock migration proof".to_vec().try_into().unwrap()
+        ));
+        assert_eq!(PqKeyOf::<Test>::get(&who).unwrap().public, public);
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqKeyBound {
+            account: who,
+            scheme: PqScheme::MlDsa65,
+        }));
+    });
+}
+
+#[test]
+fn invalid_public_key_and_bad_proof_are_rejected() {
+    new_test_ext().execute_with(|| {
+        let who = account(1);
+        let (public, _) = key(1);
+        assert_noop!(
+            PqKeys::migrate_with_proof(
+                RuntimeOrigin::none(),
+                who.clone(),
+                PqScheme::MlDsa65,
+                public.try_into().unwrap(),
+                b"bad".to_vec().try_into().unwrap()
+            ),
+            Error::<Test>::InvalidMigrationProof
+        );
+        // Every 1,952-byte string is a syntactically valid packed ML-DSA-65 public key:
+        // the 1,920-byte t1 vector has no unused bits. Only the length can be malformed.
+        assert!(valid_public_key(
+            PqScheme::MlDsa65,
+            &[u8::MAX; ML_DSA_65_PUBLIC_KEY_LEN]
+        ));
+        assert!(!valid_public_key(
+            PqScheme::MlDsa65,
+            &[u8::MAX; ML_DSA_65_PUBLIC_KEY_LEN - 1]
+        ));
+    });
+}
+
+#[test]
+fn migration_replay_is_rejected_at_dispatch_and_validation() {
+    new_test_ext().execute_with(|| {
+        let who = account(1);
+        let (public, _) = key(1);
+        let call = migration(who.clone(), public, b"valid mock migration proof");
+        assert_ok!(PqKeys::validate_unsigned(
+            TransactionSource::External,
+            match &call {
+                RuntimeCall::PqKeys(call) => call,
+                _ => unreachable!(),
+            }
+        ));
+        assert_ok!(call.clone().dispatch(RuntimeOrigin::none()));
+        assert_noop!(
+            call.clone().dispatch(RuntimeOrigin::none()),
+            Error::<Test>::AlreadyBound
+        );
+        let validity = PqKeys::validate_unsigned(
+            TransactionSource::External,
+            match &call {
+                RuntimeCall::PqKeys(call) => call,
+                _ => unreachable!(),
+            },
+        );
+        assert_eq!(validity.unwrap_err(), InvalidTransaction::Stale.into());
+    });
+}
+
+#[test]
+fn binding_and_freeze_reject_classical_origins() {
+    new_test_ext().execute_with(|| {
+        let who = account(1);
+        let (public, _) = key(1);
+        assert_ok!(extension_validate(Some(who.clone())));
+        PqKeyOf::<Test>::insert(
+            &who,
+            BoundPqKey {
+                scheme: PqScheme::MlDsa65,
+                public: public.try_into().unwrap(),
+            },
+        );
+        assert_noop!(
+            extension_validate(Some(who.clone())),
+            InvalidTransaction::BadSigner
+        );
+        assert_ok!(extension_validate(Some(account(2))));
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert_noop!(
+            extension_validate(Some(account(2))),
+            InvalidTransaction::Call
+        );
+        assert_ok!(extension_validate(None));
+        assert_ok!(with_pq_authorization(true, || {
+            extension_validate(Some(account(2)))
+        }));
+    });
+}
+
+#[test]
+fn unsigned_migration_and_other_inherents_survive_freeze() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert_ok!(extension_validate(None));
+        let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+        assert_ok!(CheckPqBinding::<Test>::new().validate(
+            RuntimeOrigin::none(),
+            &call,
+            &DispatchInfo::default(),
+            0,
+            (),
+            &TxBaseImplication(()),
+            TransactionSource::InBlock,
+        ));
+    });
+}
+
+#[test]
+fn real_pq_signature_verifies_only_bound_key() {
+    new_test_ext().execute_with(|| {
+        let who = account(1);
+        let (public, seed) = key(1);
+        let (other_public, other_seed) = key(2);
+        let signature =
+            sign_ml_dsa_65(&seed, b"payload", PQ_TRANSACTION_CONTEXT, &[1; 32]).unwrap();
+        let wrong_signature =
+            sign_ml_dsa_65(&other_seed, b"payload", PQ_TRANSACTION_CONTEXT, &[1; 32]).unwrap();
+        PqKeyOf::<Test>::insert(
+            &who,
+            BoundPqKey {
+                scheme: PqScheme::MlDsa65,
+                public: public.try_into().unwrap(),
+            },
+        );
+        assert!(PqKeys::verify_account_signature(
+            &who,
+            PqScheme::MlDsa65,
+            &signature,
+            b"payload"
+        ));
+        assert!(!PqKeys::verify_account_signature(
+            &who,
+            PqScheme::MlDsa65,
+            &signature,
+            b"wrong"
+        ));
+        assert!(!PqKeys::verify_account_signature(
+            &account(2),
+            PqScheme::MlDsa65,
+            &signature,
+            b"payload"
+        ));
+        assert!(!PqKeys::verify_account_signature(
+            &who,
+            PqScheme::MlDsa65,
+            &wrong_signature,
+            b"payload"
+        ));
+        PqKeyOf::<Test>::insert(
+            &who,
+            BoundPqKey {
+                scheme: PqScheme::MlDsa65,
+                public: other_public.try_into().unwrap(),
+            },
+        );
+        assert!(!PqKeys::verify_account_signature(
+            &who,
+            PqScheme::MlDsa65,
+            &signature,
+            b"payload"
+        ));
+        assert!(PqKeys::verify_account_signature(
+            &who,
+            PqScheme::MlDsa65,
+            &wrong_signature,
+            b"payload"
+        ));
+    });
+}
+
+#[test]
+fn fallback_binds_when_unfrozen_and_refuses_frozen() {
+    new_test_ext().execute_with(|| {
+        let who = account(1);
+        let (public, seed) = key(1);
+        let genesis = System::block_hash(0);
+        let payload = (genesis, &who, b"bittensor/pq-bind").encode();
+        let signature = sign_ml_dsa_65(&seed, &payload, PQ_TRANSACTION_CONTEXT, &[2; 32]).unwrap();
+        let bad_signature =
+            sign_ml_dsa_65(&seed, b"wrong payload", PQ_TRANSACTION_CONTEXT, &[2; 32]).unwrap();
+        assert_noop!(
+            PqKeys::bind_with_ec_signature(
+                RuntimeOrigin::signed(who.clone()),
+                PqScheme::MlDsa65,
+                public.clone().try_into().unwrap(),
+                bad_signature.to_vec().try_into().unwrap()
+            ),
+            Error::<Test>::InvalidPqSignature
+        );
+        assert_ok!(PqKeys::bind_with_ec_signature(
+            RuntimeOrigin::signed(who.clone()),
+            PqScheme::MlDsa65,
+            public.clone().try_into().unwrap(),
+            signature.to_vec().try_into().unwrap()
+        ));
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert_noop!(
+            PqKeys::bind_with_ec_signature(
+                RuntimeOrigin::signed(account(2)),
+                PqScheme::MlDsa65,
+                public.try_into().unwrap(),
+                signature.to_vec().try_into().unwrap()
+            ),
+            Error::<Test>::EcFrozen
+        );
+    });
+}
+
+#[test]
+fn freeze_is_root_only() {
+    new_test_ext().execute_with(|| {
+        assert_noop!(
+            PqKeys::set_ec_frozen(RuntimeOrigin::signed(account(1)), true),
+            sp_runtime::DispatchError::BadOrigin
+        );
+    });
+}
+
+#[test]
+fn disabled_verifier_fails_closed() {
+    assert!(!DisabledVerifier::verify(
+        &[1; 32],
+        PqScheme::MlDsa65,
+        &[2; 1952],
+        &[3; 32],
+        b"valid mock migration proof"
+    ));
+}
+
+#[test]
+fn deterministic_wallet_derivation_vector() {
+    let seed = derive_pq_seed_from_mnemonic(
+        "bottom drive obey lake curtain smoke basket hold race lonely fit walk",
+        "",
+    )
+    .unwrap();
+    assert_eq!(
+        seed,
+        hex_literal::hex!("39f15555c29b09c93b3ad3fec1b48423756a1761ec07ec3b11f04a2f694d8d8f")
+    );
+    assert_eq!(
+        seed,
+        derive_pq_seed_from_mnemonic(
+            "bottom drive obey lake curtain smoke basket hold race lonely fit walk",
+            ""
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn legacy_signature_indices_stay_unchanged() {
+    assert_eq!(
+        subtensor_runtime_common::SubtensorSignature::Ed25519(Default::default()).encode()[0],
+        0
+    );
+    assert_eq!(
+        subtensor_runtime_common::SubtensorSignature::Sr25519(Default::default()).encode()[0],
+        1
+    );
+    assert_eq!(
+        subtensor_runtime_common::SubtensorSignature::Ecdsa(Default::default()).encode()[0],
+        2
+    );
+}

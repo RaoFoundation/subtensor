@@ -1,0 +1,50 @@
+---
+title: BTCLI post-quantum wallet migration interface
+description: Prototype BTCLI workflow for deriving, binding, and using an ML-DSA-65 wallet linked to an existing Subtensor account.
+---
+
+# BTCLI migration interface (prototype only)
+
+```console
+btcli wallet migrate --wallet.name my_wallet --pq-wallet.name pq_wallet --type ml-dsa-65
+```
+
+1. Unlock `my_wallet` locally and recover its BIP-39 entropy and password. Never print or transmit either.
+2. Derive `xi = BLAKE2b-256(substrate_bip39_seed64 || b"bittensor/ml-dsa-65")`, generate ML-DSA-65 from that ξ and save the encrypted PQ wallet as `pq_wallet`. Confirm the displayed key fingerprint.
+3. Fetch the genesis hash and query `PqKeyOf[address]`; abort if a binding already exists. Build the proof for `(address, MlDsa65, pq_public, genesis_hash)` using the future prover. Today this step has no implementation and the chain uses `DisabledVerifier`.
+4. Submit `PqKeys.migrate_with_proof` unsigned. Re-read the binding and verify its exact public key before recording locally `pq_wallet controls address X`.
+5. For a raw-seed wallet, use `bind_with_ec_signature` instead while unfrozen; no mnemonic proof is possible.
+
+Future transfer behavior:
+
+```console
+btcli wallet transfer --wallet.name my_wallet    # classical signer: rejected after binding
+btcli wallet transfer --wallet.name pq_wallet    # PQ signer for the same AccountId: accepted
+```
+
+The PQ wallet needs a local address link; it is not a different on-chain account. It must sign the full call/extension/implicit payload with the specified ML-DSA context, encode signature variant 3, and carry the ordinary address. Do not infer authorization merely from a local wallet file: always check the chain binding.
+
+A repeated `--wallet.name my_wallet --wallet.name pq_wallet` is not a second wallet parameter. `argparse` normally keeps only the last occurrence of an optional argument (or appends strings with a custom action); it cannot infer which is the source and destination. A separate `--pq-wallet.name` destination namespace avoids ambiguity and prevents accidental migration of the wrong account.
+
+Sketch only; names below are illustrative and not a working SDK integration:
+
+```python
+def migrate(old_wallet, pq_name):
+    entropy, password = old_wallet.bip39_entropy_and_password()
+    seed64 = substrate_bip39.seed_from_entropy(entropy, password)
+    xi = blake2b(seed64 + b"bittensor/ml-dsa-65", digest_size=32).digest()
+    pq = MlDsa65Wallet.from_xi(xi).save_encrypted(pq_name)
+    genesis = node.genesis_hash()
+    assert node.query("PqKeys", "PqKeyOf", old_wallet.address) is None
+    proof = prover.prove_mnemonic(
+        witness=entropy,
+        public=(old_wallet.address, "MlDsa65", pq.public, genesis),
+    )
+    node.submit_unsigned("PqKeys", "migrate_with_proof", {
+        "address": old_wallet.address, "scheme": "MlDsa65",
+        "pq_public": pq.public, "proof": proof,
+    })
+    wait_until(lambda: node.binding(old_wallet.address).public == pq.public)
+    pq.save_address_link(old_wallet.address)
+    zeroize(entropy, seed64, xi)
+```

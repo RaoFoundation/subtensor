@@ -9,7 +9,7 @@ use runtime_common::prod_or_fast;
 use scale_info::TypeInfo;
 use serde::{Deserialize, Serialize};
 use sp_runtime::{
-    MultiSignature, Vec,
+    Vec,
     traits::{IdentifyAccount, Verify},
 };
 
@@ -18,6 +18,7 @@ use subtensor_macros::freeze_struct;
 
 pub use currency::*;
 pub use evm_context::*;
+pub use pq_signature::{Sr25519AppCrypto, SubtensorSignature};
 pub use proxy::*;
 pub use transaction_error::*;
 
@@ -25,6 +26,7 @@ use frame_support::weights::WeightMeter;
 
 mod currency;
 mod evm_context;
+mod pq_signature;
 mod proxy;
 mod transaction_error;
 
@@ -35,7 +37,7 @@ pub type Balance = TaoBalance;
 pub type BlockNumber = u32;
 
 /// Alias to 512-bit hash when used in the context of a transaction signature on the chain.
-pub type Signature = MultiSignature;
+pub type Signature = SubtensorSignature;
 
 /// Some way of identifying an account on the chain. We intentionally make it equivalent to the
 /// public key of our transaction signing scheme.

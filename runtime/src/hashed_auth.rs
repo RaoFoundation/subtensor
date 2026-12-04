@@ -177,7 +177,7 @@ impl From<TxExtension> for AccountTxExtension {
     }
 }
 fn authorized_extension(extension: TxExtension) -> TxExtension<true> {
-    let (system, (payment, sudo, shield, subtensor, drand), metadata) = extension;
+    let (system, (payment, sudo, shield, subtensor, drand, pq_binding), metadata) = extension;
     (
         system,
         (
@@ -186,6 +186,7 @@ fn authorized_extension(extension: TxExtension) -> TxExtension<true> {
             shield,
             subtensor,
             drand,
+            pq_binding,
         ),
         metadata,
     )
