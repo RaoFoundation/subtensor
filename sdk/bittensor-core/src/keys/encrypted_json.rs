@@ -5,15 +5,15 @@
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use base64::{engine::general_purpose, Engine as _};
+use ed25519_zebra::SigningKey;
 use schnorrkel::{PublicKey, SecretKey};
 use scrypt::{scrypt, Params as ScryptParams};
 use serde::Deserialize;
 use sodiumoxide::crypto::secretbox::{self, Key, Nonce};
-use sp_core::{ed25519, Pair as PairT};
 use zeroize::Zeroizing;
 
 use crate::error::CoreError;
-use crate::keys::{Keypair, KeypairInner, CRYPTO_SR25519, DEFAULT_SS58_FORMAT};
+use crate::keys::{ed25519_public, Keypair, KeypairInner, CRYPTO_SR25519, DEFAULT_SS58_FORMAT};
 
 const PKCS8_HEADER: &[u8] = &[48, 83, 2, 1, 1, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32];
 const PKCS8_DIVIDER: &[u8] = &[161, 35, 3, 33, 0];
@@ -168,14 +168,15 @@ pub fn create_from_encrypted_json(json_data: &str, passphrase: &str) -> Result<K
         Keypair::from_private_key(&secret_hex, CRYPTO_SR25519)
     } else if json_data.encoding.content.iter().any(|c| c == "ed25519") {
         let seed = &private_key[..32];
-        let pair = ed25519::Pair::from_seed_slice(seed).map_err(|error| {
-            value_err(format!("invalid ed25519 seed in encrypted JSON: {error:?}"))
-        })?;
-        if pair.public().0 != public_key {
+        let secret = Zeroizing::new(
+            SigningKey::try_from(seed)
+                .map_err(|_| value_err("invalid ed25519 seed in encrypted JSON"))?,
+        );
+        if ed25519_public(&secret) != public_key {
             return Err(value_err("ed25519 public key mismatch in encrypted JSON"));
         }
         Ok(Keypair::from_inner(
-            KeypairInner::Ed25519(pair),
+            KeypairInner::Ed25519(secret),
             DEFAULT_SS58_FORMAT,
         ))
     } else {
@@ -188,6 +189,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::keys::CRYPTO_ED25519;
     use sp_core::{ed25519, Pair as PairT};
 
     fn pkcs8_payload(secret: &[u8; SEC_LENGTH], public: &[u8; PUB_LENGTH]) -> Vec<u8> {
@@ -238,8 +240,7 @@ mod tests {
     #[test]
     fn ed25519_passphrase_import_roundtrip() {
         let uri = "//Alice";
-        let pair = ed25519::Pair::from_string(uri, None).expect("valid uri");
-        let expected = Keypair::from_inner(KeypairInner::Ed25519(pair), DEFAULT_SS58_FORMAT);
+        let expected = Keypair::from_uri(uri, CRYPTO_ED25519).expect("valid uri");
         let json = build_passphrase_ed25519_json(uri, "test-passphrase");
         let kp = create_from_encrypted_json(&json, "test-passphrase").expect("import");
         assert_eq!(kp.ss58_address(), expected.ss58_address());

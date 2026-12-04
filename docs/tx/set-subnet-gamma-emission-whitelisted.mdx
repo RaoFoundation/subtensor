@@ -12,7 +12,7 @@ its unconverted alpha to that subnet's pending miner emission.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | AdminUtils | [`AdminUtils.sudo_set_subnet_gamma_emission_whitelisted`](/code/pallets/admin-utils/src/lib.rs#L3074-L3098), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | AdminUtils | [`AdminUtils.sudo_set_subnet_gamma_emission_whitelisted`](/code/pallets/admin-utils/src/lib.rs#L3074-L3106), `Sudo.sudo` |
 
 ## Verify
 
@@ -73,12 +73,20 @@ result = sub.execute_tool("set_subnet_gamma_emission_whitelisted", {...}, wallet
 
 ## On-chain implementation
 
-`AdminUtils.sudo_set_subnet_gamma_emission_whitelisted` — [`pallets/admin-utils/src/lib.rs#L3077`](/code/pallets/admin-utils/src/lib.rs#L3074-L3098):
+`AdminUtils.sudo_set_subnet_gamma_emission_whitelisted` — [`pallets/admin-utils/src/lib.rs#L3085`](/code/pallets/admin-utils/src/lib.rs#L3074-L3106):
 
 ```rust
 #[pallet::call_index(121)]
-#[pallet::weight(<T as Config>::WeightInfo::sudo_set_subnet_gamma_emission_whitelisted()
-    .saturating_add(pallet_subtensor::Pallet::<T>::remove_gamma_emission_target_weight()))]
+#[pallet::weight({
+    let weight = <T as Config>::WeightInfo::sudo_set_subnet_gamma_emission_whitelisted();
+    if *whitelisted {
+        weight
+    } else {
+        weight.saturating_add(
+            pallet_subtensor::Pallet::<T>::remove_gamma_emission_target_weight(),
+        )
+    }
+})]
 pub fn sudo_set_subnet_gamma_emission_whitelisted(
     origin: OriginFor<T>,
     netuid: NetUid,

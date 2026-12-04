@@ -331,9 +331,88 @@ pub struct SubtensorTxFeeHandler<F, OU>(PhantomData<(F, OU)>);
 
 pub struct SubtensorEvmFeeHandler<F, OU>(PhantomData<(F, OU)>);
 
+/// Maximum number of raw `AlphaV2`/`Alpha` storage keys visited by
+/// unauthenticated stateless PQ pre-admission before deferring to
+/// authenticated fee validation.
+pub const MAX_ALPHA_PRE_ADMIT_SCAN: usize = 16;
+
+/// Outcome of the bounded unauthenticated alpha-fee pre-admission check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlphaPreAdmit {
+    /// Confirmed eligible single-subnet alpha position covers the exact fee.
+    Eligible,
+    /// Confirmed unable to pay the exact fee in alpha (reject before PQ verify).
+    Ineligible,
+    /// Lazy raw storage scan hit [`MAX_ALPHA_PRE_ADMIT_SCAN`] without proving
+    /// ineligibility; authenticate the signature first so full fee validation
+    /// runs only for authenticated signers and never blocks valid unstake calls.
+    Inconclusive,
+}
+
+enum AlphaFeeTarget<'a, AccountId> {
+    Single(&'a AccountId, NetUid),
+    AllForHotkey(&'a AccountId),
+}
+
 /// This implementation contains the list of calls that require paying transaction
 /// fees in Alpha
 impl<F, OU> SubtensorTxFeeHandler<F, OU> {
+    fn alpha_fee_target<T>(call: &CallOf<T>) -> Option<AlphaFeeTarget<'_, AccountIdOf<T>>>
+    where
+        T: frame_system::Config + pallet_subtensor::Config,
+        CallOf<T>: IsSubType<pallet_subtensor::Call<T>>,
+    {
+        match call.is_sub_type() {
+            Some(SubtensorCall::remove_stake { hotkey, netuid, .. })
+            | Some(SubtensorCall::remove_stake_limit { hotkey, netuid, .. })
+            | Some(SubtensorCall::remove_stake_full_limit { hotkey, netuid, .. })
+            | Some(SubtensorCall::recycle_alpha { hotkey, netuid, .. })
+            | Some(SubtensorCall::burn_alpha { hotkey, netuid, .. }) => {
+                Some(AlphaFeeTarget::Single(hotkey, *netuid))
+            }
+            Some(SubtensorCall::unstake_all { hotkey, .. })
+            | Some(SubtensorCall::unstake_all_alpha { hotkey, .. }) => {
+                Some(AlphaFeeTarget::AllForHotkey(hotkey))
+            }
+            Some(SubtensorCall::move_stake {
+                origin_hotkey,
+                origin_netuid,
+                ..
+            })
+            | Some(SubtensorCall::move_stake_limit {
+                origin_hotkey,
+                origin_netuid,
+                ..
+            })
+            | Some(SubtensorCall::transfer_stake_and_hotkey {
+                origin_hotkey,
+                origin_netuid,
+                ..
+            }) => Some(AlphaFeeTarget::Single(origin_hotkey, *origin_netuid)),
+            Some(SubtensorCall::transfer_stake {
+                hotkey,
+                origin_netuid,
+                ..
+            })
+            | Some(SubtensorCall::swap_stake {
+                hotkey,
+                origin_netuid,
+                ..
+            })
+            | Some(SubtensorCall::swap_stake_limit {
+                hotkey,
+                origin_netuid,
+                ..
+            }) => Some(AlphaFeeTarget::Single(hotkey, *origin_netuid)),
+            Some(SubtensorCall::swap_hotkey { hotkey, netuid, .. })
+            | Some(SubtensorCall::swap_hotkey_v2 { hotkey, netuid, .. }) => match netuid {
+                Some(netuid) => Some(AlphaFeeTarget::Single(hotkey, *netuid)),
+                None => Some(AlphaFeeTarget::AllForHotkey(hotkey)),
+            },
+            _ => None,
+        }
+    }
+
     /// Returns Vec<(hotkey, netuid)> if the given call should pay fees in Alpha instead of TAO.
     /// The vector represents all subnets where this hotkey has any alpha stake. Fees will be
     /// distributed evenly between subnets in case of multiple subnets.
@@ -343,108 +422,69 @@ impl<F, OU> SubtensorTxFeeHandler<F, OU> {
         CallOf<T>: IsSubType<pallet_subtensor::Call<T>>,
         OU: AlphaFeeHandler<T>,
     {
-        let mut alpha_vec: Vec<(AccountIdOf<T>, NetUid)> = Vec::new();
-
-        // Otherwise, switch to Alpha for the extrinsics that assume converting Alpha
-        // to TAO
-        // TODO: Populate the list
-        match call.is_sub_type() {
-            Some(SubtensorCall::remove_stake { hotkey, netuid, .. }) => {
-                alpha_vec.push((hotkey.clone(), *netuid))
+        match Self::alpha_fee_target::<T>(call) {
+            Some(AlphaFeeTarget::Single(hotkey, netuid)) => {
+                sp_std::vec![(hotkey.clone(), netuid)]
             }
-            Some(SubtensorCall::remove_stake_limit { hotkey, netuid, .. }) => {
-                alpha_vec.push((hotkey.clone(), *netuid))
-            }
-            Some(SubtensorCall::remove_stake_full_limit { hotkey, netuid, .. }) => {
-                alpha_vec.push((hotkey.clone(), *netuid))
-            }
-            Some(SubtensorCall::unstake_all { hotkey, .. }) => {
-                let netuids = OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey);
-                netuids
+            Some(AlphaFeeTarget::AllForHotkey(hotkey)) => {
+                OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey)
                     .into_iter()
-                    .for_each(|netuid| alpha_vec.push((hotkey.clone(), netuid)));
+                    .map(|netuid| (hotkey.clone(), netuid))
+                    .collect()
             }
-            Some(SubtensorCall::unstake_all_alpha { hotkey, .. }) => {
-                let netuids = OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey);
-                netuids
-                    .into_iter()
-                    .for_each(|netuid| alpha_vec.push((hotkey.clone(), netuid)));
-            }
-            Some(SubtensorCall::move_stake {
-                origin_hotkey,
-                destination_hotkey: _,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((origin_hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::move_stake_limit {
-                origin_hotkey,
-                destination_hotkey: _,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((origin_hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::transfer_stake {
-                destination_coldkey: _,
-                hotkey,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::transfer_stake_and_hotkey {
-                destination_coldkey: _,
-                origin_hotkey,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((origin_hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::swap_stake {
-                hotkey,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::swap_stake_limit {
-                hotkey,
-                origin_netuid,
-                ..
-            }) => alpha_vec.push((hotkey.clone(), *origin_netuid)),
-            Some(SubtensorCall::swap_hotkey {
-                hotkey,
-                new_hotkey: _,
-                netuid,
-            }) => match netuid {
-                Some(netuid) => alpha_vec.push((hotkey.clone(), *netuid)),
-                None => {
-                    let netuids = OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey);
-                    netuids
-                        .into_iter()
-                        .for_each(|netuid| alpha_vec.push((hotkey.clone(), netuid)));
-                }
-            },
-            Some(SubtensorCall::swap_hotkey_v2 {
-                hotkey,
-                new_hotkey: _,
-                netuid,
-                keep_stake: _,
-            }) => match netuid {
-                Some(netuid) => alpha_vec.push((hotkey.clone(), *netuid)),
-                None => {
-                    let netuids = OU::get_all_netuids_for_coldkey_and_hotkey(who, hotkey);
-                    netuids
-                        .into_iter()
-                        .for_each(|netuid| alpha_vec.push((hotkey.clone(), netuid)));
-                }
-            },
-            Some(SubtensorCall::recycle_alpha {
-                hotkey,
-                amount: _,
-                netuid,
-            }) => alpha_vec.push((hotkey.clone(), *netuid)),
-            Some(SubtensorCall::burn_alpha {
-                hotkey,
-                amount: _,
-                netuid,
-            }) => alpha_vec.push((hotkey.clone(), *netuid)),
-            _ => {}
+            None => Vec::new(),
         }
+    }
 
-        alpha_vec
+    /// Bounded, lazy pre-admission check verifying whether `who` holds enough
+    /// usable, unlocked alpha in the call's eligible single-subnet stake
+    /// position to cover `tao_amount`. Rejects accounts with no staking hotkeys
+    /// in O(1), caps raw `AlphaV2`/`Alpha` storage iteration at
+    /// [`MAX_ALPHA_PRE_ADMIT_SCAN`] entries without materializing either prefix,
+    /// and returns [`AlphaPreAdmit::Inconclusive`] if the cap is reached so
+    /// authenticated fee validation handles edge-case accounts without blocking
+    /// valid alpha-funded unstake calls.
+    pub fn can_pre_admit_alpha_fee<T>(
+        who: &AccountIdOf<T>,
+        call: &CallOf<T>,
+        tao_amount: TaoBalance,
+    ) -> AlphaPreAdmit
+    where
+        T: frame_system::Config + pallet_subtensor::Config,
+        CallOf<T>: IsSubType<pallet_subtensor::Call<T>>,
+        OU: AlphaFeeHandler<T>,
+    {
+        let Some(target) = Self::alpha_fee_target::<T>(call) else {
+            return AlphaPreAdmit::Ineligible;
+        };
+        if pallet_subtensor::StakingHotkeys::<T>::decode_len(who).unwrap_or(0) == 0 {
+            return AlphaPreAdmit::Ineligible;
+        }
+        let position = match target {
+            AlphaFeeTarget::Single(hotkey, netuid) => (hotkey.clone(), netuid),
+            AlphaFeeTarget::AllForHotkey(hotkey) => {
+                match pallet_subtensor::Pallet::<T>::find_unique_enabled_alpha_subnet_bounded(
+                    hotkey,
+                    who,
+                    MAX_ALPHA_PRE_ADMIT_SCAN,
+                ) {
+                    pallet_subtensor::staking::helpers::BoundedAlphaLookup::Unique(netuid) => {
+                        (hotkey.clone(), netuid)
+                    }
+                    pallet_subtensor::staking::helpers::BoundedAlphaLookup::NoneOrMultiple => {
+                        return AlphaPreAdmit::Ineligible;
+                    }
+                    pallet_subtensor::staking::helpers::BoundedAlphaLookup::ScanLimitExceeded => {
+                        return AlphaPreAdmit::Inconclusive;
+                    }
+                }
+            }
+        };
+        if OU::can_withdraw_in_alpha(who, &[position], tao_amount) {
+            AlphaPreAdmit::Eligible
+        } else {
+            AlphaPreAdmit::Ineligible
+        }
     }
 }
 

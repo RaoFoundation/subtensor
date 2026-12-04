@@ -844,7 +844,8 @@ pub mod pallet {
             T::PalletId::get().into_account_truncating()
         }
 
-        /// Transfer `fee_tao` from `signer` to `recipient`.
+        /// Transfer `fee_tao` from `signer` to `recipient`, allowing `signer`
+        /// to drain to zero (used for the pallet intermediary account).
         /// Returns an error if the transfer fails, causing the surrounding operation to revert.
         /// Does nothing when `fee_tao` is zero.
         fn forward_fee(
@@ -856,6 +857,20 @@ pub mod pallet {
                 return Ok(());
             }
             T::SwapInterface::transfer_tao(signer, recipient, fee_tao)
+        }
+
+        /// Transfer `fee_tao` from a maker `signer` to `recipient` while
+        /// preserving the maker account above ED so order execution cannot
+        /// silently reap the maker and wipe remaining `ApprovedOrders`.
+        fn forward_fee_keep_alive(
+            signer: &T::AccountId,
+            recipient: &T::AccountId,
+            fee_tao: TaoBalance,
+        ) -> DispatchResult {
+            if fee_tao.is_zero() {
+                return Ok(());
+            }
+            T::SwapInterface::transfer_tao_keep_alive(signer, recipient, fee_tao)
         }
 
         /// Verify the signature over the **raw** SCALE-encoded order — the original,
@@ -1343,8 +1358,8 @@ partial fills {partial}, signer {signer}{tail}",
                     true,
                 )?;
 
-                // Forward the fee TAO to the order's fee recipient.
-                Self::forward_fee(&order.signer, &order.fee_recipient, fee_tao)?;
+                // Forward the fee TAO to the order's fee recipient without reaping the maker.
+                Self::forward_fee_keep_alive(&order.signer, &order.fee_recipient, fee_tao)?;
                 (tao_after_fee.to_u64(), alpha_out.to_u64())
             } else {
                 // partial fill validations have passed, it is safe here to do this
@@ -1360,9 +1375,9 @@ partial fills {partial}, signer {signer}{tail}",
                     true,
                 )?;
 
-                // Deduct fee from TAO output and forward to the order's fee recipient.
+                // Deduct fee from TAO output and forward to the order's fee recipient without reaping the maker.
                 let fee_tao = TaoBalance::from(order.fee_rate.mul_floor(tao_out.to_u64()));
-                Self::forward_fee(&order.signer, &order.fee_recipient, fee_tao)?;
+                Self::forward_fee_keep_alive(&order.signer, &order.fee_recipient, fee_tao)?;
                 (alpha_in.to_u64(), tao_out.saturating_sub(fee_tao).to_u64())
             };
 
@@ -1674,7 +1689,11 @@ partial fills {partial}, signer {signer}{tail}",
             netuid: NetUid,
         ) -> DispatchResult {
             for e in buys.iter() {
-                T::SwapInterface::transfer_tao(&e.signer, pallet_acct, TaoBalance::from(e.gross))?;
+                T::SwapInterface::transfer_tao_keep_alive(
+                    &e.signer,
+                    pallet_acct,
+                    TaoBalance::from(e.gross),
+                )?;
             }
             for e in sells.iter() {
                 T::SwapInterface::transfer_staked_alpha(

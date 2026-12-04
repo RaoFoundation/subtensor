@@ -1737,4 +1737,52 @@ mod composable_accounts {
             );
         });
     }
+
+    #[test]
+    fn v1_checks_length_weight_and_registration_before_hashing_or_verifying() {
+        ext().execute_with(|| {
+            setup();
+            // Build a V1 extrinsic with a corrupted signature so signature verification
+            // would return `BadProof` if reached.
+            let mut bad_sig = signed(call(), 0, &pair(10));
+            let UncheckedExtrinsic::Legacy(ref mut legacy) = bad_sig;
+            let sp_runtime::generic::Preamble::Signed(_, sig, _) = &mut legacy.0.preamble else {
+                panic!("expected signed V1 extrinsic");
+            };
+            *sig = Signature::Sr25519(sr25519::Signature::from_raw([0xff; 64]));
+
+            // 1. Overweight authorization fails with ExhaustsResources BEFORE signature.verify (not BadProof).
+            hashed_auth::TestVerificationWeight::set(Weight::MAX);
+            assert_eq!(
+                bad_sig.clone().check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::ExhaustsResources.into())
+            );
+            hashed_auth::TestVerificationWeight::set(Weight::zero());
+
+            // 2. Oversized call exceeding BlockLength fails with ExhaustsResources BEFORE signing_hash.
+            let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
+                .max
+                .get(frame_support::dispatch::DispatchClass::Normal)
+                as usize;
+            let mut oversized = bad_sig.clone();
+            let UncheckedExtrinsic::Legacy(ref mut legacy) = oversized;
+            legacy.0.function = RuntimeCall::System(SystemCall::remark {
+                remark: vec![0u8; max_len],
+            });
+            assert_eq!(
+                oversized.check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::ExhaustsResources.into())
+            );
+
+            // 3. Disabled protocol fails with BadProof even on a validly signed V1 transaction.
+            let valid = signed(call(), 0, &pair(10));
+            pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+            assert_eq!(
+                valid.clone().check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::BadProof.into())
+            );
+            pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+            assert!(valid.check(&ChainContext::default()).is_ok());
+        });
+    }
 }

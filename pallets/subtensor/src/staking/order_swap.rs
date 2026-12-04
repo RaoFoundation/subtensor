@@ -105,6 +105,14 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
         Pallet::<T>::transfer_tao(from, to, amount)
     }
 
+    fn transfer_tao_keep_alive(
+        from: &T::AccountId,
+        to: &T::AccountId,
+        amount: TaoBalance,
+    ) -> DispatchResult {
+        Pallet::<T>::transfer_tao_keep_alive(from, to, amount)
+    }
+
     #[transactional]
     fn transfer_staked_alpha(
         from_coldkey: &T::AccountId,
