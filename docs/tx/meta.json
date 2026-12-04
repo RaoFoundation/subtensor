@@ -66,6 +66,7 @@
     "commit-weights",
     "decrease-take",
     "deposit-gamma",
+    "disassociate-hotkey",
     "dispute-coldkey-swap",
     "increase-take",
     "lock-stake",

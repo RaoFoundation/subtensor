@@ -296,26 +296,31 @@ impl<T: Config> Pallet<T> {
             // leftovers against zero stake under the retired key.
             Self::ensure_beta_basket_seed_idle()?;
             ensure!(
-                !BasketRate::<T>::contains_key(new_hotkey)
-                    && DeferredBasketRates::<T>::iter_prefix(new_hotkey).next().is_none()
-                    && DeferredBasketDebts::<T>::iter_prefix(new_hotkey).next().is_none()
-                    && DeferredBasketConversions::<T>::iter_prefix((new_hotkey,)).next().is_none()
-                    && !DeferredBasketCashRate::<T>::contains_key(new_hotkey)
-                    && !DeferredBasketCashReserve::<T>::contains_key(new_hotkey)
-                    && DeferredBasketCashClaimed::<T>::iter_prefix(new_hotkey).next().is_none()
-                    && BasketShares::<T>::get(new_hotkey) == 0
-                    && Self::get_stake_for_hotkey_on_subnet(new_hotkey, NetUid::ROOT).is_zero()
-                    // Legacy claim state (drained by `migrate_seed_beta_basket`) must also be
-                    // clean: a residual watermark would be seeded into the basket fund and
-                    // inflate the merged claim total (GHSA-2026-010).
-                    && RootClaimable::<T>::get(new_hotkey).is_empty()
-                    && RootClaimed::<T>::iter_prefix((NetUid::ROOT, new_hotkey))
-                        .next()
-                        .is_none(),
+                Self::hotkey_is_clean_on_root(new_hotkey),
                 Error::<T>::NewHotKeyNotCleanForRootSwap
             );
         }
         Ok(weight)
+    }
+
+    /// Whether `hotkey` holds no root stake, basket fund or claim state of its own.
+    pub(crate) fn hotkey_is_clean_on_root(hotkey: &T::AccountId) -> bool {
+        !BasketRate::<T>::contains_key(hotkey)
+            && DeferredBasketRates::<T>::iter_prefix(hotkey).next().is_none()
+            && DeferredBasketDebts::<T>::iter_prefix(hotkey).next().is_none()
+            && DeferredBasketConversions::<T>::iter_prefix((hotkey,)).next().is_none()
+            && !DeferredBasketCashRate::<T>::contains_key(hotkey)
+            && !DeferredBasketCashReserve::<T>::contains_key(hotkey)
+            && DeferredBasketCashClaimed::<T>::iter_prefix(hotkey).next().is_none()
+            && BasketShares::<T>::get(hotkey) == 0
+            && Self::get_stake_for_hotkey_on_subnet(hotkey, NetUid::ROOT).is_zero()
+            // Legacy claim state (drained by `migrate_seed_beta_basket`) must also be
+            // clean: a residual watermark would be seeded into the basket fund and
+            // inflate the merged claim total (GHSA-2026-010).
+            && RootClaimable::<T>::get(hotkey).is_empty()
+            && RootClaimed::<T>::iter_prefix((NetUid::ROOT, hotkey))
+                .next()
+                .is_none()
     }
 
     /// The stake scan and the transactional body of a hotkey swap, after

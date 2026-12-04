@@ -43,6 +43,7 @@ pub trait WeightInfo {
     fn deposit_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads(1)) }
     fn withdraw_gamma() -> Weight { Self::move_gamma() }
     fn transfer_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(10, 3)) }
+    fn disassociate_hotkey() -> Weight { Self::try_associate_hotkey().saturating_add(RocksDbWeight::get().reads_writes(34, 1)) }
 
 	fn feed_tao_usd_price() -> Weight;
 	fn mint_gamma() -> Weight;

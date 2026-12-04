@@ -275,6 +275,7 @@ INTENT_SAMPLES: dict[str, dict] = {
     "fund_evm_key": {"evm_address": "0x" + "11" * 20, "amount_tao": 1.0},
     "evm_withdraw": {"amount_tao": 1.0},
     "associate_hotkey": {"hotkey_ss58": BOB_HOT},
+    "disassociate_hotkey": {"hotkey_ss58": BOB_HOT},
     "associate_evm_key": {
         "netuid": 1,
         "evm_key": "0x" + "11" * 20,

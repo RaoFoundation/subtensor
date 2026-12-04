@@ -824,13 +824,14 @@ call_filter_group!(
     ]
 );
 
-// Rotating a subnet's owner key — an ownership-takeover vector, deliberately
-// kept out of the Owner proxy.
+// Rotating a subnet owner key or releasing a hotkey changes who can control it.
+// Only an unrestricted proxy may exercise those powers.
 call_filter_group!(
     OwnerKeyCalls,
-    [RuntimeCall::AdminUtils(
-        AdminUtilsCall::sudo_set_sn_owner_hotkey
-    ),]
+    [
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_sn_owner_hotkey),
+        RuntimeCall::SubtensorModule(SubtensorCall::disassociate_hotkey),
+    ]
 );
 
 // The oracle's TAO/USD price feed, which every gamma mint reads. Kept off every

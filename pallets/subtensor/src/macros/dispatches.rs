@@ -3459,5 +3459,16 @@ mod dispatches {
                 commit_reveal_version,
             )
         }
+
+        /// Releases a hotkey the signer owns so any coldkey can associate it. The reverse of
+        /// `try_associate_hotkey`, refused while anything still refers to the hotkey: stake, a
+        /// registration, children, take, a root fund or claim, an auto-stake route, swap lineage,
+        /// voting power, a lease payout, a gamma deposit, a service, collateral or a lock.
+        #[pallet::call_index(178)]
+        #[pallet::weight((Pallet::<T>::disassociate_hotkey_weight(), DispatchClass::Normal, Pays::Yes))]
+        pub fn disassociate_hotkey(origin: OriginFor<T>, hotkey: T::AccountId) -> DispatchResult {
+            let coldkey = ensure_signed(origin)?;
+            Self::do_disassociate_hotkey(&coldkey, &hotkey)
+        }
     }
 }
