@@ -676,6 +676,15 @@ impl<T: Config> Pallet<T> {
         PendingServerEmission::<T>::mutate(netuid, |total| {
             *total = total.saturating_add(returned);
         });
+        Self::store_subnet_emission_split(netuid, weights, shares);
+    }
+
+    /// Store a subnet's split and emit it.
+    fn store_subnet_emission_split(
+        netuid: NetUid,
+        weights: EmissionWeights,
+        shares: GammaEmission,
+    ) {
         SubnetEmissionWeights::<T>::insert(netuid, Self::emission_weights_to_vec(weights));
         if shares.is_empty() {
             SubnetGammaEmission::<T>::remove(netuid);
@@ -693,13 +702,17 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Take `target` off the gamma emission whitelist and out of every subnet's split: each
-    /// share joins that subnet's miner slot, and its unconverted alpha the pending miner emission.
+    /// share joins that subnet's miner slot, and its unconverted alpha and its part of the pending
+    /// gamma emission the pending miner emission.
     pub fn remove_gamma_emission_target(target: NetUid) {
         SubnetGammaEmissionWhitelisted::<T>::remove(target);
         let splits: Vec<(NetUid, GammaEmission)> = SubnetGammaEmission::<T>::iter()
             .filter(|(_, shares)| shares.iter().any(|(listed, _)| *listed == target))
             .collect();
         for (netuid, shares) in splits {
+            let total = shares
+                .iter()
+                .fold(0u64, |total, (_, share)| total.saturating_add(*share));
             let (removed, kept): (Vec<_>, Vec<_>) = shares
                 .into_iter()
                 .partition(|(listed, _)| *listed == target);
@@ -709,20 +722,30 @@ impl<T: Config> Pallet<T> {
                     .iter()
                     .fold(*miner, |miner, (_, share)| miner.saturating_add(*share));
             }
-            Self::set_subnet_emission_split(netuid, weights, GammaEmission::truncate_from(kept));
+            let pending = PendingGammaEmission::<T>::get(netuid).to_u64();
+            let accrued = removed.iter().fold(0u64, |accrued, (_, share)| {
+                accrued.saturating_add(Self::mul_div_u64(pending, *share, total))
+            });
+            PendingGammaEmission::<T>::insert(
+                netuid,
+                AlphaBalance::from(pending.saturating_sub(accrued)),
+            );
+            let returned = UnconvertedGammaEmission::<T>::take(netuid, target)
+                .saturating_add(AlphaBalance::from(accrued));
+            PendingServerEmission::<T>::mutate(netuid, |total| {
+                *total = total.saturating_add(returned);
+            });
+            Self::store_subnet_emission_split(netuid, weights, GammaEmission::truncate_from(kept));
         }
     }
 
-    /// Worst-case weight of [`Self::remove_gamma_emission_target`]: every subnet's split read,
-    /// allotted and rewritten. Only live subnets have splits.
+    /// Worst-case weight of [`Self::remove_gamma_emission_target`]: every subnet's split read
+    /// and rewritten. Only live subnets have splits.
     pub fn remove_gamma_emission_target_weight() -> Weight {
         let subnets = u64::from(TotalNetworks::<T>::get());
-        let shares = u64::from(MAX_GAMMA_SHARES);
         T::DbWeight::get().reads_writes(
-            subnets.saturating_mul(shares.saturating_add(6)),
-            subnets
-                .saturating_mul(shares.saturating_add(5))
-                .saturating_add(1),
+            subnets.saturating_mul(5),
+            subnets.saturating_mul(5).saturating_add(1),
         )
     }
 }
