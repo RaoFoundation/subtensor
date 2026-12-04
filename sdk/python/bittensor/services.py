@@ -513,11 +513,11 @@ class Service(ServiceDocument):
                 continue
             field = f"keys.{action}.operationId"
             name = _get(keys, action, "operationId")
-            if not isinstance(name, str) or not name:
+            label = _line(name) if isinstance(name, str) else ""
+            if not label:
                 problems[action] = f"{field} must be a nonempty string"
                 continue
             matches = [op for op in self.operations.values() if op._operation_id == name]
-            label = _line(name)
             skipped = [skip for skip in self.skipped if skip.id == label]
             if len(matches) + len(skipped) > 1:
                 reason = "matches multiple operations"
@@ -530,7 +530,7 @@ class Service(ServiceDocument):
             else:
                 found[action] = matches[0]
                 continue
-            problems[action] = f"{field} {label!r} {reason}"
+            problems[action] = _line(f"{field} {label!r} {reason}")
         return (found if "create" in found else {}), problems
 
     def operation(self, name: str) -> Operation:

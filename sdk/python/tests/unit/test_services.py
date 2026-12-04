@@ -2497,6 +2497,29 @@ class TestCli:
         assert reason in json.loads(invoke(*key, "revoke").stderr)["error"]
         assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
 
+    def test_key_declarations_print_as_plain_text(self, cli):
+        cookie = {"in": "cookie", "name": "c", "required": True, "schema": {"type": "string"}}
+        cli.pages[SPEC_URL]["paths"]["/unnamed-cookie"] = {"get": {"parameters": [cookie]}}
+        key = ("--json", "service", "key", "--netuid", "1")
+        show = ("service", "show", "--netuid", "1")
+        cli.pages[DOC_URL]["keys"] = {"create": {"operationId": " \x1b "}}
+        blank = "keys.create.operationId must be a nonempty string"
+        assert json.loads(invoke(*key).stderr)["error"] == blank
+
+        hidden = "issue\x1b[2J\u202e"
+        cli.pages[SPEC_URL]["paths"]["/issue"] = {"post": {"operationId": hidden}}
+        cli.pages[DOC_URL]["keys"] = {
+            "create": {"operationId": hidden},
+            "revoke": {"operationId": "typo\x1b[2J"},
+        }
+        listed = invoke(*key)
+        assert json.loads(listed.stdout) == {"create": "issue[2J"}
+        shown = json.loads(invoke("--json", *show).stdout)
+        assert shown["keys"] == {"create": "issue[2J"}
+        assert "\x1b" not in shown["key_errors"]["revoke"]
+        assert "\x1b" not in invoke(*show).stdout
+        assert "\x1b" not in invoke(*key, "revoke").stderr
+
     def test_key_help_uses_the_invoked_action_and_its_declared_inputs(self, cli):
         cli.pages[SPEC_URL]["paths"]["/issue"] = {"post": {"operationId": "issue"}}
         cli.pages[DOC_URL]["keys"] = {

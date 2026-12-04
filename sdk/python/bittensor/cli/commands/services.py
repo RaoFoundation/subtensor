@@ -261,12 +261,10 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
                     {"method": s.method, "path": s.path, "id": s.id, "reason": s.reason}
                     for s in service.skipped
                 ],
+                **({"key_errors": problems} if problems else {}),
+                **({"keys": {action: op.id for action, op in actions.items()}} if actions else {}),
             }
         )
-        if problems:
-            record["key_errors"] = problems
-        if actions:
-            record["keys"] = {action: op.id for action, op in actions.items()}
         record["pay"] = pay
         operations = service.operations.values()
         if schemas:
@@ -505,7 +503,9 @@ def call(
             if "create" in problems:
                 _usage(app_ctx, problems["create"])
             names = {action: op.id for action, op in actions.items()}
-            app_ctx.output.detail("API key operations", _shown(names), names, link_urls=False)
+            app_ctx.output.detail(
+                "API key operations", _shown(names), _plain(names), link_urls=False
+            )
             return
         if operation not in actions:
             message = f"{_line(service.name)} offers no signed key operation {_line(operation)!r}"
