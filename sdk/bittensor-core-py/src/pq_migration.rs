@@ -1,0 +1,156 @@
+//! Thin bindings for bound-address PQ migration wallets.
+
+use std::{fs, path::Path};
+
+use bittensor_core::{
+    keyfiles::{decrypt_keyfile_data, encrypt_keyfile_data},
+    keys::{self, PqMigrationKeypair},
+    signers::PqMigrationSigner,
+};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyModule};
+
+use crate::errors::to_py_err;
+
+fn address(bytes: &[u8]) -> PyResult<[u8; 32]> {
+    bytes
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("address must be 32 bytes"))
+}
+
+#[pyclass(name = "PqMigrationKeypair")]
+pub struct PqMigrationKeypairPy {
+    inner: PqMigrationKeypair,
+}
+
+#[pymethods]
+impl PqMigrationKeypairPy {
+    #[staticmethod]
+    fn from_mini_secret(mini_secret: &[u8]) -> PyResult<Self> {
+        let mini_secret: &[u8; 32] = mini_secret.try_into().map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err("mini secret must be exactly 32 bytes")
+        })?;
+        Ok(Self {
+            inner: PqMigrationKeypair::from_mini_secret(mini_secret).map_err(to_py_err)?,
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (mnemonic, password=None))]
+    fn from_mnemonic(mnemonic: &str, password: Option<&str>) -> PyResult<Self> {
+        Ok(Self {
+            inner: PqMigrationKeypair::from_mnemonic(mnemonic, password).map_err(to_py_err)?,
+        })
+    }
+
+    #[getter]
+    fn public_key<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.public_key())
+    }
+
+    fn signer(&self, bound_address: &[u8]) -> PyResult<PqMigrationSignerPy> {
+        let key =
+            PqMigrationKeypair::from_pq_seed(self.inner.pq_seed_bytes()).map_err(to_py_err)?;
+        Ok(PqMigrationSignerPy {
+            inner: PqMigrationSigner::new(key, address(bound_address)?),
+        })
+    }
+
+    fn save(&self, path: &str, password: &str, bound_address: &[u8]) -> PyResult<()> {
+        let plain =
+            keys::pq_keyfile_data(&self.inner, address(bound_address)?, 42).map_err(to_py_err)?;
+        let encrypted = encrypt_keyfile_data(&plain, password).map_err(to_py_err)?;
+        fs::write(Path::new(path), encrypted)
+            .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (path, password, bound_address=None))]
+    fn load<'py>(
+        py: Python<'py>,
+        path: &str,
+        password: &str,
+        bound_address: Option<&[u8]>,
+    ) -> PyResult<(Self, Bound<'py, PyBytes>)> {
+        let encrypted = fs::read(path)
+            .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
+        let plain = decrypt_keyfile_data(&encrypted, Some(password)).map_err(to_py_err)?;
+        let expected = bound_address.map(address).transpose()?;
+        let (inner, address) =
+            keys::pq_keypair_from_keyfile_data(&plain, expected).map_err(to_py_err)?;
+        Ok((Self { inner }, PyBytes::new(py, &address)))
+    }
+}
+
+#[pyclass(name = "PqMigrationSigner")]
+pub struct PqMigrationSignerPy {
+    inner: PqMigrationSigner,
+}
+
+#[pymethods]
+impl PqMigrationSignerPy {
+    #[staticmethod]
+    fn from_keyfile(path: &str, password: &str, bound_address: &[u8]) -> PyResult<Self> {
+        let encrypted = fs::read(path)
+            .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
+        let plain = decrypt_keyfile_data(&encrypted, Some(password)).map_err(to_py_err)?;
+        let bound_address = address(bound_address)?;
+        let (key, _) =
+            keys::pq_keypair_from_keyfile_data(&plain, Some(bound_address)).map_err(to_py_err)?;
+        Ok(Self {
+            inner: PqMigrationSigner::new(key, bound_address),
+        })
+    }
+
+    #[getter]
+    fn address<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.address())
+    }
+
+    #[getter]
+    fn public_key<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.public_key())
+    }
+
+    #[getter]
+    fn signature_version(&self) -> u8 {
+        keys::PQ_MIGRATION_SIGNATURE_VERSION
+    }
+
+    /// Return SCALE `PqMlDsa65 { signer, sig }` fields, without the enum variant.
+    fn sign<'py>(&self, py: Python<'py>, payload: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        use codec::Encode;
+        let signature = self.inner.sign(payload).map_err(to_py_err)?;
+        Ok(PyBytes::new(py, &signature.encode()))
+    }
+}
+
+#[cfg(feature = "pq-prover")]
+#[pyfunction]
+fn migrate_proof<'py>(
+    py: Python<'py>,
+    mini_secret: &[u8],
+    pq_public: &[u8],
+    genesis_hash: &[u8],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let mini_secret: &[u8; 32] = mini_secret.try_into().map_err(|_| {
+        pyo3::exceptions::PyValueError::new_err("mini secret must be exactly 32 bytes")
+    })?;
+    let genesis_hash = address(genesis_hash)?;
+    let receipt = py.allow_threads(|| {
+        bittensor_core::pq_prover::migrate_proof(mini_secret, pq_public, genesis_hash)
+    });
+    Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
+}
+
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PqMigrationKeypairPy>()?;
+    module.add_class::<PqMigrationSignerPy>()?;
+    module.add(
+        "PQ_MIGRATION_SIGNATURE_VERSION",
+        keys::PQ_MIGRATION_SIGNATURE_VERSION,
+    )?;
+    #[cfg(feature = "pq-prover")]
+    module.add_function(wrap_pyfunction!(migrate_proof, module)?)?;
+    Ok(())
+}

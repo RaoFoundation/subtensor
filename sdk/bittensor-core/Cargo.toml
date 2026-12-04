@@ -24,6 +24,7 @@ test = false
 ansible-vault = { version = "0.2.1", optional = true }
 base64 = "0.22.1"
 bip39 = { version = "2.0", default-features = false, features = ["std", "rand"] }
+blake2 = { version = "0.10.6", default-features = false }
 ed25519-zebra = { version = "4.0", default-features = false }
 fernet = { version = "=0.2.1", optional = true }
 # Not used directly: fernet needs openssl, and "vendored" makes openssl-sys
@@ -49,7 +50,11 @@ sodiumoxide = { version = "0.2", default-features = false, features = ["std"], o
 # build for wasm32; without std sp-core swaps in the pure-Rust k256. serde is
 # needed either way for the ss58 codec.
 sp-core = { workspace = true, features = ["full_crypto", "serde"] }
+substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = false }
 zeroize = "1"
+
+# Local RISC Zero migration proving. The guest remains an independent RISC-V
+# build; these host-only dependencies never enter the portable core.
 
 # timelock (absorbed from bittensor-drand). tle and w3f-bls inherit the
 # workspace pins (the ideal-lab5 rev and the vendored no-std fork in
@@ -134,3 +139,5 @@ workspace = true
 
 [dev-dependencies]
 bs58 = "0.5.1"
+pallet-pq-keys = { workspace = true, features = ["std", "derive", "risc0-verifier"] }
+subtensor-runtime-common = { workspace = true, features = ["std"] }

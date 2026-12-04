@@ -12,6 +12,7 @@ mod keys;
 #[cfg(feature = "ledger")]
 mod ledger;
 mod pow;
+mod pq_migration;
 mod runtime;
 mod timelock;
 mod values;
@@ -29,6 +30,7 @@ fn bittensor_core(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> 
     digest::register(module)?;
     keys::register(module)?;
     pow::register(module)?;
+    pq_migration::register(module)?;
     runtime::register(module)?;
     #[cfg(feature = "ledger")]
     ledger::register(module)?;

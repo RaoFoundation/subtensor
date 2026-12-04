@@ -7,3 +7,5 @@
 mod hid;
 #[cfg(feature = "ledger")]
 pub mod ledger;
+mod pq_migration;
+pub use pq_migration::PqMigrationSigner;

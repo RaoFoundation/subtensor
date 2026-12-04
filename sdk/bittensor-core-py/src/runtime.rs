@@ -539,6 +539,40 @@ impl PyRuntime {
         Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
     }
 
+    /// Full PQ transaction payload; unlike legacy signatures this is never
+    /// shortened with blake2_256, including payloads over 256 bytes.
+    #[pyo3(signature = (call_data, *, era, nonce, tip, tip_asset_id, genesis_hash, era_block_hash, metadata_hash=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn pq_signature_payload<'py>(
+        &self,
+        py: Python<'py>,
+        call_data: &[u8],
+        era: &Bound<'py, PyAny>,
+        nonce: u64,
+        tip: u128,
+        tip_asset_id: Option<u128>,
+        genesis_hash: &[u8],
+        era_block_hash: &[u8],
+        metadata_hash: Option<&[u8]>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let params = TxParams {
+            era: py_to_value(era)?,
+            nonce,
+            tip,
+            tip_asset_id,
+            genesis_hash: h256_arg("genesis_hash", genesis_hash)?,
+            era_block_hash: h256_arg("era_block_hash", era_block_hash)?,
+            metadata_hash: metadata_hash
+                .map(|value| h256_arg("metadata_hash", value))
+                .transpose()?,
+        };
+        let payload = self
+            .inner
+            .pq_signature_payload(call_data, &params)
+            .map_err(to_py_err)?;
+        Ok(PyBytes::new(py, &payload))
+    }
+
     /// Decode one raw extrinsic into its plain value dict.
     #[pyo3(signature = (data, strict=true))]
     fn decode_extrinsic(&self, py: Python<'_>, data: &[u8], strict: bool) -> PyResult<PyObject> {

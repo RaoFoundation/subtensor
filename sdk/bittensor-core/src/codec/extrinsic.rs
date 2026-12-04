@@ -236,7 +236,22 @@ impl Runtime {
         ))
     }
 
-    /// The exact bytes a signer signs for the given raw call. Payloads longer
+    /// PQ migration signatures always use the complete encoding, without the
+    /// legacy Substrate 256-byte shortening rule.
+    pub fn pq_signature_payload(
+        &self,
+        call_data: &[u8],
+        params: &TxParams,
+    ) -> Result<Vec<u8>, CoreError> {
+        let (extra, additional) = self.signature_payload_parts(params)?;
+        let mut data = call_data.to_vec();
+        data.extend_from_slice(&extra);
+        data.extend_from_slice(&additional);
+        Ok(data)
+    }
+
+    /// Assemble the full signed extrinsic; returns `(bytes, hash)`.
+    ///
     /// than 256 bytes are blake2b-256 hashed, per the Substrate convention.
     pub fn signature_payload(
         &self,
@@ -253,11 +268,27 @@ impl Runtime {
         Ok(data)
     }
 
+    /// Assemble a signed-v4 extrinsic carrying
+    /// `SubtensorSignature::PqMlDsa65 { signer, sig }`.
+    pub fn encode_pq_migration_extrinsic(
+        &self,
+        call_data: &[u8],
+        signature: &crate::keys::PqMigrationSignature,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        self.encode_signed_extrinsic(
+            call_data,
+            signature.signer,
+            &signature.sig,
+            crate::keys::PQ_MIGRATION_SIGNATURE_VERSION,
+            params,
+        )
+    }
+
     /// Assemble the full signed extrinsic; returns `(bytes, hash)`.
     ///
     /// The metadata-hash *mode* must match what the payload was signed with
-    /// (the digest itself is implied data and never travels in the
-    /// extrinsic — set `params.metadata_hash` accordingly).
+    /// (the digest itself is implied data and never travels in the extrinsic).
     pub fn encode_signed_extrinsic(
         &self,
         call_data: &[u8],
@@ -344,7 +375,11 @@ impl Runtime {
             )
         } else {
             (
-                Value::Bytes(public_key.to_vec()),
+                if signature_version == crate::keys::PQ_MIGRATION_SIGNATURE_VERSION {
+                    Value::record(vec![("Raw".into(), Value::Bytes(public_key.to_vec()))])
+                } else {
+                    Value::Bytes(public_key.to_vec())
+                },
                 signature,
                 signature_version,
             )
@@ -387,6 +422,10 @@ impl Runtime {
                     }
                 }
                 body.push(signature_version);
+                if signature_version == crate::keys::PQ_MIGRATION_SIGNATURE_VERSION {
+                    body.extend_from_slice(&public_key);
+                    crate::codec::encode::compact(signature.len() as u128, &mut body)?;
+                }
             }
         }
         body.extend_from_slice(signature);
@@ -741,6 +780,114 @@ pub(crate) mod hashed_tests {
             era_block_hash: [8; 32],
             metadata_hash: None,
         }
+    }
+
+    #[test]
+    fn pq_migration_v4_encodes_bound_signer_and_full_payload() {
+        let mut runtime = runtime(true);
+        let bytes32 = runtime
+            .types
+            .types
+            .iter()
+            .find_map(|ty| match &ty.ty.type_def {
+                TypeDef::Array(array) if array.len == 32 => Some(ty.id),
+                _ => None,
+            })
+            .unwrap();
+        let byte_sequence = runtime
+            .types
+            .types
+            .iter()
+            .find_map(|ty| match &ty.ty.type_def {
+                TypeDef::Sequence(sequence)
+                    if matches!(
+                        runtime.types.resolve(sequence.type_param.id),
+                        Some(element)
+                            if matches!(
+                                element.type_def,
+                                TypeDef::Primitive(scale_info::TypeDefPrimitive::U8)
+                            )
+                    ) =>
+                {
+                    Some(ty.id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let signature_id = runtime.extrinsic.signature_type.unwrap();
+        let mut signature = runtime.types.resolve(signature_id).unwrap().clone();
+        let TypeDef::Variant(variants) = &mut signature.type_def else {
+            panic!("signature enum");
+        };
+        let mut variant = variants.variants[0].clone();
+        variant.name = "PqMlDsa65".into();
+        variant.index = crate::keys::PQ_MIGRATION_SIGNATURE_VERSION;
+        variant.fields = vec![
+            scale_info::Field {
+                name: Some("signer".into()),
+                ty: bytes32.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("sig".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+        ];
+        variants.variants.push(variant);
+        let id = runtime.types.types.len() as u32;
+        runtime
+            .types
+            .types
+            .push(scale_info::PortableType { id, ty: signature });
+        runtime.extrinsic.signature_type = Some(id);
+
+        let call = runtime
+            .compose_call(
+                "System",
+                "remark",
+                &Value::record(vec![("remark".into(), Value::Bytes(vec![7; 300]))]),
+            )
+            .unwrap();
+        let params = params();
+        let payload = runtime.pq_signature_payload(&call, &params).unwrap();
+        assert!(payload.len() > 256);
+        assert_ne!(payload, runtime.signature_payload(&call, &params).unwrap());
+        let key = crate::keys::PqMigrationKeypair::from_mini_secret(&[5; 32]).unwrap();
+        let signed = key
+            .sign_for_address_with_randomness([9; 32], &payload, &[3; 32])
+            .unwrap();
+        let (encoded, _) = runtime
+            .encode_pq_migration_extrinsic(&call, &signed, &params)
+            .unwrap();
+        assert!(pallet_pq_keys::verify_pq_signature(
+            pallet_pq_keys::PqScheme::MlDsa65,
+            key.public_key(),
+            &signed.sig,
+            &payload,
+        ));
+        let mut body = Cursor::new(&encoded);
+        let _ = compact_u128(&mut body).unwrap();
+        assert_eq!(body.byte().unwrap(), 0x84);
+        assert_eq!(body.byte().unwrap(), 2); // MultiAddress::Raw
+        assert_eq!(compact_u128(&mut body).unwrap(), 32);
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            body.byte().unwrap(),
+            crate::keys::PQ_MIGRATION_SIGNATURE_VERSION
+        );
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            compact_u128(&mut body).unwrap(),
+            crate::keys::PQ_SIGNATURE_LEN as u128
+        );
+        assert_eq!(
+            body.take(crate::keys::PQ_SIGNATURE_LEN).unwrap(),
+            signed.sig
+        );
+        assert!(encoded.ends_with(&call));
     }
 
     #[test]

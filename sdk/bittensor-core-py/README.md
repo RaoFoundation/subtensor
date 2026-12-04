@@ -36,3 +36,18 @@ bindings only. Build a development wheel from the repo root:
 ```
 uvx maturin develop -m sdk/bittensor-core-py/Cargo.toml
 ```
+
+## PQ migration keys
+
+`PqMigrationKeypair.from_mnemonic(phrase, password=None)` and
+`from_mini_secret(bytes)` derive the runtime-compatible ML-DSA-65 key. `save`
+and `load` use the existing encrypted NaCl keyfile envelope; the file stores
+only the derived PQ seed, public key and original bound address. `signer(address)`
+returns a signer whose signature payload is the original `AccountId32` and whose
+wire signature version is 3. Use `Runtime.pq_signature_payload` for the complete
+unhashed `(call, extensions, implicit)` encoding.
+
+Local receipt generation is not part of ordinary wheels. Build with
+`--features pq-prover` after rebuilding the pinned guest under
+`tools/pq-migration-prover`; this exposes `migrate_proof(mini_secret, pq_public,
+genesis_hash)`. It uses local CPU proving only and performs no RPC or submission.
