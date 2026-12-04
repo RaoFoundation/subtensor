@@ -54,6 +54,54 @@ fn setup_mldsa<T: Config>() -> Result<
     Ok((sponsor, descriptor, account, seed))
 }
 
+fn setup_fixed_mldsa<T: Config>(
+    n: u32,
+) -> Result<
+    (
+        AccountId32,
+        subtensor_hashed::mldsa::SignerAddress,
+        alloc::vec::Vec<u8>,
+    ),
+    BenchmarkError,
+> {
+    use subtensor_hashed::mldsa;
+    for attempt in 0u32..256 {
+        let mut seed = [58; 32];
+        seed.get_mut(..4)
+            .ok_or(BenchmarkError::Stop("seed"))?
+            .copy_from_slice(&attempt.to_le_bytes());
+        let public = mldsa::public_key_from_seed(&seed).map_err(BenchmarkError::Stop)?;
+        let descriptor = mldsa::Descriptor {
+            version: mldsa::VERSION,
+            algorithm: mldsa::FIXED_ALGORITHM,
+            initial_commitment: mldsa::commitment(&public),
+        };
+        let id = mldsa::account_id(&descriptor);
+        if !mldsa::rejects_legacy_public_keys(&id) {
+            continue;
+        }
+        let account = AccountId32::new(id);
+        let sponsor: AccountId32 = whitelisted_caller();
+        T::OnRegister::setup_benchmark_mldsa(&account, &sponsor, &descriptor)?;
+        let payload = alloc::vec![0u8; n.saturating_add(4096) as usize];
+        let header = mldsa::Header {
+            account: id,
+            version: mldsa::VERSION,
+            algorithm: mldsa::FIXED_ALGORITHM,
+            generation: 0,
+            public_key: public,
+            next_commitment: descriptor.initial_commitment,
+        };
+        let proof = header
+            .sign(&seed, &payload, &[0; 32])
+            .map_err(BenchmarkError::Stop)?;
+        return Ok((account, proof, payload));
+    }
+    Err(BenchmarkError::Stop(
+        "safe fixed ML-DSA account search exhausted",
+    ))
+}
+
 fn setup_falcon<T: Config>(
     profile: u8,
     n: u32,
@@ -339,6 +387,56 @@ mod benchmarks {
             assert!(!proof.verify(&payload));
         }
         assert_eq!(MlDsaAccounts::<T>::get(account).unwrap().generation, 0);
+        Ok(())
+    }
+
+    #[benchmark]
+    fn authorize_fixed_mldsa65(n: Linear<0, 10485760>) -> Result<(), BenchmarkError> {
+        let (account, proof, implication) = setup_fixed_mldsa::<T>(n)?;
+        let encoded = proof.encode();
+        #[block]
+        {
+            let parsed = subtensor_hashed::mldsa::SignerAddress::from_bytes(&encoded).unwrap();
+            let header = parsed.header();
+            let ticket = Pallet::<T>::check_mldsa_authorization(
+                &account,
+                header.algorithm,
+                &header.public_key,
+                header.generation,
+                header.next_commitment,
+            )
+            .unwrap();
+            let proof = subtensor_hashed::mldsa::SignerAddress::from_bytes(&encoded).unwrap();
+            assert!(proof.verify(&implication.clone()));
+            Pallet::<T>::advance_mldsa(&ticket).unwrap();
+        }
+        assert!(!MlDsaAccounts::<T>::contains_key(account));
+        Ok(())
+    }
+
+    #[benchmark]
+    fn authorize_fixed_mldsa65_invalid(n: Linear<0, 10485760>) -> Result<(), BenchmarkError> {
+        let (account, mut proof, implication) = setup_fixed_mldsa::<T>(n)?;
+        // Change the challenge, preserving polynomial/hint bounds so rejection
+        // executes the full cryptographic verification path.
+        *proof.signature.first_mut().unwrap() ^= 1;
+        let encoded = proof.encode();
+        #[block]
+        {
+            let parsed = subtensor_hashed::mldsa::SignerAddress::from_bytes(&encoded).unwrap();
+            let header = parsed.header();
+            let _ticket = Pallet::<T>::check_mldsa_authorization(
+                &account,
+                header.algorithm,
+                &header.public_key,
+                header.generation,
+                header.next_commitment,
+            )
+            .unwrap();
+            let proof = subtensor_hashed::mldsa::SignerAddress::from_bytes(&encoded).unwrap();
+            assert!(!proof.verify(&implication.clone()));
+        }
+        assert!(!MlDsaAccounts::<T>::contains_key(account));
         Ok(())
     }
 
