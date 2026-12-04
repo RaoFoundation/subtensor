@@ -1136,11 +1136,7 @@ partial fills {partial}, signer {signer}{tail}",
                     Error::<T>::RelayerMissMatch
                 );
             }
-            // Resolve after cheap deterministic checks so a bad order still
-            // reports its precise reason, and so v1 never pays for a storage read.
-            let (amount, provider) = Self::resolve_amount(order, now_ms)?;
-
-            if let Some(partial_fill) = partial_fill {
+            if partial_fill.is_some() {
                 ensure!(
                     !order.amount.is_linked(),
                     Error::<T>::PartialFillNotSupportedForLinkedAmount
@@ -1157,6 +1153,12 @@ partial fills {partial}, signer {signer}{tail}",
                     order.partial_fills_enabled,
                     Error::<T>::PartialFillsNotEnabled
                 );
+            }
+            // Resolve after cheap deterministic checks so a bad order still
+            // reports its precise reason, and so v1 never pays for a storage read.
+            let (amount, provider) = Self::resolve_amount(order, now_ms)?;
+
+            if let Some(partial_fill) = partial_fill {
                 let max_fill =
                     if let Some(OrderStatus::PartiallyFilled(already_filled)) = order_status {
                         amount.saturating_sub(already_filled)
@@ -1205,7 +1207,13 @@ partial fills {partial}, signer {signer}{tail}",
             );
             ensure!(now_ms <= record.expires_at, Error::<T>::LinkedOutputExpired);
 
-            let amount = pct.mul_floor(record.total);
+            let mut amount = pct.mul_floor(record.total);
+            if order.order_type.is_buy() {
+                // Keep-alive maker debits must leave the existential deposit intact;
+                // cap linked buys so a 100% buy-back from a zero-TAO account succeeds.
+                amount =
+                    amount.min(T::SwapInterface::keep_alive_tao_balance(&order.signer).to_u64());
+            }
             ensure!(amount > 0, Error::<T>::LinkedAmountResolvedToZero);
 
             Ok((amount, Some(provider)))

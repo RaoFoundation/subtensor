@@ -267,10 +267,10 @@ fn ensure_within_block_length(
     u32::try_from(encoded_len).map_err(|_| InvalidTransaction::ExhaustsResources.into())
 }
 
-/// Cheap state-backed pre-admission for registrationless fixed-key PQ signers.
-/// Rejects unfunded, stale, and unbacked fee-free spam before running pure-Wasm
+/// Cheap state-backed pre-admission for post-quantum signers.
+/// Filters unfunded, stale, and unbacked fee-free spam before running
 /// curve decompression (`is_valid_stateless`) or ML-DSA/Falcon verification.
-fn pre_admit_stateless_pq(
+fn pre_admit_pq(
     account: &AccountId,
     call: &RuntimeCall,
     extension: &TxExtension,
@@ -303,6 +303,15 @@ fn pre_admit_stateless_pq(
         return Err(InvalidTransaction::BadSigner.into());
     }
     if info.pays_fee == Pays::Yes {
+        // Mirror `CheckNonce::validate`: a paid transaction from a signer with
+        // neither providers, sufficients, nor `StakingHotkeys` fails `CheckNonce`
+        // with `Payment` even when a proxy real account or coldkey pays the fee.
+        if account_info.providers.is_zero()
+            && account_info.sufficients.is_zero()
+            && pallet_subtensor::StakingHotkeys::<Runtime>::decode_len(account).unwrap_or(0) == 0
+        {
+            return Err(InvalidTransaction::Payment.into());
+        }
         let (fee_payer, tip) = extension.1.0.pre_admit_fee_payer_and_tip(account, call);
         // Mirror `UncheckedExtrinsic::get_dispatch_info()` +
         // `AccountTxExtension::weight()` + `ChargeTransactionPaymentWrapper::validate`
@@ -333,11 +342,6 @@ fn pre_admit_stateless_pq(
             {
                 return Err(InvalidTransaction::Payment.into());
             }
-        } else if fee_payer == *account
-            && !has_provider_backing
-            && pallet_subtensor::StakingHotkeys::<Runtime>::decode_len(account).unwrap_or(0) == 0
-        {
-            return Err(InvalidTransaction::Payment.into());
         }
     } else if !has_provider_backing {
         // Apply call-specific fee-free guards whenever the signer lacks an
@@ -423,7 +427,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             if header.generation != 0 {
                                 return Err(InvalidTransaction::BadProof.into());
                             }
-                            pre_admit_stateless_pq(
+                            pre_admit_pq(
                                 &account,
                                 &xt.0.function,
                                 &extension.0,
@@ -440,6 +444,16 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             header.next_commitment,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
+                        if !is_fixed {
+                            pre_admit_pq(
+                                &account,
+                                &xt.0.function,
+                                &extension.0,
+                                &info,
+                                encoded_len,
+                                auth_weight,
+                            )?;
+                        }
                         let address = subtensor_hashed::falcon::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
@@ -471,7 +485,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             if header.generation != 0 {
                                 return Err(InvalidTransaction::BadProof.into());
                             }
-                            pre_admit_stateless_pq(
+                            pre_admit_pq(
                                 &account,
                                 &xt.0.function,
                                 &extension.0,
@@ -488,6 +502,16 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             header.next_commitment,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
+                        if !is_fixed {
+                            pre_admit_pq(
+                                &account,
+                                &xt.0.function,
+                                &extension.0,
+                                &info,
+                                encoded_len,
+                                auth_weight,
+                            )?;
+                        }
                         let address = subtensor_hashed::mldsa::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);

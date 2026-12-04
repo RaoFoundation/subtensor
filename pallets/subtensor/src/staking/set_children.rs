@@ -642,9 +642,17 @@ impl<T: Config> Pallet<T> {
         PendingChildKeys::<T>::iter_prefix(netuid).for_each(
             |(hotkey, (children, cool_down_block))| {
                 if (cool_down_block < current_block) || !start_call_occured {
-                    // The stake gate checked at scheduling must still hold when the relation
-                    // goes live; stake moved off the parent during the cooldown voids it.
-                    if children.is_empty()
+                    let scheduled_at =
+                        TransactionType::SetChildren.last_block_on_subnet::<T>(&hotkey, netuid);
+                    let any_child_disassociated = children.iter().any(|(_, child)| {
+                        HotkeyDisassociatedAt::<T>::get(child)
+                            .is_some_and(|released_at| released_at >= scheduled_at)
+                    });
+                    if any_child_disassociated {
+                        log::debug!(
+                            "Dropping pending children of {hotkey:?} on {netuid:?}: a pending child was disassociated after scheduling"
+                        );
+                    } else if children.is_empty()
                         || Self::hotkey_meets_childkey_threshold(&hotkey, netuid)
                     {
                         Self::persist_pending_chidren_ok(netuid, &hotkey, &children);

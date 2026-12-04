@@ -1561,3 +1561,89 @@ fn readable_payload_for_a_linked_order_is_hashed() {
         );
     });
 }
+
+#[test]
+fn linked_full_buyback_preserves_existential_deposit_and_sell_fee_keep_alive() {
+    for batched in [false, true] {
+        new_test_ext().execute_with(|| {
+            MockTime::set(1_000_000);
+            MockSwap::set_price(1.0);
+            MockSwap::set_sell_tao_return(1_000);
+            MockSwap::set_buy_alpha_return(500);
+            MockSwap::set_alpha_balance(alice(), bob(), netuid(), 1_000);
+            MockSwap::set_tao_balance(alice(), 0);
+            MockSwap::set_existential_deposit(500);
+
+            let provider = make_signed_v2_order(
+                AccountKeyring::Alice,
+                bob(),
+                netuid(),
+                OrderType::TakeProfit,
+                OrderAmount::Fixed(500),
+                0,
+                true,
+            );
+            let provider_id = order_id(&provider.order);
+
+            let consumer = make_signed_v2_order(
+                AccountKeyring::Alice,
+                bob(),
+                NetUid::from(2u16),
+                OrderType::LimitBuy,
+                OrderAmount::LinkedPercentage {
+                    provider: provider_id,
+                    pct: Perbill::one(),
+                },
+                u64::MAX,
+                false,
+            );
+
+            if batched {
+                let pallet_acct: AccountId = LimitOrdersPalletId::get().into_account_truncating();
+                MockSwap::set_tao_balance(pallet_acct, 10_000);
+                assert_ok!(LimitOrders::execute_orders(
+                    RuntimeOrigin::signed(charlie()),
+                    bounded(vec![provider]),
+                    true,
+                ));
+                assert_ok!(LimitOrders::execute_batched_orders(
+                    RuntimeOrigin::signed(charlie()),
+                    NetUid::from(2u16),
+                    bounded(vec![consumer]),
+                ));
+                assert_eq!(MockSwap::tao_balance(&alice()), 500);
+                assert_eq!(swap_buys(), vec![500]);
+            } else {
+                assert_ok!(LimitOrders::execute_orders(
+                    RuntimeOrigin::signed(charlie()),
+                    bounded(vec![provider, consumer]),
+                    true,
+                ));
+                assert_eq!(MockSwap::tao_balance(&alice()), 500);
+                assert_eq!(swap_buys(), vec![500]);
+            }
+        });
+    }
+
+    // Sell-fee keep-alive: a fee that would drop the seller below ED is rejected.
+    new_test_ext().execute_with(|| {
+        MockTime::set(1_000_000);
+        MockSwap::set_price(1.0);
+        MockSwap::set_sell_tao_return(500);
+        MockSwap::set_alpha_balance(alice(), bob(), netuid(), 1_000);
+        MockSwap::set_tao_balance(alice(), 0);
+        MockSwap::set_existential_deposit(500);
+
+        let mut sell = v2_base(OrderType::TakeProfit, OrderAmount::Fixed(500));
+        sell.fee_rate = Perbill::from_percent(10);
+        let signed = sign_v2(AccountKeyring::Alice, sell);
+        assert_noop!(
+            LimitOrders::execute_orders(
+                RuntimeOrigin::signed(charlie()),
+                bounded(vec![signed]),
+                true
+            ),
+            sp_runtime::DispatchError::Other("InsufficientTaoBalance")
+        );
+    });
+}

@@ -86,7 +86,9 @@ impl<T: Config> Pallet<T> {
                 if Uids::<T>::get(netuid, owner) == Some(pending.uid) {
                     MechWeightDelegate::<T>::remove((index, owner));
                     MechWeightDelegateTargets::<T>::remove((netuid, owner, mecid));
-                    if let Some(delegate) = pending_delegate {
+                    if let Some(delegate) = pending_delegate
+                        && Self::ensure_hotkey_owner_policy(&delegate, owner).is_ok()
+                    {
                         MechWeightDelegate::<T>::insert((index, owner), delegate);
                         MechWeightDelegateTargets::<T>::insert((netuid, owner, mecid), ());
                     }
@@ -256,7 +258,9 @@ impl<T: Config> Pallet<T> {
                     let index = Self::get_mechanism_storage_index(netuid, mecid);
                     let source_owns_uid =
                         purge_current && Uids::<T>::get(netuid, &hotkey) == Some(pending.uid);
-                    if let Some(delegate) = pending.delegate {
+                    if let Some(delegate) = pending.delegate
+                        && Self::ensure_hotkey_owner_policy(&delegate, &pending.destination).is_ok()
+                    {
                         MechWeightDelegate::<T>::insert((index, &pending.destination), delegate);
                         MechWeightDelegateTargets::<T>::insert(
                             (netuid, &pending.destination, mecid),
@@ -411,7 +415,10 @@ impl<T: Config> Pallet<T> {
             let index = Self::get_mechanism_storage_index(netuid, mecid);
             let destination = pending.destination;
             let destination_valid = Uids::<T>::get(netuid, &destination) == Some(pending.uid);
-            if destination_valid && let Some(delegate) = pending.delegate {
+            if destination_valid
+                && let Some(delegate) = pending.delegate
+                && Self::ensure_hotkey_owner_policy(&delegate, &destination).is_ok()
+            {
                 MechWeightDelegate::<T>::insert((index, &destination), delegate);
                 MechWeightDelegateTargets::<T>::insert((netuid, &destination, mecid), ());
             }

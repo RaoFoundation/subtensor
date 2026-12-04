@@ -413,14 +413,18 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
 
 pub struct OnHashedRegistered;
 
-/// Every preexisting mechanism weight delegate must satisfy the incoming
-/// security floor, just like proxy delegates and hotkey owners.
+/// Every preexisting mechanism weight delegate (including on dissolving subnets
+/// and queued hotkey-swap delegate moves targeting `account`) must satisfy the
+/// incoming security floor, just like proxy delegates and hotkey owners.
 fn ensure_mech_weight_delegates_satisfy(
     account: &AccountId,
     floor: pallet_hashed_accounts::SecurityFloor,
     error: DispatchError,
 ) -> DispatchResult {
-    for netuid in pallet_subtensor::Pallet::<Runtime>::get_all_subnet_netuids() {
+    for netuid in pallet_subtensor::Pallet::<Runtime>::get_all_subnet_netuids()
+        .into_iter()
+        .chain(pallet_subtensor::DissolveCleanupQueue::<Runtime>::get())
+    {
         for mecid in pallet_subtensor::MechWeightDelegateTargets::<Runtime>::iter_key_prefix((
             netuid, account,
         )) {
@@ -428,6 +432,21 @@ fn ensure_mech_weight_delegates_satisfy(
                 pallet_subtensor::Pallet::<Runtime>::get_mechanism_storage_index(netuid, mecid);
             if let Some(delegate) =
                 pallet_subtensor::MechWeightDelegate::<Runtime>::get((index, account))
+            {
+                ensure!(
+                    crate::HashedAccounts::authority_meets(&delegate, floor),
+                    error
+                );
+            }
+        }
+        for (source, mecid) in
+            pallet_subtensor::MechWeightDelegateMoveOrigins::<Runtime>::iter_key_prefix((
+                netuid, account,
+            ))
+        {
+            if let Some(pending) = pallet_subtensor::MechWeightDelegateMoveQueue::<Runtime>::get((
+                netuid, &source, mecid,
+            )) && let Some(delegate) = pending.delegate
             {
                 ensure!(
                     crate::HashedAccounts::authority_meets(&delegate, floor),

@@ -2497,6 +2497,55 @@ class TestCli:
         assert reason in json.loads(invoke(*key, "revoke").stderr)["error"]
         assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
 
+    def test_incomplete_discovery_rejects_key_operations(self, cli, monkeypatch):
+        second_spec_url = "https://svc.example/api/openapi-keys.json"
+        cli.pages[SPEC_URL]["paths"]["/keys"] = {"post": {"operationId": "issueKey"}}
+        cli.pages[second_spec_url] = spec(
+            paths={"/keys-alt": {"post": {"operationId": "issueKey"}}}
+        )
+        cli.pages[DOC_URL]["services"] = [
+            {"type": "openapi", "endpoint": SPEC_URL},
+            {"type": "openapi", "endpoint": second_spec_url},
+        ]
+        cli.pages[DOC_URL]["keys"] = {
+            "create": {"operationId": "issueKey"},
+            "list": {"operationId": "listJobs"},
+        }
+        key = ("--json", "service", "key", "--netuid", "1")
+        show = ("--json", "service", "show", "--netuid", "1")
+
+        # Both specs available: duplicate operationId is rejected as ambiguous.
+        ambiguous = invoke(*key)
+        assert ambiguous.exit_code == 2
+        assert "matches multiple operations" in json.loads(ambiguous.stderr)["error"]
+
+        # Second spec unavailable (HTTP 503): incomplete discovery must fail closed
+        # instead of silently enabling the surviving endpoint.
+        cli.pages[second_spec_url] = Response(503, {}, b"unavailable")
+        unavailable = invoke(*key)
+        assert unavailable.exit_code == 2
+        assert "incomplete" in json.loads(unavailable.stderr)["error"]
+        create_attempt = invoke(*key, "create")
+        assert create_attempt.exit_code == 2
+        assert "incomplete" in json.loads(create_attempt.stderr)["error"]
+        shown = json.loads(invoke(*show).stdout)
+        assert shown["keys"] == {}
+        assert "incomplete" in shown["key_errors"]["create"]
+        assert "incomplete" in shown["key_errors"]["list"]
+        assert all(url in (DOC_URL, SPEC_URL, second_spec_url) for _, url, _, _ in cli.sent)
+
+        # Single spec truncated by budget after loading issueKey must also reject key resolution.
+        cli.pages[DOC_URL]["services"] = [{"type": "openapi", "endpoint": SPEC_URL}]
+        cli.pages[SPEC_URL]["paths"] = {
+            "/keys": {"post": {"operationId": "issueKey"}},
+            **cli.pages[SPEC_URL]["paths"],
+            **{f"/extra-{i}": {"get": {"operationId": f"extra{i}"}} for i in range(20)},
+        }
+        monkeypatch.setattr(services, "RESOLVE_BUDGET", 40)
+        truncated = invoke(*key)
+        assert truncated.exit_code == 2
+        assert "incomplete" in json.loads(truncated.stderr)["error"]
+
     def test_key_declarations_print_as_plain_text(self, cli):
         cookie = {"in": "cookie", "name": "c", "required": True, "schema": {"type": "string"}}
         cli.pages[SPEC_URL]["paths"]["/unnamed-cookie"] = {"get": {"parameters": [cookie]}}

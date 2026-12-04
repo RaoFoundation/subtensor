@@ -438,12 +438,11 @@ impl<F, OU> SubtensorTxFeeHandler<F, OU> {
 
     /// Bounded, lazy pre-admission check verifying whether `who` holds enough
     /// usable, unlocked alpha in the call's eligible single-subnet stake
-    /// position to cover `tao_amount`. Rejects accounts with no staking hotkeys
-    /// in O(1), caps raw `AlphaV2`/`Alpha` storage iteration at
-    /// [`MAX_ALPHA_PRE_ADMIT_SCAN`] entries without materializing either prefix,
-    /// and returns [`AlphaPreAdmit::Inconclusive`] if the cap is reached so
-    /// authenticated fee validation handles edge-case accounts without blocking
-    /// valid alpha-funded unstake calls.
+    /// position to cover `tao_amount`. Caps raw `AlphaV2`/`Alpha` storage
+    /// iteration at [`MAX_ALPHA_PRE_ADMIT_SCAN`] entries without materializing
+    /// either prefix, and returns [`AlphaPreAdmit::Inconclusive`] if the cap is
+    /// reached so authenticated fee validation handles edge-case accounts
+    /// without blocking valid alpha-funded unstake calls.
     pub fn can_pre_admit_alpha_fee<T>(
         who: &AccountIdOf<T>,
         call: &CallOf<T>,
@@ -457,9 +456,6 @@ impl<F, OU> SubtensorTxFeeHandler<F, OU> {
         let Some(target) = Self::alpha_fee_target::<T>(call) else {
             return AlphaPreAdmit::Ineligible;
         };
-        if pallet_subtensor::StakingHotkeys::<T>::decode_len(who).unwrap_or(0) == 0 {
-            return AlphaPreAdmit::Ineligible;
-        }
         let position = match target {
             AlphaFeeTarget::Single(hotkey, netuid) => (hotkey.clone(), netuid),
             AlphaFeeTarget::AllForHotkey(hotkey) => {

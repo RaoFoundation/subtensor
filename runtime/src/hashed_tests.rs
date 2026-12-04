@@ -1782,7 +1782,14 @@ mod composable_accounts {
                 Some(InvalidTransaction::BadProof.into())
             );
             pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
-            assert!(valid.check(&ChainContext::default()).is_ok());
+            assert!(valid.clone().check(&ChainContext::default()).is_ok());
+
+            // 4. Unregistered account fails `check_authorization` with BadProof before verifying.
+            pallet_hashed_accounts::Accounts::<Runtime>::remove(account());
+            assert_eq!(
+                valid.check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::BadProof.into())
+            );
         });
     }
 }

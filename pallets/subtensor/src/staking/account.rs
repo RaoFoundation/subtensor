@@ -70,6 +70,7 @@ impl<T: Config> Pallet<T> {
         );
 
         Owner::<T>::remove(hotkey);
+        HotkeyDisassociatedAt::<T>::insert(hotkey, Self::get_current_block_as_u64());
         OwnedHotkeys::<T>::mutate_exists(coldkey, |maybe_hotkeys| {
             if let Some(hotkeys) = maybe_hotkeys {
                 hotkeys.retain(|owned_hotkey| owned_hotkey != hotkey);

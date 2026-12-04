@@ -831,6 +831,36 @@ fn fixed_pq_zero_tao_real_pays_fee_and_registered_hotkey_still_admit() {
         assert_ok!(Executive::apply_extrinsic(delegate.sign(proxied)).unwrap());
         assert_eq!(System::account_nonce(&delegate.account), 1);
 
+        // An unfunded delegate lacking providers, sufficients, and StakingHotkeys must be
+        // rejected with Payment before PQ verification even when real pays the fee.
+        let unbacked_delegate = Wallet::new(129);
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(real.clone()),
+            unbacked_delegate.account.clone().into(),
+            ProxyType::Any,
+            0
+        ));
+        assert_ok!(Proxy::set_real_pays_fee(
+            RuntimeOrigin::signed(real.clone()),
+            unbacked_delegate.account.clone().into(),
+            true
+        ));
+        let mut forged_sponsored =
+            unbacked_delegate.sign(RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+                real: real.clone().into(),
+                force_proxy_type: None,
+                call: Box::new(call()),
+            }));
+        let UncheckedExtrinsic::Legacy(ref mut legacy) = forged_sponsored;
+        let Preamble::Signed(Address::Raw(raw), _, _) = &mut legacy.0.preamble else {
+            panic!("raw fixed ML-DSA signer");
+        };
+        *raw.last_mut().unwrap() ^= 0xff;
+        assert_eq!(
+            forged_sponsored.check(&ChainContext::default()).err(),
+            Some(InvalidTransaction::Payment.into())
+        );
+
         // A zero-TAO fixed PQ hotkey registered on a subnet can still pass check() for `Pays::No` `serve_axon`.
         let hotkey = Wallet::new(115);
         let netuid = NetUid::from(7);
@@ -971,7 +1001,7 @@ fn fixed_pq_alpha_fallback_checks_usable_alpha_affordability_before_verification
             let Preamble::Signed(Address::Raw(raw), _, _) = &mut legacy.0.preamble else {
                 panic!("raw fixed ML-DSA signer");
             };
-            raw[100] ^= 0xff;
+            // Flip only the signature tail so public-key/account binding passes and PQ verify runs.
             *raw.last_mut().unwrap() ^= 0xff;
             tx
         };
@@ -1060,7 +1090,7 @@ fn fixed_pq_pre_admission_prices_exact_validation_fee_and_caps_alpha_scan() {
             let Preamble::Signed(Address::Raw(raw), _, _) = &mut legacy.0.preamble else {
                 panic!("raw fixed ML-DSA signer");
             };
-            raw[100] ^= 0xff;
+            // Flip only the signature tail so public-key/account binding passes and PQ verify runs.
             *raw.last_mut().unwrap() ^= 0xff;
             forged
         };
@@ -1137,7 +1167,7 @@ fn fixed_pq_pre_admission_prices_exact_validation_fee_and_caps_alpha_scan() {
             let Preamble::Signed(Address::Raw(raw), _, _) = &mut legacy.0.preamble else {
                 panic!("raw fixed ML-DSA signer");
             };
-            raw[100] ^= 0xff;
+            // Flip only the signature tail so public-key/account binding passes and PQ verify runs.
             *raw.last_mut().unwrap() ^= 0xff;
             forged
         };

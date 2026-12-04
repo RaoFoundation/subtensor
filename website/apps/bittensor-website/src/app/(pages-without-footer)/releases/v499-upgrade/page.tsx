@@ -43,13 +43,14 @@ export default function Page() {
             A coldkey can now release a hotkey it owns using{' '}
             <code>SubtensorModule::disassociate_hotkey(hotkey)</code> (the reverse of{' '}
             <code>try_associate_hotkey</code>), allowing any coldkey to associate it afterward. The
-            call emits <code>HotkeyDisassociated</code> on success and fails with{' '}
-            <code>HotkeyStillInUse</code> while anything still refers to the hotkey (stake, a
-            registration, children, take, a root fund or claim, an auto-stake route, swap lineage,
-            voting power, a lease payout, a gamma deposit, a service, collateral, or a lock).
-            Because disassociation changes who can control a hotkey, it is grouped under{' '}
-            <code>OwnerKeyCalls</code> and restricted to the direct coldkey or an unrestricted{' '}
-            <code>ProxyType::Any</code> proxy.
+            call emits <code>HotkeyDisassociated</code> on success, records{' '}
+            <code>HotkeyDisassociatedAt</code> to invalidate any incoming pending child delegation
+            scheduled before the release, and fails with <code>HotkeyStillInUse</code> while
+            anything still refers to the hotkey (stake, a registration, children, take, a root fund
+            or claim, an auto-stake route, swap lineage, voting power, a lease payout, a gamma
+            deposit, a service, collateral, or a lock). Because disassociation changes who can
+            control a hotkey, it is grouped under <code>OwnerKeyCalls</code> and restricted to the
+            direct coldkey or an unrestricted <code>ProxyType::Any</code> proxy.
           </p>
           <p>
             <strong>Multi-mechanism Yuma emission reporting:</strong> On multi-mechanism Yuma
@@ -74,16 +75,18 @@ export default function Page() {
           </p>
           <p>
             <strong>PQ/hashed admission, delegate policy, and limit-order hardening:</strong>{' '}
-            Stateless fixed ML-DSA/Falcon and V1 hashed pre-admission now enforce{' '}
-            <code>BlockLength</code>, nonce, exact fee affordability, and guarded fee-free (
-            <code>Pays::No</code>) checks before expensive pure-Wasm PQ/hashed verification,
+            Pre-admission checks filter unfunded, stale, oversized, or unbacked fee-free (
+            <code>Pays::No</code>) submissions before expensive pure-Wasm PQ/hashed verification,
             eliminating redundant validation passes and bounding signing-hash encoding.{' '}
             <code>set_mech_weight_delegate</code> is restricted to direct hotkeys or unrestricted{' '}
             <code>ProxyType::Any</code> proxies, enforces <code>HotkeyOwnerPolicyViolation</code> on
-            delegate grant and use, and rejects incompatible <code>MechWeightDelegate</code> entries
-            during PQ/V1 registration. <code>LimitOrders</code> maker TAO debits now use{' '}
-            <code>Preservation::Preserve</code> keep-alive transfers so order execution cannot reap
-            maker accounts or wipe <code>ApprovedOrders</code>.
+            delegate grant, use, and queued hotkey-swap moves, and rejects incompatible{' '}
+            <code>MechWeightDelegate</code> entries (including on dissolving subnets and queued
+            moves) during PQ/V1 registration. <code>LimitOrders</code> maker TAO debits and direct
+            buys now use <code>Preservation::Preserve</code> keep-alive semantics so order execution
+            cannot reap maker accounts or wipe <code>ApprovedOrders</code>; fixed buy orders must
+            leave the 500 rao existential deposit in free TAO, while 100% linked buy-backs cap
+            automatically to the maker&apos;s keep-alive balance.
           </p>
           <p>
             <strong>Frontier EVM RPC state overrides:</strong> The node implements{' '}
@@ -111,7 +114,8 @@ export default function Page() {
         <section className={styles.section} id='python-sdk'>
           <h2 className={styles.subtitle}>Python SDK 11.3.9 and bittensor-core 0.1.16</h2>
           <p>
-            Bumps <code>bittensor</code> to <code>11.3.9</code> and <code>bittensor-core</code> to{' '}
+            Bumps <code>bittensor</code> to <code>11.3.9</code> (requiring{' '}
+            <code>bittensor-core&gt;=0.1.16</code>) and <code>bittensor-core</code> to{' '}
             <code>0.1.16</code> for the paired V499 release train:
           </p>
           <p>
@@ -125,7 +129,8 @@ export default function Page() {
             <code>operationId</code>s for <code>create</code> (and optional <code>list</code> and{' '}
             <code>revoke</code>). Exposes <code>btcli service key</code> (<code>create</code>,{' '}
             <code>list</code>, <code>revoke</code>) and <code>service.key_operations</code> in{' '}
-            <code>bittensor.services</code>, and disables local-variable dumps in CLI tracebacks (
+            <code>bittensor.services</code> (failing closed when OpenAPI spec discovery is
+            incomplete), and disables local-variable dumps in CLI tracebacks (
             <code>pretty_exceptions_show_locals=False</code>) so secrets and issued API keys are not
             printed on unexpected errors.
           </p>
