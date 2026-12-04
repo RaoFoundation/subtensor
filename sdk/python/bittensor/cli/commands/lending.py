@@ -29,17 +29,18 @@ app = typer.Typer(
         "collateral the cover needs:\n\n"
         "btcli lending short open --netuid 1 --alpha 1\n"
         "btcli lending short close --netuid 1\n\n"
-        "A long names the alpha to lock, or the TAO to borrow:\n\n"
-        "btcli lending long open --netuid 1 --alpha 500 --hotkey HK\n"
-        "btcli lending long open --netuid 1 --tao 10 --hotkey HK\n"
-        "btcli lending long close --netuid 1\n\n"
+        "A borrow locks alpha and walks away with the TAO. Name the alpha to lock, "
+        "or the TAO to borrow:\n\n"
+        "btcli lending borrow open --netuid 1 --alpha 500 --hotkey HK\n"
+        "btcli lending borrow open --netuid 1 --tao 10 --hotkey HK\n"
+        "btcli lending borrow close --netuid 1\n\n"
         f"Docs: {tx_docs_url('open_short')}"
     ),
 )
 
 PANEL_VIEW = "Market & positions"
 PANEL_SHORTS = "Shorts"
-PANEL_LONGS = "Longs"
+PANEL_BORROW = "Borrow"
 PANEL_ROOT = "Root (chain sudo)"
 
 _BPS_PER_UNIT = 10_000
@@ -375,22 +376,26 @@ async def _none() -> None:
     return None
 
 
-# The calls are the generated intent commands (`tx open-short` etc.), mounted
-# under `short` and `long` so the spelling matches the release page.
+# The calls are the generated intent commands. `borrow` is today's walk-away long:
+# the chain calls stay `open_long` and `close_long`. `lending long` is not this
+# product; that name is reserved for a later buying long.
 short_app = typer.Typer(
     no_args_is_help=True,
     help="Short a subnet's alpha. `open` names the alpha to sell.",
 )
-long_app = typer.Typer(
+borrow_app = typer.Typer(
     no_args_is_help=True,
-    help="Borrow TAO against alpha. `open` names the alpha to lock, or the TAO to borrow.",
+    help=(
+        "Borrow TAO against alpha and keep the TAO. `open` names the alpha to lock, "
+        "or the TAO to borrow. The chain calls are open_long and close_long."
+    ),
 )
 short_app.command("open")(intent_command("open_short"))
 short_app.command("close")(intent_command("close_short"))
-long_app.command("open")(intent_command("open_long"))
-long_app.command("close")(intent_command("close_long"))
+borrow_app.command("open")(intent_command("open_long"))
+borrow_app.command("close")(intent_command("close_long"))
 app.add_typer(short_app, name="short", rich_help_panel=PANEL_SHORTS)
-app.add_typer(long_app, name="long", rich_help_panel=PANEL_LONGS)
+app.add_typer(borrow_app, name="borrow", rich_help_panel=PANEL_BORROW)
 
 for _alias, _op in (
     ("set-shorting-enabled", "set_shorting_enabled"),

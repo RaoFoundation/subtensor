@@ -51,10 +51,10 @@ Preview with `--dry-run` (shows fee, effects, and policy result without
 submitting), then submit:
 
 ```bash
-btcli lending long open --netuid <int> --alpha <amount> --hotkey <ss58|name> --dry-run
-btcli lending long open --netuid <int> --alpha <amount> --hotkey <ss58|name> -w my_coldkey
-btcli lending long open --netuid <int> --tao <amount> --hotkey <ss58|name> --dry-run
-btcli lending long open --netuid <int> --tao <amount> --hotkey <ss58|name> -w my_coldkey
+btcli lending borrow open --netuid <int> --alpha <amount> --hotkey <ss58|name> --dry-run
+btcli lending borrow open --netuid <int> --alpha <amount> --hotkey <ss58|name> -w my_coldkey
+btcli lending borrow open --netuid <int> --tao <amount> --hotkey <ss58|name> --dry-run
+btcli lending borrow open --netuid <int> --tao <amount> --hotkey <ss58|name> -w my_coldkey
 ```
 
 ## Python

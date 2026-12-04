@@ -1422,9 +1422,10 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
             <p>
               <strong>Python SDK 11.3.10</strong> adds a command group, <code>btcli lending</code>,
               and the matching intents and reads. A short takes the alpha you want to sell, and the
-              command prints the TAO collateral that sale needs. A long takes one side. Pass the
-              alpha to lock and it prints the most TAO that collateral can borrow. Pass the TAO to
-              borrow and it prints the alpha that loan requires. It shows this quote before it asks
+              command prints the TAO collateral that sale needs. A borrow walks away with the TAO.
+              Pass the alpha to lock and it prints the most TAO that collateral can borrow. Pass the
+              TAO to borrow and it prints the alpha that loan requires. It shows this quote before it
+              asks
               for a signature, and{' '}
               <code>--dry-run</code> shows it without a submission.
             </p>
@@ -1442,10 +1443,10 @@ btcli lending short open --netuid 64 --alpha 5000
 btcli lending short close --netuid 64
 
 # Lock this alpha. Prints the most TAO this collateral can borrow.
-btcli lending long open --netuid 64 --alpha <amount> --hotkey HOTKEY
+btcli lending borrow open --netuid 64 --alpha <amount> --hotkey HOTKEY
 # Borrow this TAO. Prints the alpha this loan requires.
-btcli lending long open --netuid 64 --tao <amount> --hotkey HOTKEY
-btcli lending long close --netuid 64
+btcli lending borrow open --netuid 64 --tao <amount> --hotkey HOTKEY
+btcli lending borrow close --netuid 64
 
 # Every position of the coldkey, and what a close would do now
 btcli lending positions
@@ -1454,8 +1455,8 @@ btcli lending show --netuid 64`}
           <div className={layout.prose}>
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
-                <code>long open --alpha</code> prints the most TAO that alpha can borrow.{' '}
-                <code>long open --tao</code> prints the least alpha that loan requires. The alpha
+                <code>borrow open --alpha</code> prints the most TAO that alpha can borrow.{' '}
+                <code>borrow open --tao</code> prints the least alpha that loan requires. The alpha
                 comes from the stake on <code>--hotkey</code>. The command stops before the
                 signature when that stake cannot pay the collateral.
               </li>

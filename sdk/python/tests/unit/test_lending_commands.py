@@ -87,16 +87,19 @@ def test_lending_help_uses_the_page_commands():
     overview = runner.invoke(app, ["--help"])
     assert overview.exit_code == 0, overview.output
     assert "short" in overview.output
-    assert "long" in overview.output
+    assert "borrow" in overview.output
+    assert "lending long" not in overview.output
     assert "btcli lending open-short" not in overview.output
     assert "btcli lending open-long" not in overview.output
     short = runner.invoke(app, ["short", "open", "--help"])
     assert short.exit_code == 0, short.output
     assert "--alpha" in short.output
     assert "--collateral" not in short.output
-    long = runner.invoke(app, ["long", "open", "--help"])
-    assert long.exit_code == 0, long.output
-    assert "--alpha" in long.output
-    assert "--tao" in long.output
-    assert "--hotkey" in long.output
-    assert "--collateral" not in long.output
+    borrow = runner.invoke(app, ["borrow", "open", "--help"])
+    assert borrow.exit_code == 0, borrow.output
+    assert "--alpha" in borrow.output
+    assert "--tao" in borrow.output
+    assert "--hotkey" in borrow.output
+    assert "--collateral" not in borrow.output
+    missing = runner.invoke(app, ["long", "open", "--help"])
+    assert missing.exit_code != 0

@@ -450,7 +450,7 @@ class OpenLong(Intent):
     op = "open_long"
     signer = "coldkey"
     wraps = (("Lending", "open_long"),)
-    cli_example = "btcli lending long open"
+    cli_example = "btcli lending borrow open"
 
     netuid: int = field(metadata={"help": LONG_NETUID_HELP})
     hotkey_ss58: str = field(
@@ -602,7 +602,7 @@ class CloseLong(Intent):
     op = "close_long"
     signer = "coldkey"
     wraps = (("Lending", "close_long"),)
-    cli_example = "btcli lending long close"
+    cli_example = "btcli lending borrow close"
 
     netuid: int = field(metadata={"help": "Subnet of the long to close."})
 

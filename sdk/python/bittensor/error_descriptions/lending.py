@@ -99,7 +99,7 @@ DESCRIPTIONS: dict[str, str] = {
         "can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the "
         "two sides as `lifted_alpha` and `required_alpha`: the open needs "
         "`collateral_alpha + lifted_alpha >= required_alpha`. `btcli lending short open` "
-        "locks the least TAO the short quote needs, and `btcli lending long open --tao` "
+        "locks the least TAO the short quote needs, and `btcli lending borrow open --tao` "
         "locks the least alpha the long quote needs. The cover moves with the pool "
         "between the quote and the block of the open, so a move in that gap can still "
         "reject the open."
