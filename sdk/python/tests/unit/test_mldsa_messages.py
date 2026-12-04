@@ -40,7 +40,44 @@ def test_pq_http_verification_is_unsupported(key):
 
 def test_pq_message_verification_does_not_accept_transaction_proofs(key):
     proof = bytes(key.sign_mldsa(b"hello"))
-    assert not wallets.verify_message("hello", proof.hex(), key.ss58_address, key.crypto_type)
+    with pytest.raises(ValueError, match="post-quantum message verification is not supported"):
+        wallets.verify_message("hello", proof.hex(), key.ss58_address, key.crypto_type)
+
+
+@pytest.mark.parametrize("crypto_type", [7, 10, 12])
+def test_pq_receiving_address_message_verification_is_unsupported(crypto_type):
+    from bittensor.receiving import receiving_address
+
+    key = Keypair.create_from_seed(bytes([82]) * 32, crypto_type)
+    proof = bytes(key.sign_mldsa(b"hello"))
+    with pytest.raises(ValueError, match="post-quantum message verification is not supported"):
+        wallets.verify_message("hello", proof.hex(), receiving_address(key))
+
+
+def test_cli_pq_message_verification_is_unsupported():
+    from typer.testing import CliRunner
+
+    from bittensor.cli.main import app
+
+    key = Keypair.create_from_seed(bytes([82]) * 32, 9)
+    result = CliRunner().invoke(
+        app,
+        [
+            "--json",
+            "wallet",
+            "verify",
+            "--message",
+            "hello",
+            "--signature",
+            bytes(key.sign_mldsa(b"hello")).hex(),
+            "--ss58",
+            key.ss58_address,
+            "--crypto-type",
+            "falcon512",
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    assert "post-quantum message verification is not supported" in result.output
 
 
 def test_cli_pq_message_signing_fails_without_querying_chain(key, tmp_path, monkeypatch):

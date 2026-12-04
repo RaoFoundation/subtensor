@@ -287,9 +287,12 @@ def verify_message(
 
     Receiving addresses bind their descriptor's scheme. Bare SS58 addresses
     require ``crypto_type`` from trusted configuration or the account registry.
+    Post-quantum schemes have no message signatures and raise ``ValueError``.
     """
     from .receiving import parse_recipient
 
+    if crypto_type in PQ_CRYPTO_TYPES:
+        raise ValueError("post-quantum message verification is not supported")
     try:
         raw = bytes.fromhex(signature.removeprefix("0x"))
         recipient = parse_recipient(ss58_address)
@@ -298,6 +301,11 @@ def verify_message(
             if recipient.descriptor is not None
             else None
         )
+    except (ValueError, TypeError):
+        return False
+    if descriptor_key is not None and descriptor_key.crypto_type in PQ_CRYPTO_TYPES:
+        raise ValueError("post-quantum message verification is not supported")
+    try:
         if (
             descriptor_key is not None
             and crypto_type is not None
