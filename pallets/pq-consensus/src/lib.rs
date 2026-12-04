@@ -19,6 +19,21 @@
 //!   signing and finality voting never desync transaction signing.
 //! - While all active authorities remain classical `Sr25519`/`Ed25519`, runtime behavior is 100%
 //!   identical to legacy chains so the runtime upgrade can land safely ahead of node upgrades.
+//!
+//! # Security Model & Key Separation
+//!
+//! Because Aura, GRANDPA, and wallet transactions share the same 10 Bittensor wallet formats and
+//! per-generation derivation stream:
+//! - Validator hosts **MUST** use dedicated, **unfunded** session wallets (separate mnemonics for
+//!   Aura and GRANDPA, generated via `pqConsensus_rotateKeys` or two distinct `node-subtensor key
+//!   generate` calls) and **MUST NEVER** import funded spending wallets or Sudo wallets into
+//!   `pq-keystore`.
+//! - Operators **MUST** bind a separate cold/hardware wallet via
+//!   [`Pallet::set_validator_controller`] (`ValidatorControllers`) so Aura block fee tips and
+//!   key-rotation authority stay off validator hosts.
+//! - Especially for `RotatingSr25519` and `RotatingEd25519`, consensus signing reveals
+//!   generation public keys `pk_0 .. pk_k` on-chain; reusing a transaction wallet's seed for
+//!   consensus breaks its hidden-public-key quantum protection for future transactions.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -195,11 +210,6 @@ pub mod pallet {
         GrandpaAuthorityEntry,
         OptionQuery,
     >;
-
-    /// Authorities proven to have equivocated in unified GRANDPA, mapped to the offense `set_id`.
-    #[pallet::storage]
-    pub type EquivocatedAuthorities<T: Config> =
-        StorageMap<_, Blake2_128Concat, AuthorityIdHash, SetId, OptionQuery>;
 
     #[pallet::genesis_config]
     #[derive(frame_support::DefaultNoBound)]
@@ -415,118 +425,125 @@ pub mod pallet {
                 return T::DbWeight::get().reads_writes(4, 1);
             }
 
-            // Existing rotating wallet registered in `pallet-hashed-accounts` (including on-curve
-            // rotating wallets): materialize its independent `AuraRecords` entry on block 0.
-            if let Some(wallet_desc) =
-                T::HashedAccountBridge::registered_descriptor(&pre.authority_id)
-            {
-                let Some(wallet_profile) = descriptor_profile(&wallet_desc) else {
-                    panic!("Invalid HashedAccounts descriptor for Aura authority");
-                };
+            // Check `rejects_legacy_public_keys` BEFORE `HashedAccountBridge` so off-curve
+            // wallets remain invariant (`UnregisteredOffCurve` until `AuraRecords` materializes)
+            // regardless of whether `HashedAccounts` also registered the wallet, while
+            // `HashedAccountBridge` applies strictly to on-curve registered rotating wallets.
+            if rejects_legacy_public_keys(&pre.authority_id) {
                 assert!(
-                    descriptor_is_valid(&wallet_desc)
-                        && wallet_profile.is_rotating()
-                        && pre.profile == wallet_profile
-                        && pre.generation == 0,
-                    "HashedAccounts-backed Aura pre-digest must match registered rotating profile at generation 0"
+                    !pre.profile.is_classical() && pre.generation == 0,
+                    "Unregistered PQ Aura pre-digest must use a non-classical profile at generation 0"
                 );
-                let comm0 = descriptor_initial_commitment(&wallet_desc);
-                if let Some(init_comm) = pre.initial_commitment {
+                if pre.profile.is_rotating() {
+                    let Some(comm0) = pre.initial_commitment else {
+                        panic!(
+                            "unregistered rotating PQ Aura pre-digest missing initial_commitment"
+                        );
+                    };
+                    let Some(next_comm) = pre.next_commitment else {
+                        panic!("unregistered rotating PQ Aura pre-digest missing next_commitment");
+                    };
                     assert!(
-                        init_comm == comm0,
-                        "HashedAccounts-backed Aura initial_commitment mismatch"
+                        is_valid_commitment(pre.profile, &comm0)
+                            && is_valid_commitment(pre.profile, &next_comm)
+                            && next_comm != comm0,
+                        "unregistered rotating PQ Aura pre-digest has invalid commitments"
                     );
-                }
-                let Some(next_comm) = pre.next_commitment else {
-                    panic!("rotating PQ Aura pre-digest missing next_commitment");
-                };
-                assert!(
-                    is_valid_commitment(pre.profile, &next_comm) && next_comm != comm0,
-                    "rotating PQ Aura pre-digest has invalid next_commitment"
-                );
-                AuraRecords::<T>::insert(
-                    pre.authority_id,
-                    AuthorityRecord {
+                    let Some(descriptor) = registration_descriptor_from_parts(pre.profile, comm0)
+                    else {
+                        panic!(
+                            "unregistered rotating PQ Aura initial_commitment invalid for profile"
+                        );
+                    };
+                    assert!(
+                        descriptor_is_valid(&descriptor)
+                            && descriptor_account_id(&descriptor) == pre.authority_id,
+                        "unregistered rotating PQ Aura initial_commitment does not match authority_id"
+                    );
+                    AuraRecords::<T>::insert(
+                        pre.authority_id,
+                        AuthorityRecord {
+                            authority_id: pre.authority_id,
+                            descriptor,
+                            generation: 1,
+                            current_commitment: next_comm,
+                            active_public_key: None,
+                            next_commitment: None,
+                        },
+                    );
+                    Self::deposit_event(Event::ConsensusKeyRegistered {
+                        role: ConsensusRole::Aura,
                         authority_id: pre.authority_id,
-                        descriptor: wallet_desc,
-                        generation: 1,
-                        current_commitment: next_comm,
-                        active_public_key: None,
-                        next_commitment: None,
-                    },
+                        profile: pre.profile,
+                    });
+                    Self::deposit_event(Event::PqAuraKeyRotated {
+                        authority_id: pre.authority_id,
+                        new_generation: 1,
+                    });
+                    return T::DbWeight::get().reads_writes(6, 2);
+                }
+                assert!(
+                    pre.initial_commitment.is_none() && pre.next_commitment.is_none(),
+                    "stateless fixed PQ Aura pre-digest must not carry rotation commitments"
                 );
-                Self::deposit_event(Event::ConsensusKeyRegistered {
-                    role: ConsensusRole::Aura,
-                    authority_id: pre.authority_id,
-                    profile: pre.profile,
-                });
-                Self::deposit_event(Event::PqAuraKeyRotated {
-                    authority_id: pre.authority_id,
-                    new_generation: 1,
-                });
-                return T::DbWeight::get().reads_writes(6, 2);
+                return T::DbWeight::get().reads_writes(6, 1);
             }
 
-            // Unregistered authority using PQAU MUST be an off-curve fixed PQ wallet or an
-            // off-curve generation-0 auto-registering rotating wallet.
+            // Existing on-curve rotating wallet registered in `pallet-hashed-accounts`:
+            // materialize its independent `AuraRecords` entry on block 0.
+            let Some(wallet_desc) =
+                T::HashedAccountBridge::registered_descriptor(&pre.authority_id)
+            else {
+                panic!(
+                    "Unregistered PQ Aura authority at slot {} must satisfy rejects_legacy_public_keys or be registered in HashedAccounts",
+                    pre.slot
+                );
+            };
+            let Some(wallet_profile) = descriptor_profile(&wallet_desc) else {
+                panic!("Invalid HashedAccounts descriptor for Aura authority");
+            };
             assert!(
-                rejects_legacy_public_keys(&pre.authority_id),
-                "Unregistered PQ Aura authority at slot {} must satisfy rejects_legacy_public_keys",
-                pre.slot
+                descriptor_is_valid(&wallet_desc)
+                    && wallet_profile.is_rotating()
+                    && pre.profile == wallet_profile
+                    && pre.generation == 0,
+                "HashedAccounts-backed Aura pre-digest must match registered rotating profile at generation 0"
             );
-            assert!(
-                !pre.profile.is_classical() && pre.generation == 0,
-                "Unregistered PQ Aura pre-digest must use a non-classical profile at generation 0"
-            );
-            if pre.profile.is_rotating() {
-                let Some(comm0) = pre.initial_commitment else {
-                    panic!("unregistered rotating PQ Aura pre-digest missing initial_commitment");
-                };
-                let Some(next_comm) = pre.next_commitment else {
-                    panic!("unregistered rotating PQ Aura pre-digest missing next_commitment");
-                };
+            let comm0 = descriptor_initial_commitment(&wallet_desc);
+            if let Some(init_comm) = pre.initial_commitment {
                 assert!(
-                    is_valid_commitment(pre.profile, &comm0)
-                        && is_valid_commitment(pre.profile, &next_comm)
-                        && next_comm != comm0,
-                    "unregistered rotating PQ Aura pre-digest has invalid commitments"
+                    init_comm == comm0,
+                    "HashedAccounts-backed Aura initial_commitment mismatch"
                 );
-                let Some(descriptor) = registration_descriptor_from_parts(pre.profile, comm0)
-                else {
-                    panic!("unregistered rotating PQ Aura initial_commitment invalid for profile");
-                };
-                assert!(
-                    descriptor_is_valid(&descriptor)
-                        && descriptor_account_id(&descriptor) == pre.authority_id,
-                    "unregistered rotating PQ Aura initial_commitment does not match authority_id"
-                );
-                AuraRecords::<T>::insert(
-                    pre.authority_id,
-                    AuthorityRecord {
-                        authority_id: pre.authority_id,
-                        descriptor,
-                        generation: 1,
-                        current_commitment: next_comm,
-                        active_public_key: None,
-                        next_commitment: None,
-                    },
-                );
-                Self::deposit_event(Event::ConsensusKeyRegistered {
-                    role: ConsensusRole::Aura,
-                    authority_id: pre.authority_id,
-                    profile: pre.profile,
-                });
-                Self::deposit_event(Event::PqAuraKeyRotated {
-                    authority_id: pre.authority_id,
-                    new_generation: 1,
-                });
-                return T::DbWeight::get().reads_writes(6, 2);
             }
+            let Some(next_comm) = pre.next_commitment else {
+                panic!("rotating PQ Aura pre-digest missing next_commitment");
+            };
             assert!(
-                pre.initial_commitment.is_none() && pre.next_commitment.is_none(),
-                "stateless fixed PQ Aura pre-digest must not carry rotation commitments"
+                is_valid_commitment(pre.profile, &next_comm) && next_comm != comm0,
+                "rotating PQ Aura pre-digest has invalid next_commitment"
             );
-            T::DbWeight::get().reads_writes(6, 1)
+            AuraRecords::<T>::insert(
+                pre.authority_id,
+                AuthorityRecord {
+                    authority_id: pre.authority_id,
+                    descriptor: wallet_desc,
+                    generation: 1,
+                    current_commitment: next_comm,
+                    active_public_key: None,
+                    next_commitment: None,
+                },
+            );
+            Self::deposit_event(Event::ConsensusKeyRegistered {
+                role: ConsensusRole::Aura,
+                authority_id: pre.authority_id,
+                profile: pre.profile,
+            });
+            Self::deposit_event(Event::PqAuraKeyRotated {
+                authority_id: pre.authority_id,
+                new_generation: 1,
+            });
+            T::DbWeight::get().reads_writes(6, 2)
         }
 
         fn on_finalize(_now: BlockNumberFor<T>) {
@@ -539,6 +556,25 @@ pub mod pallet {
             }
             if let Some((id, record)) = pending.staged_record_update {
                 GrandpaRecords::<T>::insert(id, record);
+            }
+
+            let set_id = pending.next_set_id;
+            // Prune expired historical sets and equivocation reports even while
+            // `UnifiedGrandpaActive` is still `false`, because classical Ed25519 equivocation
+            // reports can already be recorded for the current set before cutover.
+            if let Some(expired_set) =
+                set_id.checked_sub(MAX_HISTORICAL_GRANDPA_SETS.saturating_add(1))
+            {
+                let _ = GrandpaHistoricalSets::<T>::clear_prefix(
+                    expired_set,
+                    T::MaxAuthorities::get(),
+                    None,
+                );
+                let _ = ReportedEquivocations::<T>::clear_prefix(
+                    expired_set,
+                    T::MaxAuthorities::get(),
+                    None,
+                );
             }
 
             let active = T::GrandpaBridge::authorities();
@@ -554,26 +590,11 @@ pub mod pallet {
                 return;
             }
 
-            let set_id = pending.next_set_id;
             let pk_merkle_root = authority_set_entry_root(&entries);
             GrandpaPkMerkleRoot::<T>::put(pk_merkle_root);
 
             for (entry, _) in &entries {
                 GrandpaHistoricalSets::<T>::insert(set_id, entry.authority_id(), entry.clone());
-            }
-            if let Some(expired_set) =
-                set_id.checked_sub(MAX_HISTORICAL_GRANDPA_SETS.saturating_add(1))
-            {
-                let _ = GrandpaHistoricalSets::<T>::clear_prefix(
-                    expired_set,
-                    T::MaxAuthorities::get(),
-                    None,
-                );
-                let _ = ReportedEquivocations::<T>::clear_prefix(
-                    expired_set,
-                    T::MaxAuthorities::get(),
-                    None,
-                );
             }
 
             let log = match pending.forced_median {
@@ -710,10 +731,14 @@ pub mod pallet {
                 record.next_commitment = pop.next_commitment;
                 (next_gen, record, None)
             } else {
-                let maybe_wallet_desc =
-                    T::HashedAccountBridge::registered_descriptor(&authority_id);
+                let is_off_curve = rejects_legacy_public_keys(&authority_id);
+                let maybe_wallet_desc = if is_off_curve {
+                    None
+                } else {
+                    T::HashedAccountBridge::registered_descriptor(&authority_id)
+                };
                 ensure!(
-                    rejects_legacy_public_keys(&authority_id) || maybe_wallet_desc.is_some(),
+                    is_off_curve || maybe_wallet_desc.is_some(),
                     Error::<T>::NotRotatingProfile
                 );
                 let gen0_pop = bootstrap_gen0_pop.ok_or(Error::<T>::InvalidProofOfPossession)?;
@@ -874,7 +899,13 @@ pub mod pallet {
                             next_commitment: None,
                         },
                     );
-                    ValidatorControllers::<T>::remove(old_authority_id);
+                    let still_in_grandpa = GrandpaRecords::<T>::contains_key(old_authority_id)
+                        || T::GrandpaBridge::authorities()
+                            .iter()
+                            .any(|(id, _)| *id == old_authority_id);
+                    if !still_in_grandpa {
+                        ValidatorControllers::<T>::remove(old_authority_id);
+                    }
                     ValidatorControllers::<T>::insert(new_id, who);
                 }
                 ConsensusRole::Grandpa => {
@@ -911,7 +942,11 @@ pub mod pallet {
                         staged_record_update: Some((new_id, new_record)),
                         removed_record_id: Some(old_authority_id),
                     });
-                    ValidatorControllers::<T>::remove(old_authority_id);
+                    let still_in_aura = AuraRecords::<T>::contains_key(old_authority_id)
+                        || T::AuraBridge::authorities().contains(&old_authority_id);
+                    if !still_in_aura {
+                        ValidatorControllers::<T>::remove(old_authority_id);
+                    }
                     ValidatorControllers::<T>::insert(new_id, who);
                 }
             }
@@ -970,30 +1005,38 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Resolve a single 32-byte Aura authority ID into its [`AuraAuthorityEntry`].
+    ///
+    /// Checks `rejects_legacy_public_keys` before `HashedAccountBridge` so off-curve wallets
+    /// stay `UnregisteredOffCurve` until `AuraRecords` materializes and `HashedAccountBridge`
+    /// applies strictly to on-curve registered rotating wallets.
     pub fn resolve_aura_entry(authority_id: AuthorityIdHash) -> AuraAuthorityEntry {
         if let Some(record) = AuraRecords::<T>::get(authority_id) {
             AuraAuthorityEntry::Registered(record)
+        } else if rejects_legacy_public_keys(&authority_id) {
+            AuraAuthorityEntry::UnregisteredOffCurve { authority_id }
         } else if let Some(record) = T::HashedAccountBridge::registered_descriptor(&authority_id)
             .and_then(AuthorityRecord::from_wallet_descriptor)
         {
             AuraAuthorityEntry::Registered(record)
-        } else if rejects_legacy_public_keys(&authority_id) {
-            AuraAuthorityEntry::UnregisteredOffCurve { authority_id }
         } else {
             AuraAuthorityEntry::ClassicalSr25519 { authority_id }
         }
     }
 
     /// Resolve a single 32-byte GRANDPA authority ID into its [`GrandpaAuthorityEntry`].
+    ///
+    /// Checks `rejects_legacy_public_keys` before `HashedAccountBridge` so an off-curve rotating
+    /// authority that later registers in `HashedAccounts` mid-set never mutates its Merkle leaf
+    /// (`UnregisteredOffCurve` -> `Registered`) without a set transition.
     pub fn resolve_grandpa_entry(authority_id: AuthorityIdHash) -> GrandpaAuthorityEntry {
         if let Some(record) = GrandpaRecords::<T>::get(authority_id) {
             GrandpaAuthorityEntry::Registered(record)
+        } else if rejects_legacy_public_keys(&authority_id) {
+            GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id }
         } else if let Some(record) = T::HashedAccountBridge::registered_descriptor(&authority_id)
             .and_then(AuthorityRecord::from_wallet_descriptor)
         {
             GrandpaAuthorityEntry::Registered(record)
-        } else if rejects_legacy_public_keys(&authority_id) {
-            GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id }
         } else {
             GrandpaAuthorityEntry::ClassicalEd25519 { authority_id }
         }
@@ -1032,8 +1075,23 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Resolve all active `Grandpa::Authorities` paired with voting weights.
+    ///
+    /// Once unified GRANDPA is active, prefers the immutable per-`set_id` snapshot committed in
+    /// [`GrandpaHistoricalSets`] at enactment so active-set entries and [`GrandpaPkMerkleRoot`]
+    /// remain strictly identical throughout each authority set.
     pub fn grandpa_authority_entries() -> Vec<(GrandpaAuthorityEntry, AuthorityWeight)> {
         let active = T::GrandpaBridge::authorities();
+        if UnifiedGrandpaActive::<T>::get() {
+            let current_set = T::GrandpaBridge::current_set_id();
+            return active
+                .iter()
+                .map(|(id, weight)| {
+                    let entry = GrandpaHistoricalSets::<T>::get(current_set, *id)
+                        .unwrap_or_else(|| Self::resolve_grandpa_entry(*id));
+                    (entry, *weight)
+                })
+                .collect();
+        }
         Self::resolve_grandpa_entries(&active)
     }
 
@@ -1172,7 +1230,6 @@ impl<T: Config> Pallet<T> {
         }
 
         ReportedEquivocations::<T>::insert(proof.set_id, proof.authority_id, ());
-        EquivocatedAuthorities::<T>::insert(proof.authority_id, proof.set_id);
         Self::deposit_event(Event::PqGrandpaEquivocationReported {
             set_id: proof.set_id,
             round: proof.round,
@@ -1193,9 +1250,13 @@ impl<T: Config> Pallet<T> {
                     next_set_id,
                     forced_median: None,
                     staged_record_update: None,
-                    removed_record_id: None,
+                    removed_record_id: Some(proof.authority_id),
                 });
-                ValidatorControllers::<T>::remove(proof.authority_id);
+                let still_in_aura = AuraRecords::<T>::contains_key(proof.authority_id)
+                    || T::AuraBridge::authorities().contains(&proof.authority_id);
+                if !still_in_aura {
+                    ValidatorControllers::<T>::remove(proof.authority_id);
+                }
                 Self::deposit_event(Event::PqGrandpaOffenderRemoved {
                     authority_id: proof.authority_id,
                     set_id: proof.set_id,

@@ -1868,7 +1868,7 @@ class AppContext:
             # the next rotating key generation.
             finalize = wait_for_finalization or (
                 not self.uses_external_signer()
-                and wallets.requires_registration(resolve_signer(signer, intent.signer))
+                and wallets.is_rotating_crypto(resolve_signer(signer, intent.signer))
             )
             if use_shield and self.uses_external_signer():
                 # Local wallets already preflighted before confirm; external

@@ -89,6 +89,8 @@ async def account_for_registered_write(substrate: Any, value: str) -> str:
         block_hash=finalized,
     )
     if record is None:
+        if not sp_core.descriptor_requires_upfront_registration(recipient.descriptor):
+            return recipient.account
         raise ValueError(
             "hashed destination registration is not finalized; register the recipient "
             "and wait for finalization before using this command"

@@ -682,7 +682,6 @@ fn active_offender_equivocation_rejected_when_change_pending_and_pruned_after_ex
             s1,
             ed2.public().0
         ));
-        assert!(EquivocatedAuthorities::<Test>::get(ed2.public().0).is_none());
 
         // Enact s2, then reporting succeeds and removes ed2!
         enact_mock_grandpa_and_finalize(2);
@@ -708,5 +707,287 @@ fn active_offender_equivocation_rejected_when_change_pending_and_pruned_after_ex
             ed2.public().0
         ));
         assert!(GrandpaHistoricalSets::<Test>::get(s1, ed2.public().0).is_none());
+    });
+}
+
+#[test]
+fn off_curve_grandpa_and_aura_merkle_root_invariant_after_hashed_accounts_registration() {
+    new_test_ext().execute_with(|| {
+        let rot_seed =
+            dev_off_curve_master_seed("//OffCurveMidSet", ConsensusKeyProfile::RotatingMlDsa65)
+                .unwrap();
+        let rot_desc = derive_descriptor(&rot_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
+        let rot_id = descriptor_account_id(&rot_desc);
+        assert!(rejects_legacy_public_keys(&rot_id));
+
+        // Enact off-curve rotating authority into GRANDPA BEFORE HashedAccounts registration.
+        let s1 = MockGrandpaBridge::schedule_immediate_change(vec![(rot_id, 1)]).unwrap();
+        PqConsensus::note_grandpa_change_scheduled(s1, None);
+        enact_mock_grandpa_and_finalize(1);
+
+        let initial_root = PqConsensus::grandpa_pk_merkle_root();
+        let initial_entries = PqConsensus::grandpa_authority_entries();
+        assert!(matches!(
+            PqConsensus::resolve_grandpa_entry(rot_id),
+            GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == rot_id
+        ));
+        assert_eq!(authority_set_entry_root(&initial_entries), initial_root);
+
+        // Register the same off-curve wallet in HashedAccounts mid-set (simulating first tx
+        // auto-registration or sponsored HashedAccounts::register during set_id = s1).
+        register_mock_hashed_account(rot_desc);
+
+        // Merkle leaf & active entries MUST remain UnregisteredOffCurve (leaf tag 1) so
+        // `grandpa_authorities()` never diverges from `GrandpaPkMerkleRoot` mid-set!
+        assert!(matches!(
+            PqConsensus::resolve_grandpa_entry(rot_id),
+            GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == rot_id
+        ));
+        assert_eq!(
+            authority_set_entry_root(&PqConsensus::grandpa_authority_entries()),
+            initial_root
+        );
+        assert!(matches!(
+            PqConsensus::resolve_aura_entry(rot_id),
+            AuraAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == rot_id
+        ));
+
+        // Aura block 0 still expects `include_initial_commitment = true` and materializes AuraRecords.
+        MockAuraBridge::change_authorities(vec![rot_id]).unwrap();
+        let pre0 =
+            build_aura_pre_digest(&rot_seed, ConsensusKeyProfile::RotatingMlDsa65, 0, 1, true)
+                .unwrap();
+        let d0 = Digest {
+            logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre0.encode())],
+        };
+        System::initialize(&2, &H256::zero(), &d0);
+        PqConsensus::on_initialize(2);
+        assert_eq!(AuraRecords::<Test>::get(rot_id).unwrap().generation, 1);
+    });
+}
+
+#[test]
+fn shared_aura_grandpa_id_preserves_controller_and_cleans_grandpa_record_on_eviction() {
+    new_test_ext().execute_with(|| {
+        let shared_seed =
+            dev_off_curve_master_seed("//SharedRoleVal", ConsensusKeyProfile::RotatingMlDsa65)
+                .unwrap();
+        let shared_desc =
+            derive_descriptor(&shared_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
+        let shared_id = descriptor_account_id(&shared_desc);
+
+        let honest_id = descriptor_account_id(
+            &derive_descriptor(&[88u8; 32], ConsensusKeyProfile::FixedMlDsa65).unwrap(),
+        );
+
+        // Place `shared_id` in BOTH Aura and GRANDPA, bind controller 77.
+        MockAuraBridge::change_authorities(vec![shared_id, honest_id]).unwrap();
+        let s1 = MockGrandpaBridge::schedule_immediate_change(vec![(shared_id, 1), (honest_id, 1)])
+            .unwrap();
+        PqConsensus::note_grandpa_change_scheduled(s1, None);
+        enact_mock_grandpa_and_finalize(1);
+        assert_ok!(PqConsensus::set_validator_controller(
+            RuntimeOrigin::root(),
+            shared_id,
+            77
+        ));
+
+        // Rotate Aura ONLY -> `ValidatorControllers[shared_id]` MUST remain intact for GRANDPA!
+        let new_aura_seed =
+            dev_off_curve_master_seed("//NewAuraKey", ConsensusKeyProfile::RotatingMlDsa65)
+                .unwrap();
+        let new_aura_desc =
+            derive_descriptor(&new_aura_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
+        let new_aura_id = descriptor_account_id(&new_aura_desc);
+        let aura_pop = sign_pop(
+            &new_aura_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            &[0x11u8; 32],
+        )
+        .unwrap();
+        assert_ok!(PqConsensus::rotate_controller_consensus_key(
+            RuntimeOrigin::signed(77),
+            ConsensusRole::Aura,
+            shared_id,
+            new_aura_desc,
+            aura_pop,
+        ));
+        assert_eq!(ValidatorControllers::<Test>::get(new_aura_id), Some(77));
+        assert_eq!(ValidatorControllers::<Test>::get(shared_id), Some(77));
+
+        // Now advance GRANDPA on `shared_id` using controller 77 (proves controller not locked out!).
+        let pop0 = sign_pop(
+            &shared_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            &[0x12u8; 32],
+        )
+        .unwrap();
+        let pop1 = sign_pop(
+            &shared_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+            &[0x13u8; 32],
+        )
+        .unwrap();
+        assert_ok!(PqConsensus::advance_grandpa_key_generation(
+            RuntimeOrigin::signed(77),
+            shared_id,
+            pop1,
+            Some(pop0),
+        ));
+        enact_mock_grandpa_and_finalize(2);
+        assert!(GrandpaRecords::<Test>::contains_key(shared_id));
+
+        // Re-add `shared_id` into Aura too, then equivocate in GRANDPA -> eviction MUST remove
+        // `GrandpaRecords[shared_id]` cleanly while preserving `ValidatorControllers[shared_id]`
+        // because `shared_id` is still active in Aura!
+        MockAuraBridge::change_authorities(vec![shared_id, honest_id]).unwrap();
+        let cur_set = PqConsensus::grandpa_set_id();
+        let va = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::Prevote,
+            target_hash: H256::repeat_byte(0xAA),
+            target_number: 10u64,
+        };
+        let vb = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::Prevote,
+            target_hash: H256::repeat_byte(0xBB),
+            target_number: 10u64,
+        };
+        let sa = sign_grandpa_vote(
+            &shared_seed,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+            va,
+            1,
+            cur_set,
+            false,
+            &[0x31u8; 32],
+        )
+        .unwrap();
+        let sb = sign_grandpa_vote(
+            &shared_seed,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+            vb,
+            1,
+            cur_set,
+            false,
+            &[0x32u8; 32],
+        )
+        .unwrap();
+        let proof = PqGrandpaEquivocationProof {
+            set_id: cur_set,
+            round: 1,
+            authority_id: shared_id,
+            profile: ConsensusKeyProfile::RotatingMlDsa65,
+            generation: 1,
+            revealed_public_key: None,
+            first_vote: va,
+            first_signature: sa.signature,
+            second_vote: vb,
+            second_signature: sb.signature,
+        };
+        assert_ok!(PqConsensus::report_pq_grandpa_equivocation(
+            RuntimeOrigin::none(),
+            proof
+        ));
+        enact_mock_grandpa_and_finalize(3);
+        assert!(GrandpaRecords::<Test>::get(shared_id).is_none());
+        assert_eq!(MockGrandpaBridge::authorities(), vec![(honest_id, 1)]);
+        assert_eq!(ValidatorControllers::<Test>::get(shared_id), Some(77));
+
+        // Finally rotate Aura away from `shared_id` -> now absent from BOTH roles, controller removed!
+        let final_aura_seed =
+            dev_off_curve_master_seed("//FinalAuraKey", ConsensusKeyProfile::RotatingMlDsa65)
+                .unwrap();
+        let final_aura_desc =
+            derive_descriptor(&final_aura_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
+        let final_aura_pop = sign_pop(
+            &final_aura_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            &[0x44u8; 32],
+        )
+        .unwrap();
+        assert_ok!(PqConsensus::rotate_controller_consensus_key(
+            RuntimeOrigin::signed(77),
+            ConsensusRole::Aura,
+            shared_id,
+            final_aura_desc,
+            final_aura_pop,
+        ));
+        assert!(ValidatorControllers::<Test>::get(shared_id).is_none());
+    });
+}
+
+#[test]
+fn reported_equivocations_pruned_before_unified_grandpa_active() {
+    new_test_ext().execute_with(|| {
+        let ed1 = ed25519::Pair::from_seed(&[61u8; 32]);
+        let ed2 = ed25519::Pair::from_seed(&[62u8; 32]);
+        let ed3 = ed25519::Pair::from_seed(&[63u8; 32]);
+        let classical_set = vec![
+            (ed1.public().0, 1),
+            (ed2.public().0, 1),
+            (ed3.public().0, 1),
+        ];
+        let s1 = MockGrandpaBridge::schedule_immediate_change(classical_set).unwrap();
+        PqConsensus::note_grandpa_change_scheduled(s1, None);
+        enact_mock_grandpa_and_finalize(1);
+        assert!(!PqConsensus::is_unified_grandpa_active());
+
+        let va = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::Prevote,
+            target_hash: H256::repeat_byte(0x10),
+            target_number: 2u64,
+        };
+        let vb = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::Prevote,
+            target_hash: H256::repeat_byte(0x20),
+            target_number: 2u64,
+        };
+        let sa = sign_classical_ed25519_grandpa_vote(&ed2, va, 1, s1).unwrap();
+        let sb = sign_classical_ed25519_grandpa_vote(&ed2, vb, 1, s1).unwrap();
+        let proof = PqGrandpaEquivocationProof {
+            set_id: s1,
+            round: 1,
+            authority_id: ed2.public().0,
+            profile: ConsensusKeyProfile::ClassicalEd25519,
+            generation: 0,
+            revealed_public_key: None,
+            first_vote: va,
+            first_signature: sa.signature,
+            second_vote: vb,
+            second_signature: sb.signature,
+        };
+        assert_ok!(PqConsensus::report_pq_grandpa_equivocation(
+            RuntimeOrigin::none(),
+            proof
+        ));
+        assert!(ReportedEquivocations::<Test>::contains_key(
+            s1,
+            ed2.public().0
+        ));
+        enact_mock_grandpa_and_finalize(2);
+        assert!(!PqConsensus::is_unified_grandpa_active());
+
+        // Advance classical-only sets past MAX_HISTORICAL_GRANDPA_SETS + 1: must still prune!
+        let remaining = vec![(ed1.public().0, 1), (ed3.public().0, 1)];
+        for blk in 3..(3 + MAX_HISTORICAL_GRANDPA_SETS + 2) {
+            let next_s = MockGrandpaBridge::schedule_immediate_change(remaining.clone()).unwrap();
+            PqConsensus::note_grandpa_change_scheduled(next_s, None);
+            enact_mock_grandpa_and_finalize(blk);
+        }
+        assert!(!PqConsensus::is_unified_grandpa_active());
+        assert!(!ReportedEquivocations::<Test>::contains_key(
+            s1,
+            ed2.public().0
+        ));
     });
 }

@@ -898,10 +898,11 @@ class SubstrateConnection:
         master_enabled = await self.query(
             "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
         )
-        if master_enabled is not True and not await self._is_sudo_key_at(
-            keypair.ss58_address, block_hash
-        ):
-            raise SubstrateRequestException("hashed accounts are not enabled on this chain")
+        is_sudo_key: Optional[bool] = None
+        if master_enabled is not True:
+            is_sudo_key = await self._is_sudo_key_at(keypair.ss58_address, block_hash)
+            if not is_sudo_key:
+                raise SubstrateRequestException("hashed accounts are not enabled on this chain")
         state, account = await asyncio.gather(
             self.query(
                 "HashedAccounts",
@@ -913,17 +914,20 @@ class SubstrateConnection:
         )
         if state is None:
             free_balance = int(((account or {}).get("data") or {}).get("free", 0))
-            if free_balance > 0 and rejects_legacy_public_keys(bytes(keypair.public_key)):
-                descriptor = bytes(keypair.hashed_descriptor)
-                return HashedSigningSnapshot(
-                    block_hash,
-                    keypair.ss58_address,
-                    keypair.crypto_type,
-                    descriptor,
-                    0,
-                    descriptor[2:],
-                    int((account or {}).get("nonce", 0)),
-                )
+            if rejects_legacy_public_keys(bytes(keypair.public_key)):
+                if free_balance == 0 and is_sudo_key is None:
+                    is_sudo_key = await self._is_sudo_key_at(keypair.ss58_address, block_hash)
+                if free_balance > 0 or is_sudo_key:
+                    descriptor = bytes(keypair.hashed_descriptor)
+                    return HashedSigningSnapshot(
+                        block_hash,
+                        keypair.ss58_address,
+                        keypair.crypto_type,
+                        descriptor,
+                        0,
+                        descriptor[2:],
+                        int((account or {}).get("nonce", 0)),
+                    )
             raise SubstrateRequestException(
                 "hashed account is not registered; fund or swap to its local wallet name "
                 "from an existing wallet, or have a sponsor register its public descriptor"

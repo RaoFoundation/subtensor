@@ -519,8 +519,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 313,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L313",
+          "line": 323,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L323",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -1689,8 +1689,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 299,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L299",
+          "line": 309,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L309",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -2002,8 +2002,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 287,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L287",
+          "line": 297,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L297",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -2037,7 +2037,7 @@
     },
     "DuplicateEquivocationReport": {
       "code": "already_exists",
-      "description": "An equivocation report for this `(set_id, round, authority_id)` is already recorded in PqConsensus.ReportedEquivocations.",
+      "description": "An equivocation report for this `(set_id, authority_id)` is already recorded in PqConsensus.ReportedEquivocations.",
       "docs_url": "/docs/errors/chain/DuplicateEquivocationReport",
       "markdown_url": "/llms.mdx/docs/errors/chain/DuplicateEquivocationReport/content.md",
       "pallets": [
@@ -2047,8 +2047,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 311,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L311",
+          "line": 321,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L321",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -2236,8 +2236,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L285",
+          "line": 295,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L295",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -2731,8 +2731,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 297,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L297",
+          "line": 307,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L307",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -3278,7 +3278,7 @@
     },
     "InvalidDescriptor": {
       "code": "invalid_argument",
-      "description": "The consensus key descriptor version, role, profile, initial commitment, or off-curve authority ID check failed. Verify version == 1, the expected Aura/Grandpa role, a nonzero 64-byte commitment, and an off-curve authority_id.",
+      "description": "The wallet RegistrationDescriptor is unsupported, has a zero commitment, uses an invalid stateless/rotating algorithm profile, or does not match the authority ID. Supply a valid Bittensor Classical (v1, 32-byte commitment), MlDsa65 (v2, 64-byte commitment), or Falcon (v2, 64-byte commitment) RegistrationDescriptor.",
       "docs_url": "/docs/errors/chain/InvalidDescriptor",
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidDescriptor/content.md",
       "pallets": [
@@ -3288,8 +3288,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 289,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L289",
+          "line": 299,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L299",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -3325,8 +3325,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 309,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L309",
+          "line": 319,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L319",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -3468,8 +3468,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 293,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L293",
+          "line": 303,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L303",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -3531,8 +3531,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 307,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L307",
+          "line": 317,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L317",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -3549,8 +3549,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 291,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L291",
+          "line": 301,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L301",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -4843,8 +4843,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 303,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L303",
+          "line": 313,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L313",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -5178,8 +5178,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 305,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L305",
+          "line": 315,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L315",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -7203,8 +7203,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 301,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L301",
+          "line": 311,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L311",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
@@ -7536,8 +7536,8 @@
         {
           "pallet": "PqConsensus",
           "path": "pallets/pq-consensus/src/lib.rs",
-          "line": 295,
-          "url": "/code/pallets/pq-consensus/src/lib.rs#L295",
+          "line": 305,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L305",
           "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]

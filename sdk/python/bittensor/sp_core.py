@@ -81,9 +81,56 @@ def is_stateless_mldsa(keypair) -> bool:
     return getattr(keypair, "crypto_type", None) == CRYPTO_MLDSA65_FIXED
 
 
+def is_rotating_crypto(keypair_or_type) -> bool:
+    """Return True for rotating hashed wallet crypto types (both on-curve and off-curve)."""
+    crypto_type = (
+        keypair_or_type
+        if isinstance(keypair_or_type, int)
+        else getattr(keypair_or_type, "crypto_type", None)
+    )
+    return crypto_type in HASHED_CRYPTO_TYPES
+
+
+def is_off_curve(keypair_or_account) -> bool:
+    """Return True iff the keypair or 32-byte/SS58 account is off Ed25519 and Ristretto255."""
+    if isinstance(keypair_or_account, (bytes, bytearray, memoryview)):
+        raw = bytes(keypair_or_account)
+    elif isinstance(keypair_or_account, str):
+        raw = bytes(ss58_decode(keypair_or_account))
+    else:
+        pk = getattr(keypair_or_account, "public_key", None)
+        if pk is not None:
+            raw = bytes(pk)
+        else:
+            ss58 = getattr(keypair_or_account, "ss58_address", None)
+            if not isinstance(ss58, str):
+                return False
+            raw = bytes(ss58_decode(ss58))
+    return len(raw) == 32 and rejects_legacy_public_keys(raw)
+
+
 def requires_registration(keypair) -> bool:
-    """Only rotating hashed accounts require authority registration."""
+    """Only rotating hashed accounts use the HashedAccounts authority registry."""
     return getattr(keypair, "crypto_type", None) in HASHED_CRYPTO_TYPES
+
+
+def requires_upfront_registration(keypair) -> bool:
+    """Only on-curve rotating hashed accounts require upfront ``HashedAccounts.register``.
+
+    Off-curve rotating wallets and stateless fixed post-quantum wallets cannot be
+    impersonated by legacy Ed25519/Sr25519 signatures; off-curve rotating accounts
+    auto-register on first spend without submitting ``HashedAccounts.register``.
+    """
+    return requires_registration(keypair) and not is_off_curve(keypair)
+
+
+def descriptor_requires_upfront_registration(descriptor: bytes) -> bool:
+    """Return True iff ``descriptor`` belongs to an on-curve rotating account."""
+    raw = bytes(descriptor)
+    if is_stateless_pq_descriptor(raw):
+        return False
+    public = Keypair.from_hashed_descriptor(raw)
+    return not rejects_legacy_public_keys(bytes(public.public_key))
 
 
 def account_crypto_type(crypto_type: int, account_type: str | None = None) -> int:
@@ -235,8 +282,10 @@ def _decompresses_edwards_y(account: bytes) -> bool:
     p = _CURVE25519_P
     y = (int.from_bytes(account, "little") & ((1 << 255) - 1)) % p
     yy = (y * y) % p
-    ok, _ = _curve25519_sqrt_ratio_i((yy - 1) % p, (_CURVE25519_D * yy + 1) % p)
-    return ok
+    ok, r = _curve25519_sqrt_ratio_i((yy - 1) % p, (_CURVE25519_D * yy + 1) % p)
+    if not ok:
+        return False
+    return not (r == 0 and (account[31] & 0x80) != 0)
 
 
 def _decompresses_ristretto(account: bytes) -> bool:

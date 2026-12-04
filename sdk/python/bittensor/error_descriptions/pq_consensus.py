@@ -10,9 +10,10 @@ DESCRIPTIONS: dict[str, str] = {
         "Deduplicate entries before submitting."
     ),
     "InvalidDescriptor": (
-        "The consensus key descriptor version, role, profile, initial commitment, or off-curve "
-        "authority ID check failed. Verify version == 1, the expected Aura/Grandpa role, a "
-        "nonzero 64-byte commitment, and an off-curve authority_id."
+        "The wallet RegistrationDescriptor is unsupported, has a zero commitment, uses an "
+        "invalid stateless/rotating algorithm profile, or does not match the authority ID. "
+        "Supply a valid Bittensor Classical (v1, 32-byte commitment), MlDsa65 (v2, 64-byte "
+        "commitment), or Falcon (v2, 64-byte commitment) RegistrationDescriptor."
     ),
     "InvalidPublicKey": (
         "The supplied consensus public key failed profile length/encoding validation or did not "
@@ -49,7 +50,7 @@ DESCRIPTIONS: dict[str, str] = {
         "authority_id, role, profile, generation, or committed public key."
     ),
     "DuplicateEquivocationReport": (
-        "An equivocation report for this `(set_id, round, authority_id)` is already recorded in "
+        "An equivocation report for this `(set_id, authority_id)` is already recorded in "
         "PqConsensus.ReportedEquivocations."
     ),
     "AuthorityAlreadyExists": (

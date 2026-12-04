@@ -19,7 +19,8 @@ use subtensor_pq_consensus::{
 };
 
 fn pq_aura_id_from_seed(suri: &str, profile: ConsensusKeyProfile) -> AuraId {
-    let seed = dev_off_curve_master_seed(suri, profile)
+    let role_suri = format!("{suri}//aura");
+    let seed = dev_off_curve_master_seed(&role_suri, profile)
         .expect("static dev Aura off-curve seed derivation succeeds");
     let desc =
         derive_descriptor(&seed, profile).expect("static dev Aura descriptor derivation succeeds");
@@ -29,7 +30,8 @@ fn pq_aura_id_from_seed(suri: &str, profile: ConsensusKeyProfile) -> AuraId {
 }
 
 fn pq_grandpa_id_from_seed(suri: &str, profile: ConsensusKeyProfile) -> GrandpaId {
-    let seed = dev_off_curve_master_seed(suri, profile)
+    let role_suri = format!("{suri}//grandpa");
+    let seed = dev_off_curve_master_seed(&role_suri, profile)
         .expect("static dev GRANDPA off-curve seed derivation succeeds");
     let desc = derive_descriptor(&seed, profile)
         .expect("static dev GRANDPA descriptor derivation succeeds");

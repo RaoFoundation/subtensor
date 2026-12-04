@@ -208,6 +208,16 @@ impl Keypair {
         self.inner.crypto_type()
     }
 
+    #[wasm_bindgen(getter, js_name = isOffCurve)]
+    pub fn is_off_curve(&self) -> bool {
+        self.inner.is_off_curve()
+    }
+
+    #[wasm_bindgen(getter, js_name = requiresUpfrontRegistration)]
+    pub fn requires_upfront_registration(&self) -> bool {
+        self.inner.requires_upfront_registration()
+    }
+
     #[wasm_bindgen(getter, js_name = publicKey)]
     pub fn public_key(&self) -> Vec<u8> {
         self.inner.public_key_bytes().to_vec()

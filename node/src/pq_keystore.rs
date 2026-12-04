@@ -8,6 +8,20 @@
 //!
 //! Secret master seeds are stored in memory inside `Zeroizing<[u8; 32]>` and persisted on disk
 //! under `<chain_base_path>/pq-keystore/` with `0600` POSIX permissions.
+//!
+//! # Security Model & Operational Key Separation
+//!
+//! Because consensus signing uses the exact same per-generation wallet key stream as transactions:
+//! - Validator hosts **MUST** hold only **dedicated, unfunded session wallets** (distinct wallets
+//!   for Aura vs. GRANDPA, such as those produced by `pqConsensus_rotateKeys` or separate
+//!   `node-subtensor key generate` calls).
+//! - **NEVER** import a funded spending wallet or Sudo key into a validator node's `pq-keystore`.
+//! - Always bind a separate offline/cold `ValidatorControllers` account via
+//!   `PqConsensus::set_validator_controller` so Aura block fee tips and key-rotation authority
+//!   stay off validator hosts.
+//! - For `RotatingSr25519` / `RotatingEd25519` specifically, sealing Aura blocks or voting in
+//!   GRANDPA publicly exposes `pk_0 .. pk_k` on-chain; reusing a spending wallet seed for
+//!   consensus weakens its hidden-public-key post-quantum resistance.
 
 use crate::cli::{
     UnifiedGenerateKeyCmd, UnifiedInsertKeyCmd, UnifiedInspectKeyCmd, UnifiedKeySubcommand,
@@ -240,6 +254,53 @@ impl PqKeystore {
         Ok(keystore)
     }
 
+    /// Log operational key-separation warnings when inserting a wallet master seed into a
+    /// validator host's `pq-keystore`.
+    fn warn_operational_key_separation(
+        &self,
+        role: ConsensusRole,
+        profile: ConsensusKeyProfile,
+        authority_id: &AuthorityIdHash,
+    ) {
+        let opposite_role = match role {
+            ConsensusRole::Aura => ConsensusRole::Grandpa,
+            ConsensusRole::Grandpa => ConsensusRole::Aura,
+        };
+        if self.has_key(opposite_role, authority_id) {
+            log::warn!(
+                target: "pq-keystore",
+                "Security warning: authority 0x{} is loaded for BOTH Aura and GRANDPA. \
+                 Use distinct dedicated unfunded session wallets for Aura and GRANDPA.",
+                hex::encode(authority_id)
+            );
+        }
+        if matches!(
+            profile,
+            ConsensusKeyProfile::RotatingSr25519 | ConsensusKeyProfile::RotatingEd25519
+        ) {
+            log::warn!(
+                target: "pq-keystore",
+                "Security warning: inserting {:?} key 0x{} for {:?}. Consensus signing reveals \
+                 generation public keys on-chain; use a dedicated UNFUNDED session wallet (never \
+                 a spending or Sudo wallet) and bind a separate ValidatorControllers wallet for \
+                 block tips and rotation.",
+                profile,
+                hex::encode(authority_id),
+                role,
+            );
+        } else {
+            log::warn!(
+                target: "pq-keystore",
+                "Security reminder: validator pq-keystore key 0x{} ({:?} / {:?}) should be a \
+                 dedicated UNFUNDED session wallet (never a funded spending or Sudo wallet) with \
+                 a separate cold ValidatorControllers account for fee tips and rotation.",
+                hex::encode(authority_id),
+                role,
+                profile,
+            );
+        }
+    }
+
     /// Insert a raw 32-byte wallet master seed for `(role, profile)` and persist to disk.
     pub fn insert_seed(
         &self,
@@ -249,6 +310,7 @@ impl PqKeystore {
     ) -> Result<AuthorityIdHash, String> {
         let seed = Zeroizing::new(master_seed);
         let id = self.insert_in_memory(role, profile, seed.clone())?;
+        self.warn_operational_key_separation(role, profile, &id);
         if let Some(dir) = &self.dir {
             persist_key_file(dir, role, profile, id, &seed)?;
         }
@@ -299,6 +361,7 @@ impl PqKeystore {
                         master_seed: seed.clone(),
                     },
                 );
+                self.warn_operational_key_separation(role, profile, &derived_id);
                 if let Some(dir) = &self.dir {
                     persist_key_file(dir, role, profile, derived_id, &seed)?;
                 }
@@ -312,16 +375,20 @@ impl PqKeystore {
     }
 
     /// Seed a deterministic off-curve development authority (`//One`, `//Two`, `//Three`, `//Bob`,
-    /// `//Charlie`) into memory for local/dev chains (`pq-dev`, `pq-rotating-dev`, `pq-local`).
+    /// `//Charlie`) into memory for local/dev chains (`pq-dev`, `pq-rotating-dev`, `pq-local`),
+    /// deriving separate Aura (`{suri}//aura`) and GRANDPA (`{suri}//grandpa`) session keys.
     pub fn seed_dev_authority(
         &self,
         suri: &str,
         aura_profile: ConsensusKeyProfile,
         grandpa_profile: ConsensusKeyProfile,
     ) -> Result<(AuthorityIdHash, AuthorityIdHash), String> {
-        let aura_seed = dev_off_curve_master_seed(suri, aura_profile).map_err(|e| e.to_string())?;
+        let aura_suri = format!("{suri}//aura");
+        let grandpa_suri = format!("{suri}//grandpa");
+        let aura_seed =
+            dev_off_curve_master_seed(&aura_suri, aura_profile).map_err(|e| e.to_string())?;
         let grandpa_seed =
-            dev_off_curve_master_seed(suri, grandpa_profile).map_err(|e| e.to_string())?;
+            dev_off_curve_master_seed(&grandpa_suri, grandpa_profile).map_err(|e| e.to_string())?;
         let aura_id = self.insert_in_memory(ConsensusRole::Aura, aura_profile, aura_seed)?;
         let grandpa_id =
             self.insert_in_memory(ConsensusRole::Grandpa, grandpa_profile, grandpa_seed)?;
@@ -1205,6 +1272,12 @@ fn run_unified_insert<C: SubstrateCli>(cmd: &UnifiedInsertKeyCmd, cli: &C) -> sc
                 format_ss58_authority_id(&id),
                 rejects_legacy_public_keys(&id),
             );
+            eprintln!(
+                "Security notice: validator pq-keystore keys must be dedicated UNFUNDED session \
+                 wallets (distinct keys for Aura vs. GRANDPA; never import a funded spending or \
+                 Sudo wallet). Bind a separate cold ValidatorControllers account via \
+                 PqConsensus::set_validator_controller for fee tips and rotation."
+            );
             Ok(())
         }
     }
@@ -1291,6 +1364,11 @@ fn run_unified_generate(cmd: &UnifiedGenerateKeyCmd) -> sc_cli::Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&output)
                     .map_err(|e| sc_cli::Error::Input(e.to_string()))?
+            );
+            eprintln!(
+                "Security notice: use separate, dedicated UNFUNDED session wallets for Aura and \
+                 GRANDPA (never reuse a funded spending or Sudo wallet on a validator host) and \
+                 bind a separate cold ValidatorControllers account for block tips and rotation."
             );
             Ok(())
         }
@@ -1945,5 +2023,32 @@ mod tests {
             Some(Subcommand::Key(UnifiedKeySubcommand::Inspect(cmd)))
                 if cmd.scheme == UnifiedScheme::RotatingMlDsa65 && cmd.generation == 2
         ));
+    }
+
+    #[test]
+    fn dev_authority_and_rotate_keys_separate_aura_and_grandpa_identities() {
+        let ks = PqKeystore::new_in_memory();
+        let (aura_id, grandpa_id) = ks
+            .seed_dev_authority(
+                "//One",
+                ConsensusKeyProfile::FixedMlDsa65,
+                ConsensusKeyProfile::FixedMlDsa65,
+            )
+            .unwrap();
+        assert_ne!(
+            aura_id, grandpa_id,
+            "seed_dev_authority must derive distinct Aura and GRANDPA session identities"
+        );
+
+        let (rot_aura, _) = ks
+            .generate_and_insert(ConsensusRole::Aura, ConsensusKeyProfile::RotatingMlDsa65)
+            .unwrap();
+        let (rot_grandpa, _) = ks
+            .generate_and_insert(ConsensusRole::Grandpa, ConsensusKeyProfile::RotatingMlDsa65)
+            .unwrap();
+        assert_ne!(
+            rot_aura.authority_id, rot_grandpa.authority_id,
+            "freshly generated Aura and GRANDPA session wallets must be distinct"
+        );
     }
 }

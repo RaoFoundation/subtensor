@@ -32,7 +32,7 @@ from bittensor.result import BittensorError
 from bittensor.sp_core import CRYPTO_HASHED, Keypair
 from bittensor.wallet import Wallet
 from tests.harness.fake_substrate import FakeSubstrate
-from tests.harness.receiving import descriptor_receiving_address
+from tests.harness.receiving import descriptor_receiving_address, off_curve_seed, on_curve_seed
 from tests.harness.samples import ALICE, BOB, dev_wallet
 
 GENESIS = bytes(32)
@@ -72,7 +72,7 @@ def setup():
     chain.seed("AdminUtils", "HashedAccountsEnabled", [], True)
     chain.seed_constant("HashedAccounts", "RegistrationDeposit", RESERVE)
     chain.seed("System", "Account", [ALICE], {"data": {"free": 10**12, "frozen": 0}})
-    key = Keypair.create_from_seed(bytes([91]) * 32, CRYPTO_HASHED)
+    key = Keypair.create_from_seed(on_curve_seed(91, CRYPTO_HASHED), CRYPTO_HASHED)
     return chain, dev_wallet(), key, receiving_address(key)
 
 
@@ -164,7 +164,7 @@ async def test_proxied_batch_discovers_local_ss58_recipient(
     setup, tmp_path, monkeypatch, scheme, companion, exists, enabled
 ):
     chain, _, _, _ = setup
-    key = Keypair.create_from_seed(bytes([91]) * 32, scheme)
+    key = Keypair.create_from_seed(on_curve_seed(91, scheme), scheme)
     wallet = Wallet("sender", path=str(tmp_path))
     wallet.coldkeypub_file.set_keypair(Keypair(ss58_address=ALICE), encrypt=False)
     recipient = Wallet("recipient", path=str(tmp_path))
@@ -864,7 +864,7 @@ async def test_descriptor_address_uses_registration_on_selected_chain(code, regi
     chain = FakeSubstrate()
     chain.seed("AdminUtils", "HashedAccountsEnabled", [], True)
     chain.seed_constant("HashedAccounts", "RegistrationDeposit", RESERVE)
-    key = Keypair.create_from_seed(bytes([39]) * 32, code)
+    key = Keypair.create_from_seed(on_curve_seed(39, code), code)
     if registered_here:
         registered(chain, key)
     address = descriptor_receiving_address(key)
@@ -1126,11 +1126,11 @@ async def test_association_checks_default_and_local_hashed_hotkey_owner(
     from bittensor.intents.association import AssociateHotkey
 
     chain, _, _, _ = setup
-    hotkey = Keypair.create_from_seed(bytes([91]) * 32, scheme)
+    hotkey = Keypair.create_from_seed(on_curve_seed(91, scheme), scheme)
     coldkey = (
         Keypair(ss58_address=ALICE)
         if owner_state == "standard"
-        else Keypair.create_from_seed(bytes([92]) * 32, scheme)
+        else Keypair.create_from_seed(on_curve_seed(92, scheme), scheme)
     )
     wallet = Wallet("association", path=str(tmp_path))
     wallet.coldkeypub_file.set_keypair(coldkey.public_only(), encrypt=False)
@@ -1224,3 +1224,23 @@ async def test_batch_allows_announced_proxy_without_recipient_guard(setup):
         "proxy_announced",
         "transfer_keep_alive",
     ]
+
+
+@pytest.mark.parametrize("code", [4, 6, 7, 10, 12])
+async def test_off_curve_rotating_recipient_skips_registration_batch(code):
+    chain = FakeSubstrate()
+    chain.seed("AdminUtils", "HashedAccountsEnabled", [], True)
+    chain.seed_constant("HashedAccounts", "MldsaAccountProfiles", "0x0405")
+    chain.seed_constant("HashedAccounts", "FalconAccountProfiles", "0x06070809")
+    chain.seed_constant("HashedAccounts", "RegistrationDeposit", RESERVE)
+    chain.seed_constant("HashedAccounts", "MlDsaRegistrationDeposit", RESERVE)
+    chain.seed("System", "Account", [ALICE], {"data": {"free": 10**12, "frozen": 0}})
+    key = Keypair.create_from_seed(off_curve_seed(91, code), code)
+    address = receiving_address(key)
+    executor = Executor(chain)
+    plan = await executor.plan(Transfer(address, 1), dev_wallet())
+    assert (plan.call.module, plan.call.function) == ("Balances", "transfer_keep_alive")
+    assert plan.call.params["dest"] == key.ss58_address
+    preview = await executor.preflight(Transfer(address, 1), dev_wallet())
+    assert preview.registration_sponsorship is None
+    assert not preview.account_registration

@@ -14,6 +14,21 @@
 //! `bittensor/grandpa-vote/v1`, `bittensor/consensus-pop/v1`) so consensus signatures can never
 //! replay as transactions, and Aura / GRANDPA / transactions track independent generation
 //! counters.
+//!
+//! # Security Model & Key Separation
+//!
+//! Because consensus signing uses the exact same per-generation key stream as wallet transactions
+//! (`derive_wallet_seed(master_seed, profile, generation)`):
+//! - Validators **MUST** run dedicated, **unfunded** session wallets (separate mnemonics for Aura
+//!   and GRANDPA) in `pq-keystore`, and **MUST NEVER** import funded spending or Sudo wallets onto
+//!   a validator host.
+//! - Operators **MUST** bind a separate offline/cold wallet via
+//!   `PqConsensus::set_validator_controller` (`ValidatorControllers`) so Aura block fee tips and
+//!   key-rotation authority stay off validator hosts.
+//! - For `RotatingSr25519` and `RotatingEd25519`, quantum resistance relies on keeping each
+//!   generation public key `pk_k` hidden behind its hash commitment until spent; sealing Aura
+//!   blocks or voting in GRANDPA publishes `pk_0 .. pk_k` on-chain, so reusing a spending wallet's
+//!   seed for consensus weakens its post-quantum protection.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 

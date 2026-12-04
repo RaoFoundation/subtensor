@@ -268,10 +268,12 @@ fn ensure_within_block_length(
 }
 
 /// Cheap state-backed pre-admission for registrationless fixed-key PQ signers
-/// and generation-0 auto-registering off-curve rotating PQ signers.
-/// Rejects unfunded, stale, and unbacked fee-free spam before running pure-Wasm
-/// curve decompression (`is_valid_stateless` / `rejects_legacy_public_keys`) or
-/// ML-DSA/Falcon verification.
+/// and generation-0 auto-registering off-curve rotating signers (both v1
+/// classical rotating and v2 ML-DSA/Falcon rotating).
+/// Rejects unfunded, stale, and unbacked fee-free spam — including accounts
+/// unable to cover `exact_fee + registration_deposit` — before running pure-Wasm
+/// curve decompression (`rejects_legacy_public_keys`), subnet alias scans
+/// (`can_auto_register`), or ML-DSA/Falcon verification.
 #[allow(clippy::too_many_arguments)]
 fn pre_admit_stateless_pq(
     account: &AccountId,
@@ -419,14 +421,63 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         if !matches {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        if crate::hashed_auth::v1_authorization_weight(
+                        let auth_weight = crate::hashed_auth::v1_authorization_weight(
                             address.scheme,
                             address.generation,
                             len,
-                        )
-                        .any_gt(max_block)
-                        {
+                        );
+                        if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
+                        }
+                        let is_unregistered = !crate::HashedAccounts::is_registered(&account);
+                        if is_unregistered {
+                            if !sudo_override
+                                && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                            {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            if address.generation != 0 {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            // Bind the claimed generation-0 public key to `account` first
+                            // (pure Blake2b, zero DB reads) so mutated accounts/keys fail with
+                            // `BadProof` before reading balances or running `can_auto_register`.
+                            let candidate_descriptor = subtensor_hashed::Descriptor {
+                                version: subtensor_hashed::VERSION,
+                                scheme: address.scheme,
+                                initial_commitment: subtensor_hashed::key_commitment(
+                                    address.scheme,
+                                    &address.public_key,
+                                ),
+                            };
+                            if subtensor_hashed::account_id(&candidate_descriptor)
+                                != *AsRef::<[u8; 32]>::as_ref(&account)
+                            {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            let extra_reserve = if sudo_override {
+                                crate::TaoBalance::new(0)
+                            } else {
+                                pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get()
+                            };
+                            pre_admit_stateless_pq(
+                                &account,
+                                &xt.0.function,
+                                &extension.0,
+                                &info,
+                                encoded_len,
+                                auth_weight,
+                                extra_reserve,
+                                sudo_override,
+                            )?;
+                            // Verify the cheap classical signature BEFORE `can_auto_register`
+                            // runs the all-subnet alias availability check.
+                            if !signature.verify(
+                                signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
+                                &AccountId::new(address.public_key),
+                            ) {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
                         }
                         crate::HashedAccounts::check_authorization_with_override(
                             &account,
@@ -437,10 +488,12 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             sudo_override,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
-                        if !signature.verify(
-                            signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
-                            &AccountId::new(address.public_key),
-                        ) {
+                        if !is_unregistered
+                            && !signature.verify(
+                                signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
+                                &AccountId::new(address.public_key),
+                            )
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
                     }

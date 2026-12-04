@@ -618,6 +618,21 @@ impl Keypair {
         }
     }
 
+    /// Return `true` iff this keypair's 32-byte AccountId is off both Ed25519 (ZIP-215)
+    /// and Ristretto255, meaning no legacy classical signature can authenticate it.
+    pub fn is_off_curve(&self) -> bool {
+        rejects_legacy_public_keys(&self.public_key_bytes())
+    }
+
+    /// Return `true` iff this keypair requires upfront `HashedAccounts::register` before use.
+    ///
+    /// Only on-curve rotating accounts require upfront registration; off-curve rotating accounts
+    /// auto-register atomically on their first spend, and classical/stateless fixed PQ accounts
+    /// do not use the `HashedAccounts` authority registry.
+    pub fn requires_upfront_registration(&self) -> bool {
+        is_rotating_crypto(self.crypto_type()) && !self.is_off_curve()
+    }
+
     /// Stable account identity. For hashed wallets, obtain the active signer
     /// separately with `hashed_public_key`, only when constructing its proof.
     pub fn public_key_bytes(&self) -> [u8; 32] {

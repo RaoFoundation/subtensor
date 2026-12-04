@@ -33,7 +33,7 @@ use sp_core::{ByteArray, H256};
 use sp_keystore::KeystorePtr;
 use sp_runtime::DigestItem;
 use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor, Zero};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use subtensor_pq_consensus::{
@@ -2600,6 +2600,12 @@ fn sign_local_grandpa_vote(
     }
 }
 
+/// Maximum inbound `CatchUpRequest` messages served per voter tick across all peers.
+const MAX_CATCH_UP_RESPONSES_PER_TICK: usize = 4;
+
+/// Maximum tracked peer entries in `VoterContext::catch_up_last_served`.
+const MAX_TRACKED_CATCH_UP_PEERS: usize = 256;
+
 struct VoterContext {
     connected_peers: HashSet<PeerId>,
     voter_state: Option<PqGrandpaVoterState>,
@@ -2610,10 +2616,13 @@ struct VoterContext {
     round_changed_round: Option<(SetId, RoundNumber)>,
     round_started_at: tokio::time::Instant,
     ticks_in_round: u64,
+    catch_up_cooldown: Duration,
+    catch_up_last_served: HashMap<PeerId, tokio::time::Instant>,
+    catch_up_responses_this_tick: usize,
 }
 
 impl VoterContext {
-    fn new() -> Self {
+    fn new(catch_up_cooldown: Duration) -> Self {
         Self {
             connected_peers: HashSet::new(),
             voter_state: None,
@@ -2624,7 +2633,42 @@ impl VoterContext {
             round_changed_round: None,
             round_started_at: tokio::time::Instant::now(),
             ticks_in_round: 0,
+            catch_up_cooldown,
+            catch_up_last_served: HashMap::new(),
+            catch_up_responses_this_tick: 0,
         }
+    }
+
+    /// Enforce per-peer cooldown (`round_interval`) and per-tick aggregate outbound budget
+    /// before encoding or sending a `CatchUpResponse` / active-vote catch-up burst.
+    fn allow_catch_up_response(&mut self, peer: PeerId, now: tokio::time::Instant) -> bool {
+        if self.catch_up_responses_this_tick >= MAX_CATCH_UP_RESPONSES_PER_TICK {
+            return false;
+        }
+        if let Some(last) = self.catch_up_last_served.get(&peer)
+            && now.saturating_duration_since(*last) < self.catch_up_cooldown
+        {
+            return false;
+        }
+        if self.catch_up_last_served.len() >= MAX_TRACKED_CATCH_UP_PEERS
+            && !self.catch_up_last_served.contains_key(&peer)
+        {
+            self.catch_up_last_served
+                .retain(|_, ts| now.saturating_duration_since(*ts) < self.catch_up_cooldown);
+            if self.catch_up_last_served.len() >= MAX_TRACKED_CATCH_UP_PEERS {
+                return false;
+            }
+        }
+        self.catch_up_last_served.insert(peer, now);
+        self.catch_up_responses_this_tick = self.catch_up_responses_this_tick.saturating_add(1);
+        true
+    }
+
+    /// Reset per-tick catch-up response budget and prune expired peer cooldown timestamps.
+    fn reset_tick_budgets(&mut self, now: tokio::time::Instant) {
+        self.catch_up_responses_this_tick = 0;
+        self.catch_up_last_served
+            .retain(|_, ts| now.saturating_duration_since(*ts) < self.catch_up_cooldown);
     }
 
     /// Advance to `next_round > state.round()` transactionally: persist the new round WAL
@@ -2746,7 +2790,7 @@ where
         round_interval,
     } = params;
 
-    let mut ctx = VoterContext::new();
+    let mut ctx = VoterContext::new(round_interval);
     let mut tick = tokio::time::interval(round_interval);
 
     loop {
@@ -2785,6 +2829,7 @@ where
                 }
             }
             _ = tick.tick() => {
+                ctx.reset_tick_budgets(tokio::time::Instant::now());
                 let info = client.info();
                 let finalized_hash = info.finalized_hash;
                 let finalized_number = info.finalized_number;
@@ -3419,6 +3464,24 @@ fn handle_network_message<C, BE>(
             }
         }
         PqGrandpaMessage::CatchUpRequest { round, set_id } => {
+            let has_commit = ctx
+                .last_commit
+                .as_ref()
+                .is_some_and(|commit| commit.set_id == set_id && commit.round >= round);
+            let has_state = ctx
+                .voter_state
+                .as_ref()
+                .is_some_and(|state| state.set_id() == set_id);
+            if !has_commit && !has_state {
+                return;
+            }
+            if !ctx.allow_catch_up_response(peer, tokio::time::Instant::now()) {
+                log::debug!(
+                    target: LOG_TARGET,
+                    "Throttled PQ GRANDPA CatchUpRequest from {peer} (set={set_id}, round={round})"
+                );
+                return;
+            }
             if let Some(commit) = ctx.last_commit.as_ref()
                 && commit.set_id == set_id
                 && commit.round >= round
@@ -5574,7 +5637,7 @@ mod tests {
             protocol: ProtocolName::from("/test/pq-grandpa/1"),
             sent: 0,
         };
-        let mut ctx = VoterContext::new();
+        let mut ctx = VoterContext::new(Duration::from_secs(1));
         ctx.voter_state = Some(PqGrandpaVoterState::new(1, 1, set1.clone()).unwrap());
         ctx.wal = Some(PersistedVoterState::new(1, 1));
 
@@ -5996,5 +6059,115 @@ mod tests {
         };
         assert_eq!(g_set, 2);
         assert_eq!(g_hdr, hdr3);
+    }
+
+    #[test]
+    fn catch_up_request_enforces_per_peer_cooldown_and_per_tick_budget() {
+        let s1 = [0x91u8; 32];
+        let set1 = vec![make_record(&s1, ConsensusKeyProfile::FixedMlDsa65, 1)];
+
+        let hdr0 = dummy_header(0, H256::zero(), Digest::default());
+        let h0 = hdr0.hash();
+        let hdr1 = dummy_header(1, h0, Digest::default());
+        let raw_client = Arc::new(MockPqClient::new(
+            hdr0,
+            MockBlockState {
+                pq_active: true,
+                set_id: 1,
+                authorities: set1.clone(),
+            },
+        ));
+        let h1 = raw_client.insert_block(
+            hdr1,
+            MockBlockState {
+                pq_active: true,
+                set_id: 1,
+                authorities: set1.clone(),
+            },
+        );
+        let client = Arc::new(MockClientHandle(Arc::clone(&raw_client)));
+        let mut notif = DummyNotificationService {
+            protocol: ProtocolName::from("/test/pq-grandpa/1"),
+            sent: 0,
+        };
+        let mut ctx = VoterContext::new(Duration::from_secs(60));
+        ctx.voter_state = Some(PqGrandpaVoterState::new(1, 5, set1).unwrap());
+        ctx.last_commit = Some(PqGrandpaJustification {
+            round: 4,
+            set_id: 1,
+            target_hash: h1,
+            target_number: 1,
+            precommits: vec![
+                sign_grandpa_vote(
+                    &s1,
+                    ConsensusKeyProfile::FixedMlDsa65,
+                    0,
+                    PqGrandpaVote {
+                        kind: PqGrandpaVoteKind::Precommit,
+                        target_hash: h1,
+                        target_number: 1,
+                    },
+                    4,
+                    1,
+                    &[5u8; 32],
+                )
+                .unwrap(),
+            ],
+            votes_ancestries: Vec::new(),
+        });
+
+        let peers: Vec<PeerId> = (0..6).map(|_| PeerId::random()).collect();
+
+        // Same peer sending repeated CatchUpRequests within cooldown is only served ONCE.
+        for _ in 0..3 {
+            handle_network_message::<MockClientHandle, crate::client::FullBackend>(
+                &client,
+                &mut notif,
+                &mut ctx,
+                peers[0],
+                PqGrandpaMessage::CatchUpRequest {
+                    round: 1,
+                    set_id: 1,
+                },
+            );
+        }
+        assert_eq!(
+            notif.sent, 1,
+            "repeat CatchUpRequest from same peer must be throttled"
+        );
+
+        // Distinct peers consume the remaining per-tick budget (`MAX_CATCH_UP_RESPONSES_PER_TICK`),
+        // and any peers beyond the cap are dropped until the next tick.
+        for peer in &peers[1..] {
+            handle_network_message::<MockClientHandle, crate::client::FullBackend>(
+                &client,
+                &mut notif,
+                &mut ctx,
+                *peer,
+                PqGrandpaMessage::CatchUpRequest {
+                    round: 1,
+                    set_id: 1,
+                },
+            );
+        }
+        assert_eq!(
+            notif.sent, MAX_CATCH_UP_RESPONSES_PER_TICK,
+            "aggregate CatchUpRequest responses must be capped per tick"
+        );
+
+        // After tick reset (with cooldown elapsed), peers are served again.
+        let future = tokio::time::Instant::now() + Duration::from_secs(120);
+        ctx.reset_tick_budgets(future);
+        handle_network_message::<MockClientHandle, crate::client::FullBackend>(
+            &client,
+            &mut notif,
+            &mut ctx,
+            peers[0],
+            PqGrandpaMessage::CatchUpRequest {
+                round: 1,
+                set_id: 1,
+            },
+        );
+        assert_eq!(notif.sent, MAX_CATCH_UP_RESPONSES_PER_TICK + 1);
     }
 }

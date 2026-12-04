@@ -18,6 +18,7 @@ from bittensor.shielding import contains_account_registration
 from bittensor.sp_core import Keypair
 from tests.conftest import golden_codec
 from tests.harness.fake_substrate import FakeSubstrate, success_result
+from tests.harness.receiving import on_curve_seed
 from tests.harness.samples import ALICE, BOB, dev_wallet
 from tests.unit import test_cli
 
@@ -127,7 +128,7 @@ async def test_sponsored_registration_routes_once_without_rebuilding_or_extra_de
     chain.seed_constant("HashedAccounts", "RegistrationDeposit", 200_000_000)
     chain.seed_constant("HashedAccounts", "MlDsaRegistrationDeposit", 200_000_000)
     chain.seed("System", "Account", [ALICE], {"data": {"free": 10**12, "frozen": 0}})
-    key = Keypair.create_from_seed(bytes([92]) * 32, 7)
+    key = Keypair.create_from_seed(on_curve_seed(92, 7), 7)
     descriptor = bytes(key.hashed_descriptor)
     if registered:
         chain.seed(

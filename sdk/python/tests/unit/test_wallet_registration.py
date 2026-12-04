@@ -30,17 +30,17 @@ from bittensor.sp_core import (
 from bittensor.wallet import Wallet
 from bittensor.wallet_registration import WalletRegistrationError
 from tests.harness.fake_substrate import FakeSubstrate, success_result
+from tests.harness.receiving import off_curve_seed, on_curve_seed
 from tests.harness.samples import ALICE, dev_wallet
 
 DEPOSIT = 200_000_000
 
 
 def make_wallet(cold=CRYPTO_HASHED, hot=None, *, same_key=False):
-    coldkey = Keypair.create_from_seed(bytes([41]) * 32, cold)
+    coldkey = Keypair.create_from_seed(on_curve_seed(41, cold), cold)
+    hot_crypto = cold if hot is None else hot
     hotkey = (
-        coldkey
-        if same_key
-        else Keypair.create_from_seed(bytes([42]) * 32, cold if hot is None else hot)
+        coldkey if same_key else Keypair.create_from_seed(on_curve_seed(42, hot_crypto), hot_crypto)
     )
     return SimpleNamespace(coldkey=coldkey, coldkeypub=coldkey, hotkey=hotkey, hotkeypub=hotkey)
 
@@ -620,7 +620,7 @@ async def test_submission_failure_preserves_generated_keyfiles_and_recovery_cont
     wallet = Wallet("registration", path=str(tmp_path))
     for index, role in enumerate(("coldkey", "hotkey"), start=51):
         getattr(wallet, f"regenerate_{role}")(
-            seed=bytes([index]) * 32,
+            seed=on_curve_seed(index, CRYPTO_HASHED),
             crypto_type=CRYPTO_HASHED,
             use_password=False,
             overwrite=True,
@@ -695,3 +695,32 @@ def test_sync_standard_wallet_does_not_connect(monkeypatch):
         run.assert_not_called()
     finally:
         client.close()
+
+
+@pytest.mark.parametrize("crypto_type", HASHED_CRYPTO_TYPES)
+async def test_off_curve_rotating_wallet_skips_registration(crypto_type):
+    chain, client = setup_client()
+    coldkey = Keypair.create_from_seed(off_curve_seed(71, crypto_type), crypto_type)
+    hotkey = Keypair.create_from_seed(off_curve_seed(72, crypto_type), crypto_type)
+    wallet = SimpleNamespace(coldkey=coldkey, coldkeypub=coldkey, hotkey=hotkey, hotkeypub=hotkey)
+    outcome = await client.register_wallet(wallet, payer=dev_wallet())
+    assert not outcome.accounts
+    assert not outcome.roles
+    assert outcome.result is None
+    assert not chain.registration_submissions
+
+
+@pytest.mark.parametrize("crypto_type", HASHED_CRYPTO_TYPES)
+async def test_mixed_on_curve_and_off_curve_wallet_registers_only_on_curve_key(crypto_type):
+    chain, client = setup_client()
+    coldkey = Keypair.create_from_seed(on_curve_seed(73, crypto_type), crypto_type)
+    hotkey = Keypair.create_from_seed(off_curve_seed(74, crypto_type), crypto_type)
+    wallet = SimpleNamespace(coldkey=coldkey, coldkeypub=coldkey, hotkey=hotkey, hotkeypub=hotkey)
+    outcome = await client.register_wallet(
+        wallet,
+        payer=dev_wallet(),
+        max_registration_deposit=Balance.from_rao(DEPOSIT),
+    )
+    assert outcome.roles == {"coldkey": coldkey.ss58_address}
+    assert outcome.accounts == (coldkey.ss58_address,)
+    assert len(chain.registration_submissions) == 1

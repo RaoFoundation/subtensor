@@ -680,7 +680,13 @@ impl pallet_balances::Config for Runtime {
 impl pallet_alpha_assets::Config for Runtime {}
 
 // Implement AuthorshipInfo trait for Runtime to satisfy pallet transaction
-// fee OnUnbalanced trait bounds
+// fee OnUnbalanced trait bounds.
+//
+// Security note: When `ValidatorControllers` is set for an authority ID, block fee tips credit
+// the separate controller account rather than the validator host's session wallet. Falling back
+// to `AccountId32::new(id)` preserves backward compatibility with legacy classical chains;
+// operators running PQ or rotating consensus keys MUST bind a separate cold `ValidatorControllers`
+// wallet so fee tips and funds never accumulate on validator session keys.
 pub struct BlockAuthorFromAura<F>(core::marker::PhantomData<F>);
 
 impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {

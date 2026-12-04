@@ -610,33 +610,44 @@ impl<T: Config> Pallet<T> {
                         .accepts_next_commitment(&validated.commitment, &validated.next_commitment),
                 Error::<T>::InvalidNextCommitment
             );
-            Self::check_new_kind(&validated.account)?;
-            T::OnRegister::on_auto_register(&validated.account, true, None)?;
-            let deposit = if allow_when_disabled {
-                Default::default()
-            } else {
-                let deposit = HashedAccountRegistrationDeposit::<T>::get();
-                T::Currency::reserve(&validated.account, deposit)?;
-                deposit
-            };
-            // Do not bump `account_nonce` here: `CheckNonce::prepare` immediately
-            // validates and increments the nonce from 0 -> 1 in this same extrinsic.
-            frame_system::Pallet::<T>::inc_providers(&validated.account);
-            EvmAliases::<T>::insert(Self::evm_alias(&validated.account), &validated.account);
-            MlDsaAccounts::<T>::insert(
-                &validated.account,
-                MlDsaAccountRecord {
-                    descriptor,
-                    generation: 1,
-                    commitment: validated.next_commitment,
-                },
-            );
-            Self::deposit_event(Event::RegisteredMlDsa {
-                account: validated.account.clone(),
-                sponsor: validated.account.clone(),
-                deposit,
+            return frame_support::storage::with_transaction(|| {
+                let result = (|| -> DispatchResult {
+                    Self::check_new_kind(&validated.account)?;
+                    let deposit = if allow_when_disabled {
+                        Default::default()
+                    } else {
+                        let deposit = HashedAccountRegistrationDeposit::<T>::get();
+                        T::Currency::reserve(&validated.account, deposit)?;
+                        deposit
+                    };
+                    T::OnRegister::on_auto_register(&validated.account, true, None)?;
+                    // Do not bump `account_nonce` here: `CheckNonce::prepare` immediately
+                    // validates and increments the nonce from 0 -> 1 in this same extrinsic.
+                    frame_system::Pallet::<T>::inc_providers(&validated.account);
+                    EvmAliases::<T>::insert(
+                        Self::evm_alias(&validated.account),
+                        &validated.account,
+                    );
+                    MlDsaAccounts::<T>::insert(
+                        &validated.account,
+                        MlDsaAccountRecord {
+                            descriptor,
+                            generation: 1,
+                            commitment: validated.next_commitment,
+                        },
+                    );
+                    Self::deposit_event(Event::RegisteredMlDsa {
+                        account: validated.account.clone(),
+                        sponsor: validated.account.clone(),
+                        deposit,
+                    });
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                    Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+                }
             });
-            return Ok(());
         }
         let generation = validated
             .generation

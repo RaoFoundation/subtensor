@@ -1487,3 +1487,194 @@ fn restricted_proxy_filters_deny_all_pq_consensus_calls() {
         assert!(!ProxyType::Governance.filter(call));
     }
 }
+
+#[test]
+fn v1_off_curve_auto_register_pre_admits_combined_fee_deposit_and_rejects_forged_sig() {
+    test_ext().execute_with(|| {
+        let recipient = AccountId::new([0xE1u8; 32]);
+        let deposit = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get();
+        assert!(deposit > TaoBalance::new(0));
+
+        for (scheme, tag) in [
+            (HashedV1Scheme::Sr25519, 210u8),
+            (HashedV1Scheme::Ed25519, 211u8),
+        ] {
+            let wallet = TestWallet::rotating_v1_unregistered(scheme, tag, true);
+            let acct = wallet.account();
+            assert!(rejects_legacy_public_keys(acct.as_ref()));
+
+            // 1. Account holds `deposit` only (deposit <= free < deposit + fee):
+            //    MUST be rejected at `validate_transaction` with `InvalidTransaction::Payment`
+            //    instead of passing pool validation and failing during `prepare`!
+            let _ = Balances::deposit_creating(&acct, deposit);
+            let remark_call = RuntimeCall::System(frame_system::Call::remark {
+                remark: vec![0x42u8; 16],
+            });
+            let xt_underfunded = wallet.sign(remark_call.clone());
+            assert_eq!(
+                Executive::validate_transaction(
+                    TransactionSource::External,
+                    xt_underfunded,
+                    H256::zero(),
+                ),
+                Err(
+                    sp_runtime::transaction_validity::TransactionValidityError::Invalid(
+                        sp_runtime::transaction_validity::InvalidTransaction::Payment
+                    )
+                )
+            );
+            assert!(!HashedAccounts::is_registered(&acct));
+
+            // 2. Fund adequately, then test stale nonce & forged signature pre-admission.
+            let _ = Balances::deposit_creating(&acct, TaoBalance::new(10_000_000_000));
+            // Forged signature (corrupted signature bytes) must fail with BadProof.
+            let UncheckedExtrinsic::Legacy(mut forged_inner) = wallet.sign(remark_call.clone());
+            if let sp_runtime::generic::Preamble::Signed(_, ref mut sig, _) =
+                forged_inner.0.preamble
+            {
+                *sig = match scheme {
+                    HashedV1Scheme::Sr25519 => {
+                        Signature::Sr25519(sr25519::Signature::from_raw([0xAAu8; 64]))
+                    }
+                    HashedV1Scheme::Ed25519 => {
+                        Signature::Ed25519(ed25519::Signature::from_raw([0xBBu8; 64]))
+                    }
+                };
+            }
+            assert_eq!(
+                Executive::validate_transaction(
+                    TransactionSource::External,
+                    UncheckedExtrinsic::Legacy(forged_inner),
+                    H256::zero(),
+                ),
+                Err(
+                    sp_runtime::transaction_validity::TransactionValidityError::Invalid(
+                        sp_runtime::transaction_validity::InvalidTransaction::BadProof
+                    )
+                )
+            );
+
+            // Stale nonce (simulate account nonce = 1 while tx uses nonce 0) -> InvalidTransaction::Stale!
+            frame_system::Pallet::<Runtime>::inc_account_nonce(&acct);
+            let UncheckedExtrinsic::Legacy(mut stale_inner) = wallet.sign(remark_call.clone());
+            if let sp_runtime::generic::Preamble::Signed(_, _, ref mut ext) = stale_inner.0.preamble
+            {
+                ext.0.0.5 = crate::check_nonce::CheckNonce::from(0);
+            }
+            assert_eq!(
+                Executive::validate_transaction(
+                    TransactionSource::External,
+                    UncheckedExtrinsic::Legacy(stale_inner),
+                    H256::zero(),
+                ),
+                Err(
+                    sp_runtime::transaction_validity::TransactionValidityError::Invalid(
+                        sp_runtime::transaction_validity::InvalidTransaction::Stale
+                    )
+                )
+            );
+            // Reset nonce back to 0 and verify valid funded V1 auto-registration passes both
+            // `validate_transaction` and `apply_extrinsic`.
+            frame_system::Account::<Runtime>::mutate(&acct, |info| info.nonce = 0);
+            let transfer = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: recipient.clone().into(),
+                value: TaoBalance::new(1_000_000),
+            });
+            let valid_xt = wallet.sign(transfer);
+            assert_ok!(Executive::validate_transaction(
+                TransactionSource::External,
+                valid_xt.clone(),
+                H256::zero(),
+            ));
+            assert_ok!(Executive::apply_extrinsic(valid_xt).unwrap());
+            assert!(HashedAccounts::is_registered(&acct));
+        }
+    });
+}
+
+#[test]
+fn auto_register_advance_reserves_before_mutating_and_rolls_back_atomically() {
+    test_ext().execute_with(|| {
+        let deposit = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get();
+        assert!(deposit > TaoBalance::new(0));
+
+        // 1. V1 off-curve wallet: obtain a genuine `ValidatedProof` while funded, then drain
+        //    the account before `advance_with_override` so `reserve` fails BEFORE `on_auto_register`,
+        //    leaving legacy backing TAO and swap announcements untouched!
+        let v1_wallet = TestWallet::rotating_v1_unregistered(HashedV1Scheme::Sr25519, 220, true);
+        let v1_acct = v1_wallet.account();
+        let (v1_scheme, v1_pk0) = match &v1_wallet {
+            TestWallet::RotatingV1 { scheme, seed0, .. } => {
+                (*scheme, sr25519::Pair::from_seed(seed0).public().0)
+            }
+            _ => unreachable!(),
+        };
+        let initial_fund = deposit.saturating_add(TaoBalance::new(1_000_000));
+        let _ = Balances::deposit_creating(&v1_acct, initial_fund);
+        let validated_v1 = HashedAccounts::check_authorization_with_override(
+            &v1_acct,
+            v1_scheme,
+            &v1_pk0,
+            0,
+            [0x55u8; 32],
+            false,
+        )
+        .unwrap();
+        let _ = Balances::slash(&v1_acct, initial_fund);
+        assert_eq!(Balances::free_balance(&v1_acct), TaoBalance::new(0));
+
+        use pallet_evm::AddressMapping;
+        let v1_alias = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&v1_acct)[..20]);
+        let v1_backing = pallet_evm::HashedAddressMapping::<BlakeTwo256>::into_account_id(v1_alias);
+        let backing_amount = TaoBalance::new(5_000_000);
+        let _ = Balances::deposit_creating(&v1_backing, backing_amount);
+        let new_coldkey = AccountId::new([0x99u8; 32]);
+        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(
+            &v1_acct,
+            (10u32, H256::from(sp_core::blake2_256(new_coldkey.as_ref()))),
+        );
+        assert!(HashedAccounts::advance_with_override(&validated_v1, false).is_err());
+        assert_eq!(Balances::free_balance(&v1_backing), backing_amount);
+        assert!(pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(&v1_acct));
+        assert!(!HashedAccounts::is_registered(&v1_acct));
+
+        // 2. Same check when `reserve` succeeds but `on_auto_register` fails (hotkey owned by
+        //    classical coldkey) -> `with_transaction` rolls back the deposit reservation too!
+        let _ = Balances::deposit_creating(&v1_acct, initial_fund);
+        let classical_owner = AccountId::new([0x11u8; 32]);
+        pallet_subtensor::Owner::<Runtime>::insert(&v1_acct, classical_owner);
+        assert!(HashedAccounts::advance_with_override(&validated_v1, false).is_err());
+        assert_eq!(Balances::reserved_balance(&v1_acct), TaoBalance::new(0));
+        assert_eq!(Balances::free_balance(&v1_backing), backing_amount);
+        assert!(!HashedAccounts::is_registered(&v1_acct));
+
+        // 3. ML-DSA rotating off-curve wallet: reserve fails before `on_auto_register`!
+        let pq_wallet = TestWallet::mldsa_rotating_unregistered(221, true);
+        let pq_acct = pq_wallet.account();
+        let (pq_profile, pq_pk0) = match &pq_wallet {
+            TestWallet::MlDsa { profile, seed0, .. } => {
+                (*profile, mldsa::public_key_from_seed(seed0).unwrap())
+            }
+            _ => unreachable!(),
+        };
+        let _ = Balances::deposit_creating(&pq_acct, initial_fund);
+        let validated_pq = HashedAccounts::check_mldsa_authorization_with_override(
+            &pq_acct,
+            pq_profile,
+            &pq_pk0,
+            0,
+            [0x66u8; 64],
+            false,
+        )
+        .unwrap();
+        let _ = Balances::slash(&pq_acct, initial_fund);
+        assert_eq!(Balances::free_balance(&pq_acct), TaoBalance::new(0));
+
+        let pq_alias = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&pq_acct)[..20]);
+        let pq_backing = pallet_evm::HashedAddressMapping::<BlakeTwo256>::into_account_id(pq_alias);
+        let _ = Balances::deposit_creating(&pq_backing, backing_amount);
+        assert!(HashedAccounts::advance_mldsa_with_override(&validated_pq, false).is_err());
+        assert_eq!(Balances::free_balance(&pq_backing), backing_amount);
+        assert!(!HashedAccounts::is_registered_mldsa(&pq_acct));
+    });
+}

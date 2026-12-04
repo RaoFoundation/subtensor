@@ -660,37 +660,48 @@ pub mod pallet {
             );
             if let Some(descriptor) = validated.auto_register_descriptor {
                 ensure!(validated.generation == 0, Error::<T>::WrongGeneration);
-                Self::check_new_kind(&validated.account)?;
-                T::OnRegister::on_auto_register(
-                    &validated.account,
-                    false,
-                    Some(descriptor.scheme),
-                )?;
-                let deposit = if allow_when_disabled {
-                    Default::default()
-                } else {
-                    let deposit = HashedAccountRegistrationDeposit::<T>::get();
-                    T::Currency::reserve(&validated.account, deposit)?;
-                    deposit
-                };
-                // Do not bump `account_nonce` here: `CheckNonce::prepare` immediately
-                // validates and increments the nonce from 0 -> 1 in this same extrinsic.
-                frame_system::Pallet::<T>::inc_providers(&validated.account);
-                EvmAliases::<T>::insert(Self::evm_alias(&validated.account), &validated.account);
-                Accounts::<T>::insert(
-                    &validated.account,
-                    AccountRecord {
-                        descriptor,
-                        generation: 1,
-                        commitment: validated.next_commitment,
-                    },
-                );
-                Self::deposit_event(Event::Registered {
-                    account: validated.account.clone(),
-                    sponsor: validated.account.clone(),
-                    deposit,
+                return frame_support::storage::with_transaction(|| {
+                    let result = (|| -> DispatchResult {
+                        Self::check_new_kind(&validated.account)?;
+                        let deposit = if allow_when_disabled {
+                            Default::default()
+                        } else {
+                            let deposit = HashedAccountRegistrationDeposit::<T>::get();
+                            T::Currency::reserve(&validated.account, deposit)?;
+                            deposit
+                        };
+                        T::OnRegister::on_auto_register(
+                            &validated.account,
+                            false,
+                            Some(descriptor.scheme),
+                        )?;
+                        // Do not bump `account_nonce` here: `CheckNonce::prepare` immediately
+                        // validates and increments the nonce from 0 -> 1 in this same extrinsic.
+                        frame_system::Pallet::<T>::inc_providers(&validated.account);
+                        EvmAliases::<T>::insert(
+                            Self::evm_alias(&validated.account),
+                            &validated.account,
+                        );
+                        Accounts::<T>::insert(
+                            &validated.account,
+                            AccountRecord {
+                                descriptor,
+                                generation: 1,
+                                commitment: validated.next_commitment,
+                            },
+                        );
+                        Self::deposit_event(Event::Registered {
+                            account: validated.account.clone(),
+                            sponsor: validated.account.clone(),
+                            deposit,
+                        });
+                        Ok(())
+                    })();
+                    match result {
+                        Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                        Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+                    }
                 });
-                return Ok(());
             }
             let generation = validated
                 .generation

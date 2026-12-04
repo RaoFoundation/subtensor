@@ -23,7 +23,7 @@ from bittensor.receiving import account_for_registered_write, receiving_address
 from bittensor.sp_core import Keypair, requires_registration
 from bittensor.wallet import Wallet
 from tests.harness.fake_substrate import FakeSubstrate
-from tests.harness.receiving import descriptor_receiving_address
+from tests.harness.receiving import descriptor_receiving_address, on_curve_seed
 
 
 @pytest.fixture(
@@ -36,7 +36,7 @@ def wallet_case(request, tmp_path, monkeypatch):
     wallet = Wallet("recipient", path=str(path))
     for role in ("coldkey", "hotkey"):
         getattr(wallet, f"regenerate_{role}")(
-            seed=bytes([11 if role == "coldkey" else 12]) * 32,
+            seed=on_curve_seed(11 if role == "coldkey" else 12, request.param),
             crypto_type=request.param,
             use_password=False,
             suppress=True,

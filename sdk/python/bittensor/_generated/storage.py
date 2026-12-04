@@ -557,4 +557,3 @@ class PqConsensus:
     ValidatorControllers = Item('PqConsensus', 'ValidatorControllers', 'AccountId32')
     ReportedEquivocations = Item('PqConsensus', 'ReportedEquivocations', '()')
     GrandpaHistoricalSets = Item('PqConsensus', 'GrandpaHistoricalSets', 'GrandpaAuthorityEntry')
-    EquivocatedAuthorities = Item('PqConsensus', 'EquivocatedAuthorities', 'u64')

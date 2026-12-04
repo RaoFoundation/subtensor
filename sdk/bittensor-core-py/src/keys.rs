@@ -226,6 +226,18 @@ impl Keypair {
         self.inner.hashed_receiving_address().map_err(to_py_err)
     }
 
+    /// Return True iff this keypair's 32-byte AccountId is off both Ed25519 and Ristretto255.
+    #[getter]
+    fn is_off_curve(&self) -> bool {
+        self.inner.is_off_curve()
+    }
+
+    /// Return True iff this keypair is an on-curve rotating wallet requiring upfront registration.
+    #[getter]
+    fn requires_upfront_registration(&self) -> bool {
+        self.inner.requires_upfront_registration()
+    }
+
     #[getter]
     fn hashed_public_key<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         Ok(PyBytes::new(
