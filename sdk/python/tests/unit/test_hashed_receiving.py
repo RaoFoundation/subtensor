@@ -1244,3 +1244,29 @@ async def test_off_curve_rotating_recipient_skips_registration_batch(code):
     preview = await executor.preflight(Transfer(address, 1), dev_wallet())
     assert preview.registration_sponsorship is None
     assert not preview.account_registration
+
+
+@pytest.mark.parametrize("code", [4, 6, 7, 10, 12])
+async def test_off_curve_rotating_coldkey_swap_keeps_registration(code):
+    """Coldkey swap enforces allows_coldkey_swap(old, new), so off-curve targets still register."""
+    chain = FakeSubstrate()
+    chain.seed("AdminUtils", "HashedAccountsEnabled", [], True)
+    chain.seed_constant("HashedAccounts", "MldsaAccountProfiles", "0x0405")
+    chain.seed_constant("HashedAccounts", "FalconAccountProfiles", "0x06070809")
+    chain.seed_constant("HashedAccounts", "RegistrationDeposit", RESERVE)
+    chain.seed_constant("HashedAccounts", "MlDsaRegistrationDeposit", RESERVE)
+    chain.seed("System", "Account", [ALICE], {"data": {"free": 10**12, "frozen": 0}})
+    key = Keypair.create_from_seed(off_curve_seed(91, code), code)
+    address = receiving_address(key)
+    executor = Executor(chain)
+    plan = await executor.plan(AnnounceColdkeySwap(address), dev_wallet())
+    assert (plan.call.module, plan.call.function) == ("Utility", "batch_all")
+    guard, announcement = plan.call.params["calls"]
+    assert (guard.module, guard.function) == ("HashedAccounts", "register")
+    assert (announcement.module, announcement.function) == (
+        "SubtensorModule",
+        "announce_coldkey_swap_v2",
+    )
+    assert announcement.params == {"new_coldkey": key.ss58_address}
+    with pytest.raises(ValueError, match="registration is not finalized"):
+        await executor.plan(SwapColdkeyAnnounced(address), dev_wallet())

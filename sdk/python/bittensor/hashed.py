@@ -44,6 +44,11 @@ _REGISTRATION_TARGETS = {
 # an account under a potentially incompatible owner.
 _DESCRIPTOR_TARGETS = {**_REGISTRATION_TARGETS, "associate_hotkey": "hotkey_ss58"}
 
+# Operations where the runtime enforces `compatible_authority(old, target)` on the
+# destination (e.g. `HashedHotkeyOwnerPolicy::allows_coldkey_swap`), so even an
+# off-curve rotating destination MUST have its descriptor committed in HashedAccounts.
+_POLICY_REGISTERED_TARGETS = frozenset({"announce_coldkey_swap", "swap_coldkey_announced"})
+
 
 async def hashed_accounts_enabled(substrate, *, block_hash=None):
     """Read the live switch; None means this runtime has no hashed support.
@@ -562,9 +567,13 @@ async def with_recipient_registration(
         if record is not None:
             if descriptor_bytes(record["descriptor"]) != descriptor:
                 raise ValueError("registered hashed descriptor does not match the destination")
-        elif not descriptor_requires_upfront_registration(descriptor):
+        elif (
+            intent.op not in _POLICY_REGISTERED_TARGETS
+            and not descriptor_requires_upfront_registration(descriptor)
+        ):
             # Off-curve rotating accounts cannot be impersonated by legacy Ed25519/Sr25519
-            # signatures and auto-register on first spend, so skip HashedAccounts.register.
+            # signatures and auto-register on first spend, so skip HashedAccounts.register
+            # for operations that do not require an on-chain destination authority policy.
             continue
         else:
             if await descriptor_registration_enabled(substrate, descriptor) is not True:
