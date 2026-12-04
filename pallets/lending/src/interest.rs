@@ -41,10 +41,10 @@
 //! The default. A scheduled charge is the only place a short defaults: when it leaves the
 //! collateral at zero with interest still due. No price defaults a short. The proceeds buy
 //! the minted alpha back, up to `q`, with no swap fee, and the alpha bought is burned; what
-//! the proceeds could not buy moves to `ResidualAlpha`; the unpaid interest is forgiven. If
-//! the proceeds bought all of `q`, the TAO that is left goes back to the holder. If they
-//! did not, TAO the buy did not spend goes into the pool, all of it when the pool did not
-//! take the buy, and nothing goes back to the holder. A close never defaults a position.
+//! the proceeds could not buy moves to `ResidualAlpha`; the unpaid interest is forgiven.
+//! TAO the buy did not spend goes into the pool: what is left when the proceeds bought all
+//! of `q`, what one buy could not take, or all of it when the pool did not take the buy.
+//! Nothing goes back to the holder at a default. A close never defaults a position.
 //!
 //! A position of a subnet being dissolved has no scheduled charge and no default: its entry
 //! is dropped when it comes due and the dissolution settles the position. That settlement
@@ -348,7 +348,8 @@ impl<T: Config> Pallet<T> {
 
     /// Defaults a short whose scheduled charge left its collateral at zero with interest
     /// still due: buys back what its proceeds can, up to `q` ([`Self::buy_back`]), burns
-    /// it, moves the rest of `q` to `ResidualAlpha` and removes the position. The unpaid
+    /// it, moves the rest of `q` to `ResidualAlpha` and removes the position. TAO the
+    /// buy-back did not spend goes into the pool, and the holder gets nothing. The unpaid
     /// interest is forgiven with it.
     fn default_short(
         netuid: NetUid,
@@ -356,7 +357,7 @@ impl<T: Config> Pallet<T> {
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
     ) {
-        let bought = Self::buy_back(netuid, who, custody, pos.q, pos.proceeds);
+        let bought = Self::buy_back(netuid, custody, pos.q, pos.proceeds);
         let residual_alpha = pos.q.saturating_sub(bought.alpha_bought);
         Self::retire(netuid, who, pos, residual_alpha);
         Self::deposit_event(Event::ShortDefaulted {

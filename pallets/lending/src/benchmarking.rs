@@ -4,14 +4,14 @@
 //!
 //! The pool is a real subnet pool and every trade is the swap the chain runs. The hook
 //! benchmarks measure the costliest kind of each unit of work. For a short: a charge that
-//! defaults it (interest, buy-back, burn, refund), an expiry that closes in full, a
-//! settlement that pays both the pot and the holder. For a long: a charge that sells
-//! collateral for its interest, a charge that sells all of it and defaults, an expiry (an
-//! interest sale, then a default that sizes the collateral it keeps, refunds the rest to a
-//! hotkey it has to create again and deposits into the pool), a settlement that burns
-//! interest and pays both the pot and the holder. Every charge and every expiry of a block
-//! is on a subnet of its own, so each one reads and writes its own pool: the most storage a
-//! block's budget can touch.
+//! defaults it (interest, buy-back, burn, residual alpha), an expiry that closes in
+//! full, a settlement that pays both the pot and the holder. For a long: a charge that
+//! sells collateral for its interest, a charge that sells all of it and defaults, an
+//! expiry (an interest sale, then a default that sizes the collateral it keeps, refunds
+//! the rest to a hotkey it has to create again and deposits into the pool), a settlement
+//! that deducts its debt and pays the holder out of the pot. Every charge and every expiry
+//! of a block is on a subnet of its own, so each one reads and writes its own pool: the
+//! most storage a block's budget can touch.
 //!
 //! The searches of a long (`Pallet::alpha_to_raise`) run as the pool's own answer leads
 //! them here: a few swap simulations. `sale_probes` measures the simulation alone; the
@@ -526,8 +526,11 @@ mod benchmarks {
     }
 
     /// `n` scheduled charges in one block, each of them the costliest kind: it burns the last
-    /// of the collateral and defaults the short, which buys its alpha back, burns it and
-    /// refunds the holder. Each short is on a subnet of its own.
+    /// of the collateral and defaults the short, whose proceeds buy back what they can of
+    /// its alpha: that alpha is burned and the rest of `q` becomes residual alpha. A
+    /// default that buys all of `q` writes no residual alpha and puts its spare TAO into
+    /// the pool it has just traded on: it touches no other storage. Each short is on a
+    /// subnet of its own.
     #[benchmark]
     fn charge_due(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
         let holders = open_shorts_on_own_subnets::<T>(n);

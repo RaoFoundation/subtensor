@@ -109,8 +109,6 @@ pub struct BoughtBack {
     pub tao_spent: u64,
     /// TAO the buy did not spend and that went into the pool with no alpha out.
     pub tao_to_pool: u64,
-    /// TAO refunded to the holder: what was left after all of `q` was bought.
-    pub refund: u64,
 }
 
 /// What a close did.
@@ -371,66 +369,49 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The buy-back of a default: buys back up to `q` alpha with at most `funds` of the TAO
-    /// in `custody`, with no swap fee, burns it, and empties custody.
+    /// in `custody`, with no swap fee, burns it, and empties custody into the pool.
     ///
-    /// - If `funds` pay for all of `q`, exactly `q` is bought and what is left of custody
-    ///   goes back to `who`.
+    /// - If `funds` pay for all of `q`, exactly `q` is bought.
     /// - If they do not, they buy what they can, in one buy.
-    /// - TAO the buy did not spend when `q` was not bought in full goes into the pool with
-    ///   no alpha out: all of it if the pool did not take the buy. Nothing goes back to the
-    ///   holder then.
+    /// - TAO the buy did not spend goes into the pool with no alpha out: what is left
+    ///   after all of `q` was bought, what one buy could not take, or all of it if the pool
+    ///   did not take the buy.
     ///
-    /// It cannot fail.
+    /// Nothing goes back to the holder. It cannot fail.
+    ///
+    /// The buy takes its TAO out of custody first and the rest moves after it, so the rest
+    /// does not move the price the buy was sized on. A rest below the existential deposit
+    /// is removed by the chain as dust when the buy leaves it behind.
     pub(crate) fn buy_back(
         netuid: NetUid,
-        who: &T::AccountId,
         custody: &T::AccountId,
         q: u64,
         funds: u64,
     ) -> BoughtBack {
         let mut done = BoughtBack::default();
-        match Self::buy_cost(netuid, q, Fee::None).filter(|cost| *cost <= funds) {
-            Some(cost) => {
-                // The refund leaves custody before the buy does, so the buy never leaves a
-                // remainder below the existential deposit behind. A buy that fails undoes
-                // the refund with it.
-                let bought = with_storage_layer(|| -> Result<u64, DispatchError> {
-                    let unspent = Self::balance(custody).saturating_sub(cost);
-                    let refund = Self::pay(custody, who, unspent);
-                    let burned = pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
-                        netuid,
-                        custody,
-                        TaoBalance::from(cost),
-                        AlphaBalance::from(q),
-                        true,
-                    )?;
-                    // The cost was priced by the swap's own simulation on this state.
-                    ensure!(burned.to_u64() == q, Error::<T>::SlippageExceeded);
-                    Ok(refund.saturating_add(Self::sweep(custody, who)))
-                });
-                if let Ok(refund) = bought {
-                    done.alpha_bought = q;
-                    done.tao_spent = cost;
-                    done.refund = refund;
-                }
-            }
-            None => {
-                let spend = funds
-                    .min(pallet_subtensor::Pallet::<T>::lending_max_buy_input(netuid).to_u64());
-                let bought = with_storage_layer(|| {
-                    pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
-                        netuid,
-                        custody,
-                        TaoBalance::from(spend),
-                        AlphaBalance::from(q),
-                        true,
-                    )
-                });
-                if let Ok(burned) = bought {
-                    done.alpha_bought = burned.to_u64();
-                    done.tao_spent = spend;
-                }
-            }
+        let all_of_q = Self::buy_cost(netuid, q, Fee::None).filter(|cost| *cost <= funds);
+        let spend = all_of_q.unwrap_or_else(|| {
+            funds.min(pallet_subtensor::Pallet::<T>::lending_max_buy_input(netuid).to_u64())
+        });
+        let bought = with_storage_layer(|| -> Result<u64, DispatchError> {
+            let burned = pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
+                netuid,
+                custody,
+                TaoBalance::from(spend),
+                AlphaBalance::from(q),
+                true,
+            )?
+            .to_u64();
+            // The cost of all of `q` was priced by the swap's own simulation on this state.
+            ensure!(
+                all_of_q.is_none() || burned == q,
+                Error::<T>::SlippageExceeded
+            );
+            Ok(burned)
+        });
+        if let Ok(burned) = bought {
+            done.alpha_bought = burned;
+            done.tao_spent = spend;
         }
         done.tao_to_pool = Self::into_pool(netuid, custody, Self::balance(custody));
         done

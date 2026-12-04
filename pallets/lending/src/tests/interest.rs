@@ -660,8 +660,11 @@ fn the_base_rate_follows_twice_the_root_proportion_plus_the_margin() {
     });
 }
 
+// A default refunds nothing (decision of 2026-12-04). When the proceeds buy back all of
+// `q` with TAO to spare, that TAO goes into the pool: it is counted in the pool's TAO, and
+// the holder's balance does not move.
 #[test]
-fn a_short_whose_collateral_runs_out_defaults_and_keeps_what_its_proceeds_do_not_spend() {
+fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_thin(alice(), netuid, RAO / 50);
@@ -713,25 +716,30 @@ fn a_short_whose_collateral_runs_out_defaults_and_keeps_what_its_proceeds_do_not
         else {
             panic!("{events:?}");
         };
-        assert_eq!((alpha_bought, tao_to_pool, residual_alpha), (Q, 0, 0));
+        assert_eq!((alpha_bought, residual_alpha), (Q, 0));
         assert!(tao_spent.abs_diff(cost) <= cost / 1_000_000, "{tao_spent}");
+        // The proceeds the buy-back did not spend went into the pool, to the rao.
+        assert!(tao_to_pool > 0);
+        assert_eq!(tao_to_pool, opened.proceeds - tao_spent);
         // The position is gone with its schedule and its expiry entry.
         assert!(position(alice(), netuid).is_none());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(Due::<Test>::iter().count(), 0);
         assert_eq!(crate::Expiries::<Test>::iter().count(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
-        // All of `q` was bought: the leftover proceeds went back to the holder. The unpaid
-        // interest is forgiven.
-        assert_eq!(balance(&alice()), holder + opened.proceeds - tao_spent);
+        // The holder got nothing, although all of `q` was bought with TAO to spare. The
+        // unpaid interest is forgiven.
+        assert_eq!(balance(&alice()), holder);
         assert_eq!(balance(&custody_account), 0);
         // Invariant 6: the alpha bought is burned, with the alpha the interest bought.
-        // Invariant 7: no TAO is burned. The pool gained the interest and the buy-back's
-        // TAO, in full: no fee went to the block author.
+        // Invariant 7: no TAO is burned. The pool gained the interest, the buy-back's TAO
+        // and the spare proceeds: all of what custody held. No fee went to the block
+        // author.
         assert_eq!(alpha_issuance(netuid), issued.0 - Q - alpha_burned);
         assert_eq!(tao_issuance(), issued.1);
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
-        assert_eq!(pool_tao(netuid), pool + last + tao_spent);
+        assert_eq!(pool_tao(netuid), pool + last + tao_spent + tao_to_pool);
+        assert_eq!(pool_tao(netuid), pool + last + opened.proceeds);
         assert_invariants();
     });
 }

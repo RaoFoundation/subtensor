@@ -331,8 +331,9 @@ pub mod pallet {
         /// interest still due. Its proceeds bought `alpha_bought` back for `tao_spent`, with
         /// no swap fee; the alpha was burned, and `residual_alpha` moved to
         /// `ResidualAlpha`. `tao_to_pool` is locked TAO the buy-back did not spend and that
-        /// went into the pool with no alpha out: all of it if the pool did not take the
-        /// buy. The holder is refunded only when all of `q` was bought back.
+        /// went into the pool with no alpha out: what was left after all of `q` was bought
+        /// back, or all of it if the pool did not take the buy. A default refunds nothing
+        /// to the holder.
         ShortDefaulted {
             who: T::AccountId,
             netuid: NetUid,

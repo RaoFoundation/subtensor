@@ -575,11 +575,11 @@ fn property_the_open_interest_cap_is_measured_on_the_live_pool_after_each_sale()
 
 // The default (spec section 8), as a property. For any pool weight, any size and any price
 // move from a quarter to four times: the proceeds buy back all of `q` when they can, and the
-// holder gets the TAO that is left; otherwise they buy what they can and the rest of `q` is
-// residual. The alpha bought is burned, the residual is not, and only the interest leaves
-// TAO issuance.
+// TAO that is left goes into the pool; otherwise they buy what they can and the rest of `q`
+// is residual. The holder gets nothing in either case: all of what custody held ends in the
+// pool. The alpha bought is burned, the residual is not, and no TAO leaves issuance.
 #[test]
-fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_the_rest() {
+fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
     let mut in_the_green = 0u32;
     let mut underwater = 0u32;
     for seed in 1..=60 {
@@ -603,6 +603,7 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_the_rest() {
             let issued = alpha_issuance(netuid);
             let tao_issued = tao_issuance();
             let holder = balance(&who);
+            let pool = pool_tao(netuid);
             System::reset_events();
             run_lending_to(1 + 1_800);
 
@@ -629,31 +630,33 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_the_rest() {
                 panic!("seed {seed}: {events:?}");
             };
             assert_eq!(residual_alpha, q - alpha_bought, "seed {seed}");
-            assert_eq!(tao_to_pool, 0, "seed {seed}");
             // The interest buy of the same charge moved the price a hair: the buy-back is
             // the one priced before it, to a few parts in a million. A short that is at
             // the edge between the two cases can fall on either side.
             let close = |a: u64, b: u64| a.abs_diff(b) <= b / 100_000 + 10;
             if alpha_bought == q {
-                // The proceeds buy exactly `q`; the holder keeps what they did not spend.
+                // The proceeds buy exactly `q`; what they did not spend goes into the pool.
                 assert!(close(tao_spent, cost), "seed {seed}: {tao_spent} {cost}");
                 assert!(tao_spent <= pos.proceeds, "seed {seed}");
-                assert_eq!(
-                    balance(&who),
-                    holder + pos.proceeds - tao_spent,
-                    "seed {seed}"
-                );
+                assert_eq!(tao_to_pool, pos.proceeds - tao_spent, "seed {seed}");
                 in_the_green += 1;
             } else {
                 // All the proceeds are spent and what they could not buy stays minted.
                 assert_eq!(tao_spent, pos.proceeds, "seed {seed}");
+                assert_eq!(tao_to_pool, 0, "seed {seed}");
                 assert!(
                     close(alpha_bought, buys),
                     "seed {seed}: {alpha_bought} {buys}"
                 );
-                assert_eq!(balance(&who), holder, "seed {seed}");
                 underwater += 1;
             }
+            // A default refunds nothing: the interest and all the proceeds are in the pool.
+            assert_eq!(balance(&who), holder, "seed {seed}");
+            assert_eq!(
+                pool_tao(netuid),
+                pool + interest + pos.proceeds,
+                "seed {seed}"
+            );
             assert!(position(who, netuid).is_none());
             assert_eq!(balance(&custody_account), 0);
             assert_eq!(books(netuid), (0, residual_alpha, 0));
