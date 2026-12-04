@@ -126,10 +126,14 @@ fn target_free_for_evm_balance(
         requested_rao.saturating_add(untouchable).min(max_free)
     } else {
         // Preserve `free + reserved >= frozen` and keep the sole Balances
-        // provider alive when existing consumers depend on it (`!can_dec_provider`),
-        // while still exposing zero reducible balance to EVM execution.
+        // provider alive when existing consumers (including non-zero reserved
+        // or frozen balances on pre-upgrade accounts before `ensure_upgraded`
+        // runs) depend on it (`!can_dec_provider`), while still exposing zero
+        // reducible balance to EVM execution.
+        let has_consumers =
+            info.consumers > 0 || !info.data.reserved.is_zero() || !info.data.frozen.is_zero();
         let must_keep_balances_provider =
-            info.data.free >= existential_deposit && info.consumers > 0 && info.providers <= 1;
+            info.data.free >= existential_deposit && has_consumers && info.providers <= 1;
         if !frozen_floor.is_zero() || must_keep_balances_provider {
             untouchable.min(max_free)
         } else {
@@ -198,6 +202,9 @@ fn apply_overlayed_changes<H: Hasher>(
         let requested_rao = wei_to_rao(balance);
         let existential_deposit = node_subtensor_runtime::ExistentialDeposit::get();
         let target_free = target_free_for_evm_balance(&info, requested_rao, existential_deposit);
+        // Polkadot SDK's new-logic `pallet_balances::try_mutate_account` tracks
+        // Balances provider presence strictly via `free >= ExistentialDeposit`
+        // (non-zero `reserved` / `frozen` holds a consumer ref, not a provider).
         let did_provide = old_free >= existential_deposit;
         let does_provide = target_free >= existential_deposit;
         info.data.free = target_free;
@@ -596,6 +603,94 @@ mod tests {
             assert_eq!(EVM::account_basic(&alias).0.balance, one_tao_wei);
             assert_eq!(EVM::account_basic(&alias).0.nonce, U256::from(5));
             assert_eq!(frame_system::Pallet::<Runtime>::account_nonce(&owner), 0);
+        });
+    }
+
+    #[test]
+    fn reserved_account_provider_accounting_matches_pallet_balances() {
+        use node_subtensor_runtime::{Balances, EVM, Runtime};
+
+        sp_io::TestExternalities::default().execute_with(|| {
+            let ed = node_subtensor_runtime::ExistentialDeposit::get();
+            let one_tao_rao = 1_000_000_000u64;
+            let one_tao_wei = U256::from(one_tao_rao) * U256::from(WEI_PER_RAO);
+            let recipient = legacy_backing_account(H160::repeat_byte(0x99));
+
+            // 1. Account with `free == 0`, `reserved >= ED`, and an external provider (`providers == 1`,
+            //    `consumers == 1`): Balances does not hold a provider yet, so overriding `balance > 0`
+            //    must increment `providers` to 2 just like `Balances::deposit_creating`, allowing a later
+            //    full `AllowDeath` withdrawal back to `free == 0` and `providers == 1`.
+            let ext_addr = H160::repeat_byte(0x61);
+            let ext_acct = legacy_backing_account(ext_addr);
+            let _ = Balances::deposit_creating(&ext_acct, TaoBalance::from(5 * one_tao_rao));
+            Balances::reserve(&ext_acct, TaoBalance::from(4 * one_tao_rao)).unwrap();
+            frame_system::Pallet::<Runtime>::inc_providers(&ext_acct);
+            Balances::transfer(
+                &ext_acct,
+                &recipient,
+                TaoBalance::from(one_tao_rao),
+                ExistenceRequirement::AllowDeath,
+            )
+            .unwrap();
+            assert_eq!(Balances::free_balance(&ext_acct), TaoBalance::zero());
+            assert_eq!(
+                Balances::reserved_balance(&ext_acct),
+                TaoBalance::from(4 * one_tao_rao)
+            );
+            assert_eq!(frame_system::Pallet::<Runtime>::providers(&ext_acct), 1);
+            assert_eq!(frame_system::Pallet::<Runtime>::consumers(&ext_acct), 1);
+
+            apply_override_into_ext(ext_addr, Some(one_tao_wei), None);
+            assert_eq!(EVM::account_basic(&ext_addr).0.balance, one_tao_wei);
+            assert_eq!(frame_system::Pallet::<Runtime>::providers(&ext_acct), 2);
+            Balances::transfer(
+                &ext_acct,
+                &recipient,
+                TaoBalance::from(one_tao_rao).saturating_add(ed),
+                ExistenceRequirement::AllowDeath,
+            )
+            .unwrap();
+            assert_eq!(Balances::free_balance(&ext_acct), TaoBalance::zero());
+            assert_eq!(frame_system::Pallet::<Runtime>::providers(&ext_acct), 1);
+
+            // 2. Account with `free >= ED`, `reserved >= ED`, `providers == 2` (Balances + external):
+            //    overriding `balance = 0` drops Balances' provider (`providers == 1`), and a subsequent
+            //    deposit restores `providers == 2` without leaking a phantom provider.
+            apply_override_into_ext(ext_addr, Some(one_tao_wei), None);
+            assert_eq!(frame_system::Pallet::<Runtime>::providers(&ext_acct), 2);
+            apply_override_into_ext(ext_addr, Some(U256::zero()), None);
+            assert_eq!(EVM::account_basic(&ext_addr).0.balance, U256::zero());
+            assert_eq!(Balances::free_balance(&ext_acct), TaoBalance::zero());
+            assert_eq!(frame_system::Pallet::<Runtime>::providers(&ext_acct), 1);
+            let _ = Balances::deposit_creating(&ext_acct, TaoBalance::from(one_tao_rao));
+            assert_eq!(frame_system::Pallet::<Runtime>::providers(&ext_acct), 2);
+
+            // 3. Pre-upgrade legacy account with `free >= ED`, `reserved >= ED`, `consumers == 0`,
+            //    and `providers == 1`: overriding `balance = 0` must keep the sole Balances provider
+            //    alive (`free == ED`, `providers == 1`) while exposing 0 EVM balance.
+            let legacy_addr = H160::repeat_byte(0x62);
+            let legacy_acct = legacy_backing_account(legacy_addr);
+            let legacy_info = SubtensorAccountInfo {
+                nonce: 0,
+                consumers: 0,
+                providers: 1,
+                sufficients: 0,
+                data: AccountData {
+                    free: TaoBalance::from(5 * one_tao_rao),
+                    reserved: TaoBalance::from(2 * one_tao_rao),
+                    frozen: TaoBalance::zero(),
+                    flags: pallet_balances::ExtraFlags::old_logic(),
+                },
+            };
+            sp_io::storage::set(&system_account_key(&legacy_acct), &legacy_info.encode());
+
+            apply_override_into_ext(legacy_addr, Some(U256::zero()), None);
+            assert_eq!(EVM::account_basic(&legacy_addr).0.balance, U256::zero());
+            assert_eq!(Balances::free_balance(&legacy_acct), ed);
+            assert_eq!(frame_system::Pallet::<Runtime>::providers(&legacy_acct), 1);
+            let _ = Balances::deposit_creating(&legacy_acct, TaoBalance::from(one_tao_rao));
+            assert_eq!(EVM::account_basic(&legacy_addr).0.balance, one_tao_wei);
+            assert_eq!(frame_system::Pallet::<Runtime>::providers(&legacy_acct), 1);
         });
     }
 
