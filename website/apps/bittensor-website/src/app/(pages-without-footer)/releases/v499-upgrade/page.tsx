@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   title: 'The V499 Upgrade — Hotkey Disassociation, Runtime Hardening, and Gamma Service Keys',
   description:
     'V499 adds SubtensorModule::disassociate_hotkey, fixes double-weighted multi-mechanism Yuma ' +
-    'Emission aggregation, cuts Gamma emission whitelist weight, hardens PQ/hashed pre-admission, ' +
+    'Emission aggregation, cuts Gamma emission whitelist weight, hardens PQ/hashed verification, ' +
     'delegate policy, limit-order keep-alive, and EVM RPC state overrides, and ships Python SDK ' +
     '11.3.9 / bittensor-core 0.1.16 with Gamma service API keys, PQ verify_message rejection, ' +
     'Ed25519 zeroization, and secret-free key errors.',
@@ -250,10 +250,11 @@ if not result.success:
           <h2 className={styles.subtitle}>Runtime and node security hardening</h2>
           <ul className={`${styles.list} ${layout.bullets}`}>
             <li>
-              <strong>PQ/hashed pre-admission hardening:</strong> stateless fixed ML-DSA/Falcon and
-              V1 hashed pre-admission now filter unfunded, stale, oversized, or unbacked fee-free (
-              <code>Pays::No</code>) submissions before expensive pure-Wasm PQ/hashed verification,
-              eliminating redundant validation passes and bounding signing-hash encoding. See the{' '}
+              <strong>PQ/hashed verification hardening:</strong> PQ and V1 hashed checks enforce
+              class-independent block-length and authorization-weight ceilings before hashing or
+              signature verification without evaluating <code>get_dispatch_info()</code>{' '}
+              pre-authentication, eliminate redundant stateless validation passes, and stream
+              signing-hash encoding. See the{' '}
               <DocLink href='/docs/guides/protected-accounts'>protected accounts guide</DocLink>.
             </li>
             <li>

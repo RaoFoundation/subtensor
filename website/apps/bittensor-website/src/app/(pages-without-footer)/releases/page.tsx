@@ -29,7 +29,7 @@ const releases: Release[] = [
     summary:
       'Adds SubtensorModule::disassociate_hotkey to release unused hotkeys, fixes double-weighted ' +
       'multi-mechanism Yuma Emission aggregation, cuts Gamma emission whitelist weight, hardens ' +
-      'PQ/hashed pre-admission, delegate policy, limit-order keep-alive, and EVM RPC state ' +
+      'PQ/hashed verification, delegate policy, limit-order keep-alive, and EVM RPC state ' +
       'overrides, and ships Python SDK 11.3.9 / bittensor-core 0.1.16 with Gamma service API ' +
       'keys (btcli service key), PQ verify_message rejection, Ed25519 zeroization, and ' +
       'secret-free key derivation errors.',

@@ -1759,10 +1759,11 @@ mod composable_accounts {
             );
             hashed_auth::TestVerificationWeight::set(Weight::zero());
 
-            // 2. Oversized call exceeding BlockLength fails with ExhaustsResources BEFORE signing_hash.
+            // 2. Oversized call exceeding the class-independent BlockLength ceiling fails with
+            //    ExhaustsResources BEFORE signing_hash without calling get_dispatch_info().
             let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
                 .max
-                .get(frame_support::dispatch::DispatchClass::Normal)
+                .get(frame_support::dispatch::DispatchClass::Mandatory)
                 as usize;
             let mut oversized = bad_sig.clone();
             let UncheckedExtrinsic::Legacy(ref mut legacy) = oversized;

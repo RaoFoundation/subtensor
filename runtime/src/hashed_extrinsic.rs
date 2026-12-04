@@ -235,15 +235,15 @@ impl<'de> serde::Deserialize<'de> for UncheckedExtrinsic {
 }
 
 /// Compute the exact SCALE-encoded length of a signed v4 extrinsic without
-/// allocating, and enforce the runtime's per-class block length ceiling before
-/// hashing or running post-quantum verification on an oversized extrinsic.
-fn ensure_within_block_length(
+/// allocating, and enforce the runtime's class-independent `BlockLength`
+/// ceiling (`DispatchClass::Mandatory`) before hashing or running signature
+/// verification on an oversized extrinsic, without inspecting `get_dispatch_info()`.
+fn ensure_within_mandatory_block_length(
     address: &Address,
     signature: &Signature,
     extension: &AccountTxExtension,
     call_len: usize,
-    info: &DispatchInfo,
-) -> Result<u32, TransactionValidityError> {
+) -> Result<(), TransactionValidityError> {
     // Signed v4 body: version byte (0x84) + address + signature + extension + call,
     // prefixed by `Compact<u32>(body_len)` (matches `UncheckedExtrinsic::decode`).
     let body_len = 1usize
@@ -260,96 +260,9 @@ fn ensure_within_block_length(
         .ok_or(InvalidTransaction::ExhaustsResources)?;
     let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
         .max
-        .get(info.class) as usize;
+        .get(frame_support::dispatch::DispatchClass::Mandatory) as usize;
     if encoded_len > max_len {
         return Err(InvalidTransaction::ExhaustsResources.into());
-    }
-    u32::try_from(encoded_len).map_err(|_| InvalidTransaction::ExhaustsResources.into())
-}
-
-/// Cheap state-backed pre-admission for post-quantum signers.
-/// Filters unfunded, stale, and unbacked fee-free spam before running
-/// curve decompression (`is_valid_stateless`) or ML-DSA/Falcon verification.
-fn pre_admit_pq(
-    account: &AccountId,
-    call: &RuntimeCall,
-    extension: &TxExtension,
-    info: &DispatchInfo,
-    encoded_len: u32,
-    auth_weight: frame_support::weights::Weight,
-) -> Result<(), TransactionValidityError> {
-    use frame_support::{
-        dispatch::Pays,
-        traits::tokens::{WithdrawConsequence, fungible::Inspect},
-    };
-    use sp_runtime::traits::Zero;
-
-    let account_info = frame_system::Account::<Runtime>::get(account);
-    let tx_nonce = extension.0.5.0;
-    if tx_nonce < account_info.nonce {
-        return Err(InvalidTransaction::Stale.into());
-    }
-    if tx_nonce.checked_add(1).is_none() {
-        return Err(InvalidTransaction::ExhaustsResources.into());
-    }
-    // Check economic provider backing only — never treat a nonce-retention
-    // `sufficients` reference on a drained account as backing for unguarded
-    // fee-free or Sudo calls.
-    let has_provider_backing = !account_info.providers.is_zero();
-    if !has_provider_backing
-        && matches!(call, RuntimeCall::Sudo(_))
-        && pallet_sudo::Key::<Runtime>::get().as_ref() != Some(account)
-    {
-        return Err(InvalidTransaction::BadSigner.into());
-    }
-    if info.pays_fee == Pays::Yes {
-        // Mirror `CheckNonce::validate`: a paid transaction from a signer with
-        // neither providers, sufficients, nor `StakingHotkeys` fails `CheckNonce`
-        // with `Payment` even when a proxy real account or coldkey pays the fee.
-        if account_info.providers.is_zero()
-            && account_info.sufficients.is_zero()
-            && pallet_subtensor::StakingHotkeys::<Runtime>::decode_len(account).unwrap_or(0) == 0
-        {
-            return Err(InvalidTransaction::Payment.into());
-        }
-        let (fee_payer, tip) = extension.1.0.pre_admit_fee_payer_and_tip(account, call);
-        // Mirror `UncheckedExtrinsic::get_dispatch_info()` +
-        // `AccountTxExtension::weight()` + `ChargeTransactionPaymentWrapper::validate`
-        // so pre-admission prices the exact fee validation will withdraw.
-        let mut full_info = *info;
-        full_info.extension_weight = extension.weight(call).saturating_add(auth_weight);
-        let discount = <Runtime as crate::transaction_payment_wrapper::FeeWeightDiscount<
-            RuntimeCall,
-        >>::fee_weight_discount(call, &full_info);
-        let fee_info = crate::transaction_payment_wrapper::fee_dispatch_info(&full_info, discount);
-        let exact_fee =
-            pallet_transaction_payment::Pallet::<Runtime>::compute_fee(encoded_len, &fee_info, tip);
-        if !exact_fee.is_zero() {
-            let can_pay_tao = matches!(
-                <crate::Balances as Inspect<AccountId>>::can_withdraw(&fee_payer, exact_fee),
-                WithdrawConsequence::Success
-            );
-            if !can_pay_tao
-                && matches!(
-                    subtensor_transaction_fee::SubtensorTxFeeHandler::<
-                        crate::Balances,
-                        subtensor_transaction_fee::TransactionFeeHandler<Runtime>,
-                    >::can_pre_admit_alpha_fee::<Runtime>(
-                        &fee_payer, call, exact_fee
-                    ),
-                    subtensor_transaction_fee::AlphaPreAdmit::Ineligible
-                )
-            {
-                return Err(InvalidTransaction::Payment.into());
-            }
-        }
-    } else if !has_provider_backing {
-        // Apply call-specific fee-free guards whenever the signer lacks an
-        // economic provider reference (including drained accounts retaining
-        // only a nonce-retention `sufficients` reference).
-        pallet_subtensor::SubtensorTransactionExtension::<Runtime>::pre_admit_fee_free_call(
-            account, call,
-        )?;
     }
     Ok(())
 }
@@ -373,9 +286,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 let call_len = xt.0.function.encoded_size();
                 let len =
                     u32::try_from(call_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
-                let info = xt.0.function.get_dispatch_info();
-                let encoded_len =
-                    ensure_within_block_length(address, signature, extension, call_len, &info)?;
+                ensure_within_mandatory_block_length(address, signature, extension, call_len)?;
                 let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
                 let mut validated_stateless = None;
                 match &authorization {
@@ -423,18 +334,8 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
                         let is_fixed = subtensor_hashed::falcon::is_fixed_profile(header.algorithm);
-                        if is_fixed {
-                            if header.generation != 0 {
-                                return Err(InvalidTransaction::BadProof.into());
-                            }
-                            pre_admit_pq(
-                                &account,
-                                &xt.0.function,
-                                &extension.0,
-                                &info,
-                                encoded_len,
-                                auth_weight,
-                            )?;
+                        if is_fixed && header.generation != 0 {
+                            return Err(InvalidTransaction::BadProof.into());
                         }
                         let ticket = crate::HashedAccounts::check_mldsa_authorization(
                             &account,
@@ -444,16 +345,6 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             header.next_commitment,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
-                        if !is_fixed {
-                            pre_admit_pq(
-                                &account,
-                                &xt.0.function,
-                                &extension.0,
-                                &info,
-                                encoded_len,
-                                auth_weight,
-                            )?;
-                        }
                         let address = subtensor_hashed::falcon::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
@@ -481,18 +372,8 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
                         let is_fixed = header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM;
-                        if is_fixed {
-                            if header.generation != 0 {
-                                return Err(InvalidTransaction::BadProof.into());
-                            }
-                            pre_admit_pq(
-                                &account,
-                                &xt.0.function,
-                                &extension.0,
-                                &info,
-                                encoded_len,
-                                auth_weight,
-                            )?;
+                        if is_fixed && header.generation != 0 {
+                            return Err(InvalidTransaction::BadProof.into());
                         }
                         let ticket = crate::HashedAccounts::check_mldsa_authorization(
                             &account,
@@ -502,16 +383,6 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             header.next_commitment,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
-                        if !is_fixed {
-                            pre_admit_pq(
-                                &account,
-                                &xt.0.function,
-                                &extension.0,
-                                &info,
-                                encoded_len,
-                                auth_weight,
-                            )?;
-                        }
                         let address = subtensor_hashed::mldsa::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);

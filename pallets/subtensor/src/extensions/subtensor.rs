@@ -20,9 +20,7 @@ use sp_runtime::traits::{
 };
 use sp_runtime::{
     impl_tx_ext_default,
-    transaction_validity::{
-        InvalidTransaction, TransactionSource, TransactionValidityError, ValidTransaction,
-    },
+    transaction_validity::{TransactionSource, TransactionValidityError, ValidTransaction},
 };
 use sp_std::{marker::PhantomData, vec::Vec};
 use subtensor_macros::freeze_struct;
@@ -159,109 +157,6 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
             CheckEvmKeyAssociation::<T>::check(who, call)?;
         }
 
-        Ok(())
-    }
-
-    /// Whether `call` is a leaf dispatchable whose fee-free (`Pays::No`)
-    /// admission is backed by an explicit on-chain or PoW guard in
-    /// [`Self::check_call_guards`].
-    fn is_guarded_fee_free_leaf(call: &CallOf<T>) -> bool
-    where
-        T: pallet_commitments::Config,
-        CallOf<T>: IsSubType<Call<T>> + IsSubType<pallet_commitments::Call<T>>,
-    {
-        if matches!(
-            call.is_sub_type(),
-            Some(Call::pow_register { .. } | Call::spend_gamma { .. })
-        ) {
-            return true;
-        }
-        #[cfg(feature = "pow-faucet")]
-        if matches!(call.is_sub_type(), Some(Call::faucet { .. })) {
-            return true;
-        }
-        if matches!(
-            call.is_sub_type(),
-            Some(pallet_commitments::Call::set_commitment { .. })
-        ) {
-            return true;
-        }
-        applicable_call(call, CheckWeights::<T>::applies_to).is_some()
-            || applicable_call(call, CheckServingEndpoints::<T>::applies_to).is_some()
-            || applicable_call(call, CheckEvmKeyAssociation::<T>::applies_to).is_some()
-    }
-
-    /// Pre-admit a `Pays::No` extrinsic from an unfunded stateless signer
-    /// before running expensive pure-Wasm post-quantum verification. Rejects
-    /// unbacked calls (including empty batches and inherent calls) and applies
-    /// the same on-chain / PoW guards enforced during normal validation.
-    pub fn pre_admit_fee_free_call(
-        who: &T::AccountId,
-        call: &CallOf<T>,
-    ) -> Result<(), TransactionValidityError>
-    where
-        T: pallet_commitments::Config
-            + pallet_proxy::Config
-            + pallet_shield::Config
-            + pallet_utility::Config,
-        CallOf<T>: Dispatchable<RuntimeOrigin = OriginOf<T>>
-            + IsSubType<Call<T>>
-            + IsSubType<pallet_commitments::Call<T>>
-            + IsSubType<pallet_proxy::Call<T>>
-            + IsSubType<pallet_utility::Call<T>>
-            + IsSubType<pallet_shield::Call<T>>,
-        OriginOf<T>: OriginTrait<AccountId = T::AccountId>,
-        CommitmentPolicy<T>: CanCommit<T::AccountId, Error = Error<T>>,
-    {
-        use frame_support::traits::{Contains, InstanceFilter};
-
-        ensure!(
-            <T as frame_system::Config>::BaseCallFilter::contains(call),
-            TransactionValidityError::from(CustomTransactionError::BadRequest)
-        );
-        let mut pending = Vec::new();
-        if !Self::push_dispatched_calls(who, call, &[], &mut pending)
-            .map_err(TransactionValidityError::from)?
-        {
-            ensure!(
-                Self::is_guarded_fee_free_leaf(call),
-                TransactionValidityError::Invalid(InvalidTransaction::Payment)
-            );
-            CheckColdkeySwap::<T>::check(who, call)
-                .and_then(|()| Self::check_call_guards(who, call))
-                .map_err(|e| TransactionValidityError::from(CustomTransactionError::from(e)))?;
-            return Ok(());
-        }
-
-        let mut leaf_count: usize = 0;
-        while let Some((signer, inner, filters)) = pending.pop() {
-            let proxied: &<T as pallet_proxy::Config>::RuntimeCall = IsType::from_ref(inner);
-            ensure!(
-                <T as frame_system::Config>::BaseCallFilter::contains(inner),
-                TransactionValidityError::from(CustomTransactionError::BadRequest)
-            );
-            ensure!(
-                filters.iter().all(|proxy_type| proxy_type.filter(proxied)),
-                TransactionValidityError::from(CustomTransactionError::InvalidRealAccount)
-            );
-            if Self::push_dispatched_calls(&signer, inner, &filters, &mut pending)
-                .map_err(TransactionValidityError::from)?
-            {
-                continue;
-            }
-            ensure!(
-                Self::is_guarded_fee_free_leaf(inner),
-                TransactionValidityError::Invalid(InvalidTransaction::Payment)
-            );
-            CheckColdkeySwap::<T>::check(&signer, inner)
-                .and_then(|()| Self::check_call_guards(&signer, inner))
-                .map_err(|e| TransactionValidityError::from(CustomTransactionError::from(e)))?;
-            leaf_count = leaf_count.saturating_add(1);
-        }
-        ensure!(
-            leaf_count > 0,
-            TransactionValidityError::Invalid(InvalidTransaction::Payment)
-        );
         Ok(())
     }
 

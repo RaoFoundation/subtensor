@@ -218,29 +218,6 @@ where
         pallet_subtensor::Pallet::<T>::maybe_coldkey_for_hotkey(signer)
     }
 
-    /// Resolve the effective fee payer and tip using the exact same priority
-    /// rules as [`TransactionExtension::validate`]. Used for cheap pre-admission
-    /// checks before stateless post-quantum verification.
-    pub(crate) fn pre_admit_fee_payer_and_tip(
-        &self,
-        signer: &AccountIdOf<T>,
-        call: &RuntimeCallOf<T>,
-    ) -> (AccountIdOf<T>, BalanceOf<T>)
-    where
-        RuntimeCallOf<T>: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
-        RuntimeOriginOf<T>: From<frame_system::RawOrigin<AccountIdOf<T>>>,
-        BalanceOf<T>: Zero + Copy + Send + Sync,
-    {
-        let origin: RuntimeOriginOf<T> = frame_system::RawOrigin::Signed(signer.clone()).into();
-        if let Some(real) = Self::resolve_real_fee_payer(call, &origin) {
-            (real, Zero::zero())
-        } else if let Some(coldkey) = Self::extract_coldkey_fee_payer(call, &origin) {
-            (coldkey, Zero::zero())
-        } else {
-            (signer.clone(), self.inner.tip())
-        }
-    }
-
     /// Whether the transaction is signed by the sudo key.
     ///
     /// One read of a single storage value, made only for Operational calls;
