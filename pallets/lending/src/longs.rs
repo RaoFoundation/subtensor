@@ -312,7 +312,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Takes `lifted` out of the lift total of `netuid`.
-    fn lower_lift_total(netuid: NetUid, lifted: u64) {
+    pub(crate) fn lower_lift_total(netuid: NetUid, lifted: u64) {
         Self::set_book::<LongLiftTotal<T>>(
             netuid,
             LongLiftTotal::<T>::get(netuid).saturating_sub(lifted),
@@ -334,7 +334,8 @@ impl<T: Config> Pallet<T> {
     /// The alpha whose sale into the pool of `netuid` pays `tao`, by the pool formula
     /// rounded up, or all of `alpha` if no part of it would. `worth` is `sale(alpha)`,
     /// which the caller has read. There is no search. The sale runs once. A fill short of
-    /// `tao` by at most [`SWAP_FILL_DUST`] still counts: the pool absorbs it.
+    /// `tao` still counts as paid: the alpha offered goes into the pool and there is no
+    /// second sale. Approved by Jacob on 2026-12-04.
     ///
     /// This sizes the collateral an interest charge sells and the collateral a default
     /// keeps.

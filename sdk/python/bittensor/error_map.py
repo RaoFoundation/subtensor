@@ -560,6 +560,8 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InsufficientStake": _C.INSUFFICIENT_BALANCE,
     "CloseInsolvent": _C.INSUFFICIENT_BALANCE,
     "InvalidParams": _C.INVALID_ARGUMENT,
+    "BuyLongingDisabled": _C.DISABLED,
+    "BuyBackUnderfilled": _C.INSUFFICIENT_LIQUIDITY,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

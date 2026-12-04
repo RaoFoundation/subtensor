@@ -500,10 +500,12 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (34, 10): ErrorInfo('Lending', 'ShortInterestCapExceeded', "The open would take the proceeds of the subnet's shorts past `max_short_share_bps` of its live pool TAO."),
     (34, 11): ErrorInfo('Lending', 'CoverageNotMet', 'The cover is not met. A short: the collateral and proceeds are below `M * max(P, q * spot)`, with the spot price read before its sale. A long: the collateral and the lifted alpha together are below the dump cover of the lift, the alpha count that makes the pool whole after a dump of all the alpha the subnet has at the open, plus the alpha that pays the most interest the long can owe.'),
     (34, 12): ErrorInfo('Lending', 'InsufficientBalance', "The caller cannot pay the TAO (a short's collateral, or the lifted TAO the close of a long repays) and keep its account alive."),
-    (34, 13): ErrorInfo('Lending', 'CloseInsolvent', "A short cannot pay for its close: its proceeds and collateral do not pay the buy-back of all the alpha it owes. The close takes nothing from the holder's free balance. A long never gets this error."),
+    (34, 13): ErrorInfo('Lending', 'CloseInsolvent', "A short cannot pay for its close: its proceeds and collateral do not pay the buy-back of all the alpha it owes, including the safety margin on that cost. The close takes nothing from the holder's free balance. A long never gets this error."),
     (34, 14): ErrorInfo('Lending', 'InvalidParams', 'A parameter is outside its bounds; nothing was written.'),
     (34, 15): ErrorInfo('Lending', 'Overflow', 'An amount does not fit; the operation is refused.'),
     (34, 16): ErrorInfo('Lending', 'LongingDisabled', 'Longing is off: no long opens.'),
     (34, 17): ErrorInfo('Lending', 'LongInterestCapExceeded', "The open would take the lifted TAO of the subnet's longs past `max_long_share_bps` of its live pool TAO."),
     (34, 18): ErrorInfo('Lending', 'InsufficientStake', 'The caller does not have that much free stake on the hotkey on this subnet. Stake that a lock or a miner collateral holds does not count.'),
+    (34, 19): ErrorInfo('Lending', 'BuyLongingDisabled', 'Buying longs are off: no buying long opens.'),
+    (34, 20): ErrorInfo('Lending', 'BuyBackUnderfilled', 'The buy-back paid the rounded-up cost plus its safety margin, and the swap returned less alpha than the short owes. The close is refused and nothing is kept. Alpha the swap returned above the amount owed stays in the pool.'),
 }

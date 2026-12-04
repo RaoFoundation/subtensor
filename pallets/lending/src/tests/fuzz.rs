@@ -596,7 +596,10 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
             let custody_account = custody(who, netuid);
 
             move_price(netuid, rng.range(25, 400));
-            let cost = Lending::buy_cost(netuid, q, Fee::None).expect("the pool holds more than q");
+            let cost = crate::math::buy_back_with_margin(
+                Lending::buy_cost(netuid, q, Fee::None).expect("the pool holds more than q"),
+            )
+            .expect("the margined cost fits");
             let buys = SubtensorModule::lending_sim_buy(netuid, pos.proceeds.into(), true)
                 .expect("the pool takes the proceeds")
                 .to_u64();

@@ -14,8 +14,8 @@ use frame_support::{
 };
 
 use crate::{
-    Config, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore, Pallet,
-    ShortParamsStore, WorkBudgetsStore,
+    Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
+    LongParamsStore, Pallet, ShortParamsStore, WorkBudgetsStore,
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
 
@@ -54,9 +54,13 @@ pub fn initialize<T: Config>() -> Weight {
         IsLongingEnabled::<T>::put(false);
         writes = writes.saturating_add(1);
     }
+    if !IsBuyLongingEnabled::<T>::exists() {
+        IsBuyLongingEnabled::<T>::put(false);
+        writes = writes.saturating_add(1);
+    }
     in_code.put::<Pallet<T>>();
-    // The version read, the six existence checks, the version write.
-    T::DbWeight::get().reads_writes(7, writes.saturating_add(1))
+    // The version read, the seven existence checks, the version write.
+    T::DbWeight::get().reads_writes(8, writes.saturating_add(1))
 }
 
 /// The two switches as stored: shorting, then longing. `None` is a switch that is not
@@ -101,6 +105,10 @@ pub fn ensure_initialized<T: Config>(
     ensure!(
         longing == Some(before.1.unwrap_or(false)),
         "lending: the upgrade left the longing switch unstored, or moved it"
+    );
+    ensure!(
+        IsBuyLongingEnabled::<T>::exists(),
+        "lending: the upgrade left the buying-long switch unstored"
     );
     ensure!(
         Pallet::<T>::on_chain_storage_version() >= Pallet::<T>::in_code_storage_version(),

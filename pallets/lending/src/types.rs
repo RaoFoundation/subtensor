@@ -29,8 +29,11 @@ use crate::math::{
 pub enum Side {
     /// A short: minted alpha sold into the pool.
     Short,
-    /// A long: TAO lifted out of the pool against alpha collateral.
+    /// A long: TAO lifted out of the pool against alpha collateral. The holder keeps the TAO.
     Long,
+    /// A buying long: TAO lifted out of the pool and spent at once on alpha, which is locked
+    /// with the holder's own alpha. The holder never receives the TAO.
+    BuyLong,
 }
 
 /// Interest accrual of one short. Every scheduled charge, and every end of the short (a

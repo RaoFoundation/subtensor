@@ -157,7 +157,9 @@ impl<T: Config> Pallet<T> {
         let mut done = Dissolved::default();
         let shorts: Vec<T::AccountId> = Positions::<T>::iter_key_prefix(netuid).collect();
         let longs: Vec<T::AccountId> = LongPositions::<T>::iter_key_prefix(netuid).collect();
-        if shorts.is_empty() && longs.is_empty() {
+        let buy_longs: Vec<T::AccountId> =
+            crate::BuyLongPositions::<T>::iter_key_prefix(netuid).collect();
+        if shorts.is_empty() && longs.is_empty() && buy_longs.is_empty() {
             Self::drop_subnet_records(netuid);
             return done;
         }
@@ -177,7 +179,7 @@ impl<T: Config> Pallet<T> {
             TaoBalance::from(done.paid_into_pot),
         );
 
-        if !longs.is_empty() {
+        if !longs.is_empty() || !buy_longs.is_empty() {
             let split = PotSplit {
                 pot: SubnetTAO::<T>::get(netuid).to_u64(),
                 lifted: LongLiftTotal::<T>::get(netuid),
@@ -187,6 +189,12 @@ impl<T: Config> Pallet<T> {
             for who in longs {
                 if let Some(pos) = LongPositions::<T>::get(netuid, &who) {
                     Self::settle_long(netuid, &who, pos, &split, &mut done);
+                    done.longs = done.longs.saturating_add(1);
+                }
+            }
+            for who in buy_longs {
+                if let Some(pos) = crate::BuyLongPositions::<T>::get(netuid, &who) {
+                    Self::settle_buy_long(netuid, &who, pos, &split, &mut done);
                     done.longs = done.longs.saturating_add(1);
                 }
             }
@@ -267,6 +275,43 @@ impl<T: Config> Pallet<T> {
             who: who.clone(),
             netuid,
             price,
+            paid,
+            refund,
+        });
+    }
+
+    /// A buying long at dissolution. The share is the same formula as a borrow. Fill-in:
+    /// the lifted TAO is deducted even though the holder never received it. The bought
+    /// alpha is part of the collateral, so it is inside the share.
+    fn settle_buy_long(
+        netuid: NetUid,
+        who: &T::AccountId,
+        pos: LongOf<T>,
+        split: &PotSplit,
+        done: &mut Dissolved,
+    ) {
+        let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
+        let movable = pot
+            .as_ref()
+            .map_or(0, |pot| {
+                pallet_subtensor::Pallet::<T>::get_keep_alive_balance(pot).to_u64()
+            })
+            .min(split.pot.saturating_sub(done.pot_taken));
+        let share = pro_rata_floor(split.with_lifts(), pos.collateral, split.alpha);
+        done.long_shares = done.long_shares.saturating_add(share);
+        let paid = pos.lifted_tao.min(share);
+        let refund = pot.as_ref().map_or(0, |account| {
+            Self::pay(account, who, share.saturating_sub(paid).min(movable))
+        });
+        done.debts_deducted = done.debts_deducted.saturating_add(paid);
+        done.pot_taken = done
+            .pot_taken
+            .saturating_add(share.saturating_sub(paid).min(movable));
+        Self::retire_buy_long(netuid, who, &pos);
+        Self::deposit_event(Event::LongSettledOnDissolution {
+            who: who.clone(),
+            netuid,
+            price: pot_price(split.with_lifts(), split.alpha),
             paid,
             refund,
         });

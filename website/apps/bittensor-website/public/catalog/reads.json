@@ -1483,9 +1483,9 @@
         "container": "LendingRuntimeApi",
         "name": "longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 304,
-        "end_line": 310,
-        "url": "/code/pallets/lending/src/views.rs#L304-L310",
+        "line": 307,
+        "end_line": 313,
+        "url": "/code/pallets/lending/src/views.rs#L307-L313",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1990,9 +1990,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 331,
-        "end_line": 345,
-        "url": "/code/pallets/lending/src/views.rs#L331-L345",
+        "line": 336,
+        "end_line": 361,
+        "url": "/code/pallets/lending/src/views.rs#L336-L361",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2019,9 +2019,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 375,
-        "end_line": 390,
-        "url": "/code/pallets/lending/src/views.rs#L375-L390",
+        "line": 391,
+        "end_line": 406,
+        "url": "/code/pallets/lending/src/views.rs#L391-L406",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2108,9 +2108,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 316,
-        "end_line": 327,
-        "url": "/code/pallets/lending/src/views.rs#L316-L327",
+        "line": 319,
+        "end_line": 330,
+        "url": "/code/pallets/lending/src/views.rs#L319-L330",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2137,9 +2137,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 350,
-        "end_line": 371,
-        "url": "/code/pallets/lending/src/views.rs#L350-L371",
+        "line": 366,
+        "end_line": 387,
+        "url": "/code/pallets/lending/src/views.rs#L366-L387",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2493,9 +2493,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 272,
-        "end_line": 278,
-        "url": "/code/pallets/lending/src/views.rs#L272-L278",
+        "line": 275,
+        "end_line": 281,
+        "url": "/code/pallets/lending/src/views.rs#L275-L281",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]

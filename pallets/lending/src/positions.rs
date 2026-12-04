@@ -36,7 +36,7 @@ use crate::{
     Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions,
     math::{
-        ALPHA_SUPPLY_CAP, DebtSums, Price, SWAP_FILL_DUST, next_charge_block, short_cover,
+        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, next_charge_block, short_cover,
         value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
@@ -306,10 +306,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The TAO a buy of `alpha_out` on `netuid` is given, with the swap fee `fee` pays:
-    /// the pool formula, rounded up. There is no search. The swap is run once with this
-    /// amount. A fill short of `alpha_out` by at most [`SWAP_FILL_DUST`] still counts.
-    /// `None` if the pool has no such buy: it holds no more alpha than `alpha_out`, or the
-    /// amount does not fit.
+    /// the pool formula, rounded up. There is no search. A close pays this amount plus
+    /// [`buy_back_with_margin`] and runs the swap once. `None` if the pool has no such
+    /// buy: it holds no more alpha than `alpha_out`, or the amount does not fit.
     #[must_use]
     pub fn buy_cost(netuid: NetUid, alpha_out: u64, fee: Fee) -> Option<u64> {
         if alpha_out == 0 {
@@ -353,11 +352,20 @@ impl<T: Config> Pallet<T> {
         .ok()
     }
 
+    /// A buy of `q` filled when the swap returned at least `q`. A shortfall is refused.
+    /// Alpha above `q` is not the holder's: the swap leaves it in the pool.
+    pub(crate) fn ensure_buy_back_filled(q: u64, got: u64) -> DispatchResult {
+        ensure!(got >= q, Error::<T>::BuyBackUnderfilled);
+        Ok(())
+    }
+
     /// The buy-back of a default: buys back up to `q` alpha with at most `funds` of the TAO
     /// in `custody`, with no swap fee, burns it, and empties custody into the pool.
     ///
-    /// - If `funds` pay for all of `q`, exactly `q` is bought.
-    /// - If they do not, they buy what they can, in one buy.
+    /// - If `funds` pay the rounded-up cost plus the safety margin, `q` is bought.
+    ///   Alpha above `q` stays in the pool.
+    /// - If they do not, they buy what they can, in one buy. That is the existing
+    ///   partial buy: custody that cannot pay the margin is not a new path.
     /// - TAO the buy did not spend goes into the pool with no alpha out: what is left
     ///   after all of `q` was bought, what one buy could not take, or all of it if the pool
     ///   did not take the buy.
@@ -374,7 +382,11 @@ impl<T: Config> Pallet<T> {
         funds: u64,
     ) -> BoughtBack {
         let mut done = BoughtBack::default();
-        let all_of_q = Self::buy_cost(netuid, q, Fee::None).filter(|cost| *cost <= funds);
+        // A full buy pays the rounded-up cost plus the safety margin. Custody that cannot
+        // pay the margin takes the existing partial buy: one swap for what it holds.
+        let all_of_q = Self::buy_cost(netuid, q, Fee::None)
+            .and_then(buy_back_with_margin)
+            .filter(|tao_in| *tao_in <= funds);
         let spend = all_of_q.unwrap_or_else(|| {
             funds.min(pallet_subtensor::Pallet::<T>::lending_max_buy_input(netuid).to_u64())
         });
@@ -387,22 +399,12 @@ impl<T: Config> Pallet<T> {
                 true,
             )?
             .to_u64();
-            // The cost of all of `q` is the pool formula on this state. A fill short by
-            // at most the dust limit still counts: the pool absorbs that alpha.
-            ensure!(
-                all_of_q.is_none() || q.saturating_sub(burned) <= SWAP_FILL_DUST,
-                Error::<T>::SlippageExceeded
-            );
+            // A full buy must return at least `q`. Alpha above `q` stays in the pool.
+            // A miss buys nothing: the layer rolls back and the TAO goes into the pool.
             if all_of_q.is_some() {
-                let shortfall = q.saturating_sub(burned);
-                if shortfall > 0 {
-                    pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
-                        netuid,
-                        AlphaBalance::from(shortfall),
-                    );
-                }
+                Self::ensure_buy_back_filled(q, burned)?;
             }
-            Ok(if all_of_q.is_some() { q } else { burned })
+            Ok(burned)
         });
         if let Ok(burned) = bought {
             done.alpha_bought = burned;
@@ -613,7 +615,11 @@ impl<T: Config> Pallet<T> {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, &lending);
         let interest = Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
-        let cost = Self::buy_cost(netuid, pos.q, by.fee()).ok_or(Error::<T>::SlippageExceeded)?;
+        let formula =
+            Self::buy_cost(netuid, pos.q, by.fee()).ok_or(Error::<T>::SlippageExceeded)?;
+        // The rounded-up cost plus the safety margin. Custody that cannot pay the margin
+        // is the existing insolvent close: nothing is bought and the position stays.
+        let cost = buy_back_with_margin(formula).ok_or(Error::<T>::Overflow)?;
         ensure!(cost <= max_tao_in, Error::<T>::SlippageExceeded);
         ensure!(
             u128::from(cost) <= pos.holdings(),
@@ -634,17 +640,8 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.q),
             by.fee().is_free(),
         )?;
-        // The cost is the pool formula on this state. A fill short by at most the dust
-        // limit still counts: that alpha is deposited into the pool and the debt is paid.
-        let got = burned.to_u64();
-        let shortfall = pos.q.saturating_sub(got);
-        ensure!(shortfall <= SWAP_FILL_DUST, Error::<T>::SlippageExceeded);
-        if shortfall > 0 {
-            pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
-                netuid,
-                AlphaBalance::from(shortfall),
-            );
-        }
+        // One swap. It must return at least `q`. Alpha above `q` stays in the pool.
+        Self::ensure_buy_back_filled(pos.q, burned.to_u64())?;
         Self::retire(netuid, who, &pos, 0);
         let refund = refund.saturating_add(Self::sweep(&custody, who));
         Self::deposit_event(match by {

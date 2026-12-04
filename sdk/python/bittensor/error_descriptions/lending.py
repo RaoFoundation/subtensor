@@ -9,6 +9,11 @@ DESCRIPTIONS: dict[str, str] = {
         "closes, pays interest, expires and settles. Longs have their own switch. "
         "`btcli lending params` shows both switches."
     ),
+    "BuyLongingDisabled": (
+        "`open_buy_long` was called while the `Lending.IsBuyLongingEnabled` switch is off. "
+        "Root sets it with `set_is_buy_longing_enabled`. Only new opens stop. Shorts and "
+        "borrows have their own switches. `btcli lending params` shows the switches."
+    ),
     "LongingDisabled": (
         "`open_long` was called while the `Lending.IsLongingEnabled` switch is off. Root "
         "sets it with `set_is_longing_enabled`. Only new opens stop: an open long still "
@@ -114,10 +119,18 @@ DESCRIPTIONS: dict[str, str] = {
         "The short cannot pay for its close: its proceeds and collateral cannot pay for the "
         "buy-back of its alpha at the current pool price. A close is paid from the locked TAO "
         "only, never from the free balance, and it is all or nothing, so the short stays open "
-        "until the price falls enough or its collateral runs out. After its expiry it pays "
+        "until the price falls enough or its collateral runs out. The buy-back price "
+        "includes a safety margin on the rounded-up pool cost. After its expiry it pays "
         "the highest rate, and the chain tries the full close again at each interest charge, "
         "until the close can be paid or the short defaults. Collateral is fixed at the open "
         "and cannot be added. A long never fails with this error."
+    ),
+    "BuyBackUnderfilled": (
+        "The short's buy-back paid the rounded-up pool cost plus its safety margin, and "
+        "the swap still returned less alpha than the short owes. The close is refused and "
+        "nothing is kept: the position, the locked TAO and the pool are unchanged. Retry "
+        "the close. Alpha above the amount owed is not returned to the holder; it stays "
+        "in the pool."
     ),
     "InvalidParams": (
         "A root parameter call (`set_short_params`, `set_long_params`, `set_lending_params` "

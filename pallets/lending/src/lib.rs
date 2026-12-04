@@ -48,6 +48,7 @@ extern crate alloc;
 
 #[cfg(feature = "runtime-benchmarks")]
 pub mod benchmarking;
+pub mod buy_longs;
 pub mod custody;
 pub mod dissolution;
 pub mod expiry;
@@ -150,6 +151,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type IsLongingEnabled<T> = StorageValue<_, bool, ValueQuery>;
 
+    /// The one switch of `open_buy_long`. Closing, interest, defaults, expiry and
+    /// dissolution do not read it. False until root turns it on.
+    #[pallet::storage]
+    pub type IsBuyLongingEnabled<T> = StorageValue<_, bool, ValueQuery>;
+
     /// Live short parameters. Written when the pallet is initialised and by
     /// `set_short_params`.
     #[pallet::storage]
@@ -188,6 +194,19 @@ pub mod pallet {
     /// subnet first, as `Positions` is.
     #[pallet::storage]
     pub type LongPositions<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        LongPosition<<T as frame_system::Config>::AccountId, BlockNumberFor<T>>,
+        OptionQuery,
+    >;
+
+    /// Every open buying long, by subnet and holder. The holder never receives the lifted
+    /// TAO: it is spent buying alpha, which is locked in `collateral` with the holder's own.
+    #[pallet::storage]
+    pub type BuyLongPositions<T: Config> = StorageDoubleMap<
         _,
         Identity,
         NetUid,
@@ -376,6 +395,49 @@ pub mod pallet {
         },
         /// `IsLongingEnabled` was set by root.
         IsLongingEnabledSet { enabled: bool },
+        /// `IsBuyLongingEnabled` was set by root.
+        IsBuyLongingEnabledSet { enabled: bool },
+        /// A buying long was opened. `collateral_locked` is the holder's alpha plus the
+        /// alpha the lifted TAO bought. The holder did not receive the TAO.
+        BuyLongOpened {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            lifted_alpha: u64,
+            collateral_locked: u64,
+            alpha_bought: u64,
+        },
+        /// A buying long was closed. Collateral was sold to put the lifted TAO back into
+        /// the pool, and the rest of the alpha went back to the holder's stake.
+        BuyLongClosed {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            alpha_sold: u64,
+            collateral_returned: u64,
+            interest_burned: u64,
+        },
+        /// A buying long defaulted. The pool kept the collateral whose sale would pay the
+        /// lifted TAO. The rest went back to the holder's stake.
+        BuyLongDefaulted {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            lifted_alpha: u64,
+            alpha_kept: u64,
+            alpha_refunded: u64,
+            tao_burned: u64,
+        },
+        /// A buying long reached its maximum duration and was defaulted.
+        BuyLongExpired {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            lifted_alpha: u64,
+            alpha_kept: u64,
+            alpha_refunded: u64,
+            tao_burned: u64,
+        },
         /// `LongParams` were replaced.
         LongParamsSet { old: LongParams, new: LongParams },
         /// A long was opened: `lifted_tao` and `lifted_alpha` left the pool, the TAO was paid
@@ -490,8 +552,9 @@ pub mod pallet {
         /// of a long repays) and keep its account alive.
         InsufficientBalance,
         /// A short cannot pay for its close: its proceeds and collateral do not pay the
-        /// buy-back of all the alpha it owes. The close takes nothing from the holder's
-        /// free balance. A long never gets this error.
+        /// buy-back of all the alpha it owes, including the safety margin on that cost.
+        /// The close takes nothing from the holder's free balance. A long never gets this
+        /// error.
         CloseInsolvent,
         /// A parameter is outside its bounds; nothing was written.
         InvalidParams,
@@ -505,6 +568,12 @@ pub mod pallet {
         /// The caller does not have that much free stake on the hotkey on this subnet. Stake
         /// that a lock or a miner collateral holds does not count.
         InsufficientStake,
+        /// Buying longs are off: no buying long opens.
+        BuyLongingDisabled,
+        /// The buy-back paid the rounded-up cost plus its safety margin, and the swap
+        /// returned less alpha than the short owes. The close is refused and nothing is
+        /// kept. Alpha the swap returned above the amount owed stays in the pool.
+        BuyBackUnderfilled,
     }
 
     /// Nothing to configure: a chain that starts with this pallet gets the state the runtime
@@ -700,6 +769,52 @@ pub mod pallet {
         pub fn set_long_params(origin: OriginFor<T>, params: LongParams) -> DispatchResult {
             ensure_root(origin)?;
             Self::do_set_long_params(params)
+        }
+
+        /// Opens a buying long: locks `collateral_alpha` of the caller's stake, lifts
+        /// `lifted_tao` out of the pool and spends it buying alpha. The bought alpha is
+        /// locked with the collateral. The caller does not receive the TAO. Refused if the
+        /// buy returns less than `min_alpha_out`.
+        #[pallet::call_index(4)]
+        #[pallet::weight(<T as Config>::WeightInfo::open_buy_long())]
+        pub fn open_buy_long(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+            hotkey: T::AccountId,
+            min_alpha_out: u64,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_open_buy_long(
+                &who,
+                netuid,
+                lifted_tao,
+                collateral_alpha,
+                &hotkey,
+                min_alpha_out,
+            )
+        }
+
+        /// Closes the caller's buying long: sells locked alpha to put the lifted TAO back
+        /// into the pool and returns the rest to the caller's stake. No TAO is taken from
+        /// the caller's free balance.
+        #[pallet::call_index(5)]
+        #[pallet::weight(<T as Config>::WeightInfo::close_buy_long())]
+        pub fn close_buy_long(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_close_buy_long(&who, netuid)
+        }
+
+        /// Turns buying longs on or off. Open buying longs keep closing, paying interest,
+        /// defaulting, expiring and settling at dissolution while it is off.
+        #[pallet::call_index(16)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_is_buy_longing_enabled())]
+        pub fn set_is_buy_longing_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+            ensure_root(origin)?;
+            IsBuyLongingEnabled::<T>::put(enabled);
+            Self::deposit_event(Event::IsBuyLongingEnabledSet { enabled });
+            Ok(())
         }
     }
 }

@@ -230,6 +230,8 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::close_short),
         RuntimeCall::Lending(LendingCall::open_long),
         RuntimeCall::Lending(LendingCall::close_long),
+        RuntimeCall::Lending(LendingCall::open_buy_long),
+        RuntimeCall::Lending(LendingCall::close_buy_long),
     ]
 );
 
@@ -244,6 +246,7 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::set_work_budgets),
         RuntimeCall::Lending(LendingCall::set_is_longing_enabled),
         RuntimeCall::Lending(LendingCall::set_long_params),
+        RuntimeCall::Lending(LendingCall::set_is_buy_longing_enabled),
     ]
 );
 

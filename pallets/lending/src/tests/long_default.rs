@@ -407,6 +407,7 @@ fn expiries_are_one_queue_across_shorts_and_longs_oldest_first() {
             System::set_block_number(block);
             match side {
                 Side::Long => open_standard_long(who, netuid),
+                Side::BuyLong => {}
                 Side::Short => {
                     assert_ok!(Lending::open_short(
                         RuntimeOrigin::signed(who),

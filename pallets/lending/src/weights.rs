@@ -62,6 +62,19 @@ pub trait WeightInfo {
 	fn rekey_positions(n: u32, ) -> Weight;
 	fn rekey_long_positions(n: u32, ) -> Weight;
 	fn coldkey_swap_destination_ok() -> Weight;
+	/// Not separately measured. Composed from the measured open of a borrow and the
+	/// measured open of a short, which covers a lift plus one buy.
+	fn open_buy_long() -> Weight {
+		Self::open_long().saturating_add(Self::open_short())
+	}
+	/// Not separately measured. Composed from the measured close of a borrow and the
+	/// measured open of a short, which covers the interest sale plus one more sale.
+	fn close_buy_long() -> Weight {
+		Self::close_long().saturating_add(Self::open_short())
+	}
+	fn set_is_buy_longing_enabled() -> Weight {
+		Self::set_is_longing_enabled()
+	}
 }
 
 /// Weights for `pallet_lending` using the Substrate node and recommended hardware.

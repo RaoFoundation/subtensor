@@ -2008,6 +2008,11 @@ class Lending:
     """Call builders for the Lending pallet."""
 
     @staticmethod
+    def close_buy_long(netuid: 'NetUid') -> Call:
+        "Closes the caller's buying long: sells locked alpha to put the lifted TAO back into the pool and returns the rest to the caller's stake. No TAO is taken from the caller's free balance."
+        return Call('Lending', 'close_buy_long', {'netuid': netuid})
+
+    @staticmethod
     def close_long(netuid: 'NetUid') -> Call:
         "Closes the caller's whole long on `netuid`: settles the accrued interest from the collateral, takes the lifted TAO from the caller, puts it and the lifted alpha back into the pool and returns what is left of the collateral to the caller's stake."
         return Call('Lending', 'close_long', {'netuid': netuid})
@@ -2018,6 +2023,11 @@ class Lending:
         return Call('Lending', 'close_short', {'netuid': netuid, 'max_tao_in': max_tao_in})
 
     @staticmethod
+    def open_buy_long(netuid: 'NetUid', lifted_tao: 'u64', collateral_alpha: 'u64', hotkey: 'AccountId32', min_alpha_out: 'u64') -> Call:
+        "Opens a buying long: locks `collateral_alpha` of the caller's stake, lifts `lifted_tao` out of the pool and spends it buying alpha. The bought alpha is locked with the collateral. The caller does not receive the TAO. Refused if the buy returns less than `min_alpha_out`."
+        return Call('Lending', 'open_buy_long', {'netuid': netuid, 'lifted_tao': lifted_tao, 'collateral_alpha': collateral_alpha, 'hotkey': hotkey, 'min_alpha_out': min_alpha_out})
+
+    @staticmethod
     def open_long(netuid: 'NetUid', lifted_tao: 'u64', collateral_alpha: 'u64', hotkey: 'AccountId32') -> Call:
         "Opens a long on `netuid`: locks `collateral_alpha` of the caller's stake on `hotkey`, lifts `lifted_tao` and the matching alpha out of the pool and pays the TAO to the caller. The collateral is fixed here: it is never topped up."
         return Call('Lending', 'open_long', {'netuid': netuid, 'lifted_tao': lifted_tao, 'collateral_alpha': collateral_alpha, 'hotkey': hotkey})
@@ -2026,6 +2036,11 @@ class Lending:
     def open_short(netuid: 'NetUid', q: 'u64', collateral: 'u64', min_tao_out: 'u64') -> Call:
         "Opens a short on `netuid`: mints `q` alpha, sells it into the pool for at least `min_tao_out` and locks the proceeds with `collateral` in the position's custody."
         return Call('Lending', 'open_short', {'netuid': netuid, 'q': q, 'collateral': collateral, 'min_tao_out': min_tao_out})
+
+    @staticmethod
+    def set_is_buy_longing_enabled(enabled: 'bool') -> Call:
+        'Turns buying longs on or off. Open buying longs keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_buy_longing_enabled', {'enabled': enabled})
 
     @staticmethod
     def set_is_longing_enabled(enabled: 'bool') -> Call:

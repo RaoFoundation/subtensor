@@ -16,13 +16,15 @@ The close fails rather than paying more for the buy-back than the quote plus
 `rate_tolerance`. It fails with `CloseInsolvent` when the locked TAO
 cannot pay the buy-back; such a short stays open until the price falls
 enough for a close, or until its collateral runs out and it defaults. The
-`quote_close_short` read gives the cost and the refund now. A plan's
+`quote_close_short` read gives the cost and the refund now. That cost is
+what the close pays: the pool formula rounded up, plus the safety margin.
+The quote and the close are the same numbers. A plan's
 `preview` holds `interest_tao`, `buyback_cost_tao`, `max_tao_in` and
 `refund_tao` as exact decimal strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L608-L617) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L677-L686) |
 
 ## Parameters
 
@@ -72,7 +74,7 @@ result = sub.execute_tool("close_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_short` — [`pallets/lending/src/lib.rs#L610`](/code/pallets/lending/src/lib.rs#L608-L617):
+`Lending.close_short` — [`pallets/lending/src/lib.rs#L679`](/code/pallets/lending/src/lib.rs#L677-L686):
 
 ```rust
 #[pallet::call_index(1)]
@@ -87,6 +89,6 @@ pub fn close_short(
 }
 ```
 
-Delegates to [`do_close_short`](/code/pallets/lending/src/positions.rs#L596).
+Delegates to [`do_close_short`](/code/pallets/lending/src/positions.rs#L593).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

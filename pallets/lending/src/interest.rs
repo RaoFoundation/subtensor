@@ -292,6 +292,10 @@ impl<T: Config> Pallet<T> {
                         collected.long_charges = collected.long_charges.saturating_add(1);
                         Self::charge_long_due(netuid, &who, now, &lending)
                     }
+                    Side::BuyLong => {
+                        collected.long_charges = collected.long_charges.saturating_add(1);
+                        Self::charge_buy_long_due(netuid, &who, now, &lending)
+                    }
                 };
                 if defaulted {
                     collected.defaults = collected.defaults.saturating_add(1);

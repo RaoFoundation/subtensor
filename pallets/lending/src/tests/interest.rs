@@ -717,7 +717,13 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
             panic!("{events:?}");
         };
         assert_eq!((alpha_bought, residual_alpha), (Q, 0));
-        assert!(tao_spent.abs_diff(cost) <= cost / 1_000_000, "{tao_spent}");
+        let priced = crate::math::buy_back_with_margin(cost).unwrap();
+        // The interest buy of this block moves the price a hair. The spend is the
+        // margined cost of the pool after that buy.
+        assert!(
+            tao_spent.abs_diff(priced) <= cost / 1_000_000,
+            "{tao_spent} vs {priced}"
+        );
         // The proceeds the buy-back did not spend went into the pool, to the rao.
         assert!(tao_to_pool > 0);
         assert_eq!(tao_to_pool, opened.proceeds - tao_spent);

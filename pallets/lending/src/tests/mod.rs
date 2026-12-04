@@ -3,6 +3,8 @@
 pub(crate) mod mock;
 pub(crate) mod setup;
 
+mod buy_back_margin;
+mod buy_long;
 mod close;
 mod coldkey_swap;
 mod dissolution;

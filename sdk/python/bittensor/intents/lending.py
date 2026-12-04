@@ -345,7 +345,9 @@ class CloseShort(Intent):
     ``rate_tolerance``. It fails with ``CloseInsolvent`` when the locked TAO
     cannot pay the buy-back; such a short stays open until the price falls
     enough for a close, or until its collateral runs out and it defaults. The
-    ``quote_close_short`` read gives the cost and the refund now. A plan's
+    ``quote_close_short`` read gives the cost and the refund now. That cost is
+    what the close pays: the pool formula rounded up, plus the safety margin.
+    The quote and the close are the same numbers. A plan's
     ``preview`` holds ``interest_tao``, ``buyback_cost_tao``, ``max_tao_in`` and
     ``refund_tao`` as exact decimal strings.
     """

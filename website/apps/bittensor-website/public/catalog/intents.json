@@ -869,9 +869,9 @@
         "pallet": "Lending",
         "call": "close_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 643,
-        "end_line": 646,
-        "url": "/code/pallets/lending/src/lib.rs#L639-L646",
+        "line": 712,
+        "end_line": 715,
+        "url": "/code/pallets/lending/src/lib.rs#L708-L715",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -879,7 +879,7 @@
   {
     "name": "close_short",
     "summary": "Close your short on a subnet: buy the alpha back and get the rest of the locked TAO.",
-    "description": "Close your short on a subnet: buy the alpha back and get the rest of the locked TAO.\n\nCloses the whole short; there is no partial close. The chain settles the\naccrued interest from the collateral, buys the owed alpha back from the pool\nwith the locked TAO (the proceeds first, then the collateral), burns it, and\nrefunds what is left to the coldkey's free balance. The close is paid from\nthe locked TAO only: it never takes TAO from the free balance. Interest\nthe collateral cannot pay is forgiven at the close.\n\nThe close fails rather than paying more for the buy-back than the quote plus\n`rate_tolerance`. It fails with `CloseInsolvent` when the locked TAO\ncannot pay the buy-back; such a short stays open until the price falls\nenough for a close, or until its collateral runs out and it defaults. The\n`quote_close_short` read gives the cost and the refund now. A plan's\n`preview` holds `interest_tao`, `buyback_cost_tao`, `max_tao_in` and\n`refund_tao` as exact decimal strings.",
+    "description": "Close your short on a subnet: buy the alpha back and get the rest of the locked TAO.\n\nCloses the whole short; there is no partial close. The chain settles the\naccrued interest from the collateral, buys the owed alpha back from the pool\nwith the locked TAO (the proceeds first, then the collateral), burns it, and\nrefunds what is left to the coldkey's free balance. The close is paid from\nthe locked TAO only: it never takes TAO from the free balance. Interest\nthe collateral cannot pay is forgiven at the close.\n\nThe close fails rather than paying more for the buy-back than the quote plus\n`rate_tolerance`. It fails with `CloseInsolvent` when the locked TAO\ncannot pay the buy-back; such a short stays open until the price falls\nenough for a close, or until its collateral runs out and it defaults. The\n`quote_close_short` read gives the cost and the refund now. That cost is\nwhat the close pays: the pool formula rounded up, plus the safety margin.\nThe quote and the close are the same numbers. A plan's\n`preview` holds `interest_tao`, `buyback_cost_tao`, `max_tao_in` and\n`refund_tao` as exact decimal strings.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -915,9 +915,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 610,
-        "end_line": 617,
-        "url": "/code/pallets/lending/src/lib.rs#L608-L617",
+        "line": 679,
+        "end_line": 686,
+        "url": "/code/pallets/lending/src/lib.rs#L677-L686",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2881,9 +2881,9 @@
         "pallet": "Lending",
         "call": "open_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 624,
-        "end_line": 633,
-        "url": "/code/pallets/lending/src/lib.rs#L622-L633",
+        "line": 693,
+        "end_line": 702,
+        "url": "/code/pallets/lending/src/lib.rs#L691-L702",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2941,9 +2941,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 594,
-        "end_line": 603,
-        "url": "/code/pallets/lending/src/lib.rs#L592-L603",
+        "line": 663,
+        "end_line": 672,
+        "url": "/code/pallets/lending/src/lib.rs#L661-L672",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5046,9 +5046,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 671,
-        "end_line": 674,
-        "url": "/code/pallets/lending/src/lib.rs#L669-L674",
+        "line": 740,
+        "end_line": 743,
+        "url": "/code/pallets/lending/src/lib.rs#L738-L743",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5094,9 +5094,9 @@
         "pallet": "Lending",
         "call": "set_work_budgets",
         "path": "pallets/lending/src/lib.rs",
-        "line": 680,
-        "end_line": 683,
-        "url": "/code/pallets/lending/src/lib.rs#L678-L683",
+        "line": 749,
+        "end_line": 752,
+        "url": "/code/pallets/lending/src/lib.rs#L747-L752",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5146,9 +5146,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 700,
-        "end_line": 703,
-        "url": "/code/pallets/lending/src/lib.rs#L698-L703",
+        "line": 769,
+        "end_line": 772,
+        "url": "/code/pallets/lending/src/lib.rs#L767-L772",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5192,9 +5192,9 @@
         "pallet": "Lending",
         "call": "set_is_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 690,
-        "end_line": 695,
-        "url": "/code/pallets/lending/src/lib.rs#L688-L695",
+        "line": 759,
+        "end_line": 764,
+        "url": "/code/pallets/lending/src/lib.rs#L757-L764",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5638,9 +5638,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 663,
-        "end_line": 666,
-        "url": "/code/pallets/lending/src/lib.rs#L661-L666",
+        "line": 732,
+        "end_line": 735,
+        "url": "/code/pallets/lending/src/lib.rs#L730-L735",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5684,9 +5684,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 653,
-        "end_line": 658,
-        "url": "/code/pallets/lending/src/lib.rs#L651-L658",
+        "line": 722,
+        "end_line": 727,
+        "url": "/code/pallets/lending/src/lib.rs#L720-L727",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]

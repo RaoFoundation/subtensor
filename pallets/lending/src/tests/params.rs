@@ -14,8 +14,8 @@ use sp_runtime::{BuildStorage, DispatchError};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore,
-    ShortParamsStore, WorkBudgetsStore, migrations,
+    Error, Event, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
+    LongParamsStore, ShortParamsStore, WorkBudgetsStore, migrations,
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
 
@@ -76,6 +76,7 @@ fn the_genesis_build_and_the_first_upgrade_store_every_group() {
         assert!(WorkBudgetsStore::<Test>::exists());
         assert!(IsShortingEnabled::<Test>::exists());
         assert!(IsLongingEnabled::<Test>::exists());
+        assert!(IsBuyLongingEnabled::<Test>::exists() && !IsBuyLongingEnabled::<Test>::get());
     });
     // A chain that gets the pallet in an upgrade: nothing is stored before it.
     let storage = frame_system::GenesisConfig::<Test>::default()
@@ -98,6 +99,7 @@ fn the_genesis_build_and_the_first_upgrade_store_every_group() {
         // Both switches are stored, and off, after the upgrade.
         assert!(IsShortingEnabled::<Test>::exists() && !IsShortingEnabled::<Test>::get());
         assert!(IsLongingEnabled::<Test>::exists() && !IsLongingEnabled::<Test>::get());
+        assert!(IsBuyLongingEnabled::<Test>::exists() && !IsBuyLongingEnabled::<Test>::get());
     });
 }
 

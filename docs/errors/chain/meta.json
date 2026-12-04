@@ -52,6 +52,8 @@
     "BurnEmissionMustBeZero",
     "BurnPriceLimitExceeded",
     "BurnRecycleEmissionAboveMaximum",
+    "BuyBackUnderfilled",
+    "BuyLongingDisabled",
     "CallDisabled",
     "CallFiltered",
     "CallUnavailable",

@@ -524,6 +524,26 @@ These are the places the decisions left a gap. Each line is the simplest choice,
 26. **`LongSettledOnDissolution.price`** is the TAO one alpha got in the split, `(P + ΣL) / N`.
 27. **The payments are never more than the pot (decision 23 did not state this).** The shares count the lifted TAO, and that TAO is not in the pot. When the share of every long covers its debt, the payments add up to at most the longs' part of the pot. When the share of one long is far below its debt, the payments of the other longs can add up to more than the pot holds. The settlement pays each long at most what the pot still holds, in the order it reads the longs, so nothing can fail. A later long then gets less than its share less its debt, and the stakers get nothing. The other choice is to scale every payment down by the same factor, which needs a second pass over the longs.
 28. **A long whose share is below its debt (decision 23).** The holder is paid nothing and keeps the lifted TAO. The stakers take the gap, and the other longs do not: their shares still count the whole `ΣL`.
-29. **Swap fill dust (2026-12-04, fill-in, awaiting Jacob).** The alpha an interest sale or a default sells is the pool formula rounded up, with no search. A gap of at most 1 rao (`SWAP_FILL_DUST`) is the swap's rounding. A larger gap does not start a second sale: decision 25 still stands, the alpha offered goes into the pool, and the interest counts as paid. The pallet tests filled exactly; 1 rao is the smallest forgiveness above that.
+
+## 20. Buying long
+
+The holder locks alpha. The pool lifts TAO the same way a borrow does, and the same call spends that TAO buying alpha from the same pool. The bought alpha is locked with the holder's alpha. The holder never receives the TAO. The product has its own sudo switch, `IsBuyLongingEnabled`, off at genesis and after the first upgrade. Shorts, borrow, and buying longs are gated separately.
+
+Chain calls: `open_buy_long`, `close_buy_long`, `set_is_buy_longing_enabled`. The borrow calls stay `open_long` and `close_long`.
+
+Fill-ins, awaiting Jacob:
+
+1. **Cover.** The dump cover is applied to the alpha the holder puts up. The bought alpha does not count toward that minimum.
+2. **Lift cap.** Borrow and buying longs share `LongLiftTotal` and the 10 TAO minimum.
+3. **Interest.** Same rate, same charge interval, same check-ups as a borrow. Interest is paid by selling locked collateral, with no swap fee, and the TAO is burned. The event is `LongInterestCharged`.
+4. **Close.** The chain sells locked collateral, with no swap fee, to put the lifted TAO back into the pool, and returns the remaining alpha to the holder's stake on the same hotkey. No TAO is taken from the wallet. If the sale raises less than the lifted TAO, the close is refused and the position stays. The short buy-back's safety margin is not applied to this sale.
+5. **End date and default.** Same duration as a borrow. A default keeps the collateral whose sale would pay the lifted TAO and returns the rest to the stake. The lifted TAO is not taken from the holder, because the holder never received it.
+6. **Price protection.** `open_buy_long` takes `min_alpha_out`. The call is refused if the buy returns less.
+7. **Same-block order and dissolution.** Buying longs are after borrows in the expiry queue. At dissolution the share uses the same formula as a borrow, and the lifted TAO is deducted from the share even though the holder never received it. The event is `LongSettledOnDissolution`.
+8. **Open fee.** The alpha buy pays the normal swap fee, like a holder's own trade. It is not fee-free.
+
+The points below continue section 19. They are not buying-long fill-ins.
+
+29. **A missed interest sale (2026-12-04).** The alpha an interest sale or a default sells is the pool formula rounded up, with no search. Approved by Jacob on 2026-12-04: if that sale misses the TAO it was meant to raise, the miss still counts as paid and there is no second sale. The alpha offered goes into the pool. The short buy-back does not use this rule. It pays a safety margin and refuses a short fill (`SPEC-v2.3.md`, update 29).
 30. **A stable subnet (2026-12-04, fill-in, awaiting Jacob).** `dump_cover` uses the same stable-subnet guard as the buy and sale estimates (`SubnetMechanism != 1`). On that subnet the cover is `ceil((L + interest) * dump_cover_bps / 10,000)`, because the swap trades one for one.
 31. **`quote_close_long` does not look at the free balance (2026-12-04).** The quote reports the interest, the TAO to repay and the collateral that would come back even when the borrower has spent the borrowed TAO. The close extrinsic still refuses that call with `InsufficientBalance`.

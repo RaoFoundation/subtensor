@@ -35,15 +35,23 @@ pub const ACCRUAL_DEN: u128 = Q64 * BPS * BLOCKS_PER_YEAR;
 /// rao of interest is `10,000 * blocks per year` of `L * sum`.
 pub const RATE_DEN: u128 = BPS * BLOCKS_PER_YEAR;
 
-/// How far a single swap may fall short of the amount the pool formula asked for, in rao,
-/// and still count as filled. The formula is rounded up, in the pool's favour, and then
-/// executed once. The swap's own rounding can land a few rao under that amount. A gap of
-/// this size is forgiven: the pool absorbs it and the debt counts as paid. A larger gap is
-/// refused. Fill-in, awaiting Jacob: the pallet tests, including a pool priced above
-/// 32,767 TAO per alpha and a large buy-back after the price was driven up, filled
-/// exactly. 1 rao is the smallest forgiveness above that exact fill, so one rao of swap
-/// rounding still counts and two rao or more is refused.
-pub const SWAP_FILL_DUST: u64 = 1;
+/// Denominator of the safety margin on a short's buy-back. The close pays
+/// `ceil(cost * (DEN + 1) / DEN)`: the pool formula rounded up, then this fraction more.
+/// Fill-in, awaiting Jacob. The stress test sets it. It is the smallest of these
+/// fractions that pays at least ten times the worst shortfall that test saw, and it is
+/// at most one thousandth (0.1%): one millionth, one hundred-thousandth, one
+/// hundredth of a percent, or 0.1%.
+pub const BUY_BACK_MARGIN_DEN: u128 = 1_000_000;
+
+/// `ceil(cost * (1 + 1/BUY_BACK_MARGIN_DEN))`, the TAO a short close pays to buy `q`.
+/// Zero stays zero. `None` if the result does not fit in `u64`.
+#[must_use]
+pub fn buy_back_with_margin(cost: u64) -> Option<u64> {
+    let den = BUY_BACK_MARGIN_DEN;
+    let numer = u128::from(cost).checked_mul(den.saturating_add(1))?;
+    let tao = numer.saturating_add(den.saturating_sub(1)) / den;
+    u64::try_from(tao).ok()
+}
 
 /// `floor(a * b / c)` with a 256-bit product; `None` if `c == 0` or the result exceeds `u128`.
 #[must_use]

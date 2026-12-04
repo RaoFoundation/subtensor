@@ -172,6 +172,38 @@ impl<T: Config> Pallet<T> {
         Self::lending_buy_and_burn_deposited(netuid, tao, max_alpha, fee_free)
     }
 
+    /// Buys alpha with `tao` of `from` and leaves the alpha in the subnet's outstanding
+    /// alpha. The buying long uses this: the bought alpha is locked collateral, not burned.
+    /// The swap pays its normal fee when `fee_free` is false. A buy the pool fills only in
+    /// part is refused.
+    pub fn lending_buy_outstanding(
+        netuid: NetUid,
+        from: &T::AccountId,
+        tao: TaoBalance,
+        fee_free: bool,
+    ) -> Result<AlphaBalance, DispatchError> {
+        if tao.is_zero() {
+            return Ok(AlphaBalance::ZERO);
+        }
+        let subnet_account =
+            Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
+        Self::transfer_tao(from, &subnet_account, tao)?;
+        let swap = Self::swap_tao_for_alpha(
+            netuid,
+            tao,
+            T::SwapInterface::max_price::<TaoBalance>(),
+            fee_free,
+        )?;
+        ensure!(
+            swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
+            Error::<T>::LendingSwapNotFilled
+        );
+        if !swap.fee_to_block_author.is_zero() {
+            Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
+        }
+        Ok(swap.amount_paid_out)
+    }
+
     /// The swap and burn of [`Self::lending_buy_and_burn`] once `tao` is already on the
     /// subnet account. A close uses it after emptying custody in one withdrawal, so no
     /// remainder below the existential deposit is left in custody for a second transfer.

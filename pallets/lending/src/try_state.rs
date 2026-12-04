@@ -21,9 +21,9 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    Config, DebtIndexes, Due, Expiries, HolderPositions, LendingParamsStore, LongCollateralTotal,
-    LongLiftTotal, LongParamsStore, LongPositions, NextDue, Pallet, Positions, ShortParamsStore,
-    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    BuyLongPositions, Config, DebtIndexes, Due, Expiries, HolderPositions, LendingParamsStore,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, NextDue, Pallet, Positions,
+    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     types::Side,
@@ -99,7 +99,7 @@ impl<T: Config> Pallet<T> {
         // Invariant 1 of the longs: per subnet, the sum of `L` over its open longs is
         // `LongLiftTotal`.
         let mut lifted = BTreeMap::<NetUid, u128>::new();
-        for (netuid, _, pos) in LongPositions::<T>::iter() {
+        for (netuid, _, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
             let total = lifted.entry(netuid).or_default();
             *total = total.saturating_add(u128::from(pos.lifted_tao));
         }
@@ -116,7 +116,7 @@ impl<T: Config> Pallet<T> {
         // Invariant 14 of the longs: per subnet, the sum of `A` over its open longs is
         // `LongCollateralTotal`.
         let mut locked = BTreeMap::<NetUid, u128>::new();
-        for (netuid, _, pos) in LongPositions::<T>::iter() {
+        for (netuid, _, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
             let total = locked.entry(netuid).or_default();
             *total = total.saturating_add(u128::from(pos.collateral));
         }
@@ -263,6 +263,9 @@ impl<T: Config> Pallet<T> {
             Side::Long => {
                 LongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_at, pos.opened_at))
             }
+            Side::BuyLong => {
+                BuyLongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_at, pos.opened_at))
+            }
         };
         let next = NextDue::<T>::get();
         for (at, (side, netuid, who), ()) in Due::<T>::iter() {
@@ -298,8 +301,20 @@ impl<T: Config> Pallet<T> {
         let longs = LongPositions::<T>::iter().map(|(netuid, who, pos)| {
             (Side::Long, netuid, who, pos.charge_at, pos.opened_at, false)
         });
+        let buy_longs = BuyLongPositions::<T>::iter().map(|(netuid, who, pos)| {
+            (
+                Side::BuyLong,
+                netuid,
+                who,
+                pos.charge_at,
+                pos.opened_at,
+                false,
+            )
+        });
         let mut open = 0u32;
-        for (side, netuid, who, charge_at, opened_at, overdue) in shorts.chain(longs) {
+        for (side, netuid, who, charge_at, opened_at, overdue) in
+            shorts.chain(longs).chain(buy_longs)
+        {
             open = open.saturating_add(1);
             ensure!(
                 HolderPositions::<T>::get(&who).contains(&(side, netuid)),

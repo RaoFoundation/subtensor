@@ -89,7 +89,7 @@ impl<T: Config> Pallet<T> {
     pub fn max_duration_blocks(side: Side) -> u32 {
         match side {
             Side::Short => ShortParamsStore::<T>::get().max_short_duration_blocks,
-            Side::Long => LongParamsStore::<T>::get().max_long_duration_blocks,
+            Side::Long | Side::BuyLong => LongParamsStore::<T>::get().max_long_duration_blocks,
         }
     }
 
@@ -144,7 +144,7 @@ impl<T: Config> Pallet<T> {
             Expiries::<T>::remove((side, opened, netuid, who.clone()));
             match side {
                 Side::Short => expired.shorts = expired.shorts.saturating_add(1),
-                Side::Long => expired.longs = expired.longs.saturating_add(1),
+                Side::Long | Side::BuyLong => expired.longs = expired.longs.saturating_add(1),
             }
             if Self::is_dissolving(netuid) {
                 // The dissolution settles this position.
@@ -163,6 +163,13 @@ impl<T: Config> Pallet<T> {
                         && Self::block_key(pos.opened_at) == opened
                     {
                         Self::expire_long(netuid, &who, pos, now, &lending);
+                    }
+                }
+                Side::BuyLong => {
+                    if let Some(pos) = crate::BuyLongPositions::<T>::get(netuid, &who)
+                        && Self::block_key(pos.opened_at) == opened
+                    {
+                        Self::expire_buy_long(netuid, &who, pos, now, &lending);
                     }
                 }
             }
@@ -190,7 +197,10 @@ impl<T: Config> Pallet<T> {
                 })
                 .map(move |(opened, netuid, who)| (opened, side, netuid, who))
         };
-        let mut due: Vec<_> = due_of(Side::Short).chain(due_of(Side::Long)).collect();
+        let mut due: Vec<_> = due_of(Side::Short)
+            .chain(due_of(Side::Long))
+            .chain(due_of(Side::BuyLong))
+            .collect();
         // Stable: entries of one block keep the order above, shorts before longs.
         due.sort_by_key(|(opened, _, _, _)| *opened);
         let read = due.len();
