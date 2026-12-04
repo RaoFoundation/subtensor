@@ -175,6 +175,7 @@
     "HotKeySetTxRateLimitExceeded",
     "HotKeySwapOnSubnetIntervalNotPassed",
     "HotkeyOwnerPolicyViolation",
+    "HotkeyStillInUse",
     "IncorrectCommitRevealVersion",
     "IncorrectPartialFillAmount",
     "IncorrectWeightVersionKey",

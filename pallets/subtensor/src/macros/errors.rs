@@ -510,6 +510,8 @@ mod errors {
         NotMechWeightDelegate,
         /// A Null weight row exceeds the total row budget divided by mechanism count.
         TooManyWeightsForNullMechanism,
+        /// The hotkey still has stake, a registration, a relationship or a position.
+        HotkeyStillInUse,
         /// The destination coldkey of a coldkey swap holds an open lending position. The swap
         /// is refused when it is requested with its destination in clear and when it is
         /// carried out; nothing moves.

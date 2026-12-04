@@ -36,6 +36,16 @@ const releases: Release[] = [
     href: '/releases/v500-upgrade',
   },
   {
+    tag: 'v499',
+    date: 'Proposed',
+    title: 'Yuma Emission Reporting and SDK Key Hardening',
+    summary:
+      'Fixes double-weighted stored Emission aggregation on multi-mechanism Yuma subnets ' +
+      'without changing payouts, and ships Python SDK 11.3.9 / bittensor-core 0.1.16 with ' +
+      'Ed25519 signing key zeroization on drop and secret-free key derivation errors.',
+    href: '/releases/v499-upgrade',
+  },
+  {
     tag: 'v498',
     date: 'Proposed',
     title: 'Transferable Gamma, Gamma EVM Precompile, and Subnet Services',

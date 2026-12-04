@@ -1,0 +1,13 @@
+{
+  "kind": "runtime",
+  "spec_version": 499,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v499-upgrade/page.tsx",
+  "public_path": "/releases/v499-upgrade",
+  "audiences": [
+    "node operators",
+    "miners and validators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V499 raises the runtime spec version from 498 to 499 and keeps transaction version 2. On multi-mechanism Yuma subnets, subnet-level stored Emission now sums per-mechanism emission directly instead of weighting by each mechanism's budget share a second time, matching the Null path. Server and validator payouts are unchanged; wallets, indexers, and SDKs may see higher reported Emission values on multi-mechanism subnets from each subnet's next epoch, and registration replacement and UID trimming rank UIDs in line with paid amounts again. V499 adds no new runtime calls, storage migrations, or parameter changes. Refresh runtime metadata and rebuild signing payloads after activation. Regenerate and review pending root parameter proposals before approving."
+}

@@ -296,7 +296,7 @@ def find_dispatchable(pallet_dir: str, call: str) -> dict | None:
                     start = j
                     break
                 stripped = lines[j].strip()
-                if "pub fn " in stripped or stripped == "}":
+                if "pub fn " in stripped:
                     break
             if start is None:
                 continue

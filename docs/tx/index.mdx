@@ -121,6 +121,7 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | [`commit-weights`](/docs/tx/commit-weights) | hotkey | signed account (pallet role may apply) | Timelock-encrypt and commit weights, forcing the commit-reveal path. |
 | [`decrease-take`](/docs/tx/decrease-take) | coldkey | signed account (pallet role may apply) | Decrease the delegate take of a hotkey. |
 | [`deposit-gamma`](/docs/tx/deposit-gamma) | coldkey | signed account (pallet role may apply) | Move gamma from your balance on a subnet to your deposit at a hotkey. |
+| [`disassociate-hotkey`](/docs/tx/disassociate-hotkey) | coldkey | signed account (pallet role may apply) | Release a hotkey owned by the signing coldkey so any coldkey can associate it. |
 | [`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) | coldkey | signed account (pallet role may apply) | Freeze this coldkey entirely until root resolves the dispute. |
 | [`increase-take`](/docs/tx/increase-take) | coldkey | signed account (pallet role may apply) | Increase the delegate take of a hotkey. |
 | [`lock-stake`](/docs/tx/lock-stake) | coldkey | signed account (pallet role may apply) | Lock alpha stake on a subnet, building conviction toward a hotkey. |

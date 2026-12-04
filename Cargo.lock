@@ -1648,6 +1648,7 @@ dependencies = [
  "merkleized-metadata",
  "ml-kem",
  "openssl",
+ "parity-bip39",
  "parity-scale-codec",
  "pbkdf2 0.12.2",
  "rand_core 0.6.4",
@@ -1661,6 +1662,7 @@ dependencies = [
  "sha2 0.10.9",
  "sodiumoxide",
  "sp-core",
+ "substrate-bip39",
  "subtensor-hashed",
  "subtensor-macros",
  "tle",
@@ -11893,6 +11895,7 @@ dependencies = [
  "rand_core 0.6.4",
  "serde",
  "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]

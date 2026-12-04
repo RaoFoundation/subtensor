@@ -31,6 +31,9 @@ impl<T: Config> Pallet<T> {
             !Self::mech_weight_delegate_lifecycle_pending(netuid, &hotkey),
             Error::<T>::NotMechWeightDelegate
         );
+        if let Some(delegate) = &delegate {
+            Self::ensure_hotkey_owner_policy(delegate, &hotkey)?;
+        }
         let index = Self::get_mechanism_storage_index(netuid, mecid);
         if delegate.is_none() {
             MechWeightDelegate::<T>::remove((index, &hotkey));
@@ -72,6 +75,7 @@ impl<T: Config> Pallet<T> {
             MechWeightDelegate::<T>::get((index, hotkey)).as_ref() == Some(&signer),
             Error::<T>::NotMechWeightDelegate
         );
+        Self::ensure_hotkey_owner_policy(&signer, hotkey)?;
         Ok(signer)
     }
 

@@ -10,6 +10,17 @@ use subtensor_swap_interface::{Order, SwapHandler};
 
 use super::*;
 
+/// Result of a bounded, lazy lookup for a unique enabled non-zero alpha subnet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundedAlphaLookup {
+    /// The entire prefix fit within the visit budget and has exactly one enabled non-zero subnet.
+    Unique(NetUid),
+    /// Zero or at least two enabled non-zero subnets exist.
+    NoneOrMultiple,
+    /// More than the visit budget of raw keys existed without proving >= 2 eligible subnets.
+    ScanLimitExceeded,
+}
+
 impl<T: Config> Pallet<T> {
     // Returns true if the passed hotkey allow delegative staking.
     //
@@ -400,6 +411,71 @@ impl<T: Config> Pallet<T> {
             .filter(|(_, alpha_share)| !alpha_share.is_zero())
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    /// Lazily scan at most `max_entries` raw storage keys across `AlphaV2` and
+    /// (when `LegacyAlphaCompatibility` is enabled) legacy `Alpha` to determine
+    /// whether `(hotkey, coldkey)` has a unique enabled non-zero subnet.
+    pub fn find_unique_enabled_alpha_subnet_bounded(
+        hotkey: &T::AccountId,
+        coldkey: &T::AccountId,
+        max_entries: usize,
+    ) -> BoundedAlphaLookup {
+        let legacy_compat = T::LegacyAlphaCompatibility::get();
+        let mut matched: Option<NetUid> = None;
+        let mut visited: usize = 0;
+        let mut seen_v2 = Vec::new();
+
+        for (netuid, alpha_share) in AlphaV2::<T>::iter_prefix((hotkey, coldkey)) {
+            visited = visited.saturating_add(1);
+            if visited > max_entries {
+                return BoundedAlphaLookup::ScanLimitExceeded;
+            }
+            if legacy_compat {
+                seen_v2.push(netuid);
+            }
+            if alpha_share.is_zero() || !SubtokenEnabled::<T>::get(netuid) {
+                continue;
+            }
+            if Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid)
+                == AlphaBalance::ZERO
+            {
+                continue;
+            }
+            if matched.is_some() {
+                return BoundedAlphaLookup::NoneOrMultiple;
+            }
+            matched = Some(netuid);
+        }
+
+        if legacy_compat {
+            for (netuid, alpha_share) in Alpha::<T>::iter_prefix((hotkey, coldkey)) {
+                visited = visited.saturating_add(1);
+                if visited > max_entries {
+                    return BoundedAlphaLookup::ScanLimitExceeded;
+                }
+                if seen_v2.contains(&netuid) || SafeFloat::from(alpha_share).is_zero() {
+                    continue;
+                }
+                if !SubtokenEnabled::<T>::get(netuid) {
+                    continue;
+                }
+                if Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid)
+                    == AlphaBalance::ZERO
+                {
+                    continue;
+                }
+                if matched.is_some() {
+                    return BoundedAlphaLookup::NoneOrMultiple;
+                }
+                matched = Some(netuid);
+            }
+        }
+
+        match matched {
+            Some(netuid) => BoundedAlphaLookup::Unique(netuid),
+            None => BoundedAlphaLookup::NoneOrMultiple,
+        }
     }
 
     pub fn alpha_iter_single_prefix(
