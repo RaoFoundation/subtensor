@@ -203,7 +203,8 @@ impl<T: Config> Pallet<T> {
     ///
     /// Everything is rounded up, in the pool's favour. Zero when `dump_cover_bps` is zero:
     /// the check is off. `None` if no amount covers the lift: the dumped pool could not pay
-    /// the interest at any size of sale, or an amount does not fit.
+    /// the interest at any size of sale, an amount does not fit, or the interest-headroom
+    /// power overflows. An overflow is not priced as 1 rao.
     #[must_use]
     pub fn dump_cover(
         netuid: NetUid,
@@ -263,8 +264,10 @@ impl<T: Config> Pallet<T> {
         if interest >= dumped_tao {
             return None;
         }
+        // An overflow of this power is not a headroom of 1 rao. No collateral
+        // amount is priced, so the open is refused.
         let headroom = balancer
-            .get_base_needed_for_quote(dumped_tao, dumped_alpha, interest)
+            .try_get_base_needed_for_quote(dumped_tao, dumped_alpha, interest)?
             .checked_add(1)?;
         dump.checked_add(headroom)
     }
@@ -352,7 +355,9 @@ impl<T: Config> Pallet<T> {
 
     /// The pool formula for [`Self::alpha_to_raise`], rounded up: the alpha whose sale
     /// pays `tao_out`, `X * ((T / (T - t))^(w_quote / w_base) - 1)`. The balancer rounds
-    /// down, so one rao is added. `None` if the pool holds no more TAO than `tao_out`.
+    /// down, so one rao is added. `None` if the pool holds no more TAO than `tao_out`,
+    /// or the power does not fit. `None` makes the caller keep all of the alpha, the
+    /// same as a sale the pool cannot price.
     fn sale_cost_estimate(netuid: NetUid, tao_out: u64) -> Option<u64> {
         if SubnetMechanism::<T>::get(netuid) != 1 {
             // A stable subnet trades one for one.
@@ -364,7 +369,7 @@ impl<T: Config> Pallet<T> {
             return None;
         }
         let net = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid)
-            .get_base_needed_for_quote(pool_tao, pool_alpha, tao_out);
+            .try_get_base_needed_for_quote(pool_tao, pool_alpha, tao_out)?;
         // The balancer rounds down. One rao more is the amount rounded up.
         Some(net.saturating_add(1))
     }
