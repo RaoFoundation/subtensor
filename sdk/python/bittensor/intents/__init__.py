@@ -5,7 +5,7 @@ directly, or discover/build them by name via the registry helpers.
 """
 
 from ._money import ALL, UNBOUNDED, Money, Spend
-from .association import AssociateEvmKey, AssociateHotkey
+from .association import AssociateEvmKey, AssociateHotkey, DisassociateHotkey
 from .base import Intent
 from .batch import Batch
 from .children import DecreaseTake, IncreaseTake, SetChildkeyTake, SetChildren, SetTake
@@ -147,6 +147,7 @@ __all__ = [
     "CreatePureProxy",
     "DecreaseTake",
     "DepositGamma",
+    "DisassociateHotkey",
     "DisputeColdkeySwap",
     "DissolveCrowdloan",
     "EvmWithdraw",

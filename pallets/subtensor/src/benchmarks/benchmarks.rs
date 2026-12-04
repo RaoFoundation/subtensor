@@ -2139,6 +2139,18 @@ mod pallet_benchmarks {
     }
 
     #[benchmark]
+    fn disassociate_hotkey() {
+        let coldkey: T::AccountId = whitelisted_caller();
+        let hot: T::AccountId = account("A", 0, 1);
+        assert_ok!(Subtensor::<T>::do_try_associate_hotkey(&coldkey, &hot));
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(coldkey.clone()), hot.clone());
+
+        assert!(!Owner::<T>::contains_key(&hot));
+    }
+
+    #[benchmark]
     fn try_associate_hotkey() {
         let coldkey: T::AccountId = whitelisted_caller();
         let hot: T::AccountId = account("A", 0, 1);
