@@ -6,8 +6,9 @@
 //! chains and during pre-cutover sync.
 
 use crate::pq_keystore::PqKeystore;
-use codec::{Decode, Encode};
+use codec::{Decode, DecodeAll, Encode};
 use node_subtensor_runtime::opaque::{Block, Header};
+use parking_lot::Mutex;
 use sc_client_api::{
     AuxStore, Backend, BlockBackend, BlockchainEvents, ClientImportOperation, ExecutorProvider,
     FinalityNotifications, Finalizer, HeaderBackend, ImportNotifications, KeysIter, LockImportRun,
@@ -19,12 +20,16 @@ use sc_consensus::{
 };
 use sc_network::service::traits::{NotificationEvent, NotificationService, ValidationResult};
 use sc_network::{NetworkBackend, PeerId, ProtocolName};
+use sc_network_sync::strategy::warp::{EncodedProof, VerificationResult, WarpSyncProvider};
 use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_blockchain::{BlockStatus, CachedHeaderMetadata, HeaderMetadata, Info};
 use sp_consensus::Error as ConsensusError;
-use sp_consensus_grandpa::GRANDPA_ENGINE_ID as LEGACY_GRANDPA_ENGINE_ID;
-use sp_core::H256;
+use sp_consensus_grandpa::{
+    AuthorityId as LegacyGrandpaAuthorityId, AuthorityList as LegacyGrandpaAuthorityList,
+    GRANDPA_ENGINE_ID as LEGACY_GRANDPA_ENGINE_ID,
+};
 use sp_core::storage::{ChildInfo, StorageData, StorageKey};
+use sp_core::{ByteArray, H256};
 use sp_keystore::KeystorePtr;
 use sp_runtime::DigestItem;
 use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor, Zero};
@@ -36,7 +41,7 @@ use subtensor_pq_consensus::{
     GRANDPA_VOTE_CONTEXT, GrandpaAuthorityEntry, PQ_GRANDPA_ENGINE_ID, PqGrandpaApi,
     PqGrandpaConsensusLog, PqGrandpaEquivocationProof, PqGrandpaVote, PqGrandpaVoteKind,
     RoundNumber, SetId, SignedPqGrandpaVote, authority_set_entry_root, classical_domain_digest,
-    grandpa_vote_message, verify_grandpa_vote_entry,
+    grandpa_vote_message, rejects_legacy_public_keys, verify_grandpa_vote_entry,
 };
 
 const LOG_TARGET: &str = "pq-grandpa";
@@ -55,6 +60,15 @@ pub const MAX_ANCESTRY_HEADERS: usize = 64;
 
 /// `AuxStore` key for the durable PQ GRANDPA voter write-ahead log (WAL).
 pub const PQ_GRANDPA_WAL_KEY: &[u8] = b"pq-grandpa-voter-wal-v2";
+
+/// `AuxStore` key indexing finalized post-cutover PQ GRANDPA transition blocks `(next_set_id, number)`.
+pub const PQ_WARP_TRANSITIONS_AUX_KEY: &[u8] = b"pq-grandpa-warp-transitions-v1";
+
+/// 4-byte wire magic prefix distinguishing unified PQ warp-sync proofs from legacy GRANDPA proofs.
+pub const PQ_WARP_SYNC_PROOF_MAGIC: &[u8; 4] = b"PQWS";
+
+/// Maximum encoded size for a single network PQ warp-sync proof response (matches Substrate's 8 MiB).
+const MAX_NETWORK_PQ_WARP_PROOF_SIZE: usize = 8 * 1024 * 1024;
 
 /// Maximum duration to wait for a round to finalize before signing an authenticated round-change
 /// vote (`PrimaryPropose` for `round + 1`) and requesting catch-up.
@@ -1344,6 +1358,417 @@ pub fn find_pq_grandpa_scheduled_change(
     })
 }
 
+/// Network warp-sync envelope transmitted after the 4-byte [`PQ_WARP_SYNC_PROOF_MAGIC`] prefix.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct PqNetworkWarpSyncProof<H> {
+    /// Active authority entries at the start of `proof`. Cryptographically authenticated either
+    /// against the `pk_merkle_root` cached from the preceding transition header (including the
+    /// classical-to-PQ cutover block) or against the genesis authority list (for PQ genesis chains,
+    /// where `Registered` entries are rejected).
+    pub initial_entries: Vec<(GrandpaAuthorityEntry, AuthorityWeight)>,
+    /// Ordered transition + tip fragments verified by [`verify_pq_warp_sync_proof`].
+    pub proof: PqWarpSyncProof<H>,
+}
+
+/// Persist a finalized post-cutover PQ GRANDPA transition `(next_set_id, block_number)` in
+/// `AuxStore` so [`UnifiedWarpSyncProvider::generate`] can construct compact chained proofs.
+pub fn record_pq_warp_transition<A: AuxStore>(aux: &A, next_set_id: SetId, block_number: u32) {
+    let mut transitions = load_pq_warp_transitions(aux);
+    if transitions
+        .iter()
+        .any(|&(s, n)| s == next_set_id && n == block_number)
+    {
+        return;
+    }
+    transitions.push((next_set_id, block_number));
+    transitions.sort_by_key(|&(s, n)| (n, s));
+    transitions.dedup();
+    let encoded = transitions.encode();
+    if let Err(e) = aux.insert_aux(&[(PQ_WARP_TRANSITIONS_AUX_KEY, encoded.as_slice())], &[]) {
+        log::warn!(
+            target: LOG_TARGET,
+            "Failed to persist PQ warp-sync transition ({next_set_id}, #{block_number}): {e}"
+        );
+    }
+}
+
+/// Load all persisted finalized PQ GRANDPA transitions `(next_set_id, block_number)` from `AuxStore`.
+pub fn load_pq_warp_transitions<A: AuxStore>(aux: &A) -> Vec<(SetId, u32)> {
+    let Ok(Some(raw)) = aux.get_aux(PQ_WARP_TRANSITIONS_AUX_KEY) else {
+        return Vec::new();
+    };
+    Vec::<(SetId, u32)>::decode_all(&mut raw.as_slice()).unwrap_or_default()
+}
+
+fn entries_to_legacy_authority_list(
+    entries: &[(GrandpaAuthorityEntry, AuthorityWeight)],
+) -> Result<LegacyGrandpaAuthorityList, String> {
+    entries
+        .iter()
+        .map(|(entry, weight)| {
+            let id = LegacyGrandpaAuthorityId::from_slice(&entry.authority_id())
+                .map_err(|()| "authority ID is not 32 bytes".to_string())?;
+            Ok((id, *weight))
+        })
+        .collect()
+}
+
+/// Unified network [`WarpSyncProvider`] bridging legacy classical GRANDPA warp sync and
+/// post-cutover unified PQ/rotating GRANDPA warp sync (`PqWarpSyncProof`).
+///
+/// - Pre-cutover (`UnifiedGrandpaActive == false`): delegates 100% unchanged to `legacy`.
+/// - Crossing cutover: serves legacy proof up to the cutover block (`is_finished = false`),
+///   caches the cutover header's `pk_merkle_root`, then continues with `PQWS`-tagged
+///   [`PqNetworkWarpSyncProof`] frames authenticated against `pk_merkle_root` through the PQ tip.
+/// - Pure PQ/mixed genesis chains: serves and verifies `PQWS` proofs directly from genesis,
+///   rejecting any unauthenticated `GrandpaAuthorityEntry::Registered` entry.
+pub struct UnifiedWarpSyncProvider<P, C> {
+    legacy: P,
+    client: Arc<C>,
+    verified_pq_root: Mutex<Option<(SetId, [u8; 32])>>,
+}
+
+impl<P, C> UnifiedWarpSyncProvider<P, C> {
+    /// Wrap a legacy GRANDPA warp-sync provider with unified PQ warp-sync generation & verification.
+    pub fn new(legacy: P, client: Arc<C>) -> Self {
+        Self {
+            legacy,
+            client,
+            verified_pq_root: Mutex::new(None),
+        }
+    }
+}
+
+impl<P, C> WarpSyncProvider<Block> for UnifiedWarpSyncProvider<P, C>
+where
+    P: WarpSyncProvider<Block>,
+    C: ProvideRuntimeApi<Block>
+        + HeaderBackend<Block>
+        + BlockBackend<Block>
+        + AuxStore
+        + Send
+        + Sync
+        + 'static,
+    C::Api: PqGrandpaApi<Block> + ApiExt<Block>,
+{
+    fn generate(
+        &self,
+        start: H256,
+    ) -> Result<EncodedProof, Box<dyn std::error::Error + Send + Sync>> {
+        let info = self.client.info();
+        let finalized_hash = info.finalized_hash;
+        let finalized_number = info.finalized_number;
+
+        // Pure classical chain: preserve legacy warp sync byte-for-byte.
+        if !is_pq_grandpa_active_at(&self.client, finalized_hash).unwrap_or(false) {
+            return self.legacy.generate(start);
+        }
+
+        // Pre-cutover `start` on a chain that has since cut over to PQ GRANDPA: serve the legacy
+        // warp proof up to the cutover block with `is_finished = false` so the syncing peer caches
+        // the cutover `pk_merkle_root` and immediately requests the PQ continuation from `B_cut`.
+        if !is_pq_grandpa_active_at(&self.client, start).unwrap_or(false) {
+            let EncodedProof(raw) = self.legacy.generate(start)?;
+            let (fragments, mut is_finished) = <(
+                Vec<sc_consensus_grandpa::warp_proof::WarpSyncFragment<Block>>,
+                bool,
+            )>::decode_all(&mut raw.as_slice())
+            .map_err(|e| format!("failed to decode legacy warp proof: {e}"))?;
+            let last_num = fragments
+                .last()
+                .map(|f| *f.header.number())
+                .ok_or("legacy warp proof stopped with no fragments before PQ cutover")?;
+            if last_num < finalized_number {
+                is_finished = false;
+            }
+            return Ok(EncodedProof((fragments, is_finished).encode()));
+        }
+
+        // Post-cutover (or PQ genesis): build a `PQWS`-prefixed `PqNetworkWarpSyncProof`.
+        let start_header = self
+            .client
+            .header(start)
+            .map_err(|e| format!("failed to read warp start header: {e}"))?
+            .ok_or_else(|| "missing warp sync start header".to_string())?;
+        let start_num = *start_header.number();
+        if start_num > finalized_number {
+            return Err("warp sync start block is not finalized".into());
+        }
+        if self
+            .client
+            .hash(start_num)
+            .map_err(|e| format!("failed to verify canonical start block: {e}"))?
+            != Some(start)
+        {
+            return Err("warp sync start block is not on the canonical finalized chain".into());
+        }
+
+        let initial_entries = self
+            .client
+            .runtime_api()
+            .grandpa_authorities(start)
+            .map_err(|e| format!("failed to fetch initial PQ GRANDPA authorities: {e}"))?;
+
+        let mut fragments = Vec::new();
+        let mut encoded_len = initial_entries.encoded_size();
+        let mut size_limit_reached = false;
+
+        for (_, transition_num) in load_pq_warp_transitions(&*self.client) {
+            if transition_num <= start_num || transition_num > finalized_number {
+                continue;
+            }
+            let Some(hash) = self
+                .client
+                .hash(transition_num)
+                .map_err(|e| format!("failed to look up transition #{transition_num}: {e}"))?
+            else {
+                continue;
+            };
+            let Some(header) = self
+                .client
+                .header(hash)
+                .map_err(|e| format!("failed to read transition header #{transition_num}: {e}"))?
+            else {
+                continue;
+            };
+            if find_pq_grandpa_scheduled_change(header.digest()).is_none() {
+                continue;
+            }
+            let Some(raw_just) = self
+                .client
+                .justifications(hash)
+                .map_err(|e| format!("failed to read justifications for #{transition_num}: {e}"))?
+                .and_then(|j| j.into_justification(PQ_GRANDPA_ENGINE_ID))
+            else {
+                return Err(format!(
+                    "missing retained PQ GRANDPA justification for transition block #{transition_num}"
+                )
+                .into());
+            };
+            let justification = PqGrandpaJustification::<Header>::decode_all(&mut &raw_just[..])
+                .map_err(|e| {
+                    format!("failed to decode PQ GRANDPA justification #{transition_num}: {e}")
+                })?;
+            let next_authorities = self
+                .client
+                .runtime_api()
+                .grandpa_authorities(hash)
+                .map_err(|e| {
+                    format!("failed to fetch post-transition authorities #{transition_num}: {e}")
+                })?;
+            let frag = PqWarpSyncFragment {
+                header,
+                justification,
+                next_authorities: Some(next_authorities),
+            };
+            let frag_size = frag.encoded_size();
+            if encoded_len.saturating_add(frag_size)
+                >= MAX_NETWORK_PQ_WARP_PROOF_SIZE.saturating_sub(128)
+                && !fragments.is_empty()
+            {
+                size_limit_reached = true;
+                break;
+            }
+            encoded_len = encoded_len.saturating_add(frag_size);
+            fragments.push(frag);
+        }
+
+        let is_finished = if size_limit_reached {
+            false
+        } else {
+            let last_frag_num = fragments
+                .last()
+                .map(|f| *f.header.number())
+                .unwrap_or(start_num);
+            if finalized_number > last_frag_num {
+                let header = self
+                    .client
+                    .header(finalized_hash)
+                    .map_err(|e| format!("failed to read finalized tip header: {e}"))?
+                    .ok_or_else(|| "missing finalized tip header".to_string())?;
+                let Some(raw_just) = self
+                    .client
+                    .justifications(finalized_hash)
+                    .map_err(|e| format!("failed to read tip justifications: {e}"))?
+                    .and_then(|j| j.into_justification(PQ_GRANDPA_ENGINE_ID))
+                else {
+                    return Err(
+                        "missing retained PQ GRANDPA justification for finalized tip".into(),
+                    );
+                };
+                let justification = PqGrandpaJustification::<Header>::decode_all(
+                    &mut &raw_just[..],
+                )
+                .map_err(|e| format!("failed to decode finalized tip justification: {e}"))?;
+                let next_authorities =
+                    if find_pq_grandpa_scheduled_change(header.digest()).is_some() {
+                        Some(
+                            self.client
+                                .runtime_api()
+                                .grandpa_authorities(finalized_hash)
+                                .map_err(|e| format!("failed to fetch tip authorities: {e}"))?,
+                        )
+                    } else {
+                        None
+                    };
+                let frag = PqWarpSyncFragment {
+                    header,
+                    justification,
+                    next_authorities,
+                };
+                if encoded_len.saturating_add(frag.encoded_size())
+                    >= MAX_NETWORK_PQ_WARP_PROOF_SIZE.saturating_sub(128)
+                    && !fragments.is_empty()
+                {
+                    false
+                } else {
+                    fragments.push(frag);
+                    true
+                }
+            } else {
+                true
+            }
+        };
+
+        if fragments.is_empty() {
+            return Err("no PQ GRANDPA warp sync fragments available after start block".into());
+        }
+
+        let net_proof = PqNetworkWarpSyncProof {
+            initial_entries,
+            proof: PqWarpSyncProof {
+                fragments,
+                is_finished,
+            },
+        };
+        let mut out = Vec::with_capacity(
+            PQ_WARP_SYNC_PROOF_MAGIC
+                .len()
+                .saturating_add(net_proof.encoded_size()),
+        );
+        out.extend_from_slice(PQ_WARP_SYNC_PROOF_MAGIC);
+        net_proof.encode_to(&mut out);
+        Ok(EncodedProof(out))
+    }
+
+    fn verify(
+        &self,
+        proof: &EncodedProof,
+        set_id: SetId,
+        authorities: LegacyGrandpaAuthorityList,
+    ) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(payload) = proof.0.strip_prefix(PQ_WARP_SYNC_PROOF_MAGIC) {
+            let net_proof = PqNetworkWarpSyncProof::<Header>::decode_all(&mut &payload[..])
+                .map_err(|e| format!("invalid PQ network warp-sync proof SCALE: {e}"))?;
+
+            if net_proof.initial_entries.len() != authorities.len() {
+                return Err("PQ warp-sync initial_entries length mismatch".into());
+            }
+            for ((entry, weight), (expected_id, expected_weight)) in
+                net_proof.initial_entries.iter().zip(authorities.iter())
+            {
+                if entry.authority_id().as_slice() != expected_id.as_slice()
+                    || weight != expected_weight
+                {
+                    return Err("PQ warp-sync initial_entries ID/weight mismatch".into());
+                }
+            }
+
+            // Authenticate `initial_entries`: either match the cryptographically verified
+            // `pk_merkle_root` cached from the preceding transition header (including the legacy
+            // cutover block), or — on a PQ genesis start with no cached root — forbid any
+            // unauthenticated `Registered` record and enforce strict on-curve/off-curve matching.
+            let cached = *self.verified_pq_root.lock();
+            if let Some((cached_set_id, expected_root)) = cached
+                && cached_set_id == set_id
+            {
+                let got_root = authority_set_entry_root(&net_proof.initial_entries);
+                if got_root != expected_root {
+                    return Err(
+                        "PQ warp-sync initial_entries Merkle root mismatch against cached transition"
+                            .into(),
+                    );
+                }
+            } else {
+                for (entry, _) in &net_proof.initial_entries {
+                    match entry {
+                        GrandpaAuthorityEntry::ClassicalEd25519 { authority_id } => {
+                            if rejects_legacy_public_keys(authority_id) {
+                                return Err(
+                                    "off-curve ID claimed as ClassicalEd25519 at PQ warp genesis"
+                                        .into(),
+                                );
+                            }
+                        }
+                        GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id } => {
+                            if !rejects_legacy_public_keys(authority_id) {
+                                return Err(
+                                    "on-curve ID claimed as UnregisteredOffCurve at PQ warp genesis"
+                                        .into(),
+                                );
+                            }
+                        }
+                        GrandpaAuthorityEntry::Registered(_) => {
+                            return Err(
+                                "unauthenticated Registered GRANDPA entry rejected without prior verified pk_merkle_root"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+            }
+
+            let (final_set_id, final_entries, final_header) =
+                verify_pq_warp_sync_proof(set_id, &net_proof.initial_entries, &net_proof.proof)
+                    .map_err(|e| format!("PQ warp-sync verification failed: {e}"))?;
+            let final_list = entries_to_legacy_authority_list(&final_entries)?;
+            *self.verified_pq_root.lock() =
+                Some((final_set_id, authority_set_entry_root(&final_entries)));
+
+            if net_proof.proof.is_finished {
+                return Ok(VerificationResult::Complete(
+                    final_set_id,
+                    final_list,
+                    final_header,
+                ));
+            }
+            return Ok(VerificationResult::Partial(
+                final_set_id,
+                final_list,
+                final_header.hash(),
+            ));
+        }
+
+        // Legacy classical GRANDPA warp-sync proof.
+        let result = self.legacy.verify(proof, set_id, authorities)?;
+        if let Ok((fragments, _)) = <(
+            Vec<sc_consensus_grandpa::warp_proof::WarpSyncFragment<Block>>,
+            bool,
+        )>::decode_all(&mut proof.0.as_slice())
+            && let Some(last) = fragments.last()
+            && let Some((pq_next_set_id, _, pk_merkle_root, _)) =
+                find_pq_grandpa_scheduled_change(last.header.digest())
+        {
+            *self.verified_pq_root.lock() = Some((pq_next_set_id, pk_merkle_root));
+        }
+        Ok(result)
+    }
+
+    fn current_authorities(&self) -> LegacyGrandpaAuthorityList {
+        let finalized_hash = self.client.info().finalized_hash;
+        if is_pq_grandpa_active_at(&self.client, finalized_hash).unwrap_or(false)
+            && let Ok(entries) = self
+                .client
+                .runtime_api()
+                .grandpa_authorities(finalized_hash)
+            && let Ok(list) = entries_to_legacy_authority_list(&entries)
+        {
+            return list;
+        }
+        self.legacy.current_authorities()
+    }
+}
+
 /// Block and justification import wrapper that validates `PQ_GRANDPA_ENGINE_ID` justifications
 /// while transparently forwarding all legacy GRANDPA and block-import traffic to `inner`.
 pub struct PqGrandpaBlockImport<Inner, C, BE> {
@@ -1750,6 +2175,7 @@ where
     C: ProvideRuntimeApi<Block>
         + HeaderBackend<Block>
         + Finalizer<Block, BE>
+        + AuxStore
         + Send
         + Sync
         + 'static,
@@ -1853,18 +2279,29 @@ where
 
         // Strip justifications so `Client::import_block` doesn't attempt legacy processing;
         // apply verified `PQGP` finality immediately after block import succeeds.
+        let scheduled_transition = find_pq_grandpa_scheduled_change(block.header.digest())
+            .map(|(next_set_id, _, _, _)| next_set_id);
         let _ = block.justifications.take();
         let result = (&*self.client).import_block(block).await?;
         if let (ImportResult::Imported(_), Some(encoded)) = (&result, verified_just)
             && self.client.info().finalized_number < block_number
-            && let Err(e) =
-                self.client
-                    .finalize_block(post_hash, Some((PQ_GRANDPA_ENGINE_ID, encoded)), true)
         {
-            log::debug!(
-                target: LOG_TARGET,
-                "PQ GRANDPA post-import finalize_block #{block_number} skipped: {e}"
-            );
+            match self
+                .client
+                .finalize_block(post_hash, Some((PQ_GRANDPA_ENGINE_ID, encoded)), true)
+            {
+                Ok(()) => {
+                    if let Some(next_set_id) = scheduled_transition {
+                        record_pq_warp_transition(&*self.client, next_set_id, block_number);
+                    }
+                }
+                Err(e) => {
+                    log::debug!(
+                        target: LOG_TARGET,
+                        "PQ GRANDPA post-import finalize_block #{block_number} skipped: {e}"
+                    );
+                }
+            }
         }
         Ok(result)
     }
@@ -1877,6 +2314,7 @@ where
     C: ProvideRuntimeApi<Block>
         + HeaderBackend<Block>
         + Finalizer<Block, BE>
+        + AuxStore
         + Send
         + Sync
         + 'static,
@@ -1942,7 +2380,13 @@ where
             .map_err(ConsensusError::ClientImport)?;
         self.client
             .finalize_block(hash, Some(justification), true)
-            .map_err(|e| ConsensusError::ClientImport(format!("finalize_block failed: {e}")))
+            .map_err(|e| ConsensusError::ClientImport(format!("finalize_block failed: {e}")))?;
+        if let Ok(Some(header)) = self.client.header(hash)
+            && let Some((next_set_id, _, _, _)) = find_pq_grandpa_scheduled_change(header.digest())
+        {
+            record_pq_warp_transition(&*self.client, next_set_id, number);
+        }
+        Ok(())
     }
 }
 
@@ -2028,7 +2472,7 @@ fn sign_local_grandpa_vote(
             vote,
             round,
             set_id,
-            false,
+            rec.active_public_key.is_none(),
         ),
     }
 }
@@ -2713,7 +3157,7 @@ fn handle_network_message<C, BE>(
         + Send
         + Sync
         + 'static,
-    C::Api: PqGrandpaApi<Block>,
+    C::Api: PqGrandpaApi<Block> + ApiExt<Block>,
     BE: sc_client_api::Backend<Block> + 'static,
 {
     match msg {
@@ -2879,11 +3323,47 @@ fn finalize_with_justification<C, BE>(
     gossip_commit: bool,
 ) where
     C: ProvideRuntimeApi<Block> + HeaderBackend<Block> + Finalizer<Block, BE> + AuxStore,
-    C::Api: PqGrandpaApi<Block>,
+    C::Api: PqGrandpaApi<Block> + ApiExt<Block>,
     BE: sc_client_api::Backend<Block>,
 {
     let target_hash = justification.target_hash;
     let target_number = justification.target_number;
+
+    // Enforce the exact authority-set boundary against `target_hash`'s pre-state (`parent_hash`)
+    // BEFORE finalizing, gossiping, or advancing WAL/round so a retiring authority set can never
+    // finalize a descendant past a handoff block on a lagging node.
+    let state_hash = match grandpa_state_hash_for_block(client, target_hash, target_number) {
+        Ok(h) => h,
+        Err(e) => {
+            log::debug!(
+                target: LOG_TARGET,
+                "PQ GRANDPA finalize_with_justification #{target_number} skipped (missing header/parent): {e}"
+            );
+            return;
+        }
+    };
+    if !is_pq_grandpa_active_at(client, state_hash).unwrap_or(false) {
+        log::debug!(
+            target: LOG_TARGET,
+            "PQ GRANDPA finalize_with_justification #{target_number} skipped: UnifiedGrandpaActive is false at pre-state"
+        );
+        return;
+    }
+    let api = client.runtime_api();
+    let (Ok(expected_set_id), Ok(expected_authorities)) = (
+        api.grandpa_set_id(state_hash),
+        api.grandpa_authorities(state_hash),
+    ) else {
+        return;
+    };
+    if let Err(e) = justification.verify(expected_set_id, &expected_authorities) {
+        log::warn!(
+            target: LOG_TARGET,
+            "Rejected PQ GRANDPA justification for #{target_number} ({target_hash:?}) against pre-state set {expected_set_id}: {e}"
+        );
+        return;
+    }
+
     let encoded_just = justification.encode();
 
     if client.info().finalized_number < target_number {
@@ -2893,6 +3373,12 @@ fn finalize_with_justification<C, BE>(
             true,
         ) {
             Ok(()) => {
+                if let Ok(Some(header)) = client.header(target_hash)
+                    && let Some((next_set_id, _, _, _)) =
+                        find_pq_grandpa_scheduled_change(header.digest())
+                {
+                    record_pq_warp_transition(&**client, next_set_id, target_number);
+                }
                 log::info!(
                     target: LOG_TARGET,
                     "Finalized block #{} ({:?}) via PQ GRANDPA (set={}, round={}, precommits={})",
@@ -2973,9 +3459,10 @@ mod tests {
     use sp_keystore::testing::MemoryKeystore;
     use sp_runtime::Digest;
     use subtensor_pq_consensus::{
-        AuthorityRecord, ConsensusKeyProfile, authority_set_entry_root, key_commitment,
+        AuthorityRecord, ConsensusKeyProfile, authority_set_entry_root, descriptor_account_id,
+        descriptor_initial_commitment, key_commitment,
         signing::{
-            derive_descriptor, derive_public_key_with_base, resolve_off_curve_identity,
+            derive_descriptor, derive_public_key_with_base, resolve_wallet_identity,
             sign_grandpa_vote as raw_sign_vote,
         },
         verify_grandpa_equivocation_entry,
@@ -3008,20 +3495,18 @@ mod tests {
         weight: u64,
     ) -> (GrandpaAuthorityEntry, AuthorityWeight) {
         let (base_index, descriptor, active_public_key) =
-            resolve_off_curve_identity(seed, ConsensusRole::Grandpa, profile).unwrap();
+            resolve_wallet_identity(seed, profile).unwrap();
         let next_commitment = if profile.is_rotating() {
-            let pk1 =
-                derive_public_key_with_base(seed, ConsensusRole::Grandpa, profile, base_index, 1)
-                    .unwrap();
-            Some(key_commitment(ConsensusRole::Grandpa, profile, pk1.as_slice()).unwrap())
+            let pk1 = derive_public_key_with_base(seed, profile, base_index, 1).unwrap();
+            Some(key_commitment(profile, pk1.as_slice()).unwrap())
         } else {
             None
         };
         let rec = AuthorityRecord {
-            authority_id: descriptor.authority_id(),
+            authority_id: descriptor_account_id(&descriptor),
             descriptor,
             generation: 0,
-            current_commitment: descriptor.initial_commitment,
+            current_commitment: descriptor_initial_commitment(&descriptor),
             active_public_key: Some(active_public_key),
             next_commitment,
         };
@@ -4260,9 +4745,20 @@ mod tests {
         };
 
         let pq_ks = PqKeystore::new_in_memory();
+        let off_curve_seed_for = |tag: u8, profile: ConsensusKeyProfile| -> [u8; 32] {
+            for attempt in 0u32..4096 {
+                let mut seed = [tag; 32];
+                seed[0..4].copy_from_slice(&attempt.to_le_bytes());
+                let desc = derive_descriptor(&seed, profile).unwrap();
+                if subtensor_pq_consensus::descriptor_is_off_curve(&desc) {
+                    return seed;
+                }
+            }
+            panic!("failed to find off-curve seed for {profile:?}");
+        };
         let seed_v2 = [0xA2u8; 32];
         let seed_v3 = [0xA3u8; 32];
-        let seed_v4 = [0xA4u8; 32];
+        let seed_v4 = off_curve_seed_for(0xA4, ConsensusKeyProfile::RotatingMlDsa65);
         let v2_id = pq_ks
             .insert_seed(
                 subtensor_pq_consensus::ConsensusRole::Grandpa,
@@ -4291,7 +4787,7 @@ mod tests {
         let v3_entry = GrandpaAuthorityEntry::UnregisteredOffCurve {
             authority_id: v3_id,
         };
-        // Zero-registration RotatingMlDsa65 voting at generation 0!
+        // Zero-registration off-curve RotatingMlDsa65 voting at generation 0!
         let v4_entry = GrandpaAuthorityEntry::UnregisteredOffCurve {
             authority_id: v4_id,
         };
@@ -4307,9 +4803,9 @@ mod tests {
             assert!(has_local_grandpa_key(entry, &pq_ks, &classical_ks));
         }
 
-        // Next set (set_id = 2): pure PQ set (Unregistered FixedFalcon1024 + Unregistered RotatingFalcon1024).
+        // Next set (set_id = 2): pure PQ set (Unregistered FixedFalcon1024 + Unregistered off-curve RotatingFalcon1024).
         let seed_s2_a = [0xB1u8; 32];
-        let seed_s2_b = [0xB2u8; 32];
+        let seed_s2_b = off_curve_seed_for(0xB2, ConsensusKeyProfile::RotatingFalcon1024);
         let s2_a_id = pq_ks
             .insert_seed(
                 subtensor_pq_consensus::ConsensusRole::Grandpa,
@@ -4474,12 +4970,871 @@ mod tests {
         assert_eq!(final_hdr, hdr75);
 
         // Sanity-check stateless ID matches derive_descriptor.
-        let desc_v2 = derive_descriptor(
-            &seed_v2,
-            subtensor_pq_consensus::ConsensusRole::Grandpa,
-            ConsensusKeyProfile::FixedMlDsa65,
+        let desc_v2 = derive_descriptor(&seed_v2, ConsensusKeyProfile::FixedMlDsa65).unwrap();
+        assert_eq!(descriptor_account_id(&desc_v2), v2_id);
+    }
+
+    #[derive(Clone)]
+    struct MockBlockState {
+        pq_active: bool,
+        set_id: SetId,
+        authorities: Vec<(GrandpaAuthorityEntry, AuthorityWeight)>,
+    }
+
+    struct MockChainInner {
+        headers: BTreeMap<H256, Header>,
+        by_number: BTreeMap<u32, H256>,
+        justifications: BTreeMap<H256, sp_runtime::Justifications>,
+        states: BTreeMap<H256, MockBlockState>,
+        aux: BTreeMap<Vec<u8>, Vec<u8>>,
+        finalized_hash: H256,
+        finalized_number: u32,
+        best_hash: H256,
+        best_number: u32,
+        finalized_calls: Vec<(H256, Option<sp_runtime::Justification>)>,
+    }
+
+    struct MockPqClient {
+        inner: Mutex<MockChainInner>,
+    }
+
+    impl MockPqClient {
+        fn new(genesis: Header, genesis_state: MockBlockState) -> Self {
+            let hash = genesis.hash();
+            let mut headers = BTreeMap::new();
+            let mut by_number = BTreeMap::new();
+            let mut states = BTreeMap::new();
+            headers.insert(hash, genesis);
+            by_number.insert(0, hash);
+            states.insert(hash, genesis_state);
+            Self {
+                inner: Mutex::new(MockChainInner {
+                    headers,
+                    by_number,
+                    justifications: BTreeMap::new(),
+                    states,
+                    aux: BTreeMap::new(),
+                    finalized_hash: hash,
+                    finalized_number: 0,
+                    best_hash: hash,
+                    best_number: 0,
+                    finalized_calls: Vec::new(),
+                }),
+            }
+        }
+
+        fn insert_block(&self, header: Header, state: MockBlockState) -> H256 {
+            let hash = header.hash();
+            let number = *header.number();
+            let mut inner = self.inner.lock();
+            inner.headers.insert(hash, header);
+            inner.by_number.insert(number, hash);
+            inner.states.insert(hash, state);
+            if number >= inner.best_number {
+                inner.best_number = number;
+                inner.best_hash = hash;
+            }
+            hash
+        }
+
+        fn mark_finalized(&self, hash: H256, justification: Option<sp_runtime::Justification>) {
+            let mut inner = self.inner.lock();
+            let number = *inner.headers.get(&hash).unwrap().number();
+            if let Some(j) = justification {
+                inner
+                    .justifications
+                    .entry(hash)
+                    .and_modify(|existing| {
+                        existing.append(j.clone());
+                    })
+                    .or_insert_with(|| sp_runtime::Justifications::from(j));
+            }
+            inner.finalized_hash = hash;
+            inner.finalized_number = number;
+        }
+    }
+
+    struct MockRuntimeApi {
+        client: Arc<MockPqClient>,
+    }
+
+    impl sp_api::ProvideRuntimeApi<Block> for MockPqClient {
+        type Api = MockRuntimeApi;
+
+        fn runtime_api(&self) -> sp_api::ApiRef<'_, Self::Api> {
+            unreachable!("call via Arc<MockPqClient>")
+        }
+    }
+
+    struct MockClientHandle(Arc<MockPqClient>);
+
+    impl sp_api::ProvideRuntimeApi<Block> for MockClientHandle {
+        type Api = MockRuntimeApi;
+
+        fn runtime_api(&self) -> sp_api::ApiRef<'_, Self::Api> {
+            MockRuntimeApi {
+                client: Arc::clone(&self.0),
+            }
+            .into()
+        }
+    }
+
+    impl HeaderBackend<Block> for MockClientHandle {
+        fn header(&self, hash: H256) -> sp_blockchain::Result<Option<Header>> {
+            Ok(self.0.inner.lock().headers.get(&hash).cloned())
+        }
+
+        fn info(&self) -> Info<Block> {
+            let inner = self.0.inner.lock();
+            let genesis_hash = *inner.by_number.get(&0).unwrap();
+            Info {
+                best_hash: inner.best_hash,
+                best_number: inner.best_number,
+                genesis_hash,
+                finalized_hash: inner.finalized_hash,
+                finalized_number: inner.finalized_number,
+                finalized_state: Some((inner.finalized_hash, inner.finalized_number)),
+                number_leaves: 1,
+                block_gap: None,
+            }
+        }
+
+        fn status(&self, hash: H256) -> sp_blockchain::Result<BlockStatus> {
+            if self.0.inner.lock().headers.contains_key(&hash) {
+                Ok(BlockStatus::InChain)
+            } else {
+                Ok(BlockStatus::Unknown)
+            }
+        }
+
+        fn number(&self, hash: H256) -> sp_blockchain::Result<Option<u32>> {
+            Ok(self.0.inner.lock().headers.get(&hash).map(|h| *h.number()))
+        }
+
+        fn hash(&self, number: u32) -> sp_blockchain::Result<Option<H256>> {
+            Ok(self.0.inner.lock().by_number.get(&number).copied())
+        }
+    }
+
+    impl BlockBackend<Block> for MockClientHandle {
+        fn block_body(
+            &self,
+            _hash: H256,
+        ) -> sp_blockchain::Result<Option<Vec<<Block as BlockT>::Extrinsic>>> {
+            Ok(Some(Vec::new()))
+        }
+
+        fn block_indexed_body(&self, _hash: H256) -> sp_blockchain::Result<Option<Vec<Vec<u8>>>> {
+            Ok(None)
+        }
+
+        fn block(
+            &self,
+            _hash: H256,
+        ) -> sp_blockchain::Result<Option<sp_runtime::generic::SignedBlock<Block>>> {
+            Ok(None)
+        }
+
+        fn block_status(&self, hash: H256) -> sp_blockchain::Result<sp_consensus::BlockStatus> {
+            if self.0.inner.lock().headers.contains_key(&hash) {
+                Ok(sp_consensus::BlockStatus::InChainWithState)
+            } else {
+                Ok(sp_consensus::BlockStatus::Unknown)
+            }
+        }
+
+        fn justifications(
+            &self,
+            hash: H256,
+        ) -> sp_blockchain::Result<Option<sp_runtime::Justifications>> {
+            Ok(self.0.inner.lock().justifications.get(&hash).cloned())
+        }
+
+        fn block_hash(&self, number: u32) -> sp_blockchain::Result<Option<H256>> {
+            Ok(self.0.inner.lock().by_number.get(&number).copied())
+        }
+
+        fn indexed_transaction(&self, _hash: H256) -> sp_blockchain::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+
+        fn has_indexed_transaction(&self, _hash: H256) -> sp_blockchain::Result<bool> {
+            Ok(false)
+        }
+
+        fn requires_full_sync(&self) -> bool {
+            false
+        }
+    }
+
+    impl AuxStore for MockClientHandle {
+        fn insert_aux<
+            'a,
+            'b: 'a,
+            'c: 'a,
+            I: IntoIterator<Item = &'a (&'c [u8], &'c [u8])>,
+            D: IntoIterator<Item = &'a &'b [u8]>,
+        >(
+            &self,
+            insert: I,
+            delete: D,
+        ) -> sp_blockchain::Result<()> {
+            let mut inner = self.0.inner.lock();
+            for (k, v) in insert {
+                inner.aux.insert(k.to_vec(), v.to_vec());
+            }
+            for k in delete {
+                inner.aux.remove(*k);
+            }
+            Ok(())
+        }
+
+        fn get_aux(&self, key: &[u8]) -> sp_blockchain::Result<Option<Vec<u8>>> {
+            Ok(self.0.inner.lock().aux.get(key).cloned())
+        }
+    }
+
+    impl Finalizer<Block, crate::client::FullBackend> for MockClientHandle {
+        fn apply_finality(
+            &self,
+            _operation: &mut ClientImportOperation<Block, crate::client::FullBackend>,
+            _block: H256,
+            _justification: Option<sp_runtime::Justification>,
+            _notify: bool,
+        ) -> sp_blockchain::Result<()> {
+            Ok(())
+        }
+
+        fn finalize_block(
+            &self,
+            block: H256,
+            justification: Option<sp_runtime::Justification>,
+            _notify: bool,
+        ) -> sp_blockchain::Result<()> {
+            let mut inner = self.0.inner.lock();
+            let number = *inner
+                .headers
+                .get(&block)
+                .ok_or_else(|| sp_blockchain::Error::UnknownBlock(format!("{block:?}")))?
+                .number();
+            inner.finalized_calls.push((block, justification.clone()));
+            if let Some(j) = justification {
+                inner
+                    .justifications
+                    .entry(block)
+                    .and_modify(|existing| {
+                        let _ = existing.append(j.clone());
+                    })
+                    .or_insert_with(|| sp_runtime::Justifications::from(j));
+            }
+            inner.finalized_hash = block;
+            inner.finalized_number = number;
+            Ok(())
+        }
+    }
+
+    sp_api::mock_impl_runtime_apis! {
+        impl PqGrandpaApi<Block> for MockRuntimeApi {
+            #[advanced]
+            fn is_unified_grandpa_active(&self, at: H256) -> Result<bool, sp_api::ApiError> {
+                let inner = self.client.inner.lock();
+                let st = inner.states.get(&at).ok_or_else(|| {
+                    sp_api::ApiError::Application(Box::from(format!("missing state {at:?}")))
+                })?;
+                Ok(st.pq_active)
+            }
+
+            #[advanced]
+            fn grandpa_set_id(&self, at: H256) -> Result<SetId, sp_api::ApiError> {
+                let inner = self.client.inner.lock();
+                let st = inner.states.get(&at).ok_or_else(|| {
+                    sp_api::ApiError::Application(Box::from(format!("missing state {at:?}")))
+                })?;
+                Ok(st.set_id)
+            }
+
+            #[advanced]
+            fn grandpa_pk_merkle_root(&self, at: H256) -> Result<[u8; 32], sp_api::ApiError> {
+                let inner = self.client.inner.lock();
+                let st = inner.states.get(&at).ok_or_else(|| {
+                    sp_api::ApiError::Application(Box::from(format!("missing state {at:?}")))
+                })?;
+                Ok(authority_set_entry_root(&st.authorities))
+            }
+
+            #[advanced]
+            fn grandpa_authorities(
+                &self,
+                at: H256,
+            ) -> Result<Vec<(GrandpaAuthorityEntry, AuthorityWeight)>, sp_api::ApiError> {
+                let inner = self.client.inner.lock();
+                let st = inner.states.get(&at).ok_or_else(|| {
+                    sp_api::ApiError::Application(Box::from(format!("missing state {at:?}")))
+                })?;
+                Ok(st.authorities.clone())
+            }
+
+            fn submit_pq_grandpa_equivocation(
+                _proof: PqGrandpaEquivocationProof<H256, u32>,
+            ) -> Option<()> {
+                Some(())
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct DummyNotificationService {
+        protocol: ProtocolName,
+        sent: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl NotificationService for DummyNotificationService {
+        async fn open_substream(&mut self, _peer: PeerId) -> Result<(), ()> {
+            Ok(())
+        }
+
+        async fn close_substream(&mut self, _peer: PeerId) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn send_sync_notification(&mut self, _peer: &PeerId, _notification: Vec<u8>) {
+            self.sent = self.sent.saturating_add(1);
+        }
+
+        async fn send_async_notification(
+            &mut self,
+            _peer: &PeerId,
+            _notification: Vec<u8>,
+        ) -> Result<(), sc_network::error::Error> {
+            Ok(())
+        }
+
+        async fn set_handshake(&mut self, _handshake: Vec<u8>) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn try_set_handshake(&mut self, _handshake: Vec<u8>) -> Result<(), ()> {
+            Ok(())
+        }
+
+        async fn next_event(&mut self) -> Option<NotificationEvent> {
+            None
+        }
+
+        fn clone(&mut self) -> Result<Box<dyn NotificationService>, ()> {
+            Ok(Box::new(DummyNotificationService {
+                protocol: self.protocol.clone(),
+                sent: 0,
+            }))
+        }
+
+        fn protocol(&self) -> &ProtocolName {
+            &self.protocol
+        }
+
+        fn message_sink(
+            &self,
+            _peer: &PeerId,
+        ) -> Option<Box<dyn sc_network::service::traits::MessageSink>> {
+            None
+        }
+    }
+
+    struct MockLegacyWarpProvider {
+        proof_to_serve: Mutex<Vec<u8>>,
+        verify_result: Mutex<Option<(SetId, LegacyGrandpaAuthorityList, H256)>>,
+    }
+
+    impl WarpSyncProvider<Block> for MockLegacyWarpProvider {
+        fn generate(
+            &self,
+            _start: H256,
+        ) -> Result<EncodedProof, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(EncodedProof(self.proof_to_serve.lock().clone()))
+        }
+
+        fn verify(
+            &self,
+            _proof: &EncodedProof,
+            set_id: SetId,
+            authorities: LegacyGrandpaAuthorityList,
+        ) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>> {
+            if let Some((next_set, next_auths, hash)) = self.verify_result.lock().clone() {
+                return Ok(VerificationResult::Partial(next_set, next_auths, hash));
+            }
+            Ok(VerificationResult::Partial(
+                set_id,
+                authorities,
+                H256::zero(),
+            ))
+        }
+
+        fn current_authorities(&self) -> LegacyGrandpaAuthorityList {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn finalize_with_justification_rejects_retiring_set_past_handoff_boundary() {
+        let s1 = [0xC1u8; 32];
+        let s2 = [0xC2u8; 32];
+        let set1 = vec![make_record(&s1, ConsensusKeyProfile::FixedMlDsa65, 1)];
+        let set2 = vec![make_record(&s2, ConsensusKeyProfile::FixedFalcon1024, 1)];
+        let set2_digest: Vec<_> = set2.iter().map(|(e, w)| (e.authority_id(), *w)).collect();
+        let set2_root = authority_set_entry_root(&set2);
+
+        let genesis = dummy_header(0, H256::zero(), Digest::default());
+        let h0 = genesis.hash();
+        let raw_client = Arc::new(MockPqClient::new(
+            genesis,
+            MockBlockState {
+                pq_active: true,
+                set_id: 1,
+                authorities: set1.clone(),
+            },
+        ));
+
+        // Block #1 enacts the handoff from set 1 -> set 2 (pre-state at #0 is set 1; post-state at #1 is set 2).
+        let hdr1 = dummy_header(
+            1,
+            h0,
+            Digest {
+                logs: vec![DigestItem::Consensus(
+                    PQ_GRANDPA_ENGINE_ID,
+                    PqGrandpaConsensusLog::ScheduledChange {
+                        set_id: 2,
+                        next_authorities: set2_digest,
+                        pk_merkle_root: set2_root,
+                        delay: 0,
+                    }
+                    .encode(),
+                )],
+            },
+        );
+        let h1 = raw_client.insert_block(
+            hdr1,
+            MockBlockState {
+                pq_active: true,
+                set_id: 2,
+                authorities: set2.clone(),
+            },
+        );
+
+        // Block #2 has pre-state #1 (set 2). Retiring set 1 MUST NEVER finalize #2!
+        let hdr2 = dummy_header(2, h1, Digest::default());
+        let h2 = raw_client.insert_block(
+            hdr2,
+            MockBlockState {
+                pq_active: true,
+                set_id: 2,
+                authorities: set2.clone(),
+            },
+        );
+
+        let client = Arc::new(MockClientHandle(Arc::clone(&raw_client)));
+        let mut notif = DummyNotificationService {
+            protocol: ProtocolName::from("/test/pq-grandpa/1"),
+            sent: 0,
+        };
+        let mut ctx = VoterContext::new();
+        ctx.voter_state = Some(PqGrandpaVoterState::new(1, 1, set1.clone()).unwrap());
+        ctx.wal = Some(PersistedVoterState::new(1, 1));
+
+        // Retiring set 1 attempts to finalize block #2 past handoff block #1 -> MUST BE REJECTED!
+        let retiring_just_on_b2 = PqGrandpaJustification {
+            round: 2,
+            set_id: 1,
+            target_hash: h2,
+            target_number: 2,
+            precommits: vec![
+                sign_grandpa_vote(
+                    &s1,
+                    ConsensusKeyProfile::FixedMlDsa65,
+                    0,
+                    PqGrandpaVote {
+                        kind: PqGrandpaVoteKind::Precommit,
+                        target_hash: h2,
+                        target_number: 2,
+                    },
+                    2,
+                    1,
+                    &[1u8; 32],
+                )
+                .unwrap(),
+            ],
+            votes_ancestries: Vec::new(),
+        };
+        finalize_with_justification::<MockClientHandle, crate::client::FullBackend>(
+            &client,
+            &mut notif,
+            &mut ctx,
+            retiring_just_on_b2,
+            true,
+        );
+        assert_eq!(client.info().finalized_number, 0);
+        assert!(raw_client.inner.lock().finalized_calls.is_empty());
+        assert!(ctx.last_commit.is_none());
+        assert_eq!(ctx.wal.as_ref().unwrap().round, 1);
+
+        // Retiring set 1 finalizing handoff block #1 itself MUST SUCCEED and record warp transition!
+        let set1_just_on_b1 = PqGrandpaJustification {
+            round: 1,
+            set_id: 1,
+            target_hash: h1,
+            target_number: 1,
+            precommits: vec![
+                sign_grandpa_vote(
+                    &s1,
+                    ConsensusKeyProfile::FixedMlDsa65,
+                    0,
+                    PqGrandpaVote {
+                        kind: PqGrandpaVoteKind::Precommit,
+                        target_hash: h1,
+                        target_number: 1,
+                    },
+                    1,
+                    1,
+                    &[2u8; 32],
+                )
+                .unwrap(),
+            ],
+            votes_ancestries: Vec::new(),
+        };
+        finalize_with_justification::<MockClientHandle, crate::client::FullBackend>(
+            &client,
+            &mut notif,
+            &mut ctx,
+            set1_just_on_b1,
+            false,
+        );
+        assert_eq!(client.info().finalized_number, 1);
+        assert_eq!(load_pq_warp_transitions(&*client), vec![(2, 1)]);
+
+        // Incoming set 2 finalizing block #2 MUST SUCCEED!
+        ctx.voter_state = Some(PqGrandpaVoterState::new(2, 1, set2).unwrap());
+        ctx.wal = Some(PersistedVoterState::new(2, 1));
+        let set2_just_on_b2 = PqGrandpaJustification {
+            round: 1,
+            set_id: 2,
+            target_hash: h2,
+            target_number: 2,
+            precommits: vec![
+                sign_grandpa_vote(
+                    &s2,
+                    ConsensusKeyProfile::FixedFalcon1024,
+                    0,
+                    PqGrandpaVote {
+                        kind: PqGrandpaVoteKind::Precommit,
+                        target_hash: h2,
+                        target_number: 2,
+                    },
+                    1,
+                    2,
+                    &[3u8; 32],
+                )
+                .unwrap(),
+            ],
+            votes_ancestries: Vec::new(),
+        };
+        finalize_with_justification::<MockClientHandle, crate::client::FullBackend>(
+            &client,
+            &mut notif,
+            &mut ctx,
+            set2_just_on_b2,
+            false,
+        );
+        assert_eq!(client.info().finalized_number, 2);
+    }
+
+    #[test]
+    fn unified_warp_sync_provider_bridges_classical_cutover_and_pq_genesis_securely() {
+        // Set 0 (classical pre-cutover), Set 1 (mixed cutover with Registered rotating + Fixed PQ),
+        // Set 2 (post-cutover PQ transition).
+        let ed_pair = sp_core::ed25519::Pair::from_string("//Alice", None).unwrap();
+        let set0_legacy: LegacyGrandpaAuthorityList = vec![(
+            LegacyGrandpaAuthorityId::from_slice(&ed_pair.public().0).unwrap(),
+            1,
+        )];
+        let s1_rot = [0xD1u8; 32];
+        let s1_fix = [0xD2u8; 32];
+        let set1 = vec![
+            make_record(&s1_rot, ConsensusKeyProfile::RotatingMlDsa65, 1),
+            make_record(&s1_fix, ConsensusKeyProfile::FixedMlDsa65, 1),
+        ];
+        let set1_legacy = entries_to_legacy_authority_list(&set1).unwrap();
+        let set1_digest: Vec<_> = set1.iter().map(|(e, w)| (e.authority_id(), *w)).collect();
+        let set1_root = authority_set_entry_root(&set1);
+
+        let s2_fix = [0xD3u8; 32];
+        let set2_unreg_id = derive_descriptor(&s2_fix, ConsensusKeyProfile::FixedFalcon1024)
+            .map(|d| descriptor_account_id(&d))
+            .unwrap();
+        let set2 = vec![(
+            GrandpaAuthorityEntry::UnregisteredOffCurve {
+                authority_id: set2_unreg_id,
+            },
+            1u64,
+        )];
+        let set2_digest: Vec<_> = set2.iter().map(|(e, w)| (e.authority_id(), *w)).collect();
+        let set2_root = authority_set_entry_root(&set2);
+
+        let genesis = dummy_header(0, H256::zero(), Digest::default());
+        let h0 = genesis.hash();
+        let raw_client = Arc::new(MockPqClient::new(
+            genesis,
+            MockBlockState {
+                pq_active: false,
+                set_id: 0,
+                authorities: vec![(
+                    GrandpaAuthorityEntry::ClassicalEd25519 {
+                        authority_id: ed_pair.public().0,
+                    },
+                    1,
+                )],
+            },
+        ));
+
+        // Block #1: classical-to-PQ cutover block carrying `PQGP` ScheduledChange -> set 1!
+        let hdr_cut = dummy_header(
+            1,
+            h0,
+            Digest {
+                logs: vec![DigestItem::Consensus(
+                    PQ_GRANDPA_ENGINE_ID,
+                    PqGrandpaConsensusLog::ScheduledChange {
+                        set_id: 1,
+                        next_authorities: set1_digest,
+                        pk_merkle_root: set1_root,
+                        delay: 0,
+                    }
+                    .encode(),
+                )],
+            },
+        );
+        let h_cut = raw_client.insert_block(
+            hdr_cut.clone(),
+            MockBlockState {
+                pq_active: true,
+                set_id: 1,
+                authorities: set1.clone(),
+            },
+        );
+
+        // Block #2: post-cutover PQ transition set 1 -> set 2!
+        let hdr2 = dummy_header(
+            2,
+            h_cut,
+            Digest {
+                logs: vec![DigestItem::Consensus(
+                    PQ_GRANDPA_ENGINE_ID,
+                    PqGrandpaConsensusLog::ScheduledChange {
+                        set_id: 2,
+                        next_authorities: set2_digest,
+                        pk_merkle_root: set2_root,
+                        delay: 0,
+                    }
+                    .encode(),
+                )],
+            },
+        );
+        let h2 = raw_client.insert_block(
+            hdr2.clone(),
+            MockBlockState {
+                pq_active: true,
+                set_id: 2,
+                authorities: set2.clone(),
+            },
+        );
+        let just2 = PqGrandpaJustification::<Header> {
+            round: 1,
+            set_id: 1,
+            target_hash: h2,
+            target_number: 2,
+            precommits: vec![
+                sign_grandpa_vote(
+                    &s1_rot,
+                    ConsensusKeyProfile::RotatingMlDsa65,
+                    0,
+                    PqGrandpaVote {
+                        kind: PqGrandpaVoteKind::Precommit,
+                        target_hash: h2,
+                        target_number: 2,
+                    },
+                    1,
+                    1,
+                    &[1u8; 32],
+                )
+                .unwrap(),
+                sign_grandpa_vote(
+                    &s1_fix,
+                    ConsensusKeyProfile::FixedMlDsa65,
+                    0,
+                    PqGrandpaVote {
+                        kind: PqGrandpaVoteKind::Precommit,
+                        target_hash: h2,
+                        target_number: 2,
+                    },
+                    1,
+                    1,
+                    &[2u8; 32],
+                )
+                .unwrap(),
+            ],
+            votes_ancestries: Vec::new(),
+        };
+        raw_client.mark_finalized(h2, Some((PQ_GRANDPA_ENGINE_ID, just2.encode())));
+
+        // Block #3: finalized PQ tip under set 2!
+        let hdr3 = dummy_header(3, h2, Digest::default());
+        let h3 = raw_client.insert_block(
+            hdr3.clone(),
+            MockBlockState {
+                pq_active: true,
+                set_id: 2,
+                authorities: set2.clone(),
+            },
+        );
+        let just3 = PqGrandpaJustification::<Header> {
+            round: 1,
+            set_id: 2,
+            target_hash: h3,
+            target_number: 3,
+            precommits: vec![
+                raw_sign_vote(
+                    &s2_fix,
+                    ConsensusKeyProfile::FixedFalcon1024,
+                    0,
+                    PqGrandpaVote {
+                        kind: PqGrandpaVoteKind::Precommit,
+                        target_hash: h3,
+                        target_number: 3,
+                    },
+                    1,
+                    2,
+                    true,
+                    &[3u8; 32],
+                )
+                .unwrap(),
+            ],
+            votes_ancestries: Vec::new(),
+        };
+        raw_client.mark_finalized(h3, Some((PQ_GRANDPA_ENGINE_ID, just3.encode())));
+
+        let client = Arc::new(MockClientHandle(Arc::clone(&raw_client)));
+        record_pq_warp_transition(&*client, 2, 2);
+
+        // Build a synthetic legacy WarpSyncFragment for `hdr_cut` so we exercise the exact
+        // legacy->PQ cutover handoff (`is_finished` forced to false + `pk_merkle_root` cached).
+        let dummy_legacy_just_raw =
+            (1u64, (h_cut, 1u32, Vec::<()>::new()), Vec::<Header>::new()).encode();
+        let dummy_legacy_just = sc_consensus_grandpa::GrandpaJustification::<Block>::decode_all(
+            &mut dummy_legacy_just_raw.as_slice(),
         )
         .unwrap();
-        assert_eq!(desc_v2.authority_id(), v2_id);
+        let legacy_cutover_raw = (
+            vec![
+                sc_consensus_grandpa::warp_proof::WarpSyncFragment::<Block> {
+                    header: hdr_cut,
+                    justification: dummy_legacy_just,
+                },
+            ],
+            true,
+        )
+            .encode();
+
+        let provider = UnifiedWarpSyncProvider::new(
+            MockLegacyWarpProvider {
+                proof_to_serve: Mutex::new(legacy_cutover_raw),
+                verify_result: Mutex::new(Some((1, set1_legacy.clone(), h_cut))),
+            },
+            Arc::clone(&client),
+        );
+
+        // Step 1: Generating from pre-cutover genesis returns legacy proof with `is_finished = false`!
+        let step1_proof = provider.generate(h0).unwrap();
+        assert!(!step1_proof.0.starts_with(PQ_WARP_SYNC_PROOF_MAGIC));
+        let (_, step1_finished) = <(
+            Vec<sc_consensus_grandpa::warp_proof::WarpSyncFragment<Block>>,
+            bool,
+        )>::decode_all(&mut step1_proof.0.as_slice())
+        .unwrap();
+        assert!(!step1_finished);
+
+        // Step 2: Verifying step 1 returns Partial(set_id=1, set1, h_cut) and caches `set1_root`!
+        let VerificationResult::Partial(next_set, next_auths, next_hash) =
+            provider.verify(&step1_proof, 0, set0_legacy).unwrap()
+        else {
+            panic!("expected Partial verification result at classical->PQ cutover");
+        };
+        assert_eq!(next_set, 1);
+        assert_eq!(next_auths, set1_legacy);
+        assert_eq!(next_hash, h_cut);
+
+        // Step 3: Generating from `h_cut` produces a `PQWS`-prefixed proof through #2 -> #3!
+        let step2_proof = provider.generate(h_cut).unwrap();
+        assert!(step2_proof.0.starts_with(PQ_WARP_SYNC_PROOF_MAGIC));
+
+        // Step 4: Tampering with `initial_entries` (e.g., altering `Registered` record commitment)
+        // MUST fail against the cached `pk_merkle_root`!
+        let mut tampered = PqNetworkWarpSyncProof::<Header>::decode_all(
+            &mut &step2_proof.0[PQ_WARP_SYNC_PROOF_MAGIC.len()..],
+        )
+        .unwrap();
+        if let GrandpaAuthorityEntry::Registered(ref mut rec) = tampered.initial_entries[0].0 {
+            rec.generation = 99;
+        }
+        let mut tampered_bytes = PQ_WARP_SYNC_PROOF_MAGIC.to_vec();
+        tampered.encode_to(&mut tampered_bytes);
+        assert!(
+            provider
+                .verify(&EncodedProof(tampered_bytes), 1, set1_legacy.clone())
+                .is_err()
+        );
+
+        // Step 5: Unauthenticated `Registered` entries on a fresh verifier (no cached `pk_merkle_root`)
+        // MUST be rejected!
+        let fresh_provider = UnifiedWarpSyncProvider::new(
+            MockLegacyWarpProvider {
+                proof_to_serve: Mutex::new(Vec::new()),
+                verify_result: Mutex::new(None),
+            },
+            Arc::clone(&client),
+        );
+        assert!(
+            fresh_provider
+                .verify(&step2_proof, 1, set1_legacy.clone())
+                .is_err()
+        );
+
+        // Step 6: Verifying the genuine `step2_proof` on `provider` (with cached `set1_root`)
+        // succeeds and completes at block #3 under set 2!
+        let VerificationResult::Complete(final_set, final_auths, final_hdr) =
+            provider.verify(&step2_proof, 1, set1_legacy).unwrap()
+        else {
+            panic!("expected Complete verification result at PQ tip #3");
+        };
+        assert_eq!(final_set, 2);
+        assert_eq!(
+            final_auths,
+            entries_to_legacy_authority_list(&set2).unwrap()
+        );
+        assert_eq!(final_hdr, hdr3);
+
+        // Step 7: PQ genesis sync (start = #2 where set 2 is `UnregisteredOffCurve`) verifies
+        // cleanly on a fresh verifier with NO prior cached `pk_merkle_root`!
+        let genesis_pq_proof = provider.generate(h2).unwrap();
+        let VerificationResult::Complete(g_set, _, g_hdr) = fresh_provider
+            .verify(
+                &genesis_pq_proof,
+                2,
+                entries_to_legacy_authority_list(&set2).unwrap(),
+            )
+            .unwrap()
+        else {
+            panic!("expected Complete PQ genesis warp sync");
+        };
+        assert_eq!(g_set, 2);
+        assert_eq!(g_hdr, hdr3);
     }
 }

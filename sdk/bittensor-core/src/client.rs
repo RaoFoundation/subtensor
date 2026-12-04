@@ -557,6 +557,13 @@ impl Client {
         shielded: bool,
     ) -> Result<SigningContext, CoreError> {
         let runtime = self.runtime()?;
+        let is_sudo_key_at = |state_hash: &str| -> bool {
+            match self.query_with_runtime(&runtime, "Sudo", "Key", &[], Some(state_hash)) {
+                Ok(Value::Str(s)) => s == signer.ss58_address(),
+                Ok(ref v) => value_bytes(v).as_deref() == Some(&signer.public_key_bytes()[..]),
+                Err(_) => false,
+            }
+        };
         let mut registered = None;
         let mut authority_block = None;
         let stateless = crate::keys::is_fixed_pq_crypto(signer.crypto_type());
@@ -574,6 +581,7 @@ impl Client {
                 &[],
                 Some(&state_hash),
             )? != Value::Bool(true)
+                && !is_sudo_key_at(&state_hash)
             {
                 return Err(CoreError::Policy(
                     "post-quantum authorization is not active".into(),
@@ -599,7 +607,9 @@ impl Client {
             let query = |pallet, storage, params: &[Value]| {
                 self.query_with_runtime(&runtime, pallet, storage, params, Some(&state_hash))
             };
-            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true) {
+            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true)
+                && !is_sudo_key_at(&state_hash)
+            {
                 return Err(CoreError::Policy(
                     "hashed account authorization is not active".into(),
                 ));
@@ -610,41 +620,55 @@ impl Client {
                 if mldsa { "MlDsaAccounts" } else { "Accounts" },
                 &address,
             )?;
-            if mldsa {
-                let descriptor = field(&record, "descriptor")
-                    .ok_or_else(|| CoreError::Codec("post-quantum descriptor missing".into()))?;
-                let expected = signer.mldsa_descriptor()?;
-                if field(descriptor, "version").and_then(as_u128) != Some(u128::from(expected[0]))
-                    || field(descriptor, "algorithm").and_then(as_u128)
-                        != Some(u128::from(expected[1]))
-                    || field(descriptor, "initial_commitment")
-                        .and_then(value_bytes)
-                        .as_deref()
-                        != Some(&expected[2..])
-                {
+            let account = query("System", "Account", &address)?;
+            let auto_registering = matches!(record, Value::Null)
+                && crate::keys::rejects_legacy_public_keys(&signer.public_key_bytes())
+                && field(&account, "data")
+                    .and_then(|d| field(d, "free"))
+                    .and_then(as_u128)
+                    .unwrap_or(0)
+                    > 0;
+            let (generation, active) = if auto_registering {
+                (0u64, signer.at_generation(0)?)
+            } else {
+                if mldsa {
+                    let descriptor = field(&record, "descriptor").ok_or_else(|| {
+                        CoreError::Codec("post-quantum descriptor missing".into())
+                    })?;
+                    let expected = signer.mldsa_descriptor()?;
+                    if field(descriptor, "version").and_then(as_u128)
+                        != Some(u128::from(expected[0]))
+                        || field(descriptor, "algorithm").and_then(as_u128)
+                            != Some(u128::from(expected[1]))
+                        || field(descriptor, "initial_commitment")
+                            .and_then(value_bytes)
+                            .as_deref()
+                            != Some(&expected[2..])
+                    {
+                        return Err(CoreError::Policy(
+                            "post-quantum descriptor does not match this wallet".into(),
+                        ));
+                    }
+                }
+                let generation = field(&record, "generation")
+                    .and_then(as_u128)
+                    .and_then(|value| u64::try_from(value).ok())
+                    .ok_or_else(|| {
+                        CoreError::Policy("hashed account must be registered before use".into())
+                    })?;
+                let active = signer.at_generation(generation)?;
+                let commitment = field(&record, "commitment")
+                    .and_then(value_bytes)
+                    .ok_or_else(|| CoreError::Codec("hashed account commitment missing".into()))?;
+                if commitment != active.authorization_current_commitment()? {
                     return Err(CoreError::Policy(
-                        "post-quantum descriptor does not match this wallet".into(),
+                        "hashed account commitment does not match this mnemonic".into(),
                     ));
                 }
-            }
-            let generation = field(&record, "generation")
-                .and_then(as_u128)
-                .and_then(|value| u64::try_from(value).ok())
-                .ok_or_else(|| {
-                    CoreError::Policy("hashed account must be registered before use".into())
-                })?;
-            let active = signer.at_generation(generation)?;
-            let commitment = field(&record, "commitment")
-                .and_then(value_bytes)
-                .ok_or_else(|| CoreError::Codec("hashed account commitment missing".into()))?;
-            if commitment != active.authorization_current_commitment()? {
-                return Err(CoreError::Policy(
-                    "hashed account commitment does not match this mnemonic".into(),
-                ));
-            }
+                (generation, active)
+            };
             // Nonce and authority must come from the same state. A pool nonce
             // cannot be combined with an older finalized signing generation.
-            let account = query("System", "Account", &address)?;
             let confirmed_nonce = field(&account, "nonce")
                 .and_then(as_u128)
                 .and_then(|value| u64::try_from(value).ok())

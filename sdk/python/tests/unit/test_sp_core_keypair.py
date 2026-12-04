@@ -119,3 +119,31 @@ def test_ecdsa_ss58_rejects_non_compressed_keys(bad: bytes) -> None:
 
     with pytest.raises(ValueError):
         sp_core.ecdsa_ss58_encode(bad)
+
+
+def test_rejects_legacy_public_keys_distinguishes_classical_and_fixed_pq() -> None:
+    from bittensor import sp_core
+
+    ed = Keypair.create_from_uri("//Alice", CRYPTO_ED25519)
+    sr = Keypair.create_from_uri("//Alice", CRYPTO_SR25519)
+    assert sp_core.rejects_legacy_public_keys(bytes(ed.public_key)) is False
+    assert sp_core.rejects_legacy_public_keys(bytes(sr.public_key)) is False
+
+    for fixed_ct in sp_core.FIXED_PQ_CRYPTO_TYPES:
+        kp = Keypair.create_from_mnemonic(Keypair.generate_mnemonic(24), fixed_ct)
+        assert sp_core.rejects_legacy_public_keys(bytes(kp.public_key)) is True
+
+    with pytest.raises(ValueError, match="32 bytes"):
+        sp_core.rejects_legacy_public_keys(b"\x00" * 31)
+
+
+def test_new_rotating_wallets_always_generate_off_curve_accounts(tmp_path) -> None:
+    from bittensor import sp_core
+    from bittensor.wallet import Wallet
+
+    for idx, ct in enumerate(sp_core.HASHED_CRYPTO_TYPES):
+        wallet = Wallet(f"rot-{idx}", path=str(tmp_path))
+        wallet.create_new_coldkey(use_password=False, overwrite=True, suppress=True, crypto_type=ct)
+        wallet.create_new_hotkey(use_password=False, overwrite=True, suppress=True, crypto_type=ct)
+        assert sp_core.rejects_legacy_public_keys(bytes(wallet.coldkeypub.public_key)) is True
+        assert sp_core.rejects_legacy_public_keys(bytes(wallet.hotkeypub.public_key)) is True

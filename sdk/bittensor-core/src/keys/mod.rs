@@ -97,6 +97,13 @@ pub fn is_hashed_crypto(crypto_type: u8) -> bool {
     matches!(crypto_type, CRYPTO_HASHED | CRYPTO_HASHED_ED25519)
 }
 
+/// True when `account` is strictly off BOTH Ed25519 (ZIP-215) and Ristretto255 (Sr25519),
+/// so neither classical raw-key signature scheme can ever authorize it and it qualifies for
+/// registration-free auto-registration on first use.
+pub fn rejects_legacy_public_keys(account: &[u8; 32]) -> bool {
+    subtensor_hashed::mldsa::rejects_legacy_public_keys(account)
+}
+
 pub fn is_rotating_crypto(crypto_type: u8) -> bool {
     is_hashed_crypto(crypto_type)
         || matches!(
@@ -563,6 +570,30 @@ impl Keypair {
             .map_err(|error| crypto_err(format!("failed to generate mnemonic: {error}")))
     }
 
+    /// Generate a fresh mnemonic whose derived account for `crypto_type` is guaranteed off-curve
+    /// (`rejects_legacy_public_keys == true`) for rotating wallet types, enabling registration-free
+    /// auto-registration on first transaction / consensus use while leaving `from_mnemonic` and
+    /// `from_seed` 100% unchanged for existing mnemonics.
+    pub fn generate_off_curve_mnemonic(
+        n_words: usize,
+        crypto_type: u8,
+    ) -> Result<String, CoreError> {
+        if !is_rotating_crypto(crypto_type) {
+            return Self::generate_mnemonic(n_words);
+        }
+        const MAX_ATTEMPTS: usize = 256;
+        for _ in 0..MAX_ATTEMPTS {
+            let mnemonic = Self::generate_mnemonic(n_words)?;
+            let kp = Self::from_mnemonic(&mnemonic, crypto_type, None)?;
+            if rejects_legacy_public_keys(&kp.public_key_bytes()) {
+                return Ok(mnemonic);
+            }
+        }
+        Err(crypto_err(
+            "failed to sample an off-curve rotating wallet mnemonic within 256 attempts",
+        ))
+    }
+
     /// Import a keypair from a PolkadotJS encrypted JSON keystore (v3).
     #[cfg(feature = "host")]
     pub fn from_encrypted_json(json_data: &str, passphrase: &str) -> Result<Self, CoreError> {
@@ -926,5 +957,32 @@ mod tests {
             );
         }
         assert!(Keypair::from_seed(&[7; 31], CRYPTO_ED25519).is_err());
+    }
+
+    #[test]
+    fn generate_off_curve_mnemonic_always_yields_off_curve_rotating_accounts() {
+        for (crypto_type, n_words) in [
+            (CRYPTO_HASHED, 12usize),
+            (CRYPTO_HASHED_ED25519, 12usize),
+            (CRYPTO_MLDSA65, 24usize),
+            (CRYPTO_FALCON512_HASHED, 24usize),
+            (CRYPTO_FALCON1024_HASHED, 24usize),
+        ] {
+            for _ in 0..3 {
+                let mnemonic = Keypair::generate_off_curve_mnemonic(n_words, crypto_type).unwrap();
+                let kp = Keypair::from_mnemonic(&mnemonic, crypto_type, None).unwrap();
+                assert!(
+                    rejects_legacy_public_keys(&kp.public_key_bytes()),
+                    "newly generated rotating wallet for crypto_type={crypto_type} must be off-curve"
+                );
+            }
+        }
+        // Existing `from_mnemonic` determinism is completely unaffected.
+        let fixed_v1 = Keypair::from_mnemonic(DEV_PHRASE, CRYPTO_HASHED, None).unwrap();
+        let fixed_v1_again = Keypair::from_mnemonic(DEV_PHRASE, CRYPTO_HASHED, None).unwrap();
+        assert_eq!(
+            fixed_v1.public_key_bytes(),
+            fixed_v1_again.public_key_bytes()
+        );
     }
 }

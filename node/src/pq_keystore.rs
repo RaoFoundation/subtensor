@@ -1,16 +1,13 @@
-//! Unified post-quantum, rotating, and classical consensus keystore, CLI handlers, and RPC methods.
+//! Unified post-quantum, rotating, and classical consensus keystore, CLI handlers, and RPC methods
+//! built directly on Bittensor's **existing** 10 wallet key types (`subtensor-hashed` / `btcli`).
 //!
-//! Manages Bittensor chain validator keys across all PQ and rotating wallet/key families:
-//! - Rotating classical (`RotatingSr25519 = 1`, `RotatingEd25519 = 3`)
-//! - Fixed quantum (`FixedMlDsa65 = 5`, `FixedFalcon512 = 7`, `FixedFalcon1024 = 9`)
-//! - Quantum rotating (`RotatingMlDsa65 = 4`, `RotatingFalcon512 = 6`, `RotatingFalcon1024 = 8`)
+//! Zero separate key format is used: any wallet created with `btcli` (`ed`, `sr`, `ms`,
+//! `falcon512`, `falcon1024` in standard or hashed mode) produces the exact same 32-byte SS58
+//! address, `RegistrationDescriptor`, and generation keys when inserted into this keystore via
+//! `node-subtensor key insert` or live `author_insertKey` RPC.
 //!
 //! Secret master seeds are stored in memory inside `Zeroizing<[u8; 32]>` and persisted on disk
 //! under `<chain_base_path>/pq-keystore/` with `0600` POSIX permissions.
-//!
-//! [`UnifiedRpcKeystore`] wraps Substrate's standard `Keystore` passed to `sc_service::spawn_tasks`
-//! so standard `author_insertKey`, `author_hasKey`, and `author_hasSessionKeys` work live (no
-//! restart required) for classical AND all 8 PQ/rotating validator profiles.
 
 use crate::cli::{
     UnifiedGenerateKeyCmd, UnifiedInsertKeyCmd, UnifiedInspectKeyCmd, UnifiedKeySubcommand,
@@ -33,6 +30,7 @@ use sc_cli::{
 use sc_keystore::LocalKeystore;
 use sc_service::config::{BasePath, KeystoreConfig};
 use serde::{Deserialize, Serialize};
+use sp_core::Pair as _;
 use sp_core::crypto::{ExposeSecret, KeyTypeId, SecretString, Ss58AddressFormat, Ss58Codec};
 use sp_keystore::{Error as KeystoreError, Keystore, KeystorePtr};
 use sp_runtime::{AccountId32, traits::Header as HeaderT};
@@ -42,21 +40,23 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use subtensor_pq_consensus::{
-    AuthorityIdHash, AuthorityWeight, ConsensusDescriptor, ConsensusKeyProfile, ConsensusRole,
-    GrandpaAuthorityEntry, PQ_AND_ROTATING_PROFILES, PqAuraPreDigest, PqAuraSeal, PqGrandpaVote,
-    ProofOfPossession, RoundNumber, SetId, SignedPqGrandpaVote, rejects_legacy_public_keys,
+    AuthorityIdHash, AuthorityWeight, CONSENSUS_TRANSCRIPT_VERSION, ConsensusKeyProfile,
+    ConsensusRole, GrandpaAuthorityEntry, PQ_AND_ROTATING_PROFILES, PqAuraPreDigest, PqAuraSeal,
+    PqGrandpaVote, ProofOfPossession, RegistrationDescriptor, RoundNumber,
+    STATELESS_KEY_SEARCH_LIMIT, SetId, SignedPqGrandpaVote, descriptor_account_id,
+    descriptor_is_off_curve, descriptor_raw_bytes, rejects_legacy_public_keys,
     signing::{
         build_aura_pre_digest_with_base, derive_public_key_with_base, dev_master_seed,
-        resolve_off_curve_identity, sign_aura_seal_with_base, sign_grandpa_vote_with_base,
-        sign_pop_with_base,
+        dev_off_curve_master_seed, resolve_wallet_identity, sign_aura_seal_with_base,
+        sign_grandpa_vote_with_base, sign_pop_with_base,
     },
 };
 use zeroize::{Zeroize, Zeroizing};
 
-/// Subdirectory inside the node's chain base path holding persisted PQ/rotating consensus keys.
+/// Subdirectory inside the node's chain base path holding persisted PQ/rotating wallet keys.
 pub const PQ_KEYSTORE_DIR_NAME: &str = "pq-keystore";
 
-/// On-disk JSON envelope for a single validator consensus master seed.
+/// On-disk JSON envelope for a single validator wallet master seed.
 #[derive(Serialize, Deserialize)]
 struct PersistedKeyFile {
     version: u8,
@@ -72,21 +72,54 @@ impl Drop for PersistedKeyFile {
     }
 }
 
-/// In-memory entry for a single loaded validator consensus key (caching off-curve `base_index`).
+/// In-memory entry for a single loaded validator wallet key (caching stateless `base_index`).
 struct KeyEntry {
     profile: ConsensusKeyProfile,
     base_index: u64,
-    descriptor: ConsensusDescriptor,
+    descriptor: RegistrationDescriptor,
     master_seed: Zeroizing<[u8; 32]>,
 }
 
-/// Thread-safe keystore holding PQ and rotating consensus validator keys for Aura and GRANDPA.
+/// Thread-safe keystore holding existing Bittensor PQ and rotating wallet keys for Aura & GRANDPA.
 pub struct PqKeystore {
     dir: Option<PathBuf>,
     entries: RwLock<BTreeMap<(ConsensusRole, AuthorityIdHash), KeyEntry>>,
 }
 
-/// Public metadata for a key held by the local node (never contains secrets).
+/// JSON-friendly representation of an existing `subtensor_hashed::RegistrationDescriptor`.
+///
+/// Mirrors the SCALE enum shape expected by both `HashedAccounts::register` and
+/// `PqConsensus::rotate_controller_consensus_key`.
+pub fn registration_descriptor_to_json(desc: &RegistrationDescriptor) -> serde_json::Value {
+    match desc {
+        RegistrationDescriptor::Classical(d) => serde_json::json!({
+            "Classical": {
+                "version": d.version,
+                "scheme": match d.scheme {
+                    subtensor_pq_consensus::HashedScheme::Sr25519 => "Sr25519",
+                    subtensor_pq_consensus::HashedScheme::Ed25519 => "Ed25519",
+                },
+                "initial_commitment": format!("0x{}", hex::encode(d.initial_commitment)),
+            }
+        }),
+        RegistrationDescriptor::MlDsa65(d) => serde_json::json!({
+            "MlDsa65": {
+                "version": d.version,
+                "algorithm": d.algorithm,
+                "initial_commitment": format!("0x{}", hex::encode(d.initial_commitment)),
+            }
+        }),
+        RegistrationDescriptor::Falcon(d) => serde_json::json!({
+            "Falcon": {
+                "version": d.version,
+                "algorithm": d.algorithm,
+                "initial_commitment": format!("0x{}", hex::encode(d.initial_commitment)),
+            }
+        }),
+    }
+}
+
+/// Public metadata for a wallet key held by the local node (never contains secrets).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PqKeyInfo {
@@ -96,12 +129,17 @@ pub struct PqKeyInfo {
     pub profile_id: u8,
     /// Human-readable profile name.
     pub profile: ConsensusKeyProfile,
-    /// Permanent 32-byte authority identity hash (`0x`-prefixed hex).
+    /// Permanent 32-byte wallet/authority ID (`0x`-prefixed hex).
     pub authority_id: String,
-    /// SS58 (prefix 42) encoding of the 32-byte authority ID for `AdminUtils` extrinsics.
+    /// SS58 (prefix 42) encoding — bit-for-bit identical to `btcli` wallet address.
     pub ss58_address: String,
-    /// Immutable consensus descriptor.
-    pub descriptor: ConsensusDescriptor,
+    /// True iff `authority_id` satisfies `rejects_legacy_public_keys` (zero registration required).
+    pub is_off_curve: bool,
+    /// Raw 34-byte (v1) or 66-byte (v2) wallet descriptor hex (matches `Keypair::hashed_descriptor`).
+    pub descriptor_hex: String,
+    /// Structured `RegistrationDescriptor` JSON (usable in `HashedAccounts::register` and
+    /// `PqConsensus::rotate_controller_consensus_key`).
+    pub descriptor: serde_json::Value,
 }
 
 /// Response returned by `pqConsensus_rotateKeys` (contains only public onboarding material).
@@ -114,7 +152,7 @@ pub struct RotatePqKeysResponse {
     pub grandpa: GeneratedAuthorityPublic,
 }
 
-/// Public registration bundle for one newly generated validator consensus key.
+/// Public registration bundle for one newly generated validator wallet key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedAuthorityPublic {
@@ -124,25 +162,29 @@ pub struct GeneratedAuthorityPublic {
     pub profile_id: u8,
     /// Profile enum variant.
     pub profile: ConsensusKeyProfile,
-    /// Permanent 32-byte authority identity hash (`0x`-prefixed hex).
+    /// Permanent 32-byte wallet/authority ID (`0x`-prefixed hex).
     pub authority_id: String,
-    /// SS58 (prefix 42) encoding of the 32-byte authority ID for `AdminUtils` extrinsics.
+    /// SS58 (prefix 42) encoding — bit-for-bit identical to `btcli` wallet address.
     pub ss58_address: String,
-    /// Immutable consensus descriptor.
-    pub descriptor: ConsensusDescriptor,
+    /// True iff `authority_id` satisfies `rejects_legacy_public_keys` (zero registration required).
+    pub is_off_curve: bool,
+    /// Raw 34-byte (v1) or 66-byte (v2) wallet descriptor hex.
+    pub descriptor_hex: String,
+    /// Structured `RegistrationDescriptor` JSON.
+    pub descriptor: serde_json::Value,
     /// Generation-0 public key (`0x`-prefixed hex).
     pub generation_0_public_key: String,
-    /// Generation-0 Proof of Possession for on-chain registration or controller key rotation.
+    /// Generation-0 Proof of Possession for controller key rotation or GRANDPA advance.
     pub proof_of_possession: ProofOfPossession,
 }
 
-/// Format a 32-byte consensus authority ID as a Substrate prefix-42 SS58 address.
+/// Format a 32-byte authority/wallet ID as a Substrate prefix-42 SS58 address.
 pub fn format_ss58_authority_id(authority_id: &AuthorityIdHash) -> String {
     AccountId32::from(*authority_id).to_ss58check_with_version(Ss58AddressFormat::custom(42))
 }
 
 impl PqKeystore {
-    /// Create an ephemeral in-memory PQ keystore (used in dev mode and tests).
+    /// Create an ephemeral in-memory keystore (used in dev mode and tests).
     pub fn new_in_memory() -> Self {
         Self {
             dir: None,
@@ -177,7 +219,7 @@ impl PqKeystore {
                 })?);
             let parsed: PersistedKeyFile = serde_json::from_str(&raw)
                 .map_err(|e| format!("failed to parse pq-keystore file {}: {e}", path.display()))?;
-            if parsed.version != subtensor_pq_consensus::CONSENSUS_KEY_VERSION {
+            if parsed.version != CONSENSUS_TRANSCRIPT_VERSION {
                 return Err(format!(
                     "unsupported pq-keystore file version {} in {}",
                     parsed.version,
@@ -198,7 +240,7 @@ impl PqKeystore {
         Ok(keystore)
     }
 
-    /// Insert a raw 32-byte master seed for `(role, profile)` and persist to disk if configured.
+    /// Insert a raw 32-byte wallet master seed for `(role, profile)` and persist to disk.
     pub fn insert_seed(
         &self,
         role: ConsensusRole,
@@ -213,8 +255,8 @@ impl PqKeystore {
         Ok(id)
     }
 
-    /// Parse a Bittensor 24/12-word BIP39 mnemonic, raw 32-byte hex seed, or dev SURI (`//Alice`)
-    /// and insert it into the keystore.
+    /// Parse a Bittensor wallet mnemonic (matching `btcli` / `bittensor-core` byte-for-byte),
+    /// raw 32-byte hex seed, or dev SURI (`//Alice`) and insert it into the keystore.
     pub fn insert_from_secret(
         &self,
         role: ConsensusRole,
@@ -222,15 +264,16 @@ impl PqKeystore {
         secret: &str,
         passphrase: &str,
     ) -> Result<AuthorityIdHash, String> {
-        let seed = secret_to_master_seed(secret, passphrase)?;
+        let seed = secret_to_master_seed(secret, passphrase, profile)?;
         self.insert_seed(role, profile, *seed)
     }
 
-    /// Insert a PQ/rotating key from `secret` when the caller supplies the target 32-byte
-    /// off-curve `expected_id` (used by standard `author_insertKey` RPC).
+    /// Insert an existing PQ/rotating wallet from `secret` when the caller supplies the target
+    /// 32-byte `expected_id` (used by standard `author_insertKey` RPC).
     ///
-    /// Probes all 8 PQ/rotating profiles to find the unique profile whose derived off-curve
-    /// `authority_id` equals `expected_id`, then inserts and persists it live.
+    /// Probes all 8 non-classical Bittensor wallet profiles (supporting BOTH off-curve wallets
+    /// and existing on-curve rotating wallets) to find the unique profile whose derived wallet
+    /// `account_id` equals `expected_id`, then inserts and persists it live.
     pub fn insert_from_secret_matching_id(
         &self,
         role: ConsensusRole,
@@ -238,16 +281,14 @@ impl PqKeystore {
         passphrase: &str,
         expected_id: &AuthorityIdHash,
     ) -> Result<ConsensusKeyProfile, String> {
-        if !rejects_legacy_public_keys(expected_id) {
-            return Err("expected_id is not an off-curve PQ/rotating authority ID".to_string());
-        }
-        let seed = secret_to_master_seed(secret, passphrase)?;
         for profile in PQ_AND_ROTATING_PROFILES {
-            let Ok((base_index, descriptor, _)) = resolve_off_curve_identity(&seed, role, profile)
-            else {
+            let Ok(seed) = secret_to_master_seed(secret, passphrase, profile) else {
                 continue;
             };
-            let derived_id = descriptor.authority_id();
+            let Ok((base_index, descriptor, _)) = resolve_wallet_identity(&seed, profile) else {
+                continue;
+            };
+            let derived_id = descriptor_account_id(&descriptor);
             if derived_id == *expected_id {
                 self.entries.write().insert(
                     (role, derived_id),
@@ -265,37 +306,47 @@ impl PqKeystore {
             }
         }
         Err(format!(
-            "secret does not match expected off-curve authority ID 0x{} under any PQ/rotating profile",
+            "secret does not match expected wallet/authority ID 0x{} under any PQ/rotating wallet profile",
             hex::encode(expected_id)
         ))
     }
 
-    /// Seed a deterministic development authority (`//One`, `//Two`, `//Three`, `//Bob`, `//Charlie`)
-    /// into memory (without overwriting disk keys) for local/dev chains.
+    /// Seed a deterministic off-curve development authority (`//One`, `//Two`, `//Three`, `//Bob`,
+    /// `//Charlie`) into memory for local/dev chains (`pq-dev`, `pq-rotating-dev`, `pq-local`).
     pub fn seed_dev_authority(
         &self,
         suri: &str,
         aura_profile: ConsensusKeyProfile,
         grandpa_profile: ConsensusKeyProfile,
     ) -> Result<(AuthorityIdHash, AuthorityIdHash), String> {
-        let seed = dev_master_seed(suri);
-        let aura_id = self.insert_in_memory(ConsensusRole::Aura, aura_profile, seed.clone())?;
-        let grandpa_id = self.insert_in_memory(ConsensusRole::Grandpa, grandpa_profile, seed)?;
+        let aura_seed = dev_off_curve_master_seed(suri, aura_profile).map_err(|e| e.to_string())?;
+        let grandpa_seed =
+            dev_off_curve_master_seed(suri, grandpa_profile).map_err(|e| e.to_string())?;
+        let aura_id = self.insert_in_memory(ConsensusRole::Aura, aura_profile, aura_seed)?;
+        let grandpa_id =
+            self.insert_in_memory(ConsensusRole::Grandpa, grandpa_profile, grandpa_seed)?;
         Ok((aura_id, grandpa_id))
     }
 
-    /// Generate a fresh BIP39 mnemonic (default 24 words) using `OsRng`, insert its derived key
-    /// into this keystore, and return `(public_bundle, mnemonic_phrase)`.
+    /// Generate a fresh off-curve Bittensor wallet mnemonic (24 words for PQ profiles, 12 words
+    /// for v1 hashed profiles by default), insert it into this keystore, and return
+    /// `(public_bundle, mnemonic_phrase)`.
     pub fn generate_and_insert(
         &self,
         role: ConsensusRole,
         profile: ConsensusKeyProfile,
     ) -> Result<(GeneratedAuthorityPublic, Zeroizing<String>), String> {
-        self.generate_and_insert_with_words(role, profile, 24, "")
+        let default_words = if profile.is_quantum() { 24 } else { 12 };
+        self.generate_and_insert_with_words(role, profile, default_words, "")
     }
 
-    /// Generate a fresh BIP39 mnemonic with `words` (12, 15, 18, 21, or 24) and optional
-    /// passphrase, insert its derived key, and return `(public_bundle, mnemonic_phrase)`.
+    /// Generate a fresh off-curve Bittensor wallet mnemonic with `words` (24 required for PQ;
+    /// 12/15/18/21/24 for v1 hashed) and optional passphrase, insert its derived key, and return
+    /// `(public_bundle, mnemonic_phrase)`.
+    ///
+    /// For rotating profiles, draws fresh random mnemonics until `descriptor_is_off_curve` holds
+    /// (~4 attempts on average) so every newly generated rotating key is strictly off-curve and
+    /// needs zero registration while preserving exact `bittensor-core` derivation.
     pub fn generate_and_insert_with_words(
         &self,
         role: ConsensusRole,
@@ -303,6 +354,9 @@ impl PqKeystore {
         words: usize,
         passphrase: &str,
     ) -> Result<(GeneratedAuthorityPublic, Zeroizing<String>), String> {
+        if profile.is_quantum() && words != 24 {
+            return Err("post-quantum wallets require a 24-word mnemonic".to_string());
+        }
         let entropy_len = match words {
             12 => 16,
             15 => 20,
@@ -315,15 +369,24 @@ impl PqKeystore {
                 );
             }
         };
-        let mut entropy = Zeroizing::new(vec![0u8; entropy_len]);
-        OsRng.fill_bytes(entropy.as_mut_slice());
-        let mnemonic = Mnemonic::from_entropy(entropy.as_slice())
-            .map_err(|e| format!("failed to generate BIP39 mnemonic: {e}"))?;
-        let phrase = Zeroizing::new(mnemonic.to_string());
-        let seed = mnemonic_to_master_seed(&mnemonic, passphrase)?;
-        let authority_id = self.insert_seed(role, profile, *seed)?;
-        let public = self.export_generation_0_public(role, authority_id)?;
-        Ok((public, phrase))
+
+        for _ in 0..STATELESS_KEY_SEARCH_LIMIT {
+            let mut entropy = Zeroizing::new(vec![0u8; entropy_len]);
+            OsRng.fill_bytes(entropy.as_mut_slice());
+            let mnemonic = Mnemonic::from_entropy(entropy.as_slice())
+                .map_err(|e| format!("failed to generate BIP39 mnemonic: {e}"))?;
+            let phrase = Zeroizing::new(mnemonic.to_string());
+            let seed =
+                mnemonic_to_master_seed_for_profile(&phrase, &mnemonic, passphrase, profile)?;
+            let (_, desc, _) =
+                resolve_wallet_identity(&seed, profile).map_err(|e| e.to_string())?;
+            if descriptor_is_off_curve(&desc) {
+                let authority_id = self.insert_seed(role, profile, *seed)?;
+                let public = self.export_generation_0_public(role, authority_id)?;
+                return Ok((public, phrase));
+            }
+        }
+        Err("exhausted bounded search while generating off-curve wallet mnemonic".to_string())
     }
 
     /// Check whether the local keystore holds the private seed for `(role, authority_id)`.
@@ -342,7 +405,12 @@ impl PqKeystore {
                 profile: entry.profile,
                 authority_id: format!("0x{}", hex::encode(id)),
                 ss58_address: format_ss58_authority_id(id),
-                descriptor: entry.descriptor,
+                is_off_curve: rejects_legacy_public_keys(id),
+                descriptor_hex: format!(
+                    "0x{}",
+                    hex::encode(descriptor_raw_bytes(&entry.descriptor))
+                ),
+                descriptor: registration_descriptor_to_json(&entry.descriptor),
             })
             .collect()
     }
@@ -367,9 +435,6 @@ impl PqKeystore {
     }
 
     /// Build the [`PqAuraPreDigest`] for a locally owned Aura validator at `(generation, slot)`.
-    ///
-    /// Pass `include_initial_commitment = true` on the generation-0 first block of an unregistered
-    /// rotating Aura authority so Wasm `on_initialize` auto-registers its `AuthorityRecord`.
     pub fn build_aura_pre_digest(
         &self,
         authority_id: &AuthorityIdHash,
@@ -394,9 +459,6 @@ impl PqKeystore {
     }
 
     /// Sign a [`PqAuraSeal`] using fresh OS CSPRNG hedged randomness.
-    ///
-    /// Pass `include_fixed_public_key = true` for unregistered off-curve authorities
-    /// and `false` for pre-registered authorities.
     pub fn sign_aura_seal(
         &self,
         authority_id: &AuthorityIdHash,
@@ -426,9 +488,6 @@ impl PqKeystore {
     }
 
     /// Sign a [`SignedPqGrandpaVote`] using fresh OS CSPRNG hedged randomness.
-    ///
-    /// Pass `include_public_key = true` for unregistered off-curve authorities (stateless fixed PQ
-    /// and generation-0 rotating keys) and `false` for registered authorities.
     pub fn sign_grandpa_vote<H: codec::Encode, N: codec::Encode>(
         &self,
         authority_id: &AuthorityIdHash,
@@ -494,14 +553,9 @@ impl PqKeystore {
             let entry = guard
                 .get(&(role, authority_id))
                 .ok_or_else(|| "authority key not found in pq-keystore".to_string())?;
-            let pk = derive_public_key_with_base(
-                &entry.master_seed,
-                role,
-                entry.profile,
-                entry.base_index,
-                0,
-            )
-            .map_err(|e| e.to_string())?;
+            let pk =
+                derive_public_key_with_base(&entry.master_seed, entry.profile, entry.base_index, 0)
+                    .map_err(|e| e.to_string())?;
             (entry.profile, entry.descriptor, pk.into_inner())
         };
         let pop = self.sign_pop(role, &authority_id, 0)?;
@@ -511,7 +565,9 @@ impl PqKeystore {
             profile,
             authority_id: format!("0x{}", hex::encode(authority_id)),
             ss58_address: format_ss58_authority_id(&authority_id),
-            descriptor,
+            is_off_curve: rejects_legacy_public_keys(&authority_id),
+            descriptor_hex: format!("0x{}", hex::encode(descriptor_raw_bytes(&descriptor))),
+            descriptor: registration_descriptor_to_json(&descriptor),
             generation_0_public_key: format!("0x{}", hex::encode(pk_bytes)),
             proof_of_possession: pop,
         })
@@ -524,8 +580,8 @@ impl PqKeystore {
         master_seed: Zeroizing<[u8; 32]>,
     ) -> Result<AuthorityIdHash, String> {
         let (base_index, descriptor, _) =
-            resolve_off_curve_identity(&master_seed, role, profile).map_err(|e| e.to_string())?;
-        let authority_id = descriptor.authority_id();
+            resolve_wallet_identity(&master_seed, profile).map_err(|e| e.to_string())?;
+        let authority_id = descriptor_account_id(&descriptor);
         self.entries.write().insert(
             (role, authority_id),
             KeyEntry {
@@ -540,8 +596,8 @@ impl PqKeystore {
 }
 
 /// RPC keystore wrapper passed to `sc_service::spawn_tasks` so standard Substrate RPC calls
-/// (`author_insertKey`, `author_hasKey`, `author_hasSessionKeys`) work live for BOTH classical
-/// `Sr25519`/`Ed25519` keys and all 8 off-curve PQ/rotating consensus profiles.
+/// (`author_insertKey`, `author_hasKey`, `author_hasSessionKeys`) work live for ALL 10 existing
+/// Bittensor wallet types (classical, fixed quantum, off-curve rotating, and on-curve rotating).
 pub struct UnifiedRpcKeystore {
     classical: KeystorePtr,
     pq_keystore: Arc<PqKeystore>,
@@ -662,13 +718,24 @@ impl Keystore for UnifiedRpcKeystore {
     fn insert(&self, key_type: KeyTypeId, suri: &str, public: &[u8]) -> Result<(), ()> {
         if let Some(role) = Self::role_for_key_type(key_type)
             && let Ok(raw_id) = <[u8; 32]>::try_from(public)
-            && rejects_legacy_public_keys(&raw_id)
         {
-            return self
+            if rejects_legacy_public_keys(&raw_id) {
+                return self
+                    .pq_keystore
+                    .insert_from_secret_matching_id(role, suri, "", &raw_id)
+                    .map(|_| ())
+                    .map_err(|_| ());
+            }
+            // Existing on-curve rotating wallets (~75% of legacy rotating mnemonics): if `suri`
+            // derives `raw_id` under any rotating wallet profile, route it to `pq_keystore`;
+            // otherwise fall through to the classical Substrate keystore.
+            if self
                 .pq_keystore
                 .insert_from_secret_matching_id(role, suri, "", &raw_id)
-                .map(|_| ())
-                .map_err(|_| ());
+                .is_ok()
+            {
+                return Ok(());
+            }
         }
         self.classical.insert(key_type, suri, public)
     }
@@ -688,14 +755,15 @@ impl Keystore for UnifiedRpcKeystore {
         for (pk, kt) in public_keys {
             if let Some(role) = Self::role_for_key_type(*kt)
                 && let Ok(raw_id) = <[u8; 32]>::try_from(pk.as_slice())
-                && rejects_legacy_public_keys(&raw_id)
             {
-                if !self.pq_keystore.has_key(role, &raw_id) {
+                if self.pq_keystore.has_key(role, &raw_id) {
+                    continue;
+                }
+                if rejects_legacy_public_keys(&raw_id) {
                     return false;
                 }
-            } else {
-                classical_checks.push((pk.clone(), *kt));
             }
+            classical_checks.push((pk.clone(), *kt));
         }
         if classical_checks.is_empty() {
             true
@@ -705,11 +773,14 @@ impl Keystore for UnifiedRpcKeystore {
     }
 }
 
-/// Convert a Bittensor BIP39 mnemonic (with optional `///passphrase` suffix), raw 32-byte hex
-/// seed, or dev SURI (`//Alice`) into a zeroizing 32-byte master seed.
+/// Convert a Bittensor wallet mnemonic (with optional `///passphrase` suffix), raw 32-byte hex
+/// seed, or dev SURI (`//Alice`) into the **exact** 32-byte master seed used by `bittensor-core`:
+/// - PQ profiles (`4..=9`): 24-word BIP39 `mnemonic.to_seed(passphrase)[..32]` (or 32-B hex seed).
+/// - Hashed v1 profiles (`1, 3`): `sr25519::Pair::from_phrase(mnemonic, pass)` mini-seed (or 32-B hex seed).
 pub fn secret_to_master_seed(
     secret: &str,
     passphrase: &str,
+    profile: ConsensusKeyProfile,
 ) -> Result<Zeroizing<[u8; 32]>, String> {
     let trimmed = secret.trim();
     if trimmed.is_empty() {
@@ -733,23 +804,39 @@ pub fn secret_to_master_seed(
     };
     let mnemonic = Mnemonic::parse_normalized(phrase)
         .map_err(|e| format!("invalid BIP39 mnemonic, hex seed, or dev SURI: {e}"))?;
-    mnemonic_to_master_seed(&mnemonic, effective_pass)
+    mnemonic_to_master_seed_for_profile(phrase, &mnemonic, effective_pass, profile)
 }
 
-fn mnemonic_to_master_seed(
+fn mnemonic_to_master_seed_for_profile(
+    phrase: &str,
     mnemonic: &Mnemonic,
     passphrase: &str,
+    profile: ConsensusKeyProfile,
 ) -> Result<Zeroizing<[u8; 32]>, String> {
-    let full_seed = Zeroizing::new(mnemonic.to_seed(passphrase));
-    let slice = full_seed
-        .get(..32)
-        .ok_or_else(|| "BIP39 seed shorter than 32 bytes".to_string())?;
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(slice);
-    Ok(out)
+    if profile.is_hashed_v1() {
+        let pass_opt = (!passphrase.is_empty()).then_some(passphrase);
+        let (_, seed) = sp_core::sr25519::Pair::from_phrase(phrase, pass_opt)
+            .map_err(|_| "invalid hashed-v1 mnemonic phrase".to_string())?;
+        return Ok(Zeroizing::new(seed));
+    }
+    if profile.is_quantum() {
+        if mnemonic.word_count() != 24 {
+            return Err(
+                "post-quantum wallets require a 24-word mnemonic with 256-bit entropy".to_string(),
+            );
+        }
+        let full_seed = Zeroizing::new(mnemonic.to_seed(passphrase));
+        let slice = full_seed
+            .get(..32)
+            .ok_or_else(|| "BIP39 seed shorter than 32 bytes".to_string())?;
+        let mut out = Zeroizing::new([0u8; 32]);
+        out.copy_from_slice(slice);
+        return Ok(out);
+    }
+    Err("classical Ed25519 does not use pq-keystore master seed derivation".to_string())
 }
 
-/// Parse a consensus key profile from either its numeric ID (`1,3,4,5,6,7,8,9`) or canonical name.
+/// Parse a wallet key profile from either its numeric ID (`1,3,4,5,6,7,8,9`) or canonical name.
 pub fn parse_profile(input: &str) -> Result<ConsensusKeyProfile, String> {
     let normalized = input.trim().to_ascii_lowercase().replace('_', "-");
     if let Ok(tag) = normalized.parse::<u8>() {
@@ -759,30 +846,14 @@ pub fn parse_profile(input: &str) -> Result<ConsensusKeyProfile, String> {
                 format!("unsupported profile id {tag}; expected one of 1, 3, 4, 5, 6, 7, 8, 9")
             });
     }
-    match normalized.as_str() {
-        "rotating-sr25519" => Ok(ConsensusKeyProfile::RotatingSr25519),
-        "rotating-ed25519" => Ok(ConsensusKeyProfile::RotatingEd25519),
-        "rotating-mldsa65" | "rotating-ml-dsa-65" => Ok(ConsensusKeyProfile::RotatingMlDsa65),
-        "fixed-mldsa65" | "fixed-ml-dsa-65" | "mldsa65" | "ml-dsa-65" => {
-            Ok(ConsensusKeyProfile::FixedMlDsa65)
-        }
-        "rotating-falcon512" | "rotating-falcon-512" => Ok(ConsensusKeyProfile::RotatingFalcon512),
-        "fixed-falcon512" | "fixed-falcon-512" | "falcon512" | "falcon-512" => {
-            Ok(ConsensusKeyProfile::FixedFalcon512)
-        }
-        "rotating-falcon1024" | "rotating-falcon-1024" => {
-            Ok(ConsensusKeyProfile::RotatingFalcon1024)
-        }
-        "fixed-falcon1024" | "fixed-falcon-1024" | "falcon1024" | "falcon-1024" => {
-            Ok(ConsensusKeyProfile::FixedFalcon1024)
-        }
-        other => Err(format!(
-            "unknown profile '{other}'; expected one of: \
+    ConsensusKeyProfile::from_name(&normalized).ok_or_else(|| {
+        format!(
+            "unknown profile '{normalized}'; expected one of: \
              rotating-sr25519 (1), rotating-ed25519 (3), rotating-mldsa65 (4), \
              fixed-mldsa65 (5), rotating-falcon512 (6), fixed-falcon512 (7), \
              rotating-falcon1024 (8), fixed-falcon1024 (9)"
-        )),
-    }
+        )
+    })
 }
 
 /// Parse a consensus role string (`"aura"`, `"gran"`, `"grandpa"`, `"1"`, `"2"`).
@@ -844,7 +915,7 @@ fn persist_key_file(
     let id_hex = hex::encode(authority_id);
     let file_path = dir.join(format!("{role_str}-{}-{id_hex}.json", profile.as_u8()));
     let envelope = PersistedKeyFile {
-        version: subtensor_pq_consensus::CONSENSUS_KEY_VERSION,
+        version: CONSENSUS_TRANSCRIPT_VERSION,
         role,
         profile,
         authority_id: format!("0x{id_hex}"),
@@ -923,10 +994,6 @@ fn decode_bounded_hex(input: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Build the `pqConsensus_*` JSON-RPC methods backed by the node's [`PqKeystore`].
-///
-/// All methods check `sc_rpc_api::DenyUnsafe` from request extensions (failing closed when
-/// absent) so remote/public RPC endpoints cannot generate keys, enumerate local validator keys,
-/// or trigger unbounded PQ verification work.
 pub fn rpc_methods(keystore: Arc<PqKeystore>) -> Result<jsonrpsee::Methods, sc_service::Error> {
     let mut module = RpcModule::new(keystore);
 
@@ -1043,7 +1110,7 @@ struct UpstreamKeyCli {
 }
 
 /// Execute the unified `node-subtensor key` subcommand, supporting classical (`Sr25519`,
-/// `Ed25519`, `Ecdsa`) AND all 8 PQ/rotating consensus profiles through identical commands.
+/// `Ed25519`, `Ecdsa`) AND all 8 existing PQ/rotating Bittensor wallet profiles.
 pub fn run_unified_key_cmd<C: SubstrateCli>(
     cmd: &UnifiedKeySubcommand,
     cli: &C,
@@ -1129,13 +1196,14 @@ fn run_unified_insert<C: SubstrateCli>(cmd: &UnifiedInsertKeyCmd, cli: &C) -> sc
                 .insert_from_secret(role, pq_profile, &suri, pass_str)
                 .map_err(sc_cli::Error::Input)?;
             println!(
-                "Inserted {:?} ({:?}, profile={}) key into {}:\n  authorityId: 0x{}\n  ss58Address: {}",
+                "Inserted {:?} ({:?}, profile={}) wallet key into {}:\n  authorityId: 0x{}\n  ss58Address: {}\n  isOffCurve: {}",
                 role,
                 pq_profile,
                 pq_profile.as_u8(),
                 pq_dir.display(),
                 hex::encode(id),
                 format_ss58_authority_id(&id),
+                rejects_legacy_public_keys(&id),
             );
             Ok(())
         }
@@ -1152,7 +1220,13 @@ fn run_unified_generate(cmd: &UnifiedGenerateKeyCmd) -> sc_cli::Result<()> {
         }
         None => match cmd.scheme.into_classical_or_pq() {
             Ok(_) => 12,
-            Err(_) => 24,
+            Err(profile) => {
+                if profile.is_quantum() {
+                    24
+                } else {
+                    12
+                }
+            }
         },
     };
     let password = cmd.keystore_params.read_password()?;
@@ -1193,55 +1267,31 @@ fn run_unified_generate(cmd: &UnifiedGenerateKeyCmd) -> sc_cli::Result<()> {
                 .map(|p| p.expose_secret().as_str())
                 .unwrap_or("");
             let ks = PqKeystore::new_in_memory();
-            if let Some(key_type) = cmd.key_type.as_deref() {
-                let role = parse_role_str(key_type).map_err(sc_cli::Error::Input)?;
-                let (public, mnemonic) = ks
-                    .generate_and_insert_with_words(role, pq_profile, words, pass_str)
-                    .map_err(sc_cli::Error::Input)?;
-                let output = serde_json::json!({
-                    "mnemonic": &*mnemonic,
-                    "role": public.role,
-                    "profileId": public.profile_id,
-                    "profile": public.profile,
-                    "authorityId": public.authority_id,
-                    "ss58Address": public.ss58_address,
-                    "descriptor": public.descriptor,
-                    "generation0PublicKey": public.generation_0_public_key,
-                    "proofOfPossession": public.proof_of_possession,
-                });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&output)
-                        .map_err(|e| sc_cli::Error::Input(e.to_string()))?
-                );
-            } else {
-                let (aura, mnemonic) = ks
-                    .generate_and_insert_with_words(
-                        ConsensusRole::Aura,
-                        pq_profile,
-                        words,
-                        pass_str,
-                    )
-                    .map_err(sc_cli::Error::Input)?;
-                let gp_id = ks
-                    .insert_from_secret(ConsensusRole::Grandpa, pq_profile, &mnemonic, pass_str)
-                    .map_err(sc_cli::Error::Input)?;
-                let grandpa = ks
-                    .export_generation_0_public(ConsensusRole::Grandpa, gp_id)
-                    .map_err(sc_cli::Error::Input)?;
-                let output = serde_json::json!({
-                    "mnemonic": &*mnemonic,
-                    "profileId": pq_profile.as_u8(),
-                    "profile": pq_profile,
-                    "aura": aura,
-                    "grandpa": grandpa,
-                });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&output)
-                        .map_err(|e| sc_cli::Error::Input(e.to_string()))?
-                );
-            }
+            let role = match cmd.key_type.as_deref() {
+                Some(kt) => parse_role_str(kt).map_err(sc_cli::Error::Input)?,
+                None => ConsensusRole::Aura,
+            };
+            let (public, mnemonic) = ks
+                .generate_and_insert_with_words(role, pq_profile, words, pass_str)
+                .map_err(sc_cli::Error::Input)?;
+            let output = serde_json::json!({
+                "mnemonic": &*mnemonic,
+                "role": public.role,
+                "profileId": public.profile_id,
+                "profile": public.profile,
+                "authorityId": public.authority_id,
+                "ss58Address": public.ss58_address,
+                "isOffCurve": public.is_off_curve,
+                "descriptorHex": public.descriptor_hex,
+                "descriptor": public.descriptor,
+                "generation0PublicKey": public.generation_0_public_key,
+                "proofOfPossession": public.proof_of_possession,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&output)
+                    .map_err(|e| sc_cli::Error::Input(e.to_string()))?
+            );
             Ok(())
         }
     }
@@ -1253,10 +1303,10 @@ fn inspect_pq_role(
     profile: ConsensusKeyProfile,
     generation: u64,
 ) -> Result<serde_json::Value, sc_cli::Error> {
-    let (base_index, descriptor, _) = resolve_off_curve_identity(seed, role, profile)
-        .map_err(|e| sc_cli::Error::Input(e.into()))?;
-    let authority_id = descriptor.authority_id();
-    let pk = derive_public_key_with_base(seed, role, profile, base_index, generation)
+    let (base_index, descriptor, _) =
+        resolve_wallet_identity(seed, profile).map_err(|e| sc_cli::Error::Input(e.into()))?;
+    let authority_id = descriptor_account_id(&descriptor);
+    let pk = derive_public_key_with_base(seed, profile, base_index, generation)
         .map_err(|e| sc_cli::Error::Input(e.into()))?;
     let mut randomness = Zeroizing::new([0u8; 32]);
     OsRng.fill_bytes(&mut *randomness);
@@ -1277,7 +1327,9 @@ fn inspect_pq_role(
         "generation": generation,
         "authorityId": format!("0x{}", hex::encode(authority_id)),
         "ss58Address": format_ss58_authority_id(&authority_id),
-        "descriptor": descriptor,
+        "isOffCurve": rejects_legacy_public_keys(&authority_id),
+        "descriptorHex": format!("0x{}", hex::encode(descriptor_raw_bytes(&descriptor))),
+        "descriptor": registration_descriptor_to_json(&descriptor),
         "publicKey": format!("0x{}", hex::encode(pk.as_slice())),
         "proofOfPossession": pop,
     }))
@@ -1330,22 +1382,13 @@ fn run_unified_inspect(cmd: &UnifiedInspectKeyCmd) -> sc_cli::Result<()> {
                 .as_ref()
                 .map(|p| p.expose_secret().as_str())
                 .unwrap_or("");
-            let seed = secret_to_master_seed(&uri, pass_str).map_err(sc_cli::Error::Input)?;
-            let output = if let Some(key_type) = cmd.key_type.as_deref() {
-                let role = parse_role_str(key_type).map_err(sc_cli::Error::Input)?;
-                inspect_pq_role(&seed, role, pq_profile, cmd.generation)?
-            } else {
-                let aura = inspect_pq_role(&seed, ConsensusRole::Aura, pq_profile, cmd.generation)?;
-                let grandpa =
-                    inspect_pq_role(&seed, ConsensusRole::Grandpa, pq_profile, cmd.generation)?;
-                serde_json::json!({
-                    "profileId": pq_profile.as_u8(),
-                    "profile": pq_profile,
-                    "generation": cmd.generation,
-                    "aura": aura,
-                    "grandpa": grandpa,
-                })
+            let seed =
+                secret_to_master_seed(&uri, pass_str, pq_profile).map_err(sc_cli::Error::Input)?;
+            let role = match cmd.key_type.as_deref() {
+                Some(kt) => parse_role_str(kt).map_err(sc_cli::Error::Input)?,
+                None => ConsensusRole::Aura,
             };
+            let output = inspect_pq_role(&seed, role, pq_profile, cmd.generation)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&output)
@@ -1358,7 +1401,7 @@ fn run_unified_inspect(cmd: &UnifiedInspectKeyCmd) -> sc_cli::Result<()> {
 
 impl UnifiedScheme {
     /// Classify a CLI `--scheme` argument as either a classical Substrate [`CryptoScheme`] or one
-    /// of the 8 PQ/rotating [`ConsensusKeyProfile`] variants.
+    /// of the 8 existing PQ/rotating Bittensor wallet profiles.
     pub fn into_classical_or_pq(self) -> Result<CryptoScheme, ConsensusKeyProfile> {
         match self {
             UnifiedScheme::Sr25519 => Ok(CryptoScheme::Sr25519),
@@ -1382,13 +1425,65 @@ mod tests {
 
     use super::*;
     use codec::Encode;
-    use sp_core::Pair as _;
     use sp_keystore::testing::MemoryKeystore;
     use subtensor_pq_consensus::{
-        AuraAuthorityEntry, AuthorityRecord, key_commitment,
+        AuraAuthorityEntry, AuthorityRecord, descriptor_initial_commitment, key_commitment,
         signing::{derive_descriptor, sign_grandpa_vote},
         verify_aura_seal_entry, verify_grandpa_vote_entry, verify_pop,
     };
+
+    /// Golden vectors computed directly by `bittensor_core::Keypair::create_from_mnemonic` on the
+    /// canonical 24-word test phrase, proving bit-for-bit equality between `btcli` wallet mnemonics
+    /// and `node-subtensor` keystore derivation across all 8 non-classical wallet types.
+    #[test]
+    fn mnemonic_derivation_matches_btcli_bittensor_core_bit_for_bit() {
+        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        let expected: &[(ConsensusKeyProfile, &str)] = &[
+            (
+                ConsensusKeyProfile::RotatingSr25519,
+                "64d89dd9c1cc93153b0cc5da1acec0e705532bd0618c73254a8a0171ba42eb20",
+            ),
+            (
+                ConsensusKeyProfile::RotatingEd25519,
+                "4b3792ccc13bab34542e58daf6b9a8df06629cc71fecab000b44461b01ef6e50",
+            ),
+            (
+                ConsensusKeyProfile::RotatingMlDsa65,
+                "6a5d7aeb69015e323b30f0af8c6f42ba2c048163c856a6cf4eb0f7ef31627633",
+            ),
+            (
+                ConsensusKeyProfile::FixedMlDsa65,
+                "288c0263d18a509aeec96c0f03e83703a8ff4c08fb509c7110530f1f463c038b",
+            ),
+            (
+                ConsensusKeyProfile::FixedFalcon512,
+                "582b9b84aec4e0c0fdc2e5ea69e3fba7bc7206209d7f52053d0674dc0c2f961b",
+            ),
+            (
+                ConsensusKeyProfile::RotatingFalcon512,
+                "522292ccbca1b28bc4fd9be7fe3891be67d03bcf6422e9bac20fbc4adff1cdff",
+            ),
+            (
+                ConsensusKeyProfile::FixedFalcon1024,
+                "d594ea564007571e5431cb6cf551f95cd75b05dfd33ea2a495137c19d206ce3c",
+            ),
+            (
+                ConsensusKeyProfile::RotatingFalcon1024,
+                "34d9d46b86fc0b2717d34034c813807201ea8d20ed293dcfaecdf561506d91ad",
+            ),
+        ];
+        let ks = PqKeystore::new_in_memory();
+        for &(profile, expected_hex) in expected {
+            let id = ks
+                .insert_from_secret(ConsensusRole::Aura, profile, PHRASE, "")
+                .unwrap();
+            assert_eq!(
+                hex::encode(id),
+                expected_hex,
+                "btcli mnemonic mismatch for {profile:?}"
+            );
+        }
+    }
 
     #[test]
     fn disk_keystore_persists_with_0600_and_signs_all_eight_profiles() {
@@ -1403,20 +1498,23 @@ mod tests {
                 let (pub_aura, mnemonic) = ks
                     .generate_and_insert(ConsensusRole::Aura, profile)
                     .unwrap();
+                assert!(pub_aura.is_off_curve);
                 assert!(verify_pop(&pub_aura.proof_of_possession));
 
-                // Also insert GRANDPA key from the same 24-word mnemonic (role-domain separated!).
+                // Same wallet mnemonic derives the EXACT SAME 32-byte SS58 address for GRANDPA,
+                // while signing strictly domain-separated Aura seals vs GRANDPA votes!
                 let gp_id = ks
                     .insert_from_secret(ConsensusRole::Grandpa, profile, &mnemonic, "")
                     .unwrap();
                 let aura_id_bytes = decode_hex_32(&pub_aura.authority_id).unwrap();
-                assert_ne!(*aura_id_bytes, gp_id);
+                assert_eq!(*aura_id_bytes, gp_id);
                 assert!(rejects_legacy_public_keys(&aura_id_bytes));
-                assert!(rejects_legacy_public_keys(&gp_id));
                 assert!(ks.has_key(ConsensusRole::Aura, &aura_id_bytes));
                 assert!(ks.has_key(ConsensusRole::Grandpa, &gp_id));
 
-                // Verify Aura seal (zero-registration UnregisteredOffCurve AND Registered) + GRANDPA vote round-trip.
+                let seed = secret_to_master_seed(&mnemonic, "", profile).unwrap();
+                let desc = derive_descriptor(&seed, profile).unwrap();
+
                 let pre = ks
                     .build_aura_pre_digest(&aura_id_bytes, 0, (idx as u64) + 1, true)
                     .unwrap();
@@ -1438,9 +1536,9 @@ mod tests {
                     .unwrap();
                 let aura_rec = AuthorityRecord {
                     authority_id: *aura_id_bytes,
-                    descriptor: pub_aura.descriptor,
+                    descriptor: desc,
                     generation: 0,
-                    current_commitment: pub_aura.descriptor.initial_commitment,
+                    current_commitment: descriptor_initial_commitment(&desc),
                     active_public_key: if profile.is_fixed_quantum() {
                         Some(pub_aura.proof_of_possession.public_key.clone())
                     } else {
@@ -1457,22 +1555,12 @@ mod tests {
 
                 let gp_pop = ks.sign_pop(ConsensusRole::Grandpa, &gp_id, 0).unwrap();
                 assert!(verify_pop(&gp_pop));
-                let gp_desc = derive_descriptor(
-                    &secret_to_master_seed(&mnemonic, "").unwrap(),
-                    ConsensusRole::Grandpa,
-                    profile,
-                )
-                .unwrap();
                 let gp_rec = AuthorityRecord {
                     authority_id: gp_id,
-                    descriptor: gp_desc,
+                    descriptor: desc,
                     generation: 0,
-                    current_commitment: key_commitment(
-                        ConsensusRole::Grandpa,
-                        profile,
-                        gp_pop.public_key.as_slice(),
-                    )
-                    .unwrap(),
+                    current_commitment: key_commitment(profile, gp_pop.public_key.as_slice())
+                        .unwrap(),
                     active_public_key: Some(gp_pop.public_key),
                     next_commitment: gp_pop.next_commitment,
                 };
@@ -1500,8 +1588,6 @@ mod tests {
             }
         }
 
-        // Re-open from disk and confirm all 16 keys (8 Aura + 8 GRANDPA) reloaded cleanly
-        // and every file has 0600 permissions on Unix.
         let reloaded = PqKeystore::open(dir.clone()).unwrap();
         assert_eq!(reloaded.list_keys().len(), 16);
 
@@ -1518,7 +1604,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_rpc_keystore_routes_classical_and_pq_keys_live() {
+    fn unified_rpc_keystore_routes_classical_pq_and_on_curve_rotating_wallets_live() {
         let classical: KeystorePtr = Arc::new(MemoryKeystore::new());
         let pq = Arc::new(PqKeystore::new_in_memory());
         let unified = UnifiedRpcKeystore::wrap(classical.clone(), pq.clone());
@@ -1546,23 +1632,14 @@ mod tests {
         ]));
         assert!(pq.list_keys().is_empty());
 
-        // 2. Live author_insertKey for PQ/rotating Aura (FixedMlDsa65) and GRANDPA (RotatingFalcon1024)
-        //    routes automatically to PqKeystore by off-curve authority_id match!
+        // 2. Live author_insertKey for PQ fixed + off-curve rotating + ON-CURVE rotating wallets!
         let seed_bob = dev_master_seed("//Bob");
-        let pq_aura_id = derive_descriptor(
-            &seed_bob,
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .unwrap()
-        .authority_id();
-        let pq_gp_id = derive_descriptor(
-            &seed_bob,
-            ConsensusRole::Grandpa,
-            ConsensusKeyProfile::RotatingFalcon1024,
-        )
-        .unwrap()
-        .authority_id();
+        let pq_aura_id = descriptor_account_id(
+            &derive_descriptor(&seed_bob, ConsensusKeyProfile::FixedMlDsa65).unwrap(),
+        );
+        let pq_gp_id = descriptor_account_id(
+            &derive_descriptor(&seed_bob, ConsensusKeyProfile::RotatingFalcon1024).unwrap(),
+        );
 
         unified
             .insert(sp_runtime::key_types::AURA, "//Bob", &pq_aura_id)
@@ -1573,17 +1650,14 @@ mod tests {
 
         assert!(pq.has_key(ConsensusRole::Aura, &pq_aura_id));
         assert!(pq.has_key(ConsensusRole::Grandpa, &pq_gp_id));
-        // Mixed classical Aura + PQ GRANDPA session check succeeds!
         assert!(unified.has_keys(&[
             (sr_pair.public().0.to_vec(), sp_runtime::key_types::AURA),
             (pq_gp_id.to_vec(), sp_runtime::key_types::GRANDPA),
         ]));
-        // Pure PQ session check succeeds!
         assert!(unified.has_keys(&[
             (pq_aura_id.to_vec(), sp_runtime::key_types::AURA),
             (pq_gp_id.to_vec(), sp_runtime::key_types::GRANDPA),
         ]));
-        // Mismatched secret for an off-curve ID is rejected!
         assert!(
             unified
                 .insert(sp_runtime::key_types::AURA, "//Charlie", &pq_aura_id)
@@ -1638,7 +1712,6 @@ mod tests {
             func(Id::Number(1), params, usize::MAX, ext)
         };
 
-        // 1. Missing DenyUnsafe extension fails closed on every pqConsensus_* method with zero writes.
         for (method, params) in [
             (
                 "pqConsensus_rotateKeys",
@@ -1661,7 +1734,6 @@ mod tests {
         }
         assert!(ks.list_keys().is_empty());
 
-        // 2. DenyUnsafe::Yes (external RPC) rejects every pqConsensus_* method with zero writes.
         let mut deny_ext = Extensions::new();
         deny_ext.insert(sc_rpc_api::DenyUnsafe::Yes);
         for (method, params) in [
@@ -1686,7 +1758,6 @@ mod tests {
         }
         assert!(ks.list_keys().is_empty());
 
-        // 3. DenyUnsafe::No (local/unsafe RPC) succeeds for rotateKeys, listKeys, hasKey, and verifyWarpSyncProof.
         let mut allow_ext = Extensions::new();
         allow_ext.insert(sc_rpc_api::DenyUnsafe::No);
 
@@ -1699,6 +1770,8 @@ mod tests {
         let rotate_json: serde_json::Value = serde_json::from_str(rotate_resp.as_result()).unwrap();
         let rotated: RotatePqKeysResponse =
             serde_json::from_value(rotate_json.get("result").unwrap().clone()).unwrap();
+        assert!(rotated.aura.is_off_curve);
+        assert!(rotated.grandpa.is_off_curve);
         assert_eq!(ks.list_keys().len(), 2);
 
         let list_resp = invoke_sync("pqConsensus_listKeys", None, allow_ext.clone());
@@ -1710,17 +1783,11 @@ mod tests {
         let has_json: serde_json::Value = serde_json::from_str(has_resp.as_result()).unwrap();
         assert_eq!(has_json.get("result"), Some(&serde_json::Value::Bool(true)));
 
-        // Verify a real SCALE-encoded single-fragment PQ warp-sync proof via RPC (zero-registration!).
         let seed = [77u8; 32];
-        let descriptor = derive_descriptor(
-            &seed,
-            ConsensusRole::Grandpa,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .unwrap();
+        let descriptor = derive_descriptor(&seed, ConsensusKeyProfile::FixedMlDsa65).unwrap();
         let auths = vec![(
             GrandpaAuthorityEntry::UnregisteredOffCurve {
-                authority_id: descriptor.authority_id(),
+                authority_id: descriptor_account_id(&descriptor),
             },
             1u64,
         )];
@@ -1790,7 +1857,6 @@ mod tests {
         use crate::cli::{Cli, Subcommand, UnifiedKeySubcommand, UnifiedScheme};
         use clap::Parser;
 
-        // Classical Sr25519 insert parses identically to upstream `sc-cli`.
         let cli_sr = Cli::try_parse_from([
             "node-subtensor",
             "key",
@@ -1809,7 +1875,6 @@ mod tests {
                 if cmd.scheme == UnifiedScheme::Sr25519 && cmd.key_type == "aura"
         ));
 
-        // Fixed ML-DSA-65 and Rotating Falcon-1024 insert use the exact same `key insert` syntax!
         let cli_pq_aura = Cli::try_parse_from([
             "node-subtensor",
             "key",
@@ -1846,7 +1911,6 @@ mod tests {
                 if cmd.scheme == UnifiedScheme::RotatingFalcon1024 && cmd.key_type == "gran"
         ));
 
-        // Generate & inspect accept both classical and PQ/rotating schemes.
         let cli_gen = Cli::try_parse_from([
             "node-subtensor",
             "key",

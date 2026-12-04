@@ -71,6 +71,7 @@ type GrandpaLinkHalf =
 fn warp_sync_provider(
     genesis_hash: H256,
     chain_type: sc_chain_spec::ChainType,
+    client: Arc<FullClient>,
     backend: Arc<FullBackend>,
     authority_set: sc_consensus_grandpa::SharedAuthoritySet<H256, NumberFor<Block>>,
     trusted_checkpoint: Option<sc_consensus_grandpa::AuthoritySetHardFork<Block>>,
@@ -84,11 +85,15 @@ fn warp_sync_provider(
         warp_sync_config.into_hard_forks(trusted_checkpoint),
     );
     let provider: Arc<dyn WarpSyncProvider<Block>> = match initial_set_id {
-        Some(initial_set_id) => Arc::new(grandpa_warp_sync::InitialSetIdProvider::new(
-            inner,
-            initial_set_id,
+        Some(initial_set_id) => {
+            Arc::new(crate::consensus::pq_grandpa::UnifiedWarpSyncProvider::new(
+                grandpa_warp_sync::InitialSetIdProvider::new(inner, initial_set_id),
+                client,
+            ))
+        }
+        None => Arc::new(crate::consensus::pq_grandpa::UnifiedWarpSyncProvider::new(
+            inner, client,
         )),
-        None => Arc::new(inner),
     };
 
     WarpSyncConfig::WithProvider(provider)
@@ -396,6 +401,7 @@ where
         Some(warp_sync_provider(
             genesis_hash,
             config.chain_spec.chain_type(),
+            client.clone(),
             backend.clone(),
             grandpa_link.shared_authority_set().clone(),
             trusted_checkpoint,

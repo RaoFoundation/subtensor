@@ -528,11 +528,32 @@ impl pallet_pq_consensus::GrandpaBridge<BlockNumber> for RuntimeGrandpaBridge {
     }
 }
 
+pub struct RuntimeHashedAccountBridge;
+impl pallet_pq_consensus::HashedAccountBridge for RuntimeHashedAccountBridge {
+    fn registered_descriptor(
+        id: &subtensor_pq_consensus::AuthorityIdHash,
+    ) -> Option<subtensor_pq_consensus::RegistrationDescriptor> {
+        let account = AccountId::from(*id);
+        if let Some(rec) = pallet_hashed_accounts::Accounts::<Runtime>::get(&account) {
+            return Some(subtensor_pq_consensus::RegistrationDescriptor::Classical(
+                rec.descriptor,
+            ));
+        }
+        if let Some(rec) = pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&account) {
+            return Some(subtensor_pq_consensus::RegistrationDescriptor::from(
+                rec.descriptor,
+            ));
+        }
+        None
+    }
+}
+
 impl pallet_pq_consensus::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
     type MaxAuthorities = ConstU32<32>;
     type AuraBridge = RuntimeAuraBridge;
     type GrandpaBridge = RuntimeGrandpaBridge;
+    type HashedAccountBridge = RuntimeHashedAccountBridge;
     type WeightInfo = pallet_pq_consensus::weights::SubstrateWeight<Runtime>;
 }
 

@@ -1,17 +1,19 @@
-//! Unified post-quantum, rotating, and classical consensus key primitives for Subtensor nodes.
+//! Unified post-quantum, rotating, and classical consensus verification & signing primitives
+//! built directly on Bittensor's **existing** 10 wallet key types (`subtensor-hashed`).
 //!
-//! Mirrors Bittensor's unified 32-byte wallet model (`subtensor-hashed` / `pallet-hashed-accounts`)
-//! for chain node validator roles (**Aura** block production and **GRANDPA** block finality):
-//! - **Legacy classical:** raw 32-byte `Sr25519` (Aura) and `Ed25519` (GRANDPA) authority IDs.
-//! - **Fixed quantum (stateless, zero registration):** `ML-DSA-65`, `Falcon-512`, `Falcon-1024`.
-//! - **Rotating classical & quantum (auto-registered on first use, zero prior registration):**
-//!   `RotatingSr25519`, `RotatingEd25519`, `RotatingMlDsa65`, `RotatingFalcon512`,
-//!   `RotatingFalcon1024`.
+//! Zero new key types, zero new descriptors, and zero separate key derivations are introduced:
+//! - **Legacy classical:** raw 32-byte `Sr25519` (Aura) and `Ed25519` (GRANDPA) public keys.
+//! - **Existing fixed quantum wallets (100% off-curve, stateless, zero registration):**
+//!   `ML-DSA-65` (profile 5), `Falcon-512` (profile 7), `Falcon-1024` (profile 9).
+//! - **Existing rotating wallets:** `RotatingSr25519` (profile 1), `RotatingEd25519` (profile 3),
+//!   `RotatingMlDsa65` (profile 4), `RotatingFalcon512` (profile 6), `RotatingFalcon1024`
+//!   (profile 8) — using the exact `subtensor_hashed::RegistrationDescriptor`, commitments,
+//!   HKDF derivations, and 32-byte SS58 addresses produced by `btcli` / `bittensor-core`.
 //!
-//! All 8 PQ and rotating profiles derive strictly off-curve 32-byte authority IDs satisfying
-//! [`rejects_legacy_public_keys`] (neither valid Ristretto255/Sr25519 nor EdwardsY/Ed25519 points),
-//! so EVERY validator key type swaps directly via `AdminUtils::swap_authorities` and
-//! `AdminUtils::schedule_grandpa_change` in a single call with zero prior registration.
+//! Only the signed message transcripts are domain-separated (`bittensor/aura-seal/v1`,
+//! `bittensor/grandpa-vote/v1`, `bittensor/consensus-pop/v1`) so consensus signatures can never
+//! replay as transactions, and Aura / GRANDPA / transactions track independent generation
+//! counters.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -23,7 +25,8 @@ use scale_info::TypeInfo;
 use sp_consensus_slots::SlotDuration;
 use sp_core::ConstU32;
 use sp_runtime::{BoundedVec, ConsensusEngineId};
-use subtensor_hashed::{falcon, mldsa};
+use subtensor_hashed::{Descriptor as HashedV1Descriptor, Scheme as HashedV1Scheme, falcon, mldsa};
+pub use subtensor_hashed::{RegistrationDescriptor, Scheme as HashedScheme};
 
 /// Consensus engine identifier for PQ/rotating Aura block production (`PreRuntime` slot + `Seal`).
 pub const PQ_AURA_ENGINE_ID: ConsensusEngineId = *b"PQAU";
@@ -31,8 +34,8 @@ pub const PQ_AURA_ENGINE_ID: ConsensusEngineId = *b"PQAU";
 /// Consensus engine identifier for unified mixed/PQ GRANDPA finality digests and justifications.
 pub const PQ_GRANDPA_ENGINE_ID: ConsensusEngineId = *b"PQGP";
 
-/// Protocol version for consensus descriptors and transcripts.
-pub const CONSENSUS_KEY_VERSION: u8 = 1;
+/// Protocol version for consensus signing transcripts.
+pub const CONSENSUS_TRANSCRIPT_VERSION: u8 = 1;
 
 /// Maximum encoded public-key bytes across all supported profiles (ML-DSA-65 = 1,952 bytes).
 pub const MAX_PUBLIC_KEY_LEN: u32 = 1952;
@@ -40,29 +43,37 @@ pub const MAX_PUBLIC_KEY_LEN: u32 = 1952;
 /// Maximum encoded signature bytes across all supported profiles (ML-DSA-65 = 3,309 bytes).
 pub const MAX_SIGNATURE_LEN: u32 = 3309;
 
-/// Commitment width in bytes (64-byte SHAKE256 digest).
+/// Storage width in bytes for key commitments (64-byte SHAKE256 for v2 PQ; 32-byte BLAKE2b-256
+/// zero-padded in trailing 32 bytes for v1 hashed Sr25519/Ed25519).
 pub const COMMITMENT_LEN: usize = 64;
 
-/// Maximum bound for deterministic off-curve base-index search when deriving consensus keys.
-pub const OFF_CURVE_SEARCH_LIMIT: u64 = 256;
+/// Exact stateless key search bound matching `bittensor-core`'s `STATELESS_KEY_SEARCH_LIMIT`.
+pub const STATELESS_KEY_SEARCH_LIMIT: u64 = 256;
 
-/// Domain separators (strictly disjoint from wallet `ROLE_TRANSACTION = 0` domains).
-pub const KEY_COMMITMENT_DOMAIN: &[u8] = b"bittensor/consensus/v1/key";
-pub const AUTHORITY_ID_DOMAIN: &[u8] = b"bittensor/consensus/v1/authority";
-pub const PK_MERKLE_LEAF_DOMAIN: &[u8] = b"bittensor/consensus/v1/pk-leaf";
-pub const PK_MERKLE_NODE_DOMAIN: &[u8] = b"bittensor/consensus/v1/pk-node";
-pub const AURA_SEAL_DOMAIN: &[u8] = b"bittensor/consensus/v1/aura-seal-msg";
-pub const AURA_SEAL_CONTEXT: &[u8] = b"bittensor/consensus/v1/aura-seal";
-pub const GRANDPA_VOTE_DOMAIN: &[u8] = b"bittensor/consensus/v1/grandpa-vote-msg";
-pub const GRANDPA_VOTE_CONTEXT: &[u8] = b"bittensor/consensus/v1/grandpa-vote";
-pub const POP_DOMAIN: &[u8] = b"bittensor/consensus/v1/pop-msg";
-pub const POP_CONTEXT: &[u8] = b"bittensor/consensus/v1/pop";
-pub const KEY_DERIVATION_SALT: &[u8] = b"bittensor/consensus/v1/derive";
+/// Exact wallet key role byte matching `bittensor-core`'s `ROLE_TRANSACTION`.
+pub const WALLET_ROLE_TRANSACTION: u8 = 0;
 
-/// Permanent 32-byte authority identity hash (or raw 32-byte public key for legacy classical).
+/// Signing transcript domains (disjoint from wallet transaction domains; keys & addresses are
+/// identical to existing `subtensor-hashed` / `bittensor-core` wallets).
+pub const PK_MERKLE_LEAF_DOMAIN: &[u8] = b"bittensor/grandpa-merkle/v1/leaf";
+pub const PK_MERKLE_NODE_DOMAIN: &[u8] = b"bittensor/grandpa-merkle/v1/node";
+pub const AURA_SEAL_DOMAIN: &[u8] = b"bittensor/aura-seal/v1/msg";
+pub const AURA_SEAL_CONTEXT: &[u8] = b"bittensor/aura-seal/v1";
+pub const GRANDPA_VOTE_DOMAIN: &[u8] = b"bittensor/grandpa-vote/v1/msg";
+pub const GRANDPA_VOTE_CONTEXT: &[u8] = b"bittensor/grandpa-vote/v1";
+pub const POP_DOMAIN: &[u8] = b"bittensor/consensus-pop/v1/msg";
+pub const POP_CONTEXT: &[u8] = b"bittensor/consensus-pop/v1";
+
+/// Exact existing HKDF derivation salts from `sdk/bittensor-core`.
+pub const HASHED_V1_DERIVATION_SALT: &[u8] = b"bittensor/hashed/v1/derive";
+pub const MLDSA_V2_DERIVATION_SALT: &[u8] = b"bittensor/ms/v2/derive";
+pub const FALCON_V1_DERIVATION_SALT: &[u8] = b"bittensor/falcon/v1/derive";
+
+/// Permanent 32-byte authority / wallet account identity.
 pub type AuthorityIdHash = [u8; 32];
 
-/// 64-byte SHAKE256 key commitment.
+/// Canonical 64-byte commitment buffer (full 64 bytes for v2 PQ; first 32 bytes for v1 hashed
+/// Sr25519/Ed25519 with trailing 32 bytes strictly zero).
 pub type KeyCommitment = [u8; COMMITMENT_LEN];
 
 /// Monotonic GRANDPA authority-set identifier.
@@ -81,15 +92,12 @@ pub type ConsensusPublicKey = BoundedVec<u8, ConstU32<MAX_PUBLIC_KEY_LEN>>;
 pub type ConsensusSignature = BoundedVec<u8, ConstU32<MAX_SIGNATURE_LEN>>;
 
 /// Returns `true` iff `id` is NOT a valid compressed Ed25519 or Ristretto255/Sr25519 point.
-///
-/// Reuses the exact check from `subtensor-hashed` stateless quantum wallets so classical
-/// `Sr25519`/`Ed25519` validator keys and PQ/rotating validator authority IDs are strictly
-/// disjoint.
 pub fn rejects_legacy_public_keys(id: &AuthorityIdHash) -> bool {
     mldsa::rejects_legacy_public_keys(id)
 }
 
-/// Consensus role, strictly separate from wallet `ROLE_TRANSACTION = 0`.
+/// Consensus role used only to domain-separate Proof-of-Possession and controller rotation calls
+/// (never alters the wallet keypair or 32-byte account ID).
 #[derive(
     Clone,
     Copy,
@@ -129,9 +137,8 @@ impl ConsensusRole {
     }
 }
 
-/// Validator key profile matching Subtensor's immutable wallet profile IDs (`1, 3..=9`),
-/// plus `ClassicalEd25519 (10)` for legacy unregistered Ed25519 authorities participating in
-/// mixed GRANDPA rounds.
+/// Existing Bittensor key profiles supported in Aura and GRANDPA (using the exact `subtensor-hashed`
+/// profile tags `1, 3, 4, 5, 6, 7, 8, 9` plus legacy classical `Ed25519` for mixed GRANDPA).
 #[derive(
     Clone,
     Copy,
@@ -171,7 +178,7 @@ pub enum ConsensusKeyProfile {
     ClassicalEd25519 = 10,
 }
 
-/// All 8 PQ and rotating consensus key profiles supported for key generation and registration.
+/// All 8 non-classical Bittensor wallet profiles (3 fixed quantum + 5 rotating).
 pub const PQ_AND_ROTATING_PROFILES: [ConsensusKeyProfile; 8] = [
     ConsensusKeyProfile::RotatingSr25519,
     ConsensusKeyProfile::RotatingEd25519,
@@ -208,6 +215,11 @@ impl ConsensusKeyProfile {
         matches!(self, Self::ClassicalEd25519)
     }
 
+    /// True for v1 classical hashed-account profiles (`RotatingSr25519` / `RotatingEd25519`).
+    pub const fn is_hashed_v1(self) -> bool {
+        matches!(self, Self::RotatingSr25519 | Self::RotatingEd25519)
+    }
+
     /// True for post-quantum schemes (ML-DSA-65, Falcon-512, Falcon-1024).
     pub const fn is_quantum(self) -> bool {
         matches!(
@@ -221,7 +233,7 @@ impl ConsensusKeyProfile {
         )
     }
 
-    /// True for rotating-commitment profiles (classical rotating or quantum rotating).
+    /// True for rotating-commitment wallet profiles (classical rotating or quantum rotating).
     pub const fn is_rotating(self) -> bool {
         matches!(
             self,
@@ -233,7 +245,7 @@ impl ConsensusKeyProfile {
         )
     }
 
-    /// True for stateless registration-free fixed quantum profiles.
+    /// True for stateless registration-free fixed quantum wallet profiles.
     pub const fn is_fixed_quantum(self) -> bool {
         matches!(
             self,
@@ -277,7 +289,7 @@ impl ConsensusKeyProfile {
         }
     }
 
-    /// Parse human-readable CLI/config profile names for the 8 PQ/rotating profiles.
+    /// Parse human-readable CLI/config profile names for the 8 non-classical wallet profiles.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "rotating-sr25519" | "hashed-sr25519" => Some(Self::RotatingSr25519),
@@ -285,7 +297,7 @@ impl ConsensusKeyProfile {
             "rotating-mldsa65" | "rotating-ml-dsa-65" | "mldsa65-hashed" => {
                 Some(Self::RotatingMlDsa65)
             }
-            "mldsa65" | "ml-dsa-65" | "fixed-mldsa65" | "fixed-ml-dsa-65" => {
+            "mldsa65" | "ml-dsa-65" | "fixed-mldsa65" | "fixed-ml-dsa-65" | "ms" => {
                 Some(Self::FixedMlDsa65)
             }
             "rotating-falcon512" | "rotating-falcon-512" | "falcon512-hashed" => {
@@ -319,63 +331,236 @@ impl ConsensusKeyProfile {
     }
 }
 
-/// Immutable authority identity descriptor for PQ and rotating validator keys.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Encode,
-    Decode,
-    DecodeWithMemTracking,
-    TypeInfo,
-    MaxEncodedLen,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-pub struct ConsensusDescriptor {
-    pub version: u8,
-    pub role: ConsensusRole,
-    pub profile: ConsensusKeyProfile,
-    #[serde(with = "serde_bytes_64")]
-    pub initial_commitment: KeyCommitment,
+/// Pack a 32-byte v1 hashed-account commitment into the 64-byte [`KeyCommitment`] buffer
+/// (first 32 bytes = commitment, trailing 32 bytes = zero).
+pub fn v1_commitment_to_key_commitment(comm: [u8; 32]) -> KeyCommitment {
+    let mut out = [0u8; COMMITMENT_LEN];
+    let (head, _) = out.split_at_mut(32);
+    head.copy_from_slice(&comm);
+    out
 }
 
-impl ConsensusDescriptor {
-    /// True iff version, profile, commitment, and off-curve authority-ID invariants all hold.
-    pub fn is_valid(&self) -> bool {
-        self.version == CONSENSUS_KEY_VERSION
-            && !self.profile.is_classical()
-            && self.initial_commitment != [0u8; COMMITMENT_LEN]
-            && rejects_legacy_public_keys(&self.authority_id())
+/// Extract the canonical 32-byte v1 commitment, rejecting all-zero or non-zero trailing bytes.
+pub fn v1_commitment_from_key_commitment(comm: &KeyCommitment) -> Option<[u8; 32]> {
+    let (head, tail) = comm.split_at(32);
+    if tail != [0u8; 32] || head == [0u8; 32] {
+        return None;
     }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(head);
+    Some(out)
+}
 
-    /// True iff this descriptor qualifies for registration-free stateless fixed PQ verification.
-    pub fn is_valid_stateless(&self) -> bool {
-        self.is_valid() && self.profile.is_fixed_quantum()
+/// Check whether `comm` is a canonical non-zero commitment for `profile`.
+pub fn is_valid_commitment(profile: ConsensusKeyProfile, comm: &KeyCommitment) -> bool {
+    if profile.is_classical() {
+        return false;
     }
-
-    pub fn authority_id(&self) -> AuthorityIdHash {
-        authority_id(self)
+    if profile.is_hashed_v1() {
+        v1_commitment_from_key_commitment(comm).is_some()
+    } else {
+        *comm != [0u8; COMMITMENT_LEN]
     }
 }
 
-/// On-chain state record for a registered PQ or rotating consensus authority.
+/// Construct the exact existing `subtensor_hashed::RegistrationDescriptor` from `(profile, comm)`.
+pub fn registration_descriptor_from_parts(
+    profile: ConsensusKeyProfile,
+    initial_commitment: KeyCommitment,
+) -> Option<RegistrationDescriptor> {
+    match profile {
+        ConsensusKeyProfile::RotatingSr25519 => {
+            let comm32 = v1_commitment_from_key_commitment(&initial_commitment)?;
+            Some(RegistrationDescriptor::Classical(HashedV1Descriptor {
+                version: subtensor_hashed::VERSION,
+                scheme: HashedV1Scheme::Sr25519,
+                initial_commitment: comm32,
+            }))
+        }
+        ConsensusKeyProfile::RotatingEd25519 => {
+            let comm32 = v1_commitment_from_key_commitment(&initial_commitment)?;
+            Some(RegistrationDescriptor::Classical(HashedV1Descriptor {
+                version: subtensor_hashed::VERSION,
+                scheme: HashedV1Scheme::Ed25519,
+                initial_commitment: comm32,
+            }))
+        }
+        ConsensusKeyProfile::RotatingMlDsa65 => {
+            Some(RegistrationDescriptor::MlDsa65(mldsa::Descriptor {
+                version: mldsa::VERSION,
+                algorithm: mldsa::ALGORITHM,
+                initial_commitment,
+            }))
+        }
+        ConsensusKeyProfile::FixedMlDsa65 => {
+            Some(RegistrationDescriptor::MlDsa65(mldsa::Descriptor {
+                version: mldsa::VERSION,
+                algorithm: mldsa::FIXED_ALGORITHM,
+                initial_commitment,
+            }))
+        }
+        ConsensusKeyProfile::RotatingFalcon512 => {
+            Some(RegistrationDescriptor::Falcon(mldsa::Descriptor {
+                version: falcon::VERSION,
+                algorithm: falcon::ALGORITHM_512,
+                initial_commitment,
+            }))
+        }
+        ConsensusKeyProfile::FixedFalcon512 => {
+            Some(RegistrationDescriptor::Falcon(mldsa::Descriptor {
+                version: falcon::VERSION,
+                algorithm: falcon::FIXED_ALGORITHM_512,
+                initial_commitment,
+            }))
+        }
+        ConsensusKeyProfile::RotatingFalcon1024 => {
+            Some(RegistrationDescriptor::Falcon(mldsa::Descriptor {
+                version: falcon::VERSION,
+                algorithm: falcon::ALGORITHM_1024,
+                initial_commitment,
+            }))
+        }
+        ConsensusKeyProfile::FixedFalcon1024 => {
+            Some(RegistrationDescriptor::Falcon(mldsa::Descriptor {
+                version: falcon::VERSION,
+                algorithm: falcon::FIXED_ALGORITHM_1024,
+                initial_commitment,
+            }))
+        }
+        ConsensusKeyProfile::ClassicalEd25519 => None,
+    }
+}
+
+/// Extract the [`ConsensusKeyProfile`] represented by an existing [`RegistrationDescriptor`].
+pub fn descriptor_profile(descriptor: &RegistrationDescriptor) -> Option<ConsensusKeyProfile> {
+    match descriptor {
+        RegistrationDescriptor::Classical(d) if d.version == subtensor_hashed::VERSION => {
+            match d.scheme {
+                HashedV1Scheme::Sr25519 => Some(ConsensusKeyProfile::RotatingSr25519),
+                HashedV1Scheme::Ed25519 => Some(ConsensusKeyProfile::RotatingEd25519),
+            }
+        }
+        RegistrationDescriptor::MlDsa65(d) if d.version == mldsa::VERSION => match d.algorithm {
+            mldsa::ALGORITHM => Some(ConsensusKeyProfile::RotatingMlDsa65),
+            mldsa::FIXED_ALGORITHM => Some(ConsensusKeyProfile::FixedMlDsa65),
+            _ => None,
+        },
+        RegistrationDescriptor::Falcon(d) if d.version == falcon::VERSION => match d.algorithm {
+            falcon::ALGORITHM_512 => Some(ConsensusKeyProfile::RotatingFalcon512),
+            falcon::FIXED_ALGORITHM_512 => Some(ConsensusKeyProfile::FixedFalcon512),
+            falcon::ALGORITHM_1024 => Some(ConsensusKeyProfile::RotatingFalcon1024),
+            falcon::FIXED_ALGORITHM_1024 => Some(ConsensusKeyProfile::FixedFalcon1024),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Extract the initial [`KeyCommitment`] from an existing [`RegistrationDescriptor`].
+pub fn descriptor_initial_commitment(descriptor: &RegistrationDescriptor) -> KeyCommitment {
+    match descriptor {
+        RegistrationDescriptor::Classical(d) => {
+            v1_commitment_to_key_commitment(d.initial_commitment)
+        }
+        RegistrationDescriptor::MlDsa65(d) | RegistrationDescriptor::Falcon(d) => {
+            d.initial_commitment
+        }
+    }
+}
+
+/// Compute the permanent 32-byte wallet/authority ID using the **exact** existing
+/// `subtensor-hashed` `account_id` function (bit-for-bit identical to `btcli` / `bittensor-core`).
+pub fn descriptor_account_id(descriptor: &RegistrationDescriptor) -> AuthorityIdHash {
+    match descriptor {
+        RegistrationDescriptor::Classical(d) => subtensor_hashed::account_id(d),
+        RegistrationDescriptor::MlDsa65(d) => mldsa::account_id(d),
+        RegistrationDescriptor::Falcon(d) => falcon::account_id(d),
+    }
+}
+
+/// Encode the raw 34-byte (v1) or 66-byte (v2) wallet descriptor bytes matching `bittensor-core`'s
+/// `Keypair::hashed_descriptor`.
+pub fn descriptor_raw_bytes(descriptor: &RegistrationDescriptor) -> Vec<u8> {
+    match descriptor {
+        RegistrationDescriptor::Classical(d) => d.encode(),
+        RegistrationDescriptor::MlDsa65(d) | RegistrationDescriptor::Falcon(d) => d.encode(),
+    }
+}
+
+/// True iff `descriptor` is a valid existing `subtensor-hashed` descriptor (and satisfies
+/// `rejects_legacy_public_keys` when it is a stateless fixed quantum profile).
+pub fn descriptor_is_valid(descriptor: &RegistrationDescriptor) -> bool {
+    let Some(profile) = descriptor_profile(descriptor) else {
+        return false;
+    };
+    let supported = match descriptor {
+        RegistrationDescriptor::Classical(d) => d.is_supported(),
+        RegistrationDescriptor::MlDsa65(d) => {
+            d.is_supported() && mldsa::is_account_profile(d.algorithm)
+        }
+        RegistrationDescriptor::Falcon(d) => {
+            d.is_supported() && falcon::is_account_profile(d.algorithm)
+        }
+    };
+    if !supported {
+        return false;
+    }
+    if profile.is_fixed_quantum() {
+        rejects_legacy_public_keys(&descriptor_account_id(descriptor))
+    } else {
+        true
+    }
+}
+
+/// True iff `descriptor` is a valid stateless fixed quantum wallet descriptor.
+pub fn descriptor_is_valid_stateless(descriptor: &RegistrationDescriptor) -> bool {
+    descriptor_is_valid(descriptor)
+        && descriptor_profile(descriptor).is_some_and(|p| p.is_fixed_quantum())
+}
+
+/// True iff `descriptor`'s 32-byte account ID is off-curve (`rejects_legacy_public_keys`).
+pub fn descriptor_is_off_curve(descriptor: &RegistrationDescriptor) -> bool {
+    rejects_legacy_public_keys(&descriptor_account_id(descriptor))
+}
+
+/// On-chain consensus state record for a registered rotating or controller-rotated authority,
+/// backed directly by the wallet's existing [`RegistrationDescriptor`].
 #[derive(
     Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
 pub struct AuthorityRecord {
     pub authority_id: AuthorityIdHash,
-    pub descriptor: ConsensusDescriptor,
+    pub descriptor: RegistrationDescriptor,
     pub generation: u64,
     pub current_commitment: KeyCommitment,
-    /// Active public key when publicly disclosed on-chain (always `Some` for registered fixed PQ
-    /// profiles and registered GRANDPA authorities; `None` for unrevealed rotating Aura
-    /// generations).
+    /// Active public key when publicly disclosed on-chain (`Some` for registered GRANDPA
+    /// authorities after first advance and controller-rotated fixed PQ authorities; `None` for
+    /// unrevealed rotating Aura generations or gen-0 `HashedAccounts`-resolved GRANDPA wallets).
     pub active_public_key: Option<ConsensusPublicKey>,
     /// Next-generation commitment staged on-chain for rotating GRANDPA authorities.
     pub next_commitment: Option<KeyCommitment>,
+}
+
+impl AuthorityRecord {
+    /// Construct a generation-0 consensus record directly from an existing `pallet-hashed-accounts`
+    /// wallet [`RegistrationDescriptor`] (so on-curve rotating wallets registered in
+    /// `HashedAccounts` work in Aura and GRANDPA with independent generation counters and zero
+    /// separate consensus registration).
+    pub fn from_wallet_descriptor(descriptor: RegistrationDescriptor) -> Option<Self> {
+        if !descriptor_is_valid(&descriptor) {
+            return None;
+        }
+        let authority_id = descriptor_account_id(&descriptor);
+        let current_commitment = descriptor_initial_commitment(&descriptor);
+        Some(Self {
+            authority_id,
+            descriptor,
+            generation: 0,
+            current_commitment,
+            active_public_key: None,
+            next_commitment: None,
+        })
+    }
 }
 
 /// Resolved runtime view of an Aura authority slot inside `Aura::Authorities`.
@@ -387,11 +572,13 @@ pub enum AuraAuthorityEntry {
     /// Legacy unregistered on-curve classical Sr25519 authority.
     #[codec(index = 0)]
     ClassicalSr25519 { authority_id: AuthorityIdHash },
-    /// Unregistered off-curve authority (`rejects_legacy_public_keys` holds): either a stateless
-    /// fixed quantum key or a rotating key awaiting first-block generation-0 auto-registration.
+    /// Unregistered off-curve authority (`rejects_legacy_public_keys` holds): either an existing
+    /// stateless fixed quantum wallet or an off-curve rotating wallet awaiting first-block
+    /// generation-0 auto-registration.
     #[codec(index = 1)]
     UnregisteredOffCurve { authority_id: AuthorityIdHash },
-    /// Registered rotating (or controller-rotated fixed PQ) authority with on-chain state.
+    /// Registered rotating (or `HashedAccounts`-registered on-curve rotating / controller-rotated
+    /// fixed PQ) authority with on-chain state.
     #[codec(index = 2)]
     Registered(AuthorityRecord),
 }
@@ -426,11 +613,13 @@ pub enum GrandpaAuthorityEntry {
     /// Legacy unregistered on-curve classical Ed25519 authority (`authority_id` is the 32-B PK).
     #[codec(index = 0)]
     ClassicalEd25519 { authority_id: AuthorityIdHash },
-    /// Unregistered off-curve authority (`rejects_legacy_public_keys` holds): either a stateless
-    /// fixed quantum key or a generation-0 rotating key before its first key-generation advance.
+    /// Unregistered off-curve authority (`rejects_legacy_public_keys` holds): either an existing
+    /// stateless fixed quantum wallet or a generation-0 off-curve rotating wallet before its first
+    /// key-generation advance.
     #[codec(index = 1)]
     UnregisteredOffCurve { authority_id: AuthorityIdHash },
-    /// Registered rotating (or controller-rotated fixed PQ) authority with on-chain state.
+    /// Registered rotating (or `HashedAccounts`-registered on-curve rotating / controller-rotated
+    /// fixed PQ) authority with on-chain state.
     #[codec(index = 2)]
     Registered(AuthorityRecord),
 }
@@ -469,7 +658,7 @@ impl GrandpaAuthorityEntry {
                 (
                     2u8,
                     rec.authority_id,
-                    rec.descriptor.profile,
+                    rec.descriptor,
                     rec.generation,
                     rec.current_commitment,
                     weight,
@@ -493,11 +682,11 @@ pub struct PqAuraPreDigest {
     pub profile: ConsensusKeyProfile,
     pub generation: u64,
     /// Present ONLY on the generation-0 first block of an unregistered rotating Aura authority so
-    /// Wasm `on_initialize` can verify `ConsensusDescriptor::authority_id() == authority_id` and
+    /// Wasm `on_initialize` can verify `descriptor_account_id(...) == authority_id` and
     /// materialize `AuraRecords[authority_id]` atomically at generation 1; `None` on all other
     /// blocks.
     pub initial_commitment: Option<KeyCommitment>,
-    /// Present (nonzero, != current commitment) for rotating Aura profiles; `None` for fixed.
+    /// Present (valid, nonzero, != current commitment) for rotating Aura profiles; `None` for fixed.
     pub next_commitment: Option<KeyCommitment>,
 }
 
@@ -513,12 +702,13 @@ pub struct PqAuraSeal {
     /// and for unregistered stateless fixed quantum profiles (binds PK to off-curve `authority_id`).
     /// `None` for pre-registered fixed quantum profiles (uses on-chain `active_public_key`).
     pub revealed_public_key: Option<ConsensusPublicKey>,
-    /// Present for rotating profiles (nonzero, != current commitment); `None` for fixed profiles.
+    /// Present for rotating profiles (valid, nonzero, != current commitment); `None` for fixed.
     pub next_commitment: Option<KeyCommitment>,
     pub signature: ConsensusSignature,
 }
 
-/// Proof of possession proving the caller controls the secret key for a consensus public key.
+/// Proof of possession proving the caller controls the secret key for a wallet public key used in
+/// consensus.
 #[derive(
     Clone,
     Debug,
@@ -607,8 +797,8 @@ pub struct PqGrandpaVote<Hash, Number> {
     pub target_number: Number,
 }
 
-/// Signed unified GRANDPA vote supporting classical Ed25519, stateless fixed PQ, and registered
-/// rotating/PQ authorities in the same round.
+/// Signed unified GRANDPA vote supporting classical Ed25519, stateless fixed PQ, and rotating
+/// wallet authorities in the same round.
 #[derive(
     Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
@@ -617,8 +807,9 @@ pub struct SignedPqGrandpaVote<Hash, Number> {
     pub authority_id: AuthorityIdHash,
     pub profile: ConsensusKeyProfile,
     pub generation: u64,
-    /// `Some(pk)` ONLY for unregistered stateless fixed quantum authorities; `None` for
-    /// `ClassicalEd25519` (where `authority_id` IS the 32-B Ed25519 PK) and registered records.
+    /// `Some(pk)` for unregistered off-curve authorities and gen-0 `HashedAccounts`-resolved
+    /// on-curve rotating authorities (where `active_public_key` is not yet stored on-chain);
+    /// `None` for `ClassicalEd25519` and `Registered` records with `active_public_key: Some(_)`.
     pub revealed_public_key: Option<ConsensusPublicKey>,
     pub signature: ConsensusSignature,
 }
@@ -641,30 +832,52 @@ pub struct PqGrandpaEquivocationProof<Hash, Number> {
     pub second_signature: ConsensusSignature,
 }
 
-/// Compute the canonical 64-byte SHAKE256 commitment for a consensus public key.
+/// Compute the **exact existing** `subtensor-hashed` wallet commitment for `(profile, public_key)`.
+///
+/// - Profiles `1` / `3`: exact 32-byte `subtensor_hashed::key_commitment` placed in `out[..32]`.
+/// - Profiles `4` / `5`: exact 64-byte `subtensor_hashed::mldsa::commitment`.
+/// - Profiles `6` / `7` / `8` / `9`: exact 64-byte `subtensor_hashed::falcon::commitment`.
 pub fn key_commitment(
-    role: ConsensusRole,
     profile: ConsensusKeyProfile,
     public_key: &[u8],
 ) -> Result<KeyCommitment, &'static str> {
     if profile.is_classical() {
-        return Err("Classical Ed25519 does not use hashed consensus commitments");
+        return Err("Classical Ed25519 does not use hashed commitments");
     }
     if public_key.len() != profile.public_key_len() {
-        return Err("Invalid consensus public key length for profile");
+        return Err("Invalid public key length for profile");
     }
-    Ok(mldsa::shake256_64(&[
-        KEY_COMMITMENT_DOMAIN,
-        &[CONSENSUS_KEY_VERSION, role.as_u8(), profile.as_u8()],
-        public_key,
-    ]))
-}
-
-/// Compute the permanent 32-byte `AuthorityIdHash` from an immutable descriptor.
-pub fn authority_id(descriptor: &ConsensusDescriptor) -> AuthorityIdHash {
-    let mut bytes = AUTHORITY_ID_DOMAIN.to_vec();
-    descriptor.encode_to(&mut bytes);
-    sp_core::hashing::blake2_256(&bytes)
+    match profile {
+        ConsensusKeyProfile::RotatingSr25519 => {
+            let pk = <[u8; 32]>::try_from(public_key).map_err(|_| "Invalid Sr25519 public key")?;
+            Ok(v1_commitment_to_key_commitment(
+                subtensor_hashed::key_commitment(HashedV1Scheme::Sr25519, &pk),
+            ))
+        }
+        ConsensusKeyProfile::RotatingEd25519 => {
+            let pk = <[u8; 32]>::try_from(public_key).map_err(|_| "Invalid Ed25519 public key")?;
+            Ok(v1_commitment_to_key_commitment(
+                subtensor_hashed::key_commitment(HashedV1Scheme::Ed25519, &pk),
+            ))
+        }
+        ConsensusKeyProfile::RotatingMlDsa65 | ConsensusKeyProfile::FixedMlDsa65 => {
+            let pk = <&mldsa::PublicKeyBytes>::try_from(public_key)
+                .map_err(|_| "Invalid ML-DSA-65 public key")?;
+            Ok(mldsa::commitment(pk))
+        }
+        ConsensusKeyProfile::RotatingFalcon512
+        | ConsensusKeyProfile::FixedFalcon512
+        | ConsensusKeyProfile::RotatingFalcon1024
+        | ConsensusKeyProfile::FixedFalcon1024 => {
+            let falcon_profile = profile
+                .falcon_profile()
+                .ok_or("Invalid Falcon wallet profile")?;
+            falcon::commitment(falcon_profile, public_key)
+        }
+        ConsensusKeyProfile::ClassicalEd25519 => {
+            Err("Classical Ed25519 does not use hashed commitments")
+        }
+    }
 }
 
 /// Compute a canonical 32-byte BLAKE2b-256 Merkle root over a unified GRANDPA authority set.
@@ -734,7 +947,7 @@ pub fn aura_seal_message(
 ) -> Vec<u8> {
     let mut msg = AURA_SEAL_DOMAIN.to_vec();
     (
-        CONSENSUS_KEY_VERSION,
+        CONSENSUS_TRANSCRIPT_VERSION,
         pre_hash,
         slot,
         authority_id,
@@ -757,7 +970,7 @@ pub fn grandpa_vote_message<Hash: Encode, Number: Encode>(
 ) -> Vec<u8> {
     let mut msg = GRANDPA_VOTE_DOMAIN.to_vec();
     (
-        CONSENSUS_KEY_VERSION,
+        CONSENSUS_TRANSCRIPT_VERSION,
         vote,
         round,
         set_id,
@@ -769,7 +982,7 @@ pub fn grandpa_vote_message<Hash: Encode, Number: Encode>(
     msg
 }
 
-/// Domain-separated 32-byte digest signed by classical Sr25519/Ed25519 consensus keys.
+/// Domain-separated 32-byte digest signed by classical Sr25519/Ed25519 keys in consensus.
 pub fn classical_domain_digest(context: &[u8], message: &[u8]) -> [u8; 32] {
     let mut buf = Vec::with_capacity(
         context
@@ -792,7 +1005,7 @@ pub fn pop_message(
 ) -> Vec<u8> {
     let mut msg = POP_DOMAIN.to_vec();
     (
-        CONSENSUS_KEY_VERSION,
+        CONSENSUS_TRANSCRIPT_VERSION,
         authority_id,
         role,
         profile,
@@ -874,10 +1087,9 @@ pub fn verify_aura_seal(
     slot: u64,
     seal: &PqAuraSeal,
 ) -> bool {
-    if !record.descriptor.is_valid()
-        || record.descriptor.role != ConsensusRole::Aura
+    if !descriptor_is_valid(&record.descriptor)
+        || descriptor_profile(&record.descriptor) != Some(seal.profile)
         || seal.authority_id != record.authority_id
-        || seal.profile != record.descriptor.profile
         || seal.generation != record.generation
     {
         return false;
@@ -890,15 +1102,13 @@ pub fn verify_aura_seal(
         let Some(next) = seal.next_commitment else {
             return false;
         };
-        if next == [0u8; COMMITMENT_LEN] || next == record.current_commitment {
+        if !is_valid_commitment(seal.profile, &next) || next == record.current_commitment {
             return false;
         }
         if record.generation == u64::MAX {
             return false;
         }
-        let Ok(computed_commitment) =
-            key_commitment(ConsensusRole::Aura, seal.profile, revealed.as_slice())
-        else {
+        let Ok(computed_commitment) = key_commitment(seal.profile, revealed.as_slice()) else {
             return false;
         };
         if computed_commitment != record.current_commitment {
@@ -935,12 +1145,7 @@ pub fn verify_aura_seal(
     )
 }
 
-/// Verify a `PQAU` Aura block seal against any resolved [`AuraAuthorityEntry`]:
-/// - `ClassicalSr25519`: always rejected (classical slots must use classical `AURA` seals).
-/// - `UnregisteredOffCurve`: verifies off-curve `authority_id` binding + `revealed_public_key` +
-///   signature for both stateless fixed PQ profiles (`next_commitment = None`) and generation-0
-///   auto-registering rotating profiles (`next_commitment = Some(comm_1)`).
-/// - `Registered`: delegates to [`verify_aura_seal`].
+/// Verify a `PQAU` Aura block seal against any resolved [`AuraAuthorityEntry`].
 #[cfg(feature = "verify")]
 pub fn verify_aura_seal_entry(
     entry: &AuraAuthorityEntry,
@@ -964,28 +1169,23 @@ pub fn verify_aura_seal_entry(
             if !validate_public_key(seal.profile, revealed_pk.as_slice()) {
                 return false;
             }
-            let Ok(comm) =
-                key_commitment(ConsensusRole::Aura, seal.profile, revealed_pk.as_slice())
-            else {
+            let Ok(comm) = key_commitment(seal.profile, revealed_pk.as_slice()) else {
                 return false;
             };
             if seal.profile.is_rotating() {
                 let Some(next) = seal.next_commitment else {
                     return false;
                 };
-                if next == [0u8; COMMITMENT_LEN] || next == comm {
+                if !is_valid_commitment(seal.profile, &next) || next == comm {
                     return false;
                 }
             } else if seal.next_commitment.is_some() {
                 return false;
             }
-            let desc = ConsensusDescriptor {
-                version: CONSENSUS_KEY_VERSION,
-                role: ConsensusRole::Aura,
-                profile: seal.profile,
-                initial_commitment: comm,
+            let Some(desc) = registration_descriptor_from_parts(seal.profile, comm) else {
+                return false;
             };
-            if !desc.is_valid() || desc.authority_id() != *authority_id {
+            if !descriptor_is_valid(&desc) || descriptor_account_id(&desc) != *authority_id {
                 return false;
             }
             let msg = aura_seal_message(
@@ -1056,20 +1256,13 @@ pub fn verify_grandpa_vote_entry<Hash: Encode, Number: Encode>(
             if !validate_public_key(signed.profile, revealed_pk.as_slice()) {
                 return false;
             }
-            let Ok(comm) = key_commitment(
-                ConsensusRole::Grandpa,
-                signed.profile,
-                revealed_pk.as_slice(),
-            ) else {
+            let Ok(comm) = key_commitment(signed.profile, revealed_pk.as_slice()) else {
                 return false;
             };
-            let desc = ConsensusDescriptor {
-                version: CONSENSUS_KEY_VERSION,
-                role: ConsensusRole::Grandpa,
-                profile: signed.profile,
-                initial_commitment: comm,
+            let Some(desc) = registration_descriptor_from_parts(signed.profile, comm) else {
+                return false;
             };
-            if !desc.is_valid() || desc.authority_id() != *authority_id {
+            if !descriptor_is_valid(&desc) || descriptor_account_id(&desc) != *authority_id {
                 return false;
             }
             let msg = grandpa_vote_message(
@@ -1089,17 +1282,35 @@ pub fn verify_grandpa_vote_entry<Hash: Encode, Number: Encode>(
             )
         }
         GrandpaAuthorityEntry::Registered(record) => {
-            if !record.descriptor.is_valid()
-                || record.descriptor.role != ConsensusRole::Grandpa
+            if !descriptor_is_valid(&record.descriptor)
+                || descriptor_profile(&record.descriptor) != Some(signed.profile)
                 || signed.authority_id != record.authority_id
-                || signed.profile != record.descriptor.profile
                 || signed.generation != record.generation
-                || signed.revealed_public_key.is_some()
             {
                 return false;
             }
-            let Some(ref pk) = record.active_public_key else {
-                return false;
+            let pk_bytes: &[u8] = if let Some(ref active) = record.active_public_key {
+                if signed.revealed_public_key.is_some() {
+                    return false;
+                }
+                active.as_slice()
+            } else {
+                // Gen-0 rotating wallet resolved directly from `pallet-hashed-accounts` (including
+                // on-curve rotating wallets) before its first `advance_grandpa_key_generation`:
+                // verify `revealed_public_key` against the registered commitment.
+                let Some(ref revealed_pk) = signed.revealed_public_key else {
+                    return false;
+                };
+                if !validate_public_key(signed.profile, revealed_pk.as_slice()) {
+                    return false;
+                }
+                let Ok(comm) = key_commitment(signed.profile, revealed_pk.as_slice()) else {
+                    return false;
+                };
+                if comm != record.current_commitment {
+                    return false;
+                }
+                revealed_pk.as_slice()
             };
             let msg = grandpa_vote_message(
                 &signed.vote,
@@ -1111,7 +1322,7 @@ pub fn verify_grandpa_vote_entry<Hash: Encode, Number: Encode>(
             );
             verify_raw_signature(
                 signed.profile,
-                pk.as_slice(),
+                pk_bytes,
                 &msg,
                 GRANDPA_VOTE_CONTEXT,
                 signed.signature.as_slice(),
@@ -1121,22 +1332,22 @@ pub fn verify_grandpa_vote_entry<Hash: Encode, Number: Encode>(
 }
 
 /// Verify a Proof of Possession signature.
+///
+/// Works for both off-curve and `HashedAccounts`-registered on-curve existing rotating wallets;
+/// callers enforce off-curve invariants whenever an authority is unregistered or stateless fixed.
 #[cfg(feature = "verify")]
 pub fn verify_pop(pop: &ProofOfPossession) -> bool {
-    if pop.profile.is_classical()
-        || !validate_public_key(pop.profile, pop.public_key.as_slice())
-        || !rejects_legacy_public_keys(&pop.authority_id)
-    {
+    if pop.profile.is_classical() || !validate_public_key(pop.profile, pop.public_key.as_slice()) {
         return false;
     }
     if pop.profile.is_rotating() {
         let Some(next) = pop.next_commitment else {
             return false;
         };
-        let Ok(cur) = key_commitment(pop.role, pop.profile, pop.public_key.as_slice()) else {
+        let Ok(cur) = key_commitment(pop.profile, pop.public_key.as_slice()) else {
             return false;
         };
-        if next == [0u8; COMMITMENT_LEN] || next == cur {
+        if !is_valid_commitment(pop.profile, &next) || next == cur {
             return false;
         }
     } else if pop.generation != 0 || pop.next_commitment.is_some() {
@@ -1197,107 +1408,151 @@ pub fn verify_grandpa_equivocation_entry<Hash: Encode + PartialEq, Number: Encod
         && verify_grandpa_vote_entry(entry, proof.round, proof.set_id, &second)
 }
 
-/// Native/std key derivation and signing helpers (never compiled into Wasm runtime).
+/// Native/std key derivation and signing helpers (never compiled into Wasm runtime), matching
+/// `sdk/bittensor-core` wallet derivation bit-for-bit across all 8 non-classical wallet types.
 #[cfg(feature = "signing")]
 pub mod signing {
     use super::*;
     use hkdf::Hkdf;
-    use sha2::Sha512;
+    use sha2::{Sha256, Sha512};
     use sp_core::crypto::Pair as _;
     use zeroize::Zeroizing;
 
-    /// Expand a 32-byte seed for `(master_seed, role, profile, base_index, generation)` via
-    /// HKDF-SHA512. Strictly domain-separated from wallet `ROLE_TRANSACTION = 0`.
-    pub fn derive_indexed_generation_seed(
+    /// Expand a 32-byte key seed using the **exact** HKDF parameters of `sdk/bittensor-core`:
+    /// - v1 hashed (`RotatingSr25519` / `RotatingEd25519`):
+    ///   `HKDF-SHA256(salt = "bittensor/hashed/v1/derive", master)` info `(1u8, Scheme, index)`.
+    /// - v2 ML-DSA (`RotatingMlDsa65` / `FixedMlDsa65`):
+    ///   `HKDF-SHA512(salt = "bittensor/ms/v2/derive", master)` info `(2u8, profile, 0u8, index)`.
+    /// - v2 Falcon (`6, 7, 8, 9`):
+    ///   `HKDF-SHA512(salt = "bittensor/falcon/v1/derive", master)` info `(2u8, profile, 0u8, index)`.
+    pub fn derive_wallet_seed(
         master_seed: &[u8; 32],
-        role: ConsensusRole,
         profile: ConsensusKeyProfile,
-        base_index: u64,
-        generation: u64,
+        index: u64,
     ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-        if profile.is_classical() {
-            return Err("Classical Ed25519 does not use HKDF consensus derivation");
-        }
-        let hk = Hkdf::<Sha512>::new(Some(KEY_DERIVATION_SALT), master_seed);
-        let mut info = Vec::with_capacity(19);
-        info.push(CONSENSUS_KEY_VERSION);
-        info.push(role.as_u8());
-        info.push(profile.as_u8());
-        info.extend_from_slice(&base_index.to_le_bytes());
-        info.extend_from_slice(&generation.to_le_bytes());
         let mut out = Zeroizing::new([0u8; 32]);
-        hk.expand(&info, &mut *out)
-            .map_err(|_| "HKDF expansion failed for consensus key")?;
+        match profile {
+            ConsensusKeyProfile::RotatingSr25519 => {
+                let kdf = Hkdf::<Sha256>::new(Some(HASHED_V1_DERIVATION_SALT), master_seed);
+                let info = (subtensor_hashed::VERSION, HashedV1Scheme::Sr25519, index).encode();
+                kdf.expand(&info, out.as_mut())
+                    .map_err(|_| "HKDF expansion failed for hashed Sr25519 wallet")?;
+            }
+            ConsensusKeyProfile::RotatingEd25519 => {
+                let kdf = Hkdf::<Sha256>::new(Some(HASHED_V1_DERIVATION_SALT), master_seed);
+                let info = (subtensor_hashed::VERSION, HashedV1Scheme::Ed25519, index).encode();
+                kdf.expand(&info, out.as_mut())
+                    .map_err(|_| "HKDF expansion failed for hashed Ed25519 wallet")?;
+            }
+            ConsensusKeyProfile::RotatingMlDsa65 | ConsensusKeyProfile::FixedMlDsa65 => {
+                let kdf = Hkdf::<Sha512>::new(Some(MLDSA_V2_DERIVATION_SALT), master_seed);
+                let info = (
+                    mldsa::VERSION,
+                    profile.as_u8(),
+                    WALLET_ROLE_TRANSACTION,
+                    index,
+                )
+                    .encode();
+                kdf.expand(&info, out.as_mut())
+                    .map_err(|_| "HKDF expansion failed for ML-DSA-65 wallet")?;
+            }
+            ConsensusKeyProfile::RotatingFalcon512
+            | ConsensusKeyProfile::FixedFalcon512
+            | ConsensusKeyProfile::RotatingFalcon1024
+            | ConsensusKeyProfile::FixedFalcon1024 => {
+                let kdf = Hkdf::<Sha512>::new(Some(FALCON_V1_DERIVATION_SALT), master_seed);
+                let info = (
+                    falcon::VERSION,
+                    profile.as_u8(),
+                    WALLET_ROLE_TRANSACTION,
+                    index,
+                )
+                    .encode();
+                kdf.expand(&info, out.as_mut())
+                    .map_err(|_| "HKDF expansion failed for Falcon wallet")?;
+            }
+            ConsensusKeyProfile::ClassicalEd25519 => {
+                return Err("Classical Ed25519 does not use HKDF wallet derivation");
+            }
+        }
         Ok(out)
     }
 
-    /// Deterministically resolve the lowest `base_index < OFF_CURVE_SEARCH_LIMIT` whose
-    /// generation-0 [`ConsensusDescriptor::authority_id`] satisfies [`rejects_legacy_public_keys`].
-    pub fn resolve_off_curve_identity(
+    /// Resolve the exact existing Bittensor wallet identity `(transaction_index, descriptor, pk0)`
+    /// from `(master_seed, profile)`, bit-for-bit identical to `bittensor_core::Keypair::from_seed`:
+    /// - Fixed quantum (`5, 7, 9`): bounded search `0..256` for off-curve `account_id`.
+    /// - Rotating (`1, 3, 4, 6, 8`): direct generation `0` (`transaction_index = 0`).
+    pub fn resolve_wallet_identity(
         master_seed: &[u8; 32],
-        role: ConsensusRole,
         profile: ConsensusKeyProfile,
-    ) -> Result<(u64, ConsensusDescriptor, ConsensusPublicKey), &'static str> {
+    ) -> Result<(u64, RegistrationDescriptor, ConsensusPublicKey), &'static str> {
         if profile.is_classical() {
-            return Err("Classical Ed25519 cannot derive a hashed consensus identity");
+            return Err("Classical Ed25519 does not use a RegistrationDescriptor");
         }
-        for base_index in 0..OFF_CURVE_SEARCH_LIMIT {
-            let gen0_seed =
-                derive_indexed_generation_seed(master_seed, role, profile, base_index, 0)?;
-            let pk0 = public_key_from_generation_seed(profile, &gen0_seed)?;
-            let initial_commitment = key_commitment(role, profile, pk0.as_slice())?;
-            let descriptor = ConsensusDescriptor {
-                version: CONSENSUS_KEY_VERSION,
-                role,
-                profile,
-                initial_commitment,
-            };
-            if rejects_legacy_public_keys(&descriptor.authority_id()) {
-                return Ok((base_index, descriptor, pk0));
+        if profile.is_fixed_quantum() {
+            for index in 0..STATELESS_KEY_SEARCH_LIMIT {
+                let seed = derive_wallet_seed(master_seed, profile, index)?;
+                let pk0 = public_key_from_generation_seed(profile, &seed)?;
+                let initial_commitment = key_commitment(profile, pk0.as_slice())?;
+                let Some(desc) = registration_descriptor_from_parts(profile, initial_commitment)
+                else {
+                    continue;
+                };
+                if descriptor_is_valid_stateless(&desc) {
+                    return Ok((index, desc, pk0));
+                }
             }
+            return Err("Stateless post-quantum wallet derivation exhausted bounded key search");
         }
-        Err("Failed to find off-curve consensus authority ID within search bound")
+
+        let seed0 = derive_wallet_seed(master_seed, profile, 0)?;
+        let pk0 = public_key_from_generation_seed(profile, &seed0)?;
+        let initial_commitment = key_commitment(profile, pk0.as_slice())?;
+        let desc = registration_descriptor_from_parts(profile, initial_commitment)
+            .ok_or("Derived invalid initial wallet commitment")?;
+        if !descriptor_is_valid(&desc) {
+            return Err("Derived unsupported wallet descriptor");
+        }
+        Ok((0, desc, pk0))
     }
 
-    /// Deterministically derive the 32-byte generation seed using the resolved off-curve base index.
-    pub fn derive_generation_seed(
+    /// Derive the 32-byte key seed for `(profile, base_index, generation)`.
+    pub fn derive_indexed_generation_seed(
         master_seed: &[u8; 32],
-        role: ConsensusRole,
         profile: ConsensusKeyProfile,
+        base_index: u64,
         generation: u64,
     ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-        if profile.is_fixed_quantum() && generation != 0 {
-            return Err("Fixed quantum consensus profile must use generation 0");
+        if profile.is_fixed_quantum() {
+            if generation != 0 {
+                return Err("Fixed quantum wallet profile must use generation 0");
+            }
+            derive_wallet_seed(master_seed, profile, base_index)
+        } else {
+            derive_wallet_seed(master_seed, profile, generation)
         }
-        let (base_index, _, _) = resolve_off_curve_identity(master_seed, role, profile)?;
-        derive_indexed_generation_seed(master_seed, role, profile, base_index, generation)
     }
 
-    /// Derive the public key bytes for `(master_seed, role, profile, base_index, generation)`.
+    /// Derive the public key bytes for `(master_seed, profile, base_index, generation)`.
     pub fn derive_public_key_with_base(
         master_seed: &[u8; 32],
-        role: ConsensusRole,
         profile: ConsensusKeyProfile,
         base_index: u64,
         generation: u64,
     ) -> Result<ConsensusPublicKey, &'static str> {
-        if profile.is_fixed_quantum() && generation != 0 {
-            return Err("Fixed quantum consensus profile must use generation 0");
-        }
         let gen_seed =
-            derive_indexed_generation_seed(master_seed, role, profile, base_index, generation)?;
+            derive_indexed_generation_seed(master_seed, profile, base_index, generation)?;
         public_key_from_generation_seed(profile, &gen_seed)
     }
 
-    /// Derive the public key bytes for `(master_seed, role, profile, generation)`.
+    /// Derive the public key bytes for `(master_seed, profile, generation)`.
     pub fn derive_public_key(
         master_seed: &[u8; 32],
-        role: ConsensusRole,
         profile: ConsensusKeyProfile,
         generation: u64,
     ) -> Result<ConsensusPublicKey, &'static str> {
-        let gen_seed = derive_generation_seed(master_seed, role, profile, generation)?;
-        public_key_from_generation_seed(profile, &gen_seed)
+        let (base_index, _, _) = resolve_wallet_identity(master_seed, profile)?;
+        derive_public_key_with_base(master_seed, profile, base_index, generation)
     }
 
     /// Derive the public key bytes directly from a 32-byte generation seed.
@@ -1323,29 +1578,26 @@ pub mod signing {
             | ConsensusKeyProfile::FixedFalcon1024 => {
                 let falcon_profile = profile
                     .falcon_profile()
-                    .ok_or("Invalid Falcon consensus profile")?;
+                    .ok_or("Invalid Falcon wallet profile")?;
                 falcon::public_key_from_seed(falcon_profile, gen_seed)?
             }
         };
-        ConsensusPublicKey::try_from(raw)
-            .map_err(|_| "Derived consensus public key exceeds protocol bound")
+        ConsensusPublicKey::try_from(raw).map_err(|_| "Derived public key exceeds protocol bound")
     }
 
-    /// Build the immutable off-curve [`ConsensusDescriptor`] for `(master_seed, role, profile)`.
+    /// Build the exact existing wallet [`RegistrationDescriptor`] for `(master_seed, profile)`.
     pub fn derive_descriptor(
         master_seed: &[u8; 32],
-        role: ConsensusRole,
         profile: ConsensusKeyProfile,
-    ) -> Result<ConsensusDescriptor, &'static str> {
-        let (_, descriptor, _) = resolve_off_curve_identity(master_seed, role, profile)?;
+    ) -> Result<RegistrationDescriptor, &'static str> {
+        let (_, descriptor, _) = resolve_wallet_identity(master_seed, profile)?;
         Ok(descriptor)
     }
 
-    /// Sign a raw consensus message with the derived generation key using a known `base_index`.
+    /// Sign a raw consensus message with the wallet's generation key using a cached `base_index`.
     #[allow(clippy::too_many_arguments)]
     pub fn sign_raw_message_with_base(
         master_seed: &[u8; 32],
-        role: ConsensusRole,
         profile: ConsensusKeyProfile,
         base_index: u64,
         generation: u64,
@@ -1354,7 +1606,7 @@ pub mod signing {
         randomness: &[u8; 32],
     ) -> Result<ConsensusSignature, &'static str> {
         let gen_seed =
-            derive_indexed_generation_seed(master_seed, role, profile, base_index, generation)?;
+            derive_indexed_generation_seed(master_seed, profile, base_index, generation)?;
         let raw: Vec<u8> = match profile {
             ConsensusKeyProfile::RotatingSr25519 => {
                 let pair = sp_core::sr25519::Pair::from_seed(&gen_seed);
@@ -1375,27 +1627,25 @@ pub mod signing {
             | ConsensusKeyProfile::FixedFalcon1024 => {
                 let falcon_profile = profile
                     .falcon_profile()
-                    .ok_or("Invalid Falcon consensus profile")?;
+                    .ok_or("Invalid Falcon wallet profile")?;
                 falcon::sign_message(falcon_profile, &gen_seed, message, context, randomness)?
             }
         };
         ConsensusSignature::try_from(raw).map_err(|_| "Consensus signature exceeds protocol bound")
     }
 
-    /// Sign a raw consensus message with the derived generation key.
+    /// Sign a raw consensus message with the wallet's derived generation key.
     pub fn sign_raw_message(
         master_seed: &[u8; 32],
-        role: ConsensusRole,
         profile: ConsensusKeyProfile,
         generation: u64,
         message: &[u8],
         context: &[u8],
         randomness: &[u8; 32],
     ) -> Result<ConsensusSignature, &'static str> {
-        let (base_index, _, _) = resolve_off_curve_identity(master_seed, role, profile)?;
+        let (base_index, _, _) = resolve_wallet_identity(master_seed, profile)?;
         sign_raw_message_with_base(
             master_seed,
-            role,
             profile,
             base_index,
             generation,
@@ -1406,9 +1656,6 @@ pub mod signing {
     }
 
     /// Build the matching [`PqAuraPreDigest`] for a block authored at `(slot, generation)`.
-    ///
-    /// Pass `include_initial_commitment = true` on the generation-0 first block of an unregistered
-    /// rotating Aura authority so Wasm `on_initialize` can auto-register its `AuthorityRecord`.
     #[allow(clippy::too_many_arguments)]
     pub fn build_aura_pre_digest_with_base(
         master_seed: &[u8; 32],
@@ -1424,18 +1671,8 @@ pub mod signing {
         }
         let initial_commitment =
             if include_initial_commitment && profile.is_rotating() && generation == 0 {
-                let pk0 = derive_public_key_with_base(
-                    master_seed,
-                    ConsensusRole::Aura,
-                    profile,
-                    base_index,
-                    0,
-                )?;
-                Some(key_commitment(
-                    ConsensusRole::Aura,
-                    profile,
-                    pk0.as_slice(),
-                )?)
+                let pk0 = derive_public_key_with_base(master_seed, profile, base_index, 0)?;
+                Some(key_commitment(profile, pk0.as_slice())?)
             } else {
                 None
             };
@@ -1443,18 +1680,8 @@ pub mod signing {
             let next_gen = generation
                 .checked_add(1)
                 .ok_or("Aura key generation overflow")?;
-            let pk_next = derive_public_key_with_base(
-                master_seed,
-                ConsensusRole::Aura,
-                profile,
-                base_index,
-                next_gen,
-            )?;
-            Some(key_commitment(
-                ConsensusRole::Aura,
-                profile,
-                pk_next.as_slice(),
-            )?)
+            let pk_next = derive_public_key_with_base(master_seed, profile, base_index, next_gen)?;
+            Some(key_commitment(profile, pk_next.as_slice())?)
         } else {
             None
         };
@@ -1476,13 +1703,12 @@ pub mod signing {
         slot: u64,
         include_initial_commitment: bool,
     ) -> Result<PqAuraPreDigest, &'static str> {
-        let (base_index, descriptor, _) =
-            resolve_off_curve_identity(master_seed, ConsensusRole::Aura, profile)?;
+        let (base_index, descriptor, _) = resolve_wallet_identity(master_seed, profile)?;
         build_aura_pre_digest_with_base(
             master_seed,
             profile,
             base_index,
-            descriptor.authority_id(),
+            descriptor_account_id(&descriptor),
             generation,
             slot,
             include_initial_commitment,
@@ -1490,9 +1716,6 @@ pub mod signing {
     }
 
     /// Create a complete [`PqAuraSeal`] using a cached `base_index`.
-    ///
-    /// Pass `include_fixed_public_key = true` for unregistered stateless fixed quantum authorities
-    /// and `false` for pre-registered fixed quantum authorities (whose PK is already on-chain).
     #[allow(clippy::too_many_arguments)]
     pub fn sign_aura_seal_with_base(
         master_seed: &[u8; 32],
@@ -1512,30 +1735,12 @@ pub mod signing {
             let next_gen = generation
                 .checked_add(1)
                 .ok_or("Aura key generation overflow")?;
-            let pk_cur = derive_public_key_with_base(
-                master_seed,
-                ConsensusRole::Aura,
-                profile,
-                base_index,
-                generation,
-            )?;
-            let pk_next = derive_public_key_with_base(
-                master_seed,
-                ConsensusRole::Aura,
-                profile,
-                base_index,
-                next_gen,
-            )?;
-            let next_comm = key_commitment(ConsensusRole::Aura, profile, pk_next.as_slice())?;
+            let pk_cur = derive_public_key_with_base(master_seed, profile, base_index, generation)?;
+            let pk_next = derive_public_key_with_base(master_seed, profile, base_index, next_gen)?;
+            let next_comm = key_commitment(profile, pk_next.as_slice())?;
             (Some(pk_cur), Some(next_comm))
         } else if include_fixed_public_key {
-            let pk0 = derive_public_key_with_base(
-                master_seed,
-                ConsensusRole::Aura,
-                profile,
-                base_index,
-                0,
-            )?;
+            let pk0 = derive_public_key_with_base(master_seed, profile, base_index, 0)?;
             (Some(pk0), None)
         } else {
             (None, None)
@@ -1550,7 +1755,6 @@ pub mod signing {
         );
         let signature = sign_raw_message_with_base(
             master_seed,
-            ConsensusRole::Aura,
             profile,
             base_index,
             generation,
@@ -1578,13 +1782,12 @@ pub mod signing {
         include_fixed_public_key: bool,
         randomness: &[u8; 32],
     ) -> Result<PqAuraSeal, &'static str> {
-        let (base_index, descriptor, _) =
-            resolve_off_curve_identity(master_seed, ConsensusRole::Aura, profile)?;
+        let (base_index, descriptor, _) = resolve_wallet_identity(master_seed, profile)?;
         sign_aura_seal_with_base(
             master_seed,
             profile,
             base_index,
-            descriptor.authority_id(),
+            descriptor_account_id(&descriptor),
             generation,
             pre_hash,
             slot,
@@ -1594,9 +1797,6 @@ pub mod signing {
     }
 
     /// Sign a unified GRANDPA vote using a cached `base_index`.
-    ///
-    /// Pass `include_public_key = true` for unregistered off-curve authorities (stateless fixed PQ
-    /// and generation-0 rotating keys) and `false` for registered records.
     #[allow(clippy::too_many_arguments)]
     pub fn sign_grandpa_vote_with_base<Hash: Encode, Number: Encode>(
         master_seed: &[u8; 32],
@@ -1616,7 +1816,6 @@ pub mod signing {
         let revealed_public_key = if include_public_key {
             Some(derive_public_key_with_base(
                 master_seed,
-                ConsensusRole::Grandpa,
                 profile,
                 base_index,
                 generation,
@@ -1627,7 +1826,6 @@ pub mod signing {
         let msg = grandpa_vote_message(&vote, round, set_id, &authority_id, profile, generation);
         let signature = sign_raw_message_with_base(
             master_seed,
-            ConsensusRole::Grandpa,
             profile,
             base_index,
             generation,
@@ -1657,13 +1855,12 @@ pub mod signing {
         include_public_key: bool,
         randomness: &[u8; 32],
     ) -> Result<SignedPqGrandpaVote<Hash, Number>, &'static str> {
-        let (base_index, descriptor, _) =
-            resolve_off_curve_identity(master_seed, ConsensusRole::Grandpa, profile)?;
+        let (base_index, descriptor, _) = resolve_wallet_identity(master_seed, profile)?;
         sign_grandpa_vote_with_base(
             master_seed,
             profile,
             base_index,
-            descriptor.authority_id(),
+            descriptor_account_id(&descriptor),
             generation,
             vote,
             round,
@@ -1716,15 +1913,13 @@ pub mod signing {
         if profile.is_fixed_quantum() && generation != 0 {
             return Err("Fixed profile PoP must use generation 0");
         }
-        let public_key =
-            derive_public_key_with_base(master_seed, role, profile, base_index, generation)?;
+        let public_key = derive_public_key_with_base(master_seed, profile, base_index, generation)?;
         let next_commitment = if profile.is_rotating() {
             let next_gen = generation
                 .checked_add(1)
-                .ok_or("Consensus key generation overflow")?;
-            let pk_next =
-                derive_public_key_with_base(master_seed, role, profile, base_index, next_gen)?;
-            Some(key_commitment(role, profile, pk_next.as_slice())?)
+                .ok_or("Wallet key generation overflow")?;
+            let pk_next = derive_public_key_with_base(master_seed, profile, base_index, next_gen)?;
+            Some(key_commitment(profile, pk_next.as_slice())?)
         } else {
             None
         };
@@ -1738,7 +1933,6 @@ pub mod signing {
         );
         let signature = sign_raw_message_with_base(
             master_seed,
-            role,
             profile,
             base_index,
             generation,
@@ -1757,7 +1951,7 @@ pub mod signing {
         })
     }
 
-    /// Create a [`ProofOfPossession`] for registering or advancing a validator key.
+    /// Create a [`ProofOfPossession`] for advancing or rotating a validator's wallet key.
     pub fn sign_pop(
         master_seed: &[u8; 32],
         role: ConsensusRole,
@@ -1765,23 +1959,45 @@ pub mod signing {
         generation: u64,
         randomness: &[u8; 32],
     ) -> Result<ProofOfPossession, &'static str> {
-        let (base_index, descriptor, _) = resolve_off_curve_identity(master_seed, role, profile)?;
+        let (base_index, descriptor, _) = resolve_wallet_identity(master_seed, profile)?;
         sign_pop_with_base(
             master_seed,
             role,
             profile,
             base_index,
-            descriptor.authority_id(),
+            descriptor_account_id(&descriptor),
             generation,
             randomness,
         )
     }
 
-    /// Derive a deterministic 32-byte master seed from a dev SURI (e.g. `//Alice`).
+    /// Derive a deterministic 32-byte dev master seed from a dev SURI (e.g. `//Alice`).
     pub fn dev_master_seed(suri: &str) -> Zeroizing<[u8; 32]> {
-        let mut buf = b"bittensor/consensus/v1/dev-seed/".to_vec();
+        let mut buf = b"bittensor/dev-wallet-seed/".to_vec();
         buf.extend_from_slice(suri.as_bytes());
         Zeroizing::new(sp_core::hashing::blake2_256(&buf))
+    }
+
+    /// Derive a deterministic 32-byte dev master seed whose existing `resolve_wallet_identity`
+    /// lands strictly off-curve (`rejects_legacy_public_keys == true`) — useful for localnet
+    /// dev specs and tests exercising zero-registration rotating authorities.
+    pub fn dev_off_curve_master_seed(
+        suri: &str,
+        profile: ConsensusKeyProfile,
+    ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+        for attempt in 0..STATELESS_KEY_SEARCH_LIMIT {
+            let mut buf = b"bittensor/dev-wallet-seed/".to_vec();
+            buf.extend_from_slice(suri.as_bytes());
+            if attempt > 0 {
+                buf.extend_from_slice(&attempt.to_le_bytes());
+            }
+            let seed = Zeroizing::new(sp_core::hashing::blake2_256(&buf));
+            let (_, desc, _) = resolve_wallet_identity(&seed, profile)?;
+            if descriptor_is_off_curve(&desc) {
+                return Ok(seed);
+            }
+        }
+        Err("Failed to find deterministic off-curve dev seed within bound")
     }
 }
 
@@ -1902,14 +2118,14 @@ sp_api::decl_runtime_apis! {
         /// Resolved state for a specific 32-byte Aura authority ID.
         fn aura_authority(authority_id: AuthorityIdHash) -> Option<AuraAuthorityEntry>;
 
-        /// True iff `authority_id` requires PQ/rotating sealing (registered or off-curve).
+        /// True iff `authority_id` requires PQ/rotating sealing (registered, `HashedAccounts`
+        /// wallet, or off-curve).
         fn is_pq_or_rotating_aura_authority(authority_id: AuthorityIdHash) -> bool;
     }
 
     /// Runtime API for unified mixed classical + PQ/rotating GRANDPA finality.
     pub trait PqGrandpaApi {
-        /// True once any non-classical (stateless fixed PQ or registered rotating) authority
-        /// has been enacted in `Grandpa::Authorities`.
+        /// True once any non-classical authority has been enacted in `Grandpa::Authorities`.
         fn is_unified_grandpa_active() -> bool;
 
         /// Current monotonic GRANDPA authority set ID (reads directly from `Grandpa::CurrentSetId`).
@@ -1937,21 +2153,74 @@ mod tests {
     use super::*;
     use sp_core::Pair as _;
 
+    /// Golden vectors computed directly by `bittensor_core::Keypair::create_from_seed([0x07; 32], code)`
+    /// proving bit-for-bit identity between existing `btcli` / `bittensor-core` wallet keys and
+    /// consensus authority keys across all 8 non-classical profiles.
     #[test]
-    fn all_eight_profiles_are_strictly_off_curve_and_verify_aura_seals() {
-        let master = signing::dev_master_seed("//Alice");
+    fn matches_existing_bittensor_core_wallet_identities_bit_for_bit() {
+        let seed = [0x07u8; 32];
+        let expected: &[(ConsensusKeyProfile, &str)] = &[
+            (
+                ConsensusKeyProfile::RotatingSr25519,
+                "948ef04e08cee5e4d05d5d685e067882306ccfb7e5415ac2a7379d3ae157ea92",
+            ),
+            (
+                ConsensusKeyProfile::RotatingEd25519,
+                "3eff8a39fcb1b46b072d43469c8c2a65cfab9accfcfe4f0a1469c7168b9d7dde",
+            ),
+            (
+                ConsensusKeyProfile::RotatingMlDsa65,
+                "925c5eb2d78a5895cc3c15f037c98b931e51e7d6a8fba6a474328ac5e061c48e",
+            ),
+            (
+                ConsensusKeyProfile::FixedMlDsa65,
+                "aa4018475de4922453c911cc9b469f6c5b0c85135e77a3db98d8f6fe325064ef",
+            ),
+            (
+                ConsensusKeyProfile::FixedFalcon512,
+                "bd6d6597fcdebfb9a3fb3806f50cd54e8df869f900dbe215ed87092ee7402ca7",
+            ),
+            (
+                ConsensusKeyProfile::RotatingFalcon512,
+                "a6616074d334a5436974c08bd9123aee660e790eeab0bf2df6b895d0df3988a7",
+            ),
+            (
+                ConsensusKeyProfile::FixedFalcon1024,
+                "260a647008f2661b1a2390493aa2169b9e1f6caa39db7b9ced312fb60094013d",
+            ),
+            (
+                ConsensusKeyProfile::RotatingFalcon1024,
+                "3a4e0ac8caa58673225983fb830eb4d73ff161368c96a0e3c1a59643971b3771",
+            ),
+        ];
+
+        for &(profile, expected_hex) in expected {
+            let (_, desc, _) = signing::resolve_wallet_identity(&seed, profile).unwrap();
+            let got_hex = hex::encode(descriptor_account_id(&desc));
+            assert_eq!(
+                got_hex, expected_hex,
+                "wallet identity mismatch for {profile:?}"
+            );
+            if profile.is_fixed_quantum() {
+                assert!(descriptor_is_off_curve(&desc));
+            }
+        }
+    }
+
+    #[test]
+    fn all_eight_profiles_verify_aura_seals_off_curve_and_registered() {
         let pre_hash = [0xABu8; 32];
         let randomness = [0x42u8; 32];
 
         for profile in PQ_AND_ROTATING_PROFILES {
-            let (_, descriptor, pk0) =
-                signing::resolve_off_curve_identity(&master, ConsensusRole::Aura, profile).unwrap();
-            let auth_id = descriptor.authority_id();
-            assert!(descriptor.is_valid());
+            let master = signing::dev_off_curve_master_seed("//Alice", profile).unwrap();
+            let (_, descriptor, pk0) = signing::resolve_wallet_identity(&master, profile).unwrap();
+            let auth_id = descriptor_account_id(&descriptor);
+            assert!(descriptor_is_valid(&descriptor));
             assert!(rejects_legacy_public_keys(&auth_id));
 
-            // Every non-classical profile (all 3 fixed PQ + all 5 rotating) verifies at gen 0
-            // through `UnregisteredOffCurve` with ZERO prior on-chain registration!
+            // Every off-curve profile verifies at gen 0 through `UnregisteredOffCurve` with ZERO
+            // prior on-chain registration.
             let unregistered_entry = AuraAuthorityEntry::UnregisteredOffCurve {
                 authority_id: auth_id,
             };
@@ -2013,14 +2282,14 @@ mod tests {
                 .unwrap();
                 assert!(verify_aura_seal(&record, &pre_hash, 101, &seal1));
             } else {
-                assert!(descriptor.is_valid_stateless());
+                assert!(descriptor_is_valid_stateless(&descriptor));
                 assert!(gen0_seal.next_commitment.is_none());
                 // Controller-rotated fixed record with cached PK also verifies cleanly.
                 let record = AuthorityRecord {
                     authority_id: auth_id,
                     descriptor,
                     generation: 0,
-                    current_commitment: descriptor.initial_commitment,
+                    current_commitment: descriptor_initial_commitment(&descriptor),
                     active_public_key: Some(pk0),
                     next_commitment: None,
                 };
@@ -2042,7 +2311,6 @@ mod tests {
 
     #[test]
     fn mixed_grandpa_votes_and_equivocations_verify_classical_stateless_and_rotating() {
-        let master = signing::dev_master_seed("//Bob");
         let randomness = [0x11u8; 32];
         let vote_a = PqGrandpaVote {
             kind: PqGrandpaVoteKind::Precommit,
@@ -2079,15 +2347,15 @@ mod tests {
         };
         assert!(verify_grandpa_equivocation_entry(&ed_entry, &ed_eq));
 
-        // 2. All 8 PQ/rotating profiles verify unregistered at gen 0 AND registered at gen 0/1.
+        // 2. All 8 PQ/rotating wallet profiles verify unregistered off-curve at gen 0,
+        // `HashedAccounts`-resolved gen-0 (`active_public_key: None`), AND registered gen 0/1.
         for profile in PQ_AND_ROTATING_PROFILES {
+            let master = signing::dev_off_curve_master_seed("//Bob", profile).unwrap();
             let (base_index, descriptor, active_public_key) =
-                signing::resolve_off_curve_identity(&master, ConsensusRole::Grandpa, profile)
-                    .unwrap();
-            let auth_id = descriptor.authority_id();
+                signing::resolve_wallet_identity(&master, profile).unwrap();
+            let auth_id = descriptor_account_id(&descriptor);
             assert!(rejects_legacy_public_keys(&auth_id));
 
-            // Unregistered off-curve gen-0 voting + equivocation works for ALL 8 profiles!
             let unregistered_entry = GrandpaAuthorityEntry::UnregisteredOffCurve {
                 authority_id: auth_id,
             };
@@ -2099,6 +2367,14 @@ mod tests {
                     .unwrap();
             assert!(sa.revealed_public_key.is_some());
             assert!(verify_grandpa_vote_entry(&unregistered_entry, 7, 3, &sa));
+
+            // Also verify `HashedAccounts`-resolved gen-0 record (`active_public_key: None`), which
+            // works for BOTH off-curve and on-curve rotating wallets!
+            let hashed_gen0_entry = GrandpaAuthorityEntry::Registered(
+                AuthorityRecord::from_wallet_descriptor(descriptor).unwrap(),
+            );
+            assert!(verify_grandpa_vote_entry(&hashed_gen0_entry, 7, 3, &sa));
+
             let eq = PqGrandpaEquivocationProof {
                 set_id: 3,
                 round: 7,
@@ -2112,23 +2388,16 @@ mod tests {
                 second_signature: sb.signature.clone(),
             };
             assert!(verify_grandpa_equivocation_entry(&unregistered_entry, &eq));
+            assert!(verify_grandpa_equivocation_entry(&hashed_gen0_entry, &eq));
 
-            // Registered record (e.g., gen-1 after `advance_grandpa_key_generation` or controller rotation).
+            // Registered record with stored `active_public_key`.
             let generation = if profile.is_rotating() { 1 } else { 0 };
             let active_pk = if profile.is_rotating() {
-                signing::derive_public_key_with_base(
-                    &master,
-                    ConsensusRole::Grandpa,
-                    profile,
-                    base_index,
-                    1,
-                )
-                .unwrap()
+                signing::derive_public_key_with_base(&master, profile, base_index, 1).unwrap()
             } else {
                 active_public_key
             };
-            let comm =
-                key_commitment(ConsensusRole::Grandpa, profile, active_pk.as_slice()).unwrap();
+            let comm = key_commitment(profile, active_pk.as_slice()).unwrap();
             let record = AuthorityRecord {
                 authority_id: auth_id,
                 descriptor,
@@ -2179,43 +2448,44 @@ mod tests {
     }
 
     #[test]
-    fn roles_profiles_and_merkle_roots_are_domain_separated() {
-        let master = signing::dev_master_seed("//Charlie");
-        let aura_desc = signing::derive_descriptor(
-            &master,
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .unwrap();
-        let grandpa_desc = signing::derive_descriptor(
-            &master,
-            ConsensusRole::Grandpa,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .unwrap();
-        assert_ne!(aura_desc.authority_id(), grandpa_desc.authority_id());
-        assert!(rejects_legacy_public_keys(&aura_desc.authority_id()));
-        assert!(rejects_legacy_public_keys(&grandpa_desc.authority_id()));
+    fn on_curve_rotating_wallets_verify_via_registered_descriptor_and_pop() {
+        // Seed [0x07; 32] produces an on-curve RotatingFalcon1024 address; prove it works cleanly
+        // once its existing wallet descriptor is resolved via `HashedAccounts`.
+        let seed = [0x07u8; 32];
+        let profile = ConsensusKeyProfile::RotatingFalcon1024;
+        let (_, desc, _) = signing::resolve_wallet_identity(&seed, profile).unwrap();
+        let auth_id = descriptor_account_id(&desc);
+        let record = AuthorityRecord::from_wallet_descriptor(desc).unwrap();
+        assert_eq!(record.authority_id, auth_id);
 
-        for profile in PQ_AND_ROTATING_PROFILES {
-            let pop = signing::sign_pop(&master, ConsensusRole::Grandpa, profile, 0, &[0x77; 32])
-                .unwrap();
-            assert!(verify_pop(&pop));
-        }
+        // Aura gen-0 seal verifies against the `HashedAccounts`-resolved record!
+        let seal0 =
+            signing::sign_aura_seal(&seed, profile, 0, &[0xCC; 32], 5, true, &[0x12; 32]).unwrap();
+        assert!(verify_aura_seal(&record, &[0xCC; 32], 5, &seal0));
 
-        let r1 = authority_set_entry_root(&[(
-            GrandpaAuthorityEntry::UnregisteredOffCurve {
-                authority_id: grandpa_desc.authority_id(),
-            },
+        // GRANDPA gen-0 vote verifies against the `HashedAccounts`-resolved record!
+        let vote = PqGrandpaVote {
+            kind: PqGrandpaVoteKind::Prevote,
+            target_hash: [0x33u8; 32],
+            target_number: 12u32,
+        };
+        let gv =
+            signing::sign_grandpa_vote(&seed, profile, 0, vote, 1, 1, true, &[0x34; 32]).unwrap();
+        assert!(verify_grandpa_vote_entry(
+            &GrandpaAuthorityEntry::Registered(record),
             1,
-        )]);
-        let r2 = authority_set_entry_root(&[(
-            GrandpaAuthorityEntry::ClassicalEd25519 {
-                authority_id: grandpa_desc.authority_id(),
-            },
             1,
-        )]);
-        assert_ne!(r1, [0u8; 32]);
-        assert_ne!(r1, r2);
+            &gv
+        ));
+
+        // PoP verifies cleanly for both Aura and GRANDPA roles using the exact same wallet key.
+        let pop_a = signing::sign_pop(&seed, ConsensusRole::Aura, profile, 0, &[0x56; 32]).unwrap();
+        let pop_g =
+            signing::sign_pop(&seed, ConsensusRole::Grandpa, profile, 0, &[0x78; 32]).unwrap();
+        assert!(verify_pop(&pop_a));
+        assert!(verify_pop(&pop_g));
+        assert_eq!(pop_a.authority_id, auth_id);
+        assert_eq!(pop_g.authority_id, auth_id);
+        assert_ne!(pop_a.signature, pop_g.signature);
     }
 }

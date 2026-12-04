@@ -190,6 +190,19 @@ impl Keypair {
         keys::Keypair::generate_mnemonic(n_words.unwrap_or(12) as usize).map_err(to_js_err)
     }
 
+    /// Generate a fresh mnemonic guaranteed off-curve for rotating wallet types.
+    #[wasm_bindgen(js_name = generateOffCurveMnemonic)]
+    pub fn generate_off_curve_mnemonic(
+        n_words: Option<u32>,
+        crypto_type: Option<CryptoType>,
+        account_type: Option<String>,
+    ) -> Result<String, JsValue> {
+        let code = keys::account_crypto_type(crypto_code(crypto_type), account_type.as_deref())
+            .map_err(to_js_err)?;
+        keys::Keypair::generate_off_curve_mnemonic(n_words.unwrap_or(12) as usize, code)
+            .map_err(to_js_err)
+    }
+
     #[wasm_bindgen(getter, js_name = cryptoType)]
     pub fn crypto_type(&self) -> u8 {
         self.inner.crypto_type()
@@ -234,6 +247,14 @@ pub fn verify_signature(
 ) -> Result<bool, JsValue> {
     let message = coerce_message_bytes(message)?;
     keys::verify(&message, signature, ss58_address, crypto_code(crypto_type)).map_err(to_js_err)
+}
+
+/// Return true iff a 32-byte account ID is off both Ed25519 (ZIP-215) and Ristretto255 (Sr25519).
+#[wasm_bindgen(js_name = rejectsLegacyPublicKeys)]
+pub fn rejects_legacy_public_keys(account: &[u8]) -> Result<bool, JsValue> {
+    let bytes = <[u8; 32]>::try_from(account)
+        .map_err(|_| value_err("account ID must be exactly 32 bytes"))?;
+    Ok(keys::rejects_legacy_public_keys(&bytes))
 }
 
 /// Decode an SS58 address to its raw 32-byte public key.

@@ -37,9 +37,10 @@ use subtensor_hashed::{Descriptor as HashedV1Descriptor, Scheme as HashedV1Schem
 use subtensor_pq_consensus::{
     AuraAuthorityEntry, ConsensusKeyProfile, ConsensusRole, GrandpaAuthorityEntry,
     PQ_AURA_ENGINE_ID, PQ_GRANDPA_ENGINE_ID, PqGrandpaConsensusLog, PqGrandpaEquivocationProof,
-    PqGrandpaVote, PqGrandpaVoteKind, authority_set_entry_root, rejects_legacy_public_keys,
+    PqGrandpaVote, PqGrandpaVoteKind, authority_set_entry_root, descriptor_account_id,
+    rejects_legacy_public_keys,
     signing::{
-        build_aura_pre_digest, derive_descriptor, sign_aura_seal,
+        build_aura_pre_digest, derive_descriptor, dev_off_curve_master_seed, sign_aura_seal,
         sign_classical_ed25519_grandpa_vote, sign_grandpa_vote, sign_pop,
     },
     verify_aura_seal_entry,
@@ -505,13 +506,9 @@ fn one_by_one_mixed_aura_migration_via_admin_utils_swap_authorities() {
         // Step 1: Swap ONLY validator #1 -> stateless FixedMlDsa65 via AdminUtils::swap_authorities
         // with ZERO PqConsensus registration!
         let f1_seed = [11u8; 32];
-        let f1_id = derive_descriptor(
-            &f1_seed,
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .unwrap()
-        .authority_id();
+        let f1_id = descriptor_account_id(
+            &derive_descriptor(&f1_seed, ConsensusKeyProfile::FixedMlDsa65).unwrap(),
+        );
         assert!(rejects_legacy_public_keys(&f1_id));
 
         assert_ok!(AdminUtils::swap_authorities(
@@ -521,16 +518,14 @@ fn one_by_one_mixed_aura_migration_via_admin_utils_swap_authorities() {
                 .unwrap(),
         ));
 
-        // Step 2: Swap ONLY validator #2 -> RotatingFalcon1024 directly via AdminUtils::swap_authorities
+        // Step 2: Swap ONLY validator #2 -> off-curve RotatingFalcon1024 directly via AdminUtils::swap_authorities
         // with ZERO prior registration! It auto-registers atomically on its first generation-0 block.
-        let r2_seed = [12u8; 32];
-        let r2_id = derive_descriptor(
-            &r2_seed,
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingFalcon1024,
-        )
-        .unwrap()
-        .authority_id();
+        let r2_seed =
+            dev_off_curve_master_seed("//RtAuraR2", ConsensusKeyProfile::RotatingFalcon1024)
+                .unwrap();
+        let r2_id = descriptor_account_id(
+            &derive_descriptor(&r2_seed, ConsensusKeyProfile::RotatingFalcon1024).unwrap(),
+        );
         assert!(rejects_legacy_public_keys(&r2_id));
         assert!(pallet_pq_consensus::AuraRecords::<Runtime>::get(r2_id).is_none());
         assert_ok!(AdminUtils::swap_authorities(
@@ -743,13 +738,9 @@ fn one_by_one_mixed_grandpa_migration_controller_rotation_and_equivocations() {
         // Step 1: Swap ONLY validator #1 -> stateless FixedMlDsa65 (ZERO registration!).
         System::initialize(&2, &H256::repeat_byte(1), &Digest::default());
         let f1_seed = [111u8; 32];
-        let f1_id = derive_descriptor(
-            &f1_seed,
-            ConsensusRole::Grandpa,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .unwrap()
-        .authority_id();
+        let f1_id = descriptor_account_id(
+            &derive_descriptor(&f1_seed, ConsensusKeyProfile::FixedMlDsa65).unwrap(),
+        );
         assert_ok!(AdminUtils::schedule_grandpa_change(
             RuntimeOrigin::root(),
             vec![
@@ -785,17 +776,14 @@ fn one_by_one_mixed_grandpa_migration_controller_rotation_and_equivocations() {
             PqGrandpaConsensusLog::ScheduledChange { set_id, .. } if set_id == set_after_f1
         ));
 
-        // Step 2: Swap ONLY validator #2 -> RotatingMlDsa65 directly via AdminUtils::schedule_grandpa_change
+        // Step 2: Swap ONLY validator #2 -> off-curve RotatingMlDsa65 directly via AdminUtils::schedule_grandpa_change
         // with ZERO prior registration (keeping #3 classical Ed25519!).
         System::initialize(&3, &H256::repeat_byte(2), &Digest::default());
-        let r2_seed = [112u8; 32];
-        let r2_id = derive_descriptor(
-            &r2_seed,
-            ConsensusRole::Grandpa,
-            ConsensusKeyProfile::RotatingMlDsa65,
-        )
-        .unwrap()
-        .authority_id();
+        let r2_seed =
+            dev_off_curve_master_seed("//RtGpR2", ConsensusKeyProfile::RotatingMlDsa65).unwrap();
+        let r2_id = descriptor_account_id(
+            &derive_descriptor(&r2_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap(),
+        );
         assert!(pallet_pq_consensus::GrandpaRecords::<Runtime>::get(r2_id).is_none());
         assert_ok!(AdminUtils::schedule_grandpa_change(
             RuntimeOrigin::root(),
@@ -1049,13 +1037,13 @@ fn sudo_works_identically_for_all_ten_bittensor_wallet_types_and_never_locks_out
 
             // Active Sudo wallet executes AdminUtils::swap_authorities via Sudo::sudo — even with
             // HashedAccountsEnabled == false!
-            let target_aura_id = derive_descriptor(
-                &[200u8.wrapping_add(idx as u8); 32],
-                ConsensusRole::Aura,
-                ConsensusKeyProfile::FixedMlDsa65,
-            )
-            .unwrap()
-            .authority_id();
+            let target_aura_id = descriptor_account_id(
+                &derive_descriptor(
+                    &[200u8.wrapping_add(idx as u8); 32],
+                    ConsensusKeyProfile::FixedMlDsa65,
+                )
+                .unwrap(),
+            );
             let swap_call = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
                 call: Box::new(RuntimeCall::AdminUtils(
                     pallet_admin_utils::Call::swap_authorities {
@@ -1095,13 +1083,13 @@ fn sudo_works_identically_for_all_ten_bittensor_wallet_types_and_never_locks_out
             assert!(Executive::apply_extrinsic(signed_swap).is_err());
 
             // Also execute AdminUtils::schedule_grandpa_change via Sudo::sudo!
-            let target_gp_id = derive_descriptor(
-                &[220u8.wrapping_add(idx as u8); 32],
-                ConsensusRole::Grandpa,
-                ConsensusKeyProfile::FixedFalcon1024,
-            )
-            .unwrap()
-            .authority_id();
+            let target_gp_id = descriptor_account_id(
+                &derive_descriptor(
+                    &[220u8.wrapping_add(idx as u8); 32],
+                    ConsensusKeyProfile::FixedFalcon1024,
+                )
+                .unwrap(),
+            );
             let gp_call = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
                 call: Box::new(RuntimeCall::AdminUtils(
                     pallet_admin_utils::Call::schedule_grandpa_change {
@@ -1192,13 +1180,9 @@ fn sudo_works_identically_for_all_ten_bittensor_wallet_types_and_never_locks_out
             Some(safe_multisig.clone())
         );
 
-        let ms_aura_id = derive_descriptor(
-            &[240u8; 32],
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::FixedFalcon512,
-        )
-        .unwrap()
-        .authority_id();
+        let ms_aura_id = descriptor_account_id(
+            &derive_descriptor(&[240u8; 32], ConsensusKeyProfile::FixedFalcon512).unwrap(),
+        );
         let inner_sudo = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
             call: Box::new(RuntimeCall::AdminUtils(
                 pallet_admin_utils::Call::swap_authorities {
@@ -1253,13 +1237,9 @@ fn sudo_works_identically_for_all_ten_bittensor_wallet_types_and_never_locks_out
             ProxyType::Any,
             0,
         ));
-        let proxy_aura_id = derive_descriptor(
-            &[241u8; 32],
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .unwrap()
-        .authority_id();
+        let proxy_aura_id = descriptor_account_id(
+            &derive_descriptor(&[241u8; 32], ConsensusKeyProfile::FixedMlDsa65).unwrap(),
+        );
         let proxied_sudo = RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy {
             real: sudo_owner.account().into(),
             force_proxy_type: Some(ProxyType::Any),
@@ -1404,13 +1384,9 @@ fn zero_registration_off_curve_rotating_accounts_and_sudo_auto_register_on_first
 
             // Disable HashedAccountsEnabled to prove zero-registration Sudo never bricks!
             pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
-            let target_aura_id = derive_descriptor(
-                &[sudo_tag; 32],
-                ConsensusRole::Aura,
-                ConsensusKeyProfile::RotatingMlDsa65,
-            )
-            .unwrap()
-            .authority_id();
+            let target_aura_id = descriptor_account_id(
+                &derive_descriptor(&[sudo_tag; 32], ConsensusKeyProfile::FixedMlDsa65).unwrap(),
+            );
             let sudo_swap = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
                 call: Box::new(RuntimeCall::AdminUtils(
                     pallet_admin_utils::Call::swap_authorities {

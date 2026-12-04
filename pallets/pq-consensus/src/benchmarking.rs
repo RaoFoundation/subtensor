@@ -7,13 +7,9 @@ use frame_benchmarking::v2::*;
 use frame_system::RawOrigin;
 use subtensor_pq_consensus::{
     ConsensusKeyProfile, ConsensusRole, PqGrandpaEquivocationProof, PqGrandpaVote,
-    PqGrandpaVoteKind,
-    signing::{derive_descriptor, sign_grandpa_vote, sign_pop},
+    PqGrandpaVoteKind, descriptor_account_id,
+    signing::{derive_descriptor, dev_off_curve_master_seed, sign_grandpa_vote, sign_pop},
 };
-
-fn seed_for(i: u8) -> [u8; 32] {
-    [i.saturating_add(11); 32]
-}
 
 #[benchmarks]
 mod benchmarks {
@@ -21,13 +17,11 @@ mod benchmarks {
 
     #[benchmark]
     fn set_validator_controller() {
-        let auth_id = derive_descriptor(
-            &seed_for(2),
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .expect("valid aura descriptor")
-        .authority_id();
+        let seed =
+            dev_off_curve_master_seed("//Bench2", ConsensusKeyProfile::FixedMlDsa65).expect("seed");
+        let desc =
+            derive_descriptor(&seed, ConsensusKeyProfile::FixedMlDsa65).expect("valid descriptor");
+        let auth_id = descriptor_account_id(&desc);
         T::AuraBridge::change_authorities(alloc::vec![auth_id]).expect("set aura");
         let controller: T::AccountId = whitelisted_caller();
 
@@ -37,15 +31,11 @@ mod benchmarks {
 
     #[benchmark]
     fn advance_grandpa_key_generation() {
-        // Worst-case path: first-use bootstrap (gen 0 -> 1) verifying two ML-DSA-65 PoPs.
-        let seed = seed_for(3);
-        let auth_id = derive_descriptor(
-            &seed,
-            ConsensusRole::Grandpa,
-            ConsensusKeyProfile::RotatingMlDsa65,
-        )
-        .expect("valid grandpa descriptor")
-        .authority_id();
+        let seed = dev_off_curve_master_seed("//Bench3", ConsensusKeyProfile::RotatingMlDsa65)
+            .expect("seed");
+        let desc = derive_descriptor(&seed, ConsensusKeyProfile::RotatingMlDsa65)
+            .expect("valid descriptor");
+        let auth_id = descriptor_account_id(&desc);
         T::GrandpaBridge::set_authorities_for_benchmark(alloc::vec![(auth_id, 1)]);
         let controller: T::AccountId = whitelisted_caller();
         Pallet::<T>::set_validator_controller(RawOrigin::Root.into(), auth_id, controller.clone())
@@ -74,26 +64,20 @@ mod benchmarks {
 
     #[benchmark]
     fn rotate_controller_consensus_key() {
-        let seed1 = seed_for(4);
-        let seed2 = seed_for(5);
-        let old_id = derive_descriptor(
-            &seed1,
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingSr25519,
-        )
-        .expect("valid aura descriptor")
-        .authority_id();
+        let seed1 = dev_off_curve_master_seed("//Bench4", ConsensusKeyProfile::RotatingSr25519)
+            .expect("seed1");
+        let seed2 = dev_off_curve_master_seed("//Bench5", ConsensusKeyProfile::RotatingMlDsa65)
+            .expect("seed2");
+        let old_desc = derive_descriptor(&seed1, ConsensusKeyProfile::RotatingSr25519)
+            .expect("valid old descriptor");
+        let old_id = descriptor_account_id(&old_desc);
         T::AuraBridge::change_authorities(alloc::vec![old_id]).expect("set aura");
         let controller: T::AccountId = whitelisted_caller();
         Pallet::<T>::set_validator_controller(RawOrigin::Root.into(), old_id, controller.clone())
             .expect("controller");
 
-        let new_desc = derive_descriptor(
-            &seed2,
-            ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingMlDsa65,
-        )
-        .expect("desc");
+        let new_desc =
+            derive_descriptor(&seed2, ConsensusKeyProfile::RotatingMlDsa65).expect("desc");
         let pop = sign_pop(
             &seed2,
             ConsensusRole::Aura,
@@ -115,14 +99,11 @@ mod benchmarks {
 
     #[benchmark]
     fn report_pq_grandpa_equivocation() {
-        let seed = seed_for(6);
-        let auth_id = derive_descriptor(
-            &seed,
-            ConsensusRole::Grandpa,
-            ConsensusKeyProfile::FixedMlDsa65,
-        )
-        .expect("valid grandpa descriptor")
-        .authority_id();
+        let seed =
+            dev_off_curve_master_seed("//Bench6", ConsensusKeyProfile::FixedMlDsa65).expect("seed");
+        let desc =
+            derive_descriptor(&seed, ConsensusKeyProfile::FixedMlDsa65).expect("valid descriptor");
+        let auth_id = descriptor_account_id(&desc);
         let set_id = T::GrandpaBridge::current_set_id();
         let entry = Pallet::<T>::resolve_grandpa_entry(auth_id);
         GrandpaHistoricalSets::<T>::insert(set_id, auth_id, entry);

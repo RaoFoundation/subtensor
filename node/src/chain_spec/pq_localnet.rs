@@ -14,22 +14,28 @@
 
 use super::*;
 use subtensor_pq_consensus::{
-    ConsensusKeyProfile, ConsensusRole,
-    signing::{derive_descriptor, dev_master_seed},
+    ConsensusKeyProfile, descriptor_account_id,
+    signing::{derive_descriptor, dev_off_curve_master_seed},
 };
 
 fn pq_aura_id_from_seed(suri: &str, profile: ConsensusKeyProfile) -> AuraId {
-    let seed = dev_master_seed(suri);
-    let desc = derive_descriptor(&seed, ConsensusRole::Aura, profile)
-        .expect("static dev Aura descriptor derivation succeeds");
-    AuraId::from(sp_core::sr25519::Public::from_raw(desc.authority_id()))
+    let seed = dev_off_curve_master_seed(suri, profile)
+        .expect("static dev Aura off-curve seed derivation succeeds");
+    let desc =
+        derive_descriptor(&seed, profile).expect("static dev Aura descriptor derivation succeeds");
+    AuraId::from(sp_core::sr25519::Public::from_raw(descriptor_account_id(
+        &desc,
+    )))
 }
 
 fn pq_grandpa_id_from_seed(suri: &str, profile: ConsensusKeyProfile) -> GrandpaId {
-    let seed = dev_master_seed(suri);
-    let desc = derive_descriptor(&seed, ConsensusRole::Grandpa, profile)
+    let seed = dev_off_curve_master_seed(suri, profile)
+        .expect("static dev GRANDPA off-curve seed derivation succeeds");
+    let desc = derive_descriptor(&seed, profile)
         .expect("static dev GRANDPA descriptor derivation succeeds");
-    GrandpaId::from(sp_core::ed25519::Public::from_raw(desc.authority_id()))
+    GrandpaId::from(sp_core::ed25519::Public::from_raw(descriptor_account_id(
+        &desc,
+    )))
 }
 
 fn common_dev_balances() -> Vec<(AccountId, u128)> {

@@ -23,6 +23,7 @@ from ..sp_core import (
     REGISTERED_CRYPTO_TYPES,
     is_stateless_pq,
     pq_lengths,
+    rejects_legacy_public_keys,
 )
 from .codec import is_valid_ss58_address as _is_valid_ss58_address
 from .codec import multisig_account as _multisig_account
@@ -639,7 +640,9 @@ class SubstrateConnection:
                 else await self.get_chain_finalised_head()
             )
             # An unsupported or disabled runtime must not consume a local nonce reservation.
-            codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            codec = await self._stateless_mldsa_codec(
+                block_hash, keypair.crypto_type, signer_address=keypair.ss58_address
+            )
             _require_spec_version(codec, expected_spec_version)
             if hashed_signing_snapshot is not None:
                 expected = hashed_signing_snapshot.nonce + hashed_generation_offset
@@ -754,7 +757,17 @@ class SubstrateConnection:
             signature=signature,
         )
 
-    async def _stateless_mldsa_codec(self, block_hash: str, crypto_type: int = 8):
+    async def _is_sudo_key_at(self, signer_address: Optional[str], block_hash: str) -> bool:
+        if not signer_address:
+            return False
+        try:
+            return await self.query("Sudo", "Key", block_hash=block_hash) == signer_address
+        except Exception:
+            return False
+
+    async def _stateless_mldsa_codec(
+        self, block_hash: str, crypto_type: int = 8, *, signer_address: Optional[str] = None
+    ):
         if not block_hash:
             raise SubstrateRequestException("could not resolve finalized runtime")
         codec = await self._runtimes.codec_at(block_hash)
@@ -769,10 +782,9 @@ class SubstrateConnection:
             raise SubstrateRequestException(
                 "runtime does not support this standard post-quantum account profile"
             )
-        if (
-            await self.query("AdminUtils", "HashedAccountsEnabled", block_hash=block_hash)
-            is not True
-        ):
+        if await self.query(
+            "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
+        ) is not True and not await self._is_sudo_key_at(signer_address, block_hash):
             raise SubstrateRequestException("post-quantum authorization is disabled on this chain")
         return codec
 
@@ -808,7 +820,9 @@ class SubstrateConnection:
             if signing_snapshot is not None
             else block_hash or await self.get_chain_finalised_head()
         )
-        codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+        codec = await self._stateless_mldsa_codec(
+            block_hash, keypair.crypto_type, signer_address=keypair.ss58_address
+        )
         _require_spec_version(codec, expected_spec_version)
         if signing_snapshot is not None and (
             signing_snapshot.address != keypair.ss58_address
@@ -854,7 +868,9 @@ class SubstrateConnection:
         if not block_hash:
             raise SubstrateRequestException("could not resolve finalized account authority block")
         if is_stateless_pq(keypair):
-            await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            await self._stateless_mldsa_codec(
+                block_hash, keypair.crypto_type, signer_address=keypair.ss58_address
+            )
             descriptor = bytes(keypair.hashed_descriptor)
             account = await self.query(
                 "System", "Account", [keypair.ss58_address], block_hash=block_hash
@@ -882,7 +898,9 @@ class SubstrateConnection:
         master_enabled = await self.query(
             "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
         )
-        if master_enabled is not True:
+        if master_enabled is not True and not await self._is_sudo_key_at(
+            keypair.ss58_address, block_hash
+        ):
             raise SubstrateRequestException("hashed accounts are not enabled on this chain")
         state, account = await asyncio.gather(
             self.query(
@@ -894,6 +912,18 @@ class SubstrateConnection:
             self.query("System", "Account", [keypair.ss58_address], block_hash=block_hash),
         )
         if state is None:
+            free_balance = int(((account or {}).get("data") or {}).get("free", 0))
+            if free_balance > 0 and rejects_legacy_public_keys(bytes(keypair.public_key)):
+                descriptor = bytes(keypair.hashed_descriptor)
+                return HashedSigningSnapshot(
+                    block_hash,
+                    keypair.ss58_address,
+                    keypair.crypto_type,
+                    descriptor,
+                    0,
+                    descriptor[2:],
+                    int((account or {}).get("nonce", 0)),
+                )
             raise SubstrateRequestException(
                 "hashed account is not registered; fund or swap to its local wallet name "
                 "from an existing wallet, or have a sponsor register its public descriptor"
@@ -1294,7 +1324,9 @@ class SubstrateConnection:
         era = {"period": period}
         if is_stateless_pq(keypair):
             block_hash = await self.get_chain_finalised_head()
-            codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            codec = await self._stateless_mldsa_codec(
+                block_hash, keypair.crypto_type, signer_address=keypair.ss58_address
+            )
             era, _ = await self._normalize_era_at(era, block_hash, codec)
             inner = await self._sign_stateless_mldsa(
                 call,

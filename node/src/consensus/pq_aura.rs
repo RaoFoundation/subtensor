@@ -239,9 +239,8 @@ where
                     "unregistered rotating PQ Aura seal missing revealed_public_key".to_string(),
                 );
             };
-            let computed =
-                key_commitment(ConsensusRole::Aura, seal.profile, revealed_pk.as_slice())
-                    .map_err(|e| format!("invalid PQ Aura revealed public key: {e}"))?;
+            let computed = key_commitment(seal.profile, revealed_pk.as_slice())
+                .map_err(|e| format!("invalid PQ Aura revealed public key: {e}"))?;
             if pre_comm0 != computed {
                 return Err(
                     "PQ Aura pre-digest initial_commitment does not match revealed_public_key"
@@ -913,8 +912,12 @@ mod tests {
 
     use super::*;
     use subtensor_pq_consensus::{
-        AuthorityRecord, PQ_AND_ROTATING_PROFILES,
-        signing::{build_aura_pre_digest, resolve_off_curve_identity, sign_aura_seal},
+        AuthorityRecord, PQ_AND_ROTATING_PROFILES, descriptor_account_id,
+        descriptor_initial_commitment,
+        signing::{
+            build_aura_pre_digest, dev_off_curve_master_seed, resolve_wallet_identity,
+            sign_aura_seal,
+        },
     };
 
     #[test]
@@ -934,11 +937,10 @@ mod tests {
         assert!(!is_pq_aura_digest(&classical));
         assert_eq!(extract_any_aura_slot(&classical), Some(41));
 
-        let master = [77u8; 32];
         for profile in PQ_AND_ROTATING_PROFILES {
-            let (_, descriptor, pk0) =
-                resolve_off_curve_identity(&master, ConsensusRole::Aura, profile).unwrap();
-            let auth_id = descriptor.authority_id();
+            let master = dev_off_curve_master_seed("//TestAura", profile).unwrap();
+            let (_, descriptor, pk0) = resolve_wallet_identity(&master, profile).unwrap();
+            let auth_id = descriptor_account_id(&descriptor);
             let pre = build_aura_pre_digest(&master, profile, 0, 42, true).unwrap();
             assert_eq!(pre.initial_commitment.is_some(), profile.is_rotating());
             let digest = Digest {
@@ -964,7 +966,7 @@ mod tests {
                 authority_id: auth_id,
                 descriptor,
                 generation: 0,
-                current_commitment: descriptor.initial_commitment,
+                current_commitment: descriptor_initial_commitment(&descriptor),
                 active_public_key: if profile.is_fixed_quantum() {
                     Some(pk0)
                 } else {
