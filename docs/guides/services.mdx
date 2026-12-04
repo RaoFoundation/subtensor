@@ -225,14 +225,19 @@ A service can advertise credential operations in an optional top-level `keys`
 object in its services document:
 
 ```json
-{ "keys": { "create": { "operationId": "issueCredential" } } }
+{
+  "keys": {
+    "create": { "operationId": "createApiKey" },
+    "list":   { "operationId": "listApiKeys" },
+    "revoke": { "operationId": "deleteApiKey" }
+  }
+}
 ```
 
-`create` is required when `keys` is present. `list` and `revoke` are optional
-and use the same form. Resolve each `operationId` by exact match across the
-document's advertised OpenAPI specs. It must identify exactly one operation
-that accepts a btauth/1 request signed by the customer's hotkey. The spec gives
-its method, server, path and inputs.
+`create` is required when `keys` is present. `list` and `revoke` are optional.
+Each `operationId` must exactly match one operation across the advertised
+OpenAPI specs. That operation accepts a btauth/1 request signed by the
+customer's hotkey. The spec gives its method, server, path and inputs.
 
 `create` returns a credential for the signing hotkey's service account and
 balance. Creating a credential should preserve existing credentials. `list`
