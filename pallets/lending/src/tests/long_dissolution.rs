@@ -868,6 +868,147 @@ fn the_payments_of_the_longs_are_never_more_than_the_pot_holds() {
     });
 }
 
+// When the pot cannot pay every holder what its long is owed, the shortfall is spread over
+// every long in proportion: each is paid what it is owed times the same factor, rounded
+// down. No long is paid in full while another gets nothing, and the order in which the
+// settlement reads the longs does not matter. Both kinds of long are in the one split.
+#[test]
+fn a_pot_that_cannot_pay_every_long_is_split_in_proportion() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        uncap_longs();
+        uncover_longs();
+        // A long with a large lift on little collateral: its share is below its debt.
+        let thin = open_for(1, netuid, 20_000 * RAO, 1_000 * RAO);
+        // Three longs with small lifts on piles of collateral, and a buying long.
+        let wide = [
+            open_for(2, netuid, LIFT, 600_000 * RAO),
+            open_for(3, netuid, LIFT, 300_000 * RAO),
+            open_for(4, netuid, 3 * LIFT, 300_000 * RAO),
+        ];
+        let buyer = holder(5, netuid, 400_000 * RAO);
+        begin_block_on(netuid);
+        assert_ok!(open_buy_long(buyer, netuid, 2 * LIFT, 400_000 * RAO));
+        let holders = [wide[0], wide[1], wide[2], buyer];
+        let positions: Vec<(u64, u64)> = wide
+            .iter()
+            .map(|who| long(*who, netuid).unwrap())
+            .chain([buy_long(buyer, netuid).unwrap()])
+            .map(|pos| (pos.collateral, pos.lifted_tao))
+            .collect();
+        // The pool then lost most of its TAO.
+        let left_in_pool = 500 * RAO;
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(left_in_pool));
+        let held: Vec<u64> = holders.iter().map(balance).collect();
+        let thin_held = balance(&thin);
+        let before = staker_balances();
+
+        let split = begin(netuid);
+        assert_eq!(split.pot, left_in_pool);
+        // What each holder is owed: its share less its debt.
+        let owed: Vec<u64> = positions
+            .iter()
+            .map(|(collateral, lift)| share(&split, *collateral) - lift)
+            .collect();
+        let owed_in_all: u128 = owed.iter().map(|owed| u128::from(*owed)).sum();
+        assert!(share(&split, 1_000 * RAO) < 20_000 * RAO);
+        // Each of them alone is owed more than the pot holds.
+        assert!(owed.iter().all(|owed| *owed > split.pot));
+
+        System::reset_events();
+        let done = settle_now(netuid);
+        let seen = settled_longs(&lending_events());
+        let of = |who: U256| *seen.iter().find(|entry| entry.0 == who).unwrap();
+        // The thin long gets nothing and is asked for nothing.
+        assert_eq!(of(thin).3, 0);
+        assert_eq!(balance(&thin), thin_held);
+        let mut paid_in_all = 0u64;
+        for (index, who) in holders.iter().enumerate() {
+            let (_, _, debt, refund) = of(*who);
+            // The debt is deducted in full, and the payment is the holder's part of the
+            // pot: what it is owed over what all are owed, rounded down.
+            assert_eq!(debt, positions[index].1);
+            let exact = u128::from(owed[index]) * u128::from(split.pot);
+            assert_eq!(u128::from(refund), exact / owed_in_all);
+            assert!(refund > 0 && refund < owed[index]);
+            assert_eq!(balance(who), held[index] + refund);
+            paid_in_all += refund;
+        }
+        // Equal claims are paid equally, and a claim twice as large is paid twice as much,
+        // to the rao of the rounding. The first long is read first and takes no more for
+        // it.
+        let refunds: Vec<u64> = holders.iter().map(|who| of(*who).3).collect();
+        assert!(refunds[0] > refunds[1] && refunds[1] > refunds[2]);
+        let ratio = refunds[0] as f64 / refunds[1] as f64;
+        assert!((ratio - owed[0] as f64 / owed[1] as f64).abs() < 1e-9);
+        // The payments add up to the pot, less the rao the rounding left in it: at most
+        // one for each long.
+        assert!(paid_in_all <= split.pot && split.pot - paid_in_all < holders.len() as u64);
+        assert_eq!(done.pot_taken, paid_in_all);
+        assert_eq!(pot(netuid), split.pot - paid_in_all);
+        assert_eq!(done.longs, 5);
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert!(!has_lending_records(netuid));
+        assert_invariants();
+        // The cleanup ends. The stakers get the few rao the rounding left, and no more.
+        dissolve_rest(netuid);
+        let gained: u64 = staker_gains(&before).iter().sum();
+        assert!(gained <= split.pot - paid_in_all);
+        assert_invariants();
+    });
+}
+
+// The same longs, opened in the other order, are paid the same: the split does not depend
+// on the order the settlement reads them in.
+#[test]
+fn the_split_of_a_short_pot_does_not_depend_on_the_order_of_the_longs() {
+    let refunds_of = |order: [u64; 4]| {
+        let mut refunds = Vec::new();
+        new_test_ext().execute_with(|| {
+            let netuid = long_subnet();
+            uncap_longs();
+            uncover_longs();
+            // Holders 1 to 3 lock `n * 300,000` alpha against a lift of 100 TAO. Holder 4
+            // lifts 20,000 TAO on 1,000 alpha: its share is below its debt, and its lift
+            // is counted in the shares of the others.
+            for index in order {
+                if index == 4 {
+                    open_for(index, netuid, 20_000 * RAO, 1_000 * RAO);
+                } else {
+                    open_for(index, netuid, LIFT, index * 300_000 * RAO);
+                }
+                begin_block_on(netuid);
+            }
+            SubnetTAO::<Test>::insert(netuid, TaoBalance::from(500 * RAO));
+            begin(netuid);
+            System::reset_events();
+            settle_now(netuid);
+            let seen = settled_longs(&lending_events());
+            for index in [1u64, 2, 3] {
+                let who = U256::from(7_000 + index);
+                refunds.push(seen.iter().find(|entry| entry.0 == who).unwrap().3);
+            }
+        });
+        refunds
+    };
+    let forward = refunds_of([1, 2, 3, 4]);
+    let backward = refunds_of([4, 3, 2, 1]);
+    let mixed = refunds_of([2, 4, 3, 1]);
+    assert!(forward.iter().all(|refund| *refund > 0));
+    // The pot is short: the three payments add up to it, and none is the whole of it.
+    let paid: u64 = forward.iter().sum();
+    assert!(paid <= 500 * RAO && paid > 500 * RAO - 3);
+    assert!(forward[2] > forward[1] && forward[1] > forward[0]);
+    // The books of the longs do not depend on the order they were opened in, so neither
+    // do the payments, to the rao.
+    assert_eq!(forward, backward);
+    assert_eq!(forward, mixed);
+}
+
 #[test]
 fn a_subnet_with_longs_only_and_no_stakers_still_finishes() {
     new_test_ext().execute_with(|| {

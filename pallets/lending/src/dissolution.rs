@@ -51,9 +51,14 @@
 //!    nothing, and the stakers take the gap.
 //!
 //!    The lifted TAO is counted in the split and is not in the pot. So when a long's share
-//!    is below its debt, the payments of the other longs can add up to more than the pot
-//!    holds. Each payment is at most what the pot still holds: the longs are paid in the
-//!    order the settlement reads them, and a later one gets what is left.
+//!    is below its debt, what the holders of the other longs are owed can add up to more
+//!    than the pot can pay. Then every payment is scaled down by the same factor, what the
+//!    pot can pay over what the holders are owed, so the shortfall falls on every long in
+//!    proportion and not on the longs the settlement happens to read last. Each scaled
+//!    payment is rounded down, and the few rao the rounding leaves stay in the pot.
+//!
+//!    A buying long is settled as a long: its locked alpha, the holder's and the bought,
+//!    gets its share, and its lifted TAO is deducted from it.
 //! 4. The subnet's lending records are dropped.
 //!
 //! Nothing here can fail. Every transfer is one of the operations of `custody`, which move
@@ -69,11 +74,12 @@ use pallet_subtensor::SubnetTAO;
 use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use crate::{
-    BlockStartPools, Config, DebtIndexes, Event, LongCollateralTotal, LongLiftTotal, LongPositions,
-    Pallet, Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding, WeightInfo,
+    BlockStartPools, BuyLongPositions, Config, DebtIndexes, Event, LongCollateralTotal,
+    LongLiftTotal, LongPositions, Pallet, Positions, ResidualAlpha, ShortProceedsTotal,
+    SyntheticOutstanding, WeightInfo,
     longs::LongOf,
-    math::{Price, pot_price, pro_rata_floor, value_floor},
-    types::Position,
+    math::{Price, mul_div_floor, pot_price, pro_rata_floor, value_floor},
+    types::{Position, Side},
 };
 
 /// The split of a dissolved subnet's pot that its longs are settled on.
@@ -119,6 +125,17 @@ pub struct Dissolved {
     pub pot_taken: u64,
 }
 
+/// What one long of a dissolved subnet gets in the split of the pot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct LongClaim {
+    /// The share of its collateral, of the pot with the lifted TAO counted in it.
+    share: u64,
+    /// The debt deducted from the share: the lifted TAO, or all of the share if it is less.
+    debt: u64,
+    /// What the holder is owed out of the pot: the share less the debt.
+    owed: u64,
+}
+
 impl<T: Config> Pallet<T> {
     /// The weight of a settlement that did `done`: the measured weight of that many shorts
     /// and that many longs, and the reads and writes of a settlement with nothing to
@@ -156,10 +173,16 @@ impl<T: Config> Pallet<T> {
     pub fn dissolve_positions(netuid: NetUid, counted_alpha: u128) -> Dissolved {
         let mut done = Dissolved::default();
         let shorts: Vec<T::AccountId> = Positions::<T>::iter_key_prefix(netuid).collect();
-        let longs: Vec<T::AccountId> = LongPositions::<T>::iter_key_prefix(netuid).collect();
-        let buy_longs: Vec<T::AccountId> =
-            crate::BuyLongPositions::<T>::iter_key_prefix(netuid).collect();
-        if shorts.is_empty() && longs.is_empty() && buy_longs.is_empty() {
+        // The longs of both kinds, as one list: the walk-away longs first, then the buying
+        // longs.
+        let longs: Vec<(Side, T::AccountId, LongOf<T>)> = LongPositions::<T>::iter_prefix(netuid)
+            .map(|(who, pos)| (Side::Long, who, pos))
+            .chain(
+                BuyLongPositions::<T>::iter_prefix(netuid)
+                    .map(|(who, pos)| (Side::BuyLong, who, pos)),
+            )
+            .collect();
+        if shorts.is_empty() && longs.is_empty() {
             Self::drop_subnet_records(netuid);
             return done;
         }
@@ -179,25 +202,14 @@ impl<T: Config> Pallet<T> {
             TaoBalance::from(done.paid_into_pot),
         );
 
-        if !longs.is_empty() || !buy_longs.is_empty() {
+        if !longs.is_empty() {
             let split = PotSplit {
                 pot: SubnetTAO::<T>::get(netuid).to_u64(),
                 lifted: LongLiftTotal::<T>::get(netuid),
                 alpha: counted_alpha
                     .saturating_add(u128::from(LongCollateralTotal::<T>::get(netuid))),
             };
-            for who in longs {
-                if let Some(pos) = LongPositions::<T>::get(netuid, &who) {
-                    Self::settle_long(netuid, &who, pos, &split, &mut done);
-                    done.longs = done.longs.saturating_add(1);
-                }
-            }
-            for who in buy_longs {
-                if let Some(pos) = crate::BuyLongPositions::<T>::get(netuid, &who) {
-                    Self::settle_buy_long(netuid, &who, pos, &split, &mut done);
-                    done.longs = done.longs.saturating_add(1);
-                }
-            }
+            Self::settle_longs(netuid, longs, &split, &mut done);
             // What the holders of the longs were paid is no longer in the pot the cleanup
             // distributes.
             pallet_subtensor::Pallet::<T>::decrease_provided_tao_reserve(
@@ -233,88 +245,79 @@ impl<T: Config> Pallet<T> {
         paid
     }
 
-    /// Settles one long of a dissolved subnet and removes it. Its collateral gets its share
-    /// under `split`, of the pot with the lifted TAO of the longs counted in it. What the
-    /// long owes, its lifted TAO, is deducted from the share, and the holder is paid what
-    /// is left, out of the pot. No interest is charged. What left the pot is added to
-    /// `done.pot_taken`.
-    fn settle_long(
+    /// Settles the longs of a dissolved subnet, of both kinds, and removes them. The
+    /// collateral of each gets its share under `split`, of the pot with the lifted TAO of
+    /// the longs counted in it. What a long owes, its lifted TAO, is deducted from its
+    /// share, and the holder is owed the rest out of the pot. No interest is charged.
+    ///
+    /// If the pot can pay what every holder is owed, each is paid in full. If it cannot,
+    /// every payment is scaled by the same factor, what the pot can pay over what the
+    /// holders are owed in all, rounded down: the shortfall is spread over every long in
+    /// proportion, whatever the order the longs are read in. What the rounding leaves stays
+    /// in the pot. What left the pot is added to `done.pot_taken`.
+    fn settle_longs(
         netuid: NetUid,
-        who: &T::AccountId,
-        pos: LongOf<T>,
+        longs: Vec<(Side, T::AccountId, LongOf<T>)>,
         split: &PotSplit,
         done: &mut Dissolved,
     ) {
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
-        // What can still leave the pot: what it holds after the longs settled before this
-        // one, and no more than the subnet account can pay and stay alive.
-        let movable = pot
-            .as_ref()
-            .map_or(0, |pot| {
-                pallet_subtensor::Pallet::<T>::get_keep_alive_balance(pot).to_u64()
-            })
-            .min(split.pot.saturating_sub(done.pot_taken));
-        // The share of the collateral: what the same alpha gets as stake of the pot with
-        // the lifted TAO in it, rounded down.
-        let share = pro_rata_floor(split.with_lifts(), pos.collateral, split.alpha);
-        done.long_shares = done.long_shares.saturating_add(share);
         let price = pot_price(split.with_lifts(), split.alpha);
-
-        // The long owes its lifted TAO: the holder has that TAO, so it is deducted. The
-        // holder gets the rest of the share.
-        let paid = pos.lifted_tao.min(share);
-        let refund = pot.as_ref().map_or(0, |pot| {
-            Self::pay(pot, who, share.saturating_sub(paid).min(movable))
+        // The first pass: what each long is owed. Nothing moves.
+        let claims: Vec<LongClaim> = longs
+            .iter()
+            .map(|(_, _, pos)| {
+                // The share of the collateral: what the same alpha gets as stake of the
+                // pot with the lifted TAO in it, rounded down. The long owes its lifted
+                // TAO: the holder has that TAO, so it is deducted.
+                let share = pro_rata_floor(split.with_lifts(), pos.collateral, split.alpha);
+                let debt = pos.lifted_tao.min(share);
+                LongClaim {
+                    share,
+                    debt,
+                    owed: share.saturating_sub(debt),
+                }
+            })
+            .collect();
+        let owed_in_all: u128 = claims.iter().fold(0u128, |sum, claim| {
+            sum.saturating_add(u128::from(claim.owed))
         });
-        done.debts_deducted = done.debts_deducted.saturating_add(paid);
-        done.pot_taken = done
-            .pot_taken
-            .saturating_add(share.saturating_sub(paid).min(movable));
-        Self::retire_long(netuid, who, &pos);
-        Self::deposit_event(Event::LongSettledOnDissolution {
-            who: who.clone(),
-            netuid,
-            price,
-            paid,
-            refund,
-        });
-    }
-
-    /// A buying long at dissolution. The share is the same formula as a borrow. Fill-in:
-    /// the lifted TAO is deducted even though the holder never received it. The bought
-    /// alpha is part of the collateral, so it is inside the share.
-    fn settle_buy_long(
-        netuid: NetUid,
-        who: &T::AccountId,
-        pos: LongOf<T>,
-        split: &PotSplit,
-        done: &mut Dissolved,
-    ) {
-        let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
-        let movable = pot
+        // What can leave the pot: what it holds, and no more than the subnet account can
+        // pay and stay alive.
+        let payable = pot
             .as_ref()
             .map_or(0, |pot| {
                 pallet_subtensor::Pallet::<T>::get_keep_alive_balance(pot).to_u64()
             })
-            .min(split.pot.saturating_sub(done.pot_taken));
-        let share = pro_rata_floor(split.with_lifts(), pos.collateral, split.alpha);
-        done.long_shares = done.long_shares.saturating_add(share);
-        let paid = pos.lifted_tao.min(share);
-        let refund = pot.as_ref().map_or(0, |account| {
-            Self::pay(account, who, share.saturating_sub(paid).min(movable))
-        });
-        done.debts_deducted = done.debts_deducted.saturating_add(paid);
-        done.pot_taken = done
-            .pot_taken
-            .saturating_add(share.saturating_sub(paid).min(movable));
-        Self::retire_buy_long(netuid, who, &pos);
-        Self::deposit_event(Event::LongSettledOnDissolution {
-            who: who.clone(),
-            netuid,
-            price: pot_price(split.with_lifts(), split.alpha),
-            paid,
-            refund,
-        });
+            .min(split.pot);
+        // The second pass: the payments, and the removal of the positions.
+        for ((side, who, pos), claim) in longs.into_iter().zip(claims) {
+            let due = if owed_in_all <= u128::from(payable) {
+                claim.owed
+            } else {
+                // The same factor for every long, rounded down. A product that does not
+                // fit pays nothing: it cannot happen, the factor is below one.
+                mul_div_floor(u128::from(claim.owed), u128::from(payable), owed_in_all)
+                    .and_then(|scaled| u64::try_from(scaled).ok())
+                    .unwrap_or(0)
+            };
+            let refund = pot.as_ref().map_or(0, |pot| Self::pay(pot, &who, due));
+            done.long_shares = done.long_shares.saturating_add(claim.share);
+            done.debts_deducted = done.debts_deducted.saturating_add(claim.debt);
+            done.pot_taken = done.pot_taken.saturating_add(due);
+            done.longs = done.longs.saturating_add(1);
+            match side {
+                Side::BuyLong => Self::retire_buy_long(netuid, &who, &pos),
+                Side::Short | Side::Long => Self::retire_long(netuid, &who, &pos),
+            }
+            Self::deposit_event(Event::LongSettledOnDissolution {
+                who,
+                netuid,
+                price,
+                paid: claim.debt,
+                refund,
+            });
+        }
     }
 
     /// Drops the lending books of a dissolved subnet once its positions are settled. The
