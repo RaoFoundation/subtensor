@@ -18,7 +18,7 @@ use subtensor_macros::freeze_struct;
 
 pub use currency::*;
 pub use evm_context::*;
-pub use pq_signature::{Sr25519AppCrypto, SubtensorSignature};
+pub use pq_signature::SubtensorSignature;
 pub use proxy::*;
 pub use transaction_error::*;
 

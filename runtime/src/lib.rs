@@ -132,7 +132,7 @@ use pallet_evm::{
 
 // Drand
 impl pallet_drand::Config for Runtime {
-    type AuthorityId = subtensor_runtime_common::Sr25519AppCrypto;
+    type AuthorityId = pallet_drand::crypto::RuntimeAuthId;
     type Verifier = pallet_drand::verifier::QuicknetVerifier;
     type UnsignedPriority = ConstU64<{ 1 << 20 }>;
     type HttpFetchTimeout = ConstU64<1_000>;

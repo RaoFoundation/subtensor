@@ -60,3 +60,75 @@ Coverage and limitations:
    test-only. No STARK circuit, production prover, or BTCLI implementation was
    built. Weights remain explicit placeholders and were not benchmarked.
    The full repository scripts/preflight.sh gate was not run.
+
+Follow-up verification (2026-12-04, reversible freeze and real Executive tests)
+==============================================================================
+
+1. cargo test -p pallet-pq-keys
+   PASS
+   running 14 tests
+   test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+   Doc-tests: 0 passed; 0 failed.
+   Included tests:
+     freeze_is_root_only_and_reversible
+     unfreeze_restores_unbound_ec_transactions_but_not_bound_ones
+     fallback_binds_when_unfrozen_and_refuses_frozen (extended through unfreeze)
+
+2. cargo test -p node-subtensor-runtime --test pq_key_migration
+   PASS
+   running 2 tests
+   test drand_adapter_preserves_sr25519_offchain_signing ... ok
+   test pq_binding_transfers_and_reversible_freeze_work_through_executive ... ok
+   test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+   The Executive test uses production runtime genesis, the committed mnemonic
+   and PQ seed, a real sr25519 bind_with_ec_signature extrinsic, the full real
+   TxExtension tuple, and real ML-DSA-65 signatures. It checks:
+     bound-account EC transfer: Invalid(BadSigner) in validation and application
+     wrong PQ key: Invalid(BadProof) in validation and application
+     tampered call: Invalid(BadProof) in validation and application
+     PQ transfer: validates, dispatches, transfers the exact amount, increments
+       the nonce, and leaves a strictly positive fee deduction
+     replay: Invalid(Stale) in validation and application
+     frozen unbound EC transfer: Invalid(Call) in validation and application
+     unfreeze: the same unbound EC transfer validates and dispatches
+     bound account after unfreeze: Invalid(BadSigner)
+     fallback binding after unfreeze: dispatches successfully
+
+   The drand test uses a local in-memory keystore with the drnd key type. The
+   new RuntimeAuthId signs an sr25519 message and the legacy TestAuthId verifies
+   the identical raw signature. It also rejects a different message. This caught
+   and fixed an initial generic sr25519 key-ID adapter: RuntimeAuthId now uses
+   pallet_drand::crypto::Public, retaining the drnd keystore ID.
+
+3. cargo clippy -p pallet-pq-keys --all-targets -- -D warnings
+   PASS
+
+4. cargo clippy -p node-subtensor-runtime --no-default-features --features std -- -D warnings
+   PASS (includes the drand adapter and common crate; 41.24s)
+
+5. cargo check -p node-subtensor-runtime
+   PASS (28.19s, including the wasm runtime build)
+
+6. cargo check -p node-subtensor
+   PASS (32.96s)
+
+7. cargo fmt --all -- --check
+   PASS (the existing nightly-only imports_granularity warnings were emitted)
+
+8. git diff --check
+   PASS
+
+Nonfatal existing build warning:
+   trie-db v0.30.0 future incompatibility was emitted again.
+
+Supplementary standalone check:
+   cargo clippy -p pallet-drand -p subtensor-runtime-common -- -D warnings
+   FAILED in third-party serde_cbor with StdError trait errors. This standalone
+   no-std feature configuration does not enable the runtime's std features;
+   the runtime std clippy and runtime/node builds above pass. No dependency
+   versions were changed to address this diagnostic.
+
+No live network, RPC, node, or external service was used. The full repository
+preflight was not run. No existing tests outside pallet-pq-keys were edited;
+the only new runtime integration test is runtime/tests/pq_key_migration.rs.

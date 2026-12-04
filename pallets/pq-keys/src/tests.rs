@@ -151,6 +151,41 @@ fn binding_and_freeze_reject_classical_origins() {
 }
 
 #[test]
+fn unfreeze_restores_unbound_ec_transactions_but_not_bound_ones() {
+    new_test_ext().execute_with(|| {
+        let unbound = account(1);
+        let bound = account(2);
+        let (public, _) = key(2);
+        PqKeyOf::<Test>::insert(
+            &bound,
+            BoundPqKey {
+                scheme: PqScheme::MlDsa65,
+                public: public.try_into().unwrap(),
+            },
+        );
+        assert_ok!(extension_validate(Some(unbound.clone())));
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::EcFreezeChanged {
+            frozen: true,
+        }));
+        assert_noop!(
+            extension_validate(Some(unbound.clone())),
+            InvalidTransaction::Call
+        );
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), false));
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::EcFreezeChanged {
+            frozen: false,
+        }));
+        assert!(!EcFrozen::<Test>::get());
+        assert_ok!(extension_validate(Some(unbound)));
+        assert_noop!(
+            extension_validate(Some(bound)),
+            InvalidTransaction::BadSigner
+        );
+    });
+}
+
+#[test]
 fn unsigned_migration_and_other_inherents_survive_freeze() {
     new_test_ext().execute_with(|| {
         assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
@@ -261,21 +296,46 @@ fn fallback_binds_when_unfrozen_and_refuses_frozen() {
             PqKeys::bind_with_ec_signature(
                 RuntimeOrigin::signed(account(2)),
                 PqScheme::MlDsa65,
-                public.try_into().unwrap(),
+                public.clone().try_into().unwrap(),
                 signature.to_vec().try_into().unwrap()
             ),
             Error::<Test>::EcFrozen
         );
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), false));
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::EcFreezeChanged {
+            frozen: false,
+        }));
+        let other = account(2);
+        let payload = (System::block_hash(0), &other, b"bittensor/pq-bind").encode();
+        let signature = sign_ml_dsa_65(&seed, &payload, PQ_TRANSACTION_CONTEXT, &[2; 32]).unwrap();
+        assert_ok!(PqKeys::bind_with_ec_signature(
+            RuntimeOrigin::signed(account(2)),
+            PqScheme::MlDsa65,
+            public.try_into().unwrap(),
+            signature.to_vec().try_into().unwrap()
+        ));
     });
 }
 
 #[test]
-fn freeze_is_root_only() {
+fn freeze_is_root_only_and_reversible() {
     new_test_ext().execute_with(|| {
         assert_noop!(
             PqKeys::set_ec_frozen(RuntimeOrigin::signed(account(1)), true),
             sp_runtime::DispatchError::BadOrigin
         );
+        assert_noop!(
+            PqKeys::set_ec_frozen(RuntimeOrigin::signed(account(1)), false),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::EcFreezeChanged {
+            frozen: true,
+        }));
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), false));
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::EcFreezeChanged {
+            frozen: false,
+        }));
     });
 }
 

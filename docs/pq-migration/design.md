@@ -21,7 +21,7 @@ The runtime extrinsic checker requires `Address::Id == signer`, loads `PqKeyOf` 
 
 - `migrate_with_proof(address, scheme, pq_public, proof)` is unsigned and allowed during either freeze state. Public proof inputs are address, scheme, public key and genesis hash. A substituted PQ public key invalidates the proof; genesis prevents chain replay. Duplicate binding is rejected in both dispatch and unsigned validation. Validation emits an address tag, priority 1,000 and longevity 16 blocks. Runtime config uses `DisabledVerifier`, so **no migration proof can currently succeed**. Mempool resource limits must be established before enabling any real verifier.
 - `bind_with_ec_signature(scheme, pq_public, pq_signature)` requires the existing signed account and an ML-DSA signature over `(genesis_hash, account, "bittensor/pq-bind").encode()`, with the same PQ transaction context. This proves PQ possession, not mnemonic knowledge, and is only available unfrozen.
-- `set_ec_frozen` is root-gated in the runtime and emits an event. Both binding calls emit events.
+- `set_ec_frozen` is gated by `EnsureRoot` in the runtime (reached through sudo/root governance, never by an ordinary signed origin) and is **reversible**: both `set_ec_frozen(true)` and `set_ec_frozen(false)` emit `EcFreezeChanged { frozen }`. Unfreezing restores EC authentication for unbound accounts and re-enables the EC fallback; an account with a PQ binding remains PQ-only. Both binding calls emit events.
 
 The 64 KiB migration proof bound is provisional, not a claim about a real STARK size. ML-DSA verification has a placeholder weight, as do storage writes and proof verification. Every weight needs reference benchmarking and a block-fit check; unknown proof costs must not be guessed into a production fee.
 
@@ -64,7 +64,7 @@ Expected real-circuit work is **roughly 6–12 engineer-months** with proof-syst
 
 | Component | Status |
 | --- | --- |
-| Account binding storage, immutable addresses, events and freeze control | Real prototype code; unaudited |
+| Account binding storage, immutable addresses, events and reversible sudo/root freeze control | Real prototype code; unaudited |
 | ML-DSA-65 key parsing, signatures and deterministic ξ derivation | Real, using repository `fips204`; unaudited integration |
 | Custom signature and runtime storage-backed PQ checking | Real prototype; requires end-to-end and consensus testing |
 | Classical rejection and freeze extension | Real prototype; requires nested-call/origin review |
@@ -79,10 +79,9 @@ Expected real-circuit work is **roughly 6–12 engineer-months** with proof-syst
 
 ## Owner decisions / open questions
 
-- ML-DSA-65 now, or SLH-DSA-SHA2-128s for conservative hash security despite much larger keys/signatures and slower signing?
 - Which complete SP1/RISC Zero/Plonky3 pipeline is independently acceptable as PQ-sound? Are recursive wrappers permitted?
 - What migration fee, priority, per-block limit, mempool admission cost and proof-size bound prevent unpaid spam?
-- Is root the desired freeze origin, or a PQ-secured governance body? Can a freeze be reversed safely?
+- Owner decision (2026-12-04): ML-DSA-65 is retained. Freeze is reversible and restricted to sudo/root governance; operational runbooks must cover both freezing and unfreezing.
 - Can all clients support a 3.3 KiB signature, increased fees and changed metadata? Explicitly coordinate btcli/SDK, explorers, indexers, exchanges, Ledger and custody providers.
 - Should migration permit delegated/hashed, proxy, multisig and hotkey accounts, and how are those ownership statements proved?
 - Should an eventual PQ recovery path support key replacement without permitting EC takeover?

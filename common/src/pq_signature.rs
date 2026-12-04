@@ -20,16 +20,9 @@ pub enum SubtensorSignature {
     },
 }
 
-/// Sr25519 offchain signing for `SigningTypes` using `SubtensorSignature`.
-/// Drand has no PQ offchain signing protocol; it uses this classical adapter.
-pub struct Sr25519AppCrypto;
-
-impl frame_system::offchain::AppCrypto<MultiSigner, SubtensorSignature> for Sr25519AppCrypto {
-    type RuntimeAppPublic = sp_runtime::app_crypto::sr25519::AppPublic;
-    type GenericSignature = sp_core::sr25519::Signature;
-    type GenericPublic = sp_core::sr25519::Public;
-}
-
+/// Drand's offchain adapter is defined by pallet-drand so that it retains the
+/// pallet-specific `drnd` keystore ID. PQ transaction signatures do not imply
+/// PQ offchain signing.
 impl Verify for SubtensorSignature {
     type Signer = MultiSigner;
     fn verify<L: sp_runtime::traits::Lazy<[u8]>>(&self, msg: L, signer: &AccountId32) -> bool {

@@ -40,6 +40,7 @@ ark-scale = { workspace = true, features = ["hazmat"] }
 w3f-bls.workspace = true
 sp-keyring.workspace = true
 subtensor-macros.workspace = true
+subtensor-runtime-common.workspace = true
 tle.workspace = true
 
 [dev-dependencies]
@@ -74,6 +75,7 @@ std = [
 	"ark-scale/std",
 	"w3f-bls/std",
 	"tle/std",
+	"subtensor-runtime-common/std",
 	"anyhow/std",
 ]
 runtime-benchmarks = [
