@@ -219,22 +219,33 @@ field is optional, and clients show the record as the service returns it. A
 request the balance cannot cover gets HTTP 402 with
 `{ "error": "insufficient_balance" }`, and the service does no work.
 
-### API keys
+## API keys
 
-A service that issues credentials to a hotkey can name its existing OpenAPI
-operations in the btauth/1 Gamma payment entry, alongside `balance`. For example, a service whose
-create operation has the `operationId` `issueCredential` would publish:
+A service can advertise credential operations in an optional top-level `keys`
+object in its services document:
 
 ```json
-{ "keys": { "create": "issueCredential" } }
+{ "keys": { "create": { "operationId": "issueCredential" } } }
 ```
 
-`create` is required when `keys` is present. `list` and `revoke` are optional.
-Each value is an exact `operationId`, unique across the advertised specs, that
-accepts a request signed by the customer's hotkey. The credential belongs to
-that hotkey's account and uses its service balance. Describe the returned fields
-in the operation's OpenAPI response schema and where to use the credential in
-the create operation's description.
+`create` is required when `keys` is present. `list` and `revoke` are optional
+and use the same form. Resolve each `operationId` by exact match across the
+document's advertised OpenAPI specs. It must identify exactly one operation
+that accepts a btauth/1 request signed by the customer's hotkey. The spec gives
+its method, server, path and inputs.
+
+`create` returns a credential for the signing hotkey's service account and
+balance. Creating a credential should preserve existing credentials. `list`
+returns metadata for that hotkey's credentials, and `revoke` revokes one of
+them. Document where the credential works in the create operation's description.
+
+To support automatic extraction of a single API key, return a successful JSON
+object with a top-level `api_key` containing a nonempty string. Declare
+`api_key` as a required string in the OpenAPI success response schema. The
+response may include other fields. A service can also advertise an operation
+that returns its native credential format, such as an S3 access key ID and
+secret. Clients needing a single token can check the published response schema
+before requesting one.
 
 ```bash
 btcli service key --netuid NETUID               # list advertised actions
@@ -246,7 +257,8 @@ btcli service key create --netuid NETUID -H HOTKEY
 actions by operation ID and the operations' input schemas. In Python,
 `service.key_operations` maps each action to its `Operation`.
 Each alias signs and calls the named operation with the same inputs and output
-as `btcli service call`. With `--json`, the service's JSON response is in `body`.
+as `btcli service call`. With `--json`, the service's JSON response is in `body`,
+so a single key following the convention above is at `.body.api_key`.
 
 ## Calling a service
 

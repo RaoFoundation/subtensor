@@ -2372,13 +2372,52 @@ def cli(request, monkeypatch, web) -> FakeWeb:
 
 
 class TestCli:
-    def test_key_aliases_use_the_signed_operations_inputs_and_response(self, cli):
-        keys = {"create": "createJob", "list": "listJobs", "revoke": "getJob"}
-        cli.pages[DOC_URL]["payments"][0]["keys"] = keys
-        cli.pages[SPEC_URL]["paths"]["/jobs"]["post"]["security"] = [{}, {"btauth": []}]
-        issued = {"accessKeyId": "example-id", "secret": "example-secret"}
-        cli.pages["https://svc.example/api/v1/jobs"] = issued
-        cli.pages["https://svc.example/api/v1/jobs/one"] = {"revoked": True}
+    @pytest.mark.parametrize(
+        "issued",
+        [
+            {"api_key": "example-secret", "key_id": "one"},
+            {"accessKeyId": "example-id", "secret": "example-secret", "id": "one"},
+        ],
+    )
+    def test_key_aliases_use_the_signed_operations_inputs_and_response(self, cli, issued):
+        actions = {"create": "issueCredential", "list": "listCredentials", "revoke": "disableKey"}
+        cli.pages[DOC_URL]["keys"] = {role: {"operationId": name} for role, name in actions.items()}
+        metadata = [{"id": "one", "name": "ci"}]
+        name_schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+        issued_schema = {
+            "type": "object",
+            "properties": {key: {"type": "string"} for key in issued},
+            "required": list(issued),
+        }
+        cli.pages[SPEC_URL]["paths"] = {
+            "/credentials": {
+                "post": {
+                    "operationId": "issueCredential",
+                    "security": [{}, {"btauth": []}],
+                    "requestBody": {"content": {"application/json": {"schema": name_schema}}},
+                    "responses": {
+                        "201": {
+                            "description": "Issued credential",
+                            "content": {"application/json": {"schema": issued_schema}},
+                        }
+                    },
+                },
+                "get": {"operationId": "listCredentials"},
+            },
+            "/credentials/{id}/disable": {
+                "post": {
+                    "operationId": "disableKey",
+                    "parameters": [
+                        {"in": "path", "name": "id", "required": True, "schema": {"type": "string"}}
+                    ],
+                },
+            },
+        }
+        url = "https://svc.example/api/v1/credentials"
+        cli.pages[url] = Response(
+            201, {"content-type": "application/json"}, json.dumps(issued).encode()
+        )
+        cli.pages[url + "/one/disable"] = {"revoked": True}
 
         def run(*args):
             result = invoke("--json", "service", "key", "--netuid", "1", *args)
@@ -2386,39 +2425,51 @@ class TestCli:
             return json.loads(result.stdout)
 
         shown = invoke("--json", "service", "show", "--netuid", "1", "--schemas")
-        assert json.loads(shown.stdout)["keys"] == keys
-        assert run("--help") == keys
+        assert json.loads(shown.stdout)["keys"] == actions
+        assert run("--help") == actions
         help = run("create", "--help")
-        assert (help["id"], help["auth"]) == ("createJob", "hotkey")
-        assert run("create", "--model", "ci", "--dry-run")["signs"]
-        refused = invoke("service", "key", "create", "--netuid", "1", "--model", "ci", "--unsigned")
+        assert (help["id"], help["auth"]) == ("issueCredential", "hotkey")
+        assert run("create", "--name", "ci", "--dry-run")["signs"]
+        refused = invoke("service", "key", "create", "--netuid", "1", "--name", "ci", "--unsigned")
         assert refused.exit_code == 2
         assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
-        assert run("create", "--model", "ci")["body"] == issued
-        assert json.loads(cli.sent[-1][3]) == {"model": "ci"}
+        created = run("create", "--name", "ci")
+        assert created == {
+            "status": 201,
+            "content_type": "application/json",
+            "signed": wallet_hotkey(),
+            "body": issued,
+        }
+        assert json.loads(cli.sent[-1][3]) == {"name": "ci"}
         assert caller(cli.sent[-1], load()).hotkey_ss58 == wallet_hotkey()
-        assert run("list")["body"] == issued
+        cli.pages[url] = metadata
+        assert run("list")["body"] == metadata
+        assert caller(cli.sent[-1], load()).hotkey_ss58 == wallet_hotkey()
         assert run("revoke", "--id", "one")["body"] == {"revoked": True}
-        cli.pages[DOC_URL]["payments"][0]["keys"] = {"create": "createJob"}
-        assert run() == {"create": "createJob"}
+        assert caller(cli.sent[-1], load()).hotkey_ss58 == wallet_hotkey()
+        cli.pages[DOC_URL]["keys"] = {"create": {"operationId": "issueCredential"}}
+        assert run() == {"create": "issueCredential"}
 
     @pytest.mark.parametrize(
         "pointer,action",
         [
             (None, "create"),
             ("https://svc.example/keys", "create"),
-            ({"list": "listJobs"}, "list"),
-            ({"create": "createJob"}, "revoke"),
-            ({"create": "listModels"}, "create"),  # unsigned
-            ({"create": "admin"}, "create"),  # another credential
-            ({"create": "create-job"}, "create"),  # CLI spelling
-            ({"create": "GET /unnamed"}, "create"),  # synthesized id
-            ({"create": ["createJob"]}, "create"),
-            ({"create": "listJobs"}, "create"),  # ambiguous across paths
+            ({"list": {"operationId": "listJobs"}}, "list"),
+            ({"create": {"operationId": "createJob"}}, "revoke"),
+            ({"create": {"operationId": "listModels"}}, "create"),  # unsigned
+            ({"create": {"operationId": "admin"}}, "create"),  # another credential
+            ({"create": {"operationId": "create-job"}}, "create"),  # CLI spelling
+            ({"create": {"operationId": "GET /unnamed"}}, "create"),  # synthesized id
+            ({"create": {"operationId": ["createJob"]}}, "create"),
+            ({"create": "createJob"}, "create"),
+            ({"create": {"operationId": "listJobs"}}, "create"),  # ambiguous across paths
         ],
     )
     def test_unavailable_key_actions_do_not_send(self, cli, pointer, action):
-        cli.pages[DOC_URL]["payments"][0]["keys"] = pointer
+        # Only the top-level keys object advertises actions.
+        cli.pages[DOC_URL]["payments"][0]["keys"] = {"create": "createJob", "list": "listJobs"}
+        cli.pages[DOC_URL]["keys"] = pointer
         cli.pages[SPEC_URL]["paths"]["/another"] = {"get": {"operationId": "listJobs"}}
         result = invoke("--json", "service", "key", action, "--netuid", "1")
         assert result.exit_code == 2 and "signed key operation" in result.stderr

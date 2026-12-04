@@ -497,12 +497,12 @@ class Service(ServiceDocument):
     @property
     def key_operations(self) -> dict[str, Operation]:
         """The signed key operations the service names by OpenAPI operationId."""
-        keys = _gamma_payment(self.document).get("keys")
+        keys = self.document.get("keys")
         if not isinstance(keys, dict):
             return {}
         found = {}
         for action in ("create", "list", "revoke"):
-            name = keys.get(action)
+            name = _get(keys, action, "operationId")
             if not isinstance(name, str) or not name:
                 continue
             matches = [op for op in self.operations.values() if op._operation_id == name]
@@ -989,15 +989,7 @@ def _document(
         document = _json_object(response, url, "the services document")
         document_url = response.url or url
         netuid, hotkey = _publisher(document, url, netuid, hotkey)
-        payment = _gamma_payment(document)
-        if not payment:
-            raise ServiceError(
-                f"the document at {document_url} has no gamma payment signed with btauth/1"
-            )
-        balance = payment.get("balance")
-        if not isinstance(balance, str) or not balance:
-            raise ServiceError(f"the gamma payment in {document_url} has no balance url")
-        balance = _checked_url(urllib.parse.urljoin(document_url, balance), "the balance", local)
+        balance = _checked_url(_gamma_balance(document, document_url), "the balance", local)
     except ValueError as error:
         raise ServiceError(f"the service at {url} has a bad url: {error}") from None
     return ServiceDocument(
@@ -1050,7 +1042,7 @@ def _publisher(
     raise _Unlisted(problem) if which else ServiceError(problem)
 
 
-def _gamma_payment(document: Mapping[str, Any]) -> dict:
+def _gamma_balance(document: Mapping[str, Any], url: str) -> str:
     payments = document.get("payments")
     for payment in payments if isinstance(payments, list) else []:
         if (
@@ -1058,8 +1050,11 @@ def _gamma_payment(document: Mapping[str, Any]) -> dict:
             and payment.get("type") == "gamma"
             and payment.get("signature") == http_auth.PROTOCOL
         ):
-            return payment
-    return {}
+            balance = payment.get("balance")
+            if not isinstance(balance, str) or not balance:
+                raise ServiceError(f"the gamma payment in {url} has no balance url")
+            return urllib.parse.urljoin(url, balance)
+    raise ServiceError(f"the document at {url} has no gamma payment signed with btauth/1")
 
 
 def _spec_urls(document: Mapping[str, Any], url: str) -> list[str]:
