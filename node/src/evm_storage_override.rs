@@ -20,7 +20,7 @@ use sc_client_api::backend::{Backend, StorageProvider};
 use sp_core::{H160, Hasher, U256, storage::StorageKey};
 use sp_io::hashing::{blake2_128, blake2_256, twox_128};
 use sp_runtime::{
-    AccountId32,
+    AccountId32, Saturating,
     codec::{Decode, Encode},
     traits::{Block as BlockT, HashingFor, Zero},
 };
@@ -65,6 +65,13 @@ pub(crate) fn evm_account_nonce_key(account: &AccountId32) -> Vec<u8> {
     blake2_128_concat_key(b"EVM", b"AccountNonces", account.as_ref())
 }
 
+pub(crate) fn balances_total_issuance_key() -> Vec<u8> {
+    let mut storage_key = Vec::with_capacity(32);
+    storage_key.extend_from_slice(&twox_128(b"Balances"));
+    storage_key.extend_from_slice(&twox_128(b"TotalIssuance"));
+    storage_key
+}
+
 fn wei_to_rao(wei: U256) -> TaoBalance {
     let rao = wei.checked_div(U256::from(WEI_PER_RAO)).unwrap_or_default();
     let clamped = if rao > U256::from(u64::MAX) {
@@ -73,6 +80,62 @@ fn wei_to_rao(wei: U256) -> TaoBalance {
         rao.as_u64()
     };
     TaoBalance::from(clamped)
+}
+
+fn update_total_issuance<H: Hasher>(
+    base_storage: &mut impl FnMut(&[u8]) -> Option<Vec<u8>>,
+    overlayed_changes: &mut OverlayedChanges<H>,
+    old_free: TaoBalance,
+    new_free: TaoBalance,
+) {
+    if old_free == new_free {
+        return;
+    }
+    let key = balances_total_issuance_key();
+    let current = read_storage(base_storage, overlayed_changes, &key).and_then(|bytes| {
+        let mut input = bytes.as_slice();
+        let value = TaoBalance::decode(&mut input).ok()?;
+        input.is_empty().then_some(value)
+    });
+    let Some(updated) = (if new_free > old_free {
+        let delta = new_free.saturating_sub(old_free);
+        Some(current.unwrap_or_default().saturating_add(delta))
+    } else {
+        let delta = old_free.saturating_sub(new_free);
+        current.map(|total| total.saturating_sub(delta))
+    }) else {
+        return;
+    };
+    overlayed_changes.set_storage(key, Some(updated.encode()));
+}
+
+/// Compute the native `free` balance required so that
+/// `pallet_balances::reducible_balance(Preservation::Preserve, Fortitude::Polite)`
+/// — which is what `pallet_evm::Pallet::account_basic` and
+/// `SubtensorEvmFeeHandler::withdraw_fee` read — equals `requested_rao`.
+fn target_free_for_evm_balance(
+    info: &SubtensorAccountInfo,
+    requested_rao: TaoBalance,
+    existential_deposit: TaoBalance,
+) -> TaoBalance {
+    let frozen_floor = info.data.frozen.saturating_sub(info.data.reserved);
+    let untouchable = frozen_floor.max(existential_deposit);
+    let max_free = TaoBalance::from(u64::MAX).saturating_sub(info.data.reserved);
+
+    if !requested_rao.is_zero() {
+        requested_rao.saturating_add(untouchable).min(max_free)
+    } else {
+        // Preserve `free + reserved >= frozen` and keep the sole Balances
+        // provider alive when existing consumers depend on it (`!can_dec_provider`),
+        // while still exposing zero reducible balance to EVM execution.
+        let must_keep_balances_provider =
+            info.data.free >= existential_deposit && info.consumers > 0 && info.providers <= 1;
+        if !frozen_floor.is_zero() || must_keep_balances_provider {
+            untouchable.min(max_free)
+        } else {
+            TaoBalance::zero()
+        }
+    }
 }
 
 fn read_storage<H: Hasher>(
@@ -131,12 +194,20 @@ fn apply_overlayed_changes<H: Hasher>(
             resolve_balance_account(&mut base_storage, overlayed_changes, address);
         let account_key = system_account_key(&balance_account);
         let mut info = read_account_info(&mut base_storage, overlayed_changes, &account_key);
-        let rao = wei_to_rao(balance);
-        info.data.free = rao;
-        if !rao.is_zero() && info.providers == 0 && info.sufficients == 0 {
-            info.providers = 1;
+        let old_free = info.data.free;
+        let requested_rao = wei_to_rao(balance);
+        let existential_deposit = node_subtensor_runtime::ExistentialDeposit::get();
+        let target_free = target_free_for_evm_balance(&info, requested_rao, existential_deposit);
+        let did_provide = old_free >= existential_deposit;
+        let does_provide = target_free >= existential_deposit;
+        info.data.free = target_free;
+        if !did_provide && does_provide {
+            info.providers = info.providers.saturating_add(1);
+        } else if did_provide && !does_provide {
+            info.providers = info.providers.saturating_sub(1);
         }
         overlayed_changes.set_storage(account_key, Some(info.encode()));
+        update_total_issuance(&mut base_storage, overlayed_changes, old_free, target_free);
     }
 
     if let Some(nonce) = nonce {
@@ -210,6 +281,10 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    use frame_support::traits::{
+        Currency, ExistenceRequirement, LockableCurrency, ReservableCurrency, WithdrawReasons,
+        tokens::{Fortitude, Preservation, fungible::Inspect},
+    };
     use sp_runtime::traits::BlakeTwo256;
 
     fn decode_account(
@@ -221,8 +296,26 @@ mod tests {
         SubtensorAccountInfo::decode(&mut &bytes[..]).unwrap()
     }
 
+    fn apply_override_into_ext(address: H160, balance: Option<U256>, nonce: Option<U256>) {
+        let mut overlay = OverlayedChanges::<BlakeTwo256>::default();
+        apply_overlayed_changes(
+            |key| sp_io::storage::get(key).map(|bytes| bytes.to_vec()),
+            &mut overlay,
+            address,
+            balance,
+            nonce,
+        );
+        for (key, maybe_val) in overlay.changes_mut() {
+            match maybe_val.value() {
+                Some(val) => sp_io::storage::set(key, val),
+                None => sp_io::storage::clear(key),
+            }
+        }
+    }
+
     #[test]
     fn ordinary_account_overrides_balance_in_rao_and_nonce_on_backing_account() {
+        let ed = node_subtensor_runtime::ExistentialDeposit::get();
         let address = H160::repeat_byte(0xab);
         let backing = legacy_backing_account(address);
         let mut base: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
@@ -253,7 +346,10 @@ mod tests {
         );
 
         let updated = decode_account(&mut overlay, &backing);
-        assert_eq!(updated.data.free, TaoBalance::from(42_000_000_000u64));
+        assert_eq!(
+            updated.data.free,
+            TaoBalance::from(42_000_000_000u64).saturating_add(ed)
+        );
         assert_eq!(updated.data.reserved, TaoBalance::from(777u64));
         assert_eq!(updated.consumers, 1);
         assert_eq!(updated.providers, 1);
@@ -268,6 +364,7 @@ mod tests {
 
     #[test]
     fn protected_alias_routes_balance_to_owner_and_nonce_to_legacy_backing() {
+        let ed = node_subtensor_runtime::ExistentialDeposit::get();
         let owner = AccountId32::from([0x33; 32]);
         let address = H160::from_slice(&[0x33; 20]);
         let backing = legacy_backing_account(address);
@@ -309,10 +406,14 @@ mod tests {
             Some(U256::from(7)),
         );
 
-        // Balance updates on the protected owner without touching its native nonce.
+        // Balance updates on the protected owner (offset by ED) without touching its native nonce.
         let owner_info = decode_account(&mut overlay, &owner);
-        assert_eq!(owner_info.data.free, TaoBalance::from(100_000_000_000u64));
+        assert_eq!(
+            owner_info.data.free,
+            TaoBalance::from(100_000_000_000u64).saturating_add(ed)
+        );
         assert_eq!(owner_info.data.reserved, TaoBalance::from(500u64));
+        assert_eq!(owner_info.providers, 2);
         assert_eq!(owner_info.nonce, 5);
 
         // Nonce updates on the legacy backing account and EVM::AccountNonces.
@@ -379,11 +480,136 @@ mod tests {
     }
 
     #[test]
+    fn runtime_evm_visible_balance_matches_override_for_clean_locked_and_aliased_accounts() {
+        use node_subtensor_runtime::{Balances, EVM, Runtime};
+
+        sp_io::TestExternalities::default().execute_with(|| {
+            let one_tao_rao = 1_000_000_000u64;
+            let one_tao_wei = U256::from(one_tao_rao) * U256::from(WEI_PER_RAO);
+            let one_rao_wei = U256::from(WEI_PER_RAO);
+
+            // 1. Clean nonexistent account overridden to 1 TAO exposes EXACTLY 1 TAO (not 0.9999995 TAO).
+            let clean = H160::repeat_byte(0x11);
+            let recipient = legacy_backing_account(H160::repeat_byte(0x22));
+            apply_override_into_ext(clean, Some(one_tao_wei), None);
+            assert_eq!(EVM::account_basic(&clean).0.balance, one_tao_wei);
+            // TotalIssuance was updated, so full 1 TAO transfer succeeds even from empty genesis.
+            assert!(
+                Balances::transfer(
+                    &legacy_backing_account(clean),
+                    &recipient,
+                    TaoBalance::from(one_tao_rao),
+                    ExistenceRequirement::KeepAlive,
+                )
+                .is_ok()
+            );
+            assert_eq!(EVM::account_basic(&clean).0.balance, U256::zero());
+
+            // 2. Clean account overridden to 1 rao exposes EXACTLY 1 rao (previously exposed 0).
+            let tiny = H160::repeat_byte(0x12);
+            apply_override_into_ext(tiny, Some(one_rao_wei), None);
+            assert_eq!(EVM::account_basic(&tiny).0.balance, one_rao_wei);
+            // Overriding clean account back to 0 exposes 0 and drops its Balances provider.
+            apply_override_into_ext(tiny, Some(U256::zero()), None);
+            assert_eq!(EVM::account_basic(&tiny).0.balance, U256::zero());
+            assert_eq!(
+                Balances::reducible_balance(
+                    &legacy_backing_account(tiny),
+                    Preservation::Expendable,
+                    Fortitude::Polite
+                ),
+                TaoBalance::zero()
+            );
+
+            // 3. Locked account (10 TAO lock) overridden to 1 TAO exposes EXACTLY 1 TAO and can spend it.
+            let locked_addr = H160::repeat_byte(0x33);
+            let locked_acct = legacy_backing_account(locked_addr);
+            let _ = Balances::deposit_creating(&locked_acct, TaoBalance::from(50 * one_tao_rao));
+            Balances::set_lock(
+                *b"testlock",
+                &locked_acct,
+                TaoBalance::from(10 * one_tao_rao),
+                WithdrawReasons::all(),
+            );
+            apply_override_into_ext(locked_addr, Some(one_tao_wei), None);
+            assert_eq!(EVM::account_basic(&locked_addr).0.balance, one_tao_wei);
+            assert!(
+                Balances::transfer(
+                    &locked_acct,
+                    &recipient,
+                    TaoBalance::from(one_tao_rao + 1),
+                    ExistenceRequirement::AllowDeath,
+                )
+                .is_err()
+            );
+            assert!(
+                Balances::transfer(
+                    &locked_acct,
+                    &recipient,
+                    TaoBalance::from(one_tao_rao),
+                    ExistenceRequirement::AllowDeath,
+                )
+                .is_ok()
+            );
+            assert_eq!(EVM::account_basic(&locked_addr).0.balance, U256::zero());
+
+            // 4. Locked + reserved account (10 TAO lock, 4 TAO reserved => 6 TAO untouchable).
+            let mixed_addr = H160::repeat_byte(0x44);
+            let mixed_acct = legacy_backing_account(mixed_addr);
+            let _ = Balances::deposit_creating(&mixed_acct, TaoBalance::from(50 * one_tao_rao));
+            Balances::reserve(&mixed_acct, TaoBalance::from(4 * one_tao_rao)).unwrap();
+            Balances::set_lock(
+                *b"testlock",
+                &mixed_acct,
+                TaoBalance::from(10 * one_tao_rao),
+                WithdrawReasons::all(),
+            );
+            apply_override_into_ext(mixed_addr, Some(one_tao_wei), None);
+            assert_eq!(EVM::account_basic(&mixed_addr).0.balance, one_tao_wei);
+            // Overriding locked account to 0 exposes 0 while preserving `free + reserved >= frozen`.
+            apply_override_into_ext(mixed_addr, Some(U256::zero()), None);
+            assert_eq!(EVM::account_basic(&mixed_addr).0.balance, U256::zero());
+            assert_eq!(
+                Balances::reducible_balance(
+                    &mixed_acct,
+                    Preservation::Expendable,
+                    Fortitude::Polite
+                ),
+                TaoBalance::zero()
+            );
+            // Incoming 1 TAO deposit on the zeroed locked account immediately yields 1 TAO EVM balance.
+            let _ = Balances::deposit_creating(&mixed_acct, TaoBalance::from(one_tao_rao));
+            assert_eq!(EVM::account_basic(&mixed_addr).0.balance, one_tao_wei);
+
+            // 5. Protected HashedAccounts::EvmAliases owner with a lock overridden to 1 TAO.
+            let owner = AccountId32::from([0x55; 32]);
+            let alias = H160::from_slice(&[0x55; 20]);
+            sp_io::storage::set(&evm_alias_key(alias), &owner.encode());
+            let _ = Balances::deposit_creating(&owner, TaoBalance::from(20 * one_tao_rao));
+            Balances::set_lock(
+                *b"testlock",
+                &owner,
+                TaoBalance::from(8 * one_tao_rao),
+                WithdrawReasons::all(),
+            );
+            apply_override_into_ext(alias, Some(one_tao_wei), Some(U256::from(5)));
+            assert_eq!(EVM::account_basic(&alias).0.balance, one_tao_wei);
+            assert_eq!(EVM::account_basic(&alias).0.nonce, U256::from(5));
+            assert_eq!(frame_system::Pallet::<Runtime>::account_nonce(&owner), 0);
+        });
+    }
+
+    #[test]
     fn storage_keys_match_runtime_storage_map_definitions() {
         let account = AccountId32::from([0x55; 32]);
         assert_eq!(
             system_account_key(&account),
             frame_system::Account::<node_subtensor_runtime::Runtime>::hashed_key_for(&account)
+        );
+        assert_eq!(
+            balances_total_issuance_key(),
+            pallet_balances::TotalIssuance::<node_subtensor_runtime::Runtime>::hashed_key()
+                .to_vec()
         );
     }
 }
