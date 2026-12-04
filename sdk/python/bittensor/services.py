@@ -497,23 +497,41 @@ class Service(ServiceDocument):
     @property
     def key_operations(self) -> dict[str, Operation]:
         """The signed key operations the service names by OpenAPI operationId."""
-        keys = self.document.get("keys")
+        return self.resolve_key_operations()[0]
+
+    def resolve_key_operations(self) -> tuple[dict[str, Operation], dict[str, str]]:
+        """Return the available key actions and a reason for each invalid declaration."""
+        if "keys" not in self.document:
+            return {}, {}
+        keys = self.document["keys"]
         if not isinstance(keys, dict):
-            return {}
+            return {}, {"create": "keys must be an object"}
         found = {}
+        problems = {}
         for action in ("create", "list", "revoke"):
+            if action != "create" and action not in keys:
+                continue
+            field = f"keys.{action}.operationId"
             name = _get(keys, action, "operationId")
             if not isinstance(name, str) or not name:
+                problems[action] = f"{field} must be a nonempty string"
                 continue
             matches = [op for op in self.operations.values() if op._operation_id == name]
             label = _line(name)
-            if (
-                len(matches) == 1
-                and matches[0].auth != "open"
-                and not any(skip.id == label for skip in self.skipped)
-            ):
+            skipped = [skip for skip in self.skipped if skip.id == label]
+            if len(matches) + len(skipped) > 1:
+                reason = "matches multiple operations"
+            elif skipped:
+                reason = skipped[0].reason
+            elif not matches:
+                reason = "matches no operation in the loaded OpenAPI specs"
+            elif matches[0].auth == "open":
+                reason = "does not accept btauth/1"
+            else:
                 found[action] = matches[0]
-        return found if "create" in found else {}
+                continue
+            problems[action] = f"{field} {label!r} {reason}"
+        return (found if "create" in found else {}), problems
 
     def operation(self, name: str) -> Operation:
         """An operation by its id, its command name (``rent-by-spec``) or its tool name."""

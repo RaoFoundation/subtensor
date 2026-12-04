@@ -2475,6 +2475,43 @@ class TestCli:
         assert result.exit_code == 2 and "signed key operation" in result.stderr
         assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
 
+    def test_key_discovery_distinguishes_missing_and_invalid_declarations(self, cli):
+        key = ("--json", "service", "key", "--netuid", "1")
+        show = ("service", "show", "--netuid", "1")
+        omitted = invoke(*key)
+        assert omitted.exit_code == 0 and json.loads(omitted.stdout) == {}
+        assert "key_errors" not in json.loads(invoke("--json", *show).stdout)
+
+        keys = {"create": {"operationId": "typo"}, "revoke": {"operationId": "admin"}}
+        cli.pages[DOC_URL]["keys"] = keys
+        reason = "keys.create.operationId 'typo' matches no operation in the loaded OpenAPI specs"
+        invalid = invoke(*key)
+        assert invalid.exit_code == 2 and json.loads(invalid.stderr)["error"] == reason
+        assert reason in json.loads(invoke(*key, "create").stderr)["error"]
+        assert "keys.create.operationId 'typo'" in invoke(*show).stdout
+
+        keys["create"]["operationId"] = "listJobs"
+        assert json.loads(invoke(*key).stdout) == {"create": "listJobs"}
+        reason = "keys.revoke.operationId 'admin' needs credentials other than btauth/1"
+        assert json.loads(invoke("--json", *show).stdout)["key_errors"] == {"revoke": reason}
+        assert reason in json.loads(invoke(*key, "revoke").stderr)["error"]
+        assert all(url in (DOC_URL, SPEC_URL) for _, url, _, _ in cli.sent)
+
+    def test_key_help_uses_the_invoked_action_and_its_declared_inputs(self, cli):
+        cli.pages[SPEC_URL]["paths"]["/issue"] = {"post": {"operationId": "issue"}}
+        cli.pages[DOC_URL]["keys"] = {
+            "create": {"operationId": "issue"},
+            "revoke": {"operationId": "getJob"},
+        }
+        key = ("service", "key", "--netuid", "1")
+        help_text = invoke(*key, "create", "--help").stdout
+        assert "service key --netuid 1 create" in help_text
+        assert "[INPUTS]" not in help_text and "--inputs" not in help_text
+        missing = invoke("--json", *key, "revoke")
+        assert missing.exit_code == 2
+        hint = json.loads(missing.stderr)["help"]
+        assert "service key --netuid 1 revoke --help" in hint
+
     def test_show_reads_a_document_by_its_url_without_the_chain(self, web, monkeypatch, request):
         from bittensor.cli import context as cli_context
 

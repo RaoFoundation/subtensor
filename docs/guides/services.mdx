@@ -259,11 +259,19 @@ btcli service key create --netuid NETUID -H HOTKEY
 ```
 
 `btcli --json service show --netuid NETUID --schemas` includes the available `keys`
-actions by operation ID and the operations' input schemas. In Python,
+actions by operation ID and the operations' input schemas. If a key action is
+misconfigured, `key_errors` gives the reason for that action. In Python,
 `service.key_operations` maps each action to its `Operation`.
 Each alias signs and calls the named operation with the same inputs and output
 as `btcli service call`. With `--json`, the service's JSON response is in `body`,
 so a single key following the convention above is at `.body.api_key`.
+
+For example, if Hippius advertises its S3 credential operations, an S3 client
+uses `body.accessKeyId` and `body.secret` from the create response. To revoke
+that credential, pass `body.id` to `btcli service key revoke --netuid 75 --token-id <id>`.
+A publisher can describe this relationship in its OpenAPI create response with
+a [Link Object](https://spec.openapis.org/oas/v3.0.3#link-object) mapping the
+revoke parameter `path.token_id` to `$response.body#/id`.
 
 ## Calling a service
 
