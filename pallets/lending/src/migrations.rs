@@ -2,33 +2,32 @@
 //!
 //! The live parameter groups are stored values, not in-code defaults: a later change of a
 //! launch value in `params` never moves a chain that is already running. They are written
-//! once, by the genesis build of a chain that starts with this pallet and by the first
-//! runtime upgrade of a chain that gets it later. A group that is already stored is left as
-//! it is, so running this again changes nothing.
+//! by the genesis build of a chain that starts with this pallet and by the first runtime
+//! upgrade of a chain that gets it later.
+//!
+//! The initialisation runs at every runtime upgrade. It has no version marker and no gate.
+//! Each value is written only if it is not stored yet, so a later run changes nothing: a
+//! setting root has changed, a switch root has turned on and every position stay as they
+//! are.
 
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
-use frame_support::{
-    traits::{Get, GetStorageVersion},
-    weights::Weight,
-};
+use frame_support::{traits::Get, weights::Weight};
 
 use crate::{
     Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, Pallet, ShortParamsStore, WorkBudgetsStore,
+    LongParamsStore, ShortParamsStore, WorkBudgetsStore,
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
 
-/// Writes the launch parameters that are not stored yet: `ShortParams`, `LongParams`,
-/// `LendingParams`, the work budgets (each at most its hard maximum) and the two switches,
-/// shorting and longing, both off.
+/// Writes the launch values that are not stored yet: `ShortParams`, `LongParams`,
+/// `LendingParams`, the work budgets (each at most its hard maximum) and the three
+/// switches (shorting, longing and buying longs), all off.
+///
+/// Each of the seven values has its own check: it is written only if its storage key is
+/// missing. A value that is stored is never read back and never replaced, whatever it
+/// holds. The function touches no other storage.
 pub fn initialize<T: Config>() -> Weight {
-    // The in-code version is written at the end of the first run. A later upgrade
-    // reads it and skips, so a chain that already has the pallet is left alone.
-    let in_code = Pallet::<T>::in_code_storage_version();
-    if Pallet::<T>::on_chain_storage_version() >= in_code {
-        return T::DbWeight::get().reads(1);
-    }
     let mut writes: u64 = 0;
     if !ShortParamsStore::<T>::exists() {
         ShortParamsStore::<T>::put(ShortParams::default());
@@ -58,9 +57,8 @@ pub fn initialize<T: Config>() -> Weight {
         IsBuyLongingEnabled::<T>::put(false);
         writes = writes.saturating_add(1);
     }
-    in_code.put::<Pallet<T>>();
-    // The version read, the seven existence checks, the version write.
-    T::DbWeight::get().reads_writes(8, writes.saturating_add(1))
+    // The seven existence checks, and one write for each value that was missing.
+    T::DbWeight::get().reads_writes(7, writes)
 }
 
 /// The two switches as stored: shorting, then longing. `None` is a switch that is not
@@ -109,10 +107,6 @@ pub fn ensure_initialized<T: Config>(
     ensure!(
         IsBuyLongingEnabled::<T>::exists(),
         "lending: the upgrade left the buying-long switch unstored"
-    );
-    ensure!(
-        Pallet::<T>::on_chain_storage_version() >= Pallet::<T>::in_code_storage_version(),
-        "lending: the upgrade did not store the pallet version"
     );
     Ok(())
 }

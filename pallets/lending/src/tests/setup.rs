@@ -31,8 +31,8 @@ use subtensor_swap_interface::SwapHandler;
 use super::mock::*;
 pub use crate::types::Side;
 use crate::{
-    DebtIndexes, Event, LongCollateralTotal, LongLiftTotal, LongPositions, Positions,
-    ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding,
+    BuyLongPositions, DebtIndexes, Event, LongCollateralTotal, LongLiftTotal, LongPositions,
+    Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding,
     dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
     positions::{CloseBy, Closed},
@@ -788,7 +788,7 @@ pub fn subtensor_issuance() -> u64 {
 pub fn assert_invariants() {
     assert_ok!(Lending::do_try_state());
     let mut lifted = std::collections::BTreeMap::<NetUid, u64>::new();
-    for (netuid, _, pos) in LongPositions::<Test>::iter() {
+    for (netuid, _, pos) in LongPositions::<Test>::iter().chain(BuyLongPositions::<Test>::iter()) {
         *lifted.entry(netuid).or_default() += pos.lifted_tao;
     }
     for (netuid, total) in LongLiftTotal::<Test>::iter() {

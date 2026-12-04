@@ -375,7 +375,7 @@ All parameters are sudo-settable, and every change applies in the block of the c
 
 The per-block work budgets are sudo-settable, but each is clamped to a hard maximum (a runtime constant) that the benchmarks show keeps the block within its weight limit.
 
-Changing a default never rewrites a live chain's stored parameters. A fresh initialisation (the longs upgrade) writes these defaults. `IsLongingEnabled` starts false. Sudo switches it on.
+Changing a default never rewrites a live chain's stored parameters. A fresh initialisation (the longs upgrade) writes these defaults. `IsLongingEnabled` starts false. Sudo switches it on. The start-up step runs at every runtime upgrade and writes only what is missing (`SPEC-v2.3.md`, update 30; FILL-IN 9).
 
 `dump_cover_bps` is the first field of the stored long parameters. The cover multiple of the first design was in that place. A chain that stored the long parameters under that design (a test chain) reads its old value, 40,000, as `dump_cover_bps` until sudo sets it. No live chain has the pallet. A genesis and the first upgrade write 10,000.
 
@@ -541,6 +541,10 @@ Fill-ins, awaiting Jacob:
 6. **Price protection.** `open_buy_long` takes `min_alpha_out`. The call is refused if the buy returns less.
 7. **Same-block order and dissolution.** Buying longs are after borrows in the expiry queue. At dissolution the share uses the same formula as a borrow, and the lifted TAO is deducted from the share even though the holder never received it. The event is `LongSettledOnDissolution`.
 8. **Open fee.** The alpha buy pays the normal swap fee, like a holder's own trade. It is not fee-free.
+
+More fill-ins, awaiting Jacob. They continue the numbers above, and they are for both sides of the pallet:
+
+9. **The start-up step writes only what is missing (FILL-IN 9).** Jacob decided on 2026-12-04 to drop the storage-version gate and to run the start-up step at every runtime upgrade (`SPEC-v2.3.md`, update 30). The step has seven values: the three switches, `ShortParams`, `LongParams`, `LendingParams` and the work budgets. Each value has its own check. It is written only if its storage key is missing, and a stored value is never read back or replaced. The step writes no version and touches no other storage. Why: a per-value check needs no marker, so it also repairs a chain where only some values are stored. A test runs the step twice on a chain with changed settings, switches on and open positions, and compares every stored key and value of the pallet.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

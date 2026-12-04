@@ -8,7 +8,10 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_noop, assert_ok, traits::Hooks};
+use frame_support::{
+    assert_noop, assert_ok,
+    traits::{Hooks, PalletInfoAccess, StorageVersion},
+};
 use sp_core::U256;
 use sp_runtime::{BuildStorage, DispatchError};
 
@@ -192,6 +195,146 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
         // A switch root turned on stays on.
         assert!(IsShortingEnabled::<Test>::get());
         assert!(IsLongingEnabled::<Test>::get());
+    });
+}
+
+/// Every key and value the pallet stores, in key order.
+fn lending_storage() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let prefix = sp_io::hashing::twox_128(Lending::name().as_bytes());
+    let mut stored = Vec::new();
+    let mut key = prefix.to_vec();
+    while let Some(next) = sp_io::storage::next_key(&key) {
+        if !next.starts_with(&prefix) {
+            break;
+        }
+        let value = sp_io::storage::get(&next).expect("the key is stored");
+        stored.push((next.clone(), value.to_vec()));
+        key = next;
+    }
+    stored
+}
+
+// The start-up step runs at every runtime upgrade, with no version marker and no gate. A
+// second run must change nothing: not a setting root changed, not a switch, not a position
+// and not a book.
+#[test]
+fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
+    // A chain that gets the pallet in an upgrade: the first run stores the launch values,
+    // and the second run finds them all.
+    let storage = frame_system::GenesisConfig::<Test>::default()
+        .build_storage()
+        .unwrap();
+    sp_io::TestExternalities::new(storage).execute_with(|| {
+        assert!(lending_storage().is_empty());
+        Lending::on_runtime_upgrade();
+        let first = lending_storage();
+        // The three switches and the four parameter groups, and nothing else.
+        assert_eq!(first.len(), 7);
+        Lending::on_runtime_upgrade();
+        assert_eq!(lending_storage(), first);
+    });
+
+    // A chain where lending is in use: root has changed every group and turned every
+    // switch on, and positions of every kind are open.
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            ShortParams {
+                cover_bps: 30_000,
+                max_short_share_bps: 150,
+                max_short_duration_blocks: 9_000,
+            }
+        ));
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            LongParams {
+                dump_cover_bps: 12_000,
+                max_long_share_bps: 150,
+                max_long_duration_blocks: 9_000,
+            }
+        ));
+        assert_ok!(Lending::set_lending_params(
+            RuntimeOrigin::root(),
+            LendingParams {
+                min_notional: RAO,
+                apr_bps: 1_500,
+                yield_margin_bps: 400,
+                rate_cap_bps: 30_000,
+                charge_interval_blocks: 900,
+            }
+        ));
+        assert_ok!(Lending::set_work_budgets(
+            RuntimeOrigin::root(),
+            WorkBudgets {
+                max_charges_per_block: 5,
+                max_expiries_per_block: 3,
+            }
+        ));
+        open_standard(alice(), netuid);
+        open_standard_long(bob(), netuid);
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(carol()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            long_hotkey(),
+            0
+        ));
+        step_lending(3);
+        let before = lending_storage();
+        let balances = [alice(), bob(), carol()].map(|who| balance(&who));
+        let pool = (pool_tao(netuid), pool_alpha(netuid));
+
+        System::reset_events();
+        Lending::on_runtime_upgrade();
+        Lending::on_runtime_upgrade();
+        migrations::initialize::<Test>();
+
+        assert_eq!(lending_storage(), before);
+        assert_eq!([alice(), bob(), carol()].map(|who| balance(&who)), balances);
+        assert_eq!((pool_tao(netuid), pool_alpha(netuid)), pool);
+        assert!(lending_events().is_empty());
+        // The switches root turned on are still on.
+        assert!(IsShortingEnabled::<Test>::get());
+        assert!(IsLongingEnabled::<Test>::get());
+        assert!(IsBuyLongingEnabled::<Test>::get());
+        assert_invariants();
+    });
+}
+
+// The upgrade that adds the pallet to a running chain. Before the upgrade hooks run, the
+// chain stores the pallet's storage version for a pallet it has not seen. A start-up step
+// that read that version as "already set up" wrote nothing.
+#[test]
+fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
+    let storage = frame_system::GenesisConfig::<Test>::default()
+        .build_storage()
+        .unwrap();
+    sp_io::TestExternalities::new(storage).execute_with(|| {
+        StorageVersion::new(1).put::<Lending>();
+        assert!(!ShortParamsStore::<Test>::exists());
+        Lending::on_runtime_upgrade();
+        assert_eq!(ShortParamsStore::<Test>::get(), ShortParams::default());
+        assert_eq!(LongParamsStore::<Test>::get(), LongParams::default());
+        assert_eq!(LendingParamsStore::<Test>::get(), LendingParams::default());
+        assert_eq!(WorkBudgetsStore::<Test>::get(), WorkBudgets::default());
+        for stored in [
+            IsShortingEnabled::<Test>::exists(),
+            IsLongingEnabled::<Test>::exists(),
+            IsBuyLongingEnabled::<Test>::exists(),
+        ] {
+            assert!(stored);
+        }
+        assert!(!IsShortingEnabled::<Test>::get());
+        assert!(!IsLongingEnabled::<Test>::get());
+        assert!(!IsBuyLongingEnabled::<Test>::get());
+        // The step does not write the version: it is no marker of the step.
+        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(1));
     });
 }
 
