@@ -16,7 +16,7 @@ Verify the effect afterwards with the `lending_params` read (`budgets`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_work_budgets`](/code/pallets/lending/src/lib.rs#L677-L682), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_work_budgets`](/code/pallets/lending/src/lib.rs#L678-L683), `Sudo.sudo` |
 
 ## Verify
 
@@ -75,7 +75,7 @@ result = sub.execute_tool("set_lending_work_budgets", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_work_budgets` — [`pallets/lending/src/lib.rs#L679`](/code/pallets/lending/src/lib.rs#L677-L682):
+`Lending.set_work_budgets` — [`pallets/lending/src/lib.rs#L680`](/code/pallets/lending/src/lib.rs#L678-L683):
 
 ```rust
 #[pallet::call_index(13)]

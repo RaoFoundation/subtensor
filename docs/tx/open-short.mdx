@@ -21,10 +21,10 @@ Interest accrues in every block and is charged on a fixed interval. It is
 taken from the collateral: the chain buys alpha from the pool with it and
 burns that alpha. This does not lower the alpha the short owes. A short
 whose collateral cannot pay a charge defaults: the chain buys the alpha
-back with the proceeds, as far as they reach, and the position ends. TAO
-is refunded only when the proceeds buy back all of the alpha; if the
-buy-back fails, the proceeds go into the pool. A short
-that is still open after the longest duration (7 days at launch) expires:
+back with the proceeds, as far as they reach, and the position ends. A
+default refunds nothing: TAO the buy-back does not spend goes into the
+pool. Close a short that is in profit before its collateral runs out. A
+short that is still open after the longest duration (7 days at launch) expires:
 the chain closes it in full with no price bound. If the locked TAO cannot
 pay for the whole buy-back, the short stays open and pays the highest rate,
 and the chain tries the close again at each interest charge until the close
@@ -37,7 +37,7 @@ selling for less than the quote less `rate_tolerance`. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L591-L602) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L592-L603) |
 
 ## Parameters
 
@@ -93,7 +93,7 @@ result = sub.execute_tool("open_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_short` — [`pallets/lending/src/lib.rs#L593`](/code/pallets/lending/src/lib.rs#L591-L602):
+`Lending.open_short` — [`pallets/lending/src/lib.rs#L594`](/code/pallets/lending/src/lib.rs#L592-L603):
 
 ```rust
 #[pallet::call_index(0)]
@@ -110,6 +110,6 @@ pub fn open_short(
 }
 ```
 
-Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L503).
+Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L484).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
