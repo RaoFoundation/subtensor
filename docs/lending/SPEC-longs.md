@@ -371,7 +371,7 @@ All parameters are sudo-settable, and every change applies in the block of the c
 | `min_notional` | 10 TAO (shared with shorts) | 0.1 – 10,000 TAO | `set_lending_params` |
 | `apr_bps` | 2,000 (20%), shared | 1 – 10,000 | `set_lending_params` |
 | `yield_margin_bps` (m) | 500 (5 pts), shared | 0 – 10,000 | `set_lending_params` |
-| `rate_cap_bps` | 20,000 (200%), shared | `apr_bps` – 10,000,000 (100,000% a year) | `set_lending_params` |
+| `rate_cap_bps` | 20,000 (200%), shared | `apr_bps` – 10,000,000 (100,000% a year; FILL-IN 20) | `set_lending_params` |
 | `charge_interval_blocks` | 1,800, shared | 1 – 7,200 | `set_lending_params` |
 | `max_charges_per_block` | shared with shorts | 1 – hard max | `set_work_budgets` |
 | `max_expiries_per_block` | shared with shorts | 1 – hard max | `set_work_budgets` |
@@ -598,6 +598,13 @@ Fill-ins of both sides of the pallet:
     * **Rounding.** Each payment is `⌊owed × payable / owed in all⌋`: rounded down. The payments then add up to at most what the pot can pay. The rao the rounding leaves, fewer than the number of longs, stay in the pot, and the cleanup pays them to the stakers with the rest of the pot. Why down: a payment rounded up could ask the pot for more than it holds.
     * **When the pot can pay.** Every long is paid in full, to the rao, as before.
     * The settlement reads the longs once and walks them twice in memory. It reads no more storage than before.
+
+20. **The bound of the rate cap (FILL-IN 20).** `set_lending_params` accepts `rate_cap_bps` from `apr_bps` to **10,000,000** (100,000% a year), and refuses a value outside with `InvalidParams`. Decision 33 set that number when the rate delay was removed; it is kept, and it is a fill-in because no decision names it as a safety bound. Why this number: at the highest cap and the longest life (2,628,000 blocks) the most interest a position can owe is 1,000 times its size. That fits the chain's amounts for every lift up to 18,000,000 TAO. A larger lift at those settings does not fit, and its open is refused. A higher bound would only move that line down.
+21. **An amount that does not fit (FILL-IN 21).** Jacob decided the rule on 2026-12-04: a computation of interest, headroom or cover that overflows refuses the open, or takes the path that is safe for the pool, and never reads as zero. What was left, and how each is handled:
+    * **The dump cover.** Its three powers (the lifted share, the dumped pool, the interest headroom) come from the pool's own function. Each now reports an overflow as "no value", and the open is refused with `CoverageNotMet`. Before, the first two returned zero on an overflow, which the cover happened to read on the safe side.
+    * **The price of a buy-back.** The power of the pool formula reports an overflow as "no value": a holder's close is refused with `SlippageExceeded`, and a default buys what its proceeds can, as when the pool cannot sell the alpha.
+    * **The interest of a short far under water.** The sum the `base × u` branch reads carries the square of the price, and it stops at its top at a spot price above about 2^52 TAO per alpha. A window read from a sum at its top was too low, down to zero, and the short then paid the base rate. Such a window is now read as "above every cap": the short pays the rate cap.
+    * **Everything else was already safe**: the most interest at the cap, the cover of a short, the lifted alpha and the margin of a buy-back refuse; the accruals stop at the largest amount, which takes all the collateral; the rate that does not fit is the cap; the staker yield that does not fit is the largest, so the base rate is the cap.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

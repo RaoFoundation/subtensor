@@ -255,11 +255,22 @@ impl DebtSums {
     }
 
     /// The sums added since `earlier`: the window between two accruals.
+    ///
+    /// `base` and `capped` cannot reach their top in the life of a chain. `stretched` can,
+    /// at a spot price above about `2^52` TAO per alpha. A `stretched` sum at its top has
+    /// lost count: its difference would be too low, down to zero, and a stretched position
+    /// would pay the base rate. Its window is read as the top instead, so the `base * u`
+    /// branch is above the cap and the cap decides: such a position pays the rate cap and
+    /// never less.
     #[must_use]
     pub fn since(&self, earlier: &Self) -> Self {
         Self {
             base: self.base.saturating_sub(earlier.base),
-            stretched: self.stretched.saturating_sub(earlier.stretched),
+            stretched: if self.stretched == U256::MAX {
+                U256::MAX
+            } else {
+                self.stretched.saturating_sub(earlier.stretched)
+            },
             capped: self.capped.saturating_sub(earlier.capped),
         }
     }
@@ -817,6 +828,72 @@ mod tests {
             mul_div_wide(U256::one(), U256::one(), U256::zero()),
             U256::MAX
         );
+    }
+
+    // The `stretched` sum is the one sum that can reach its top: its terms carry the
+    // square of the price. A sum at its top has lost count, so a plain difference of two
+    // readings is too low, down to zero, and a short far under water would pay the base
+    // rate. Its window is read as the top: the short pays the rate cap.
+    #[test]
+    fn a_stretched_sum_at_its_top_charges_the_cap_and_never_less() {
+        // A price of 2^60 TAO per alpha: one block's term of `stretched` is at the top.
+        let spot = Price::from_bits(1u128 << 124);
+        let mut sums = DebtSums::default();
+        sums.step(spot, APR, CAP, 1);
+        assert_eq!(sums.stretched, U256::MAX);
+        assert!(sums.base < U256::MAX && sums.capped < U256::MAX);
+        let seen = sums;
+        sums.step(spot, APR, CAP, 10);
+        assert_eq!(sums.stretched, U256::MAX);
+        let window = sums.since(&seen);
+        // The plain difference of the two readings is zero. The window is not.
+        assert_eq!(sums.stretched.saturating_sub(seen.stretched), U256::zero());
+        assert_eq!(window.stretched, U256::MAX);
+        assert_eq!(window.base, sums.base - seen.base);
+        assert_eq!(window.capped, sums.capped - seen.capped);
+        // A debt of 1,000 rao of alpha against 1 TAO of holdings: far under water at this
+        // price. It owes the cap amount of the ten blocks, ten times the base amount.
+        let (q, holdings) = (1_000, u128::from(RAO));
+        let at_cap = accrue_at_cap(q, &window, 0).owed;
+        let owed = accrue(q, holdings, &window, 0).owed;
+        let at_base = accrue(q, u128::MAX, &window, 0).owed;
+        assert!(at_cap > 0 && at_base > 0);
+        assert_eq!(owed, at_cap);
+        assert!(at_cap.abs_diff(at_base * 10) <= 10);
+        // Sums that are not at their top subtract as before.
+        let mut low = DebtSums::default();
+        low.step(px(1, 10), APR, CAP, 5);
+        let first = low;
+        low.step(px(1, 10), APR, CAP, 7);
+        assert_eq!(low.since(&first), flat(px(1, 10), 7));
+    }
+
+    // The highest rate cap root can set is 10,000,000 bps, and the longest life of a
+    // position is 2,628,000 blocks. At both, the most interest a long can owe is 1,000
+    // times its lifted TAO: it fits for every lift below 1/1,000 of the largest amount,
+    // and above that it is refused. It never wraps.
+    #[test]
+    fn the_interest_at_the_highest_cap_fits_or_is_refused() {
+        let (cap, life) = (10_000_000u32, 2_628_000u32);
+        assert_eq!(
+            interest_at_cap(1_000_000 * RAO, cap, life),
+            Some(1_000_000_000 * RAO)
+        );
+        let most = u64::MAX / 1_000;
+        assert_eq!(interest_at_cap(most, cap, life), Some(most * 1_000));
+        assert_eq!(interest_at_cap(most + 1, cap, life), None);
+        assert_eq!(interest_at_cap(u64::MAX, cap, life), None);
+        // A year of accrual at that cap: the amount, or the largest amount. Not zero.
+        let year = u64::try_from(BLOCKS_PER_YEAR).unwrap();
+        let mut rates = RateSums::default();
+        rates.step(cap, cap, year);
+        assert_eq!(accrue_long(RAO, 0, &rates, 0).owed, 1_000 * RAO);
+        assert_eq!(accrue_long(u64::MAX, 0, &rates, 0).owed, u64::MAX);
+        let mut sums = DebtSums::default();
+        sums.step(px(1, 10), cap, cap, year);
+        let owed = accrue(100 * RAO, 0, &sums, 0).owed;
+        assert!(owed.abs_diff(10_000 * RAO) <= 1_000, "{owed}");
+        assert_eq!(accrue(u64::MAX, 0, &sums, 0).owed, u64::MAX);
     }
 
     #[test]

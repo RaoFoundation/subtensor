@@ -304,7 +304,7 @@ All parameters are sudo-settable. Every change applies in the block of the call 
 | `min_notional` | 10 TAO | 0.1 – 10,000 TAO | `set_lending_params` |
 | `apr_bps` | 2,000 (20%) | 1 – 10,000 | `set_lending_params` |
 | `yield_margin_bps` (m) | 500 (5 pts) | 0 – 10,000 | `set_lending_params` |
-| `rate_cap_bps` | 20,000 (200%) | `apr_bps` – 10,000,000 (100,000% a year) | `set_lending_params` |
+| `rate_cap_bps` | 20,000 (200%) | `apr_bps` – 10,000,000 (100,000% a year; `SPEC-longs.md`, FILL-IN 20) | `set_lending_params` |
 | `charge_interval_blocks` | 1,800 | 1 – 7,200 | `set_lending_params` |
 | `max_charges_per_block` | set from benchmarks | 1 – hard max | `set_work_budgets` |
 | `max_expiries_per_block` | set from benchmarks | 1 – hard max | `set_work_budgets` |
@@ -457,3 +457,4 @@ These updates are applied in the sections above.
     * FILL-IN 10: the record is made by the block hook, and only while a switch is on. The other way, a record at the first use in a block, comes after a pump of the same block.
     * FILL-IN 11: the cap is on the pool TAO of the start of the block, less the proceeds of the open.
     * FILL-IN 12: a quote reads the pool as it is when the quote runs.
+32. **An amount that does not fit refuses, or takes the safe path (2026-12-04).** Decided by Jacob. A computation of interest, headroom or cover that overflows refuses the open, or takes the path that is safe for the pool. It never reads as zero. For a short this adds one case: the interest of a short far under water, at a spot price above about 2^52 TAO per alpha, is the rate cap and not the base rate. The setter of the rate cap is bounded at 10,000,000 bps (section 12). The list of what was checked and the reason for the bound are `SPEC-longs.md`, FILL-IN 20 and FILL-IN 21.

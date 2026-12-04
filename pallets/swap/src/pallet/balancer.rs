@@ -222,6 +222,18 @@ impl Balancer {
         self.exp_scaled(y, dy as i128, false)
     }
 
+    /// [`Self::exp_base_quote`], or `None` when the power does not fit. A caller that must
+    /// not read that overflow as a real zero uses this form.
+    pub fn try_exp_base_quote(&self, x: u64, dx: u64) -> Option<U64F64> {
+        self.try_exp_scaled(x, dx as i128, true)
+    }
+
+    /// [`Self::exp_quote_base`], or `None` when the power does not fit. A caller that must
+    /// not read that overflow as a real zero uses this form.
+    pub fn try_exp_quote_base(&self, y: u64, dy: u64) -> Option<U64F64> {
+        self.try_exp_scaled(y, dy as i128, false)
+    }
+
     /// Calculates price as (w1/w2) * (y/x), where
     ///   - w1 is base weight
     ///   - w2 is quote weight

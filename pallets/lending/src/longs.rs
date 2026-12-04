@@ -212,8 +212,9 @@ impl<T: Config> Pallet<T> {
     ///
     /// Everything is rounded up, in the pool's favour. Zero when `dump_cover_bps` is zero:
     /// the check is off. `None` if no amount covers the lift: the dumped pool could not pay
-    /// the interest at any size of sale, an amount does not fit, or the interest-headroom
-    /// power overflows. An overflow is not priced as 1 rao.
+    /// the interest at any size of sale, an amount does not fit, or one of the three powers
+    /// (the lifted share, the dumped pool, the interest headroom) overflows. An overflow is
+    /// never read as a zero or priced as 1 rao: the open is refused.
     #[must_use]
     pub fn dump_cover(
         netuid: NetUid,
@@ -247,8 +248,9 @@ impl<T: Config> Pallet<T> {
         let supply = Self::dumpable_alpha(netuid);
         let tao_left = pool.tao.checked_sub(pool.lifted_tao)?;
         let alpha_left = pool.alpha.checked_sub(pool.lifted_alpha)?;
-        // `(1 - l)^(w_tao / w_alpha)`.
-        let shrink = balancer.exp_quote_base(tao_left, pool.lifted_tao);
+        // `(1 - l)^(w_tao / w_alpha)`. A power that does not fit is not a factor of zero:
+        // the cover is not priced, and the open is refused.
+        let shrink = balancer.try_exp_quote_base(tao_left, pool.lifted_tao)?;
         let dump = dump_cover_alpha(
             supply,
             pool.tao,
@@ -263,7 +265,8 @@ impl<T: Config> Pallet<T> {
         let dumped_alpha = u64::try_from(supply.saturating_sub(u128::from(locked)))
             .ok()?
             .max(alpha_left);
-        let squeeze = balancer.exp_base_quote(alpha_left, dumped_alpha.saturating_sub(alpha_left));
+        let squeeze =
+            balancer.try_exp_base_quote(alpha_left, dumped_alpha.saturating_sub(alpha_left))?;
         let dumped_tao = value_floor(tao_left, squeeze);
         let interest = interest_at_cap(
             pool.lifted_tao,

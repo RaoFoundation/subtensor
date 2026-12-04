@@ -331,9 +331,10 @@ impl<T: Config> Pallet<T> {
         let pool_tao = SubnetTAO::<T>::get(netuid).to_u64();
         let pool_alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
         let left = pool_alpha.checked_sub(alpha_out).filter(|left| *left > 0)?;
-        // (left / X)^(w_base / w_quote), in (0, 1].
-        let shrink =
-            pallet_subtensor_swap::SwapBalancer::<T>::get(netuid).exp_base_quote(left, alpha_out);
+        // (left / X)^(w_base / w_quote), in (0, 1]. A power that does not fit has no
+        // price: the buy is not quoted.
+        let shrink = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid)
+            .try_exp_base_quote(left, alpha_out)?;
         let growth = U64F64::from_num(1)
             .checked_div(shrink)?
             .saturating_sub(U64F64::from_num(1));
