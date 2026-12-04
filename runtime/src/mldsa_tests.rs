@@ -1104,7 +1104,7 @@ fn shield_mldsa_outer_and_inner_consume_exactly_the_two_prepared_generations() {
 }
 
 #[test]
-fn mech_weight_delegate_enforces_pq_floor_at_grant_use_and_registration() {
+fn mech_weight_delegate_enforces_pq_floor_at_grant_and_use() {
     with_profiles(|| {
         let netuid = NetUid::from(11);
         let mecid = subtensor_runtime_common::MechId::MAIN;
@@ -1157,7 +1157,9 @@ fn mech_weight_delegate_enforces_pq_floor_at_grant_use_and_registration() {
             pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
         );
 
-        // Preexisting classical MechWeightDelegate blocks registering that hotkey as PQ.
+        // Registering an account as PQ does not walk subnets for preexisting classical
+        // MechWeightDelegate rows; instead, the classical delegate becomes immediately inert
+        // at use time and can be replaced with a PQ delegate.
         let sponsor = AccountId::from(pair(64).public());
         let _ = Balances::make_free_balance_be(&sponsor, TaoBalance::new(1_000_000_000_000));
         let incoming = descriptor(65);
@@ -1173,20 +1175,27 @@ fn mech_weight_delegate_enforces_pq_floor_at_grant_use_and_registration() {
             mecid,
             Some(classical_delegate.clone())
         ));
-        assert_noop!(
-            HashedAccounts::register(RuntimeOrigin::signed(sponsor.clone()), incoming.into()),
-            sp_runtime::DispatchError::Other("MlDsaRequiresPqDelegates")
-        );
-        // Replacing with a PQ delegate allows PQ registration to succeed.
-        assert_ok!(SubtensorModule::set_mech_weight_delegate(
-            RuntimeOrigin::signed(incoming_account.clone()),
-            netuid,
-            mecid,
-            Some(pq_delegate)
-        ));
         assert_ok!(HashedAccounts::register(
             RuntimeOrigin::signed(sponsor),
             incoming.into()
+        ));
+        assert_noop!(
+            SubtensorModule::set_mechanism_weights_for(
+                RuntimeOrigin::signed(classical_delegate),
+                netuid,
+                mecid,
+                incoming_account.clone(),
+                vec![0],
+                vec![1],
+                0
+            ),
+            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
+        );
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(incoming_account),
+            netuid,
+            mecid,
+            Some(pq_delegate)
         ));
     });
 }

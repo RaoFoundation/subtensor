@@ -115,7 +115,7 @@ export default function Page() {
                     Pre-admission filters invalid/unbacked <code>Pays::No</code> spam early;{' '}
                     <code>set_mech_weight_delegate</code> enforces direct-hotkey /{' '}
                     <code>ProxyType::Any</code> and <code>HotkeyOwnerPolicyViolation</code> across
-                    grants, use, moves, and PQ/V1 registration
+                    grants, use, and queued hotkey-swap moves
                   </td>
                 </tr>
                 <tr>
@@ -259,10 +259,10 @@ if not result.success:
             <li>
               <strong>Mechanism weight delegation policy:</strong>{' '}
               <code>set_mech_weight_delegate</code> is restricted to direct hotkeys or unrestricted{' '}
-              <code>ProxyType::Any</code> proxies, enforces <code>HotkeyOwnerPolicyViolation</code>{' '}
-              on delegate grant, use, and queued hotkey-swap moves, and rejects incompatible{' '}
-              <code>MechWeightDelegate</code> entries (including on dissolving subnets and queued
-              moves) during PQ/V1 registration.
+              <code>ProxyType::Any</code> proxies and enforces{' '}
+              <code>HotkeyOwnerPolicyViolation</code> on delegate grant, use, and queued hotkey-swap
+              moves, so any preexisting classical <code>MechWeightDelegate</code> becomes
+              immediately inert once a hotkey registers as PQ/V1.
             </li>
             <li>
               <strong>Limit-order keep-alive and linked buy protection:</strong>{' '}
