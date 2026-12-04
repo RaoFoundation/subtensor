@@ -2,30 +2,42 @@
 
 import clsx from 'clsx';
 import {useCallback, useEffect, useMemo, useState, type ReactNode} from 'react';
-import {DEFAULT_SLIPPAGE_BPS, ORDER_TTL_SECONDS, railsConfig, type Service} from './config';
+import {LiveConnectBar, MockConnectBar} from './components/ConnectBar';
+import {ErrorBanner} from './components/ErrorBanner';
+import {OrderHistoryList, OrderStepper} from './components/OrderStepper';
+import {ReviewScreen, buildReview} from './components/ReviewScreen';
+import {ScenarioPanel} from './components/ScenarioPanel';
+import {CapsMeter, TrustPanel} from './components/TrustPanel';
+import {
+  DEFAULT_SLIPPAGE_BPS,
+  ORDER_TTL_SECONDS,
+  type Address,
+  type RailsConfig,
+  type Service,
+} from './config';
 import {accountOf} from './rails/accounts';
 import {
   approve,
   claim,
+  creditsOf,
   deposit,
-  faucet,
-  openRails,
+  loadHolding,
+  loadTokens,
+  orderStatus,
   sell,
+  stableBalance,
   stableOwed,
+  tusdBalance,
   toHubUnits,
   type Holding,
   type Token,
 } from './rails/client';
-import {
-  useElapsed,
-  useOrder,
-  usePortfolio,
-  useQuote,
-  useTokens,
-  useTusdBalance,
-  type OrderProgress,
-  type QuoteState,
-} from './rails/hooks';
+import {loadLiveCaps, loadMockCaps, type CapsSnapshot} from './rails/caps';
+import {toAppError, type AppError, type ErrorAction} from './rails/errors';
+import {loadOrders, saveOrder, updateOrder, type StoredOrder} from './rails/history';
+import {useElapsed, useQuote, type QuoteState} from './rails/hooks';
+import type {MockOrderRecord, PipelineStep, StepState} from './rails/mock/store';
+import {scenarioById} from './rails/mock/scenarios';
 import {explainRefusal, type Source, type Target} from './rails/orders';
 import {
   exactAmount,
@@ -37,46 +49,52 @@ import {
   STABLE_DECIMALS,
   ZERO,
 } from './rails/units';
-import {describe, useWallet} from './rails/useWallet';
+import {useSwapBackend} from './rails/useBackend';
+import {useLiveSigner} from './rails/useLiveSigner';
+import {SwapProviders} from './Providers';
 import styles from './page.module.css';
 
 const STABLE = 'USDC';
-const FAUCET_AMOUNT = BigInt(1_000) * BigInt(10) ** BigInt(STABLE_DECIMALS);
+const FAUCET_AMOUNT = BigInt(1_000) * (BigInt(10) ** BigInt(STABLE_DECIMALS));
+const PLACEHOLDER = '0x0000000000000000000000000000000000000001';
+const EMPTY_MESSAGE = '0x0000000000000000000000000000000000000000000000000000000000000000' as const;
 
-/** What the person is here for. */
 type Mode = 'token' | 'tao' | 'basket' | 'credits' | 'tusd';
 type Side = 'buy' | 'sell';
+type Screen = 'form' | 'review';
 
-type LogLine = {at: number; text: string; tone: 'plain' | 'good' | 'bad'};
-
-/** One trade, as the form describes it: what is paid, and what the hub is asked for. */
 type Trade = {
   source: Source;
   target: Target;
-  /** What is paid, in the hub's 9 decimals. */
   amountHub: bigint;
-  /** What is paid, in the units the wallet moves. */
   amountWallet: bigint;
   payUnit: string;
   receiveUnit: string;
-  /** How to show what is received: the hub answers in 9 decimals. */
   receiveDigits: number;
   route: string;
-  /**
-   * What the order leaves on Bittensor and does not pay out to the wallet: "credits" or
-   * "tUSD". `null` for a trade that ends with a payment to the wallet.
-   */
   stays: string | null;
 };
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 export default function SwapPage() {
-  const rails = useMemo(() => openRails(railsConfig), []);
-  const wallet = useWallet(railsConfig);
-  const tokens = useTokens(rails);
-  const portfolio = usePortfolio(rails, wallet.account, tokens);
-  const order = useOrder(rails, portfolio.refresh);
+  const backend = useSwapBackend();
+  return (
+    <SwapProviders config={backend.config}>
+      <SwapPageInner backend={backend} />
+    </SwapProviders>
+  );
+}
+
+function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) {
+  const {kind, config, mock, rails, scenarioId, setScenario, setBackend, scenarios} = backend;
+  const live = useLiveSigner();
+
+  const account =
+    kind === 'mock' ? (mock?.getState().account ?? null) : live.account;
+  const connected = Boolean(account);
+  const mockPhase = mock?.getState().walletPhase ?? 'disconnected';
+  const mockChainId = mock?.getState().chainId ?? config.spoke.chainId;
 
   const [mode, setMode] = useState<Mode>('token');
   const [side, setSide] = useState<Side>('buy');
@@ -87,18 +105,32 @@ export default function SwapPage() {
   const [amountText, setAmountText] = useState('');
   const [minimumText, setMinimumText] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const [log, setLog] = useState<LogLine[]>([]);
+  const [screen, setScreen] = useState<Screen>('form');
+  const [appError, setAppError] = useState<AppError | null>(null);
+  const [tokens, setTokens] = useState<Token[] | null>(null);
+  const [stable, setStable] = useState<bigint | null>(null);
+  const [ethLabel, setEthLabel] = useState<string | null>(null);
+  const [owed, setOwed] = useState<bigint>(ZERO);
+  const [holdings, setHoldings] = useState<Record<string, Holding>>({});
+  const [credits, setCredits] = useState<Record<string, bigint>>({});
+  const [tusdHeld, setTusdHeld] = useState<bigint | null>(null);
+  const [caps, setCaps] = useState<CapsSnapshot | null>(null);
+  const [quoteAt, setQuoteAt] = useState<number>(Date.now());
+  const [mockQuote, setMockQuote] = useState<QuoteState>({state: 'idle'});
+  const [activeOrder, setActiveOrder] = useState<MockOrderRecord | null>(null);
+  const [history, setHistory] = useState<MockOrderRecord[]>([]);
+  const [rpcPill, setRpcPill] = useState<string | null>(null);
 
-  const say = useCallback((text: string, tone: LogLine['tone'] = 'plain') => {
-    setLog((lines) => [{at: Date.now(), text, tone}, ...lines].slice(0, 40));
-  }, []);
-
+  const services = config.services;
   const alphaTokens = useMemo(() => (tokens ?? []).filter((t) => t.kind === 'alpha'), [tokens]);
   const basketTokens = useMemo(() => (tokens ?? []).filter((t) => t.kind === 'basket'), [tokens]);
   const taoToken = useMemo(() => (tokens ?? []).find((t) => t.kind === 'tao') ?? null, [tokens]);
-  const services = railsConfig.services;
 
-  // Start on the first market, the first basket and the first service.
+  useEffect(() => {
+    if (kind !== 'mock') return;
+    setMode(scenarioById(scenarioId).suggestedMode);
+  }, [kind, scenarioId]);
+
   useEffect(() => {
     if (netuid === null && alphaTokens.length > 0) setNetuid(alphaTokens[0].netuid);
   }, [alphaTokens, netuid]);
@@ -111,446 +143,928 @@ export default function SwapPage() {
 
   const token = chosenToken(mode, taoToken, alphaTokens, basketTokens, netuid, basketId);
   const service: Service | null = services.find((s) => s.account === serviceAccount) ?? null;
-  const holding: Holding | null = token ? (portfolio.holdings[token.address] ?? null) : null;
-  // Credits and tUSD are bought here, and not sold: they stay on Bittensor.
+  const holding: Holding | null = token ? (holdings[token.address] ?? null) : null;
   const effectiveSide: Side = mode === 'credits' || mode === 'tusd' ? 'buy' : side;
-  // The account on Bittensor that receives tUSD: what the person pasted, if it is one.
   const tusdAccount = useMemo(() => accountOf(tusdAddress), [tusdAddress]);
-  const tusdHeld = useTusdBalance(rails, mode === 'tusd' ? tusdAccount : null, portfolio.stable);
+  const tradeAccount = account ?? PLACEHOLDER;
 
   const trade = useMemo(
     () =>
-      describeTrade(mode, effectiveSide, token, service, tusdAccount, wallet.account, amountText),
-    [mode, effectiveSide, token, service, tusdAccount, wallet.account, amountText],
+      describeTrade(
+        mode,
+        effectiveSide,
+        token,
+        service,
+        tusdAccount,
+        tradeAccount,
+        amountText,
+      ),
+    [mode, effectiveSide, token, service, tusdAccount, tradeAccount, amountText],
   );
-  const quote = useQuote(
-    rails,
+
+  useEffect(() => {
+    if (kind !== 'mock' || !mock || !trade) {
+      if (kind === 'mock') setMockQuote({state: 'idle'});
+      return;
+    }
+    let cancelled = false;
+    setMockQuote({state: 'loading'});
+    const timer = setTimeout(() => {
+      mock
+        .quote(trade.source, trade.amountHub, trade.target)
+        .then((result) => {
+          if (cancelled) return;
+          setQuoteAt(Date.now());
+          setMockQuote(
+            result.ok
+              ? {state: 'ready', amountOut: result.amountOut}
+              : {state: 'refused', reason: result.reason},
+          );
+        })
+        .catch((cause) => {
+          if (!cancelled) setMockQuote({state: 'error', message: toAppError(cause).detail});
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [kind, mock, trade]);
+
+  const liveQuoteState = useQuote(
+    kind === 'live' ? rails : null,
     trade?.source ?? null,
     trade?.amountHub ?? null,
     trade?.target ?? null,
   );
+  const quote: QuoteState = kind === 'mock' ? mockQuote : liveQuoteState;
 
-  const available = effectiveSide === 'buy' ? portfolio.stable : holding ? holding.balance : null;
+  useEffect(() => {
+    if (quote.state === 'ready') setQuoteAt(Date.now());
+  }, [quote]);
+
+  const quoteAge = useElapsed(quoteAt, null);
+
+  const refresh = useCallback(async () => {
+    try {
+      if (kind === 'mock' && mock) {
+        const health = mock.getState().rpcHealth;
+        setRpcPill(
+          health === 'ok'
+            ? null
+            : health === 'down'
+              ? 'RPC reconnecting…'
+              : 'RPC recovering…',
+        );
+        const loaded = await mock.loadTokens();
+        setTokens(loaded);
+        if (account) {
+          const [bal, eth, owedBal, ...held] = await Promise.all([
+            mock.stableBalance(account),
+            mock.ethBalance(account),
+            mock.stableOwed(),
+            ...loaded.map((t) => mock.loadHolding(t, account)),
+            ...services.map((s) => mock.creditsOf(s.netuid, s.account, account)),
+          ]);
+          setStable(bal);
+          setEthLabel(formatAmount(eth, 18, 4));
+          setOwed(owedBal);
+          setHoldings(Object.fromEntries(loaded.map((t, i) => [t.address, held[i] as Holding])));
+          const creditStart = loaded.length;
+          setCredits(
+            Object.fromEntries(
+              services.map((s, i) => [s.account, held[creditStart + i] as bigint]),
+            ),
+          );
+        } else {
+          setStable(null);
+          setEthLabel(null);
+          setOwed(ZERO);
+          setHoldings({});
+          setCredits({});
+        }
+        if (tusdAccount) {
+          setTusdHeld(await mock.tusdBalance(tusdAccount));
+        } else {
+          setTusdHeld(null);
+        }
+        const amount = trade?.amountWallet ?? null;
+        setCaps(await loadMockCaps(mock, amount));
+        setActiveOrder(mock.getActiveOrder());
+        setHistory(mock.getHistory());
+        return;
+      }
+
+      if (kind === 'live' && rails) {
+        setRpcPill(null);
+        const loaded = await loadTokens(rails);
+        setTokens(loaded);
+        if (account) {
+          const [bal, stillOwed, ...held] = await Promise.all([
+            stableBalance(rails, account),
+            stableOwed(rails, account).catch(() => ZERO),
+            ...loaded.map((t) => loadHolding(rails, t, account)),
+            ...services.map((s) =>
+              creditsOf(rails, s.netuid, s.account, account).catch(() => ZERO),
+            ),
+          ]);
+          setStable(bal);
+          setOwed(stillOwed);
+          setHoldings(Object.fromEntries(loaded.map((t, i) => [t.address, held[i] as Holding])));
+          const creditStart = loaded.length;
+          setCredits(
+            Object.fromEntries(
+              services.map((s, i) => [s.account, held[creditStart + i] as bigint]),
+            ),
+          );
+          setHistory(loadOrders(account).map((o) => storedToMockRecord(o, config)));
+        } else {
+          setStable(null);
+          setOwed(ZERO);
+          setHoldings({});
+          setCredits({});
+          setHistory([]);
+        }
+        if (tusdAccount) {
+          setTusdHeld(await tusdBalance(rails, tusdAccount).catch(() => null));
+        } else {
+          setTusdHeld(null);
+        }
+        if (trade) {
+          setCaps(await loadLiveCaps(rails, trade.target, trade.amountWallet, config.caps));
+        }
+      }
+    } catch (cause) {
+      const err = toAppError(cause);
+      if (err.code === 'RPC_DOWN') setRpcPill('RPC reconnecting…');
+      else setAppError(err);
+    }
+  }, [kind, mock, rails, account, trade, config, services, tusdAccount]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 4_000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  useEffect(() => {
+    if (kind !== 'mock' || !mock) return;
+    const timer = setInterval(() => {
+      setActiveOrder(mock.getActiveOrder());
+      setHistory(mock.getHistory());
+    }, 500);
+    return () => clearInterval(timer);
+  }, [kind, mock]);
+
+  useEffect(() => {
+    if (kind !== 'live' || !rails || !activeOrder || activeOrder.status !== 'pending' || !account) {
+      return;
+    }
+    const nonce = BigInt(activeOrder.nonce);
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const current = await orderStatus(rails, nonce);
+        if (cancelled) return;
+        setActiveOrder((prev) =>
+          prev && prev.nonce === activeOrder.nonce
+            ? {
+                ...prev,
+                status: current.status,
+                amountOut: current.amountOut,
+                amountOutRaw: current.amountOut.toString(),
+              }
+            : prev,
+        );
+        if (current.status !== 'pending') {
+          updateOrder(account, activeOrder.nonce, {
+            status: current.status,
+            amountOut: current.amountOut.toString(),
+            finishedAt: Date.now(),
+          });
+          void refresh();
+        }
+      } catch {
+        // Keep polling.
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 2_500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [kind, rails, activeOrder, account, refresh]);
+
+  const available = effectiveSide === 'buy' ? stable : holding ? holding.balance : null;
   const exceeds = trade !== null && available !== null && trade.amountWallet > available;
-  // The least that the person accepts: what they typed, or the quote less the default.
   const typedMinimum = minimumText.trim() === '' ? null : parseAmount(minimumText, 9);
   const badMinimum = minimumText.trim() !== '' && typedMinimum === null;
   const ready = Boolean(mode === 'credits' ? service : mode === 'tusd' ? tusdAccount : token);
-
-  const submit = async () => {
-    if (!rails || !wallet.signer || !trade || quote.state !== 'ready' || badMinimum) return;
-    const minOut = typedMinimum ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS);
-    try {
-      let sent;
-      if (trade.source.kind === 'stable') {
-        setBusy('Approve in your wallet');
-        if (await approve(rails, wallet.signer, trade.amountWallet)) {
-          say(`The vault may take ${formatAmount(trade.amountWallet, STABLE_DECIMALS)} ${STABLE}.`);
-        }
-        setBusy('Confirm in your wallet');
-        sent = await deposit(
-          rails,
-          wallet.signer,
-          trade.amountWallet,
-          trade.target,
-          minOut,
-          ORDER_TTL_SECONDS,
-        );
-      } else if (token) {
-        setBusy('Confirm in your wallet');
-        sent = await sell(
-          rails,
-          wallet.signer,
-          token,
-          trade.amountWallet,
-          trade.target,
-          minOut,
-          ORDER_TTL_SECONDS,
-        );
-      } else {
-        return;
-      }
-      say(`Order ${sent.nonce} is on its way to Bittensor.`, 'good');
-      order.track(sent, trade.stays);
-      setAmountText('');
-      setMinimumText('');
-      portfolio.refresh();
-    } catch (cause) {
-      say(describe(cause), 'bad');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const mint = async () => {
-    if (!rails || !wallet.signer || !wallet.account) return;
-    setBusy('Minting test USDC');
-    try {
-      // The rig's chain hands out gas on request.
-      await rails.spoke.send('anvil_setBalance', [wallet.account, '0x8AC7230489E80000']);
-      await faucet(rails, wallet.signer, FAUCET_AMOUNT);
-      say(`${formatAmount(FAUCET_AMOUNT, STABLE_DECIMALS)} test ${STABLE} minted.`, 'good');
-      portfolio.refresh();
-    } catch (cause) {
-      say(describe(cause), 'bad');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const collect = async () => {
-    if (!rails || !wallet.signer) return;
-    setBusy(`Collecting ${STABLE}`);
-    try {
-      const before = portfolio.owed;
-      await claim(rails, wallet.signer);
-      const left = await stableOwed(rails, await wallet.signer.getAddress());
-      say(
-        left < before
-          ? `${formatAmount(before - left, STABLE_DECIMALS, 2)} ${STABLE} collected.`
-          : `The vault can release no more ${STABLE} yet. Try again later.`,
-        left < before ? 'good' : 'bad',
-      );
-      portfolio.refresh();
-    } catch (cause) {
-      say(describe(cause), 'bad');
-    } finally {
-      setBusy(null);
-    }
-  };
+  const capBlocked = Boolean(caps?.blockReason && trade);
 
   const useMax = () => {
     if (available === null) return;
-    setAmountText(exactAmount(available, effectiveSide === 'buy' ? STABLE_DECIMALS : 9));
+    const capMax = caps?.maxNow;
+    let max = available;
+    if (effectiveSide === 'buy' && capMax !== undefined && capMax < max) max = capMax;
+    setAmountText(exactAmount(max, effectiveSide === 'buy' ? STABLE_DECIMALS : 9));
   };
 
-  const connected = Boolean(wallet.account);
+  const openReview = () => {
+    setAppError(null);
+    if (!connected) {
+      setAppError(
+        toAppError(Object.assign(new Error('Connect a wallet first.'), {code: 'NO_WALLET'})),
+      );
+      return;
+    }
+    if (!trade || quote.state !== 'ready' || exceeds || badMinimum || capBlocked) return;
+    setScreen('review');
+  };
+
+  const connectWallet = () => {
+    if (kind === 'mock' && mock) {
+      mock.connectWallet().catch((c) => setAppError(toAppError(c)));
+      return;
+    }
+    setAppError(
+      toAppError(Object.assign(new Error('Connect a wallet first.'), {code: 'NO_WALLET'})),
+    );
+  };
+
+  const submit = async () => {
+    if (!trade || quote.state !== 'ready') return;
+    const minOut = typedMinimum ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS);
+    const payLabel = `${formatAmount(trade.amountWallet, effectiveSide === 'buy' ? STABLE_DECIMALS : 9)} ${trade.payUnit}`;
+    const receiveLabel = `about ${formatUnits9(quote.amountOut, trade.receiveDigits)} ${trade.receiveUnit}`;
+
+    try {
+      if (kind === 'mock' && mock && account) {
+        setBusy('Approve in your wallet');
+        if (trade.source.kind === 'stable') {
+          await mock.approve(trade.amountWallet);
+        }
+        setBusy('Confirm in your wallet');
+        const sent =
+          trade.source.kind === 'stable'
+            ? await mock.deposit(trade.amountWallet, trade.target, minOut, {
+                payLabel,
+                receiveLabel,
+                stays: trade.stays,
+              })
+            : token
+              ? await mock.sell(token, trade.amountWallet, trade.target, minOut, {
+                  payLabel,
+                  receiveLabel,
+                  stays: trade.stays,
+                })
+              : null;
+        if (!sent) return;
+        setScreen('form');
+        setAmountText('');
+        setMinimumText('');
+        setActiveOrder(mock.getActiveOrder());
+        await refresh();
+        return;
+      }
+
+      if (kind === 'live' && rails && live.signer && account) {
+        let sent;
+        if (trade.source.kind === 'stable') {
+          setBusy('Approve in your wallet');
+          await approve(rails, live.signer, trade.amountWallet);
+          setBusy('Confirm in your wallet');
+          sent = await deposit(
+            rails,
+            live.signer,
+            trade.amountWallet,
+            trade.target,
+            minOut,
+            ORDER_TTL_SECONDS,
+          );
+        } else if (token) {
+          setBusy('Confirm in your wallet');
+          sent = await sell(
+            rails,
+            live.signer,
+            token,
+            trade.amountWallet,
+            trade.target,
+            minOut,
+            ORDER_TTL_SECONDS,
+          );
+        } else return;
+
+        saveOrder({
+          nonce: String(sent.nonce),
+          hash: sent.hash,
+          block: sent.block,
+          account: account as Address,
+          startedAt: Date.now(),
+          finishedAt: null,
+          status: 'pending',
+          amountOut: null,
+          stays: trade.stays,
+          payLabel,
+          receiveLabel,
+          supportId: `live-${sent.nonce}`,
+        });
+        setScreen('form');
+        setAmountText('');
+        setMinimumText('');
+        setActiveOrder(
+          livePendingOrderRecord({
+            sent,
+            account: account as Address,
+            quoteOut: quote.amountOut,
+            stays: trade.stays,
+            payLabel,
+            receiveLabel,
+            config,
+          }),
+        );
+        await refresh();
+      }
+    } catch (cause) {
+      setAppError(toAppError(cause));
+      setScreen('form');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onErrorAction = (action: ErrorAction) => {
+    if (action.kind === 'retry') {
+      setAppError(null);
+      if (screen === 'review') void submit();
+      else openReview();
+    } else if (action.kind === 'switch-network') {
+      mock?.switchToSpoke();
+      setAppError(null);
+    } else if (action.kind === 'connect') {
+      setAppError(null);
+      void mock?.connectWallet();
+    } else {
+      setAppError(null);
+    }
+  };
+
+  const review =
+    trade && quote.state === 'ready'
+      ? buildReview({
+          payAmount: formatAmount(
+            trade.amountWallet,
+            effectiveSide === 'buy' ? STABLE_DECIMALS : 9,
+          ),
+          payUnit: trade.payUnit,
+          receiveOut: quote.amountOut,
+          receiveMin: typedMinimum ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS),
+          receiveUnit: trade.receiveUnit,
+          receiveDigits: trade.receiveDigits,
+          route: trade.route,
+          recipient: account ?? 'Connect to set recipient',
+          quoteAgeSeconds: quoteAge,
+          config,
+        })
+      : null;
 
   return (
     <div className={styles.page}>
-      {railsConfig.notice && (
+      {config.notice && (
         <p className={styles.notice} role='note'>
-          {railsConfig.notice}
+          {config.notice}
         </p>
       )}
+      {rpcPill && (
+        <p className={styles.rpcPill} role='status'>
+          {rpcPill}
+        </p>
+      )}
+
       <header className={styles.intro}>
-        <p className={styles.eyebrow}>Canonical rails · {railsConfig.spoke.name}</p>
+        <p className={styles.eyebrow}>
+          Canonical rails · {config.spoke.name}
+          {config.mode !== 'mainnet' && <span className={styles.testPill}>TEST</span>}
+        </p>
         <h1 className={styles.title}>Bittensor, in the wallet you already have</h1>
         <p className={styles.lede}>
-          Pay with {STABLE} on {railsConfig.spoke.name}. Get TAO, a subnet&rsquo;s alpha token, a
-          share of a validator basket or service credits. Every token is backed on Bittensor, and
-          sells back for {STABLE}. You need {STABLE} and the gas of your own transaction: the bridge
-          charges nothing.
+          Pay with {STABLE} on {config.spoke.name}. Get TAO, a subnet&rsquo;s alpha token, a share of
+          a validator basket or service credits. Browse markets without connecting — you only need a
+          wallet to sign.
         </p>
+        <div className={styles.headerWallet}>
+          {kind === 'mock' && mock ? (
+            <MockConnectBar
+              config={config}
+              account={account}
+              phase={mockPhase}
+              chainId={mockChainId}
+              usdcLabel={stable === null ? null : formatAmount(stable, STABLE_DECIMALS, 2)}
+              ethLabel={ethLabel}
+              onConnect={() => mock.connectWallet().catch((c) => setAppError(toAppError(c)))}
+              onReject={() => mock.rejectConnect().catch((c) => setAppError(toAppError(c)))}
+              onWrongNetwork={() => mock.setWrongNetwork()}
+              onSwitch={() => mock.switchToSpoke()}
+              onDisconnect={() => mock.disconnect()}
+              faucet={config.local.faucet}
+              onFaucet={() =>
+                mock.faucet(FAUCET_AMOUNT).then(refresh).catch((c) => setAppError(toAppError(c)))
+              }
+            />
+          ) : (
+            <LiveConnectBar config={config} />
+          )}
+        </div>
       </header>
 
-      {!rails && (
+      {appError && (
+        <ErrorBanner
+          error={appError}
+          onAction={onErrorAction}
+          onDismiss={() => setAppError(null)}
+        />
+      )}
+
+      {!config.contracts && kind === 'live' && (
         <Panel label='Not live yet'>
           <p className={styles.note}>
-            The rails are not on {railsConfig.spoke.name} yet. This page turns on when the portal is
-            deployed there.
+            The rails are not on {config.spoke.name} yet. Switch to Mock to explore the UI.
           </p>
         </Panel>
       )}
 
-      {rails && (
-        <Panel label='1 · Wallet' lit={connected}>
-          {connected && wallet.account ? (
-            <>
-              <Row label={wallet.local ? 'Local test account' : 'Account'}>
-                <span title={wallet.account}>{short(wallet.account)}</span>
-              </Row>
-              <Row label={STABLE}>
-                {portfolio.stable === null
-                  ? '…'
-                  : formatAmount(portfolio.stable, STABLE_DECIMALS, 2)}
-              </Row>
-              {portfolio.owed > ZERO && (
-                <>
-                  <Row label='Still to come'>
-                    {formatAmount(portfolio.owed, STABLE_DECIMALS, 2)}
-                  </Row>
-                  <p className={styles.note}>
-                    The vault releases {STABLE} at a limited rate. The rest of your payment is yours
-                    and waits there.
-                  </p>
-                  <button className={styles.ghost} onClick={collect} disabled={busy !== null}>
-                    Collect what the vault can release now
-                  </button>
-                </>
-              )}
-              {railsConfig.local.faucet && (
-                <button className={styles.ghost} onClick={mint} disabled={busy !== null}>
-                  Get 1,000 test {STABLE}
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              {wallet.wallets.map((installed) => (
-                <button
-                  key={installed.id}
-                  className={styles.primary}
-                  onClick={() => wallet.connect(installed)}
-                  disabled={wallet.connecting}
-                >
-                  {wallet.connecting ? 'Connecting…' : `Connect ${installed.name}`}
-                </button>
-              ))}
-              {railsConfig.local.testKey && (
-                <button className={styles.ghost} onClick={wallet.connectLocal}>
-                  Use the local test account
-                </button>
-              )}
-              <p className={styles.note}>
-                {wallet.wallets.length > 0
-                  ? `Your wallet switches to ${railsConfig.spoke.name}.`
-                  : 'You need a wallet in this browser, such as MetaMask or Coinbase Wallet.'}
-              </p>
-            </>
-          )}
-          {wallet.error && <p className={styles.problem}>{wallet.error}</p>}
-        </Panel>
-      )}
-
-      {rails && connected && (
-        <Panel label='2 · Choose' lit={ready}>
-          <Segmented
-            value={mode}
-            onChange={(next) => {
-              setMode(next);
-              setAmountText('');
-              setMinimumText('');
-            }}
-            options={[
-              {value: 'token', label: 'Subnet token'},
-              {value: 'tao', label: 'TAO'},
-              {value: 'basket', label: 'Basket'},
-              {value: 'credits', label: 'Credits'},
-              {value: 'tusd', label: 'tUSD'},
-            ]}
-          />
-          {mode === 'token' &&
-            (tokens === null ? (
-              <p className={styles.note}>Loading the tokens…</p>
-            ) : alphaTokens.length === 0 ? (
-              <p className={styles.note}>No subnet has a token on this chain yet.</p>
-            ) : (
-              <label className={styles.field}>
-                <span className={styles.label}>Subnet</span>
-                <select
-                  className={styles.select}
-                  value={netuid ?? ''}
-                  onChange={(event) => {
-                    setNetuid(Number(event.target.value));
-                    setAmountText('');
-                  }}
-                >
-                  {alphaTokens.map((option) => (
-                    <option key={option.netuid} value={option.netuid}>
-                      {option.symbol} · {option.name} · subnet {option.netuid}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-          {mode === 'tao' && (
-            <p className={styles.note}>
-              One TAO here is one TAO held in reserve on Bittensor. It is the way into every subnet.
-            </p>
-          )}
-          {mode === 'basket' &&
-            (tokens === null ? (
-              <p className={styles.note}>Loading the tokens…</p>
-            ) : basketTokens.length === 0 ? (
-              <p className={styles.note}>No validator basket has a token on this chain yet.</p>
-            ) : (
-              <>
-                <label className={styles.field}>
-                  <span className={styles.label}>Basket</span>
-                  <select
-                    className={styles.select}
-                    value={basketId ?? ''}
-                    onChange={(event) => {
-                      setBasketId(Number(event.target.value));
-                      setAmountText('');
-                    }}
-                  >
-                    {basketTokens.map((option) => (
-                      <option key={option.netuid} value={option.netuid}>
-                        {option.symbol} · {option.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <p className={styles.note}>
-                  A basket is TAO staked with several validators of Bittensor&rsquo;s root network.
-                  One token is one share: it grows in worth as the stake earns.
-                </p>
-              </>
-            ))}
-          {mode === 'tusd' && (
-            <>
-              <label className={styles.field}>
-                <span className={styles.label}>Account on Bittensor that receives</span>
-                <input
-                  className={styles.address}
-                  placeholder='5…'
-                  spellCheck={false}
-                  value={tusdAddress}
-                  onChange={(event) => {
-                    setTusdAddress(event.target.value);
-                    setAmountText('');
-                  }}
-                  aria-invalid={tusdAddress.trim() !== '' && !tusdAccount}
-                />
-              </label>
-              {tusdAddress.trim() !== '' && !tusdAccount && (
-                <p className={styles.problem}>That is not an address of an account on Bittensor.</p>
-              )}
-              <p className={styles.note}>
-                tUSD is the dollar of the rails on Bittensor: one tUSD for each {STABLE} that the
-                vault holds. Only the key of the account that you name can move it. That account
-                turns it back into {STABLE} with a call on Bittensor:{' '}
-                <code>
-                  btcli bridge exit --bridge {railsConfig.hub.bridge} --pay-with tusd --receive
-                  stable --amount … --to-address {wallet.account ? short(wallet.account) : '0x…'}
-                </code>
-              </p>
-            </>
-          )}
-          {mode === 'credits' &&
-            (services.length === 0 ? (
-              <p className={styles.note}>No service takes credits here yet.</p>
-            ) : (
-              <label className={styles.field}>
-                <span className={styles.label}>Service</span>
-                <select
-                  className={styles.select}
-                  value={serviceAccount ?? ''}
-                  onChange={(event) => {
-                    setServiceAccount(event.target.value);
-                    setAmountText('');
-                  }}
-                >
-                  {services.map((option) => (
-                    <option key={option.account} value={option.account}>
-                      {option.name} credits · subnet {option.netuid}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-        </Panel>
-      )}
-
-      {rails && connected && ready && (
-        <Panel label={`3 · ${panelLabel(mode)}`} lit={quote.state === 'ready' && !exceeds}>
-          <Holdings
-            mode={mode}
-            token={token}
-            holding={holding}
-            service={service}
-            credits={service ? (portfolio.credits[service.account] ?? null) : null}
-            tusd={tusdHeld}
-          />
-          <hr className={styles.rule} />
-          {mode !== 'credits' && mode !== 'tusd' && (
+      {(kind === 'mock' || config.contracts) && screen === 'form' && (
+        <>
+          <Panel label='1 · Choose' lit={ready}>
             <Segmented
-              value={side}
+              value={mode}
               onChange={(next) => {
-                setSide(next);
+                setMode(next);
                 setAmountText('');
+                setMinimumText('');
               }}
               options={[
-                {value: 'buy', label: 'Buy'},
-                {value: 'sell', label: 'Sell'},
+                {value: 'token', label: 'Subnet'},
+                {value: 'tao', label: 'TAO'},
+                {value: 'basket', label: 'Basket'},
+                {value: 'credits', label: 'Credits'},
+                {value: 'tusd', label: 'tUSD'},
               ]}
             />
-          )}
-          <label className={styles.field}>
-            <span className={styles.label}>
-              You pay
-              {available !== null && (
-                <button type='button' className={styles.max} onClick={useMax}>
-                  Max {formatAmount(available, effectiveSide === 'buy' ? STABLE_DECIMALS : 9, 4)}
+            <ModeFields
+              mode={mode}
+              tokens={tokens}
+              alphaTokens={alphaTokens}
+              basketTokens={basketTokens}
+              netuid={netuid}
+              setNetuid={setNetuid}
+              basketId={basketId}
+              setBasketId={setBasketId}
+              services={services}
+              serviceAccount={serviceAccount}
+              setServiceAccount={setServiceAccount}
+              tusdAddress={tusdAddress}
+              setTusdAddress={setTusdAddress}
+              tusdAccount={tusdAccount}
+              config={config}
+              account={account}
+            />
+          </Panel>
+
+          {ready && (
+            <Panel label={`2 · ${panelLabel(mode)}`} lit={quote.state === 'ready' && !exceeds}>
+              <Holdings
+                mode={mode}
+                token={token}
+                holding={holding}
+                service={service}
+                credits={service ? (credits[service.account] ?? null) : null}
+                tusd={tusdHeld}
+              />
+              <CapsMeter caps={caps} />
+              <hr className={styles.rule} />
+              {mode !== 'credits' && mode !== 'tusd' && (
+                <Segmented
+                  value={side}
+                  onChange={(next) => {
+                    setSide(next);
+                    setAmountText('');
+                  }}
+                  options={[
+                    {value: 'buy', label: 'Buy'},
+                    {value: 'sell', label: 'Sell'},
+                  ]}
+                />
+              )}
+              <label className={styles.field}>
+                <span className={styles.label}>
+                  You pay
+                  {available !== null && (
+                    <button type='button' className={styles.max} onClick={useMax}>
+                      Max{' '}
+                      {formatAmount(available, effectiveSide === 'buy' ? STABLE_DECIMALS : 9, 4)}
+                    </button>
+                  )}
+                </span>
+                <span className={styles.amount}>
+                  <input
+                    className={styles.input}
+                    inputMode='decimal'
+                    placeholder='0.00'
+                    value={amountText}
+                    onChange={(event) => setAmountText(event.target.value)}
+                    aria-invalid={exceeds || Boolean(capBlocked)}
+                    aria-describedby={capBlocked ? 'cap-reason' : undefined}
+                  />
+                  <span className={styles.unit}>
+                    {effectiveSide === 'buy' ? STABLE : (token?.symbol ?? '')}
+                  </span>
+                </span>
+              </label>
+              <QuoteBox
+                trade={trade}
+                quote={quote}
+                exceeds={exceeds}
+                amountText={amountText}
+                least={typedMinimum}
+                quoteAge={quoteAge}
+              />
+              {caps?.blockReason && trade && (
+                <p id='cap-reason' className={styles.problem}>
+                  {caps.blockReason}
+                </p>
+              )}
+              {trade && quote.state === 'ready' && !exceeds && !capBlocked && (
+                <Minimum
+                  text={minimumText}
+                  onChange={setMinimumText}
+                  unit={trade.receiveUnit}
+                  usual={lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS)}
+                  digits={trade.receiveDigits}
+                  tooMuch={typedMinimum !== null && typedMinimum > quote.amountOut}
+                  bad={badMinimum}
+                />
+              )}
+              <button
+                className={styles.primary}
+                onClick={connected ? openReview : connectWallet}
+                disabled={
+                  busy !== null ||
+                  !trade ||
+                  exceeds ||
+                  quote.state !== 'ready' ||
+                  badMinimum ||
+                  Boolean(capBlocked)
+                }
+              >
+                {busy ??
+                  (connected
+                    ? `Review ${actionLabel(mode, effectiveSide, token)}`
+                    : 'Connect wallet to continue')}
+              </button>
+              {!connected && (
+                <p className={styles.note}>
+                  Quotes and caps work without a wallet. Connect only when you are ready to sign.
+                </p>
+              )}
+              {owed > ZERO && connected && kind === 'mock' && mock && (
+                <button
+                  className={styles.ghost}
+                  onClick={() =>
+                    mock.claim().then(refresh).catch((c) => setAppError(toAppError(c)))
+                  }
+                >
+                  Collect {formatAmount(owed, STABLE_DECIMALS, 2)} {STABLE} from the vault
                 </button>
               )}
-            </span>
-            <span className={styles.amount}>
-              <input
-                className={styles.input}
-                inputMode='decimal'
-                placeholder='0.00'
-                value={amountText}
-                onChange={(event) => setAmountText(event.target.value)}
-                aria-invalid={exceeds}
-              />
-              <span className={styles.unit}>
-                {effectiveSide === 'buy' ? STABLE : (token?.symbol ?? '')}
-              </span>
-            </span>
-          </label>
-          <QuoteBox
-            trade={trade}
-            quote={quote}
-            exceeds={exceeds}
-            amountText={amountText}
-            least={typedMinimum}
-          />
-          {trade && quote.state === 'ready' && !exceeds && (
-            <Minimum
-              text={minimumText}
-              onChange={setMinimumText}
-              unit={trade.receiveUnit}
-              usual={lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS)}
-              digits={trade.receiveDigits}
-              tooMuch={typedMinimum !== null && typedMinimum > quote.amountOut}
-              bad={badMinimum}
-            />
+              {owed > ZERO && connected && kind === 'live' && live.signer && rails && (
+                <button
+                  className={styles.ghost}
+                  onClick={() =>
+                    claim(rails, live.signer!)
+                      .then(refresh)
+                      .catch((c) => setAppError(toAppError(c)))
+                  }
+                >
+                  Collect {formatAmount(owed, STABLE_DECIMALS, 2)} {STABLE} from the vault
+                </button>
+              )}
+            </Panel>
           )}
-          <button
-            className={styles.primary}
-            onClick={submit}
-            disabled={busy !== null || !trade || exceeds || quote.state !== 'ready' || badMinimum}
-          >
-            {busy ?? actionLabel(mode, effectiveSide, token)}
-          </button>
-          {mode === 'credits' && (
-            <p className={styles.note}>
-              One credit is one dollar of the subnet&rsquo;s alpha, burned at the service. Credits
-              are spent when you buy them: they belong to your address on {railsConfig.spoke.name}{' '}
-              at this service, and cannot be sold or refunded afterwards.
-            </p>
-          )}
-          {token && !wallet.local && (
-            <button
-              className={styles.ghost}
-              onClick={() => wallet.watchToken(token.address, token.symbol, 9).catch(() => {})}
-            >
-              Watch {token.symbol} in your wallet
-            </button>
-          )}
-        </Panel>
+        </>
       )}
 
-      {order.progress && <Tracker progress={order.progress} onClose={order.clear} />}
-
-      {log.length > 0 && (
-        <ol className={styles.log} aria-live='polite'>
-          {log.map((line) => (
-            <li key={`${line.at}-${line.text}`} className={styles[line.tone]}>
-              <time>{new Date(line.at).toLocaleTimeString()}</time>
-              {line.text}
-            </li>
-          ))}
-        </ol>
+      {screen === 'review' && review && (
+        <ReviewScreen
+          review={review}
+          onBack={() => setScreen('form')}
+          onConfirm={() => void submit()}
+          busy={busy}
+        />
       )}
+
+      {activeOrder && (
+        <OrderStepper
+          order={activeOrder}
+          onClose={() => {
+            mock?.clearActiveOrder();
+            setActiveOrder(null);
+          }}
+        />
+      )}
+
+      <OrderHistoryList
+        orders={history}
+        onSelect={(order) => {
+          setActiveOrder(order);
+        }}
+      />
+
+      <TrustPanel config={config} caps={caps} />
+
+      <footer className={styles.buildInfo}>
+        <span>
+          {config.mode} · bridge {config.hub.bridge} · portal{' '}
+          {config.contracts ? short(config.contracts.portal) : '—'}
+        </span>
+        <a
+          className={styles.link}
+          href='https://github.com/RaoFoundation/subtensor'
+          target='_blank'
+          rel='noreferrer'
+        >
+          Source
+        </a>
+      </footer>
+
+      <ScenarioPanel
+        kind={kind}
+        scenarioId={scenarioId}
+        scenarios={scenarios}
+        onScenario={setScenario}
+        onBackend={setBackend}
+      />
     </div>
   );
 }
 
-/** The token that the form is about, if its mode is about one. */
+function livePendingSteps(stays: string | null): Record<PipelineStep, StepState> {
+  return {
+    baseTx: 'done',
+    confirmations: 'active',
+    messageId: 'waiting',
+    signerQuorum: 'waiting',
+    hubSettlement: 'waiting',
+    returnMessage: 'waiting',
+    payoutTx: stays ? 'skipped' : 'waiting',
+  };
+}
+
+function livePendingOrderRecord({
+  sent,
+  account,
+  quoteOut,
+  stays,
+  payLabel,
+  receiveLabel,
+  config,
+}: {
+  sent: {nonce: bigint; hash: string; block: number};
+  account: Address;
+  quoteOut: bigint;
+  stays: string | null;
+  payLabel: string;
+  receiveLabel: string;
+  config: RailsConfig;
+}): MockOrderRecord {
+  return {
+    nonce: String(sent.nonce),
+    hash: sent.hash,
+    block: sent.block,
+    messageId: EMPTY_MESSAGE,
+    account,
+    startedAt: Date.now(),
+    finishedAt: null,
+    status: 'pending',
+    amountOut: quoteOut,
+    amountOutRaw: quoteOut.toString(),
+    stays,
+    payLabel,
+    receiveLabel,
+    steps: livePendingSteps(stays),
+    proofs: {
+      baseTx: {
+        hash: sent.hash,
+        url: config.spoke.explorer ? `${config.spoke.explorer}/tx/${sent.hash}` : null,
+        label: 'Base tx',
+      },
+      messageId: null,
+      signerQuorum: {
+        collected: 0,
+        threshold: config.signers.threshold,
+        stuck: false,
+      },
+      hubSettlement: null,
+      returnMessage: null,
+      payoutTx: null,
+    },
+    supportId: `live-${sent.nonce}`,
+  };
+}
+
+function storedToMockRecord(order: StoredOrder, config: RailsConfig): MockOrderRecord {
+  const pending = order.status === 'pending';
+  const amountOut = order.amountOut ? BigInt(order.amountOut) : null;
+  return {
+    nonce: order.nonce,
+    hash: order.hash,
+    block: order.block,
+    messageId: (order.messageId as `0x${string}` | undefined) ?? EMPTY_MESSAGE,
+    account: order.account,
+    startedAt: order.startedAt,
+    finishedAt: order.finishedAt,
+    status: order.status,
+    amountOut,
+    amountOutRaw: order.amountOut,
+    stays: order.stays,
+    payLabel: order.payLabel,
+    receiveLabel: order.receiveLabel,
+    steps: pending ? livePendingSteps(order.stays) : settledSteps(order.stays, order.status),
+    proofs: {
+      baseTx: {
+        hash: order.hash,
+        url: config.spoke.explorer ? `${config.spoke.explorer}/tx/${order.hash}` : null,
+        label: 'Base tx',
+      },
+      messageId: null,
+      signerQuorum: {
+        collected: config.signers.threshold,
+        threshold: config.signers.threshold,
+        stuck: false,
+      },
+      hubSettlement:
+        order.status === 'settled' || order.status === 'refunded'
+          ? {status: order.status, detail: order.status}
+          : null,
+      returnMessage: null,
+      payoutTx: null,
+    },
+    supportId: order.supportId,
+  };
+}
+
+function settledSteps(stays: string | null, status: StoredOrder['status']): Record<PipelineStep, StepState> {
+  const done: StepState = status === 'pending' ? 'waiting' : 'done';
+  const failed: StepState = status === 'rejected' ? 'failed' : done;
+  return {
+    baseTx: done,
+    confirmations: done,
+    messageId: done,
+    signerQuorum: done,
+    hubSettlement: failed,
+    returnMessage: done,
+    payoutTx: stays ? 'skipped' : done,
+  };
+}
+
+function ModeFields(props: {
+  mode: Mode;
+  tokens: Token[] | null;
+  alphaTokens: Token[];
+  basketTokens: Token[];
+  netuid: number | null;
+  setNetuid: (n: number) => void;
+  basketId: number | null;
+  setBasketId: (n: number) => void;
+  services: Service[];
+  serviceAccount: string | null;
+  setServiceAccount: (s: string) => void;
+  tusdAddress: string;
+  setTusdAddress: (s: string) => void;
+  tusdAccount: string | null;
+  config: RailsConfig;
+  account: string | null;
+}) {
+  const {
+    mode,
+    tokens,
+    alphaTokens,
+    basketTokens,
+    netuid,
+    setNetuid,
+    basketId,
+    setBasketId,
+    services,
+    serviceAccount,
+    setServiceAccount,
+    tusdAddress,
+    setTusdAddress,
+    tusdAccount,
+    config,
+    account,
+  } = props;
+
+  if (mode === 'token') {
+    if (tokens === null) return <p className={styles.note}>Loading markets…</p>;
+    if (alphaTokens.length === 0)
+      return <p className={styles.note}>No subnet has a token on this chain yet.</p>;
+    return (
+      <label className={styles.field}>
+        <span className={styles.label}>Subnet</span>
+        <select
+          className={styles.select}
+          value={netuid ?? ''}
+          onChange={(event) => setNetuid(Number(event.target.value))}
+        >
+          {alphaTokens.map((option) => (
+            <option key={option.netuid} value={option.netuid}>
+              {option.symbol} · {option.name} · subnet {option.netuid}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+  if (mode === 'tao') {
+    return (
+      <p className={styles.note}>
+        One TAO here is one TAO held in reserve on Bittensor. It is the way into every subnet.
+      </p>
+    );
+  }
+  if (mode === 'basket') {
+    if (tokens === null) return <p className={styles.note}>Loading baskets…</p>;
+    if (basketTokens.length === 0)
+      return <p className={styles.note}>No validator basket has a token on this chain yet.</p>;
+    return (
+      <>
+        <label className={styles.field}>
+          <span className={styles.label}>Basket</span>
+          <select
+            className={styles.select}
+            value={basketId ?? ''}
+            onChange={(event) => setBasketId(Number(event.target.value))}
+          >
+            {basketTokens.map((option) => (
+              <option key={option.netuid} value={option.netuid}>
+                {option.symbol} · {option.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className={styles.note}>
+          A basket is TAO staked with several validators of Bittensor&rsquo;s root network.
+        </p>
+      </>
+    );
+  }
+  if (mode === 'tusd') {
+    return (
+      <>
+        <label className={styles.field}>
+          <span className={styles.label}>Account on Bittensor that receives</span>
+          <input
+            className={styles.address}
+            placeholder='5…'
+            spellCheck={false}
+            value={tusdAddress}
+            onChange={(event) => setTusdAddress(event.target.value)}
+            aria-invalid={tusdAddress.trim() !== '' && !tusdAccount}
+          />
+        </label>
+        {tusdAddress.trim() !== '' && !tusdAccount && (
+          <p className={styles.problem}>That is not an address of an account on Bittensor.</p>
+        )}
+        <p className={styles.note}>
+          tUSD stays on Bittensor. Redeem later with{' '}
+          <code>
+            btcli bridge exit --bridge {config.hub.bridge} --pay-with tusd --receive stable
+            --amount … --to-address {account ? short(account) : '0x…'}
+          </code>
+        </p>
+      </>
+    );
+  }
+  if (services.length === 0) return <p className={styles.note}>No service takes credits here yet.</p>;
+  return (
+    <label className={styles.field}>
+      <span className={styles.label}>Service</span>
+      <select
+        className={styles.select}
+        value={serviceAccount ?? ''}
+        onChange={(event) => setServiceAccount(event.target.value)}
+      >
+        {services.map((option) => (
+          <option key={option.account} value={option.account}>
+            {option.name} credits · subnet {option.netuid}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function chosenToken(
   mode: Mode,
   tao: Token | null,
@@ -563,9 +1077,9 @@ function chosenToken(
     case 'tao':
       return tao;
     case 'token':
-      return alphas.find((token) => token.netuid === netuid) ?? null;
+      return alphas.find((t) => t.netuid === netuid) ?? null;
     case 'basket':
-      return baskets.find((token) => token.netuid === basket) ?? null;
+      return baskets.find((t) => t.netuid === basket) ?? null;
     case 'credits':
     case 'tusd':
       return null;
@@ -576,7 +1090,6 @@ function chosenToken(
   }
 }
 
-/** How an order for `token` goes through the hub, from the stablecoin. */
 function routeTo(token: Token): string {
   switch (token.kind) {
     case 'tao':
@@ -607,17 +1120,15 @@ function routeFrom(token: Token): string {
   }
 }
 
-/** Reads the form into a trade, or `null` while it does not describe one. */
 function describeTrade(
   mode: Mode,
   side: Side,
   token: Token | null,
   service: Service | null,
   tusdAccount: string | null,
-  account: string | null,
+  account: string,
   amountText: string,
 ): Trade | null {
-  if (!account) return null;
   const paysStable = side === 'buy';
   const amount = parseAmount(amountText, paysStable ? STABLE_DECIMALS : 9);
   if (amount === null || amount === ZERO) return null;
@@ -730,13 +1241,13 @@ function panelLabel(mode: Mode): string {
 function actionLabel(mode: Mode, side: Side, token: Token | null): string {
   switch (mode) {
     case 'credits':
-      return 'Buy credits';
+      return 'credits';
     case 'tusd':
-      return 'Mint tUSD';
+      return 'tUSD';
     case 'tao':
     case 'token':
     case 'basket':
-      return `${side === 'buy' ? 'Buy' : 'Sell'} ${token?.symbol ?? ''}`.trim();
+      return `${side === 'buy' ? 'buy' : 'sell'} ${token?.symbol ?? ''}`.trim();
     default: {
       const unknown: never = mode;
       return unknown;
@@ -753,15 +1264,6 @@ function Panel({label, lit, children}: {label: string; lit?: boolean; children: 
       </div>
       <div className={styles.body}>{children}</div>
     </section>
-  );
-}
-
-function Row({label, children}: {label: string; children: ReactNode}) {
-  return (
-    <p className={styles.row}>
-      <span className={styles.label}>{label}</span>
-      <span className={styles.value}>{children}</span>
-    </p>
   );
 }
 
@@ -811,10 +1313,10 @@ function Holdings({
     return (
       <div className={styles.holding}>
         <p className={styles.big}>
-          {credits === null ? '…' : formatUnits9(credits, 2)}
+          {credits === null ? '—' : formatUnits9(credits, 2)}
           <span className={styles.bigUnit}>credits</span>
         </p>
-        <p className={styles.sub}>spent at {service?.name ?? 'this service'} for your address</p>
+        <p className={styles.sub}>at {service?.name ?? 'this service'}</p>
       </div>
     );
   }
@@ -822,10 +1324,10 @@ function Holdings({
     return (
       <div className={styles.holding}>
         <p className={styles.big}>
-          {tusd === null ? '…' : formatUnits9(tusd, 2)}
+          {tusd === null ? '—' : formatUnits9(tusd, 2)}
           <span className={styles.bigUnit}>tUSD</span>
         </p>
-        <p className={styles.sub}>at the account that you named, on Bittensor</p>
+        <p className={styles.sub}>on Bittensor at the account you named</p>
       </div>
     );
   }
@@ -837,31 +1339,23 @@ function Holdings({
   return (
     <div className={styles.holding}>
       <p className={styles.big}>
-        {holding ? formatUnits9(holding.balance) : '…'}
+        {holding ? formatUnits9(holding.balance) : '—'}
         <span className={styles.bigUnit}>{token.symbol}</span>
       </p>
-      {token.kind === 'tao' ? (
-        <p className={styles.sub}>in your wallet, each backed by one TAO on Bittensor</p>
-      ) : (
-        <p className={styles.sub}>
-          {holding?.worth != null
-            ? `worth ${formatUnits9(holding.worth)} ${token.kind === 'alpha' ? 'alpha' : 'TAO'}`
-            : 'in your wallet'}
-          {change && (
-            <span className={clsx(styles.change, change.startsWith('−') && styles.changeDown)}>
-              {change} since bought
-            </span>
-          )}
-        </p>
-      )}
+      <p className={styles.sub}>
+        {holding?.worth != null
+          ? `worth ${formatUnits9(holding.worth)} ${token.kind === 'alpha' ? 'alpha' : 'TAO'}`
+          : 'in your wallet when connected'}
+        {change && (
+          <span className={clsx(styles.change, change.startsWith('−') && styles.changeDown)}>
+            {change} since bought
+          </span>
+        )}
+      </p>
     </div>
   );
 }
 
-/**
- * The least that the person accepts for the order. Empty, it is the quote less the usual
- * allowance for a moving price. A minimum above the quote is how to see a refund.
- */
 function Minimum({
   text,
   onChange,
@@ -898,8 +1392,8 @@ function Minimum({
       {bad && <p className={styles.problem}>Not an amount.</p>}
       {tooMuch && (
         <p className={styles.note}>
-          That is more than Bittensor would deliver now. It will undo the order and return exactly
-          what you paid: this is how to see a refund.
+          That is more than Bittensor would deliver now. The order would refund exactly what you
+          paid.
         </p>
       )}
     </>
@@ -912,13 +1406,14 @@ function QuoteBox({
   exceeds,
   amountText,
   least,
+  quoteAge,
 }: {
   trade: Trade | null;
   quote: QuoteState;
   exceeds: boolean;
   amountText: string;
-  /** The least that the person typed, or `null`: the quote less the usual allowance. */
   least: bigint | null;
+  quoteAge: number;
 }) {
   if (!trade) {
     return (
@@ -937,7 +1432,6 @@ function QuoteBox({
     case 'error':
       return <p className={styles.problem}>No price: {quote.message}</p>;
     case 'ready': {
-      // The hub answers in 9 decimals, whatever the asset.
       const receive = formatUnits9(quote.amountOut, trade.receiveDigits);
       const minimum = formatUnits9(
         least ?? lessBps(quote.amountOut, DEFAULT_SLIPPAGE_BPS),
@@ -945,17 +1439,33 @@ function QuoteBox({
       );
       return (
         <div className={styles.quote}>
-          <Row label='You receive'>
-            about {receive} {trade.receiveUnit}
-          </Row>
-          <Row label='At least'>
-            {minimum} {trade.receiveUnit}
-          </Row>
-          <Row label='Route'>{trade.route}</Row>
-          <Row label='Bridge fee'>None</Row>
+          <p className={styles.row}>
+            <span className={styles.label}>You receive</span>
+            <span className={styles.value}>
+              about {receive} {trade.receiveUnit}
+            </span>
+          </p>
+          <p className={styles.row}>
+            <span className={styles.label}>At least</span>
+            <span className={styles.value}>
+              {minimum} {trade.receiveUnit}
+            </span>
+          </p>
+          <p className={styles.row}>
+            <span className={styles.label}>Route</span>
+            <span className={styles.value}>{trade.route}</span>
+          </p>
+          <p className={styles.row}>
+            <span className={styles.label}>Bridge fee</span>
+            <span className={styles.value}>None</span>
+          </p>
+          <p className={styles.row}>
+            <span className={styles.label}>Quote</span>
+            <span className={styles.value}>updated {quoteAge}s ago</span>
+          </p>
           <p className={styles.note}>
-            The protocol pays to carry the order. If the price moves past the minimum, the order is
-            undone and you get back exactly what you paid.
+            The protocol pays to carry the order. If the price moves past the minimum, you get back
+            exactly what you paid.
           </p>
         </div>
       );
@@ -965,109 +1475,4 @@ function QuoteBox({
       return unknown;
     }
   }
-}
-
-type StepState = 'done' | 'active' | 'waiting' | 'failed';
-
-/** The mark before a step: a tick, a cross, or a dot. Drawn, so that no font is needed. */
-function StepMark({state}: {state: StepState}) {
-  const stroke = {
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.6,
-    strokeLinecap: 'square' as const,
-  };
-  return (
-    <svg className={styles.glyph} viewBox='0 0 12 12' aria-hidden='true'>
-      {state === 'done' && <path d='M2 6.5 5 9.5 10 3' {...stroke} />}
-      {state === 'failed' && <path d='M3 3 9 9M9 3 3 9' {...stroke} />}
-      {(state === 'active' || state === 'waiting') && (
-        <circle cx='6' cy='6' r='2.5' fill='currentColor' />
-      )}
-    </svg>
-  );
-}
-
-function Tracker({progress, onClose}: {progress: OrderProgress; onClose: () => void}) {
-  const elapsed = useElapsed(progress.startedAt, progress.finishedAt);
-  const {status, answer, stays} = progress;
-  const hubDone = status !== 'pending';
-  const refused = status === 'refunded' || status === 'rejected' || status === 'skipped';
-  const paid = answer !== null;
-
-  const hubLabel = (() => {
-    switch (status) {
-      case 'pending':
-        return 'Bittensor settles the order';
-      case 'settled':
-        return 'Settled on Bittensor';
-      case 'refunded':
-        return 'Bittensor could not settle it: a refund is on its way';
-      case 'rejected':
-      case 'skipped':
-        return 'Bittensor did not take the order';
-      default: {
-        const unknown: never = status;
-        return unknown;
-      }
-    }
-  })();
-
-  const steps: {label: string; state: StepState; detail?: string}[] = [
-    {label: 'Sent from your wallet', state: 'done', detail: `order ${progress.sent.nonce}`},
-    {
-      label: hubLabel,
-      state: !hubDone ? 'active' : refused ? 'failed' : 'done',
-      detail:
-        status === 'settled' && progress.amountOut !== null && stays
-          ? `${formatUnits9(progress.amountOut, 2)} ${stays}`
-          : undefined,
-    },
-  ];
-  if (!stays || status === 'refunded') {
-    steps.push({
-      label: answer?.refund
-        ? 'Refunded to your wallet'
-        : paid
-          ? 'Paid to your wallet'
-          : status === 'refunded'
-            ? 'The refund arrives'
-            : 'The payment arrives',
-      state: paid ? 'done' : hubDone ? 'active' : 'waiting',
-      detail: answer && !answer.refund ? undefined : answer ? 'exactly what you paid' : undefined,
-    });
-  }
-
-  return (
-    <section className={styles.panel} aria-live='polite'>
-      <div className={styles.bar}>
-        <span>Order</span>
-        <span className={styles.value}>
-          {elapsed}s
-          {progress.finishedAt !== null && (
-            <button type='button' className={styles.close} onClick={onClose}>
-              Close
-            </button>
-          )}
-        </span>
-      </div>
-      <div className={styles.body}>
-        <ol className={styles.steps}>
-          {steps.map((step) => (
-            <li key={step.label} className={clsx(styles.step, styles[step.state])}>
-              <StepMark state={step.state} />
-              <span className={styles.stepLabel}>{step.label}</span>
-              {step.detail && <span className={styles.stepDetail}>{step.detail}</span>}
-            </li>
-          ))}
-        </ol>
-        {progress.finishedAt === null && (
-          <p className={styles.note}>
-            Messages between the chains take a minute or two. You can leave this page: the order
-            completes on its own.
-          </p>
-        )}
-      </div>
-    </section>
-  );
 }

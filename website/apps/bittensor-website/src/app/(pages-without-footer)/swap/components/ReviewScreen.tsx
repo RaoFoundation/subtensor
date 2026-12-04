@@ -1,0 +1,133 @@
+'use client';
+
+import {ORDER_TTL_SECONDS, TYPICAL_ETA_SECONDS, type RailsConfig} from '../config';
+import {formatUnits9} from '../rails/units';
+import styles from '../page.module.css';
+
+export type ReviewData = {
+  payLabel: string;
+  receiveAbout: string;
+  receiveMin: string;
+  rate: string;
+  priceImpact: string | null;
+  gasEstimate: string;
+  eta: string;
+  quoteAgeSeconds: number;
+  recipient: string;
+  route: string;
+  contracts: {portal: string; vault: string};
+};
+
+export function buildReview(args: {
+  payAmount: string;
+  payUnit: string;
+  receiveOut: bigint;
+  receiveMin: bigint;
+  receiveUnit: string;
+  receiveDigits: number;
+  route: string;
+  recipient: string;
+  quoteAgeSeconds: number;
+  config: RailsConfig;
+}): ReviewData {
+  const receiveAbout = formatUnits9(args.receiveOut, args.receiveDigits);
+  const receiveMin = formatUnits9(args.receiveMin, args.receiveDigits);
+  return {
+    payLabel: `${args.payAmount} ${args.payUnit}`,
+    receiveAbout: `${receiveAbout} ${args.receiveUnit}`,
+    receiveMin: `${receiveMin} ${args.receiveUnit}`,
+    rate: `1 ${args.payUnit} → ~${receiveAbout} ${args.receiveUnit} (for this size)`,
+    priceImpact: null,
+    gasEstimate: 'About $0.01–$0.05 of ETH on Base (you pay; bridge fee is zero)',
+    eta: `About ${Math.round(TYPICAL_ETA_SECONDS.min / 60)}–${Math.round(TYPICAL_ETA_SECONDS.max / 60)} minutes through ${args.config.signers.threshold}-of-${args.config.signers.count} signers`,
+    quoteAgeSeconds: args.quoteAgeSeconds,
+    recipient: args.recipient,
+    route: args.route,
+    contracts: {
+      portal: args.config.contracts?.portal ?? '—',
+      vault: args.config.contracts?.vault ?? '—',
+    },
+  };
+}
+
+export function ReviewScreen({
+  review,
+  onBack,
+  onConfirm,
+  busy,
+}: {
+  review: ReviewData;
+  onBack: () => void;
+  onConfirm: () => void;
+  busy: string | null;
+}) {
+  const stale = review.quoteAgeSeconds > 20;
+  return (
+    <section className={styles.panel} aria-label='Review order'>
+      <div className={styles.bar}>
+        <span>Review</span>
+        <span className={styles.value}>Before you sign</span>
+      </div>
+      <div className={styles.body}>
+        <p className={styles.row}>
+          <span className={styles.label}>You pay</span>
+          <span className={styles.value}>{review.payLabel}</span>
+        </p>
+        <p className={styles.row}>
+          <span className={styles.label}>You receive</span>
+          <span className={styles.value}>about {review.receiveAbout}</span>
+        </p>
+        <p className={styles.row}>
+          <span className={styles.label}>Minimum</span>
+          <span className={styles.value}>{review.receiveMin}</span>
+        </p>
+        <p className={styles.row}>
+          <span className={styles.label}>ETA</span>
+          <span className={styles.value}>{review.eta}</span>
+        </p>
+        <p className={styles.row}>
+          <span className={styles.label}>Network gas</span>
+          <span className={styles.value}>{review.gasEstimate}</span>
+        </p>
+        <p className={styles.row}>
+          <span className={styles.label}>Bridge fee</span>
+          <span className={styles.value}>None</span>
+        </p>
+        <p className={styles.row}>
+          <span className={styles.label}>Route</span>
+          <span className={styles.value}>{review.route}</span>
+        </p>
+        <p className={styles.row}>
+          <span className={styles.label}>Recipient</span>
+          <span className={styles.value} title={review.recipient}>
+            {review.recipient.slice(0, 8)}…{review.recipient.slice(-6)}
+          </span>
+        </p>
+        <p className={styles.row}>
+          <span className={styles.label}>Quote</span>
+          <span className={styles.value}>
+            {stale ? 'Stale — go back and refresh' : `Updated ${review.quoteAgeSeconds}s ago`}
+          </span>
+        </p>
+        <p className={styles.note}>
+          If the price moves past your minimum, the order is undone and you get back exactly what
+          you paid. Open orders that the hub never answers refund after{' '}
+          {Math.round(ORDER_TTL_SECONDS / 60)} minutes.
+        </p>
+        <div className={styles.reviewActions}>
+          <button type='button' className={styles.ghost} onClick={onBack} disabled={busy !== null}>
+            Back
+          </button>
+          <button
+            type='button'
+            className={styles.primary}
+            onClick={onConfirm}
+            disabled={busy !== null || stale}
+          >
+            {busy ?? 'Confirm and sign'}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
