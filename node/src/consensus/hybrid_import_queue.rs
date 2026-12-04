@@ -151,7 +151,16 @@ impl BlockImport<Block> for HybridBlockImport {
                 ));
             }
             if is_pq_digest {
-                if skips_parent_state && !block.finalized {
+                // Warp-sync target import (`block.with_state()`) is authenticated by the verified
+                // warp-sync finality proof (and marked finalized by `GrandpaBlockImport::import_state`),
+                // and historical gap-sync backfill (`StateAction::Skip` with `number <= finalized`)
+                // imports already-finalized hash-linked ancestors. Still reject any unfinalized
+                // `StateAction::Skip` block above `finalized_number` without parent state.
+                let is_allowed_stateless_sync = block.with_state()
+                    || block.finalized
+                    || (matches!(block.state_action, StateAction::Skip)
+                        && *block.header.number() <= self.client.info().finalized_number);
+                if skips_parent_state && !is_allowed_stateless_sync {
                     return Err(ConsensusError::ClientImport(
                         "rejected unfinalized state-skipped PQ Aura block without parent state"
                             .to_string(),
@@ -284,12 +293,14 @@ where
         } else if is_babe_digest(block.header.digest()) {
             self.inner_babe.verify(block).await
         } else {
-            let parent_hash = *block.header.parent_hash();
-            ensure_classical_aura_slot_allowed::<B, C>(
-                &*self.client,
-                parent_hash,
-                block.header.digest(),
-            )?;
+            if !(block.with_state() || block.state_action.skip_execution_checks()) {
+                let parent_hash = *block.header.parent_hash();
+                ensure_classical_aura_slot_allowed::<B, C>(
+                    &*self.client,
+                    parent_hash,
+                    block.header.digest(),
+                )?;
+            }
             self.inner_aura.verify(block).await
         }
     }

@@ -359,6 +359,14 @@ where
         &self,
         mut block: BlockImportParams<B>,
     ) -> Result<BlockImportParams<B>, String> {
+        // Skip seal and inherent execution checks when importing state directly (warp/state sync)
+        // or backfilling already-finalized historical blocks (`StateAction::Skip`), matching
+        // Substrate's `sc_consensus_aura::AuraVerifier::verify`.
+        if block.with_state() || block.state_action.skip_execution_checks() {
+            block.fork_choice = Some(ForkChoiceStrategy::Custom(block.with_state()));
+            return Ok(block);
+        }
+
         let post_hash = block.header.hash();
         let parent_hash = *block.header.parent_hash();
 
