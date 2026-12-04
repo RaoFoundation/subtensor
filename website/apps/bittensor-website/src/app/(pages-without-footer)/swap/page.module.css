@@ -499,6 +499,9 @@
   margin-top: 24px;
   padding: 16px;
   border: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
   animation: rise 0.35s ease both;
 }
 
