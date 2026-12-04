@@ -10,6 +10,11 @@ DESCRIPTIONS: dict[str, str] = {
         "can check getRejectStakingHotkeyGrowth before transferring to avoid a refused "
         "precompile call."
     ),
+    "HotkeyStillInUse": (
+        "Something still refers to the hotkey: stake, a registration, children, take, a root "
+        "fund or claim, an auto-stake route, swap lineage, voting power, a lease payout, a "
+        "gamma deposit, a service, collateral or a lock. Clear it before releasing the hotkey."
+    ),
     "HotkeyOwnerPolicyViolation": (
         "This ownership change would weaken a protected hotkey's authorization. "
         "Use a coldkey account with a compatible authorization policy before registering, "

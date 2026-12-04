@@ -2773,6 +2773,24 @@
         }
       ]
     },
+    "HotkeyStillInUse": {
+      "code": "policy_violation",
+      "description": "Something still refers to the hotkey: stake, a registration, children, take, a root fund or claim, an auto-stake route, swap lineage, voting power, a lease payout, a gamma deposit, a service, collateral or a lock. Clear it before releasing the hotkey.",
+      "docs_url": "/docs/errors/chain/HotkeyStillInUse",
+      "markdown_url": "/llms.mdx/docs/errors/chain/HotkeyStillInUse/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 514,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L514",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
     "IncorrectCommitRevealVersion": {
       "code": "invalid_argument",
       "description": "The `commit_reveal_version` argument does not match the chain's current commit-reveal weights version. Query the `CommitRevealWeightsVersion` storage item and upgrade or configure the client to commit with that version.",

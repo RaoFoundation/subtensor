@@ -335,6 +335,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'disable_voting_power_tracking', {'netuid': netuid})
 
     @staticmethod
+    def disassociate_hotkey(hotkey: 'AccountId32') -> Call:
+        'Releases a hotkey the signer owns so any coldkey can associate it. The reverse of `try_associate_hotkey`, refused while anything still refers to the hotkey: stake, a registration, children, take, a root fund or claim, an auto-stake route, swap lineage, voting power, a lease payout, a gamma deposit, a service, collateral or a lock.'
+        return Call('SubtensorModule', 'disassociate_hotkey', {'hotkey': hotkey})
+
+    @staticmethod
     def dispute_coldkey_swap() -> Call:
         'Dispute a coldkey swap.  This will prevent any further actions on the coldkey swap until triumvirate step in to resolve the issue.  * `coldkey`: The coldkey to dispute the swap for.'
         return Call('SubtensorModule', 'dispute_coldkey_swap', {})

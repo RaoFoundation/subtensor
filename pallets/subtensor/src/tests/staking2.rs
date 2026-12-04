@@ -1,12 +1,13 @@
 #![allow(clippy::unwrap_used)]
 
 use frame_support::{
-    assert_ok,
+    assert_noop, assert_ok,
     dispatch::{GetDispatchInfo, Pays},
     weights::Weight,
 };
 use sp_core::U256;
-use subtensor_runtime_common::{AlphaBalance, TaoBalance, Token};
+use sp_runtime::PerU16;
+use subtensor_runtime_common::{AlphaBalance, GammaBalance, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use super::mock;
@@ -735,6 +736,172 @@ fn test_try_associate_hotkey() {
         // Check that coldkey2 is still not associated with any hotkey
         assert!(!SubtensorModule::get_owned_hotkeys(&coldkey2).contains(&hotkey1));
         assert_eq!(SubtensorModule::get_owned_hotkeys(&coldkey2).len(), 0);
+    });
+}
+
+#[test]
+fn test_disassociate_hotkey() {
+    new_test_ext(1).execute_with(|| {
+        let hotkey = U256::from(1);
+        let coldkey = U256::from(2);
+        let other_coldkey = U256::from(3);
+        NetworksAdded::<Test>::insert(NetUid::from(1), true);
+        assert_noop!(
+            SubtensorModule::disassociate_hotkey(RuntimeOrigin::signed(coldkey), hotkey),
+            Error::<Test>::HotKeyAccountNotExists
+        );
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(coldkey),
+            hotkey
+        ));
+        assert_noop!(
+            SubtensorModule::disassociate_hotkey(RuntimeOrigin::signed(other_coldkey), hotkey),
+            Error::<Test>::NonAssociatedColdKey
+        );
+        AutoParentDelegationEnabled::<Test>::insert(hotkey, false);
+
+        assert_ok!(SubtensorModule::disassociate_hotkey(
+            RuntimeOrigin::signed(coldkey),
+            hotkey
+        ));
+        assert!(!SubtensorModule::hotkey_account_exists(&hotkey));
+        assert!(!AutoParentDelegationEnabled::<Test>::contains_key(hotkey));
+        assert!(!OwnedHotkeys::<Test>::contains_key(coldkey));
+        assert!(!StakingHotkeys::<Test>::contains_key(coldkey));
+        System::assert_last_event(Event::HotkeyDisassociated { coldkey, hotkey }.into());
+
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(other_coldkey),
+            hotkey
+        ));
+        assert_eq!(
+            SubtensorModule::get_owning_coldkey_for_hotkey(&hotkey),
+            other_coldkey
+        );
+    });
+}
+
+#[test]
+fn test_disassociate_hotkey_refuses_while_in_use() {
+    fn deposit(coldkey: U256) -> GammaDeposit<U256> {
+        GammaDeposit {
+            coldkey,
+            balance: GammaBalance::from(1),
+            daily_spend_cap: None,
+        }
+    }
+    let uses: [fn(U256, U256, NetUid); 17] = [
+        |hot, cold, netuid| {
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hot,
+                &cold,
+                netuid,
+                AlphaBalance::from(1),
+            )
+        },
+        |hot, _, netuid| IsNetworkMember::<Test>::insert(hot, netuid, true),
+        |hot, cold, netuid| ChildKeys::<Test>::insert(hot, netuid, vec![(1, cold)]),
+        |hot, _, _| Delegates::<Test>::insert(hot, PerU16::zero()),
+        |hot, _, _| BasketShares::<Test>::insert(hot, 1),
+        // A former root staker's watermark outlives the last fund share.
+        |hot, cold, _| BasketClaimed::<Test>::insert(hot, cold, 1),
+        |hot, _, _| BasketDepositedTao::<Test>::insert(hot, TaoBalance::from(1)),
+        |hot, _, _| BasketRedeemedTao::<Test>::insert(hot, TaoBalance::from(1)),
+        |hot, cold, netuid| AutoStakeDestinationColdkeys::<Test>::insert(hot, netuid, vec![cold]),
+        |hot, cold, netuid| HotkeyRoot::<Test>::insert(netuid, hot, cold),
+        |hot, cold, netuid| HotkeySuccessor::<Test>::insert(netuid, hot, cold),
+        |hot, _, netuid| VotingPower::<Test>::insert(netuid, hot, 1),
+        |hot, _, _| SubnetLeaseTerminationHotkey::<Test>::insert(0, hot),
+        |hot, _, netuid| SubnetOwnerHotkey::<Test>::insert(netuid, hot),
+        |hot, cold, netuid| GammaDeposits::<Test>::insert(netuid, hot, deposit(cold)),
+        |hot, cold, netuid| {
+            MinerCollateral::<Test>::insert(
+                (netuid, hot, cold),
+                MinerCollateralState {
+                    locked: AlphaBalance::from(1),
+                    drain_ratio: Default::default(),
+                    min_locked: AlphaBalance::ZERO,
+                    earned: AlphaBalance::ZERO,
+                },
+            )
+        },
+        // A dissolving subnet keeps its deposits after leaving `NetworksAdded`.
+        |hot, cold, netuid| {
+            NetworksAdded::<Test>::remove(netuid);
+            DissolveCleanupQueue::<Test>::put(vec![netuid]);
+            GammaDeposits::<Test>::insert(netuid, hot, deposit(cold));
+        },
+    ];
+    for use_hotkey in uses {
+        new_test_ext(1).execute_with(|| {
+            let hotkey = U256::from(1);
+            let coldkey = U256::from(2);
+            let netuid = NetUid::from(1);
+            NetworksAdded::<Test>::insert(netuid, true);
+            assert_ok!(SubtensorModule::try_associate_hotkey(
+                RuntimeOrigin::signed(coldkey),
+                hotkey
+            ));
+            use_hotkey(hotkey, coldkey, netuid);
+            assert_noop!(
+                SubtensorModule::disassociate_hotkey(RuntimeOrigin::signed(coldkey), hotkey),
+                Error::<Test>::HotkeyStillInUse
+            );
+        });
+    }
+}
+
+#[test]
+fn test_disassociated_hotkey_passes_nothing_to_the_next_owner() {
+    new_test_ext(1).execute_with(|| {
+        let (owner, next_owner, miner) = (U256::from(1), U256::from(2), U256::from(3));
+        let (hotkey, miner_hotkey) = (U256::from(4), U256::from(5));
+        let netuid = add_dynamic_network(&U256::from(6), &U256::from(7));
+        register_ok_neuron(netuid, hotkey, owner, 0);
+        register_ok_neuron(netuid, miner_hotkey, miner, 0);
+        assert_ok!(SubtensorModule::set_coldkey_auto_stake_hotkey(
+            RuntimeOrigin::signed(miner),
+            netuid,
+            hotkey
+        ));
+        let uid = Uids::<Test>::get(netuid, hotkey).unwrap();
+        assert!(SubtensorModule::replace_neuron(
+            netuid,
+            uid,
+            &U256::from(8),
+            1
+        ));
+
+        // The miner's rewards would follow the address to its next owner.
+        assert_noop!(
+            SubtensorModule::disassociate_hotkey(RuntimeOrigin::signed(owner), hotkey),
+            Error::<Test>::HotkeyStillInUse
+        );
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(next_owner),
+            hotkey
+        ));
+        assert_eq!(Owner::<Test>::get(hotkey), owner);
+
+        assert_ok!(SubtensorModule::set_coldkey_auto_stake_hotkey(
+            RuntimeOrigin::signed(miner),
+            netuid,
+            miner_hotkey
+        ));
+        assert_ok!(SubtensorModule::disassociate_hotkey(
+            RuntimeOrigin::signed(owner),
+            hotkey
+        ));
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(next_owner),
+            hotkey
+        ));
+        assert_eq!(Owner::<Test>::get(hotkey), next_owner);
+        assert!(AutoStakeDestination::<Test>::iter_values().all(|dest| dest != hotkey));
+        assert!(BasketClaimed::<Test>::iter_prefix(hotkey).next().is_none());
+        assert!(RootClaimable::<Test>::get(hotkey).is_empty());
+        assert_eq!(SubtensorModule::hotkey_root(netuid, &hotkey), hotkey);
+        assert_eq!(SubtensorModule::hotkey_lineage_tip(netuid, &hotkey), hotkey);
     });
 }
 
