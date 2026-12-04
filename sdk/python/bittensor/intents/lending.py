@@ -114,10 +114,10 @@ class OpenShort(Intent):
     taken from the collateral: the chain buys alpha from the pool with it and
     burns that alpha. This does not lower the alpha the short owes. A short
     whose collateral cannot pay a charge defaults: the chain buys the alpha
-    back with the proceeds, as far as they reach, and the position ends. TAO
-    is refunded only when the proceeds buy back all of the alpha; if the
-    buy-back fails, the proceeds go into the pool. A short
-    that is still open after the longest duration (7 days at launch) expires:
+    back with the proceeds, as far as they reach, and the position ends. A
+    default refunds nothing: TAO the buy-back does not spend goes into the
+    pool. Close a short that is in profit before its collateral runs out. A
+    short that is still open after the longest duration (7 days at launch) expires:
     the chain closes it in full with no price bound. If the locked TAO cannot
     pay for the whole buy-back, the short stays open and pays the highest rate,
     and the chain tries the close again at each interest charge until the close
