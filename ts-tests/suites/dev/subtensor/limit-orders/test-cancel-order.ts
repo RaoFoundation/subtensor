@@ -48,7 +48,7 @@ describeSuite({
                 });
 
                 const tx = polkadotJs.tx.limitOrders.cancelOrder(signed.order);
-                await context.createBlock([await tx.signAsync(alice)]);
+                await context.createBlock([await tx.signAsync(alice, { era: 0 })]);
 
                 const events = await polkadotJs.query.system.events();
                 expect(filterEvents(events, "OrderCancelled").length).toBe(1);
@@ -78,7 +78,7 @@ describeSuite({
                 const tx = polkadotJs.tx.limitOrders.cancelOrder(signed.order);
                 const {
                     result: [attempt],
-                } = await context.createBlock([await tx.signAsync(bob)]);
+                } = await context.createBlock([await tx.signAsync(bob, { era: 0 })]);
 
                 expect(attempt.successful).toEqual(false);
                 expect(attempt.error.name).toEqual("Unauthorized");
@@ -102,11 +102,11 @@ describeSuite({
                 });
 
                 const tx = polkadotJs.tx.limitOrders.cancelOrder(signed.order);
-                await context.createBlock([await tx.signAsync(alice)]);
+                await context.createBlock([await tx.signAsync(alice, { era: 0 })]);
 
                 // Second cancel must fail
                 const tx2 = polkadotJs.tx.limitOrders.cancelOrder(signed.order);
-                await context.createBlock([await tx2.signAsync(alice)]);
+                await context.createBlock([await tx2.signAsync(alice, { era: 0 })]);
 
                 const events = await polkadotJs.query.system.events();
                 const cancelled = filterEvents(events, "OrderCancelled");
@@ -131,7 +131,9 @@ describeSuite({
                 });
 
                 // Cancel first
-                await context.createBlock([await polkadotJs.tx.limitOrders.cancelOrder(signed.order).signAsync(alice)]);
+                await context.createBlock([
+                    await polkadotJs.tx.limitOrders.cancelOrder(signed.order).signAsync(alice, { era: 0 }),
+                ]);
 
                 // Now try to execute
                 await devExecuteOrders(polkadotJs, context, alice, [signed]);
