@@ -108,7 +108,29 @@ export function useLiveSigner(): {
   };
 }
 
-/** Re-check the signer still matches the expected session right before a write. */
+export function sessionsEqual(a: WalletSession, b: WalletSession): boolean {
+  return (
+    a.account.toLowerCase() === b.account.toLowerCase() &&
+    a.chainId === b.chainId &&
+    a.connectorId === b.connectorId
+  );
+}
+
+/** Compare the live wagmi session to the one that was reviewed before signing. */
+export function assertReviewedSession(
+  current: WalletSession | null,
+  reviewed: WalletSession | null,
+  sessionReady: boolean,
+): WalletSession {
+  if (!sessionReady || !current || !reviewed || !sessionsEqual(current, reviewed)) {
+    throw Object.assign(new Error('Wallet account changed. Review the order again.'), {
+      code: 'SESSION_CHANGED',
+    });
+  }
+  return current;
+}
+
+/** Re-check the signer still matches the reviewed session right before a write. */
 export async function assertSignerSession(
   signer: Signer,
   expected: WalletSession,

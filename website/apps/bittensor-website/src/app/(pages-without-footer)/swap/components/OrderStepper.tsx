@@ -53,6 +53,7 @@ function detailFor(order: MockOrderRecord, step: PipelineStep): string | null {
     case 'returnMessage':
       return proofs.returnMessage?.hash ? `${proofs.returnMessage.hash.slice(0, 10)}…` : null;
     case 'payoutTx':
+      if (proofs.payoutTx?.label?.includes('claimable')) return proofs.payoutTx.label;
       return proofs.payoutTx?.hash ? `${proofs.payoutTx.hash.slice(0, 10)}…` : null;
     default: {
       const _exhaustive: never = step;
@@ -148,12 +149,19 @@ export function OrderStepper({
             resumes when you return.
           </p>
         )}
+        {!done && order.steps.payoutTx === 'active' && (
+          <p className={styles.note}>
+            Base recorded a credit. Any USDC the vault has not released yet stays claimable —
+            use Collect from the vault. Support id: {order.supportId}
+          </p>
+        )}
         {done && order.status === 'settled' && (
           <p className={styles.good}>Done. Support id: {order.supportId}</p>
         )}
         {done && order.status === 'refunded' && (
           <p className={styles.bad}>
-            Refunded. You received exactly what you paid. Support id: {order.supportId}
+            Refunded on the hub. Base credit released with nothing left to claim. Support id:{' '}
+            {order.supportId}
           </p>
         )}
       </div>

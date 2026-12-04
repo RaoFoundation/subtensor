@@ -128,9 +128,11 @@ export function ReviewScreen({
           </span>
         </p>
         <p className={styles.note}>
-          If the price moves past your minimum, the order is undone and you get back exactly what
-          you paid. Open orders that the hub never answers refund after{' '}
-          {Math.round(ORDER_TTL_SECONDS / 60)} minutes.
+          If the hub settles past your minimum, it undoes the trade and returns what you paid —
+          once that refund message is signed and delivered back to Base. The order carries a{' '}
+          {Math.round(ORDER_TTL_SECONDS / 60)}-minute deadline the hub checks when it processes
+          the message; a refund still needs the message path and Base delivery. It is not an
+          automatic timeout on this page.
         </p>
         <div className={styles.reviewActions}>
           <button type='button' className={styles.ghost} onClick={onBack} disabled={busy !== null}>

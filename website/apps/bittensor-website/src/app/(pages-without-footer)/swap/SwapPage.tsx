@@ -1,7 +1,7 @@
 'use client';
 
 import clsx from 'clsx';
-import {useCallback, useEffect, useMemo, useState, type ReactNode} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {LiveConnectBar, MockConnectBar} from './components/ConnectBar';
 import {ErrorBanner} from './components/ErrorBanner';
 import {OrderHistoryList, OrderStepper} from './components/OrderStepper';
@@ -51,7 +51,12 @@ import {
   ZERO,
 } from './rails/units';
 import {useSwapBackend} from './rails/useBackend';
-import {assertSignerSession, useLiveSigner} from './rails/useLiveSigner';
+import {
+  assertReviewedSession,
+  assertSignerSession,
+  useLiveSigner,
+  type WalletSession,
+} from './rails/useLiveSigner';
 import {SwapProviders} from './Providers';
 import styles from './page.module.css';
 
@@ -100,6 +105,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
     scenarios,
   } = backend;
   const live = useLiveSigner();
+  const liveRef = useRef(live);
+  liveRef.current = live;
 
   const account =
     kind === 'mock' ? (mock?.getState().account ?? null) : live.account;
@@ -117,6 +124,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
   const [minimumText, setMinimumText] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [screen, setScreen] = useState<Screen>('form');
+  /** Session that was bound when the user opened Review — must still match at every write. */
+  const [reviewedSession, setReviewedSession] = useState<WalletSession | null>(null);
   const [appError, setAppError] = useState<AppError | null>(null);
   const [tokens, setTokens] = useState<Token[] | null>(null);
   const [stable, setStable] = useState<bigint | null>(null);
@@ -377,9 +386,43 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         // Hub settled or refunded — still wait for Base delivery unless the asset stays
         // on Bittensor (credits / tUSD) and this is not a refund.
         const awaitsBase = current.status === 'refunded' || !stays;
-        const answer = awaitsBase ? await findAnswer(rails, nonce, fromBlock) : null;
+        if (!awaitsBase) {
+          const finishedAt = Date.now();
+          setActiveOrder((prev) => {
+            if (!prev || prev.nonce !== String(nonce)) return prev;
+            return {
+              ...prev,
+              status: current.status,
+              amountOut: current.amountOut,
+              amountOutRaw: current.amountOut.toString(),
+              finishedAt,
+              steps: {
+                ...prev.steps,
+                confirmations: 'done',
+                messageId: 'done',
+                signerQuorum: 'done',
+                hubSettlement: 'done',
+                returnMessage: 'done',
+                payoutTx: 'skipped',
+              },
+              proofs: {
+                ...prev.proofs,
+                hubSettlement: {status: current.status, detail: 'Settled on hub'},
+              },
+            };
+          });
+          updateOrder(account, String(nonce), {
+            status: current.status,
+            amountOut: current.amountOut.toString(),
+            finishedAt,
+          });
+          void refresh();
+          return;
+        }
+
+        const answer = await findAnswer(rails, nonce, fromBlock);
         if (cancelled) return;
-        if (awaitsBase && !answer) {
+        if (!answer) {
           setActiveOrder((prev) =>
             prev && prev.nonce === String(nonce)
               ? {
@@ -403,7 +446,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
                       detail:
                         current.status === 'refunded'
                           ? 'Hub refunded — waiting for Base'
-                          : 'Settled on hub — waiting for Base payout',
+                          : 'Settled on hub — waiting for Base credit',
                     },
                   },
                 }
@@ -412,8 +455,57 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           return;
         }
 
-        const finishedAt = Date.now();
+        // Credited ≠ paid. Vault may only release part (or none); remainder sits in owed.
+        const remaining = await stableOwed(rails, account);
+        if (cancelled) return;
         const explorer = config.spoke.explorer;
+        const creditLink = {
+          hash: answer.hash,
+          url: explorer ? `${explorer}/tx/${answer.hash}` : null,
+          label: answer.refund ? 'Refund credit on Base' : 'Credit on Base',
+        };
+
+        if (remaining > ZERO) {
+          setActiveOrder((prev) => {
+            if (!prev || prev.nonce !== String(nonce)) return prev;
+            return {
+              ...prev,
+              status: current.status,
+              amountOut: current.amountOut,
+              amountOutRaw: current.amountOut.toString(),
+              finishedAt: null,
+              steps: {
+                ...prev.steps,
+                confirmations: 'done',
+                messageId: 'done',
+                signerQuorum: 'done',
+                hubSettlement: current.status === 'refunded' ? 'failed' : 'done',
+                returnMessage: 'done',
+                payoutTx: 'active',
+              },
+              proofs: {
+                ...prev.proofs,
+                hubSettlement: {
+                  status: current.status,
+                  detail: current.status === 'refunded' ? 'Refunded on hub' : 'Settled on hub',
+                },
+                payoutTx: {
+                  ...creditLink,
+                  label: `${creditLink.label} — ${formatAmount(remaining, STABLE_DECIMALS, 2)} USDC still claimable`,
+                },
+              },
+            };
+          });
+          updateOrder(account, String(nonce), {
+            status: current.status,
+            amountOut: current.amountOut.toString(),
+            finishedAt: null,
+          });
+          void refresh();
+          return;
+        }
+
+        const finishedAt = Date.now();
         setActiveOrder((prev) => {
           if (!prev || prev.nonce !== String(nonce)) return prev;
           return {
@@ -429,21 +521,20 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
               signerQuorum: 'done',
               hubSettlement: current.status === 'refunded' ? 'failed' : 'done',
               returnMessage: 'done',
-              payoutTx: awaitsBase ? 'done' : 'skipped',
+              payoutTx: 'done',
             },
             proofs: {
               ...prev.proofs,
               hubSettlement: {
                 status: current.status,
-                detail: current.status === 'refunded' ? 'Refunded' : 'Settled',
+                detail: current.status === 'refunded' ? 'Refunded on hub' : 'Settled on hub',
               },
-              payoutTx: answer
-                ? {
-                    hash: answer.hash,
-                    url: explorer ? `${explorer}/tx/${answer.hash}` : null,
-                    label: answer.refund ? 'Refund on Base' : 'Payout on Base',
-                  }
-                : prev.proofs.payoutTx,
+              payoutTx: {
+                ...creditLink,
+                label: answer.refund
+                  ? 'Refund credit released (nothing left to claim)'
+                  : 'Payout credit released (nothing left to claim)',
+              },
             },
           };
         });
@@ -467,11 +558,29 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveTrackingKey, rails, account, refresh, config.spoke.explorer, config.signers.threshold]);
 
-  // Invalidate an open review if the live wallet session changes.
+  // Invalidate an open review if the live wallet session drifts from the reviewed one.
   useEffect(() => {
-    if (kind !== 'live' || screen !== 'review') return;
-    if (!live.sessionReady) setScreen('form');
-  }, [kind, screen, live.sessionReady, live.session?.account, live.session?.chainId]);
+    if (kind !== 'live' || screen !== 'review' || !reviewedSession) return;
+    const now = live.session;
+    if (
+      !live.sessionReady ||
+      !now ||
+      now.account.toLowerCase() !== reviewedSession.account.toLowerCase() ||
+      now.chainId !== reviewedSession.chainId ||
+      now.connectorId !== reviewedSession.connectorId
+    ) {
+      setScreen('form');
+      setReviewedSession(null);
+    }
+  }, [
+    kind,
+    screen,
+    reviewedSession,
+    live.sessionReady,
+    live.session?.account,
+    live.session?.chainId,
+    live.session?.connectorId,
+  ]);
 
   const available = effectiveSide === 'buy' ? stable : holding ? holding.balance : null;
   const exceeds = trade !== null && available !== null && trade.amountWallet > available;
@@ -496,15 +605,20 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
       );
       return;
     }
-    if (kind === 'live' && !live.sessionReady) {
-      setAppError(
-        toAppError(
-          Object.assign(new Error('Wallet account changed. Review the order again.'), {
-            code: 'SESSION_CHANGED',
-          }),
-        ),
-      );
-      return;
+    if (kind === 'live') {
+      if (!live.sessionReady || !live.session) {
+        setAppError(
+          toAppError(
+            Object.assign(new Error('Wallet account changed. Review the order again.'), {
+              code: 'SESSION_CHANGED',
+            }),
+          ),
+        );
+        return;
+      }
+      setReviewedSession(live.session);
+    } else {
+      setReviewedSession(null);
     }
     if (!trade || quote.state !== 'ready' || exceeds || badMinimum || capBlocked) return;
     setScreen('review');
@@ -556,25 +670,35 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         return;
       }
 
-      if (kind === 'live' && rails && live.signer && live.session && account) {
-        if (!live.sessionReady) {
-          throw Object.assign(new Error('Wallet account changed. Review the order again.'), {
-            code: 'SESSION_CHANGED',
-          });
-        }
-        const session = live.session;
+      if (kind === 'live' && rails && account && reviewedSession) {
+        const requireLiveWrite = async () => {
+          const now = liveRef.current;
+          const session = assertReviewedSession(
+            now.session,
+            reviewedSession,
+            now.sessionReady,
+          );
+          if (!now.signer) {
+            throw Object.assign(new Error('Wallet account changed. Review the order again.'), {
+              code: 'SESSION_CHANGED',
+            });
+          }
+          await assertSignerSession(now.signer, session);
+          return {signer: now.signer, session};
+        };
+
         let sent;
         if (trade.source.kind === 'stable') {
           setBusy('Approve in your wallet');
-          await assertSignerSession(live.signer, session);
-          await approve(rails, live.signer, trade.amountWallet);
+          const beforeApprove = await requireLiveWrite();
+          await approve(rails, beforeApprove.signer, trade.amountWallet);
           setBusy('Confirm in your wallet');
-          await assertSignerSession(live.signer, session);
-          // Rebuild destination from the bound session account for wallet-paid targets.
-          const target = retargetForSession(trade.target, session.account);
+          // Re-read the *current* wagmi session after the await — not the captured one.
+          const beforeDeposit = await requireLiveWrite();
+          const target = retargetForSession(trade.target, beforeDeposit.session.account);
           sent = await deposit(
             rails,
-            live.signer,
+            beforeDeposit.signer,
             trade.amountWallet,
             target,
             minOut,
@@ -582,11 +706,11 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           );
         } else if (token) {
           setBusy('Confirm in your wallet');
-          await assertSignerSession(live.signer, session);
-          const target = retargetForSession(trade.target, session.account);
+          const beforeSell = await requireLiveWrite();
+          const target = retargetForSession(trade.target, beforeSell.session.account);
           sent = await sell(
             rails,
-            live.signer,
+            beforeSell.signer,
             token,
             trade.amountWallet,
             target,

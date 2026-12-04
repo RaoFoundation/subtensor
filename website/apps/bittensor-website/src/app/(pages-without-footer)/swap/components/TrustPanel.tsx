@@ -112,7 +112,9 @@ export function TrustPanel({config, caps}: {config: RailsConfig; caps: CapsSnaps
           )}
           <p className={styles.note}>
             Admin changes go through the Safe, then a 48-hour timelock. A guardian can pause.
-            If signers go offline, open orders refund after about 30 minutes.
+            Each order carries a ~30-minute deadline the hub checks when it processes the
+            message. A refund still needs signer quorum and delivery back to Base — it is not
+            an automatic timeout if the message path is stuck.
           </p>
         </div>
       )}
