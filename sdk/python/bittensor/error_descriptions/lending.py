@@ -63,7 +63,7 @@ DESCRIPTIONS: dict[str, str] = {
         "alpha pays less than `min_tao_out`. For `close_short`, the buy-back of the alpha "
         "costs more than `max_tao_in`, or the pool cannot sell that much alpha at any price. "
         "Call the `quote_open_short` or `quote_close_short` runtime API for the current "
-        "amounts and set the bound from them. `btcli lending open-short` and `close-short` "
+        "amounts and set the bound from them. `btcli lending short open` and `short close` "
         "set it from the quote and `--rate-tolerance`; retry, or pass a larger tolerance."
     ),
     "BelowMinNotional": (
@@ -98,16 +98,17 @@ DESCRIPTIONS: dict[str, str] = {
         "alpha is sold into the pool, plus the alpha that pays the most interest the long "
         "can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the "
         "two sides as `lifted_alpha` and `required_alpha`: the open needs "
-        "`collateral_alpha + lifted_alpha >= required_alpha`. Pass more collateral or "
-        "lift less TAO. The cover moves with the pool between the quote and the block of "
-        "the open: `btcli lending open-short --dry-run` and `open-long --dry-run` show the "
-        "least collateral now, so lock some more than that."
+        "`collateral_alpha + lifted_alpha >= required_alpha`. `btcli lending short open` "
+        "locks the least TAO the short quote needs, and `btcli lending long open --tao` "
+        "locks the least alpha the long quote needs. The cover moves with the pool "
+        "between the quote and the block of the open, so a move in that gap can still "
+        "reject the open."
     ),
     "InsufficientStake": (
         "`open_long` names a hotkey on which the caller has less free alpha stake on this "
         "subnet than `collateral_alpha`. Stake that a conviction lock or a miner collateral "
         "holds does not count. Check the coldkey's stake on the hotkey and the subnet, e.g. "
-        "via `btcli stake list`, and pass less collateral or stake more first."
+        "via `btcli stake list`, and name less alpha or stake more first."
     ),
     "CloseInsolvent": (
         "The short cannot pay for its close: its proceeds and collateral cannot pay for the "

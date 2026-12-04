@@ -23,10 +23,16 @@ app = typer.Typer(
         "falls. A long locks alpha from your stake and borrows TAO from the subnet "
         "pool. Both pay interest, take no top-up, and end after a fixed number of "
         "blocks.\n\n"
-        "Every amount option names its unit. A short borrows alpha and locks TAO:\n\n"
-        "btcli lending open-short --netuid 1 --amount-alpha 1 --collateral-tao 5\n\n"
-        "A long borrows TAO and locks alpha:\n\n"
-        "btcli lending open-long --netuid 1 --amount-tao 10 --collateral-alpha 500\n\n"
+        "You name the size. The command reads the chain's quote and fills in the "
+        "collateral.\n\n"
+        "A short names the alpha to sell. The command prints the least TAO "
+        "collateral the cover needs:\n\n"
+        "btcli lending short open --netuid 1 --alpha 1\n"
+        "btcli lending short close --netuid 1\n\n"
+        "A long names the alpha to lock, or the TAO to borrow:\n\n"
+        "btcli lending long open --netuid 1 --alpha 500 --hotkey HK\n"
+        "btcli lending long open --netuid 1 --tao 10 --hotkey HK\n"
+        "btcli lending long close --netuid 1\n\n"
         f"Docs: {tx_docs_url('open_short')}"
     ),
 )
@@ -370,21 +376,28 @@ async def _none() -> None:
 
 
 # The calls are the generated intent commands (`tx open-short` etc.), mounted
-# as `btcli stake` mounts its verbs, so both spellings stay in sync.
-for _panel, _commands in (
-    (PANEL_SHORTS, (("open-short", "open_short"), ("close-short", "close_short"))),
-    (PANEL_LONGS, (("open-long", "open_long"), ("close-long", "close_long"))),
-    (
-        PANEL_ROOT,
-        (
-            ("set-shorting-enabled", "set_shorting_enabled"),
-            ("set-longing-enabled", "set_longing_enabled"),
-            ("set-short-params", "set_short_params"),
-            ("set-long-params", "set_long_params"),
-            ("set-lending-params", "set_lending_params"),
-            ("set-work-budgets", "set_lending_work_budgets"),
-        ),
-    ),
+# under `short` and `long` so the spelling matches the release page.
+short_app = typer.Typer(
+    no_args_is_help=True,
+    help="Short a subnet's alpha. `open` names the alpha to sell.",
+)
+long_app = typer.Typer(
+    no_args_is_help=True,
+    help="Borrow TAO against alpha. `open` names the alpha to lock, or the TAO to borrow.",
+)
+short_app.command("open")(intent_command("open_short"))
+short_app.command("close")(intent_command("close_short"))
+long_app.command("open")(intent_command("open_long"))
+long_app.command("close")(intent_command("close_long"))
+app.add_typer(short_app, name="short", rich_help_panel=PANEL_SHORTS)
+app.add_typer(long_app, name="long", rich_help_panel=PANEL_LONGS)
+
+for _alias, _op in (
+    ("set-shorting-enabled", "set_shorting_enabled"),
+    ("set-longing-enabled", "set_longing_enabled"),
+    ("set-short-params", "set_short_params"),
+    ("set-long-params", "set_long_params"),
+    ("set-lending-params", "set_lending_params"),
+    ("set-work-budgets", "set_lending_work_budgets"),
 ):
-    for _alias, _op in _commands:
-        app.command(_alias, rich_help_panel=_panel)(intent_command(_op))
+    app.command(_alias, rich_help_panel=PANEL_ROOT)(intent_command(_op))

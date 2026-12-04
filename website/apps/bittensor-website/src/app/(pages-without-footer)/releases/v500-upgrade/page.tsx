@@ -1,8 +1,6 @@
-import FadeInWrapper from '@/app/components/FadeInWrapper';
 import {Code} from '@/app/components/Code/Code';
 import {Link} from '@raofoundation/ui';
 import type {Metadata} from 'next';
-import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 import layout from './page.module.css';
 
@@ -68,8 +66,7 @@ const Table = ({children}: {children: React.ReactNode}) => (
 
 export default function Page() {
   return (
-    <Suspense fallback={<div style={{minHeight: '100vh', backgroundColor: 'white'}} />}>
-      <FadeInWrapper className={`${styles.page_container} ${layout.page}`}>
+    <div className={`${styles.page_container} ${layout.page}`}>
         <section className={styles.title_section}>
           <h1 className={styles.paper_title}>The V500 Upgrade</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
@@ -98,9 +95,10 @@ export default function Page() {
               </li>
             </ul>
             <p>
-              Both kinds pay interest, have a fixed collateral with no top-up, and end after at most
-              7 days. The upgrade adds no price average. It does not change emission, and it does
-              not change which subnet is deregistered first.
+              Both kinds pay interest and have a fixed collateral with no top-up. At launch a position
+              ends after at most 7 days. That longest life is a root setting, and root can change
+              it. The upgrade adds no price average. It does not change emission, and it does not
+              change which subnet is deregistered first.
             </p>
           </div>
           <Note title='Both sides start switched off'>
@@ -152,8 +150,8 @@ export default function Page() {
               </tr>
               <tr>
                 <td>Longest life</td>
-                <td>7 days. Then the chain closes it</td>
-                <td>7 days. Then it defaults</td>
+                <td>7 days at launch. Then the chain closes it</td>
+                <td>7 days at launch. Then it defaults</td>
               </tr>
               <tr>
                 <td>Calls</td>
@@ -1423,9 +1421,12 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
           <div className={layout.prose}>
             <p>
               <strong>Python SDK 11.3.10</strong> adds a command group, <code>btcli lending</code>,
-              and the matching intents and reads. Amounts are in TAO and in alpha, and every amount
-              option names its unit. Each command shows the chain&apos;s own quote before it asks
-              for a signature, and <code>--dry-run</code> shows it without a submission.
+              and the matching intents and reads. A short takes the alpha you want to sell, and the
+              command prints the TAO collateral that sale needs. A long takes one side. Pass the
+              alpha to lock and it prints the most TAO that collateral can borrow. Pass the TAO to
+              borrow and it prints the alpha that loan requires. It shows this quote before it asks
+              for a signature, and{' '}
+              <code>--dry-run</code> shows it without a submission.
             </p>
           </div>
           <Code
@@ -1436,14 +1437,15 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
 btcli lending market --netuid 64
 btcli lending params
 
-# Short 5,000 alpha with 1,600 TAO of collateral, then close the short
-btcli lending open-short --netuid 64 --amount-alpha 5000 --collateral-tao 1600 --dry-run
-btcli lending open-short --netuid 64 --amount-alpha 5000 --collateral-tao 1600
-btcli lending close-short --netuid 64
+# Short 5,000 alpha. The command prints the TAO collateral this needs.
+btcli lending short open --netuid 64 --alpha 5000
+btcli lending short close --netuid 64
 
-# Borrow 100 TAO against 8,000 alpha of the stake on a hotkey, then repay
-btcli lending open-long --netuid 64 --amount-tao 100 --collateral-alpha 8000 --hotkey HOTKEY
-btcli lending close-long --netuid 64
+# Lock this alpha. Prints the most TAO this collateral can borrow.
+btcli lending long open --netuid 64 --alpha <amount> --hotkey HOTKEY
+# Borrow this TAO. Prints the alpha this loan requires.
+btcli lending long open --netuid 64 --tao <amount> --hotkey HOTKEY
+btcli lending long close --netuid 64
 
 # Every position of the coldkey, and what a close would do now
 btcli lending positions
@@ -1452,12 +1454,14 @@ btcli lending show --netuid 64`}
           <div className={layout.prose}>
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
-                <code>open-short</code> and <code>close-short</code> set their price bound from the
-                quote and <code>--rate-tolerance</code> (5% by default).
+                <code>long open --alpha</code> prints the most TAO that alpha can borrow.{' '}
+                <code>long open --tao</code> prints the least alpha that loan requires. The alpha
+                comes from the stake on <code>--hotkey</code>. The command stops before the
+                signature when that stake cannot pay the collateral.
               </li>
               <li>
-                A command stops before the signature when the collateral is below the cover, when
-                the free balance cannot pay, or when the stake cannot give the collateral.
+                <code>short open</code> and <code>short close</code> set their price bound from the
+                quote and <code>--rate-tolerance</code> (5% by default).
               </li>
               <li>
                 In Python the intents are <code>bt.OpenShort</code>, <code>bt.CloseShort</code>,{' '}
@@ -1712,7 +1716,6 @@ btcli lending show --netuid 64`}
             </ul>
           </div>
         </section>
-      </FadeInWrapper>
-    </Suspense>
+    </div>
   );
 }

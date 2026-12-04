@@ -13,7 +13,6 @@ from typing import Callable, Optional
 
 from ..intents import MoveGamma
 from .context import AppContext, address_cli_name, ss58_param_help
-from .lending_prompts import with_long_cover, with_short_cover
 from .prompt import PromptSpec, interactive
 from .root_helpers import claim_root_source_spec
 from .stake_picker import (
@@ -154,14 +153,8 @@ _POLICIES: dict[str, IntentPromptPolicy] = {
             ),
         )
     ),
-    "open_short": IntentPromptPolicy(
-        decorators=(PromptDecorator("collateral_tao", with_short_cover),)
-    ),
     # The collateral of a long leaves a stake position, so its hotkey is picked from them.
-    "open_long": IntentPromptPolicy(
-        rules=(_source("hotkey_ss58", "netuid"),),
-        decorators=(PromptDecorator("collateral_alpha", with_long_cover),),
-    ),
+    "open_long": IntentPromptPolicy(rules=(_source("hotkey_ss58", "netuid"),)),
 }
 
 

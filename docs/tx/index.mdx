@@ -61,8 +61,8 @@ Every mutation is an **intent**: preview it with `plan` / `--dry-run`, submit it
 | --- | --- | --- | --- |
 | [`close-long`](/docs/tx/close-long) | coldkey | signed account (pallet role may apply) | Close your long on a subnet: repay the borrowed TAO and get the collateral back. |
 | [`close-short`](/docs/tx/close-short) | coldkey | signed account (pallet role may apply) | Close your short on a subnet: buy the alpha back and get the rest of the locked TAO. |
-| [`open-long`](/docs/tx/open-long) | coldkey | signed account (pallet role may apply) | Open a long on a subnet: lock alpha from your stake and borrow TAO from the pool. |
-| [`open-short`](/docs/tx/open-short) | coldkey | signed account (pallet role may apply) | Open a short on a subnet's alpha: borrow alpha, sell it, and lock TAO as collateral. |
+| [`open-long`](/docs/tx/open-long) | coldkey | signed account (pallet role may apply) | Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow. |
+| [`open-short`](/docs/tx/open-short) | coldkey | signed account (pallet role may apply) | Open a short on a subnet's alpha: name the alpha to sell. |
 | [`set-lending-params`](/docs/tx/set-lending-params) | coldkey | root (chain sudo) | Set the interest and size parameters of shorts and longs (root only). |
 | [`set-lending-work-budgets`](/docs/tx/set-lending-work-budgets) | coldkey | root (chain sudo) | Set how much lending work the chain does in one block (root only). |
 | [`set-long-params`](/docs/tx/set-long-params) | coldkey | root (chain sudo) | Set the parameters of longs (root only). |

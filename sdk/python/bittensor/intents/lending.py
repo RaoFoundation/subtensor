@@ -18,7 +18,7 @@ from .._transport.errors import RuntimeApiNotFound
 from ..balance import Balance
 from ..hyperparams import U64_MAX
 from ..reads.lending import NO_LENDING, quote_or_raise
-from ..result import BittensorError
+from ..result import BittensorError, ChainError
 from ._money import UNBOUNDED, Money, Spend, alpha_amount, tao_amount
 from .base import Intent, IntentPreflight
 from .registry import register
@@ -85,6 +85,102 @@ def _decimal(balance: Balance) -> str:
     return format(balance.decimal, "f")
 
 
+# A quote that fails for one of these is "this size does not fit", not "lending
+# is off". The search treats them as a size that is not openable.
+_LONG_SIZE_ERRORS = frozenset({"BelowMinNotional", "LongInterestCapExceeded", "InvalidAmount"})
+
+
+async def _long_quote(substrate, netuid: int, lifted_tao: int, collateral: int) -> Any:
+    """The open-long quote, or a size error. Any other chain error is raised."""
+    try:
+        return await _quote(
+            substrate,
+            LendingRuntimeApi.quote_open_long,
+            [netuid, lifted_tao, collateral],
+        )
+    except ChainError as error:
+        if error.name not in _LONG_SIZE_ERRORS:
+            raise
+        return error
+
+
+def _long_covered(quote: Any, collateral: int) -> bool:
+    """Whether `collateral` meets the cover the quote reports, to the rao."""
+    if isinstance(quote, ChainError):
+        return False
+    required = int(quote["required_alpha"])
+    if required >= U64_MAX:
+        return False
+    return collateral + int(quote["lifted_alpha"]) >= required
+
+
+async def most_borrowable_tao(substrate, netuid: int, collateral: int) -> int:
+    """The most TAO `collateral` can borrow, in rao.
+
+    The ceiling is the chain's own room under the lift cap (`long_cap_room`:
+    the borrowed TAO of the subnet's longs may be at most the configured share
+    of the pool TAO after the lift). Below that, the most TAO is the largest
+    amount whose `quote_open_long` says this collateral meets the cover.
+    """
+    market = await lending_runtime_call(substrate, LendingRuntimeApi.market, [netuid])
+    if not market:
+        raise BittensorError(f"netuid {netuid} does not exist")
+    room = int(market["long_cap_room"])
+    if room <= 0 or collateral <= 0:
+        return 0
+    low, high = 1, room
+    best = 0
+    while low <= high:
+        mid = (low + high) // 2
+        quote = await _long_quote(substrate, netuid, mid, collateral)
+        if _long_covered(quote, collateral):
+            best = mid
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
+async def least_long_collateral(substrate, netuid: int, lifted_tao: int) -> Optional[int]:
+    """The least alpha, in rao, that covers a loan of `lifted_tao`.
+
+    `None` when the quote says no collateral covers the loan. A loan the chain
+    rejects for its size (too small, past the cap, larger than the pool) raises
+    that error. The answer is the smallest collateral whose `quote_open_long`
+    reports the cover met, so it matches the check the open will run.
+    """
+    quote = await _quote(substrate, LendingRuntimeApi.quote_open_long, [netuid, lifted_tao, 0])
+    if int(quote["required_alpha"]) == 0:
+        return 0
+    if not _long_covered(quote, 0) and int(quote["required_alpha"]) >= U64_MAX:
+        return None
+    high = max(int(quote["required_alpha"]), 1)
+    covered_high = False
+    for _ in range(16):
+        probe = await _long_quote(substrate, netuid, lifted_tao, high)
+        if _long_covered(probe, high):
+            covered_high = True
+            break
+        if isinstance(probe, ChainError):
+            raise probe
+        required = int(probe["required_alpha"])
+        if required >= U64_MAX:
+            return None
+        high = max(high + 1, required)
+    if not covered_high:
+        return None
+    low, best = 0, high
+    while low <= high:
+        mid = (low + high) // 2
+        probe = await _long_quote(substrate, netuid, lifted_tao, mid)
+        if _long_covered(probe, mid):
+            best = mid
+            high = mid - 1
+        else:
+            low = mid + 1
+    return best
+
+
 def show_facts(preview: IntentPreflight, title: str, facts: list[tuple[str, str]]) -> None:
     """Put ``facts`` into a preview: as the review card's stage, and as effect lines
     for the renderings that show no card (a dry run, quiet and JSON sessions)."""
@@ -96,19 +192,19 @@ def show_facts(preview: IntentPreflight, title: str, facts: list[tuple[str, str]
 @register
 @dataclass
 class OpenShort(Intent):
-    """Open a short on a subnet's alpha: borrow alpha, sell it, and lock TAO as collateral.
+    """Open a short on a subnet's alpha: name the alpha to sell.
 
-    The chain mints ``amount_alpha`` and sells it into the subnet pool. The TAO
-    that the sale pays (the proceeds) is locked with ``collateral_tao`` in the
-    position. The short owes the alpha back: ``close_short`` buys it back with
-    the locked TAO and refunds the rest. The short gains when the alpha price
-    falls and loses when it rises.
+    The chain mints ``alpha`` and sells it into the subnet pool. The command
+    reads ``quote_open_short`` and locks the least TAO collateral that quote
+    says the cover needs, to the rao. It does not ask for a collateral amount.
+    The TAO the sale pays (the proceeds) is locked with that collateral. The
+    short owes the alpha back: ``close_short`` buys it back with the locked TAO
+    and refunds the rest. The short gains when the alpha price falls and loses
+    when it rises.
 
     The collateral and the proceeds together must reach the cover, a multiple
     of the short's size at the price before the sale (4 times at launch). The
-    ``quote_open_short`` read gives the least collateral now. The cover moves
-    with the price, so lock more than the minimum. The collateral is fixed at
-    the open: there is no top-up.
+    collateral is fixed at the open: there is no top-up.
 
     Interest accrues in every block and is charged on a fixed interval. It is
     taken from the collateral: the chain buys alpha from the pool with it and
@@ -133,22 +229,15 @@ class OpenShort(Intent):
     signer = "coldkey"
     wraps = (("Lending", "open_short"),)
     mev_shield_default = True
-    cli_example = "btcli lending open-short"
+    cli_example = "btcli lending short open"
 
     netuid: int = field(metadata={"help": SHORT_NETUID_HELP})
-    amount_alpha: Money = field(
-        metadata={
-            "help": "How much to short, in alpha: the chain mints it and sells it into the pool.",
-            "cli_aliases": ("--alpha-amount",),
-        }
-    )
-    collateral_tao: Money = field(
+    alpha: Money = field(
         metadata={
             "help": (
-                "Collateral to lock, in TAO, from the free balance. With the proceeds of "
-                "the sale it must reach the cover. Interest is taken from it."
+                "Alpha to sell. The chain mints it and sells it into the pool. "
+                "The command locks the least TAO collateral the cover needs."
             ),
-            "cli_aliases": ("--tao-collateral",),
         }
     )
     rate_tolerance: float = field(
@@ -156,14 +245,19 @@ class OpenShort(Intent):
     )
 
     def __post_init__(self):
-        self.amount_alpha = alpha_amount(self.amount_alpha, self.netuid)
-        self.collateral_tao = tao_amount(self.collateral_tao)
+        self.alpha = alpha_amount(self.alpha, self.netuid)
+        self._collateral_rao: Optional[int] = None
         _check_rate_tolerance(self.rate_tolerance, can_disable=False)
 
     def _quote(self, substrate):
-        return _quote(
-            substrate, LendingRuntimeApi.quote_open_short, [self.netuid, self.amount_alpha.rao]
-        )
+        return _quote(substrate, LendingRuntimeApi.quote_open_short, [self.netuid, self.alpha.rao])
+
+    async def _collateral(self, substrate) -> int:
+        """The least TAO collateral, in rao, from the chain's open quote."""
+        if self._collateral_rao is None:
+            quote = await self._quote(substrate)
+            self._collateral_rao = int(quote["min_collateral"])
+        return self._collateral_rao
 
     def _min_tao_out(self, proceeds: int) -> int:
         return int(proceeds * (1 - self.rate_tolerance))
@@ -172,15 +266,12 @@ class OpenShort(Intent):
         return self._min_tao_out(int((await self._quote(substrate))["proceeds"]))
 
     async def build(self, substrate, wallet: Any):
+        collateral = await self._collateral(substrate)
         return await compose_pinned_call(
             substrate,
             "Lending",
             "open_short",
-            dict(
-                netuid=self.netuid,
-                q=self.amount_alpha.rao,
-                collateral=self.collateral_tao.rao,
-            ),
+            dict(netuid=self.netuid, q=self.alpha.rao, collateral=collateral),
             derived={"min_tao_out": partial(self._derived_min_tao_out, substrate)},
         )
 
@@ -195,26 +286,21 @@ class OpenShort(Intent):
         )
         proceeds = substrate.balance(int(quote["proceeds"]), 0)
         cover = substrate.balance(int(quote["cover"]), 0)
-        min_collateral = substrate.balance(int(quote["min_collateral"]), 0)
+        collateral = substrate.balance(await self._collateral(substrate), 0)
         min_out = substrate.balance(self._min_tao_out(proceeds.rao), 0)
-        if self.collateral_tao.rao < min_collateral.rao:
+        if free < collateral.rao:
             preview.blocks.append(
-                f"the collateral {self.collateral_tao} is below the {min_collateral} this "
-                f"short needs now (cover {cover}); lock more collateral or short less"
-            )
-        if free < self.collateral_tao.rao:
-            preview.blocks.append(
-                f"the free balance {substrate.balance(free, 0)} cannot pay the collateral "
-                f"{self.collateral_tao}"
+                f"the free balance {substrate.balance(free, 0)} cannot pay the "
+                f"{collateral} of collateral this short needs"
             )
         show_facts(
             preview,
             "Quote",
             [
+                ("you sell", str(self.alpha)),
+                ("least collateral", f"{collateral} (cover {cover})"),
                 ("sale pays", f"~{proceeds}"),
                 ("least accepted", str(min_out)),
-                ("collateral", str(self.collateral_tao)),
-                ("least collateral", f"~{min_collateral} (cover {cover})"),
                 *_rate_fact(base_bps, "taken from the collateral"),
             ],
         )
@@ -222,18 +308,25 @@ class OpenShort(Intent):
             "proceeds_tao": _decimal(proceeds),
             "min_tao_out": _decimal(min_out),
             "cover_tao": _decimal(cover),
-            "min_collateral_tao": _decimal(min_collateral),
+            "min_collateral_tao": _decimal(collateral),
         }
         return preview
 
     def summary(self) -> str:
+        collateral = (
+            ""
+            if self._collateral_rao is None
+            else f" with {Balance.from_rao(self._collateral_rao)} of collateral"
+        )
         return (
-            f"short {self.amount_alpha} on netuid {self.netuid} with {self.collateral_tao} "
-            f"of collateral (fails if the sale pays >{self.rate_tolerance:.2%} less)"
+            f"short {self.alpha} on netuid {self.netuid}{collateral} "
+            f"(fails if the sale pays >{self.rate_tolerance:.2%} less)"
         )
 
     def spend(self) -> Spend:
-        return self.collateral_tao
+        if self._collateral_rao is None:
+            return UNBOUNDED
+        return Balance.from_rao(self._collateral_rao)
 
 
 @register
@@ -261,7 +354,7 @@ class CloseShort(Intent):
     signer = "coldkey"
     wraps = (("Lending", "close_short"),)
     mev_shield_default = True
-    cli_example = "btcli lending close-short"
+    cli_example = "btcli lending short close"
 
     netuid: int = field(metadata={"help": "Subnet of the short to close."})
     rate_tolerance: float = field(
@@ -327,19 +420,19 @@ class CloseShort(Intent):
 @register
 @dataclass
 class OpenLong(Intent):
-    """Open a long on a subnet: lock alpha from your stake and borrow TAO from the pool.
+    """Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow.
 
-    Locks ``collateral_alpha`` of your stake on ``hotkey_ss58`` and pays
-    ``amount_tao`` from the subnet pool to the coldkey's free balance. The chain
-    takes alpha out of the pool with the TAO, in the pool's own ratio, so the
-    price does not move. The long owes the TAO back: ``close_long`` repays it and
-    returns the collateral to the same stake.
+    ``--alpha`` locks that alpha from the stake on ``hotkey`` and borrows the
+    most TAO the cover allows, and no more than the lift cap (the borrowed TAO
+    of the subnet's longs may be at most the configured share of the pool TAO
+    after the lift). ``--tao`` borrows that TAO and locks the least alpha
+    ``quote_open_long`` says the cover needs. Pass one of the two, not both.
+    The chain takes alpha out of the pool with the TAO, in the pool's own
+    ratio, so the price does not move. The long owes the TAO back:
+    ``close_long`` repays it and returns the collateral to the same stake.
 
-    The collateral and the alpha taken out with the TAO together must reach the
-    cover. The ``quote_open_long`` read gives a collateral that meets it now. The
-    cover moves with the pool, so lock more than the minimum. The collateral is
-    fixed at the open: there is no top-up. While it is locked it is not stake
-    and earns no emission.
+    The collateral is fixed at the open: there is no top-up. While it is locked
+    it is not stake and earns no emission.
 
     Interest accrues in every block and is charged on a fixed interval. The
     chain pays it by selling a part of the collateral, with no swap fee, and
@@ -351,45 +444,77 @@ class OpenLong(Intent):
     yourself before that if you want the collateral back.
 
     A coldkey holds at most one long on a subnet. A plan's ``preview`` holds
-    ``lifted_alpha`` and ``min_collateral_alpha`` (None when no collateral
-    covers the amount) as exact decimal strings.
+    ``borrowed_tao`` and ``collateral_alpha`` as exact decimal strings.
     """
 
     op = "open_long"
     signer = "coldkey"
     wraps = (("Lending", "open_long"),)
-    cli_example = "btcli lending open-long"
+    cli_example = "btcli lending long open"
 
     netuid: int = field(metadata={"help": LONG_NETUID_HELP})
-    amount_tao: Money = field(
-        metadata={
-            "help": "How much to borrow, in TAO: the pool pays it to the coldkey's free balance.",
-            "cli_aliases": ("--tao-amount",),
-        }
-    )
-    collateral_alpha: Money = field(
-        metadata={
-            "help": (
-                "Collateral to lock, in alpha, from your stake on the hotkey. Interest is "
-                "paid by sales of it."
-            ),
-            "cli_aliases": ("--alpha-collateral",),
-        }
-    )
     hotkey_ss58: str = field(
         metadata={"help": "Hotkey whose stake the collateral is taken from and returned to."}
     )
+    tao: Optional[Money] = field(
+        default=None,
+        metadata={
+            "help": (
+                "TAO to borrow. The pool pays it to the free balance. The command "
+                "locks the least alpha the cover needs. Pass this or --alpha, not both."
+            ),
+        },
+    )
+    alpha: Optional[Money] = field(
+        default=None,
+        metadata={
+            "help": (
+                "Alpha to lock, from the stake on the hotkey. The command borrows "
+                "the most TAO this alpha can, within the lift cap. Pass this or --tao, "
+                "not both."
+            ),
+        },
+    )
 
     def __post_init__(self):
-        self.amount_tao = tao_amount(self.amount_tao)
-        self.collateral_alpha = alpha_amount(self.collateral_alpha, self.netuid)
+        if (self.tao is None) == (self.alpha is None):
+            raise ValueError("pass --tao or --alpha, not both")
+        if self.tao is not None:
+            self.tao = tao_amount(self.tao)
+        if self.alpha is not None:
+            self.alpha = alpha_amount(self.alpha, self.netuid)
+        self._lifted_tao: Optional[int] = None
+        self._collateral_rao: Optional[int] = None
+
+    async def _resolve(self, substrate) -> None:
+        """Fill the borrowed TAO and the locked alpha from the chain's quote."""
+        if self._lifted_tao is not None:
+            return
+        if self.tao is not None:
+            lifted = self.tao.rao
+            collateral = await least_long_collateral(substrate, self.netuid, lifted)
+            if collateral is None:
+                raise BittensorError(
+                    f"no collateral covers a loan of {self.tao} on netuid {self.netuid}"
+                )
+        else:
+            collateral = self.alpha.rao
+            lifted = await most_borrowable_tao(substrate, self.netuid, collateral)
+            if lifted <= 0:
+                raise BittensorError(
+                    f"{self.alpha} on netuid {self.netuid} cannot borrow: the cover or "
+                    "the lift cap leaves no loan"
+                )
+        self._lifted_tao = lifted
+        self._collateral_rao = collateral
 
     async def build(self, substrate, wallet: Any):
+        await self._resolve(substrate)
         return await substrate.compose(
             calls.Lending.open_long(
                 netuid=self.netuid,
-                lifted_tao=self.amount_tao.rao,
-                collateral_alpha=self.collateral_alpha.rao,
+                lifted_tao=self._lifted_tao,
+                collateral_alpha=self._collateral_rao,
                 hotkey=self.hotkey_ss58,
             )
         )
@@ -398,62 +523,59 @@ class OpenLong(Intent):
         self, substrate, dispatch_origin: str, fee_payer: str, *, call=None
     ) -> IntentPreflight:
         preview = await super().preflight(substrate, dispatch_origin, fee_payer, call=call)
-        quote, base_bps, stake = await asyncio.gather(
-            _quote(
-                substrate,
-                LendingRuntimeApi.quote_open_long,
-                [self.netuid, self.amount_tao.rao, self.collateral_alpha.rao],
-            ),
+        try:
+            await self._resolve(substrate)
+        except (BittensorError, ChainError) as error:
+            preview.blocks.append(str(error))
+            return preview
+        borrowed = substrate.balance(self._lifted_tao, 0)
+        collateral = substrate.balance(self._collateral_rao, self.netuid)
+        base_bps, stake = await asyncio.gather(
             _base_rate_bps(substrate, self.netuid, "long"),
             _staked_rao(substrate, self.hotkey_ss58, dispatch_origin, self.netuid),
         )
-        lifted = int(quote["lifted_alpha"])
-        required = int(quote["required_alpha"])
-        coverable = required < U64_MAX
-        least = substrate.balance(max(required - lifted, 0), self.netuid) if coverable else None
-        if not coverable:
-            preview.blocks.append(
-                f"no collateral covers a loan of {self.amount_tao} on netuid {self.netuid} "
-                "now; borrow less"
-            )
-        elif self.collateral_alpha.rao + lifted < required:
-            preview.blocks.append(
-                f"the collateral {self.collateral_alpha} is below the {least} this long "
-                "needs now; lock more collateral or borrow less"
-            )
-        if stake < self.collateral_alpha.rao:
+        quote = await _quote(
+            substrate,
+            LendingRuntimeApi.quote_open_long,
+            [self.netuid, self._lifted_tao, self._collateral_rao],
+        )
+        lifted = substrate.balance(int(quote["lifted_alpha"]), self.netuid)
+        if stake < collateral.rao:
             preview.blocks.append(
                 f"the stake on {self.hotkey_ss58} on netuid {self.netuid} is "
-                f"{substrate.balance(stake, self.netuid)}; it cannot give "
-                f"{self.collateral_alpha} of collateral"
+                f"{substrate.balance(stake, self.netuid)}; it cannot lock {collateral}"
             )
-        if least is None:
-            least_text = "none covers this amount"
-        elif required == 0:
-            least_text = "none (the cover check is off)"
+        if self.tao is not None:
+            headline = [("you borrow", str(borrowed)), ("least collateral", str(collateral))]
         else:
-            least_text = f"~{least}"
+            headline = [("you lock", str(collateral)), ("most you can borrow", str(borrowed))]
         show_facts(
             preview,
             "Quote",
             [
-                ("you receive", str(self.amount_tao)),
-                ("collateral", f"{self.collateral_alpha} from the stake on {self.hotkey_ss58}"),
-                ("least collateral", least_text),
-                ("leaves the pool", f"~{substrate.balance(lifted, self.netuid)} with the TAO"),
+                *headline,
+                ("from the stake on", self.hotkey_ss58),
+                ("leaves the pool", f"~{lifted} with the TAO"),
                 *_rate_fact(base_bps, "paid by sales of the collateral"),
             ],
         )
         preview.preview = {
-            "lifted_alpha": _decimal(substrate.balance(lifted, self.netuid)),
-            "min_collateral_alpha": None if least is None else _decimal(least),
+            "borrowed_tao": _decimal(borrowed),
+            "collateral_alpha": _decimal(collateral),
+            "lifted_alpha": _decimal(lifted),
         }
         return preview
 
     def summary(self) -> str:
+        borrowed = Balance.from_rao(self._lifted_tao) if self._lifted_tao is not None else self.tao
+        collateral = (
+            Balance.from_rao(self._collateral_rao, self.netuid)
+            if self._collateral_rao is not None
+            else self.alpha
+        )
         return (
-            f"borrow {self.amount_tao} on netuid {self.netuid} against "
-            f"{self.collateral_alpha} of stake on {self.hotkey_ss58}"
+            f"borrow {borrowed} on netuid {self.netuid} against {collateral} "
+            f"of stake on {self.hotkey_ss58}"
         )
 
 
@@ -480,7 +602,7 @@ class CloseLong(Intent):
     op = "close_long"
     signer = "coldkey"
     wraps = (("Lending", "close_long"),)
-    cli_example = "btcli lending close-long"
+    cli_example = "btcli lending long close"
 
     netuid: int = field(metadata={"help": "Subnet of the long to close."})
 
