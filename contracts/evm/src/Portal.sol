@@ -1,0 +1,835 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {
+    Ownable2StepUpgradeable
+} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {
+    PausableUpgradeable
+} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {BitMaps} from "@openzeppelin/contracts/utils/structs/BitMaps.sol";
+
+import {RateLimit} from "./RateLimit.sol";
+import {Vault} from "./Vault.sol";
+import {Wire} from "./Wire.sol";
+import {IMailbox} from "./interfaces/IMailbox.sol";
+import {
+    IMessageRecipient,
+    ISpecifiesInterchainSecurityModule
+} from "./interfaces/IMessageRecipient.sol";
+import {IPortal} from "./interfaces/IPortal.sol";
+import {AlphaToken} from "./tokens/AlphaToken.sol";
+import {BasketToken} from "./tokens/BasketToken.sol";
+import {CanonicalTao} from "./tokens/CanonicalTao.sol";
+import {TokenDeployer} from "./tokens/TokenDeployer.sol";
+
+/// @title The portal of the canonical rails on one chain.
+/// @notice It turns what a payer locked in the vault or burned of a canonical token into an
+/// order for the hub on Bittensor, and it carries out what the hub answers: release the
+/// stablecoin, mint a canonical token, create a subnet's alpha token or the token of a
+/// validator basket.
+///
+/// The portal holds no stablecoin and no tokens, and takes no approvals. Payers deposit at
+/// the vault and sell at the tokens, which are not upgradeable. What an upgrade of the
+/// portal could do is mint canonical tokens and release the stablecoin within the vault's
+/// rate limit: that is why the owner is a timelock, and why a guardian can pause.
+///
+/// The stablecoin leaves the vault at a limited rate. The portal keeps what the hub told
+/// it to pay and the vault has not released yet (`owed`), and anyone can have it paid as
+/// the allowance refills (`claim`).
+///
+/// The payer pays for nothing but what the order pays with. The protocol pays the
+/// transport: the hub pays for its answers on Bittensor, and this portal pays what the
+/// transport charges for an order from the coin that the protocol keeps here for that
+/// (`receive`). A payer needs none of this chain's coin beyond the gas of its own
+/// transaction. A payer can be any account: a wallet with a key, or a contract.
+///
+/// A deposit of the stablecoin must fit the limits of this chain, in dollars: the least
+/// and the most of one deposit, an hourly rate for the chain, for each subnet and for
+/// each validator basket, and a cap on what this portal holds in escrow. The limits are the hub's: the hub's admin sets
+/// them, the hub enforces them on every message, and it sends each portal a copy
+/// (`hubLimits`). The portal applies its copy before the vault takes the funds, so that a
+/// deposit that the hub would refund is not taken at all. It applies no limit above its
+/// own hard ceiling (`ceiling`), which only the owner moves: a forged message of the hub
+/// cannot raise what this portal lets in. The copy counts the stablecoin only. The hub
+/// also counts the canonical tokens in dollars, and what the other portals of the chain
+/// carry: the hub's count is the one that holds.
+///
+/// The portal takes an order only if it holds an order slot. A slot is the hub's promise
+/// to answer one order: the hub has set aside what it needs to send that answer. The hub
+/// says how far the portal's orders may go (`orderLimit`), and the orders below that
+/// limit that the portal has not sent are its slots. The limit arrives with the hub's
+/// messages. It is a total that the hub never lowers, so the portal keeps the highest it
+/// has seen: a message that is late or lost costs no slot, and none counts twice. So this
+/// chain never takes a payer's funds for an order that the hub could not answer: if the
+/// hub's answers do not arrive, or the hub is not paid for them, the slots run out and
+/// the next payer keeps the funds.
+///
+/// Wrapped gamma (lock-and-mint) is not in this version. Its message kind and the place
+/// of its tokens (`wrappedGamma`) are reserved, and the portal refuses the message.
+///
+/// Upgradeable (UUPS). The owner upgrades, configures and resumes. The guardian only
+/// pauses.
+contract Portal is
+    Initializable,
+    UUPSUpgradeable,
+    Ownable2StepUpgradeable,
+    PausableUpgradeable,
+    IPortal,
+    IMessageRecipient,
+    ISpecifiesInterchainSecurityModule
+{
+    using BitMaps for BitMaps.BitMap;
+    using RateLimit for RateLimit.Window;
+
+    /// @notice The hard ceiling of this portal: the most that it lets each limit of the
+    /// hub be, in dollars with 9 decimals. See `Wire.Limits`.
+    struct Ceiling {
+        uint64 escrowCap;
+        uint64 perMessage;
+        uint64 chainHourly;
+        uint64 netuidHourly;
+        uint64 basketHourly;
+    }
+
+    /// @notice What a deployment puts before the name and before the symbol of every
+    /// token that its portal creates. Both are empty at the canonical deployment. Any
+    /// other deployment names itself here, as a test does ("TEST unofficial " and
+    /// "TEST-"), so that no wallet shows its tokens under the canonical names.
+    struct Label {
+        string name;
+        string symbol;
+    }
+
+    /// @notice The hourly rate of a subnet, where the hub gave it one of its own.
+    /// @param version The version of the hub's limits that set it.
+    struct NetuidLimit {
+        uint64 version;
+        bool own;
+        uint64 hourly;
+    }
+
+    /// @notice The seconds over which a used rate refills: one hour.
+    uint64 public constant LIMIT_PERIOD = 1 hours;
+
+    /// @notice The transport.
+    IMailbox public mailbox;
+    /// @notice The transport domain of Bittensor.
+    uint32 public hubDomain;
+    /// @notice The gateway contract on Bittensor: where orders go, and the only sender this
+    /// portal obeys.
+    bytes32 public gateway;
+    /// @notice The security module the transport verifies the hub's messages with. Zero
+    /// selects the transport's default.
+    address public interchainSecurityModule;
+    /// @notice May pause, and nothing else.
+    address public guardian;
+
+    /// @notice The vault that holds the stablecoin.
+    Vault public vault;
+    /// @notice What one unit of the stablecoin is in the hub's 9 decimals.
+    uint256 public stableScale;
+    /// @notice Canonical TAO.
+    CanonicalTao public tao;
+    /// @notice The alpha token of each subnet that has one.
+    mapping(uint16 netuid => AlphaToken) public alphaTokens;
+    /// @notice The netuid of each alpha token, plus one. Zero for any other address.
+    mapping(address token => uint256) private _netuidPlusOne;
+
+    /// @notice The sequence number of the next order.
+    uint64 public nextOrder;
+    /// @notice The hub's messages that were carried out, by nonce.
+    BitMaps.BitMap private _processed;
+
+    /// @notice The stablecoin that the hub told this portal to pay to an address and that
+    /// the vault has not released yet, in the stablecoin's units. The vault releases at a
+    /// limited rate. What does not fit when the hub's answer arrives is on record here
+    /// and is paid by `claim` as the allowance refills.
+    mapping(address recipient => uint256) public owed;
+    /// @notice The sum of `owed`.
+    uint256 public totalOwed;
+
+    /// @notice The order limit: this portal takes the orders whose nonce is below it. The
+    /// highest limit that a message of the hub has brought. The hub raises its limit as
+    /// far as it has set aside a place in its queue and the transport's charge for the
+    /// answers, and never lowers it.
+    uint64 public orderLimit;
+
+    /// @notice The transport's hook that this portal names for its orders: the hook that
+    /// runs after the transport's required one. Zero selects the transport's default.
+    address public hook;
+
+    /// @notice The hub's limits for this chain, as the newest message of the hub said
+    /// them. Until the first message they are the limits that every chain starts with on
+    /// the hub. The portal applies them under its ceiling: see `limits`.
+    Wire.Limits public hubLimits;
+    /// @notice The version of the hub's limits that `hubLimits` holds.
+    uint64 public limitsVersion;
+    /// @notice The hard ceiling. Only the owner sets it.
+    Ceiling public ceiling;
+    /// @notice The hourly rate of each subnet that the hub gave a rate of its own.
+    mapping(uint16 netuid => NetuidLimit) public netuidLimits;
+
+    /// @notice The stablecoin in escrow here, in the stablecoin's units: what the vault
+    /// locked for orders, less what the hub told this portal to pay out. The hub never
+    /// has a portal pay out more than was locked at it.
+    uint256 public escrowed;
+    /// @dev What deposits have used of the chain's hourly rate, in dollars.
+    RateLimit.Window private _deposits;
+    /// @dev What deposits that name a subnet have used of its hourly rate, in dollars.
+    mapping(uint16 netuid => RateLimit.Window) private _subnetDeposits;
+    /// @dev For a deposit that names a subnet: the netuid plus one, by the order's nonce.
+    /// If the hub refunds the order, the deposit gives back what it used of that subnet's
+    /// rate.
+    mapping(uint64 order => uint256) private _depositSubnetPlusOne;
+
+    /// @notice Reserved for lock-and-mint: the wrapped gamma token of each subnet.
+    /// Nothing sets it in this version.
+    mapping(uint16 netuid => address) public wrappedGamma;
+
+    /// @notice The token of each validator basket that has one, by the basket's id.
+    mapping(uint16 basket => BasketToken) public basketTokens;
+    /// @dev The id of each basket token's basket, plus one. Zero for any other address.
+    mapping(address token => uint256) private _basketPlusOne;
+    /// @dev What deposits that name a basket have used of its hourly rate, in dollars.
+    mapping(uint16 basket => RateLimit.Window) private _basketDeposits;
+    /// @dev For a deposit that names a basket: the basket's id plus one, by the order's
+    /// nonce. As `_depositSubnetPlusOne`.
+    mapping(uint64 order => uint256) private _depositBasketPlusOne;
+
+    /// @notice This deployment's label: see `Label`. Set once, when the portal is
+    /// initialized, and nothing changes it.
+    Label public label;
+
+    event OrderSent(
+        uint64 indexed nonce,
+        address indexed payer,
+        uint8 source,
+        uint16 sourceNetuid,
+        uint64 amount,
+        Wire.Destination destination,
+        uint64 minOut,
+        uint64 deadline,
+        bytes32 messageId
+    );
+    /// @notice A credit of the hub was carried out: a token was minted, or the stablecoin
+    /// was paid or put on record as owed (see `StablePaid`). `answersOrder`, `order` and
+    /// `refund` name the order it answers, if it answers one.
+    event Credited(
+        uint64 indexed nonce,
+        address indexed to,
+        uint8 asset,
+        uint16 netuid,
+        uint64 amount,
+        bool answersOrder,
+        uint64 indexed order,
+        bool refund
+    );
+    event TokenCreated(uint16 indexed netuid, address token, string name, string symbol);
+    event BasketTokenCreated(uint16 indexed basket, address token, string name, string symbol);
+    /// @notice The hub's registry lists another address for a token than the one it has.
+    event RegistryMismatch(uint16 indexed netuid, address listed, address token);
+    event GatewaySet(bytes32 gateway);
+    event InterchainSecurityModuleSet(address module);
+    event GuardianSet(address guardian);
+    /// @notice The vault paid `amount` of the stablecoin to `to`. `stillOwed` is what the
+    /// vault's allowance did not cover yet.
+    event StablePaid(address indexed to, uint256 amount, uint256 stillOwed);
+    /// @notice The hub's message `nonce` brought version `version` of the chain's limits.
+    event LimitsSet(uint64 indexed nonce, uint64 version, Wire.Limits limits);
+    /// @notice The hub's message `nonce` brought the hourly rate of `netuid`: one of its
+    /// own, or with `own` false the rate that the chain's limits give every subnet.
+    event NetuidLimitSet(
+        uint64 indexed nonce, uint64 version, uint16 indexed netuid, bool own, uint64 hourly
+    );
+    event CeilingSet(Ceiling ceiling);
+    event HookSet(address hook);
+    event TransportFundsWithdrawn(address indexed to, uint256 amount);
+    /// @notice The hub's message `nonce` raised the order limit to `orderLimit`.
+    event OrderLimitRaised(uint64 indexed nonce, uint64 orderLimit);
+
+    error OnlyMailbox();
+    error OnlyVault();
+    error OnlyGuardianOrOwner();
+    error NotACanonicalToken(address caller);
+    error NotTheHub(uint32 origin, bytes32 sender);
+    error AlreadyProcessed(uint64 nonce);
+    error UnknownMessage(uint8 kind);
+    error UnknownAsset(uint8 asset);
+    error NoSuchToken(uint16 netuid);
+    error TokenExists(uint16 netuid);
+    error NoSuchBasket(uint16 basket);
+    error BasketExists(uint16 basket);
+    error AmountTooSmall();
+    error SameAsset();
+    error NoSuchRoute();
+    error UnsupportedDecimals(uint8 decimals);
+    /// @notice The deposit is less than the least of one deposit. In dollars with 9
+    /// decimals.
+    error DepositTooSmall(uint256 amount, uint256 least);
+    /// @notice The deposit is more than one message carries.
+    error DepositTooLarge(uint256 amount, uint256 most);
+    /// @notice With the deposit this portal would hold more in escrow than the cap.
+    error EscrowCapExceeded(uint256 escrow, uint256 cap);
+    /// @notice The hub told this portal to pay out more of the stablecoin than is in
+    /// escrow here. The hub never does: the message is not the hub's, or the hub is wrong.
+    error NotInEscrow(uint256 amount, uint256 escrowed);
+    /// @notice The transport charges `fee` for the order, and the portal holds `held` to
+    /// pay it with. The protocol has to pay in: see `receive`.
+    error TransportNotFunded(uint256 fee, uint256 held);
+    /// @notice Lock-and-mint is not in this version: the message is reserved.
+    error LockAndMintDisabled();
+    /// @notice The portal holds no order slot: its next order is not below the order
+    /// limit, so the hub has not promised an answer to it. The hub's messages are on their
+    /// way, or its account for them is not paid into. Nothing was taken from the payer.
+    error NoOrderSlot();
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @param owner_ The timelock.
+    /// @param interchainSecurityModule_ The security module for the hub's messages. Set
+    /// it here, so that the portal never trusts another one, not for a moment.
+    /// @param hook_ The transport's hook for this portal's orders. See `hook`.
+    /// @param vault_ The vault, deployed for this proxy's address.
+    /// @param ceiling_ The hard ceiling. See `ceiling`.
+    function initialize(
+        address owner_,
+        address guardian_,
+        IMailbox mailbox_,
+        address interchainSecurityModule_,
+        address hook_,
+        uint32 hubDomain_,
+        bytes32 gateway_,
+        Vault vault_,
+        Ceiling calldata ceiling_,
+        Label calldata label_
+    ) external initializer {
+        __Ownable_init(owner_);
+        __Ownable2Step_init();
+        __Pausable_init();
+        __UUPSUpgradeable_init();
+        mailbox = mailbox_;
+        interchainSecurityModule = interchainSecurityModule_;
+        hook = hook_;
+        hubDomain = hubDomain_;
+        gateway = gateway_;
+        guardian = guardian_;
+        vault = vault_;
+        // The limits that every chain starts with on the hub (`ChainLimits::PHASE_ONE`):
+        // 50,000 dollars in escrow, 2,000 a message, 5,000 an hour for the chain, 2,000
+        // an hour for a subnet and for a basket, and deposits of five dollars or more.
+        hubLimits = Wire.Limits({
+            escrowCap: 50_000e9,
+            perMessage: 2_000e9,
+            chainHourly: 5_000e9,
+            netuidHourly: 2_000e9,
+            minDeposit: 5e9,
+            basketHourly: 2_000e9
+        });
+        ceiling = ceiling_;
+        emit CeilingSet(ceiling_);
+        uint8 decimals = IERC20Metadata(address(vault_.stable())).decimals();
+        if (decimals > 9) revert UnsupportedDecimals(decimals);
+        stableScale = 10 ** (9 - decimals);
+        label = label_;
+        tao = TokenDeployer.createTao(label_.name, label_.symbol);
+        emit GatewaySet(gateway_);
+        emit GuardianSet(guardian_);
+        emit InterchainSecurityModuleSet(interchainSecurityModule_);
+        emit HookSet(hook_);
+    }
+
+    // ---------------------------------------------------------------- orders to the hub
+
+    /// @inheritdoc IPortal
+    function deposited(
+        address payer,
+        uint256 stableAmount,
+        Wire.Destination calldata destination,
+        uint64 minOut,
+        uint64 deadline
+    ) external whenNotPaused returns (uint64 nonce) {
+        if (msg.sender != address(vault)) revert OnlyVault();
+        uint64 amount = SafeCast.toUint64(stableAmount * stableScale);
+        _admit(stableAmount, amount, destination);
+        return _send(payer, Wire.ASSET_STABLE, 0, amount, destination, minOut, deadline);
+    }
+
+    /// @inheritdoc IPortal
+    function sold(
+        address payer,
+        uint64 amount,
+        Wire.Destination calldata destination,
+        uint64 minOut,
+        uint64 deadline
+    ) external whenNotPaused returns (uint64 nonce) {
+        if (msg.sender == address(tao)) {
+            return _send(payer, Wire.ASSET_TAO, 0, amount, destination, minOut, deadline);
+        }
+        uint256 netuidPlusOne = _netuidPlusOne[msg.sender];
+        if (netuidPlusOne != 0) {
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint16 netuid = uint16(netuidPlusOne - 1);
+            return _send(payer, Wire.ASSET_ALPHA, netuid, amount, destination, minOut, deadline);
+        }
+        uint256 basketPlusOne = _basketPlusOne[msg.sender];
+        if (basketPlusOne == 0) revert NotACanonicalToken(msg.sender);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint16 basket = uint16(basketPlusOne - 1);
+        return _send(payer, Wire.ASSET_BASKET, basket, amount, destination, minOut, deadline);
+    }
+
+    /// @dev Counts a deposit of `amount` dollars, which is `stableAmount` of the
+    /// stablecoin, against the limits, or reverts: the whole call does, and the vault
+    /// takes nothing. The deposit's order is the next one that this portal sends.
+    function _admit(uint256 stableAmount, uint64 amount, Wire.Destination calldata destination)
+        private
+    {
+        Wire.Limits memory current = limits();
+        if (amount < current.minDeposit) revert DepositTooSmall(amount, current.minDeposit);
+        if (amount > current.perMessage) revert DepositTooLarge(amount, current.perMessage);
+        uint256 escrow = (escrowed + stableAmount) * stableScale;
+        if (escrow > current.escrowCap) revert EscrowCapExceeded(escrow, current.escrowCap);
+        escrowed += stableAmount;
+        _deposits.consumeUnder(current.chainHourly, LIMIT_PERIOD, amount);
+        if (_namesSubnet(destination.kind)) {
+            _subnetDeposits[destination.netuid].consumeUnder(
+                netuidHourly(destination.netuid), LIMIT_PERIOD, amount
+            );
+            _depositSubnetPlusOne[nextOrder] = uint256(destination.netuid) + 1;
+        } else if (destination.kind == Wire.TO_BASKET) {
+            _basketDeposits[destination.netuid].consumeUnder(
+                current.basketHourly, LIMIT_PERIOD, amount
+            );
+            _depositBasketPlusOne[nextOrder] = uint256(destination.netuid) + 1;
+        }
+    }
+
+    /// @dev Whether an order for `kind` names a subnet: it buys the subnet's token or
+    /// credits at one of its services.
+    function _namesSubnet(uint8 kind) private pure returns (bool) {
+        return kind == Wire.TO_ALPHA || kind == Wire.TO_CREDITS;
+    }
+
+    /// @notice The limits that this portal applies to a deposit now, in dollars with 9
+    /// decimals: the hub's, and no cap above the ceiling's.
+    function limits() public view returns (Wire.Limits memory current) {
+        current = hubLimits;
+        Ceiling memory top = ceiling;
+        if (current.escrowCap > top.escrowCap) current.escrowCap = top.escrowCap;
+        if (current.perMessage > top.perMessage) current.perMessage = top.perMessage;
+        if (current.chainHourly > top.chainHourly) current.chainHourly = top.chainHourly;
+        if (current.netuidHourly > top.netuidHourly) current.netuidHourly = top.netuidHourly;
+        if (current.basketHourly > top.basketHourly) current.basketHourly = top.basketHourly;
+    }
+
+    /// @notice The hourly rate that this portal applies to `netuid` now: the subnet's own
+    /// if the hub gave it one, else the one that the chain's limits give every subnet,
+    /// and never above the ceiling's.
+    function netuidHourly(uint16 netuid) public view returns (uint64 hourly) {
+        NetuidLimit memory limit = netuidLimits[netuid];
+        hourly = limit.own ? limit.hourly : hubLimits.netuidHourly;
+        uint64 top = ceiling.netuidHourly;
+        if (hourly > top) hourly = top;
+    }
+
+    /// @notice The least and the most of the stablecoin, in its own units, that a deposit
+    /// for `destination` can lock now. `most` is zero while the portal takes no order:
+    /// it is paused, or it holds no order slot. A deposit between the two can still be
+    /// refunded by the hub, which counts more than this portal sees.
+    function depositBounds(Wire.Destination calldata destination)
+        external
+        view
+        returns (uint256 least, uint256 most)
+    {
+        Wire.Limits memory current = limits();
+        least = (uint256(current.minDeposit) + stableScale - 1) / stableScale;
+        if (paused() || orderSlots() == 0) return (least, 0);
+        most = current.perMessage;
+        uint256 room = _deposits.availableUnder(current.chainHourly, LIMIT_PERIOD, block.timestamp);
+        if (room < most) most = room;
+        if (_namesSubnet(destination.kind)) {
+            room = _subnetDeposits[destination.netuid].availableUnder(
+                netuidHourly(destination.netuid), LIMIT_PERIOD, block.timestamp
+            );
+            if (room < most) most = room;
+        } else if (destination.kind == Wire.TO_BASKET) {
+            room = _basketDeposits[destination.netuid].availableUnder(
+                current.basketHourly, LIMIT_PERIOD, block.timestamp
+            );
+            if (room < most) most = room;
+        }
+        uint256 escrow = escrowed * stableScale;
+        room = current.escrowCap > escrow ? current.escrowCap - escrow : 0;
+        if (room < most) most = room;
+        most /= stableScale;
+    }
+
+    /// @notice How many more orders this portal can take now: the orders below the order
+    /// limit that it has not sent. Each order uses one slot.
+    function orderSlots() public view returns (uint64) {
+        return orderLimit - nextOrder;
+    }
+
+    /// @notice What the transport charges for one order now. The portal pays it from
+    /// the coin that it holds; the payer does not.
+    function transportFee() external view returns (uint256) {
+        Wire.Order memory order;
+        return mailbox.quoteDispatch(hubDomain, gateway, Wire.encode(order), "", hook);
+    }
+
+    function _send(
+        address payer,
+        uint8 source,
+        uint16 sourceNetuid,
+        uint64 amount,
+        Wire.Destination calldata destination,
+        uint64 minOut,
+        uint64 deadline
+    ) private returns (uint64 nonce) {
+        if (amount == 0) revert AmountTooSmall();
+        Wire.check(destination);
+        // The hub would refund an order that asks for what it pays with.
+        if (_isAsset(destination, source, sourceNetuid)) revert SameAsset();
+        if (_tradesABasketForAToken(destination.kind, source)) revert NoSuchRoute();
+        // The order uses a slot: it is below the order limit, so the hub has set aside
+        // what its answer needs. Without one the whole call reverts, and the vault or the
+        // token takes nothing.
+        nonce = nextOrder;
+        if (nonce >= orderLimit) revert NoOrderSlot();
+        nextOrder = nonce + 1;
+        bytes memory body = Wire.encode(
+            Wire.Order({
+                version: Wire.ORDER_VERSION,
+                nonce: nonce,
+                payer: payer,
+                source: source,
+                sourceNetuid: sourceNetuid,
+                amount: amount,
+                destination: destination.kind,
+                destinationNetuid: destination.netuid,
+                recipient: destination.recipient,
+                beneficiary: destination.beneficiary,
+                minOut: minOut,
+                deadline: deadline
+            })
+        );
+        // The protocol pays the transport, from what this portal holds for that.
+        uint256 fee = mailbox.quoteDispatch(hubDomain, gateway, body, "", hook);
+        if (fee > address(this).balance) revert TransportNotFunded(fee, address(this).balance);
+        bytes32 messageId = mailbox.dispatch{value: fee}(hubDomain, gateway, body, "", hook);
+        emit OrderSent(
+            nonce, payer, source, sourceNetuid, amount, destination, minOut, deadline, messageId
+        );
+    }
+
+    /// @dev Whether `destination` is the asset `source`, of the subnet or the basket
+    /// `sourceNetuid` if it is the token of one.
+    function _isAsset(Wire.Destination calldata destination, uint8 source, uint16 sourceNetuid)
+        private
+        pure
+        returns (bool)
+    {
+        if (source == Wire.ASSET_STABLE) return destination.kind == Wire.TO_STABLE;
+        if (source == Wire.ASSET_TAO) return destination.kind == Wire.TO_TAO;
+        uint8 same = source == Wire.ASSET_ALPHA ? Wire.TO_ALPHA : Wire.TO_BASKET;
+        return destination.kind == same && destination.netuid == sourceNetuid;
+    }
+
+    /// @dev Whether an order that pays with `source` for a destination of `kind` is one
+    /// that the hub does not take: a basket token for an alpha token, for credits or for
+    /// another basket token, or an alpha token for a basket token. A basket is bought
+    /// with the stablecoin or with TAO, and sold for the stablecoin, TAO or tUSD.
+    function _tradesABasketForAToken(uint8 kind, uint8 source) private pure returns (bool) {
+        if (source == Wire.ASSET_BASKET) {
+            return kind == Wire.TO_ALPHA || kind == Wire.TO_CREDITS || kind == Wire.TO_BASKET;
+        }
+        return source == Wire.ASSET_ALPHA && kind == Wire.TO_BASKET;
+    }
+
+    /// @notice Takes the coin that pays the transport for this portal's orders. The
+    /// protocol pays it in; a payer never has to. Anyone may.
+    receive() external payable {}
+
+    /// @notice Sends `amount` of the coin that this portal holds for the transport to
+    /// `to`. Only the owner.
+    function withdrawTransportFunds(address payable to, uint256 amount) external onlyOwner {
+        emit TransportFundsWithdrawn(to, amount);
+        Address.sendValue(to, amount);
+    }
+
+    // ---------------------------------------------------------------- answers of the hub
+
+    /// @inheritdoc IMessageRecipient
+    /// @dev Reverts while paused: the transport keeps the message and delivers it again.
+    function handle(uint32 origin, bytes32 sender, bytes calldata body)
+        external
+        payable
+        whenNotPaused
+    {
+        if (msg.sender != address(mailbox)) revert OnlyMailbox();
+        if (origin != hubDomain || sender != gateway) revert NotTheHub(origin, sender);
+        uint8 kind = Wire.kind(body);
+        if (kind == Wire.KIND_CREDIT) {
+            Wire.Credit memory credit = Wire.decodeCredit(body);
+            // Before the payment, which calls other contracts. If the payment fails, the
+            // whole message does, and the limit with it.
+            _raiseOrderLimit(credit.nonce, credit.orderLimit);
+            _credit(credit);
+        } else if (kind == Wire.KIND_REGISTER_TOKEN) {
+            _registerToken(Wire.decodeRegisterToken(body));
+        } else if (kind == Wire.KIND_ORDER_LIMIT) {
+            (uint64 nonce, uint64 limit) = Wire.decodeOrderLimit(body);
+            _markProcessed(nonce);
+            _raiseOrderLimit(nonce, limit);
+        } else if (kind == Wire.KIND_LIMITS) {
+            _setLimits(Wire.decodeLimits(body));
+        } else if (kind == Wire.KIND_NETUID_LIMIT) {
+            _setNetuidLimit(Wire.decodeNetuidLimit(body));
+        } else if (kind == Wire.KIND_REGISTER_BASKET) {
+            _registerBasket(Wire.decodeRegisterToken(body));
+        } else if (kind == Wire.KIND_MINT_GAMMA) {
+            revert LockAndMintDisabled();
+        } else {
+            revert UnknownMessage(kind);
+        }
+    }
+
+    /// @dev The hub's messages arrive in any order, and the version of the hub's limits
+    /// only rises. So the portal keeps the limits of the highest version: a message that
+    /// arrives late, or that says a version again, changes nothing.
+    function _setLimits(Wire.LimitsUpdate memory update) private {
+        _markProcessed(update.nonce);
+        if (update.version <= limitsVersion) return;
+        limitsVersion = update.version;
+        hubLimits = update.limits;
+        emit LimitsSet(update.nonce, update.version, update.limits);
+    }
+
+    /// @dev As `_setLimits`, for the rate of one subnet: each subnet keeps the rate of
+    /// the highest version that named it.
+    function _setNetuidLimit(Wire.NetuidLimitUpdate memory update) private {
+        _markProcessed(update.nonce);
+        if (update.version <= netuidLimits[update.netuid].version) return;
+        netuidLimits[update.netuid] =
+            NetuidLimit({version: update.version, own: update.own, hourly: update.hourly});
+        emit NetuidLimitSet(update.nonce, update.version, update.netuid, update.own, update.hourly);
+    }
+
+    /// @dev The hub's limit is a total that never falls, and the hub's messages arrive in
+    /// any order. So the portal keeps the highest limit: a message that arrives late, or
+    /// that says a limit again, changes nothing, and no slot counts twice.
+    function _raiseOrderLimit(uint64 nonce, uint64 limit) private {
+        if (limit <= orderLimit) return;
+        orderLimit = limit;
+        emit OrderLimitRaised(nonce, limit);
+    }
+
+    /// @notice Whether the hub's message `nonce` was carried out.
+    function processed(uint64 nonce) external view returns (bool) {
+        return _processed.get(nonce);
+    }
+
+    /// @dev The transport delivers a message once. This also holds if the transport or its
+    /// security module is replaced.
+    function _markProcessed(uint64 nonce) private {
+        if (_processed.get(nonce)) revert AlreadyProcessed(nonce);
+        _processed.set(nonce);
+    }
+
+    function _credit(Wire.Credit memory credit) private {
+        _markProcessed(credit.nonce);
+        emit Credited(
+            credit.nonce,
+            credit.to,
+            credit.asset,
+            credit.netuid,
+            credit.amount,
+            credit.answersOrder,
+            credit.order,
+            credit.refund
+        );
+        if (credit.asset == Wire.ASSET_STABLE) {
+            // The hub sends whole units of the stablecoin. Were it not to, the part below
+            // one unit would stay in the vault.
+            uint256 amount = credit.amount / stableScale;
+            if (amount > escrowed) revert NotInEscrow(amount, escrowed);
+            // `Credited`, above, is the event of this change.
+            // forge-lint: disable-next-line(missing-events-arithmetic)
+            escrowed -= amount;
+            // A deposit that the hub refunds counted for nothing on the hub: it gives
+            // back what it used of the hourly rates here.
+            if (credit.answersOrder && credit.refund) _giveBack(credit.order, credit.amount);
+            owed[credit.to] += amount;
+            totalOwed += amount;
+            _pay(credit.to);
+        } else if (credit.asset == Wire.ASSET_TAO) {
+            tao.mint(credit.to, credit.amount);
+        } else if (credit.asset == Wire.ASSET_ALPHA) {
+            AlphaToken token = alphaTokens[credit.netuid];
+            // Reverts until the token's registration arrives; the transport tries again.
+            if (address(token) == address(0)) revert NoSuchToken(credit.netuid);
+            token.mint(credit.to, credit.amount, credit.rate, credit.nonce);
+        } else if (credit.asset == Wire.ASSET_BASKET) {
+            BasketToken token = basketTokens[credit.netuid];
+            // As an alpha token: the credit waits for the token's registration.
+            if (address(token) == address(0)) revert NoSuchBasket(credit.netuid);
+            token.mint(credit.to, credit.amount, credit.rate, credit.nonce);
+        } else {
+            revert UnknownAsset(credit.asset);
+        }
+    }
+
+    /// @dev Gives back the `amount` dollars that the deposit of `order` used of the
+    /// chain's hourly rate, and of the rate of the subnet that it named.
+    function _giveBack(uint64 order, uint64 amount) private {
+        _deposits.restore(amount);
+        uint256 subnetPlusOne = _depositSubnetPlusOne[order];
+        if (subnetPlusOne != 0) {
+            delete _depositSubnetPlusOne[order];
+            // forge-lint: disable-next-line(unsafe-typecast)
+            _subnetDeposits[uint16(subnetPlusOne - 1)].restore(amount);
+        }
+        uint256 basketPlusOne = _depositBasketPlusOne[order];
+        if (basketPlusOne != 0) {
+            delete _depositBasketPlusOne[order];
+            // forge-lint: disable-next-line(unsafe-typecast)
+            _basketDeposits[uint16(basketPlusOne - 1)].restore(amount);
+        }
+    }
+
+    /// @notice Pays `to` the stablecoin it is owed, as far as the vault's allowance goes
+    /// now. Anyone may call this: the payment can only go to `to`.
+    /// @return paid What was paid now.
+    function claim(address to) external whenNotPaused returns (uint256 paid) {
+        return _pay(to);
+    }
+
+    /// @dev Pays what the vault can release now of what `to` is owed, and leaves the rest
+    /// on record. A payment larger than the vault's allowance, and a payment while the
+    /// vault is stopped, do not fail: they wait here, in part or in whole.
+    ///
+    /// The debt is lowered before the vault is called. If the stablecoin refuses the
+    /// transfer, the whole call reverts: nothing is hidden from a caller that estimates
+    /// gas, and an answer of the hub stays with the transport, which delivers it again.
+    function _pay(address to) private returns (uint256 paid) {
+        uint256 amount = owed[to];
+        uint256 available = vault.releasable();
+        paid = amount < available ? amount : available;
+        if (paid == 0) return 0;
+        owed[to] = amount - paid;
+        totalOwed -= paid;
+        emit StablePaid(to, paid, amount - paid);
+        vault.release(to, paid);
+    }
+
+    function _registerToken(Wire.RegisterToken memory register) private {
+        _markProcessed(register.nonce);
+        if (address(alphaTokens[register.netuid]) != address(0)) {
+            revert TokenExists(register.netuid);
+        }
+        // The library is this portal's own code. It creates the token, and the token's
+        // constructor calls nothing.
+        // forge-lint: disable-next-line(reentrancy-no-eth)
+        AlphaToken token = TokenDeployer.createAlpha(register.netuid);
+        alphaTokens[register.netuid] = token;
+        _netuidPlusOne[address(token)] = uint256(register.netuid) + 1;
+        _label(register);
+        emit TokenCreated(register.netuid, address(token), register.name, register.symbol);
+        // The token is where this portal creates it, whatever the hub lists. A difference
+        // is a mistake in the hub's registry, which its admin corrects there.
+        if (register.token != address(token)) {
+            emit RegistryMismatch(register.netuid, register.token, address(token));
+        }
+        token.initialize(register.netuid, register.name, register.symbol);
+    }
+
+    /// @dev Puts this deployment's label before the name and the symbol that the hub
+    /// gave a token.
+    function _label(Wire.RegisterToken memory register) private view {
+        register.name = string.concat(label.name, register.name);
+        register.symbol = string.concat(label.symbol, register.symbol);
+    }
+
+    /// @notice The address of the alpha token of `netuid`, whether it exists yet or not.
+    function alphaTokenAddress(uint16 netuid) external view returns (address) {
+        return TokenDeployer.alphaTokenAddress(netuid);
+    }
+
+    /// @dev As `_registerToken`, for the token of a validator basket. `register.netuid`
+    /// carries the basket's id.
+    function _registerBasket(Wire.RegisterToken memory register) private {
+        _markProcessed(register.nonce);
+        uint16 basket = register.netuid;
+        if (address(basketTokens[basket]) != address(0)) revert BasketExists(basket);
+        // The library is this portal's own code. It creates the token, and the token's
+        // constructor calls nothing.
+        // forge-lint: disable-next-line(reentrancy-no-eth)
+        BasketToken token = TokenDeployer.createBasket(basket);
+        basketTokens[basket] = token;
+        _basketPlusOne[address(token)] = uint256(basket) + 1;
+        _label(register);
+        emit BasketTokenCreated(basket, address(token), register.name, register.symbol);
+        if (register.token != address(token)) {
+            emit RegistryMismatch(basket, register.token, address(token));
+        }
+        token.initialize(basket, register.name, register.symbol);
+    }
+
+    /// @notice The address of the token of the validator basket `basket`, whether it
+    /// exists yet or not.
+    function basketTokenAddress(uint16 basket) external view returns (address) {
+        return TokenDeployer.basketTokenAddress(basket);
+    }
+
+    // ---------------------------------------------------------------- owner and guardian
+
+    function setGateway(bytes32 gateway_) external onlyOwner {
+        gateway = gateway_;
+        emit GatewaySet(gateway_);
+    }
+
+    function setInterchainSecurityModule(address module) external onlyOwner {
+        interchainSecurityModule = module;
+        emit InterchainSecurityModuleSet(module);
+    }
+
+    function setGuardian(address guardian_) external onlyOwner {
+        guardian = guardian_;
+        emit GuardianSet(guardian_);
+    }
+
+    /// @notice Sets the transport's hook for this portal's orders. See `hook`.
+    function setHook(address hook_) external onlyOwner {
+        hook = hook_;
+        emit HookSet(hook_);
+    }
+
+    /// @notice Sets the hard ceiling: the most that this portal lets each limit of the
+    /// hub be. Only the owner, which is the timelock: a message of the hub cannot move it.
+    function setCeiling(Ceiling calldata ceiling_) external onlyOwner {
+        ceiling = ceiling_;
+        emit CeilingSet(ceiling_);
+    }
+
+    /// @notice Stops orders and the hub's messages. The guardian or the owner.
+    function pause() external {
+        if (msg.sender != guardian && msg.sender != owner()) revert OnlyGuardianOrOwner();
+        _pause();
+    }
+
+    /// @notice Resumes. Only the owner.
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
+    function _authorizeUpgrade(address) internal override onlyOwner {}
+}

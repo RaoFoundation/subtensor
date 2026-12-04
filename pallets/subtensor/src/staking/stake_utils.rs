@@ -10,7 +10,10 @@ use share_pool::{SafeFloat, SharePool, SharePoolDataOperations};
 use sp_core::Get;
 use sp_std::{collections::btree_map::BTreeMap, ops::Neg};
 use substrate_fixed::types::{I64F64, I96F32, U64F64, U96F32};
-use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, NetUid, TaoBalance, Token};
+use subtensor_runtime_common::{
+    AlphaBalance, AuthorshipInfo, NetUid, TaoBalance, Token,
+    rails::{BASKET_MAX_STAKING_HOTKEYS, is_basket_account, is_hub_account},
+};
 use subtensor_swap_interface::{Order, SwapHandler, SwapResult};
 
 #[derive(Clone, Copy)]
@@ -1623,9 +1626,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Refuse to add `hotkey` to `coldkey`'s `StakingHotkeys` when the list is already at
-    /// [`crate::MAX_STAKING_HOTKEYS`]. Staking to a hotkey already on the list is always
-    /// allowed. Protocol credits (dividends, collateral capture) never call this: they only
-    /// touch hotkeys the coldkey already stakes to.
+    /// its cap ([`Self::max_staking_hotkeys`]). Staking to a hotkey already on the list is
+    /// always allowed. Protocol credits (dividends, collateral capture) never call this:
+    /// they only touch hotkeys the coldkey already stakes to.
     pub fn ensure_staking_hotkeys_can_grow(
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
@@ -1633,14 +1636,42 @@ impl<T: Config> Pallet<T> {
         let staking_hotkeys = StakingHotkeys::<T>::get(coldkey);
         ensure!(
             staking_hotkeys.contains(hotkey)
-                || staking_hotkeys.len() < crate::MAX_STAKING_HOTKEYS as usize,
+                || staking_hotkeys.len() < Self::max_staking_hotkeys(coldkey) as usize,
             Error::<T>::TooManyStakingHotkeys
         );
         Ok(())
     }
 
+    /// The longest `StakingHotkeys` list that `coldkey` may come to hold:
+    /// [`crate::MAX_STAKING_HOTKEYS`], or [`BASKET_MAX_STAKING_HOTKEYS`] for the account
+    /// of a validator basket of the rails.
+    pub fn max_staking_hotkeys(coldkey: &T::AccountId) -> u32 {
+        if is_basket_account(coldkey) {
+            BASKET_MAX_STAKING_HOTKEYS
+        } else {
+            crate::MAX_STAKING_HOTKEYS
+        }
+    }
+
+    /// Whether `coldkey` refuses a staking hotkey that another account would add to its
+    /// list: it set the flag, or it is an account of the hub of the rails.
+    ///
+    /// An account of the hub has no key, so it cannot set a flag, and it must not need
+    /// one: every unstake of a vault reads the stake at each hotkey of its list. If other
+    /// accounts could add hotkeys, they could add work to each sale that no weight of the
+    /// hub covers. A transfer of stake to a hotkey that the vault stakes at already adds
+    /// none, and stays allowed. No coldkey is swapped into an account of the hub
+    /// (`check_coldkey_swap_destination`).
     pub fn account_rejects_staking_hotkey_growth(coldkey: &T::AccountId) -> bool {
-        AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH != 0
+        is_hub_account(coldkey)
+            || AccountFlags::<T>::get(coldkey) & crate::ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH
+                != 0
+    }
+
+    /// Whether `account` stakes at no hotkey and owns none.
+    pub fn is_unused_account(account: &T::AccountId) -> bool {
+        StakingHotkeys::<T>::decode_len(account).unwrap_or(0) == 0
+            && OwnedHotkeys::<T>::decode_len(account).unwrap_or(0) == 0
     }
 
     /// A subnet rename needs a second list entry only if another position survives.
@@ -1686,9 +1717,14 @@ impl<T: Config> Pallet<T> {
         if hotkeys.contains(hotkey) {
             return Ok(());
         }
+        // An account that set the flag still takes stake at a hotkey that it owns. An
+        // account of the hub takes none at a hotkey that is not in its list: the hub
+        // stakes at its own hotkeys itself. A hotkey that came to such an account another
+        // way, as by a swap of a coldkey before the hub's accounts were protected, must
+        // not open the list again.
         ensure!(
             !Self::account_rejects_staking_hotkey_growth(coldkey)
-                || Self::coldkey_owns_hotkey(coldkey, hotkey),
+                || (Self::coldkey_owns_hotkey(coldkey, hotkey) && !is_hub_account(coldkey)),
             Error::<T>::AccountRejectsStakingHotkeyGrowth
         );
         ensure!(
@@ -1699,7 +1735,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Weight of walking a `StakingHotkeys` list of `entries` on an unstake-side call.
-    fn staking_hotkeys_walk_weight(entries: u64) -> Weight {
+    pub(crate) fn staking_hotkeys_walk_weight(entries: u64) -> Weight {
         T::DbWeight::get().reads(
             entries
                 .saturating_mul(crate::STAKING_HOTKEYS_WALK_READS_PER_ENTRY)

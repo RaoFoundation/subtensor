@@ -48,6 +48,11 @@ const nextConfig = {
 
   async redirects() {
     return [
+      // A test deployment of the rails (scripts/rails/pilot) serves the swap page, and
+      // nothing else of the site is its subject.
+      ...(process.env.NEXT_PUBLIC_RAILS_ENV === 'test'
+        ? [{source: '/', destination: '/swap', permanent: false}]
+        : []),
       // spec.bittensor.com: the Polkadot Vault onboarding shortcut — lands on
       // the guide section hosting the one-time chain-specs QR.
       {

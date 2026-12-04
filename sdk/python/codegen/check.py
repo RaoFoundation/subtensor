@@ -70,9 +70,51 @@ COVERED_PALLETS = (
     "AdminUtils",
     "Contracts",
     "HashedAccounts",
+    "Tusd",
+    "CanonicalPool",
+    "Rails",
 )
 
 RAW_ONLY: dict[str, set[str]] = {
+    # The rails' admin, guardian and gateway calls: root sets bridges, caps and
+    # markets, and only the gateway contract delivers orders and takes messages.
+    "Tusd": {"set_bridge", "set_bridge_enabled"},
+    "CanonicalPool": {"set_enabled", "set_fee", "set_swap_caps"},
+    "Rails": {
+        "execute",
+        "ack_outbound",
+        "set_gateway",
+        "set_guardian",
+        "set_paused",
+        "register_token",
+        "set_tao_cap",
+        "open_market",
+        "list_market",
+        "set_market_cap",
+        "skip_order",
+        "set_message_reserve",
+        "defer_outbound",
+        "set_max_order_slots",
+        # A keeper has the hub send a portal its order limit.
+        "grant_slots",
+        # The protocol's operator pays in the TAO that carries the answers of a bridge.
+        "fund_messages",
+        # Root sets the limits of a chain and the rate of one subnet on it. A keeper has
+        # the hub send a portal the limits again.
+        "set_bridge_limits",
+        "set_bridge_netuid_limit",
+        "send_bridge_limits",
+        # Reserved for lock-and-mint: the call keeps its index and always fails.
+        "bridge_lock_gamma",
+        # Root opens a validator basket and sets its terms. A keeper claims what its
+        # stake earned and rebalances it.
+        "open_basket",
+        "set_basket_weights",
+        "set_basket_cap",
+        "list_basket",
+        "rebalance_basket",
+        "harvest_basket",
+    },
     # Ordinary funding and migration intents insert registration automatically
     # when they have the recipient descriptor. Expose standalone sponsorship
     # through the raw call surface, not a second wallet-creation workflow.

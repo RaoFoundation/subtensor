@@ -1,4 +1,8 @@
 use super::*;
+use crate::staking::index_hotkey::{
+    MAX_INDEX_CANDIDATES, MAX_INDEX_CHILDREN, MAX_INDEX_SUBNETS, MAX_LEGACY_PARENTS,
+};
+use crate::staking::set_children::MAX_PARENTS_PER_CHILD;
 use crate::subnets::leasing::LeaseId;
 
 /// Exercise both beneficiary/proxy replacement and a destination share merge.
@@ -1095,4 +1099,94 @@ pub(super) fn setup_null_commit_queue<T: Config>(netuid: NetUid, winner: &T::Acc
         updates.resize(size, 0)
     });
     TimelockedWeightCommits::<T>::insert(NetUidStorageIndex::from(netuid), epoch, queue);
+}
+
+/// A subnet whose index hotkey has its turn in the idle step in this block, in the state
+/// that costs the step the most. Returns the subnet and the children that the rule keeps
+/// there, sorted.
+///
+/// The subnet has every UID that the type of a UID allows, which is far more than the
+/// chain lets a subnet have. Each holds a permit and earned a dividend: the rule orders
+/// them all. The first [`MAX_INDEX_CANDIDATES`] earned the most, and each takes no
+/// more than the rule accepts, so the rule reads the list of parents of every one. All
+/// but the last [`MAX_INDEX_CHILDREN`] of them have a list from before the limit, of the
+/// most entries that the index reads ([`MAX_LEGACY_PARENTS`]): no room. The last ones
+/// have a list one short of full: the longest that still has room for the index. The
+/// index has as many other children now, each with a full list of parents, and every one
+/// of those lists is rewritten. The list of index subnets is at its longest. The index
+/// is due a refresh if `due`. If not, the step only looks.
+pub(super) fn setup_index_refresh_benchmark<T: Config>(due: bool) -> (NetUid, Vec<T::AccountId>) {
+    // The step takes its turn from the block number. A benchmark on the runtime starts at
+    // block zero, and the block number is set to one after this setup: fix it here.
+    set_benchmark_block_number::<T>(7_000);
+    let netuid = NetUid::from(1);
+    Subtensor::<T>::init_new_network(netuid, 1);
+    let index = Subtensor::<T>::index_hotkey(netuid);
+    let now = Subtensor::<T>::get_current_block_as_u64();
+
+    // The vectors of the epoch are not bounded in storage. The count of a subnet's UIDs is
+    // a `u16`, so no vector has more entries than this.
+    let uids = u16::MAX;
+    ValidatorPermit::<T>::insert(netuid, vec![true; usize::from(uids)]);
+    Dividends::<T>::insert(
+        netuid,
+        (0..uids)
+            .map(|uid| PerU16::from_parts(u16::MAX - uid))
+            .collect::<Vec<_>>(),
+    );
+
+    // The rule accepts a child whose take is at most the highest delegate take.
+    MaxDelegateTake::<T>::put(PerU16::from_percent(18));
+    MinChildkeyTake::<T>::put(PerU16::zero());
+
+    let parents = |child: u32, entries: usize| {
+        (0..entries as u32)
+            .map(|parent| (1u64, account::<T::AccountId>("index_parent", parent, child)))
+            .collect::<Vec<_>>()
+    };
+    // One short of full: the child has room for the index.
+    let room_for_one = MAX_PARENTS_PER_CHILD - 1;
+    LongestParentKeys::<T>::put(MAX_LEGACY_PARENTS as u32);
+    let candidates = MAX_INDEX_CANDIDATES as u16;
+    let passed_over = candidates - MAX_INDEX_CHILDREN as u16;
+    let mut kept = Vec::new();
+    for uid in 0..candidates {
+        let hotkey: T::AccountId = account("index_candidate", u32::from(uid), 0);
+        Keys::<T>::insert(netuid, uid, &hotkey);
+        if uid < passed_over {
+            ParentKeys::<T>::insert(&hotkey, netuid, parents(u32::from(uid), MAX_LEGACY_PARENTS));
+        } else {
+            ParentKeys::<T>::insert(&hotkey, netuid, parents(u32::from(uid), room_for_one));
+            kept.push(hotkey);
+        }
+    }
+    kept.sort();
+
+    let proportion = u64::MAX / MAX_INDEX_CHILDREN as u64;
+    let children = (0..MAX_INDEX_CHILDREN as u32)
+        .map(|child| {
+            let hotkey: T::AccountId = account("index_child", child, 0);
+            let mut parents = parents(u32::from(candidates) + child, room_for_one);
+            parents.push((proportion, index.clone()));
+            ParentKeys::<T>::insert(&hotkey, netuid, parents);
+            (proportion, hotkey)
+        })
+        .collect::<Vec<_>>();
+    ChildKeys::<T>::insert(&index, netuid, children);
+
+    // Every place in the list is taken, and this subnet holds the place of this block.
+    let turn = now % u64::from(MAX_INDEX_SUBNETS);
+    let subnets = (0..u64::from(MAX_INDEX_SUBNETS))
+        .map(|place| {
+            if place == turn {
+                netuid
+            } else {
+                NetUid::from(2 + place as u16)
+            }
+        })
+        .collect::<Vec<_>>();
+    IndexSubnets::<T>::put(BoundedVec::truncate_from(subnets));
+    IndexRefreshedAt::<T>::insert(netuid, now);
+    PendingChildKeyCooldown::<T>::put(u64::from(!due));
+    (netuid, kept)
 }

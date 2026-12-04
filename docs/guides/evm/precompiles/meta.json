@@ -25,6 +25,7 @@
     "timestamp",
     "runtime-configuration",
     "registry",
-    "gamma"
+    "gamma",
+    "rails"
   ]
 }

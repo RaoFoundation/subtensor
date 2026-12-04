@@ -1,0 +1,21 @@
+# Anvil playing Base, as the transport knows it.
+name: baselocal
+protocol: ethereum
+chainId: 84530
+domainId: 8453
+displayName: Base localnet
+nativeToken:
+  name: Ether
+  symbol: ETH
+  decimals: 18
+rpcUrls:
+  - http: http://127.0.0.1:8545
+blocks:
+  confirmations: 1
+  # The signers attest a block of Base when this many blocks are on top of it: the
+  # sequencer's confirmation and a buffer against a reorganisation, not Ethereum's
+  # finality. hyperlane.sh writes SPOKE_REORG_PERIOD here (env.sh).
+  reorgPeriod: 10
+  estimateBlockTime: 1
+technicalStack: other
+isTestnet: true

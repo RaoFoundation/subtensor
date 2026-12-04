@@ -353,6 +353,8 @@ pub mod pallet {
         PrecompileRegistry,
         /// Gamma precompile
         Gamma,
+        /// Canonical rails precompile
+        Rails,
     }
 
     #[pallet::type_value]

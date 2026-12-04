@@ -510,5 +510,10 @@ mod errors {
         NotMechWeightDelegate,
         /// A Null weight row exceeds the total row budget divided by mechanism count.
         TooManyWeightsForNullMechanism,
+        /// No more subnets can have an index hotkey.
+        TooManyIndexSubnets,
+        /// The chain has a list of parents that is longer than an index hotkey can read,
+        /// or its lists were not measured yet, so no index can open.
+        ParentKeysTooLong,
     }
 }

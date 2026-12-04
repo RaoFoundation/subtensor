@@ -39,10 +39,20 @@ pub trait WeightInfo {
     // Reference CI replaces these fallback aliases before release.
     fn pow_register() -> Weight { Self::register() }
     fn check_pow_registration() -> Weight { Self::register() }
-    fn spend_gamma() -> Weight { Self::move_gamma() }
+    fn spend_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(1, 1)) }
     fn deposit_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads(1)) }
     fn withdraw_gamma() -> Weight { Self::move_gamma() }
     fn transfer_gamma() -> Weight { Self::move_gamma().saturating_add(RocksDbWeight::get().reads_writes(10, 3)) }
+    /// The idle step for index hotkeys at its worst: the index on turn is due, the rule
+    /// walks all of its candidates, and every child is replaced. Reference CI benchmarks
+    /// replace this stand-in when measured: a registration, a measured call that does
+    /// several times the work. Measured or not, the step takes no less than its own
+    /// bound of storage accesses and proof (`staking/index_hotkey.rs`).
+    fn refresh_index() -> Weight { Self::register() }
+    /// The idle step for index hotkeys when the index on turn is not due. Reference CI
+    /// benchmarks replace this stand-in when measured: the call that schedules children.
+    /// Measured or not, the step takes no less than its own bound.
+    fn index_refresh_scan() -> Weight { Self::set_children(1) }
 
 	fn feed_tao_usd_price() -> Weight;
 	fn mint_gamma() -> Weight;

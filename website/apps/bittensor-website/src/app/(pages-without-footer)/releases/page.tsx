@@ -23,6 +23,22 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v499',
+    date: 'Proposed',
+    title: 'Canonical Rails and the Bridge to Base',
+    summary:
+      'Pay USDC from a wallet on Base, a contract wallet too, and get canonical TAO, a subnet ' +
+      'token, a validator basket or service credits. The payer needs only USDC: the protocol ' +
+      'pays to carry each message. Bittensor settles each order, and every token redeems ' +
+      'there. The release adds tUSD, a native dollar asset that a bridge mints one for one ' +
+      'against USDC in a vault on Base; a TAO/tUSD pool that root enables; an index hotkey for ' +
+      'each subnet; validator baskets, which stake TAO at a weighted set of root validators; ' +
+      'limits in dollars on what the bridges of a chain carry; the bridge contracts on Base; ' +
+      'a bridge signer that each validator node runs; Python SDK 11.3.9 with the btcli bridge ' +
+      'and pool commands; and the /swap page. Everything ships switched off, and root turns it on.',
+    href: '/releases/canonical-rails',
+  },
+  {
     tag: 'v498',
     date: 'Proposed',
     title: 'Transferable Gamma, Gamma EVM Precompile, and Subnet Services',
