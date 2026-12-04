@@ -630,8 +630,7 @@ fn linked_full_buyback_and_zero_fee_direct_buy_respect_existential_deposit() {
                 SubtensorModule::init_new_network(netuid, 100);
                 pallet_subtensor::SubnetMechanism::<Runtime>::insert(netuid, 0);
                 pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
-                let subnet_account =
-                    SubtensorModule::get_subnet_account_id(netuid).expect("subnet account");
+                let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
                 let _ = Balances::make_free_balance_be(
                     &subnet_account,
                     TaoBalance::new(2_000_000_000_000),
@@ -785,8 +784,7 @@ fn underfunded_linked_buy_reverts_and_preserves_state_in_runtime() {
                 SubtensorModule::init_new_network(netuid, 100);
                 pallet_subtensor::SubnetMechanism::<Runtime>::insert(netuid, 0);
                 pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
-                let subnet_account =
-                    SubtensorModule::get_subnet_account_id(netuid).expect("subnet account");
+                let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
                 let _ = Balances::make_free_balance_be(
                     &subnet_account,
                     TaoBalance::new(2_000_000_000_000),
