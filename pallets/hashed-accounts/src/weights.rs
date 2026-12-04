@@ -30,6 +30,16 @@ pub trait WeightInfo {
     fn check_registered_mldsa65() -> Weight;
     fn authorize_mldsa65(n: u32) -> Weight;
     fn authorize_mldsa65_invalid(n: u32) -> Weight;
+    /// Reuse rotating ML-DSA authorization weights until reference CI
+    /// benchmarks measure the fixed-key profile independently.
+    fn authorize_fixed_mldsa65(n: u32) -> Weight {
+        Self::authorize_mldsa65(n)
+    }
+    /// Reuse invalid rotating ML-DSA authorization weights until reference CI
+    /// benchmarks measure the fixed-key profile independently.
+    fn authorize_fixed_mldsa65_invalid(n: u32) -> Weight {
+        Self::authorize_mldsa65_invalid(n)
+    }
     // Valid and invalid Falcon proofs are measured independently; authorization
     // charges their component-wise maximum.
     fn authorize_falcon512(n: u32) -> Weight;

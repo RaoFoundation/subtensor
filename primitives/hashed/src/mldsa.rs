@@ -257,6 +257,20 @@ impl SignerAddress {
         {
             return false;
         }
+        self.verify_signature_with_header(&header, payload)
+    }
+
+    /// Verify the ML-DSA signature over `payload` after the caller has already
+    /// validated account state or stateless header invariants.
+    pub fn verify_signature_encoded(&self, payload: &impl Encode) -> bool {
+        let header = self.header();
+        if !header.is_supported() {
+            return false;
+        }
+        self.verify_signature_with_header(&header, payload)
+    }
+
+    fn verify_signature_with_header(&self, header: &Header, payload: &impl Encode) -> bool {
         let Some(mu) = header.representative(payload) else {
             return false;
         };

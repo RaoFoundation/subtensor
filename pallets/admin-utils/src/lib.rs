@@ -3072,8 +3072,16 @@ pub mod pallet {
         /// Whitelists a subnet for gamma emission, so subnets may give it gamma shares, or
         /// removes it, which moves every share of it to its subnet's miner slot. Root-only.
         #[pallet::call_index(121)]
-        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_subnet_gamma_emission_whitelisted()
-            .saturating_add(pallet_subtensor::Pallet::<T>::remove_gamma_emission_target_weight()))]
+        #[pallet::weight({
+            let weight = <T as Config>::WeightInfo::sudo_set_subnet_gamma_emission_whitelisted();
+            if *whitelisted {
+                weight
+            } else {
+                weight.saturating_add(
+                    pallet_subtensor::Pallet::<T>::remove_gamma_emission_target_weight(),
+                )
+            }
+        })]
         pub fn sudo_set_subnet_gamma_emission_whitelisted(
             origin: OriginFor<T>,
             netuid: NetUid,

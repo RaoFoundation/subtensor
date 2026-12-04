@@ -511,3 +511,107 @@ fn derived_protection_requires_cancelling_classical_proxy_orders() {
         assert_eq!(Balances::free_balance(&owner), before);
     });
 }
+
+// PROTECTED_REGRESSION: limit-order maker debits cannot reap the maker or wipe ApprovedOrders; changes require explicit human approval.
+#[test]
+fn order_execution_cannot_reap_maker_or_wipe_remaining_approved_orders() {
+    mldsa::with_profiles(|| {
+        let netuid = NetUid::from(43u16);
+        SubtensorModule::init_new_network(netuid, 100);
+        pallet_subtensor::SubnetMechanism::<Runtime>::insert(netuid, 0);
+        pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
+        pallet_subtensor::SubnetTAO::<Runtime>::insert(netuid, TaoBalance::new(2_000_000_000_000));
+        pallet_subtensor::SubnetAlphaIn::<Runtime>::insert(
+            netuid,
+            AlphaBalance::new(2_000_000_000_000),
+        );
+        let maker = AccountId::from(pair(95).public());
+        let relayer = AccountId::from(pair(96).public());
+        let fee_recipient = AccountId::from(pair(97).public());
+        let intermediary: AccountId = LimitOrdersPalletId::get().into_account_truncating();
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &maker, &maker
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &intermediary,
+            &LimitOrdersPalletHotkey::get()
+        ));
+        let _ = Balances::make_free_balance_be(&relayer, TaoBalance::new(10_000_000_000));
+        let _ = Balances::make_free_balance_be(&fee_recipient, TaoBalance::new(10_000_000_000));
+        let _ = Balances::make_free_balance_be(&intermediary, TaoBalance::new(1_000_000_000));
+        pallet_limit_orders::LimitOrdersEnabled::<Runtime>::put(true);
+
+        let ed = subtensor_runtime_common::Token::to_u64(&ExistentialDeposit::get());
+        let order_amount = 1_000_000_000u64;
+        // Fund maker with exact `order_amount` (0 leftover above ED -> AllowDeath would reap it).
+        let _ = Balances::make_free_balance_be(&maker, TaoBalance::new(order_amount));
+        assert_eq!(frame_system::Account::<Runtime>::get(&maker).providers, 1);
+
+        let order = VersionedOrder::V1(Order {
+            signer: maker.clone(),
+            hotkey: maker.clone(),
+            netuid,
+            order_type: OrderType::LimitBuy,
+            amount: order_amount,
+            limit_price: 2_000_000_000,
+            expiry: u64::MAX,
+            fee_rate: Perbill::from_percent(1),
+            fee_recipient: fee_recipient.clone(),
+            relayer: None,
+            max_slippage: None,
+            chain_id: ConfigurableChainId::get(),
+            partial_fills_enabled: false,
+        });
+        assert_ok!(LimitOrders::authorize_order(
+            RuntimeOrigin::signed(maker.clone()),
+            order.clone().with_nonce(0).unwrap()
+        ));
+        assert_ok!(LimitOrders::authorize_order(
+            RuntimeOrigin::signed(maker.clone()),
+            order.clone().with_nonce(1).unwrap()
+        ));
+        let proof0 = AuthorizedOrder {
+            order: order.clone(),
+            nonce: 0,
+            partial_fill: None,
+            authorization: OrderAuthorization::AccountApproved,
+        };
+
+        // 1. Single execution (`execute_orders`) would try to take 1% fee from remaining ED -> rejected, maker stays alive and approvals survive.
+        assert_noop!(
+            LimitOrders::execute_orders(
+                RuntimeOrigin::signed(relayer.clone()),
+                unified_orders(vec![proof0.clone()].try_into().unwrap()),
+                true
+            ),
+            pallet_subtensor::Error::<Runtime>::InsufficientTaoBalance
+        );
+        assert!(frame_system::Account::<Runtime>::contains_key(&maker));
+        assert!(LimitOrders::approved_order(&maker, 0).is_some());
+        assert!(LimitOrders::approved_order(&maker, 1).is_some());
+
+        // 2. Batched execution (`execute_batched_orders`) collects `order_amount` via keep-alive -> rejected, maker stays alive and approvals survive.
+        assert_noop!(
+            LimitOrders::execute_batched_orders(
+                RuntimeOrigin::signed(relayer.clone()),
+                netuid,
+                unified_orders(vec![proof0.clone()].try_into().unwrap())
+            ),
+            pallet_subtensor::Error::<Runtime>::InsufficientTaoBalance
+        );
+        assert!(frame_system::Account::<Runtime>::contains_key(&maker));
+        assert!(LimitOrders::approved_order(&maker, 0).is_some());
+        assert!(LimitOrders::approved_order(&maker, 1).is_some());
+
+        // 3. Topping up by ED lets order 0 execute cleanly while keeping maker alive and preserving order 1.
+        let _ = Balances::make_free_balance_be(&maker, TaoBalance::new(order_amount + ed));
+        assert_ok!(LimitOrders::execute_batched_orders(
+            RuntimeOrigin::signed(relayer),
+            netuid,
+            unified_orders(vec![proof0].try_into().unwrap())
+        ));
+        assert!(frame_system::Account::<Runtime>::contains_key(&maker));
+        assert_eq!(Balances::free_balance(&maker), TaoBalance::new(ed));
+        assert!(LimitOrders::approved_order(&maker, 1).is_some());
+    });
+}

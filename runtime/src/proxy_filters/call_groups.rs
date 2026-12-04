@@ -663,6 +663,18 @@ call_filter_group!(
     ]
 );
 
+// Mechanism weight delegation grants a persistent independent weight-setting
+// authority that survives proxy revocation and bypasses `Proxy::add_proxy`'s
+// superset and delay checks. Keep it inventory-only (`ProxyType::Any` and direct
+// hotkey signing only).
+#[cfg(test)]
+call_filter_group!(
+    MechWeightDelegateCalls,
+    [RuntimeCall::SubtensorModule(
+        SubtensorCall::set_mech_weight_delegate
+    ),]
+);
+
 // Residual pallet-subtensor calls that no proxy needs to grant on their own:
 // delegate-take, alpha preferences, childkey admin, account association,
 // tempo control, voting power, root-claim admin, and lease teardown.
@@ -687,7 +699,6 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::sudo_set_root_claim_threshold),
         RuntimeCall::SubtensorModule(SubtensorCall::enable_voting_power_tracking),
         RuntimeCall::SubtensorModule(SubtensorCall::disable_voting_power_tracking),
-        RuntimeCall::SubtensorModule(SubtensorCall::set_mech_weight_delegate),
         RuntimeCall::SubtensorModule(SubtensorCall::sudo_set_voting_power_ema_alpha),
     ]
 );
@@ -959,6 +970,7 @@ type SubtensorSplitCalls = (
     SubtensorValueCalls,
     WeightCalls,
     NeuronServingCalls,
+    MechWeightDelegateCalls,
     SubtensorCommonCalls,
     TaoUsdPriceFeedCalls,
 );
