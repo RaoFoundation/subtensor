@@ -132,3 +132,81 @@ Supplementary standalone check:
 No live network, RPC, node, or external service was used. The full repository
 preflight was not run. No existing tests outside pallet-pq-keys were edited;
 the only new runtime integration test is runtime/tests/pq_key_migration.rs.
+
+Follow-up verification (2026-12-04, mini-secret derivation and 98-byte journal)
+===============================================================================
+
+Before each Cargo test, check, and lint command, a shell loop checked for
+`host-r0` and `host-sp1` with `pgrep -x` and slept for 30 seconds while either
+was running. An earlier `host-r0` proof run (PID 2089153) delayed the initial
+pallet attempts for roughly 43 minutes. No proof process was killed or altered.
+The final pallet test, runtime integration test, runtime check, and pallet
+clippy runs all started with neither process running.
+
+Independent vector computation:
+   An offline Python `hashlib` calculation decoded the committed mnemonic using
+   the locally installed standard BIP-39 English wordlist and validated its
+   checksum before applying PBKDF2-HMAC-SHA512 and BLAKE2b-256.
+   Mnemonic: bottom drive obey lake curtain smoke basket hold race lonely fit walk
+   Password: empty
+   Entropy: 1a486a5fbe53639984cb64b070755f7b
+   Mini secret:
+     fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e
+   PQ seed / xi:
+     4e479e6b37baf3ef10b1aa20a92969d1bbbd7a9f6de022fbbbc1af1a3ae2bdb4
+   Raw mini secret 0x01 repeated 32 times, PQ seed / xi:
+     72a36dd3269a2d5ffe33788402856b70f747a7ee15ec22f718d460221e2f9c6b
+
+Compilation and vector failures corrected during this round:
+1. Two initial `cargo test -p pallet-pq-keys` attempts failed before running
+   tests with E0599 because `MigrationProofJournal` used `using_encoded` while
+   its `Encode` derive was absent. Restoring `Encode` fixed compilation.
+2. The first executable run had 14 passes and one failure in
+   `deterministic_wallet_derivation_vectors`. The raw mini-secret and journal
+   assertions passed, but the provisional mnemonic fixture was incorrect: the
+   independent calculation had used all-zero entropy instead of decoding the
+   committed mnemonic. The fixture was not copied from the Rust output. The
+   offline BIP-39 decode and checksum validation above independently produced
+   the corrected mini secret and xi, which were committed to the pallet and
+   prototype runtime integration tests.
+3. An attempted independent Python calculation with the `mnemonic` module was
+   unavailable (`ModuleNotFoundError`); no package was installed. The local
+   standard wordlist plus Python `hashlib` calculation replaced it.
+
+Final checks:
+1. cargo test -p pallet-pq-keys
+   PASS
+   running 15 tests
+   test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+   Doc-tests: 0 passed; 0 failed.
+   Included deterministic_wallet_derivation_vectors and
+   proof_journal_has_the_committed_98_byte_layout.
+
+2. cargo test -p node-subtensor-runtime --test pq_key_migration
+   PASS (1m 17s compilation)
+   running 2 tests
+   test drand_adapter_preserves_sr25519_offchain_signing ... ok
+   test pq_binding_transfers_and_reversible_freeze_work_through_executive ... ok
+   test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+3. cargo check -p node-subtensor-runtime
+   PASS (18.28s)
+
+4. cargo clippy -p pallet-pq-keys --all-targets -- -D warnings
+   PASS (3.09s)
+
+5. cargo fmt --all -- --check
+   PASS; only the existing nightly-only imports_granularity warnings were emitted.
+
+6. git diff --check
+   PASS after this verification record was updated.
+
+Nonfatal existing build warning:
+   trie-db v0.30.0 future incompatibility was emitted again.
+
+The production proof verifier remains DisabledVerifier. No STARK circuit or
+production prover was implemented. No live network RPC, node, extrinsic, remote
+branch, pull request, issue, merge, deployment, or upstream tracking was used.
+The full repository preflight was not run. No pre-existing tests outside the
+local pallet-pq-keys prototype were edited; the runtime integration file is the
+test added by the earlier local prototype commits.

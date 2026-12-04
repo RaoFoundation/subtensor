@@ -57,14 +57,12 @@ pub fn sign_ml_dsa_65(
         .ok()
 }
 
-/// Deterministic cross-wallet derivation. No password normalization or extra hashing occurs here.
-/// `substrate_seed` is the complete 64-byte substrate-bip39 seed, including an optional password.
-#[cfg(feature = "std")]
-pub fn derive_pq_seed(substrate_seed: &[u8; 64]) -> [u8; 32] {
+/// Derive FIPS 204 ξ from a Substrate mini secret or a raw 32-byte seed.
+pub fn derive_pq_seed(mini_secret: &[u8; 32]) -> [u8; 32] {
     use blake2::{Digest, digest::consts::U32};
     type Blake2b256 = blake2::Blake2b<U32>;
     let mut hasher = Blake2b256::new();
-    hasher.update(substrate_seed);
+    hasher.update(mini_secret);
     hasher.update(b"bittensor/ml-dsa-65");
     hasher.finalize().into()
 }
@@ -73,6 +71,7 @@ pub fn derive_pq_seed(substrate_seed: &[u8; 64]) -> [u8; 32] {
 pub fn derive_pq_seed_from_mnemonic(mnemonic: &str, password: &str) -> Option<[u8; 32]> {
     let parsed = bip39::Mnemonic::parse_normalized(mnemonic).ok()?;
     let (entropy, len) = parsed.to_entropy_array();
-    let seed = substrate_bip39::seed_from_entropy(entropy.get(..len)?, password).ok()?;
-    Some(derive_pq_seed(&seed))
+    let mini_secret =
+        substrate_bip39::mini_secret_from_entropy(entropy.get(..len)?, password).ok()?;
+    Some(derive_pq_seed(mini_secret.as_bytes()))
 }

@@ -144,7 +144,7 @@ fn pq_binding_transfers_and_reversible_freeze_work_through_executive() {
         let who = account(&pair);
         let pq_seed = derive_pq_seed_from_mnemonic(MNEMONIC, "").expect("derivation vector");
         let expected: [u8; 32] =
-            hex::decode("39f15555c29b09c93b3ad3fec1b48423756a1761ec07ec3b11f04a2f694d8d8f")
+            hex::decode("4e479e6b37baf3ef10b1aa20a92969d1bbbd7a9f6de022fbbbc1af1a3ae2bdb4")
                 .expect("committed seed hex")
                 .try_into()
                 .expect("32-byte committed seed");

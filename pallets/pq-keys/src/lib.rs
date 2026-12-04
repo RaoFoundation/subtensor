@@ -68,7 +68,7 @@ pub mod pallet {
 
     #[pallet::config]
     pub trait Config: frame_system::Config<AccountId = sp_runtime::AccountId32> {
-        /// A verifier must prove mnemonic ownership, never a guessed/static byte string.
+        /// A verifier must prove ownership of the account's mini secret, never a static byte string.
         type MigrationProofVerifier: MigrationProofVerifier;
         type FreezeOrigin: EnsureOrigin<Self::RuntimeOrigin>;
         /// ML-DSA-65 uses exactly 1,952 bytes; the limit permits later key formats.
@@ -120,7 +120,8 @@ pub mod pallet {
 
     #[pallet::call]
     impl<T: Config> Pallet<T> {
-        /// Self-authorizing mnemonic ownership proof; intentionally available during a freeze.
+        /// Self-authorizing mini-secret ownership proof; intentionally available during a freeze.
+        /// The mini secret may come from a mnemonic or be a raw 32-byte seed.
         #[pallet::call_index(0)]
         #[pallet::weight(T::WeightInfo::migrate_with_proof(proof.len() as u32))]
         pub fn migrate_with_proof(
@@ -145,7 +146,7 @@ pub mod pallet {
             Self::bind(address, scheme, pq_public)
         }
 
-        /// Legacy recovery path for raw-seed and custody keys; unavailable after a freeze.
+        /// Legacy recovery path for custody and derived keys; unavailable after a freeze.
         #[pallet::call_index(1)]
         #[pallet::weight(T::WeightInfo::bind_with_ec_signature())]
         pub fn bind_with_ec_signature(
@@ -208,7 +209,10 @@ pub mod pallet {
             let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
                 return false;
             };
-            T::MigrationProofVerifier::verify(&address, scheme, public, &genesis, proof)
+            T::MigrationProofVerifier::verify(
+                &MigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
+                proof,
+            )
         }
 
         fn bind(

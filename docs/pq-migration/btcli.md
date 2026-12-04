@@ -5,15 +5,23 @@ description: Prototype BTCLI workflow for deriving, binding, and using an ML-DSA
 
 # BTCLI migration interface (prototype only)
 
+From a mnemonic wallet:
+
 ```console
 btcli wallet migrate --wallet.name my_wallet --pq-wallet.name pq_wallet --type ml-dsa-65
 ```
 
-1. Unlock `my_wallet` locally and recover its BIP-39 entropy and password. Never print or transmit either.
-2. Derive `xi = BLAKE2b-256(substrate_bip39_seed64 || b"bittensor/ml-dsa-65")`, generate ML-DSA-65 from that ξ and save the encrypted PQ wallet as `pq_wallet`. Confirm the displayed key fingerprint.
-3. Fetch the genesis hash and query `PqKeyOf[address]`; abort if a binding already exists. Build the proof for `(address, MlDsa65, pq_public, genesis_hash)` using the future prover. Today this step has no implementation and the chain uses `DisabledVerifier`.
+From a raw 32-byte seed, supplied without exposing it in process arguments or shell history:
+
+```console
+btcli wallet migrate --wallet.name my_wallet --pq-wallet.name pq_wallet --type ml-dsa-65 --seed-stdin
+```
+
+1. Unlock `my_wallet` locally. Recover its BIP-39 entropy and password, or read exactly 32 raw seed bytes from standard input. Never print or transmit the secret.
+2. For a mnemonic, derive `mini_secret = substrate_bip39.mini_secret_from_entropy(entropy, password)`. A raw seed is already the mini secret. Derive `xi = BLAKE2b-256(mini_secret || b"bittensor/ml-dsa-65")`, generate ML-DSA-65 from that ξ and save the encrypted PQ wallet as `pq_wallet`. Confirm the displayed key fingerprint.
+3. Fetch the genesis hash and query `PqKeyOf[address]`; abort if a binding already exists. Build the mini-secret proof for the 98-byte journal `(address, Sr25519, MlDsa65, BLAKE2b-256(pq_public), genesis_hash)` using the future prover. Raw-seed keys use this same migration proof. Today this step has no implementation and the chain uses `DisabledVerifier`.
 4. Submit `PqKeys.migrate_with_proof` unsigned. Re-read the binding and verify its exact public key before recording locally `pq_wallet controls address X`.
-5. For a raw-seed wallet, use `bind_with_ec_signature` instead while unfrozen; no mnemonic proof is possible.
+5. Custody and derived keys that cannot supply the base mini secret may use `bind_with_ec_signature` instead while unfrozen.
 
 Future transfer behavior:
 
@@ -29,22 +37,26 @@ A repeated `--wallet.name my_wallet --wallet.name pq_wallet` is not a second wal
 Sketch only; names below are illustrative and not a working SDK integration:
 
 ```python
-def migrate(old_wallet, pq_name):
-    entropy, password = old_wallet.bip39_entropy_and_password()
-    seed64 = substrate_bip39.seed_from_entropy(entropy, password)
-    xi = blake2b(seed64 + b"bittensor/ml-dsa-65", digest_size=32).digest()
+def migrate(old_wallet, pq_name, raw_seed=None):
+    if raw_seed is None:
+        entropy, password = old_wallet.bip39_entropy_and_password()
+        mini_secret = substrate_bip39.mini_secret_from_entropy(entropy, password)
+    else:
+        assert len(raw_seed) == 32
+        mini_secret = raw_seed
+    xi = blake2b(mini_secret + b"bittensor/ml-dsa-65", digest_size=32).digest()
     pq = MlDsa65Wallet.from_xi(xi).save_encrypted(pq_name)
     genesis = node.genesis_hash()
     assert node.query("PqKeys", "PqKeyOf", old_wallet.address) is None
-    proof = prover.prove_mnemonic(
-        witness=entropy,
-        public=(old_wallet.address, "MlDsa65", pq.public, genesis),
-    )
+    journal = (old_wallet.address + b"\x01\x00"
+               + blake2b(pq.public, digest_size=32).digest() + genesis)
+    assert len(journal) == 98
+    proof = prover.prove_mini_secret(witness=mini_secret, journal=journal)
     node.submit_unsigned("PqKeys", "migrate_with_proof", {
         "address": old_wallet.address, "scheme": "MlDsa65",
         "pq_public": pq.public, "proof": proof,
     })
     wait_until(lambda: node.binding(old_wallet.address).public == pq.public)
     pq.save_address_link(old_wallet.address)
-    zeroize(entropy, seed64, xi)
+    zeroize(mini_secret, xi)
 ```

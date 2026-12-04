@@ -19,7 +19,7 @@ The runtime extrinsic checker requires `Address::Id == signer`, loads `PqKeyOf` 
 
 ### Calls
 
-- `migrate_with_proof(address, scheme, pq_public, proof)` is unsigned and allowed during either freeze state. Public proof inputs are address, scheme, public key and genesis hash. A substituted PQ public key invalidates the proof; genesis prevents chain replay. Duplicate binding is rejected in both dispatch and unsigned validation. Validation emits an address tag, priority 1,000 and longevity 16 blocks. Runtime config uses `DisabledVerifier`, so **no migration proof can currently succeed**. Mempool resource limits must be established before enabling any real verifier.
+- `migrate_with_proof(address, scheme, pq_public, proof)` is unsigned and allowed during either freeze state. The mini-secret statement commits to the address, classical sr25519 scheme, PQ scheme, `BLAKE2b-256(pq_public)` and genesis hash. A substituted PQ public key invalidates the proof; genesis prevents chain replay. Duplicate binding is rejected in both dispatch and unsigned validation. Validation emits an address tag, priority 1,000 and longevity 16 blocks. Runtime config uses `DisabledVerifier`, so **no migration proof can currently succeed**. Mempool resource limits must be established before enabling any real verifier.
 - `bind_with_ec_signature(scheme, pq_public, pq_signature)` requires the existing signed account and an ML-DSA signature over `(genesis_hash, account, "bittensor/pq-bind").encode()`, with the same PQ transaction context. This proves PQ possession, not mnemonic knowledge, and is only available unfrozen.
 - `set_ec_frozen` is gated by `EnsureRoot` in the runtime (reached through sudo/root governance, never by an ordinary signed origin) and is **reversible**: both `set_ec_frozen(true)` and `set_ec_frozen(false)` emit `EcFreezeChanged { frozen }`. Unfreezing restores EC authentication for unbound accounts and re-enables the EC fallback; an account with a PQ binding remains PQ-only. Both binding calls emit events.
 
@@ -29,26 +29,31 @@ The 64 KiB migration proof bound is provisional, not a claim about a real STARK 
 
 For a BIP-39 mnemonic with entropy `E` and password `p`:
 
-1. `seed64 = PBKDF2-HMAC-SHA512(E, "mnemonic" || p, 2048)` exactly as `substrate-bip39::seed_from_entropy` (64 bytes). The mnemonic words themselves and NFKD normalization are not substituted for `E`.
-2. `xi = BLAKE2b-256(seed64 || "bittensor/ml-dsa-65")`.
-3. `xi` is the exact 32-byte seed to FIPS 204 `KeyGen_internal`, not a hashed private key or a random seed.
-4. Sign using the pure ML-DSA protocol and contexts specified above. Domain string lengths are exact ASCII bytes with no trailing NUL.
+1. `mini_secret = PBKDF2-HMAC-SHA512(E, "mnemonic" || p, 2048)[..32]`, exactly as `substrate-bip39::mini_secret_from_entropy`. The mnemonic words themselves and NFKD normalization are not substituted for `E`.
+2. For a raw-seed wallet, its raw 32-byte seed is already `mini_secret`; do not apply PBKDF2.
+3. `xi = BLAKE2b-256(mini_secret || "bittensor/ml-dsa-65")`.
+4. `xi` is the exact 32-byte seed to FIPS 204 `KeyGen_internal`, not a hashed private key or a random seed.
+5. Sign using the pure ML-DSA protocol and contexts specified above. Domain string lengths are exact ASCII bytes with no trailing NUL.
 
-The std-only helper uses `bip39` to recover entropy and `substrate-bip39` for PBKDF2. Wallets must preserve the optional password. Derivation must be independently cross-checked against the committed test vector and hardware wallets.
+The mnemonic convenience helper uses `bip39` to recover entropy and `substrate-bip39` for the mini secret. `derive_pq_seed` accepts a mini secret directly for mnemonic or raw-seed wallets. Wallets must preserve the optional password. Derivation must be independently cross-checked against the committed mnemonic and raw-seed vectors and hardware wallets.
 
 ## Proof circuit: recommendation and honest estimates
 
-The intended witness is BIP-39 entropy; public inputs are the existing address, selected scheme, PQ public key and genesis. The statement includes mnemonic checksum, PBKDF2-HMAC-SHA512, and the corresponding sr25519 `MiniSecretKey` `ExpandToEd25519` expansion and Ristretto scalar multiplication, or Ed25519 derivation matching address. Merely proving knowledge of an sr25519 signature does not prove mnemonic knowledge and is not the same fallback. The circuit must precisely match Substrate derivation including hard junction policy; ordinary address derivation may involve more than the base key. Multisig, proxy, derived and raw-seed accounts need an explicit migration policy.
+The **mini-secret** statement uses the 32-byte mini secret as its private witness. For mnemonic wallets it is the first 32 bytes of the BIP-39/Substrate PBKDF2 result; raw 32-byte seeds use the same statement directly. The circuit proves that `MiniSecretKey::expand_to_keypair(ExpansionMode::Ed25519).public` equals the account address (the standard sr25519 base-key expansion), and verifies the complete 98-byte journal:
 
-**Recommendation: SP1 or RISC Zero first, with a maintained SHA-512 precompile and native/succinct verification benchmarked before commitment.** Reusing audited SHA-512, HMAC, PBKDF2 and schnorrkel/curve25519 guest code greatly reduces the risk of hand-writing thousands of compression rounds in AIR. Both use STARK/FRI-based components, but their full recursive/compressed proof pipeline, security parameters and any SNARK wrapping must be audited separately: “STARK-based” alone does not establish PQ soundness. Do not enable a trustless claim without reviewing the complete pipeline and trusted-setup implications.
+`address (32) | classical scheme (1) | pq scheme (1) | BLAKE2b-256(pq_public) (32) | genesis_hash (32)`
+
+The classical scheme byte is 1 for sr25519; ML-DSA-65's PQ scheme byte is 0. `MigrationProofVerifier::verify` receives the complete journal and proof bytes. The pallet constructs the journal using the native BLAKE2b-256 hash of the submitted public key, so a verifier cannot substitute any public commitment. Mnemonic checksum and PBKDF2 can be performed by the wallet before proving, rather than inside this mini-secret circuit. Merely proving knowledge of an sr25519 signature is not equivalent. Raw-seed keys can now derive a PQ key and use this proof path. Accounts with hard/soft derivation paths, multisig, proxy, contracts or other schemes still need explicit statements and migration policies.
+
+**Recommendation: SP1 or RISC Zero first, with native/succinct verification benchmarked before commitment.** Reusing audited schnorrkel/curve25519 guest code greatly reduces the risk of hand-writing curve constraints in AIR. The revised mini-secret statement removes PBKDF2 from the circuit; wallets derive the mini secret first. Both use STARK/FRI-based components, but their full recursive/compressed proof pipeline, security parameters and any SNARK wrapping must be audited separately: “STARK-based” alone does not establish PQ soundness. Do not enable a trustless claim without reviewing the complete pipeline and trusted-setup implications.
 
 | Option | Advantages | Costs / decision |
 | --- | --- | --- |
-| Plonky3 custom AIR | Transparent hash-based FRI; control over fields and verifier; potentially compact recursive proof | A SHA-512 64-bit constraint layer, PBKDF2, Ristretto and runtime verifier are substantial new cryptographic engineering. Best long-term only with a dedicated proof team. |
+| Plonky3 custom AIR | Transparent hash-based FRI; control over fields and verifier; potentially compact recursive proof | A Ristretto expansion/scalar-multiplication constraint layer and runtime verifier are substantial new cryptographic engineering. Best long-term only with a dedicated proof team. |
 | SP1 / RISC Zero | Reuse Rust guest implementations; hash/STARK core; recursion and acceleration | Millions of VM cycles; precompile and recursion details determine actual PQ soundness, proof size and verification feasibility. Choose after head-to-head benchmark. |
-| Winterfell | Transparent STARK, no trusted setup, compact verifier logic | Manual SHA-512/curve AIR and a no_std/wasm integration remain; less reuse for the exact schnorrkel path. |
+| Winterfell | Transparent STARK, no trusted setup, compact verifier logic | Manual curve AIR and a no_std/wasm integration remain; less reuse for the exact schnorrkel path. |
 
-**Planning estimate, not measured:** PBKDF2-HMAC-SHA512 alone requires roughly 4,096 SHA-512 compression evaluations; at a simplified 80 rounds and tens to a few hundred trace cells per round, this is on the order of millions of trace rows before key expansion and curve arithmetic. VM execution is likely millions to tens of millions of cycles. A capable laptop prover should be budgeted at minutes and multiple GiB RAM; optimized GPU/cluster proof may be seconds to minutes. Proof sizes may be hundreds of KiB before recursion, and tens to hundreds of KiB after compression. These ranges are hypotheses for engineering, not guarantees. Verification of a large transparent STARK inside wasm risks exceeding block weight and wasm memory; start with native benchmarking and plan a versioned host function if verification is otherwise viable. A wrapped pairing SNARK has smaller verification but must not be presented as PQ-secure.
+**Planning estimate, not measured:** the mini-secret circuit avoids the roughly 4,096 PBKDF2-HMAC-SHA512 compression evaluations required by the earlier entropy-witness design. Its remaining sr25519 expansion and Ristretto scalar multiplication still require benchmarking. Proof sizes may be hundreds of KiB before recursion, and tens to hundreds of KiB after compression. These ranges are hypotheses for engineering, not guarantees. Verification of a large transparent STARK inside wasm risks exceeding block weight and wasm memory; start with native benchmarking and plan a versioned host function if verification is otherwise viable. A wrapped pairing SNARK has smaller verification but must not be presented as PQ-secure.
 
 Expected real-circuit work is **roughly 6–12 engineer-months** with proof-system, cryptography, runtime and wallet expertise, followed by independent audits. Include exact cross-client vectors, adversarial circuit review, recursion/verifier audit, native/host-function integration, benchmark/weight work, and spam testing. An audited circuit could take longer; this is not a delivery commitment.
 
@@ -56,7 +61,7 @@ Expected real-circuit work is **roughly 6–12 engineer-months** with proof-syst
 
 1. Freeze and PQ transaction support must be deployed, understood by every wallet/explorer, and exercised on a non-production network before it is needed.
 2. Sudo, governance/triumvirate and recovery keys must migrate to usable PQ authorization, or be replaced by PQ-secured governance. Aura/GRANDPA session signing is independent of account transactions and must have a deployed PQ consensus design; this pallet does **not** make block production/finality PQ.
-3. Raw-seed, custody and institutional keys must complete the EC fallback before freeze. Hotkeys, proxies, multisigs, contracts, EVM-linked accounts and offchain signers need separate audited migration plans.
+3. Raw-seed keys can use the mini-secret proof path; custody and institutional keys must migrate through an available proof or the EC fallback before freeze. Hotkeys, proxies, multisigs, contracts, EVM-linked accounts and offchain signers need separate audited migration plans.
 4. Test block building, fee payment, nonce/era handling, staking, governance and recovery after binding and freeze. Ensure node operators and clients do not fall back to a native runtime without the PQ rules.
 5. The freeze should not be enabled until validator continuity and governance recovery are demonstrated. Root itself must not become irrecoverably dependent on an EC account.
 
@@ -82,6 +87,7 @@ Expected real-circuit work is **roughly 6–12 engineer-months** with proof-syst
 - Which complete SP1/RISC Zero/Plonky3 pipeline is independently acceptable as PQ-sound? Are recursive wrappers permitted?
 - What migration fee, priority, per-block limit, mempool admission cost and proof-size bound prevent unpaid spam?
 - Owner decision (2026-12-04): ML-DSA-65 is retained. Freeze is reversible and restricted to sudo/root governance; operational runbooks must cover both freezing and unfreezing.
+- Owner decision (2026-12-04): derive PQ keys from the 32-byte Substrate mini secret, use the mini-secret sr25519 proof statement and 98-byte journal, and permit raw-seed migration.
 - Can all clients support a 3.3 KiB signature, increased fees and changed metadata? Explicitly coordinate btcli/SDK, explorers, indexers, exchanges, Ledger and custody providers.
 - Should migration permit delegated/hashed, proxy, multisig and hotkey accounts, and how are those ownership statements proved?
 - Should an eventual PQ recovery path support key replacement without permitting EC takeover?

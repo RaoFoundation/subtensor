@@ -342,33 +342,43 @@ fn freeze_is_root_only_and_reversible() {
 #[test]
 fn disabled_verifier_fails_closed() {
     assert!(!DisabledVerifier::verify(
-        &[1; 32],
-        PqScheme::MlDsa65,
-        &[2; 1952],
-        &[3; 32],
+        &MigrationProofJournal::new([1; 32], PqScheme::MlDsa65, &[2; 1952], [3; 32]).to_bytes(),
         b"valid mock migration proof"
     ));
 }
 
 #[test]
-fn deterministic_wallet_derivation_vector() {
-    let seed = derive_pq_seed_from_mnemonic(
-        "bottom drive obey lake curtain smoke basket hold race lonely fit walk",
-        "",
-    )
-    .unwrap();
+fn deterministic_wallet_derivation_vectors() {
+    // Independently decoded from the BIP-39 English wordlist and calculated using
+    // Python hashlib.pbkdf2_hmac and hashlib.blake2b.
+    let mnemonic = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+    let mini_secret =
+        hex_literal::hex!("fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e");
+    let expected =
+        hex_literal::hex!("4e479e6b37baf3ef10b1aa20a92969d1bbbd7a9f6de022fbbbc1af1a3ae2bdb4");
+    assert_eq!(derive_pq_seed(&mini_secret), expected);
     assert_eq!(
-        seed,
-        hex_literal::hex!("39f15555c29b09c93b3ad3fec1b48423756a1761ec07ec3b11f04a2f694d8d8f")
+        derive_pq_seed_from_mnemonic(mnemonic, "").unwrap(),
+        expected
     );
+
+    // A raw seed is already the mini secret; no PBKDF2 or other preprocessing is applied.
     assert_eq!(
-        seed,
-        derive_pq_seed_from_mnemonic(
-            "bottom drive obey lake curtain smoke basket hold race lonely fit walk",
-            ""
-        )
-        .unwrap()
+        derive_pq_seed(&[1; 32]),
+        hex_literal::hex!("72a36dd3269a2d5ffe33788402856b70f747a7ee15ec22f718d460221e2f9c6b")
     );
+}
+
+#[test]
+fn proof_journal_has_the_committed_98_byte_layout() {
+    let journal = MigrationProofJournal::new([1; 32], PqScheme::MlDsa65, &[2; 32], [3; 32]);
+    let bytes = journal.to_bytes();
+    assert_eq!(bytes.len(), MIGRATION_PROOF_JOURNAL_LEN);
+    assert_eq!(&bytes[..32], &[1; 32]);
+    assert_eq!(bytes[32], CLASSICAL_SR25519);
+    assert_eq!(bytes[33], 0);
+    assert_eq!(&bytes[34..66], &sp_core::hashing::blake2_256(&[2; 32]));
+    assert_eq!(&bytes[66..], &[3; 32]);
 }
 
 #[test]
