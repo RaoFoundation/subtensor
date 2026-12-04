@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtensor_pq_consensus::{
     AuraAuthorityEntry, ConsensusRole, PQ_AURA_ENGINE_ID, PqAuraApi, PqAuraPreDigest, PqAuraSeal,
-    PqGrandpaApi, rejects_legacy_public_keys, verify_aura_seal_entry,
+    PqGrandpaApi, key_commitment, rejects_legacy_public_keys, verify_aura_seal_entry,
 };
 
 const LOG_TARGET: &str = "pq-aura";
@@ -159,6 +159,7 @@ where
 
     let pre = extract_pre_digest(pre_header.digest())?;
     if pre.authority_id != seal.authority_id
+        || pre.profile != seal.profile
         || pre.generation != seal.generation
         || pre.next_commitment != seal.next_commitment
     {
@@ -220,6 +221,42 @@ where
             hex::encode(expected_entry.authority_id()),
             hex::encode(pre.authority_id),
         ));
+    }
+
+    // Enforce exact `pre.initial_commitment` presence/binding before verifying the signature:
+    // ONLY an unregistered rotating authority on generation 0 may carry `initial_commitment`,
+    // and it MUST equal `key_commitment(Aura, seal.profile, seal.revealed_public_key)`.
+    match expected_entry {
+        AuraAuthorityEntry::UnregisteredOffCurve { .. } if seal.profile.is_rotating() => {
+            let Some(pre_comm0) = pre.initial_commitment else {
+                return Err(
+                    "unregistered rotating PQ Aura pre-digest missing initial_commitment"
+                        .to_string(),
+                );
+            };
+            let Some(ref revealed_pk) = seal.revealed_public_key else {
+                return Err(
+                    "unregistered rotating PQ Aura seal missing revealed_public_key".to_string(),
+                );
+            };
+            let computed =
+                key_commitment(ConsensusRole::Aura, seal.profile, revealed_pk.as_slice())
+                    .map_err(|e| format!("invalid PQ Aura revealed public key: {e}"))?;
+            if pre_comm0 != computed {
+                return Err(
+                    "PQ Aura pre-digest initial_commitment does not match revealed_public_key"
+                        .to_string(),
+                );
+            }
+        }
+        _ => {
+            if pre.initial_commitment.is_some() {
+                return Err(
+                    "unexpected initial_commitment in PQ Aura pre-digest for non-bootstrap block"
+                        .to_string(),
+                );
+            }
+        }
     }
 
     let pre_hash_raw = pre_header.hash();
@@ -546,10 +583,14 @@ pub async fn run_pq_aura_authoring<B, C, SC, I, PF, SO, CIDP, E>(
         last_authored_slot = Some(current_slot);
 
         let generation = entry.generation();
-        let include_fixed_public_key = matches!(entry, AuraAuthorityEntry::StatelessFixedPq { .. });
+        let is_unregistered = matches!(entry, AuraAuthorityEntry::UnregisteredOffCurve { .. });
 
-        let pre_digest = match pq_keystore.build_aura_pre_digest(&auth_id, generation, current_slot)
-        {
+        let pre_digest = match pq_keystore.build_aura_pre_digest(
+            &auth_id,
+            generation,
+            current_slot,
+            is_unregistered,
+        ) {
             Ok(pre) => pre,
             Err(e) => {
                 log::error!(target: LOG_TARGET, "Failed to build PQ Aura pre-digest: {e}");
@@ -616,7 +657,7 @@ pub async fn run_pq_aura_authoring<B, C, SC, I, PF, SO, CIDP, E>(
             generation,
             &pre_hash_bytes,
             current_slot,
-            include_fixed_public_key,
+            is_unregistered,
         ) {
             Ok(s) => s,
             Err(e) => {
@@ -639,11 +680,11 @@ pub async fn run_pq_aura_authoring<B, C, SC, I, PF, SO, CIDP, E>(
             Ok(result) => {
                 log::info!(
                     target: LOG_TARGET,
-                    "Authored PQ Aura block at slot {} (profile={:?}, gen={}, stateless={}, result={:?})",
+                    "Authored PQ Aura block at slot {} (profile={:?}, gen={}, unregistered={}, result={:?})",
                     current_slot,
                     seal.profile,
                     generation,
-                    include_fixed_public_key,
+                    is_unregistered,
                     result,
                 );
             }
@@ -872,8 +913,8 @@ mod tests {
 
     use super::*;
     use subtensor_pq_consensus::{
-        AuthorityRecord, ConsensusKeyRegistration, PQ_AND_ROTATING_PROFILES,
-        signing::{build_aura_pre_digest, derive_aura_registration, sign_aura_seal},
+        AuthorityRecord, PQ_AND_ROTATING_PROFILES,
+        signing::{build_aura_pre_digest, resolve_off_curve_identity, sign_aura_seal},
     };
 
     #[test]
@@ -895,16 +936,11 @@ mod tests {
 
         let master = [77u8; 32];
         for profile in PQ_AND_ROTATING_PROFILES {
-            let reg = derive_aura_registration(&master, profile).unwrap();
-            let ConsensusKeyRegistration::Aura {
-                descriptor,
-                public_key,
-            } = reg
-            else {
-                unreachable!();
-            };
+            let (_, descriptor, pk0) =
+                resolve_off_curve_identity(&master, ConsensusRole::Aura, profile).unwrap();
             let auth_id = descriptor.authority_id();
-            let pre = build_aura_pre_digest(&master, profile, 0, 42).unwrap();
+            let pre = build_aura_pre_digest(&master, profile, 0, 42, true).unwrap();
+            assert_eq!(pre.initial_commitment.is_some(), profile.is_rotating());
             let digest = Digest {
                 logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre.encode())],
             };
@@ -913,24 +949,27 @@ mod tests {
             assert_eq!(extract_pre_digest(&digest).unwrap(), pre);
 
             let pre_hash = [0x5Au8; 32];
-            if profile.is_fixed_quantum() {
-                let stateless_seal =
-                    sign_aura_seal(&master, profile, 0, &pre_hash, 42, true, &[0x99; 32]).unwrap();
-                assert!(verify_aura_seal_entry(
-                    &AuraAuthorityEntry::StatelessFixedPq {
-                        authority_id: auth_id,
-                    },
-                    &pre_hash,
-                    42,
-                    &stateless_seal
-                ));
-            }
+            // Every fixed AND rotating profile verifies at gen 0 through UnregisteredOffCurve!
+            let unreg_seal =
+                sign_aura_seal(&master, profile, 0, &pre_hash, 42, true, &[0x99; 32]).unwrap();
+            assert!(verify_aura_seal_entry(
+                &AuraAuthorityEntry::UnregisteredOffCurve {
+                    authority_id: auth_id,
+                },
+                &pre_hash,
+                42,
+                &unreg_seal
+            ));
             let record = AuthorityRecord {
                 authority_id: auth_id,
                 descriptor,
                 generation: 0,
                 current_commitment: descriptor.initial_commitment,
-                active_public_key: public_key,
+                active_public_key: if profile.is_fixed_quantum() {
+                    Some(pk0)
+                } else {
+                    None
+                },
                 next_commitment: None,
             };
             let seal =

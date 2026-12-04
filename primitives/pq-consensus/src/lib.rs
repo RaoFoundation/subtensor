@@ -3,16 +3,15 @@
 //! Mirrors Bittensor's unified 32-byte wallet model (`subtensor-hashed` / `pallet-hashed-accounts`)
 //! for chain node validator roles (**Aura** block production and **GRANDPA** block finality):
 //! - **Legacy classical:** raw 32-byte `Sr25519` (Aura) and `Ed25519` (GRANDPA) authority IDs.
-//! - **Fixed quantum (stateless, registration-free):** `ML-DSA-65`, `Falcon-512`, `Falcon-1024`.
-//!   Derived 32-byte authority IDs strictly satisfy [`rejects_legacy_public_keys`] (off-curve on both
-//!   Ristretto255/Sr25519 and EdwardsY/Ed25519), so they can be swapped directly into
-//!   `AdminUtils::swap_authorities` and `AdminUtils::schedule_grandpa_change` with zero prior
-//!   on-chain registration.
-//! - **Rotating classical & quantum (registered once, then standard 32-byte swap):**
+//! - **Fixed quantum (stateless, zero registration):** `ML-DSA-65`, `Falcon-512`, `Falcon-1024`.
+//! - **Rotating classical & quantum (auto-registered on first use, zero prior registration):**
 //!   `RotatingSr25519`, `RotatingEd25519`, `RotatingMlDsa65`, `RotatingFalcon512`,
-//!   `RotatingFalcon1024`. Derived 32-byte authority IDs also strictly satisfy
-//!   [`rejects_legacy_public_keys`] so classical and PQ/rotating authority IDs are mathematically
-//!   disjoint.
+//!   `RotatingFalcon1024`.
+//!
+//! All 8 PQ and rotating profiles derive strictly off-curve 32-byte authority IDs satisfying
+//! [`rejects_legacy_public_keys`] (neither valid Ristretto255/Sr25519 nor EdwardsY/Ed25519 points),
+//! so EVERY validator key type swaps directly via `AdminUtils::swap_authorities` and
+//! `AdminUtils::schedule_grandpa_change` in a single call with zero prior registration.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -388,10 +387,11 @@ pub enum AuraAuthorityEntry {
     /// Legacy unregistered on-curve classical Sr25519 authority.
     #[codec(index = 0)]
     ClassicalSr25519 { authority_id: AuthorityIdHash },
-    /// Unregistered off-curve fixed quantum authority (`rejects_legacy_public_keys` holds).
+    /// Unregistered off-curve authority (`rejects_legacy_public_keys` holds): either a stateless
+    /// fixed quantum key or a rotating key awaiting first-block generation-0 auto-registration.
     #[codec(index = 1)]
-    StatelessFixedPq { authority_id: AuthorityIdHash },
-    /// Registered rotating (or optionally pre-registered fixed PQ) authority.
+    UnregisteredOffCurve { authority_id: AuthorityIdHash },
+    /// Registered rotating (or controller-rotated fixed PQ) authority with on-chain state.
     #[codec(index = 2)]
     Registered(AuthorityRecord),
 }
@@ -399,9 +399,8 @@ pub enum AuraAuthorityEntry {
 impl AuraAuthorityEntry {
     pub const fn authority_id(&self) -> AuthorityIdHash {
         match self {
-            Self::ClassicalSr25519 { authority_id } | Self::StatelessFixedPq { authority_id } => {
-                *authority_id
-            }
+            Self::ClassicalSr25519 { authority_id }
+            | Self::UnregisteredOffCurve { authority_id } => *authority_id,
             Self::Registered(rec) => rec.authority_id,
         }
     }
@@ -412,7 +411,7 @@ impl AuraAuthorityEntry {
 
     pub const fn generation(&self) -> u64 {
         match self {
-            Self::ClassicalSr25519 { .. } | Self::StatelessFixedPq { .. } => 0,
+            Self::ClassicalSr25519 { .. } | Self::UnregisteredOffCurve { .. } => 0,
             Self::Registered(rec) => rec.generation,
         }
     }
@@ -427,10 +426,11 @@ pub enum GrandpaAuthorityEntry {
     /// Legacy unregistered on-curve classical Ed25519 authority (`authority_id` is the 32-B PK).
     #[codec(index = 0)]
     ClassicalEd25519 { authority_id: AuthorityIdHash },
-    /// Unregistered off-curve fixed quantum authority (`rejects_legacy_public_keys` holds).
+    /// Unregistered off-curve authority (`rejects_legacy_public_keys` holds): either a stateless
+    /// fixed quantum key or a generation-0 rotating key before its first key-generation advance.
     #[codec(index = 1)]
-    StatelessFixedPq { authority_id: AuthorityIdHash },
-    /// Registered rotating (or optionally pre-registered fixed PQ) authority.
+    UnregisteredOffCurve { authority_id: AuthorityIdHash },
+    /// Registered rotating (or controller-rotated fixed PQ) authority with on-chain state.
     #[codec(index = 2)]
     Registered(AuthorityRecord),
 }
@@ -438,9 +438,8 @@ pub enum GrandpaAuthorityEntry {
 impl GrandpaAuthorityEntry {
     pub const fn authority_id(&self) -> AuthorityIdHash {
         match self {
-            Self::ClassicalEd25519 { authority_id } | Self::StatelessFixedPq { authority_id } => {
-                *authority_id
-            }
+            Self::ClassicalEd25519 { authority_id }
+            | Self::UnregisteredOffCurve { authority_id } => *authority_id,
             Self::Registered(rec) => rec.authority_id,
         }
     }
@@ -451,7 +450,7 @@ impl GrandpaAuthorityEntry {
 
     pub const fn generation(&self) -> u64 {
         match self {
-            Self::ClassicalEd25519 { .. } | Self::StatelessFixedPq { .. } => 0,
+            Self::ClassicalEd25519 { .. } | Self::UnregisteredOffCurve { .. } => 0,
             Self::Registered(rec) => rec.generation,
         }
     }
@@ -463,7 +462,7 @@ impl GrandpaAuthorityEntry {
             Self::ClassicalEd25519 { authority_id } => {
                 (0u8, authority_id, weight).encode_to(&mut buf);
             }
-            Self::StatelessFixedPq { authority_id } => {
+            Self::UnregisteredOffCurve { authority_id } => {
                 (1u8, authority_id, weight).encode_to(&mut buf);
             }
             Self::Registered(rec) => {
@@ -482,52 +481,22 @@ impl GrandpaAuthorityEntry {
     }
 }
 
-/// One-time consensus key registration payload (required for rotating keys; optional for fixed
-/// quantum keys that wish to cache their public key on-chain to omit it from seals/votes).
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    Encode,
-    Decode,
-    DecodeWithMemTracking,
-    TypeInfo,
-    MaxEncodedLen,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-pub enum ConsensusKeyRegistration {
-    #[codec(index = 0)]
-    Aura {
-        descriptor: ConsensusDescriptor,
-        /// `None` for rotating Aura (keeps gen-0 PK hidden until first block); `Some(pk)` for
-        /// optionally pre-registered fixed quantum Aura.
-        #[serde(default, with = "serde_opt_bounded_bytes")]
-        public_key: Option<ConsensusPublicKey>,
-    },
-    #[codec(index = 1)]
-    Grandpa {
-        descriptor: ConsensusDescriptor,
-        /// Active generation-0 public key for GRANDPA vote verification.
-        #[serde(with = "serde_bounded_bytes")]
-        active_public_key: ConsensusPublicKey,
-        /// Required for rotating GRANDPA (commits to generation 1); `None` for fixed quantum.
-        #[serde(default, with = "serde_opt_bytes_64")]
-        next_commitment: Option<KeyCommitment>,
-    },
-}
-
 /// Pre-runtime digest payload placed inside `DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, ...)`
-/// before block execution so rotating Aura authorities advance their on-chain generation and
-/// key commitment deterministically per fork during `on_initialize`.
+/// before block execution so rotating Aura authorities auto-register on generation 0 and advance
+/// their on-chain generation and key commitment deterministically per fork during `on_initialize`.
 #[derive(
     Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
 pub struct PqAuraPreDigest {
     pub slot: u64,
     pub authority_id: AuthorityIdHash,
+    pub profile: ConsensusKeyProfile,
     pub generation: u64,
+    /// Present ONLY on the generation-0 first block of an unregistered rotating Aura authority so
+    /// Wasm `on_initialize` can verify `ConsensusDescriptor::authority_id() == authority_id` and
+    /// materialize `AuraRecords[authority_id]` atomically at generation 1; `None` on all other
+    /// blocks.
+    pub initial_commitment: Option<KeyCommitment>,
     /// Present (nonzero, != current commitment) for rotating Aura profiles; `None` for fixed.
     pub next_commitment: Option<KeyCommitment>,
 }
@@ -968,7 +937,9 @@ pub fn verify_aura_seal(
 
 /// Verify a `PQAU` Aura block seal against any resolved [`AuraAuthorityEntry`]:
 /// - `ClassicalSr25519`: always rejected (classical slots must use classical `AURA` seals).
-/// - `StatelessFixedPq`: verifies off-curve `authority_id` binding + `revealed_public_key` + PQ sig.
+/// - `UnregisteredOffCurve`: verifies off-curve `authority_id` binding + `revealed_public_key` +
+///   signature for both stateless fixed PQ profiles (`next_commitment = None`) and generation-0
+///   auto-registering rotating profiles (`next_commitment = Some(comm_1)`).
 /// - `Registered`: delegates to [`verify_aura_seal`].
 #[cfg(feature = "verify")]
 pub fn verify_aura_seal_entry(
@@ -979,11 +950,10 @@ pub fn verify_aura_seal_entry(
 ) -> bool {
     match entry {
         AuraAuthorityEntry::ClassicalSr25519 { .. } => false,
-        AuraAuthorityEntry::StatelessFixedPq { authority_id } => {
+        AuraAuthorityEntry::UnregisteredOffCurve { authority_id } => {
             if seal.authority_id != *authority_id
-                || !seal.profile.is_fixed_quantum()
+                || seal.profile.is_classical()
                 || seal.generation != 0
-                || seal.next_commitment.is_some()
                 || !rejects_legacy_public_keys(authority_id)
             {
                 return false;
@@ -999,16 +969,33 @@ pub fn verify_aura_seal_entry(
             else {
                 return false;
             };
+            if seal.profile.is_rotating() {
+                let Some(next) = seal.next_commitment else {
+                    return false;
+                };
+                if next == [0u8; COMMITMENT_LEN] || next == comm {
+                    return false;
+                }
+            } else if seal.next_commitment.is_some() {
+                return false;
+            }
             let desc = ConsensusDescriptor {
                 version: CONSENSUS_KEY_VERSION,
                 role: ConsensusRole::Aura,
                 profile: seal.profile,
                 initial_commitment: comm,
             };
-            if !desc.is_valid_stateless() || desc.authority_id() != *authority_id {
+            if !desc.is_valid() || desc.authority_id() != *authority_id {
                 return false;
             }
-            let msg = aura_seal_message(pre_hash, slot, &seal.authority_id, seal.profile, 0, None);
+            let msg = aura_seal_message(
+                pre_hash,
+                slot,
+                &seal.authority_id,
+                seal.profile,
+                0,
+                seal.next_commitment.as_ref(),
+            );
             verify_raw_signature(
                 seal.profile,
                 revealed_pk.as_slice(),
@@ -1055,9 +1042,9 @@ pub fn verify_grandpa_vote_entry<Hash: Encode, Number: Encode>(
                 signed.signature.as_slice(),
             )
         }
-        GrandpaAuthorityEntry::StatelessFixedPq { authority_id } => {
+        GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id } => {
             if signed.authority_id != *authority_id
-                || !signed.profile.is_fixed_quantum()
+                || signed.profile.is_classical()
                 || signed.generation != 0
                 || !rejects_legacy_public_keys(authority_id)
             {
@@ -1082,7 +1069,7 @@ pub fn verify_grandpa_vote_entry<Hash: Encode, Number: Encode>(
                 profile: signed.profile,
                 initial_commitment: comm,
             };
-            if !desc.is_valid_stateless() || desc.authority_id() != *authority_id {
+            if !desc.is_valid() || desc.authority_id() != *authority_id {
                 return false;
             }
             let msg = grandpa_vote_message(
@@ -1354,54 +1341,6 @@ pub mod signing {
         Ok(descriptor)
     }
 
-    /// Build a [`ConsensusKeyRegistration::Aura`] payload ready for `register_consensus_key`.
-    pub fn derive_aura_registration(
-        master_seed: &[u8; 32],
-        profile: ConsensusKeyProfile,
-    ) -> Result<ConsensusKeyRegistration, &'static str> {
-        let (_, descriptor, pk0) =
-            resolve_off_curve_identity(master_seed, ConsensusRole::Aura, profile)?;
-        let public_key = if profile.is_fixed_quantum() {
-            Some(pk0)
-        } else {
-            None
-        };
-        Ok(ConsensusKeyRegistration::Aura {
-            descriptor,
-            public_key,
-        })
-    }
-
-    /// Build a [`ConsensusKeyRegistration::Grandpa`] payload ready for `register_consensus_key`.
-    pub fn derive_grandpa_registration(
-        master_seed: &[u8; 32],
-        profile: ConsensusKeyProfile,
-    ) -> Result<ConsensusKeyRegistration, &'static str> {
-        let (base_index, descriptor, active_public_key) =
-            resolve_off_curve_identity(master_seed, ConsensusRole::Grandpa, profile)?;
-        let next_commitment = if profile.is_rotating() {
-            let pk1 = derive_public_key_with_base(
-                master_seed,
-                ConsensusRole::Grandpa,
-                profile,
-                base_index,
-                1,
-            )?;
-            Some(key_commitment(
-                ConsensusRole::Grandpa,
-                profile,
-                pk1.as_slice(),
-            )?)
-        } else {
-            None
-        };
-        Ok(ConsensusKeyRegistration::Grandpa {
-            descriptor,
-            active_public_key,
-            next_commitment,
-        })
-    }
-
     /// Sign a raw consensus message with the derived generation key using a known `base_index`.
     #[allow(clippy::too_many_arguments)]
     pub fn sign_raw_message_with_base(
@@ -1467,6 +1406,10 @@ pub mod signing {
     }
 
     /// Build the matching [`PqAuraPreDigest`] for a block authored at `(slot, generation)`.
+    ///
+    /// Pass `include_initial_commitment = true` on the generation-0 first block of an unregistered
+    /// rotating Aura authority so Wasm `on_initialize` can auto-register its `AuthorityRecord`.
+    #[allow(clippy::too_many_arguments)]
     pub fn build_aura_pre_digest_with_base(
         master_seed: &[u8; 32],
         profile: ConsensusKeyProfile,
@@ -1474,10 +1417,28 @@ pub mod signing {
         authority_id: AuthorityIdHash,
         generation: u64,
         slot: u64,
+        include_initial_commitment: bool,
     ) -> Result<PqAuraPreDigest, &'static str> {
         if profile.is_fixed_quantum() && generation != 0 {
             return Err("Fixed quantum Aura profile must use generation 0");
         }
+        let initial_commitment =
+            if include_initial_commitment && profile.is_rotating() && generation == 0 {
+                let pk0 = derive_public_key_with_base(
+                    master_seed,
+                    ConsensusRole::Aura,
+                    profile,
+                    base_index,
+                    0,
+                )?;
+                Some(key_commitment(
+                    ConsensusRole::Aura,
+                    profile,
+                    pk0.as_slice(),
+                )?)
+            } else {
+                None
+            };
         let next_commitment = if profile.is_rotating() {
             let next_gen = generation
                 .checked_add(1)
@@ -1500,7 +1461,9 @@ pub mod signing {
         Ok(PqAuraPreDigest {
             slot,
             authority_id,
+            profile,
             generation,
+            initial_commitment,
             next_commitment,
         })
     }
@@ -1511,6 +1474,7 @@ pub mod signing {
         profile: ConsensusKeyProfile,
         generation: u64,
         slot: u64,
+        include_initial_commitment: bool,
     ) -> Result<PqAuraPreDigest, &'static str> {
         let (base_index, descriptor, _) =
             resolve_off_curve_identity(master_seed, ConsensusRole::Aura, profile)?;
@@ -1521,6 +1485,7 @@ pub mod signing {
             descriptor.authority_id(),
             generation,
             slot,
+            include_initial_commitment,
         )
     }
 
@@ -1630,8 +1595,8 @@ pub mod signing {
 
     /// Sign a unified GRANDPA vote using a cached `base_index`.
     ///
-    /// Pass `include_fixed_public_key = true` for unregistered stateless fixed quantum authorities
-    /// and `false` for registered records.
+    /// Pass `include_public_key = true` for unregistered off-curve authorities (stateless fixed PQ
+    /// and generation-0 rotating keys) and `false` for registered records.
     #[allow(clippy::too_many_arguments)]
     pub fn sign_grandpa_vote_with_base<Hash: Encode, Number: Encode>(
         master_seed: &[u8; 32],
@@ -1642,19 +1607,19 @@ pub mod signing {
         vote: PqGrandpaVote<Hash, Number>,
         round: RoundNumber,
         set_id: SetId,
-        include_fixed_public_key: bool,
+        include_public_key: bool,
         randomness: &[u8; 32],
     ) -> Result<SignedPqGrandpaVote<Hash, Number>, &'static str> {
         if profile.is_fixed_quantum() && generation != 0 {
             return Err("Fixed quantum GRANDPA profile must use generation 0");
         }
-        let revealed_public_key = if profile.is_fixed_quantum() && include_fixed_public_key {
+        let revealed_public_key = if include_public_key {
             Some(derive_public_key_with_base(
                 master_seed,
                 ConsensusRole::Grandpa,
                 profile,
                 base_index,
-                0,
+                generation,
             )?)
         } else {
             None
@@ -1689,7 +1654,7 @@ pub mod signing {
         vote: PqGrandpaVote<Hash, Number>,
         round: RoundNumber,
         set_id: SetId,
-        include_fixed_public_key: bool,
+        include_public_key: bool,
         randomness: &[u8; 32],
     ) -> Result<SignedPqGrandpaVote<Hash, Number>, &'static str> {
         let (base_index, descriptor, _) =
@@ -1703,7 +1668,7 @@ pub mod signing {
             vote,
             round,
             set_id,
-            include_fixed_public_key,
+            include_public_key,
             randomness,
         )
     }
@@ -1925,35 +1890,6 @@ mod serde_bounded_bytes {
     }
 }
 
-mod serde_opt_bounded_bytes {
-    use super::serde_bounded_bytes;
-    use serde::{Deserializer, Serializer};
-    use sp_runtime::{BoundedVec, traits::Get};
-
-    pub fn serialize<S: Serializer, Bound: Get<u32>>(
-        opt: &Option<BoundedVec<u8, Bound>>,
-        s: S,
-    ) -> Result<S::Ok, S::Error> {
-        match opt {
-            Some(bytes) => serde_bounded_bytes::serialize(bytes, s),
-            None => s.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>, Bound: Get<u32>>(
-        d: D,
-    ) -> Result<Option<BoundedVec<u8, Bound>>, D::Error> {
-        struct Helper<Bound: Get<u32>>(BoundedVec<u8, Bound>);
-        impl<'de, Bound: Get<u32>> serde::Deserialize<'de> for Helper<Bound> {
-            fn deserialize<De: Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
-                serde_bounded_bytes::deserialize(deserializer).map(Self)
-            }
-        }
-        let opt = <Option<Helper<Bound>> as serde::Deserialize>::deserialize(d)?;
-        Ok(opt.map(|h| h.0))
-    }
-}
-
 sp_api::decl_runtime_apis! {
     /// Runtime API for unified mixed classical + PQ/rotating Aura block production.
     pub trait PqAuraApi {
@@ -2008,70 +1944,63 @@ mod tests {
         let randomness = [0x42u8; 32];
 
         for profile in PQ_AND_ROTATING_PROFILES {
-            let reg = signing::derive_aura_registration(&master, profile).unwrap();
-            let ConsensusKeyRegistration::Aura {
-                descriptor,
-                public_key,
-            } = reg
-            else {
-                unreachable!();
-            };
+            let (_, descriptor, pk0) =
+                signing::resolve_off_curve_identity(&master, ConsensusRole::Aura, profile).unwrap();
             let auth_id = descriptor.authority_id();
             assert!(descriptor.is_valid());
             assert!(rejects_legacy_public_keys(&auth_id));
 
-            if profile.is_fixed_quantum() {
-                // Stateless fixed PQ seal verifies with zero on-chain registration!
-                assert!(descriptor.is_valid_stateless());
-                let stateless_entry = AuraAuthorityEntry::StatelessFixedPq {
-                    authority_id: auth_id,
-                };
-                let stateless_seal =
-                    signing::sign_aura_seal(&master, profile, 0, &pre_hash, 100, true, &randomness)
-                        .unwrap();
-                assert!(stateless_seal.revealed_public_key.is_some());
-                assert!(verify_aura_seal_entry(
-                    &stateless_entry,
-                    &pre_hash,
-                    100,
-                    &stateless_seal
-                ));
-                // Classical entry always rejects PQAU seals.
-                assert!(!verify_aura_seal_entry(
-                    &AuraAuthorityEntry::ClassicalSr25519 {
-                        authority_id: auth_id,
-                    },
-                    &pre_hash,
-                    100,
-                    &stateless_seal
-                ));
-            }
-
-            let mut record = AuthorityRecord {
+            // Every non-classical profile (all 3 fixed PQ + all 5 rotating) verifies at gen 0
+            // through `UnregisteredOffCurve` with ZERO prior on-chain registration!
+            let unregistered_entry = AuraAuthorityEntry::UnregisteredOffCurve {
                 authority_id: auth_id,
-                descriptor,
-                generation: 0,
-                current_commitment: descriptor.initial_commitment,
-                active_public_key: public_key,
-                next_commitment: None,
             };
-
-            let seal0 =
-                signing::sign_aura_seal(&master, profile, 0, &pre_hash, 100, false, &randomness)
+            let gen0_seal =
+                signing::sign_aura_seal(&master, profile, 0, &pre_hash, 100, true, &randomness)
                     .unwrap();
-            assert!(verify_aura_seal(&record, &pre_hash, 100, &seal0));
-            assert!(!verify_aura_seal(&record, &pre_hash, 101, &seal0));
-
+            assert!(gen0_seal.revealed_public_key.is_some());
+            assert!(verify_aura_seal_entry(
+                &unregistered_entry,
+                &pre_hash,
+                100,
+                &gen0_seal
+            ));
+            assert!(!verify_aura_seal_entry(
+                &unregistered_entry,
+                &pre_hash,
+                101,
+                &gen0_seal
+            ));
             let mut bad_hash = pre_hash;
             bad_hash[0] ^= 0x01;
-            assert!(!verify_aura_seal(&record, &bad_hash, 100, &seal0));
+            assert!(!verify_aura_seal_entry(
+                &unregistered_entry,
+                &bad_hash,
+                100,
+                &gen0_seal
+            ));
+            // Classical entry always rejects PQAU seals.
+            assert!(!verify_aura_seal_entry(
+                &AuraAuthorityEntry::ClassicalSr25519 {
+                    authority_id: auth_id,
+                },
+                &pre_hash,
+                100,
+                &gen0_seal
+            ));
 
             if profile.is_rotating() {
-                assert!(seal0.revealed_public_key.is_some());
-                assert!(record.active_public_key.is_none());
-                record.generation = 1;
-                record.current_commitment = seal0.next_commitment.unwrap();
-                assert!(!verify_aura_seal(&record, &pre_hash, 100, &seal0));
+                assert!(gen0_seal.next_commitment.is_some());
+                // After gen-0 block auto-registers `AuraRecords`, gen-1 verifies via `Registered`.
+                let record = AuthorityRecord {
+                    authority_id: auth_id,
+                    descriptor,
+                    generation: 1,
+                    current_commitment: gen0_seal.next_commitment.unwrap(),
+                    active_public_key: None,
+                    next_commitment: None,
+                };
+                assert!(!verify_aura_seal(&record, &pre_hash, 100, &gen0_seal));
                 let seal1 = signing::sign_aura_seal(
                     &master,
                     profile,
@@ -2084,8 +2013,29 @@ mod tests {
                 .unwrap();
                 assert!(verify_aura_seal(&record, &pre_hash, 101, &seal1));
             } else {
-                assert!(seal0.revealed_public_key.is_none());
-                assert!(seal0.next_commitment.is_none());
+                assert!(descriptor.is_valid_stateless());
+                assert!(gen0_seal.next_commitment.is_none());
+                // Controller-rotated fixed record with cached PK also verifies cleanly.
+                let record = AuthorityRecord {
+                    authority_id: auth_id,
+                    descriptor,
+                    generation: 0,
+                    current_commitment: descriptor.initial_commitment,
+                    active_public_key: Some(pk0),
+                    next_commitment: None,
+                };
+                let cached_seal = signing::sign_aura_seal(
+                    &master,
+                    profile,
+                    0,
+                    &pre_hash,
+                    100,
+                    false,
+                    &randomness,
+                )
+                .unwrap();
+                assert!(cached_seal.revealed_public_key.is_none());
+                assert!(verify_aura_seal(&record, &pre_hash, 100, &cached_seal));
             }
         }
     }
@@ -2129,78 +2079,87 @@ mod tests {
         };
         assert!(verify_grandpa_equivocation_entry(&ed_entry, &ed_eq));
 
-        // 2. All 8 PQ/rotating profiles (registered AND stateless fixed PQ).
+        // 2. All 8 PQ/rotating profiles verify unregistered at gen 0 AND registered at gen 0/1.
         for profile in PQ_AND_ROTATING_PROFILES {
-            let reg = signing::derive_grandpa_registration(&master, profile).unwrap();
-            let ConsensusKeyRegistration::Grandpa {
-                descriptor,
-                active_public_key,
-                next_commitment,
-            } = reg
-            else {
-                unreachable!();
-            };
+            let (base_index, descriptor, active_public_key) =
+                signing::resolve_off_curve_identity(&master, ConsensusRole::Grandpa, profile)
+                    .unwrap();
             let auth_id = descriptor.authority_id();
             assert!(rejects_legacy_public_keys(&auth_id));
 
-            if profile.is_fixed_quantum() {
-                let stateless_entry = GrandpaAuthorityEntry::StatelessFixedPq {
-                    authority_id: auth_id,
-                };
-                let sa = signing::sign_grandpa_vote(
-                    &master,
-                    profile,
-                    0,
-                    vote_a,
-                    7,
-                    3,
-                    true,
-                    &randomness,
-                )
-                .unwrap();
-                let sb = signing::sign_grandpa_vote(
-                    &master,
-                    profile,
-                    0,
-                    vote_b,
-                    7,
-                    3,
-                    true,
-                    &randomness,
-                )
-                .unwrap();
-                assert!(sa.revealed_public_key.is_some());
-                assert!(verify_grandpa_vote_entry(&stateless_entry, 7, 3, &sa));
-                let eq = PqGrandpaEquivocationProof {
-                    set_id: 3,
-                    round: 7,
-                    authority_id: auth_id,
-                    profile,
-                    generation: 0,
-                    revealed_public_key: sa.revealed_public_key.clone(),
-                    first_vote: vote_a,
-                    first_signature: sa.signature.clone(),
-                    second_vote: vote_b,
-                    second_signature: sb.signature.clone(),
-                };
-                assert!(verify_grandpa_equivocation_entry(&stateless_entry, &eq));
-            }
+            // Unregistered off-curve gen-0 voting + equivocation works for ALL 8 profiles!
+            let unregistered_entry = GrandpaAuthorityEntry::UnregisteredOffCurve {
+                authority_id: auth_id,
+            };
+            let sa =
+                signing::sign_grandpa_vote(&master, profile, 0, vote_a, 7, 3, true, &randomness)
+                    .unwrap();
+            let sb =
+                signing::sign_grandpa_vote(&master, profile, 0, vote_b, 7, 3, true, &randomness)
+                    .unwrap();
+            assert!(sa.revealed_public_key.is_some());
+            assert!(verify_grandpa_vote_entry(&unregistered_entry, 7, 3, &sa));
+            let eq = PqGrandpaEquivocationProof {
+                set_id: 3,
+                round: 7,
+                authority_id: auth_id,
+                profile,
+                generation: 0,
+                revealed_public_key: sa.revealed_public_key.clone(),
+                first_vote: vote_a,
+                first_signature: sa.signature.clone(),
+                second_vote: vote_b,
+                second_signature: sb.signature.clone(),
+            };
+            assert!(verify_grandpa_equivocation_entry(&unregistered_entry, &eq));
 
+            // Registered record (e.g., gen-1 after `advance_grandpa_key_generation` or controller rotation).
+            let generation = if profile.is_rotating() { 1 } else { 0 };
+            let active_pk = if profile.is_rotating() {
+                signing::derive_public_key_with_base(
+                    &master,
+                    ConsensusRole::Grandpa,
+                    profile,
+                    base_index,
+                    1,
+                )
+                .unwrap()
+            } else {
+                active_public_key
+            };
+            let comm =
+                key_commitment(ConsensusRole::Grandpa, profile, active_pk.as_slice()).unwrap();
             let record = AuthorityRecord {
                 authority_id: auth_id,
                 descriptor,
-                generation: 0,
-                current_commitment: descriptor.initial_commitment,
-                active_public_key: Some(active_public_key),
-                next_commitment,
+                generation,
+                current_commitment: comm,
+                active_public_key: Some(active_pk),
+                next_commitment: None,
             };
             let reg_entry = GrandpaAuthorityEntry::Registered(record);
-            let ra =
-                signing::sign_grandpa_vote(&master, profile, 0, vote_a, 7, 3, false, &randomness)
-                    .unwrap();
-            let rb =
-                signing::sign_grandpa_vote(&master, profile, 0, vote_b, 7, 3, false, &randomness)
-                    .unwrap();
+            let ra = signing::sign_grandpa_vote(
+                &master,
+                profile,
+                generation,
+                vote_a,
+                7,
+                3,
+                false,
+                &randomness,
+            )
+            .unwrap();
+            let rb = signing::sign_grandpa_vote(
+                &master,
+                profile,
+                generation,
+                vote_b,
+                7,
+                3,
+                false,
+                &randomness,
+            )
+            .unwrap();
             assert!(ra.revealed_public_key.is_none());
             assert!(verify_grandpa_vote_entry(&reg_entry, 7, 3, &ra));
             let eq = PqGrandpaEquivocationProof {
@@ -2208,7 +2167,7 @@ mod tests {
                 round: 7,
                 authority_id: auth_id,
                 profile,
-                generation: 0,
+                generation,
                 revealed_public_key: None,
                 first_vote: vote_a,
                 first_signature: ra.signature.clone(),
@@ -2245,7 +2204,7 @@ mod tests {
         }
 
         let r1 = authority_set_entry_root(&[(
-            GrandpaAuthorityEntry::StatelessFixedPq {
+            GrandpaAuthorityEntry::UnregisteredOffCurve {
                 authority_id: grandpa_desc.authority_id(),
             },
             1,

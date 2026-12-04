@@ -530,8 +530,6 @@ impl pallet_pq_consensus::GrandpaBridge<BlockNumber> for RuntimeGrandpaBridge {
 
 impl pallet_pq_consensus::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
-    type Currency = Balances;
-    type RegistrationDeposit = WalletRegistrationDeposit;
     type MaxAuthorities = ConstU32<32>;
     type AuraBridge = RuntimeAuraBridge;
     type GrandpaBridge = RuntimeGrandpaBridge;

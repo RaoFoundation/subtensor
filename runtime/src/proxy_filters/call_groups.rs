@@ -65,12 +65,11 @@ call_filter_group!(
     ]
 );
 
-// Validator consensus key registration, rotation, and equivocation governance
+// Validator consensus key rotation, controller binding, and equivocation governance
 // require full authority (root or direct validator controller); keep off restricted proxies.
 call_filter_group!(
     PqConsensusCalls,
     [
-        RuntimeCall::PqConsensus(PqConsensusCall::register_consensus_key),
         RuntimeCall::PqConsensus(PqConsensusCall::set_validator_controller),
         RuntimeCall::PqConsensus(PqConsensusCall::advance_grandpa_key_generation),
         RuntimeCall::PqConsensus(PqConsensusCall::rotate_controller_consensus_key),

@@ -13,9 +13,8 @@ use subtensor_pq_consensus::{
     ConsensusKeyProfile, ConsensusRole, PQ_AURA_ENGINE_ID, PqGrandpaEquivocationProof,
     PqGrandpaVote, PqGrandpaVoteKind,
     signing::{
-        build_aura_pre_digest, derive_aura_registration, derive_descriptor,
-        derive_grandpa_registration, sign_classical_ed25519_grandpa_vote, sign_grandpa_vote,
-        sign_pop,
+        build_aura_pre_digest, derive_descriptor, sign_classical_ed25519_grandpa_vote,
+        sign_grandpa_vote, sign_pop,
     },
 };
 
@@ -26,7 +25,6 @@ type Block = frame_system::mocking::MockBlock<Test>;
 frame_support::construct_runtime!(
     pub enum Test {
         System: frame_system,
-        Balances: pallet_balances,
         PqConsensus: pallet_pq_consensus,
     }
 );
@@ -37,20 +35,10 @@ impl frame_system::Config for Test {
     type Hashing = BlakeTwo256;
     type AccountId = u64;
     type Lookup = IdentityLookup<Self::AccountId>;
-    type AccountData = pallet_balances::AccountData<u64>;
 }
 
 parameter_types! {
-    pub const ExistentialDeposit: u64 = 1;
-    pub const RegistrationDeposit: u64 = 500;
     pub const MaxAuthorities: u32 = 32;
-}
-
-#[derive_impl(pallet_balances::config_preludes::TestDefaultConfig)]
-impl pallet_balances::Config for Test {
-    type Balance = u64;
-    type ExistentialDeposit = ExistentialDeposit;
-    type AccountStore = System;
 }
 
 thread_local! {
@@ -140,8 +128,6 @@ impl GrandpaBridge<u64> for MockGrandpaBridge {
 
 impl pallet_pq_consensus::Config for Test {
     type RuntimeEvent = RuntimeEvent;
-    type Currency = Balances;
-    type RegistrationDeposit = RegistrationDeposit;
     type MaxAuthorities = MaxAuthorities;
     type AuraBridge = MockAuraBridge;
     type GrandpaBridge = MockGrandpaBridge;
@@ -150,22 +136,16 @@ impl pallet_pq_consensus::Config for Test {
 
 fn new_test_ext() -> sp_io::TestExternalities {
     reset_mock_bridges();
-    let mut t = frame_system::GenesisConfig::<Test>::default()
+    let t = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
         .unwrap();
-    pallet_balances::GenesisConfig::<Test> {
-        balances: vec![(1, 10_000), (2, 10_000), (3, 10_000)],
-        dev_accounts: None,
-    }
-    .assimilate_storage(&mut t)
-    .unwrap();
     let mut ext = sp_io::TestExternalities::new(t);
     ext.execute_with(|| System::set_block_number(1));
     ext
 }
 
 #[test]
-fn mixed_aura_alternates_classical_stateless_fixed_pq_and_rotating_with_shared_slot_timeline() {
+fn mixed_aura_alternates_classical_fixed_pq_and_zero_reg_rotating_with_shared_slot_timeline() {
     new_test_ext().execute_with(|| {
         // Validator 0: classical Sr25519 (unregistered, on-curve)
         let sr_id = sr25519::Pair::from_seed(&[1u8; 32]).public().0;
@@ -173,36 +153,28 @@ fn mixed_aura_alternates_classical_stateless_fixed_pq_and_rotating_with_shared_s
 
         // Validator 1: stateless FixedMlDsa65 (ZERO registration needed!)
         let fixed_seed = [2u8; 32];
-        let fixed_desc = derive_descriptor(
+        let fixed_id = derive_descriptor(
             &fixed_seed,
             ConsensusRole::Aura,
             ConsensusKeyProfile::FixedMlDsa65,
         )
-        .unwrap();
-        let fixed_id = fixed_desc.authority_id();
+        .unwrap()
+        .authority_id();
         assert!(rejects_legacy_public_keys(&fixed_id));
 
-        // Validator 2: registered RotatingFalcon1024
+        // Validator 2: RotatingFalcon1024 (ZERO prior registration needed — auto-registers on block 0!)
         let rot_seed = [3u8; 32];
-        let rot_reg =
-            derive_aura_registration(&rot_seed, ConsensusKeyProfile::RotatingFalcon1024).unwrap();
-        let ConsensusKeyRegistration::Aura {
-            descriptor: rot_desc,
-            ..
-        } = &rot_reg
-        else {
-            unreachable!();
-        };
-        let rot_id = rot_desc.authority_id();
+        let rot_id = derive_descriptor(
+            &rot_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingFalcon1024,
+        )
+        .unwrap()
+        .authority_id();
+        assert!(rejects_legacy_public_keys(&rot_id));
+        assert!(AuraRecords::<Test>::get(rot_id).is_none());
 
-        // Register rotating key (signed caller reserves RegistrationDeposit).
-        assert_ok!(PqConsensus::register_consensus_key(
-            RuntimeOrigin::signed(1),
-            rot_reg
-        ));
-        assert_eq!(Balances::reserved_balance(1), 500);
-
-        // Install mixed authority set directly into Aura::Authorities!
+        // Install mixed authority set directly into Aura::Authorities in ONE call!
         MockAuraBridge::change_authorities(vec![sr_id, fixed_id, rot_id]).unwrap();
 
         let entries = PqConsensus::aura_authority_entries();
@@ -212,11 +184,11 @@ fn mixed_aura_alternates_classical_stateless_fixed_pq_and_rotating_with_shared_s
         ));
         assert!(matches!(
             entries[1],
-            AuraAuthorityEntry::StatelessFixedPq { authority_id } if authority_id == fixed_id
+            AuraAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == fixed_id
         ));
         assert!(matches!(
             entries[2],
-            AuraAuthorityEntry::Registered(ref r) if r.authority_id == rot_id && r.generation == 0
+            AuraAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == rot_id
         ));
 
         // Slot 3 (3 % 3 == 0): classical Sr25519 block.
@@ -232,7 +204,8 @@ fn mixed_aura_alternates_classical_stateless_fixed_pq_and_rotating_with_shared_s
 
         // Slot 4 (4 % 3 == 1): stateless FixedMlDsa65 block (updates shared CurrentSlot -> 4).
         let pre_fixed =
-            build_aura_pre_digest(&fixed_seed, ConsensusKeyProfile::FixedMlDsa65, 0, 4).unwrap();
+            build_aura_pre_digest(&fixed_seed, ConsensusKeyProfile::FixedMlDsa65, 0, 4, false)
+                .unwrap();
         let d_fixed = Digest {
             logs: vec![DigestItem::PreRuntime(
                 PQ_AURA_ENGINE_ID,
@@ -242,15 +215,22 @@ fn mixed_aura_alternates_classical_stateless_fixed_pq_and_rotating_with_shared_s
         System::initialize(&3, &H256::zero(), &d_fixed);
         PqConsensus::on_initialize(3);
         assert_eq!(MockAuraBridge::current_slot(), 4);
+        assert!(AuraRecords::<Test>::get(fixed_id).is_none());
 
-        // Slot 5 (5 % 3 == 2): RotatingFalcon1024 block (advances gen 0 -> 1 & CurrentSlot -> 5).
-        let pre_rot =
-            build_aura_pre_digest(&rot_seed, ConsensusKeyProfile::RotatingFalcon1024, 0, 5)
-                .unwrap();
-        let d_rot = Digest {
-            logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre_rot.encode())],
+        // Slot 5 (5 % 3 == 2): RotatingFalcon1024 gen-0 block auto-registers & advances gen 0 -> 1!
+        let pre_rot0 = build_aura_pre_digest(
+            &rot_seed,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            0,
+            5,
+            true,
+        )
+        .unwrap();
+        assert!(pre_rot0.initial_commitment.is_some());
+        let d_rot0 = Digest {
+            logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre_rot0.encode())],
         };
-        System::initialize(&4, &H256::zero(), &d_rot);
+        System::initialize(&4, &H256::zero(), &d_rot0);
         PqConsensus::on_initialize(4);
         assert_eq!(MockAuraBridge::current_slot(), 5);
         assert_eq!(AuraRecords::<Test>::get(rot_id).unwrap().generation, 1);
@@ -265,6 +245,24 @@ fn mixed_aura_alternates_classical_stateless_fixed_pq_and_rotating_with_shared_s
         System::initialize(&5, &H256::zero(), &d_classical2);
         MockAuraBridge::set_current_slot(6);
         PqConsensus::on_initialize(5);
+
+        // Slot 8 (8 % 3 == 2): RotatingFalcon1024 gen-1 block uses Registered record -> gen 2!
+        let pre_rot1 = build_aura_pre_digest(
+            &rot_seed,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            1,
+            8,
+            false,
+        )
+        .unwrap();
+        assert!(pre_rot1.initial_commitment.is_none());
+        let d_rot1 = Digest {
+            logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre_rot1.encode())],
+        };
+        System::initialize(&6, &H256::zero(), &d_rot1);
+        PqConsensus::on_initialize(6);
+        assert_eq!(MockAuraBridge::current_slot(), 8);
+        assert_eq!(AuraRecords::<Test>::get(rot_id).unwrap().generation, 2);
     });
 }
 
@@ -300,7 +298,9 @@ fn pq_aura_pre_digest_panics_on_classical_sr25519_slot() {
         let fake_pre = PqAuraPreDigest {
             slot: 1,
             authority_id: sr_id,
+            profile: ConsensusKeyProfile::FixedMlDsa65,
             generation: 0,
+            initial_commitment: None,
             next_commitment: None,
         };
         let digest = Digest {
@@ -312,71 +312,36 @@ fn pq_aura_pre_digest_panics_on_classical_sr25519_slot() {
 }
 
 #[test]
-fn registration_guards_reject_active_authorities_duplicates_and_disclosed_rotating_aura() {
+#[should_panic(expected = "initial_commitment does not match authority_id")]
+fn rotating_aura_auto_registration_rejects_mismatched_profile_or_commitment() {
     new_test_ext().execute_with(|| {
-        let seed = [20u8; 32];
-        let reg = derive_aura_registration(&seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
-        let ConsensusKeyRegistration::Aura { descriptor, .. } = reg else {
-            unreachable!();
-        };
-        let id = descriptor.authority_id();
-
-        // Reject disclosing gen-0 PK on rotating Aura.
-        let pk0 = subtensor_pq_consensus::signing::derive_public_key(
-            &seed,
+        let fixed_id = derive_descriptor(
+            &[20u8; 32],
             ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingMlDsa65,
-            0,
+            ConsensusKeyProfile::FixedMlDsa65,
         )
-        .unwrap();
-        assert_noop!(
-            PqConsensus::register_consensus_key(
-                RuntimeOrigin::root(),
-                ConsensusKeyRegistration::Aura {
-                    descriptor,
-                    public_key: Some(pk0),
-                },
-            ),
-            Error::<Test>::RotatingAuraMustNotDiscloseInitialKey
-        );
-
-        // Reject registering an ID already active in Aura::Authorities.
-        MockAuraBridge::change_authorities(vec![id]).unwrap();
-        assert_noop!(
-            PqConsensus::register_consensus_key(
-                RuntimeOrigin::root(),
-                ConsensusKeyRegistration::Aura {
-                    descriptor,
-                    public_key: None,
-                },
-            ),
-            Error::<Test>::AuthorityAlreadyActive
-        );
-
-        // Clear active list, register once via Root (free), reject duplicate.
-        MockAuraBridge::change_authorities(vec![]).unwrap();
-        assert_ok!(PqConsensus::register_consensus_key(
-            RuntimeOrigin::root(),
-            ConsensusKeyRegistration::Aura {
-                descriptor,
-                public_key: None,
-            },
-        ));
-        assert_noop!(
-            PqConsensus::register_consensus_key(
-                RuntimeOrigin::root(),
-                ConsensusKeyRegistration::Aura {
-                    descriptor,
-                    public_key: None,
-                },
-            ),
-            Error::<Test>::AuthorityAlreadyExists
-        );
+        .unwrap()
+        .authority_id();
+        MockAuraBridge::change_authorities(vec![fixed_id]).unwrap();
+        // Attempt to claim a FixedMlDsa65 ID is RotatingMlDsa65: must panic!
+        let fake_pre = PqAuraPreDigest {
+            slot: 1,
+            authority_id: fixed_id,
+            profile: ConsensusKeyProfile::RotatingMlDsa65,
+            generation: 0,
+            initial_commitment: Some([0x11u8; 64]),
+            next_commitment: Some([0x22u8; 64]),
+        };
+        let digest = Digest {
+            logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, fake_pre.encode())],
+        };
+        System::initialize(&2, &H256::zero(), &digest);
+        PqConsensus::on_initialize(2);
     });
 }
 
 #[test]
-fn mixed_grandpa_transition_generation_advance_controller_rotation_and_equivocations_work() {
+fn mixed_grandpa_transition_zero_reg_rotating_advance_and_equivocations_work() {
     new_test_ext().execute_with(|| {
         // Start purely classical: 3 Ed25519 authorities -> UnifiedGrandpaActive stays false.
         let ed1 = ed25519::Pair::from_seed(&[31u8; 32]);
@@ -410,34 +375,36 @@ fn mixed_grandpa_transition_generation_advance_controller_rotation_and_equivocat
         assert!(PqConsensus::is_unified_grandpa_active());
         assert_ne!(PqConsensus::grandpa_pk_merkle_root(), [0u8; 32]);
 
-        // Register rotating RotatingMlDsa65 and swap validator 2 into the mixed set (keeping ed3 classical).
+        // Swap validator 2 directly to RotatingMlDsa65 with ZERO prior registration!
         let rot_seed = [35u8; 32];
-        let rot_reg =
-            derive_grandpa_registration(&rot_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
-        let ConsensusKeyRegistration::Grandpa {
-            descriptor: rot_desc,
-            ..
-        } = &rot_reg
-        else {
-            unreachable!();
-        };
-        let rot_id = rot_desc.authority_id();
-        assert_ok!(PqConsensus::register_consensus_key(
-            RuntimeOrigin::root(),
-            rot_reg
-        ));
+        let rot_id = derive_descriptor(
+            &rot_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingMlDsa65,
+        )
+        .unwrap()
+        .authority_id();
+        assert!(GrandpaRecords::<Test>::get(rot_id).is_none());
         let set_mixed2 = vec![(fixed_id, 1), (rot_id, 1), (ed3.public().0, 1)];
         assert_ok!(PqConsensus::validate_grandpa_change(&set_mixed2));
         let s3 = MockGrandpaBridge::schedule_immediate_change(set_mixed2).unwrap();
         PqConsensus::note_grandpa_change_scheduled(s3, None);
         enact_mock_grandpa_and_finalize(3);
 
-        // Bind controller to rotating GRANDPA validator and advance generation 0 -> 1.
+        // Bind controller to rotating GRANDPA validator and advance generation 0 -> 1 via bootstrap_gen0_pop!
         assert_ok!(PqConsensus::set_validator_controller(
             RuntimeOrigin::root(),
             rot_id,
             2
         ));
+        let pop_gen0 = sign_pop(
+            &rot_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            &[0x43u8; 32],
+        )
+        .unwrap();
         let pop_gen1 = sign_pop(
             &rot_seed,
             ConsensusRole::Grandpa,
@@ -446,15 +413,54 @@ fn mixed_grandpa_transition_generation_advance_controller_rotation_and_equivocat
             &[0x44u8; 32],
         )
         .unwrap();
+        // Wrong caller must be rejected once controller is bound.
+        assert_noop!(
+            PqConsensus::advance_grandpa_key_generation(
+                RuntimeOrigin::signed(3),
+                rot_id,
+                pop_gen1.clone(),
+                Some(pop_gen0.clone()),
+            ),
+            Error::<Test>::NotController
+        );
+        // Missing bootstrap_gen0_pop on unregistered gen-0 authority must be rejected.
+        assert_noop!(
+            PqConsensus::advance_grandpa_key_generation(
+                RuntimeOrigin::signed(2),
+                rot_id,
+                pop_gen1.clone(),
+                None,
+            ),
+            Error::<Test>::InvalidProofOfPossession
+        );
         assert_ok!(PqConsensus::advance_grandpa_key_generation(
             RuntimeOrigin::signed(2),
             rot_id,
-            pop_gen1
+            pop_gen1,
+            Some(pop_gen0),
         ));
-        // Record update is deferred until on_finalize.
-        assert_eq!(GrandpaRecords::<Test>::get(rot_id).unwrap().generation, 0);
+        // Record creation is deferred until on_finalize.
+        assert!(GrandpaRecords::<Test>::get(rot_id).is_none());
         enact_mock_grandpa_and_finalize(4);
         assert_eq!(GrandpaRecords::<Test>::get(rot_id).unwrap().generation, 1);
+
+        // Advance generation 1 -> 2 with `bootstrap_gen0_pop: None`!
+        let pop_gen2 = sign_pop(
+            &rot_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            2,
+            &[0x45u8; 32],
+        )
+        .unwrap();
+        assert_ok!(PqConsensus::advance_grandpa_key_generation(
+            RuntimeOrigin::signed(2),
+            rot_id,
+            pop_gen2,
+            None,
+        ));
+        enact_mock_grandpa_and_finalize(5);
+        assert_eq!(GrandpaRecords::<Test>::get(rot_id).unwrap().generation, 2);
 
         // Report equivocation for classical Ed25519 validator ed3 in set s3 (historical!).
         let vote_a = PqGrandpaVote {
@@ -489,18 +495,17 @@ fn mixed_grandpa_transition_generation_advance_controller_rotation_and_equivocat
             PqConsensus::report_pq_grandpa_equivocation(RuntimeOrigin::none(), ed_proof),
             Error::<Test>::DuplicateEquivocationReport
         );
-        enact_mock_grandpa_and_finalize(5);
-        // ed3 was automatically removed from active Grandpa::Authorities!
+        enact_mock_grandpa_and_finalize(6);
         assert!(
             !MockGrandpaBridge::authorities()
                 .iter()
                 .any(|(id, _)| *id == ed3.public().0)
         );
 
-        // Report equivocation for stateless FixedMlDsa65 validator in set s3!
-        let f_sa = sign_grandpa_vote(
-            &fixed_seed,
-            ConsensusKeyProfile::FixedMlDsa65,
+        // Report equivocation for unregistered gen-0 RotatingMlDsa65 in historical set s3!
+        let r_sa = sign_grandpa_vote(
+            &rot_seed,
+            ConsensusKeyProfile::RotatingMlDsa65,
             0,
             vote_a,
             2,
@@ -509,9 +514,9 @@ fn mixed_grandpa_transition_generation_advance_controller_rotation_and_equivocat
             &[0x11u8; 32],
         )
         .unwrap();
-        let f_sb = sign_grandpa_vote(
-            &fixed_seed,
-            ConsensusKeyProfile::FixedMlDsa65,
+        let r_sb = sign_grandpa_vote(
+            &rot_seed,
+            ConsensusKeyProfile::RotatingMlDsa65,
             0,
             vote_b,
             2,
@@ -520,23 +525,23 @@ fn mixed_grandpa_transition_generation_advance_controller_rotation_and_equivocat
             &[0x22u8; 32],
         )
         .unwrap();
-        let f_proof = PqGrandpaEquivocationProof {
+        let r_proof = PqGrandpaEquivocationProof {
             set_id: s3,
             round: 2,
-            authority_id: fixed_id,
-            profile: ConsensusKeyProfile::FixedMlDsa65,
+            authority_id: rot_id,
+            profile: ConsensusKeyProfile::RotatingMlDsa65,
             generation: 0,
-            revealed_public_key: f_sa.revealed_public_key,
+            revealed_public_key: r_sa.revealed_public_key,
             first_vote: vote_a,
-            first_signature: f_sa.signature,
+            first_signature: r_sa.signature,
             second_vote: vote_b,
-            second_signature: f_sb.signature,
+            second_signature: r_sb.signature,
         };
         assert_ok!(PqConsensus::report_pq_grandpa_equivocation(
             RuntimeOrigin::none(),
-            f_proof
+            r_proof
         ));
-        enact_mock_grandpa_and_finalize(6);
-        assert_eq!(MockGrandpaBridge::authorities(), vec![(rot_id, 1)]);
+        enact_mock_grandpa_and_finalize(7);
+        assert_eq!(MockGrandpaBridge::authorities(), vec![(fixed_id, 1)]);
     });
 }

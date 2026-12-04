@@ -14,7 +14,6 @@ use frame_support::{
 };
 
 pub trait WeightInfo {
-    fn register_consensus_key() -> Weight;
     fn set_validator_controller() -> Weight;
     fn advance_grandpa_key_generation() -> Weight;
     fn rotate_controller_consensus_key() -> Weight;
@@ -24,12 +23,6 @@ pub trait WeightInfo {
 /// Conservative provisional weights for runtime execution.
 pub struct SubstrateWeight<T>(PhantomData<T>);
 impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
-    fn register_consensus_key() -> Weight {
-        Weight::from_parts(90_000_000, 4_096)
-            .saturating_add(T::DbWeight::get().reads(4))
-            .saturating_add(T::DbWeight::get().writes(2))
-    }
-
     fn set_validator_controller() -> Weight {
         Weight::from_parts(25_000_000, 2_048)
             .saturating_add(T::DbWeight::get().reads(4))
@@ -37,7 +30,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
     }
 
     fn advance_grandpa_key_generation() -> Weight {
-        Weight::from_parts(450_000_000, 8_192)
+        Weight::from_parts(850_000_000, 12_288)
             .saturating_add(T::DbWeight::get().reads(6))
             .saturating_add(T::DbWeight::get().writes(4))
     }
@@ -56,12 +49,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 }
 
 impl WeightInfo for () {
-    fn register_consensus_key() -> Weight {
-        Weight::from_parts(90_000_000, 4_096)
-            .saturating_add(RocksDbWeight::get().reads(4))
-            .saturating_add(RocksDbWeight::get().writes(2))
-    }
-
     fn set_validator_controller() -> Weight {
         Weight::from_parts(25_000_000, 2_048)
             .saturating_add(RocksDbWeight::get().reads(4))
@@ -69,7 +56,7 @@ impl WeightInfo for () {
     }
 
     fn advance_grandpa_key_generation() -> Weight {
-        Weight::from_parts(450_000_000, 8_192)
+        Weight::from_parts(850_000_000, 12_288)
             .saturating_add(RocksDbWeight::get().reads(6))
             .saturating_add(RocksDbWeight::get().writes(4))
     }

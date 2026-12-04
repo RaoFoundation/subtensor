@@ -252,21 +252,37 @@ impl AccountAuthorization {
     }
 }
 
-/// Charge each classical hashed-v1 signature scheme independently.
-pub(crate) fn v1_authorization_weight(scheme: subtensor_hashed::Scheme, len: u32) -> Weight {
+/// Charge each classical hashed-v1 signature scheme independently, including
+/// worst-case registration weight on generation 0 for off-curve auto-registration.
+pub(crate) fn v1_authorization_weight(
+    scheme: subtensor_hashed::Scheme,
+    generation: u64,
+    len: u32,
+) -> Weight {
     type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
-    match scheme {
+    let base = match scheme {
         subtensor_hashed::Scheme::Sr25519 => Weights::authorize(len),
         subtensor_hashed::Scheme::Ed25519 => Weights::authorize_ed25519(len),
+    };
+    if generation == 0 {
+        base.saturating_add(Weights::register())
+    } else {
+        base
     }
 }
 
-/// Charge each ML-DSA profile independently, including invalid proofs.
-pub(crate) fn mldsa_authorization_weight(profile: u8, len: u32) -> Weight {
+/// Charge each ML-DSA profile independently, including invalid proofs and
+/// worst-case registration weight on generation 0 for off-curve rotating accounts.
+pub(crate) fn mldsa_authorization_weight(profile: u8, generation: u64, len: u32) -> Weight {
     type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
     match profile {
         subtensor_hashed::mldsa::ALGORITHM => {
-            Weights::authorize_mldsa65(len).max(Weights::authorize_mldsa65_invalid(len))
+            let base = Weights::authorize_mldsa65(len).max(Weights::authorize_mldsa65_invalid(len));
+            if generation == 0 {
+                base.saturating_add(Weights::register_mldsa65())
+            } else {
+                base
+            }
         }
         subtensor_hashed::mldsa::FIXED_ALGORITHM => {
             Weights::authorize_fixed_mldsa65(len).max(Weights::authorize_fixed_mldsa65_invalid(len))
@@ -275,15 +291,28 @@ pub(crate) fn mldsa_authorization_weight(profile: u8, len: u32) -> Weight {
     }
 }
 
-/// Charge each Falcon parameter set independently, including invalid proofs.
-pub(crate) fn falcon_authorization_weight(profile: u8, len: u32) -> Weight {
+/// Charge each Falcon parameter set independently, including invalid proofs and
+/// worst-case registration weight on generation 0 for off-curve rotating accounts.
+pub(crate) fn falcon_authorization_weight(profile: u8, generation: u64, len: u32) -> Weight {
     type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
     match profile {
         subtensor_hashed::falcon::ALGORITHM_512 => {
-            Weights::authorize_falcon512(len).max(Weights::authorize_falcon512_invalid(len))
+            let base =
+                Weights::authorize_falcon512(len).max(Weights::authorize_falcon512_invalid(len));
+            if generation == 0 {
+                base.saturating_add(Weights::register_falcon())
+            } else {
+                base
+            }
         }
         subtensor_hashed::falcon::ALGORITHM_1024 => {
-            Weights::authorize_falcon1024(len).max(Weights::authorize_falcon1024_invalid(len))
+            let base =
+                Weights::authorize_falcon1024(len).max(Weights::authorize_falcon1024_invalid(len));
+            if generation == 0 {
+                base.saturating_add(Weights::register_falcon())
+            } else {
+                base
+            }
         }
         subtensor_hashed::falcon::FIXED_ALGORITHM_512 => Weights::authorize_fixed_falcon512(len)
             .max(Weights::authorize_fixed_falcon512_invalid(len)),
@@ -350,12 +379,14 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         if let Some(address) = &self.1 {
             let len = u32::try_from(call.encoded_size()).unwrap_or(u32::MAX);
             let auth = match address {
-                AccountAuthorization::V1(address) => v1_authorization_weight(address.scheme, len),
+                AccountAuthorization::V1(address) => {
+                    v1_authorization_weight(address.scheme, address.generation, len)
+                }
                 AccountAuthorization::MlDsa(header) => {
-                    mldsa_authorization_weight(header.algorithm, len)
+                    mldsa_authorization_weight(header.algorithm, header.generation, len)
                 }
                 AccountAuthorization::Falcon(header) => {
-                    falcon_authorization_weight(header.algorithm, len)
+                    falcon_authorization_weight(header.algorithm, header.generation, len)
                 }
             };
             self.0.weight(call).saturating_add(auth)
@@ -558,9 +589,9 @@ fn ensure_mech_weight_delegates_satisfy(
     Ok(())
 }
 
-/// Reject, rather than silently erase, alternate control routes when installing
-/// a new PQ identity. Every existing delegate must already have a permanent floor.
-fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
+/// Read-only check verifying all PQ security-floor prerequisites and EVM alias
+/// availability without mutating storage.
+fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
     ensure!(
         pallet_subtensor::Owner::<Runtime>::try_get(account)
@@ -626,6 +657,13 @@ fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
         SecurityFloor::PqRequired,
         DispatchError::Other("MlDsaRequiresPqDelegates"),
     )?;
+    crate::evm_origin::check_hashed_alias_available(account)
+}
+
+/// Reject, rather than silently erase, alternate control routes when installing
+/// a new PQ identity. Every existing delegate must already have a permanent floor.
+fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
+    check_pq_authority_ready(account)?;
     crate::evm_origin::prepare_hashed_alias(account)
 }
 
@@ -801,6 +839,46 @@ fn registration_extrinsic_length_context_restores_nested_and_finished_scopes() {
 }
 
 impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
+    fn can_auto_register(
+        account: &AccountId,
+        is_pq: bool,
+        v1_scheme: Option<subtensor_hashed::Scheme>,
+    ) -> DispatchResult {
+        if is_pq {
+            return check_pq_authority_ready(account);
+        }
+        let scheme = v1_scheme.ok_or(DispatchError::Other("InvalidHashedRegistrationContext"))?;
+        ensure!(
+            pallet_subtensor::Owner::<Runtime>::try_get(account)
+                .ok()
+                .is_none_or(|owner| authority_satisfies_scheme(scheme, &owner)),
+            DispatchError::Other("HashedHotkeyRequiresHashedOwner")
+        );
+        crate::evm_origin::check_hashed_alias_available(account)
+    }
+
+    fn on_auto_register(
+        account: &AccountId,
+        is_pq: bool,
+        v1_scheme: Option<subtensor_hashed::Scheme>,
+    ) -> DispatchResult {
+        if is_pq {
+            return prepare_pq_authority(account);
+        }
+        let scheme = v1_scheme.ok_or(DispatchError::Other("InvalidHashedRegistrationContext"))?;
+        ensure!(
+            pallet_subtensor::Owner::<Runtime>::try_get(account)
+                .ok()
+                .is_none_or(|owner| authority_satisfies_scheme(scheme, &owner)),
+            DispatchError::Other("HashedHotkeyRequiresHashedOwner")
+        );
+        crate::evm_origin::prepare_hashed_alias(account)?;
+        crate::Proxy::remove_all_proxy_delegates(account);
+        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::remove(account);
+        pallet_subtensor::ColdkeySwapDisputes::<Runtime>::remove(account);
+        Ok(())
+    }
+
     fn on_sponsored_deposit(
         account: &AccountId,
         payer: &AccountId,

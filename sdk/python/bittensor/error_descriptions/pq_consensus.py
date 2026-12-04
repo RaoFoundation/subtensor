@@ -19,15 +19,6 @@ DESCRIPTIONS: dict[str, str] = {
         "match the descriptor's key commitment. Re-export the public key via "
         "`node-subtensor key inspect --scheme <profile>`."
     ),
-    "RotatingAuraMustNotDiscloseInitialKey": (
-        "Rotating Aura authority registration must set `public_key = None` so generation-0 keys "
-        "stay hidden until first block authoring. Pass only the descriptor commitment."
-    ),
-    "InvalidFixedProfileInput": (
-        "Fixed quantum profile registration requires an explicit generation-0 public key and must "
-        "omit `next_commitment` rotation fields. Note that fixed quantum keys also work "
-        "statelessly in Aura and GRANDPA without calling `register_consensus_key`."
-    ),
     "ZeroAuthorityWeight": (
         "Every GRANDPA authority must have a strictly positive voting weight. "
         "Set `weight >= 1` for each validator entry."
@@ -62,12 +53,8 @@ DESCRIPTIONS: dict[str, str] = {
         "PqConsensus.ReportedEquivocations."
     ),
     "AuthorityAlreadyExists": (
-        "A consensus key with this 32-byte authority_id is already registered in "
-        "PqConsensus.AuraRecords or PqConsensus.GrandpaRecords. Generate a fresh key seed or "
-        "different profile before registering or rotating."
-    ),
-    "AuthorityAlreadyActive": (
-        "Cannot register a consensus key whose 32-byte authority_id is already active in "
-        "Aura.Authorities or Grandpa.Authorities. Register rotating keys before swapping them in."
+        "A consensus key with this 32-byte authority_id already exists in "
+        "Aura.Authorities, Grandpa.Authorities, PqConsensus.AuraRecords, or "
+        "PqConsensus.GrandpaRecords. Generate a fresh key seed or different profile."
     ),
 }

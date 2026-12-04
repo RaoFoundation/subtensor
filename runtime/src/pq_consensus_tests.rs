@@ -7,16 +7,19 @@
 
 //! End-to-end runtime integration tests covering:
 //! 1. One-validator-at-a-time mixed Aura swaps via `AdminUtils::swap_authorities` across classical
-//!    `Sr25519`, registrationless stateless fixed quantum, and registered rotating quantum keys.
+//!    `Sr25519`, stateless fixed quantum, and zero-registration auto-registering rotating quantum keys.
 //! 2. One-validator-at-a-time mixed GRANDPA swaps via `AdminUtils::schedule_grandpa_change`,
-//!    automatic `UnifiedGrandpaActive` latching, controller key generation advancement / rotation,
-//!    and unsigned equivocation verification + removal across all three classes.
+//!    automatic `UnifiedGrandpaActive` latching, zero-registration gen-0 voting + bootstrap generation
+//!    advancement (`gen 0 -> 1 -> 2`), and unsigned equivocation verification + removal across all classes.
 //! 3. Sudo working identically across ALL 10 Bittensor wallet types (classical `Sr25519`,
 //!    classical `Ed25519`, `RotatingSr25519 (1)`, `RotatingEd25519 (3)`, `RotatingMlDsa65 (4)`,
 //!    `FixedMlDsa65 (5)`, `RotatingFalcon512 (6)`, `FixedFalcon512 (7)`, `RotatingFalcon1024 (8)`,
 //!    `FixedFalcon1024 (9)`), plus 2-of-2 PQ-safe Multisig Sudo and PQ Proxy Sudo — including
 //!    non-lockout enforcement when `HashedAccountsEnabled == false`.
-//! 4. Restricted proxy filter denial for all `PqConsensus` calls.
+//! 4. Off-curve zero-registration auto-registration for ALL 5 rotating user and Sudo account
+//!    profiles (including Sudo non-lockout with `HashedAccountsEnabled == false` and rejection of
+//!    unregistered on-curve rotating accounts).
+//! 5. Restricted proxy filter denial for all `PqConsensus` calls.
 
 use super::*;
 use frame_support::{
@@ -36,9 +39,8 @@ use subtensor_pq_consensus::{
     PQ_AURA_ENGINE_ID, PQ_GRANDPA_ENGINE_ID, PqGrandpaConsensusLog, PqGrandpaEquivocationProof,
     PqGrandpaVote, PqGrandpaVoteKind, authority_set_entry_root, rejects_legacy_public_keys,
     signing::{
-        build_aura_pre_digest, derive_aura_registration, derive_descriptor,
-        derive_grandpa_registration, sign_aura_seal, sign_classical_ed25519_grandpa_vote,
-        sign_grandpa_vote, sign_pop,
+        build_aura_pre_digest, derive_descriptor, sign_aura_seal,
+        sign_classical_ed25519_grandpa_vote, sign_grandpa_vote, sign_pop,
     },
     verify_aura_seal_entry,
 };
@@ -92,7 +94,7 @@ enum TestWallet {
     },
     RotatingV1 {
         scheme: HashedV1Scheme,
-        tag: u8,
+        seed0: [u8; 32],
         account: AccountId,
     },
     MlDsa {
@@ -122,17 +124,12 @@ impl TestWallet {
         Self::ClassicalEd25519 { pair, account }
     }
 
-    fn v1_seed(tag: u8, generation: u64) -> [u8; 32] {
-        let mut s = [tag; 32];
-        s[..8].copy_from_slice(&generation.to_le_bytes());
-        s
-    }
-
     fn rotating_v1(scheme: HashedV1Scheme, tag: u8, sponsor_pair: &sr25519::Pair) -> Self {
         let sponsor = AccountId::from(sponsor_pair.public());
+        let seed0 = [tag; 32];
         let pk0 = match scheme {
-            HashedV1Scheme::Sr25519 => sr25519::Pair::from_seed(&Self::v1_seed(tag, 0)).public().0,
-            HashedV1Scheme::Ed25519 => ed25519::Pair::from_seed(&Self::v1_seed(tag, 0)).public().0,
+            HashedV1Scheme::Sr25519 => sr25519::Pair::from_seed(&seed0).public().0,
+            HashedV1Scheme::Ed25519 => ed25519::Pair::from_seed(&seed0).public().0,
         };
         let desc = HashedV1Descriptor {
             version: 1,
@@ -156,9 +153,84 @@ impl TestWallet {
         pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(prev);
         Self::RotatingV1 {
             scheme,
-            tag,
+            seed0,
             account,
         }
+    }
+
+    /// Derive a zero-registration rotating V1 wallet (`off_curve = true` for auto-registration,
+    /// `off_curve = false` for testing rejection of unregistered on-curve rotating accounts).
+    fn rotating_v1_unregistered(scheme: HashedV1Scheme, tag: u8, off_curve: bool) -> Self {
+        for attempt in 0u32..512 {
+            let mut seed0 = [tag; 32];
+            seed0[..4].copy_from_slice(&attempt.to_le_bytes());
+            let pk0 = match scheme {
+                HashedV1Scheme::Sr25519 => sr25519::Pair::from_seed(&seed0).public().0,
+                HashedV1Scheme::Ed25519 => ed25519::Pair::from_seed(&seed0).public().0,
+            };
+            let desc = HashedV1Descriptor {
+                version: 1,
+                scheme,
+                initial_commitment: subtensor_hashed::key_commitment(scheme, &pk0),
+            };
+            let raw = subtensor_hashed::account_id(&desc);
+            if mldsa::rejects_legacy_public_keys(&raw) == off_curve {
+                return Self::RotatingV1 {
+                    scheme,
+                    seed0,
+                    account: AccountId::new(raw),
+                };
+            }
+        }
+        panic!("could not find matching V1 rotating wallet");
+    }
+
+    /// Derive a zero-registration rotating ML-DSA-65 wallet (`off_curve = true` or `false`).
+    fn mldsa_rotating_unregistered(tag: u8, off_curve: bool) -> Self {
+        for attempt in 0u32..512 {
+            let mut seed0 = [tag; 32];
+            seed0[..4].copy_from_slice(&attempt.to_le_bytes());
+            let pk0 = mldsa::public_key_from_seed(&seed0).unwrap();
+            let descriptor = mldsa::Descriptor {
+                version: mldsa::VERSION,
+                algorithm: mldsa::ALGORITHM,
+                initial_commitment: mldsa::commitment(&pk0),
+            };
+            let raw = mldsa::account_id(&descriptor);
+            if mldsa::rejects_legacy_public_keys(&raw) == off_curve {
+                return Self::MlDsa {
+                    profile: mldsa::ALGORITHM,
+                    seed0,
+                    descriptor,
+                    account: AccountId::new(raw),
+                };
+            }
+        }
+        panic!("could not find matching rotating ML-DSA wallet");
+    }
+
+    /// Derive a zero-registration rotating Falcon wallet (`off_curve = true` or `false`).
+    fn falcon_rotating_unregistered(profile: u8, tag: u8, off_curve: bool) -> Self {
+        for attempt in 0u32..512 {
+            let mut seed0 = [tag; 32];
+            seed0[..4].copy_from_slice(&attempt.to_le_bytes());
+            let pk0 = falcon::public_key_from_seed(profile, &seed0).unwrap();
+            let descriptor = mldsa::Descriptor {
+                version: falcon::VERSION,
+                algorithm: profile,
+                initial_commitment: falcon::commitment(profile, &pk0).unwrap(),
+            };
+            let raw = mldsa::account_id(&descriptor);
+            if mldsa::rejects_legacy_public_keys(&raw) == off_curve {
+                return Self::Falcon {
+                    profile,
+                    seed0,
+                    descriptor,
+                    account: AccountId::new(raw),
+                };
+            }
+        }
+        panic!("could not find matching rotating Falcon wallet");
     }
 
     fn mldsa(profile: u8, tag: u8, sponsor: &AccountId) -> Self {
@@ -294,12 +366,11 @@ impl TestWallet {
                     .using_encoded(|payload| pair.sign(payload));
                 UncheckedExtrinsic::new_signed(call, acct.into(), Signature::Ed25519(sig), extra)
             }
-            Self::RotatingV1 { scheme, tag, .. } => {
+            Self::RotatingV1 { scheme, seed0, .. } => {
                 let generation = pallet_hashed_accounts::Accounts::<Runtime>::get(&acct)
-                    .unwrap()
-                    .generation;
-                let cur_seed = Self::v1_seed(*tag, generation);
-                let next_seed = Self::v1_seed(*tag, generation + 1);
+                    .map_or(0, |r| r.generation);
+                let cur_seed = Self::gen_seed(seed0, generation);
+                let next_seed = Self::gen_seed(seed0, generation + 1);
                 let (pk_cur, pk_next) = match scheme {
                     HashedV1Scheme::Sr25519 => (
                         sr25519::Pair::from_seed(&cur_seed).public().0,
@@ -449,17 +520,10 @@ fn one_by_one_mixed_aura_migration_via_admin_utils_swap_authorities() {
                 .try_into()
                 .unwrap(),
         ));
-        // Already-active authority ID cannot be retroactively registered.
-        let f1_reg = derive_aura_registration(&f1_seed, ConsensusKeyProfile::FixedMlDsa65).unwrap();
-        assert_noop!(
-            PqConsensus::register_consensus_key(RuntimeOrigin::signed(sponsor.clone()), f1_reg),
-            pallet_pq_consensus::Error::<Runtime>::AuthorityAlreadyActive
-        );
 
-        // Step 2: Register RotatingFalcon1024 and swap ONLY validator #2 via AdminUtils::swap_authorities!
+        // Step 2: Swap ONLY validator #2 -> RotatingFalcon1024 directly via AdminUtils::swap_authorities
+        // with ZERO prior registration! It auto-registers atomically on its first generation-0 block.
         let r2_seed = [12u8; 32];
-        let r2_reg =
-            derive_aura_registration(&r2_seed, ConsensusKeyProfile::RotatingFalcon1024).unwrap();
         let r2_id = derive_descriptor(
             &r2_seed,
             ConsensusRole::Aura,
@@ -468,10 +532,7 @@ fn one_by_one_mixed_aura_migration_via_admin_utils_swap_authorities() {
         .unwrap()
         .authority_id();
         assert!(rejects_legacy_public_keys(&r2_id));
-        assert_ok!(PqConsensus::register_consensus_key(
-            RuntimeOrigin::signed(sponsor.clone()),
-            r2_reg,
-        ));
+        assert!(pallet_pq_consensus::AuraRecords::<Runtime>::get(r2_id).is_none());
         assert_ok!(AdminUtils::swap_authorities(
             RuntimeOrigin::root(),
             vec![aura_id(f1_id), aura_id(r2_id), aura_id(c3)]
@@ -484,14 +545,11 @@ fn one_by_one_mixed_aura_migration_via_admin_utils_swap_authorities() {
         assert_eq!(entries.len(), 3);
         assert!(matches!(
             entries[0],
-            AuraAuthorityEntry::StatelessFixedPq { authority_id } if authority_id == f1_id
+            AuraAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == f1_id
         ));
         assert!(matches!(
-            &entries[1],
-            AuraAuthorityEntry::Registered(rec)
-                if rec.authority_id == r2_id
-                    && rec.descriptor.profile == ConsensusKeyProfile::RotatingFalcon1024
-                    && rec.generation == 0
+            entries[1],
+            AuraAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == r2_id
         ));
         assert!(matches!(
             entries[2],
@@ -514,7 +572,8 @@ fn one_by_one_mixed_aura_migration_via_admin_utils_swap_authorities() {
 
         // Block #2 -> Slot 3 (3 % 3 == 0 -> stateless FixedMlDsa65 F1).
         let pre3 =
-            build_aura_pre_digest(&f1_seed, ConsensusKeyProfile::FixedMlDsa65, 0, 3).unwrap();
+            build_aura_pre_digest(&f1_seed, ConsensusKeyProfile::FixedMlDsa65, 0, 3, true).unwrap();
+        assert!(pre3.initial_commitment.is_none());
         let digest3 = Digest {
             logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre3.encode())],
         };
@@ -556,9 +615,33 @@ fn one_by_one_mixed_aura_migration_via_admin_utils_swap_authorities() {
         );
         Timestamp::on_finalize(2);
 
-        // Block #3 -> Slot 4 (4 % 3 == 1 -> registered RotatingFalcon1024 R2; advances generation 0 -> 1!).
-        let pre4 =
-            build_aura_pre_digest(&r2_seed, ConsensusKeyProfile::RotatingFalcon1024, 0, 4).unwrap();
+        // Block #3 -> Slot 4 (4 % 3 == 1 -> zero-registration RotatingFalcon1024 R2;
+        // auto-registers AuraRecords[r2_id] and advances generation 0 -> 1 atomically!).
+        let pre4 = build_aura_pre_digest(
+            &r2_seed,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            0,
+            4,
+            true,
+        )
+        .unwrap();
+        assert!(pre4.initial_commitment.is_some());
+        let seal4 = sign_aura_seal(
+            &r2_seed,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            0,
+            &[0x44u8; 32],
+            4,
+            true,
+            &[0x04u8; 32],
+        )
+        .unwrap();
+        assert!(verify_aura_seal_entry(
+            &entries[1],
+            &[0x44u8; 32],
+            4,
+            &seal4
+        ));
         let digest4 = Digest {
             logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre4.encode())],
         };
@@ -602,6 +685,34 @@ fn one_by_one_mixed_aura_migration_via_admin_utils_swap_authorities() {
             Some(AccountId::new(c3))
         );
         Timestamp::on_finalize(4);
+
+        // Block #5 -> Slot 7 (7 % 3 == 1 -> R2 now Registered at generation 1 -> advances to generation 2!).
+        let pre7 = build_aura_pre_digest(
+            &r2_seed,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            1,
+            7,
+            false,
+        )
+        .unwrap();
+        assert!(pre7.initial_commitment.is_none());
+        let digest7 = Digest {
+            logs: vec![DigestItem::PreRuntime(PQ_AURA_ENGINE_ID, pre7.encode())],
+        };
+        System::initialize(&5, &H256::repeat_byte(4), &digest7);
+        Aura::on_initialize(5);
+        PqConsensus::on_initialize(5);
+        assert_ok!(Timestamp::set(
+            RuntimeOrigin::none(),
+            7u64.saturating_mul(SLOT_DURATION)
+        ));
+        assert_eq!(
+            pallet_pq_consensus::AuraRecords::<Runtime>::get(r2_id)
+                .unwrap()
+                .generation,
+            2
+        );
+        Timestamp::on_finalize(5);
     });
 }
 
@@ -674,11 +785,10 @@ fn one_by_one_mixed_grandpa_migration_controller_rotation_and_equivocations() {
             PqGrandpaConsensusLog::ScheduledChange { set_id, .. } if set_id == set_after_f1
         ));
 
-        // Step 2: Register RotatingMlDsa65 and swap ONLY validator #2 (keeping #3 classical Ed25519!).
+        // Step 2: Swap ONLY validator #2 -> RotatingMlDsa65 directly via AdminUtils::schedule_grandpa_change
+        // with ZERO prior registration (keeping #3 classical Ed25519!).
         System::initialize(&3, &H256::repeat_byte(2), &Digest::default());
         let r2_seed = [112u8; 32];
-        let r2_reg =
-            derive_grandpa_registration(&r2_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
         let r2_id = derive_descriptor(
             &r2_seed,
             ConsensusRole::Grandpa,
@@ -686,10 +796,7 @@ fn one_by_one_mixed_grandpa_migration_controller_rotation_and_equivocations() {
         )
         .unwrap()
         .authority_id();
-        assert_ok!(PqConsensus::register_consensus_key(
-            RuntimeOrigin::signed(sponsor.clone()),
-            r2_reg,
-        ));
+        assert!(pallet_pq_consensus::GrandpaRecords::<Runtime>::get(r2_id).is_none());
         assert_ok!(AdminUtils::schedule_grandpa_change(
             RuntimeOrigin::root(),
             vec![
@@ -708,11 +815,11 @@ fn one_by_one_mixed_grandpa_migration_controller_rotation_and_equivocations() {
         assert_eq!(mixed.len(), 3);
         assert!(matches!(
             mixed[0].0,
-            GrandpaAuthorityEntry::StatelessFixedPq { authority_id } if authority_id == f1_id
+            GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == f1_id
         ));
         assert!(matches!(
-            &mixed[1].0,
-            GrandpaAuthorityEntry::Registered(rec) if rec.authority_id == r2_id
+            mixed[1].0,
+            GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id } if authority_id == r2_id
         ));
         assert!(matches!(
             mixed[2].0,
@@ -720,7 +827,7 @@ fn one_by_one_mixed_grandpa_migration_controller_rotation_and_equivocations() {
         ));
 
         // Step 3: Bind a FixedFalcon1024 controller wallet to R2 and advance R2's GRANDPA key
-        // generation through full Executive::apply_extrinsic!
+        // generation 0 -> 1 via bootstrap_gen0_pop through full Executive::apply_extrinsic!
         System::initialize(&4, &H256::repeat_byte(3), &Digest::default());
         let r2_ctrl = TestWallet::falcon(falcon::FIXED_ALGORITHM_1024, 65, &sponsor);
         fund_account(&r2_ctrl.account());
@@ -729,6 +836,14 @@ fn one_by_one_mixed_grandpa_migration_controller_rotation_and_equivocations() {
             r2_id,
             r2_ctrl.account(),
         ));
+        let pop_gen0 = sign_pop(
+            &r2_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            &[8u8; 32],
+        )
+        .unwrap();
         let pop_gen1 = sign_pop(
             &r2_seed,
             ConsensusRole::Grandpa,
@@ -741,6 +856,7 @@ fn one_by_one_mixed_grandpa_migration_controller_rotation_and_equivocations() {
             pallet_pq_consensus::Call::advance_grandpa_key_generation {
                 authority_id: r2_id,
                 pop: pop_gen1,
+                bootstrap_gen0_pop: Some(pop_gen0),
             },
         );
         assert_ok!(Executive::apply_extrinsic(r2_ctrl.sign(adv_call)).unwrap());
@@ -1164,15 +1280,223 @@ fn sudo_works_identically_for_all_ten_bittensor_wallet_types_and_never_locks_out
 }
 
 #[test]
+fn zero_registration_off_curve_rotating_accounts_and_sudo_auto_register_on_first_tx() {
+    test_ext().execute_with(|| {
+        let recipient = AccountId::new([0xEEu8; 32]);
+        let expected_deposit =
+            pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get();
+
+        // 1. ALL 5 rotating account profiles auto-register atomically on their first normal tx
+        //    with ZERO prior `HashedAccounts::register` call!
+        let user_wallets = [
+            TestWallet::rotating_v1_unregistered(HashedV1Scheme::Sr25519, 151, true),
+            TestWallet::rotating_v1_unregistered(HashedV1Scheme::Ed25519, 152, true),
+            TestWallet::mldsa_rotating_unregistered(153, true),
+            TestWallet::falcon_rotating_unregistered(falcon::ALGORITHM_512, 154, true),
+            TestWallet::falcon_rotating_unregistered(falcon::ALGORITHM_1024, 155, true),
+        ];
+
+        for (idx, wallet) in user_wallets.iter().enumerate() {
+            let acct = wallet.account();
+            assert!(
+                rejects_legacy_public_keys(acct.as_ref()),
+                "{} must be off-curve",
+                wallet.label()
+            );
+            assert!(
+                !HashedAccounts::is_protected(&acct),
+                "{} must start unregistered",
+                wallet.label()
+            );
+            fund_account(&acct);
+
+            // First tx (generation 0): normal transfer -> auto-registers at generation 1!
+            let before = Balances::free_balance(&recipient);
+            let transfer_amount = TaoBalance::new(10_000_000_000);
+            let transfer = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: recipient.clone().into(),
+                value: transfer_amount,
+            });
+            assert_ok!(Executive::apply_extrinsic(wallet.sign(transfer.clone())).unwrap());
+            assert_eq!(Balances::free_balance(&recipient), before + transfer_amount);
+            assert!(
+                HashedAccounts::is_protected(&acct),
+                "{} must be registered after gen-0 tx",
+                wallet.label()
+            );
+            assert_eq!(
+                Balances::reserved_balance(&acct),
+                expected_deposit,
+                "{} must reserve registration deposit",
+                wallet.label()
+            );
+            assert_eq!(System::account_nonce(&acct), 1);
+            assert_eq!(
+                pallet_hashed_accounts::EvmAliases::<Runtime>::get(HashedAccounts::evm_alias(
+                    &acct
+                )),
+                Some(acct.clone())
+            );
+            match wallet {
+                TestWallet::RotatingV1 { .. } => {
+                    assert_eq!(
+                        pallet_hashed_accounts::Accounts::<Runtime>::get(&acct)
+                            .unwrap()
+                            .generation,
+                        1
+                    );
+                }
+                _ => {
+                    assert_eq!(
+                        pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&acct)
+                            .unwrap()
+                            .generation,
+                        1
+                    );
+                }
+            }
+
+            // Second tx (generation 1): uses normal registered rotating path -> generation 2!
+            let before2 = Balances::free_balance(&recipient);
+            assert_ok!(Executive::apply_extrinsic(wallet.sign(transfer)).unwrap());
+            assert_eq!(
+                Balances::free_balance(&recipient),
+                before2 + transfer_amount
+            );
+            assert_eq!(System::account_nonce(&acct), 2);
+            match wallet {
+                TestWallet::RotatingV1 { .. } => {
+                    assert_eq!(
+                        pallet_hashed_accounts::Accounts::<Runtime>::get(&acct)
+                            .unwrap()
+                            .generation,
+                        2
+                    );
+                }
+                _ => {
+                    assert_eq!(
+                        pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&acct)
+                            .unwrap()
+                            .generation,
+                        2
+                    );
+                }
+            }
+
+            // 2. Same rotating profile set directly as Sudo via 1-call `Sudo::set_key` with ZERO
+            //    `HashedAccounts::register`, even when `HashedAccountsEnabled == false`!
+            let sudo_tag = 170u8.saturating_add(idx as u8);
+            let sudo_wallet = match idx {
+                0 => TestWallet::rotating_v1_unregistered(HashedV1Scheme::Sr25519, sudo_tag, true),
+                1 => TestWallet::rotating_v1_unregistered(HashedV1Scheme::Ed25519, sudo_tag, true),
+                2 => TestWallet::mldsa_rotating_unregistered(sudo_tag, true),
+                3 => {
+                    TestWallet::falcon_rotating_unregistered(falcon::ALGORITHM_512, sudo_tag, true)
+                }
+                _ => {
+                    TestWallet::falcon_rotating_unregistered(falcon::ALGORITHM_1024, sudo_tag, true)
+                }
+            };
+            let sudo_acct = sudo_wallet.account();
+            assert!(!HashedAccounts::is_protected(&sudo_acct));
+            fund_account(&sudo_acct);
+            pallet_sudo::Key::<Runtime>::put(sudo_acct.clone());
+
+            // Disable HashedAccountsEnabled to prove zero-registration Sudo never bricks!
+            pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+            let target_aura_id = derive_descriptor(
+                &[sudo_tag; 32],
+                ConsensusRole::Aura,
+                ConsensusKeyProfile::RotatingMlDsa65,
+            )
+            .unwrap()
+            .authority_id();
+            let sudo_swap = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(RuntimeCall::AdminUtils(
+                    pallet_admin_utils::Call::swap_authorities {
+                        new_authorities: vec![aura_id(target_aura_id)].try_into().unwrap(),
+                    },
+                )),
+            });
+            assert_ok!(Executive::apply_extrinsic(sudo_wallet.sign(sudo_swap)).unwrap());
+            assert_eq!(
+                pallet_aura::Authorities::<Runtime>::get().as_slice(),
+                &[aura_id(target_aura_id)]
+            );
+            assert!(HashedAccounts::is_protected(&sudo_acct));
+            // Deposit waived for active Sudo override so Sudo can never lock out.
+            assert_eq!(Balances::reserved_balance(&sudo_acct), TaoBalance::new(0));
+
+            // Second Sudo call (generation 1) continues cleanly while disabled!
+            let sudo_reenable = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(RuntimeCall::AdminUtils(
+                    pallet_admin_utils::Call::sudo_set_hashed_accounts_enabled { enabled: true },
+                )),
+            });
+            assert_ok!(Executive::apply_extrinsic(sudo_wallet.sign(sudo_reenable)).unwrap());
+            assert!(pallet_admin_utils::HashedAccountsEnabled::<Runtime>::get());
+        }
+
+        // 3. Negative security check: unregistered ON-CURVE rotating accounts MUST remain rejected!
+        let on_curve_wallets = [
+            TestWallet::rotating_v1_unregistered(HashedV1Scheme::Sr25519, 201, false),
+            TestWallet::mldsa_rotating_unregistered(202, false),
+            TestWallet::falcon_rotating_unregistered(falcon::ALGORITHM_512, 203, false),
+        ];
+        for wallet in &on_curve_wallets {
+            let acct = wallet.account();
+            assert!(!rejects_legacy_public_keys(acct.as_ref()));
+            fund_account(&acct);
+            let transfer = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: recipient.clone().into(),
+                value: TaoBalance::new(1_000_000_000),
+            });
+            assert_eq!(
+                Executive::apply_extrinsic(wallet.sign(transfer)),
+                Err(
+                    sp_runtime::transaction_validity::TransactionValidityError::Invalid(
+                        sp_runtime::transaction_validity::InvalidTransaction::BadProof
+                    )
+                ),
+                "unregistered on-curve {} must be rejected",
+                wallet.label()
+            );
+            assert!(!HashedAccounts::is_protected(&acct));
+        }
+
+        // 4. Unfunded off-curve rotating accounts must be rejected before committing any state!
+        let unfunded_mldsa = TestWallet::mldsa_rotating_unregistered(204, true);
+        let unfunded_v1 = TestWallet::rotating_v1_unregistered(HashedV1Scheme::Sr25519, 205, true);
+        let transfer = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+            dest: recipient.clone().into(),
+            value: TaoBalance::new(1_000_000_000),
+        });
+        assert!(Executive::apply_extrinsic(unfunded_mldsa.sign(transfer.clone())).is_err());
+        assert!(!HashedAccounts::is_protected(&unfunded_mldsa.account()));
+        assert!(Executive::apply_extrinsic(unfunded_v1.sign(transfer)).is_err());
+        assert!(!HashedAccounts::is_protected(&unfunded_v1.account()));
+    });
+}
+
+#[test]
 fn restricted_proxy_filters_deny_all_pq_consensus_calls() {
-    let reg = derive_aura_registration(&[77u8; 32], ConsensusKeyProfile::RotatingMlDsa65).unwrap();
+    let pop = sign_pop(
+        &[77u8; 32],
+        ConsensusRole::Grandpa,
+        ConsensusKeyProfile::RotatingMlDsa65,
+        1,
+        &[0x11u8; 32],
+    )
+    .unwrap();
     let sample_calls = [
-        RuntimeCall::PqConsensus(pallet_pq_consensus::Call::register_consensus_key {
-            registration: reg,
-        }),
         RuntimeCall::PqConsensus(pallet_pq_consensus::Call::set_validator_controller {
             authority_id: [1u8; 32],
             controller: AccountId::new([2u8; 32]),
+        }),
+        RuntimeCall::PqConsensus(pallet_pq_consensus::Call::advance_grandpa_key_generation {
+            authority_id: [1u8; 32],
+            pop,
+            bootstrap_gen0_pop: None,
         }),
     ];
 

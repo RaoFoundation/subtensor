@@ -367,11 +367,15 @@ impl PqKeystore {
     }
 
     /// Build the [`PqAuraPreDigest`] for a locally owned Aura validator at `(generation, slot)`.
+    ///
+    /// Pass `include_initial_commitment = true` on the generation-0 first block of an unregistered
+    /// rotating Aura authority so Wasm `on_initialize` auto-registers its `AuthorityRecord`.
     pub fn build_aura_pre_digest(
         &self,
         authority_id: &AuthorityIdHash,
         generation: u64,
         slot: u64,
+        include_initial_commitment: bool,
     ) -> Result<PqAuraPreDigest, String> {
         let guard = self.entries.read();
         let entry = guard
@@ -384,13 +388,14 @@ impl PqKeystore {
             *authority_id,
             generation,
             slot,
+            include_initial_commitment,
         )
         .map_err(|e| e.to_string())
     }
 
     /// Sign a [`PqAuraSeal`] using fresh OS CSPRNG hedged randomness.
     ///
-    /// Pass `include_fixed_public_key = true` for unregistered stateless fixed quantum authorities
+    /// Pass `include_fixed_public_key = true` for unregistered off-curve authorities
     /// and `false` for pre-registered authorities.
     pub fn sign_aura_seal(
         &self,
@@ -422,8 +427,8 @@ impl PqKeystore {
 
     /// Sign a [`SignedPqGrandpaVote`] using fresh OS CSPRNG hedged randomness.
     ///
-    /// Pass `include_fixed_public_key = true` for unregistered stateless fixed quantum authorities
-    /// and `false` for registered authorities.
+    /// Pass `include_public_key = true` for unregistered off-curve authorities (stateless fixed PQ
+    /// and generation-0 rotating keys) and `false` for registered authorities.
     pub fn sign_grandpa_vote<H: codec::Encode, N: codec::Encode>(
         &self,
         authority_id: &AuthorityIdHash,
@@ -431,7 +436,7 @@ impl PqKeystore {
         vote: PqGrandpaVote<H, N>,
         round: RoundNumber,
         set_id: SetId,
-        include_fixed_public_key: bool,
+        include_public_key: bool,
     ) -> Result<SignedPqGrandpaVote<H, N>, String> {
         let guard = self.entries.read();
         let entry = guard
@@ -448,7 +453,7 @@ impl PqKeystore {
             vote,
             round,
             set_id,
-            include_fixed_public_key,
+            include_public_key,
             &randomness,
         )
         .map_err(|e| e.to_string())
@@ -1380,8 +1385,8 @@ mod tests {
     use sp_core::Pair as _;
     use sp_keystore::testing::MemoryKeystore;
     use subtensor_pq_consensus::{
-        AuraAuthorityEntry, AuthorityRecord, ConsensusKeyRegistration, key_commitment,
-        signing::{derive_descriptor, derive_grandpa_registration, sign_grandpa_vote},
+        AuraAuthorityEntry, AuthorityRecord, key_commitment,
+        signing::{derive_descriptor, sign_grandpa_vote},
         verify_aura_seal_entry, verify_grandpa_vote_entry, verify_pop,
     };
 
@@ -1411,24 +1416,23 @@ mod tests {
                 assert!(ks.has_key(ConsensusRole::Aura, &aura_id_bytes));
                 assert!(ks.has_key(ConsensusRole::Grandpa, &gp_id));
 
-                // Verify Aura seal (both registered and stateless fixed PQ) + GRANDPA vote round-trip.
+                // Verify Aura seal (zero-registration UnregisteredOffCurve AND Registered) + GRANDPA vote round-trip.
                 let pre = ks
-                    .build_aura_pre_digest(&aura_id_bytes, 0, (idx as u64) + 1)
+                    .build_aura_pre_digest(&aura_id_bytes, 0, (idx as u64) + 1, true)
                     .unwrap();
+                assert_eq!(pre.initial_commitment.is_some(), profile.is_rotating());
                 let pre_hash = [idx as u8; 32];
-                if profile.is_fixed_quantum() {
-                    let stateless_seal = ks
-                        .sign_aura_seal(&aura_id_bytes, 0, &pre_hash, pre.slot, true)
-                        .unwrap();
-                    assert!(verify_aura_seal_entry(
-                        &AuraAuthorityEntry::StatelessFixedPq {
-                            authority_id: *aura_id_bytes,
-                        },
-                        &pre_hash,
-                        pre.slot,
-                        &stateless_seal
-                    ));
-                }
+                let unreg_seal = ks
+                    .sign_aura_seal(&aura_id_bytes, 0, &pre_hash, pre.slot, true)
+                    .unwrap();
+                assert!(verify_aura_seal_entry(
+                    &AuraAuthorityEntry::UnregisteredOffCurve {
+                        authority_id: *aura_id_bytes,
+                    },
+                    &pre_hash,
+                    pre.slot,
+                    &unreg_seal
+                ));
                 let seal = ks
                     .sign_aura_seal(&aura_id_bytes, 0, &pre_hash, pre.slot, false)
                     .unwrap();
@@ -1484,18 +1488,15 @@ mod tests {
                     1,
                     &signed
                 ));
-                if profile.is_fixed_quantum() {
-                    let stateless_signed =
-                        ks.sign_grandpa_vote(&gp_id, 0, vote, 7, 1, true).unwrap();
-                    assert!(verify_grandpa_vote_entry(
-                        &GrandpaAuthorityEntry::StatelessFixedPq {
-                            authority_id: gp_id,
-                        },
-                        7,
-                        1,
-                        &stateless_signed
-                    ));
-                }
+                let unreg_signed = ks.sign_grandpa_vote(&gp_id, 0, vote, 7, 1, true).unwrap();
+                assert!(verify_grandpa_vote_entry(
+                    &GrandpaAuthorityEntry::UnregisteredOffCurve {
+                        authority_id: gp_id,
+                    },
+                    7,
+                    1,
+                    &unreg_signed
+                ));
             }
         }
 
@@ -1709,26 +1710,20 @@ mod tests {
         let has_json: serde_json::Value = serde_json::from_str(has_resp.as_result()).unwrap();
         assert_eq!(has_json.get("result"), Some(&serde_json::Value::Bool(true)));
 
-        // Verify a real SCALE-encoded single-fragment PQ warp-sync proof via RPC.
+        // Verify a real SCALE-encoded single-fragment PQ warp-sync proof via RPC (zero-registration!).
         let seed = [77u8; 32];
-        let reg = derive_grandpa_registration(&seed, ConsensusKeyProfile::FixedMlDsa65).unwrap();
-        let ConsensusKeyRegistration::Grandpa {
-            descriptor,
-            active_public_key,
-            next_commitment,
-        } = reg
-        else {
-            unreachable!();
-        };
-        let rec = AuthorityRecord {
-            authority_id: descriptor.authority_id(),
-            descriptor,
-            generation: 0,
-            current_commitment: descriptor.initial_commitment,
-            active_public_key: Some(active_public_key),
-            next_commitment,
-        };
-        let auths = vec![(GrandpaAuthorityEntry::Registered(rec), 1u64)];
+        let descriptor = derive_descriptor(
+            &seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::FixedMlDsa65,
+        )
+        .unwrap();
+        let auths = vec![(
+            GrandpaAuthorityEntry::UnregisteredOffCurve {
+                authority_id: descriptor.authority_id(),
+            },
+            1u64,
+        )];
         let hdr = Header::new(
             42,
             H256::zero(),
@@ -1748,7 +1743,7 @@ mod tests {
             },
             1,
             0,
-            false,
+            true,
             &[9u8; 32],
         )
         .unwrap();

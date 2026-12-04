@@ -219,6 +219,7 @@ REPO_ROOT = APP_DIR.parents[2]
 # chain error catalog) -> in-repo crate directory.
 PALLET_DIRS = {
     "HashedAccounts": "pallets/hashed-accounts",
+    "PqConsensus": "pallets/pq-consensus",
     "SubtensorModule": "pallets/subtensor",
     "AdminUtils": "pallets/admin-utils",
     "Commitments": "pallets/commitments",
@@ -287,15 +288,22 @@ def find_dispatchable(pallet_dir: str, call: str) -> dict | None:
                 continue
             # The attribute block above the fn; require call_index so plain
             # helpers with the same name never match. Intermediate lines may
-            # be multi-line attributes (e.g. a weight tuple), so only another
-            # function boundary invalidates the match.
+            # be multi-line attributes (e.g. a weight block containing `{ ... }`),
+            # so track attribute bracket depth and only break on a closing `}`
+            # at the enclosing function's indentation outside attributes.
+            fn_indent = len(line) - len(line.lstrip())
             start = None
-            for j in range(i - 1, max(0, i - 15) - 1, -1):
+            attr_depth = 0
+            for j in range(i - 1, max(0, i - 25) - 1, -1):
                 if "#[pallet::call_index" in lines[j]:
                     start = j
                     break
                 stripped = lines[j].strip()
-                if "pub fn " in stripped or stripped == "}":
+                attr_depth += stripped.count("]") - stripped.count("[")
+                line_indent = len(lines[j]) - len(lines[j].lstrip())
+                if attr_depth <= 0 and (
+                    "pub fn " in stripped or (stripped == "}" and line_indent <= fn_indent)
+                ):
                     break
             if start is None:
                 continue

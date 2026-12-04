@@ -544,8 +544,6 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "DuplicateAuthority": _C.INVALID_ARGUMENT,
     "InvalidDescriptor": _C.INVALID_ARGUMENT,
     "InvalidPublicKey": _C.INVALID_ARGUMENT,
-    "RotatingAuraMustNotDiscloseInitialKey": _C.INVALID_ARGUMENT,
-    "InvalidFixedProfileInput": _C.INVALID_ARGUMENT,
     "ZeroAuthorityWeight": _C.INVALID_ARGUMENT,
     "GrandpaChangePending": _C.ALREADY_EXISTS,
     "CounterOverflow": _C.INTERNAL,
@@ -555,7 +553,6 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidProofOfPossession": _C.INVALID_ARGUMENT,
     "DuplicateEquivocationReport": _C.ALREADY_EXISTS,
     "AuthorityAlreadyExists": _C.ALREADY_EXISTS,
-    "AuthorityAlreadyActive": _C.ALREADY_EXISTS,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

@@ -5,17 +5,17 @@
 //! - `pq-dev`: single stateless `FixedMlDsa65` validator (`//One`) placed directly in `Aura` and
 //!   `Grandpa` genesis with ZERO `PqConsensus` registrations.
 //! - `pq-rotating-dev`: single rotating quantum validator (`//One`, `RotatingFalcon1024` Aura +
-//!   `RotatingMlDsa65` GRANDPA) registered in `PqConsensus::GenesisConfig`.
-//! - `pq-local`: 3-validator heterogeneous mixed authority set demonstrating 1-by-1 coexistence:
-//!   `//Alice` (classical `Sr25519` + `Ed25519`), `//Bob` (stateless `FixedMlDsa65`, zero
-//!   registration), and `//Charlie` (registered `RotatingFalcon1024` + `RotatingMlDsa65`).
+//!   `RotatingMlDsa65` GRANDPA) placed directly in `Aura` and `Grandpa` genesis with ZERO
+//!   `PqConsensus` registrations (auto-registers on first block / first generation advance).
+//! - `pq-local`: 3-validator heterogeneous mixed authority set demonstrating 1-by-1 coexistence
+//!   with ZERO registrations for any validator:
+//!   `//Alice` (classical `Sr25519` + `Ed25519`), `//Bob` (stateless `FixedMlDsa65`), and
+//!   `//Charlie` (zero-registration `RotatingFalcon1024` + `RotatingMlDsa65`).
 
 use super::*;
 use subtensor_pq_consensus::{
-    ConsensusKeyProfile, ConsensusKeyRegistration, ConsensusRole,
-    signing::{
-        derive_aura_registration, derive_descriptor, derive_grandpa_registration, dev_master_seed,
-    },
+    ConsensusKeyProfile, ConsensusRole,
+    signing::{derive_descriptor, dev_master_seed},
 };
 
 fn pq_aura_id_from_seed(suri: &str, profile: ConsensusKeyProfile) -> AuraId {
@@ -78,7 +78,6 @@ fn build_pq_chain_spec(
     id: &str,
     aura_authorities: Vec<AuraId>,
     grandpa_authorities: Vec<(GrandpaId, u64)>,
-    registrations: Vec<ConsensusKeyRegistration>,
 ) -> Result<ChainSpec, String> {
     let wasm_binary = WASM_BINARY.ok_or_else(|| "Development wasm not available".to_string())?;
 
@@ -94,9 +93,6 @@ fn build_pq_chain_spec(
         },
         "grandpa": {
             "authorities": grandpa_authorities,
-        },
-        "pqConsensus": {
-            "registrations": registrations,
         },
         "sudo": {
             "key": Some(get_account_id_from_seed::<sr25519::Public>("Alice")),
@@ -126,18 +122,12 @@ pub fn pq_dev_config() -> Result<ChainSpec, String> {
         "pq_dev",
         vec![aura_id],
         vec![(grandpa_id, 1)],
-        Vec::new(),
     )
 }
 
-/// Single-validator dev chain using registered rotating quantum keys (`//One`: `RotatingFalcon1024`
-/// Aura + `RotatingMlDsa65` GRANDPA).
+/// Single-validator dev chain using zero-registration rotating quantum keys (`//One`:
+/// `RotatingFalcon1024` Aura + `RotatingMlDsa65` GRANDPA).
 pub fn pq_rotating_dev_config() -> Result<ChainSpec, String> {
-    let seed = dev_master_seed("//One");
-    let aura_reg = derive_aura_registration(&seed, ConsensusKeyProfile::RotatingFalcon1024)
-        .expect("dev rotating Aura registration");
-    let grandpa_reg = derive_grandpa_registration(&seed, ConsensusKeyProfile::RotatingMlDsa65)
-        .expect("dev rotating GRANDPA registration");
     let aura_id = pq_aura_id_from_seed("//One", ConsensusKeyProfile::RotatingFalcon1024);
     let grandpa_id = pq_grandpa_id_from_seed("//One", ConsensusKeyProfile::RotatingMlDsa65);
     build_pq_chain_spec(
@@ -145,27 +135,19 @@ pub fn pq_rotating_dev_config() -> Result<ChainSpec, String> {
         "pq_rotating_dev",
         vec![aura_id],
         vec![(grandpa_id, 1)],
-        vec![aura_reg, grandpa_reg],
     )
 }
 
-/// 3-validator heterogeneous mixed localnet:
-/// - `//Alice`: classical `Sr25519` Aura + classical `Ed25519` GRANDPA (zero PQ registration)
-/// - `//Bob`: stateless `FixedMlDsa65` Aura + stateless `FixedMlDsa65` GRANDPA (zero PQ registration)
-/// - `//Charlie`: registered `RotatingFalcon1024` Aura + registered `RotatingMlDsa65` GRANDPA
+/// 3-validator heterogeneous mixed localnet (zero registration for every validator):
+/// - `//Alice`: classical `Sr25519` Aura + classical `Ed25519` GRANDPA
+/// - `//Bob`: stateless `FixedMlDsa65` Aura + stateless `FixedMlDsa65` GRANDPA
+/// - `//Charlie`: zero-registration `RotatingFalcon1024` Aura + `RotatingMlDsa65` GRANDPA
 pub fn pq_local_config() -> Result<ChainSpec, String> {
     let (alice_aura, alice_grandpa) = authority_keys_from_seed("Alice");
 
     let bob_aura = pq_aura_id_from_seed("//Bob", ConsensusKeyProfile::FixedMlDsa65);
     let bob_grandpa = pq_grandpa_id_from_seed("//Bob", ConsensusKeyProfile::FixedMlDsa65);
 
-    let charlie_seed = dev_master_seed("//Charlie");
-    let charlie_aura_reg =
-        derive_aura_registration(&charlie_seed, ConsensusKeyProfile::RotatingFalcon1024)
-            .expect("Charlie rotating Aura registration");
-    let charlie_grandpa_reg =
-        derive_grandpa_registration(&charlie_seed, ConsensusKeyProfile::RotatingMlDsa65)
-            .expect("Charlie rotating GRANDPA registration");
     let charlie_aura = pq_aura_id_from_seed("//Charlie", ConsensusKeyProfile::RotatingFalcon1024);
     let charlie_grandpa =
         pq_grandpa_id_from_seed("//Charlie", ConsensusKeyProfile::RotatingMlDsa65);
@@ -175,6 +157,5 @@ pub fn pq_local_config() -> Result<ChainSpec, String> {
         "pq_local",
         vec![alice_aura, bob_aura, charlie_aura],
         vec![(alice_grandpa, 1), (bob_grandpa, 1), (charlie_grandpa, 1)],
-        vec![charlie_aura_reg, charlie_grandpa_reg],
     )
 }

@@ -25,7 +25,6 @@ BeaconConfigurationPayload = Any
 BoundedVec = Any
 CommitmentInfo = Any
 ConsensusDescriptor = Any
-ConsensusKeyRegistration = Any
 ConsensusMode = Any
 ConsensusRole = Any
 DerivedDescriptor = Any
@@ -2004,14 +2003,9 @@ class PqConsensus:
     """Call builders for the PqConsensus pallet."""
 
     @staticmethod
-    def advance_grandpa_key_generation(authority_id: 'Any', pop: 'ProofOfPossession') -> Call:
-        "Advance a rotating GRANDPA authority to its next committed key generation.  Callable by the authority's registered controller wallet (any Bittensor wallet type). Reveals `generation + 1`, verifies its Proof of Possession, commits `generation + 2`, and schedules an immediate `Grandpa` `set_id` increment (`delay = 0`)."
-        return Call('PqConsensus', 'advance_grandpa_key_generation', {'authority_id': authority_id, 'pop': pop})
-
-    @staticmethod
-    def register_consensus_key(registration: 'ConsensusKeyRegistration') -> Call:
-        'Register a rotating consensus key (or optionally pre-register a fixed quantum key) before swapping its 32-byte `authority_id` into `AdminUtils::swap_authorities` or `AdminUtils::schedule_grandpa_change`.  Callable by Root (no deposit) or any Signed account (reserves `RegistrationDeposit`, mirroring `HashedAccounts::register`). Fixed quantum keys do NOT require calling this extrinsic — their off-curve 32-byte IDs work statelessly out of the box.'
-        return Call('PqConsensus', 'register_consensus_key', {'registration': registration})
+    def advance_grandpa_key_generation(authority_id: 'Any', pop: 'ProofOfPossession', bootstrap_gen0_pop: 'Any') -> Call:
+        'Advance a rotating GRANDPA authority to its next committed key generation.  - When a [`ValidatorControllers`] entry is bound, callable only by that controller wallet (any Bittensor wallet type) or Root. - When no controller is bound, callable by Root or any signed account submitting valid cryptographic Proofs of Possession. - On the first rotation (`generation 0 -> 1`) of a zero-registration rotating GRANDPA authority, pass `bootstrap_gen0_pop: Some(gen0_pop)` proving possession of generation 0 (matching `authority_id`) and committing generation 1, alongside `pop` for generation 1 (committing generation 2). The `GrandpaRecords` entry is materialized automatically and `set_id` increments immediately (`delay = 0`). - On subsequent rotations (`generation k -> k + 1`), pass `bootstrap_gen0_pop: None`.'
+        return Call('PqConsensus', 'advance_grandpa_key_generation', {'authority_id': authority_id, 'pop': pop, 'bootstrap_gen0_pop': bootstrap_gen0_pop})
 
     @staticmethod
     def report_pq_grandpa_equivocation(proof: 'PqGrandpaEquivocationProof') -> Call:

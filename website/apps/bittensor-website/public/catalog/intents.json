@@ -4023,45 +4023,45 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3173,
-        "end_line": 3184,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3171-L3184",
+        "line": 3181,
+        "end_line": 3192,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3179-L3192",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_min",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3189,
-        "end_line": 3202,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3187-L3202",
+        "line": 3197,
+        "end_line": 3210,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3195-L3210",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_max",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3207,
-        "end_line": 3220,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3205-L3220",
+        "line": 3215,
+        "end_line": 3228,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3213-L3228",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3225,
-        "end_line": 3240,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3223-L3240",
+        "line": 3233,
+        "end_line": 3248,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3231-L3248",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3245,
-        "end_line": 3257,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3243-L3257",
+        "line": 3253,
+        "end_line": 3265,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3251-L3265",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5288,9 +5288,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_emission_whitelisted",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3077,
-        "end_line": 3098,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3074-L3098",
+        "line": 3085,
+        "end_line": 3106,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3074-L3106",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]

@@ -285,8 +285,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L277",
+          "line": 307,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L307",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -501,28 +501,28 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L279",
+          "line": 309,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L309",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
     },
-    "AuthorityAlreadyActive": {
-      "code": "already_exists",
-      "description": "Cannot register a consensus key whose 32-byte authority_id is already active in Aura.Authorities or Grandpa.Authorities. Register rotating keys before swapping them in.",
-      "docs_url": "/docs/errors/chain/AuthorityAlreadyActive",
-      "markdown_url": "/llms.mdx/docs/errors/chain/AuthorityAlreadyActive/content.md",
-      "pallets": [
-        "PqConsensus"
-      ]
-    },
     "AuthorityAlreadyExists": {
       "code": "already_exists",
-      "description": "A consensus key with this 32-byte authority_id is already registered in PqConsensus.AuraRecords or PqConsensus.GrandpaRecords. Generate a fresh key seed or different profile before registering or rotating.",
+      "description": "A consensus key with this 32-byte authority_id already exists in Aura.Authorities, Grandpa.Authorities, PqConsensus.AuraRecords, or PqConsensus.GrandpaRecords. Generate a fresh key seed or different profile.",
       "docs_url": "/docs/errors/chain/AuthorityAlreadyExists",
       "markdown_url": "/llms.mdx/docs/errors/chain/AuthorityAlreadyExists/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 291,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L291",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "AuthorizationListTooLarge": {
@@ -1684,6 +1684,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/CounterOverflow/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 277,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L277",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "CreateOriginNotAllowed": {
@@ -1885,8 +1894,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L283",
+          "line": 313,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L313",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1903,8 +1912,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L263",
+          "line": 293,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L293",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1921,8 +1930,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L259",
+          "line": 289,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L289",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1988,6 +1997,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/DuplicateAuthority/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 265,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L265",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "DuplicateChild": {
@@ -2024,6 +2042,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/DuplicateEquivocationReport/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 289,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L289",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "DuplicateOffenceReport": {
@@ -2204,6 +2231,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/EmptyAuthorities/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 263,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L263",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "Entered": {
@@ -2659,8 +2695,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L273",
+          "line": 303,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L303",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2690,6 +2726,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/GrandpaChangePending/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 275,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L275",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "HotKeyAccountNotExists": {
@@ -3225,8 +3270,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L281",
+          "line": 311,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L311",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3238,6 +3283,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidDescriptor/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 267,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L267",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "InvalidDifficulty": {
@@ -3266,6 +3320,15 @@
       "pallets": [
         "Grandpa",
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 287,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L287",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "InvalidFinalizationConfig": {
@@ -3284,15 +3347,6 @@
           "url": "/code/pallets/crowdloan/src/lib.rs#L287",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
-      ]
-    },
-    "InvalidFixedProfileInput": {
-      "code": "invalid_argument",
-      "description": "Fixed quantum profile registration requires an explicit generation-0 public key and must omit `next_commitment` rotation fields. Note that fixed quantum keys also work statelessly in Aura and GRANDPA without calling `register_consensus_key`.",
-      "docs_url": "/docs/errors/chain/InvalidFixedProfileInput",
-      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidFixedProfileInput/content.md",
-      "pallets": [
-        "PqConsensus"
       ]
     },
     "InvalidIdentity": {
@@ -3407,9 +3461,16 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L271",
+          "line": 301,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L301",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
+        },
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 271,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L271",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
         }
       ]
     },
@@ -3465,6 +3526,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidProofOfPossession/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 285,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L285",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "InvalidPublicKey": {
@@ -3474,6 +3544,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPublicKey/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 269,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L269",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "InvalidRecoveredPublicKey": {
@@ -3624,8 +3703,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L275",
+          "line": 305,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L305",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -4759,6 +4838,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/NotController/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 281,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L281",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "NotEnoughAlphaOutToRecycle": {
@@ -5045,8 +5133,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L265",
+          "line": 295,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L295",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5085,6 +5173,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/NotRotatingProfile/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 283,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L283",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "NotSubnetOwner": {
@@ -5602,8 +5699,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L285",
+          "line": 315,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L315",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5912,15 +6009,6 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L363",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
-      ]
-    },
-    "RotatingAuraMustNotDiscloseInitialKey": {
-      "code": "invalid_argument",
-      "description": "Rotating Aura authority registration must set `public_key = None` so generation-0 keys stay hidden until first block authoring. Pass only the descriptor commitment.",
-      "docs_url": "/docs/errors/chain/RotatingAuraMustNotDiscloseInitialKey",
-      "markdown_url": "/llms.mdx/docs/errors/chain/RotatingAuraMustNotDiscloseInitialKey/content.md",
-      "pallets": [
-        "PqConsensus"
       ]
     },
     "SafeDerivationFailed": {
@@ -7110,6 +7198,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/UnknownAuthority/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 279,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L279",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "UnlockAmountTooHigh": {
@@ -7178,8 +7275,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L261",
+          "line": 291,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L291",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7385,8 +7482,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L269",
+          "line": 299,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L299",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7403,8 +7500,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L267",
+          "line": 297,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L297",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7434,6 +7531,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/ZeroAuthorityWeight/content.md",
       "pallets": [
         "PqConsensus"
+      ],
+      "sources": [
+        {
+          "pallet": "PqConsensus",
+          "path": "pallets/pq-consensus/src/lib.rs",
+          "line": 273,
+          "url": "/code/pallets/pq-consensus/src/lib.rs#L273",
+          "raw_url": "/code/raw/pallets/pq-consensus/src/lib.rs"
+        }
       ]
     },
     "ZeroBalanceAfterWithdrawn": {

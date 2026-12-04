@@ -21,7 +21,6 @@ sp-runtime.workspace = true
 subtensor-pq-consensus = { path = "../../primitives/pq-consensus", default-features = false, features = ["verify"] }
 
 [dev-dependencies]
-pallet-balances = { workspace = true, features = ["std"] }
 subtensor-pq-consensus = { path = "../../primitives/pq-consensus", features = ["std", "signing", "verify"] }
 
 [features]
@@ -33,7 +32,6 @@ std = [
 	"frame-benchmarking?/std",
 	"frame-support/std",
 	"frame-system/std",
-	"pallet-balances/std",
 	"sp-consensus-slots/std",
 	"sp-core/std",
 	"sp-io/std",
@@ -45,12 +43,10 @@ runtime-benchmarks = [
 	"frame-benchmarking/runtime-benchmarks",
 	"frame-support/runtime-benchmarks",
 	"frame-system/runtime-benchmarks",
-	"pallet-balances/runtime-benchmarks",
 	"sp-runtime/runtime-benchmarks",
 ]
 try-runtime = [
 	"frame-support/try-runtime",
 	"frame-system/try-runtime",
-	"pallet-balances/try-runtime",
 	"sp-runtime/try-runtime",
 ]

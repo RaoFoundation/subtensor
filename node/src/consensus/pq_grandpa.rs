@@ -1974,7 +1974,7 @@ fn has_local_grandpa_key(
         GrandpaAuthorityEntry::ClassicalEd25519 { authority_id } => {
             classical_keystore.has_keys(&[(authority_id.to_vec(), sp_runtime::key_types::GRANDPA)])
         }
-        GrandpaAuthorityEntry::StatelessFixedPq { authority_id } => {
+        GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id } => {
             pq_keystore.has_key(ConsensusRole::Grandpa, authority_id)
         }
         GrandpaAuthorityEntry::Registered(rec) => {
@@ -2019,7 +2019,7 @@ fn sign_local_grandpa_vote(
                 signature,
             })
         }
-        GrandpaAuthorityEntry::StatelessFixedPq { authority_id } => {
+        GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id } => {
             pq_keystore.sign_grandpa_vote(authority_id, 0, vote, round, set_id, true)
         }
         GrandpaAuthorityEntry::Registered(rec) => pq_keystore.sign_grandpa_vote(
@@ -2973,9 +2973,10 @@ mod tests {
     use sp_keystore::testing::MemoryKeystore;
     use sp_runtime::Digest;
     use subtensor_pq_consensus::{
-        AuthorityRecord, ConsensusKeyProfile, ConsensusKeyRegistration, authority_set_entry_root,
+        AuthorityRecord, ConsensusKeyProfile, authority_set_entry_root, key_commitment,
         signing::{
-            derive_descriptor, derive_grandpa_registration, sign_grandpa_vote as raw_sign_vote,
+            derive_descriptor, derive_public_key_with_base, resolve_off_curve_identity,
+            sign_grandpa_vote as raw_sign_vote,
         },
         verify_grandpa_equivocation_entry,
     };
@@ -3006,14 +3007,15 @@ mod tests {
         profile: ConsensusKeyProfile,
         weight: u64,
     ) -> (GrandpaAuthorityEntry, AuthorityWeight) {
-        let reg = derive_grandpa_registration(seed, profile).unwrap();
-        let ConsensusKeyRegistration::Grandpa {
-            descriptor,
-            active_public_key,
-            next_commitment,
-        } = reg
-        else {
-            unreachable!();
+        let (base_index, descriptor, active_public_key) =
+            resolve_off_curve_identity(seed, ConsensusRole::Grandpa, profile).unwrap();
+        let next_commitment = if profile.is_rotating() {
+            let pk1 =
+                derive_public_key_with_base(seed, ConsensusRole::Grandpa, profile, base_index, 1)
+                    .unwrap();
+            Some(key_commitment(ConsensusRole::Grandpa, profile, pk1.as_slice()).unwrap())
+        } else {
+            None
         };
         let rec = AuthorityRecord {
             authority_id: descriptor.authority_id(),
@@ -3326,7 +3328,7 @@ mod tests {
         let mut tampered = proof;
         match &mut tampered.fragments[0].next_authorities.as_mut().unwrap()[0].0 {
             GrandpaAuthorityEntry::Registered(rec) => rec.current_commitment[0] ^= 0xff,
-            GrandpaAuthorityEntry::StatelessFixedPq { authority_id }
+            GrandpaAuthorityEntry::UnregisteredOffCurve { authority_id }
             | GrandpaAuthorityEntry::ClassicalEd25519 { authority_id } => authority_id[0] ^= 0xff,
         }
         assert!(verify_pq_warp_sync_proof(0, &set0, &tampered).is_err());
@@ -4275,7 +4277,7 @@ mod tests {
                 seed_v3,
             )
             .unwrap();
-        let _v4_id = pq_ks
+        let v4_id = pq_ks
             .insert_seed(
                 subtensor_pq_consensus::ConsensusRole::Grandpa,
                 ConsensusKeyProfile::RotatingMlDsa65,
@@ -4283,13 +4285,16 @@ mod tests {
             )
             .unwrap();
 
-        let v2_entry = GrandpaAuthorityEntry::StatelessFixedPq {
+        let v2_entry = GrandpaAuthorityEntry::UnregisteredOffCurve {
             authority_id: v2_id,
         };
-        let v3_entry = GrandpaAuthorityEntry::StatelessFixedPq {
+        let v3_entry = GrandpaAuthorityEntry::UnregisteredOffCurve {
             authority_id: v3_id,
         };
-        let (v4_entry, _) = make_record(&seed_v4, ConsensusKeyProfile::RotatingMlDsa65, 1);
+        // Zero-registration RotatingMlDsa65 voting at generation 0!
+        let v4_entry = GrandpaAuthorityEntry::UnregisteredOffCurve {
+            authority_id: v4_id,
+        };
 
         let mixed_set = vec![
             (v1_entry.clone(), 1u64),
@@ -4302,7 +4307,7 @@ mod tests {
             assert!(has_local_grandpa_key(entry, &pq_ks, &classical_ks));
         }
 
-        // Next set (set_id = 2): pure PQ set (Stateless FixedFalcon1024 + Registered RotatingFalcon1024).
+        // Next set (set_id = 2): pure PQ set (Unregistered FixedFalcon1024 + Unregistered RotatingFalcon1024).
         let seed_s2_a = [0xB1u8; 32];
         let seed_s2_b = [0xB2u8; 32];
         let s2_a_id = pq_ks
@@ -4312,7 +4317,7 @@ mod tests {
                 seed_s2_a,
             )
             .unwrap();
-        let _s2_b_id = pq_ks
+        let s2_b_id = pq_ks
             .insert_seed(
                 subtensor_pq_consensus::ConsensusRole::Grandpa,
                 ConsensusKeyProfile::RotatingFalcon1024,
@@ -4321,12 +4326,17 @@ mod tests {
             .unwrap();
         let set2 = vec![
             (
-                GrandpaAuthorityEntry::StatelessFixedPq {
+                GrandpaAuthorityEntry::UnregisteredOffCurve {
                     authority_id: s2_a_id,
                 },
                 1u64,
             ),
-            make_record(&seed_s2_b, ConsensusKeyProfile::RotatingFalcon1024, 1),
+            (
+                GrandpaAuthorityEntry::UnregisteredOffCurve {
+                    authority_id: s2_b_id,
+                },
+                1u64,
+            ),
         ];
         let set2_digest_list: Vec<_> = set2.iter().map(|(e, w)| (e.authority_id(), *w)).collect();
         let set2_root = authority_set_entry_root(&set2);
