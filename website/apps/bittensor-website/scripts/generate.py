@@ -287,17 +287,15 @@ def find_dispatchable(pallet_dir: str, call: str) -> dict | None:
                 continue
             # The attribute block above the fn; require call_index so plain
             # helpers with the same name never match. Intermediate lines may
-            # be multi-line attributes (e.g. a weight tuple or block), so only
-            # another function boundary invalidates the match.
-            indent = len(line) - len(line.lstrip())
+            # be multi-line attributes (e.g. a weight tuple), so only another
+            # function boundary invalidates the match.
             start = None
             for j in range(i - 1, max(0, i - 15) - 1, -1):
                 if "#[pallet::call_index" in lines[j]:
                     start = j
                     break
                 stripped = lines[j].strip()
-                closes_fn = stripped == "}" and len(lines[j]) - len(lines[j].lstrip()) <= indent
-                if "pub fn " in stripped or closes_fn:
+                if "pub fn " in stripped:
                     break
             if start is None:
                 continue
