@@ -5,7 +5,7 @@ description: "Normative specification of the longs of the lending pallet: the li
 
 # Longs (team TAO raise): spec
 
-Status: design decided by Jacob on 2026-12-02 UTC. This is a companion to `SPEC-v2.3.md` (shorts). Longs ship in the same runtime upgrade as shorts (scope change of 2026-12-02 12:58 UTC). Each side has its own sudo switch, and both switches start off. Longs change one thing in v2.3: neither side has a top-up (design change of 2026-12-02 14:14 UTC). The cover of a long counts alpha: the dump cover of section 4 (decision 19). The dissolution settlement of both sides is one call in one block (decision 20). The decisions of 2026-12-03 UTC (decisions 24 to 34 of section 18) are applied in the text.
+Status: design decided by Jacob on 2026-12-02 UTC. This is a companion to `SPEC-v2.3.md` (shorts). Longs ship in the same runtime upgrade as shorts (scope change of 2026-12-02 12:58 UTC). Each side has its own sudo switch, and both switches start off. Longs change one thing in v2.3: neither side has a top-up (design change of 2026-12-02 14:14 UTC). The cover of a long counts alpha: the dump cover of section 4 (decision 19). The dissolution settlement of both sides is one call in one block (decision 20). The decisions of 2026-12-03 UTC (decisions 24 to 34 of section 18) are applied in the text. Decision 35 (2026-12-04 UTC) keeps the choices that it names as they are coded.
 
 All times are in blocks (12 s each, 7,200 a day). All amounts are in rao (1 TAO = 10^9 rao). "Sudo" means a root-origin call.
 
@@ -436,7 +436,7 @@ Each of these is checked in try-state and in tests.
 
 Not included: forced close or liquidation, partial close, increase, top-up of either side, withdrawal of `A` mid-life, a TAO interest balance, interest credited to the pool or to any account, interest burned as alpha, valuing collateral at spot, a sale-value cover multiple for longs, valuing collateral at the lower of the spot price and the moving price, valuing collateral behind the collateral already locked, paying collateral at the moving price at deregistration, a batched or resumable deregistration settlement, interest at the deregistration settlement, unpaid or carried interest of a long, interest taken from the holder's free balance, a swap fee on the trades the chain makes for lending, emission or short-mint terms in the dump cover, a rate tightening delay, a recheck of open longs when another long opens, putting the lift back at today's price (no burning or creating alpha on close), scaling the long or short rate with cap fill, minting TAO, a new price average, mint floors, mint gates, a deposit, a minimum pool size, an EMA or other extra threshold, and any other change to v2.3 shorts.
 
-## 18. Decisions (Jacob, 2026-12-02 and 2026-12-03 UTC)
+## 18. Decisions (Jacob, 2026-12-02 to 2026-12-04 UTC)
 
 1. **Purpose.** A long is a team raising TAO from its own pool without lowering the price. Anyone may open.
 2. **Mechanism.** Lift `L` TAO and matching alpha out of the pool; the holder receives `L`; price is unchanged and the pool is thinner.
@@ -482,9 +482,19 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 33. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the default stays 20,000 (200%). The other bounds are unchanged (sections 7 and 14).
 34. **Staker yield (2026-12-03).** `y = 2 × root_proportion`, a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate is unchanged: `min(max(apr, y + m), cap)` (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state.
 
+35. **Choices kept as coded (2026-12-04).** Decisions 23 to 34 and section 19 list choices that Jacob had not stated. Jacob reviewed them and decided on 2026-12-04 UTC to keep each of the choices below as it is coded. No code changed with this decision.
+    * **Collateral that would sell for zero** (decision 25; sections 6, 7 and 8). If the collateral of a long would sell for zero at a check-up or at a close, all of it goes into the pool.
+    * **An expired long defaults** (decision 29; section 9; open point 9). The expiry queue defaults an expired long. The chain never takes `L` from the holder's free balance.
+    * **The dump cover** (decision 27; section 4; open point 1). `X` counts only the current alpha issuance of the subnet. It has no term for future emission and no term for the alpha that shorts mint.
+    * **The interest headroom** (decision 28; section 4; open point 4). `h` has no swap-fee term.
+    * **The expiry queue** (decision 30; section 9). Of a short and a long opened in the same block, the short is taken first.
+    * **The deregistration share** (decision 23; section 10; open points 10, 27 and 28). `LongLiftTotal` is read once, before any long is settled. Each long is paid at most what the pot still holds, in the order the call reads the longs. A long whose share is below its debt gets nothing and keeps the lifted TAO.
+    * **The deregistration settlement** (decision 20; section 10; open point 14). It has no hard weight limit. It stays one call, and its measured weight is charged in full.
+    * The decisions of the same day on shorts are in `SPEC-v2.3.md`, updates 27 and 28.
+
 ## 19. Open points for Jacob
 
-These are the places the decisions left a gap. Each line is the simplest choice, already written into the sections above.
+These are the places the decisions left a gap. Each line is the simplest choice, already written into the sections above. Decision 35 (2026-12-04) settles the points that it names: points 1, 4, 9, 10, 14, 27 and 28. The other points are still the simplest choice, not a decision.
 
 1. **What `X` counts (decisions 19 and 27).** `X` is the issuance, the chain's own count: `SubnetAlphaIn + SubnetAlphaOut` and the alpha in the swap's reservoir. `SubnetProtocolAlpha` is checked: it is already inside `SubnetAlphaOut`, because the protocol buys its alpha out of the pool. It is not added again.
 2. **`max_short_share` in `X`.** Removed by decision 27: `X` has no room for the alpha that shorts mint.

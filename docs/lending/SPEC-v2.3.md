@@ -5,7 +5,7 @@ description: "Normative specification of the shorts-only lending pallet: prices,
 
 # Synthetic-mint shorts: spec v2.3
 
-Status: design decided by Jacob on 2026-12-01, with the updates of 2026-12-02 and 2026-12-03 UTC (section 17) applied in the text. This spec stands alone. It replaces every earlier lending spec (v2.0 to v2.2) for the rewrite from `main`. It covers shorts only. Longs were removed from this spec on 2026-12-01; they are specified in `SPEC-longs.md` (2026-12-02 UTC) and ship in the same runtime upgrade behind their own sudo switch.
+Status: design decided by Jacob on 2026-12-01, with the updates of 2026-12-02 to 2026-12-04 UTC (section 17) applied in the text. This spec stands alone. It replaces every earlier lending spec (v2.0 to v2.2) for the rewrite from `main`. It covers shorts only. Longs were removed from this spec on 2026-12-01; they are specified in `SPEC-longs.md` (2026-12-02 UTC) and ship in the same runtime upgrade behind their own sudo switch.
 
 All times are in blocks (12 s each, 7,200 a day). All amounts are in rao (1 TAO = 10^9 rao). "Sudo" means a root-origin call.
 
@@ -198,13 +198,15 @@ A short defaults only at a scheduled charge that leaves `C = 0` with interest st
 
 1. `P` buys alpha back from the pool, up to `q`, and the bought alpha is **burned**. The buy is a trade of the chain: it pays no swap fee (update 19).
    * Alpha issuance and `SyntheticOutstanding` fall by the alpha bought, `b`.
-   * If `P` can buy all of `q`, the chain buys exactly `q` and refunds the leftover TAO to the holder (decided by Jacob: a short in the green gets its proceeds back).
-   * If `P` cannot buy all of `q`, it buys as much as it can, in one buy.
-   * **If the buy fails, all of `P` is sent into the subnet's pool** (`SubnetTAO`) in the same block, with no alpha out. Nothing is bought, and **nothing is refunded to the holder** (update 17).
-   * TAO that a buy of less than `q` did not spend also goes into the pool. The holder gets a refund only when all of `q` was bought.
+   * If `P` can buy all of `q`, the chain buys exactly `q`. **The leftover TAO goes into the subnet's pool** (it is credited to `SubnetTAO`), with no alpha out. It is not refunded to the holder (update 28).
+   * If `P` cannot buy all of `q`, it buys as much as it can, in one buy. TAO that this buy did not spend also goes into the pool.
+   * **If the buy fails, all of `P` is sent into the subnet's pool** (`SubnetTAO`) in the same block, with no alpha out. Nothing is bought (update 17).
+   * **A default refunds nothing to the holder**, in every case. All of what custody holds ends in the pool: spent on the buy-back or put in with no alpha out.
 2. The remainder `q − b` moves from `SyntheticOutstanding` to `ResidualAlpha`. It stays counted in issuance and is never burned.
 3. The unpaid interest is forgiven.
 4. The position, its schedule and its expiry entry are removed, and `ShortProceedsTotal` falls by `P`.
+
+This rule is for the default only. A close by the holder (section 6) and the chain's close at an expiry or at a retry (section 9) still refund what is left of `P + C` to the holder. A holder whose short is in profit should close it before its collateral runs out.
 
 Event: `ShortDefaulted { who, netuid, alpha_bought, tao_spent, tao_to_pool, residual_alpha }`. `tao_to_pool` is the TAO that went into the pool with no alpha out. Defaults and these trades can be front-run. That is accepted: MEV shield covers it and defaults are rare.
 
@@ -374,12 +376,12 @@ Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-bl
 
 ## 16. Decisions on the writing-time gaps (Jacob, 2026-12-02 UTC)
 
-1. **Default when `P` buys more than `q`:** buy exactly `q`, burn it, refund the leftover TAO to the holder.
+1. **Default when `P` buys more than `q`:** buy exactly `q`, burn it, refund the leftover TAO to the holder. Replaced on 2026-12-04 by update 28: the leftover TAO goes into the pool.
 2. **Expiry slippage:** no slippage bound. Holders who want one close themselves before expiry.
 3. **Work budgets:** sudo-settable, each clamped to a benchmarked hard maximum.
 4. **`IsShortingEnabled` at launch:** false. Sudo switches it on.
 
-## 17. Updates (Jacob, 2026-12-02 and 2026-12-03 UTC)
+## 17. Updates (Jacob, 2026-12-02 to 2026-12-04 UTC)
 
 These updates are applied in the sections above.
 
@@ -408,7 +410,7 @@ These updates are applied in the sections above.
     * When the buy fails, the TAO goes into the pool's reserve with no alpha out. It is not burned and not kept in custody.
     * `InterestCharged` now reports `tao` and `alpha_burned` in place of `burned`.
 17. **Default (2026-12-03).** A short defaults only at a scheduled charge that leaves `C = 0` with interest due. `P` buys back as much of `q` as it can, the bought alpha is burned, and the rest of `q` becomes residual. If the buy-back trade fails, the locked TAO is sent into the subnet's pool at once, the alpha that was not bought becomes residual, and nothing is refunded to the holder. The path that refunded custody to the holder on a failed buy is removed (section 8). Jacob did not state these parts; each is the simplest choice:
-    * The rule of section 16, point 1 stays: when `P` buys all of `q`, the leftover TAO goes back to the holder.
+    * The rule of section 16, point 1 stays: when `P` buys all of `q`, the leftover TAO goes back to the holder. Replaced by update 28.
     * TAO that a buy of less than `q` could not spend goes into the pool too, with no refund.
     * `ShortDefaulted` has a new field, `tao_to_pool`.
 18. **The approximation of the interest across rate levels stays as it is (2026-12-03)** (section 7, "How accrual is computed").
@@ -426,3 +428,22 @@ These updates are applied in the sections above.
     * The older `announce_coldkey_swap` hides the new coldkey behind a hash. It cannot be refused at the request, and is refused when it is carried out.
 25. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks`, the event `LendingParamsScheduled` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the default stays 20,000 (200%). The other bounds are unchanged (sections 7 and 12).
 26. **Staker yield (2026-12-03).** `y = 2 × root_proportion`, a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate is unchanged: `min(max(apr, y + m), cap)` (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state.
+27. **Choices kept as coded (2026-12-04).** Updates 12 to 26 list choices that Jacob had not stated. Jacob reviewed them and decided on 2026-12-04 UTC to keep each of the choices below as it is coded. No code changed with this update.
+    * **An interest buy that cannot be spent** (update 16; section 7). When the pool does not take the interest buy, the TAO goes into the pool's reserve with no alpha out.
+    * **A default that buys a part of `q`** (update 17; section 8). TAO that the buy-back could not spend goes into the pool, with no refund.
+    * **The overdue short** (update 12; section 9). Every rule stays as coded:
+        * the retries run at the short's scheduled charges, on its own grid, within `max_charges_per_block`;
+        * the interest up to the block of the failed expiry is charged at the short's own rate, and the rate cap applies from the next block;
+        * a failed expiry never defaults the short by itself;
+        * a close that fails for any reason makes the short overdue;
+        * the short stays overdue until it ends, also if sudo raises the duration, and the holder can still close it;
+        * with the launch settings the first retry is in the expiry block;
+        * the stored field `overdue`, the event `ShortOverdue` and `ShortExpired` without `residual_alpha`, with no migration;
+        * the work budgets are not changed: a failed expiry counts as one expiry, and a retry is part of its scheduled charge.
+    * **The expiry queue** (update 21; section 9). Of a short and a long opened in the same block, the short is taken first.
+    * **The deregistration settlement** (updates 9 and 11; section 10). It has no hard weight limit. It stays one call, and its measured weight is charged in full.
+    * The decisions of the same day on longs are in `SPEC-longs.md`, decision 35.
+28. **A default refunds nothing (2026-12-04).** Decided by Jacob on 2026-12-04 UTC. On a default of a short, when `P` buys back all of `q` with TAO to spare, the leftover TAO goes into the pool: it is credited to the subnet's pool TAO (`SubnetTAO`). It is not refunded to the holder. This replaces section 16, point 1 and the first choice listed under update 17 (section 8).
+    * It applies to the default path only: a scheduled charge that leaves `C = 0` with interest still due.
+    * A close by the holder and the chain's close at an expiry or at a retry are not changed: they still refund the rest of `P + C` to the holder.
+    * `ShortDefaulted.tao_to_pool` reports the leftover. The event has no new field.
