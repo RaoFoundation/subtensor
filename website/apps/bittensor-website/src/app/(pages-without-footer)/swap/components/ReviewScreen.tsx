@@ -13,7 +13,10 @@ export type ReviewData = {
   gasEstimate: string;
   eta: string;
   quoteAgeSeconds: number;
+  /** Exact destination that will be encoded in the signed order. */
   recipient: string;
+  /** Short label for the destination kind, e.g. "Bittensor account" or "Your wallet". */
+  recipientKind: string;
   route: string;
   contracts: {portal: string; vault: string};
 };
@@ -27,6 +30,7 @@ export function buildReview(args: {
   receiveDigits: number;
   route: string;
   recipient: string;
+  recipientKind: string;
   quoteAgeSeconds: number;
   config: RailsConfig;
 }): ReviewData {
@@ -42,12 +46,22 @@ export function buildReview(args: {
     eta: `About ${Math.round(TYPICAL_ETA_SECONDS.min / 60)}–${Math.round(TYPICAL_ETA_SECONDS.max / 60)} minutes through ${args.config.signers.threshold}-of-${args.config.signers.count} signers`,
     quoteAgeSeconds: args.quoteAgeSeconds,
     recipient: args.recipient,
+    recipientKind: args.recipientKind,
     route: args.route,
     contracts: {
       portal: args.config.contracts?.portal ?? '—',
       vault: args.config.contracts?.vault ?? '—',
     },
   };
+}
+
+function formatRecipient(value: string): string {
+  if (value.length <= 20) return value;
+  // SS58 starts with a digit; keep more of the start for recognition.
+  if (/^[1-9A-HJ-NP-Za-km-z]{40,}$/.test(value)) {
+    return `${value.slice(0, 10)}…${value.slice(-8)}`;
+  }
+  return `${value.slice(0, 8)}…${value.slice(-6)}`;
 }
 
 export function ReviewScreen({
@@ -98,10 +112,14 @@ export function ReviewScreen({
           <span className={styles.value}>{review.route}</span>
         </p>
         <p className={styles.row}>
-          <span className={styles.label}>Recipient</span>
+          <span className={styles.label}>{review.recipientKind}</span>
           <span className={styles.value} title={review.recipient}>
-            {review.recipient.slice(0, 8)}…{review.recipient.slice(-6)}
+            {formatRecipient(review.recipient)}
           </span>
+        </p>
+        <p className={styles.note}>
+          Full destination:{' '}
+          <code className={styles.fullAddress}>{review.recipient}</code>
         </p>
         <p className={styles.row}>
           <span className={styles.label}>Quote</span>

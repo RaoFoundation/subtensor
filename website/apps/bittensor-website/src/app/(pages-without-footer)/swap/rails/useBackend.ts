@@ -1,8 +1,11 @@
 'use client';
 
 /**
- * Chooses mock or live backend from the URL (`?backend=mock|live`) and build config.
- * Mock is the default for local exploration.
+ * Chooses mock or live backend from the URL and build config.
+ *
+ * The real-USDC pilot is never enabled by a bare `?backend=live` on an unconfigured
+ * mainnet build. Pilot writes require an explicit deployment opt-in:
+ * `NEXT_PUBLIC_RAILS_ENV=test|local` (or `NEXT_PUBLIC_RAILS_PILOT=1` for local checks).
  */
 
 import {useEffect, useMemo, useState} from 'react';
@@ -27,8 +30,17 @@ export type SwapBackend = {
   scenarioId: MockScenarioId;
   setScenario: (id: MockScenarioId) => void;
   setBackend: (kind: BackendKind) => void;
+  /** True only when this build opted into the unofficial pilot / local rig. */
+  pilotEnabled: boolean;
   scenarios: typeof MOCK_SCENARIOS;
 };
+
+/** Deployment must opt in before the page can write to the real-USDC pilot. */
+export function pilotWritesEnabled(config: RailsConfig = railsConfig): boolean {
+  if (config.mode === 'test' || config.mode === 'local') return true;
+  if (process.env.NEXT_PUBLIC_RAILS_PILOT === '1') return true;
+  return false;
+}
 
 function readBackendParam(): BackendKind | null {
   if (typeof window === 'undefined') return null;
@@ -46,7 +58,14 @@ function writeParam(key: string, value: string | null) {
 }
 
 export function useSwapBackend(): SwapBackend {
-  const buildDefault: BackendKind = railsConfig.mode === 'mock' ? 'mock' : 'live';
+  const pilotEnabled = pilotWritesEnabled(railsConfig);
+  const buildDefault: BackendKind =
+    railsConfig.mode === 'mock' || !pilotEnabled
+      ? 'mock'
+      : railsConfig.mode === 'test' || railsConfig.mode === 'local'
+        ? 'live'
+        : 'mock';
+
   const [kind, setKind] = useState<BackendKind>(buildDefault);
   const [scenarioId, setScenarioId] = useState<MockScenarioId>('happy-alpha');
   const [ready, setReady] = useState(false);
@@ -54,17 +73,25 @@ export function useSwapBackend(): SwapBackend {
   useEffect(() => {
     const fromUrl = readBackendParam();
     const scenario = scenarioFromSearch(window.location.search);
-    if (fromUrl) setKind(fromUrl);
+    if (fromUrl === 'mock') setKind('mock');
+    else if (fromUrl === 'live' && pilotEnabled) setKind('live');
+    else if (fromUrl === 'live' && !pilotEnabled) {
+      // Ignore live opt-in attempts on unconfigured mainnet builds.
+      setKind('mock');
+      writeParam('backend', 'mock');
+    }
     setScenarioId(scenario);
     setReady(true);
-  }, []);
+  }, [pilotEnabled]);
 
   const config = useMemo<RailsConfig>(() => {
     if (kind === 'mock') return mockConfig;
-    // Live: prefer build-time test/local config, else the hardcoded pilot.
+    if (!pilotEnabled) return mockConfig;
     if (railsConfig.mode === 'test' || railsConfig.mode === 'local') return railsConfig;
-    return pilotConfig;
-  }, [kind]);
+    // Local opt-in via NEXT_PUBLIC_RAILS_PILOT=1 uses the baked pilot addresses.
+    if (process.env.NEXT_PUBLIC_RAILS_PILOT === '1') return pilotConfig;
+    return mockConfig;
+  }, [kind, pilotEnabled]);
 
   const mock = useMemo(() => {
     if (kind !== 'mock') return null;
@@ -74,11 +101,10 @@ export function useSwapBackend(): SwapBackend {
   }, [kind, config, scenarioId]);
 
   const rails = useMemo(() => {
-    if (kind === 'mock') return null;
+    if (kind === 'mock' || !pilotEnabled) return null;
     return openRails(config);
-  }, [kind, config]);
+  }, [kind, config, pilotEnabled]);
 
-  // Force a re-render when mock state changes.
   const [, bump] = useState(0);
   useEffect(() => {
     if (!mock) return;
@@ -93,12 +119,12 @@ export function useSwapBackend(): SwapBackend {
   };
 
   const setBackend = (next: BackendKind) => {
+    if (next === 'live' && !pilotEnabled) return;
     setKind(next);
     writeParam('backend', next);
     if (next === 'mock') writeParam('scenario', scenarioId);
   };
 
-  // Avoid SSR mismatch: until mounted, report build default.
   if (!ready && typeof window === 'undefined') {
     return {
       kind: buildDefault,
@@ -108,6 +134,7 @@ export function useSwapBackend(): SwapBackend {
       scenarioId: 'happy-alpha',
       setScenario: () => undefined,
       setBackend: () => undefined,
+      pilotEnabled,
       scenarios: MOCK_SCENARIOS,
     };
   }
@@ -120,6 +147,7 @@ export function useSwapBackend(): SwapBackend {
     scenarioId,
     setScenario,
     setBackend,
+    pilotEnabled,
     scenarios: MOCK_SCENARIOS,
   };
 }

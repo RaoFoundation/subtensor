@@ -645,6 +645,15 @@
   text-underline-offset: 2px;
 }
 
+.fullAddress {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+}
+
 .trustToggle {
   appearance: none;
   width: 100%;

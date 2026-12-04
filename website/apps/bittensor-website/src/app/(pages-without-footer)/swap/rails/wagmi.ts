@@ -72,7 +72,7 @@ export function createWagmiConfig(config: RailsConfig) {
     chains: [chain],
     transports: {
       [chain.id]: spokeTransport(config),
-    },
+    } as Record<number, Transport>,
     ssr: true,
   });
 }

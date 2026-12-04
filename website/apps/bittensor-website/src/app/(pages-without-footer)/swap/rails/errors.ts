@@ -66,6 +66,15 @@ export function toAppError(cause: unknown, fallbackAction: ErrorAction | null = 
       code,
     };
   }
+  if (code === 'SESSION_CHANGED' || /wallet (account|network) changed/i.test(message)) {
+    return {
+      title: 'Wallet changed',
+      detail: 'Your account or network changed while you were reviewing. Check the order and confirm again.',
+      action: {label: 'Review again', kind: 'retry'},
+      supportId: supportId('session'),
+      code,
+    };
+  }
   if (
     code === 'INSUFFICIENT_USDC' ||
     /insufficient.*(usdc|balance|funds(?! for gas))/i.test(message)

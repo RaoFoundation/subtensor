@@ -12,12 +12,15 @@ export function ScenarioPanel({
   scenarios,
   onScenario,
   onBackend,
+  pilotEnabled,
 }: {
   kind: BackendKind;
   scenarioId: MockScenarioId;
   scenarios: readonly MockScenario[];
   onScenario: (id: MockScenarioId) => void;
   onBackend: (kind: BackendKind) => void;
+  /** Hide Live pilot unless this deployment opted into the unofficial pilot. */
+  pilotEnabled: boolean;
 }) {
   // Start collapsed on narrow viewports so Connect is not covered.
   const [open, setOpen] = useState(false);
@@ -48,13 +51,15 @@ export function ScenarioPanel({
             >
               Mock
             </button>
-            <button
-              type='button'
-              className={clsx(styles.chip, kind === 'live' && styles.chipOn)}
-              onClick={() => onBackend('live')}
-            >
-              Live pilot
-            </button>
+            {pilotEnabled && (
+              <button
+                type='button'
+                className={clsx(styles.chip, kind === 'live' && styles.chipOn)}
+                onClick={() => onBackend('live')}
+              >
+                Live pilot
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -86,10 +91,16 @@ export function ScenarioPanel({
           </p>
         </div>
       )}
-      {open && kind === 'live' && (
+      {open && kind === 'live' && pilotEnabled && (
         <p className={styles.scenarioHint}>
           Live pilot on Base. Real USDC. Caps: $100 escrow, $20 / message, $50 / hour.
           Switch back to Mock to explore without funds.
+        </p>
+      )}
+      {open && !pilotEnabled && (
+        <p className={styles.scenarioHint}>
+          Live pilot is off for this build. Set <code>NEXT_PUBLIC_RAILS_ENV=test</code> (or{' '}
+          <code>NEXT_PUBLIC_RAILS_PILOT=1</code>) to opt in.
         </p>
       )}
     </aside>

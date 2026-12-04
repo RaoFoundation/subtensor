@@ -22,6 +22,7 @@ import {
   creditsOf,
   deposit,
   loadHolding,
+  findAnswer,
   loadTokens,
   orderStatus,
   sell,
@@ -50,7 +51,7 @@ import {
   ZERO,
 } from './rails/units';
 import {useSwapBackend} from './rails/useBackend';
-import {useLiveSigner} from './rails/useLiveSigner';
+import {assertSignerSession, useLiveSigner} from './rails/useLiveSigner';
 import {SwapProviders} from './Providers';
 import styles from './page.module.css';
 
@@ -87,7 +88,17 @@ export default function SwapPage() {
 }
 
 function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) {
-  const {kind, config, mock, rails, scenarioId, setScenario, setBackend, scenarios} = backend;
+  const {
+    kind,
+    config,
+    mock,
+    rails,
+    scenarioId,
+    setScenario,
+    setBackend,
+    pilotEnabled,
+    scenarios,
+  } = backend;
   const live = useLiveSigner();
 
   const account =
@@ -316,34 +327,132 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
     return () => clearInterval(timer);
   }, [kind, mock]);
 
+  const liveTrackingKey =
+    kind === 'live' && activeOrder && activeOrder.finishedAt === null && account
+      ? `${activeOrder.nonce}:${activeOrder.block}:${activeOrder.stays ?? ''}`
+      : null;
+
   useEffect(() => {
-    if (kind !== 'live' || !rails || !activeOrder || activeOrder.status !== 'pending' || !account) {
-      return;
-    }
+    if (!liveTrackingKey || !rails || !activeOrder || !account) return;
     const nonce = BigInt(activeOrder.nonce);
+    const fromBlock = activeOrder.block;
+    const stays = activeOrder.stays;
     let cancelled = false;
     const poll = async () => {
       try {
         const current = await orderStatus(rails, nonce);
         if (cancelled) return;
-        setActiveOrder((prev) =>
-          prev && prev.nonce === activeOrder.nonce
-            ? {
-                ...prev,
-                status: current.status,
-                amountOut: current.amountOut,
-                amountOutRaw: current.amountOut.toString(),
-              }
-            : prev,
-        );
-        if (current.status !== 'pending') {
-          updateOrder(account, activeOrder.nonce, {
-            status: current.status,
-            amountOut: current.amountOut.toString(),
-            finishedAt: Date.now(),
-          });
-          void refresh();
+
+        // Hub is still working: keep the middle steps active.
+        if (current.status === 'pending') {
+          setActiveOrder((prev) =>
+            prev && prev.nonce === String(nonce)
+              ? {
+                  ...prev,
+                  status: 'pending',
+                  steps: {
+                    ...prev.steps,
+                    confirmations: 'done',
+                    messageId: 'done',
+                    signerQuorum: 'active',
+                    hubSettlement: 'waiting',
+                  },
+                  proofs: {
+                    ...prev.proofs,
+                    signerQuorum: {
+                      collected: Math.min(
+                        prev.proofs.signerQuorum?.collected ?? 0,
+                        config.signers.threshold,
+                      ),
+                      threshold: config.signers.threshold,
+                      stuck: false,
+                    },
+                  },
+                }
+              : prev,
+          );
+          return;
         }
+
+        // Hub settled or refunded — still wait for Base delivery unless the asset stays
+        // on Bittensor (credits / tUSD) and this is not a refund.
+        const awaitsBase = current.status === 'refunded' || !stays;
+        const answer = awaitsBase ? await findAnswer(rails, nonce, fromBlock) : null;
+        if (cancelled) return;
+        if (awaitsBase && !answer) {
+          setActiveOrder((prev) =>
+            prev && prev.nonce === String(nonce)
+              ? {
+                  ...prev,
+                  status: current.status,
+                  amountOut: current.amountOut,
+                  amountOutRaw: current.amountOut.toString(),
+                  steps: {
+                    ...prev.steps,
+                    confirmations: 'done',
+                    messageId: 'done',
+                    signerQuorum: 'done',
+                    hubSettlement: current.status === 'refunded' ? 'failed' : 'done',
+                    returnMessage: 'active',
+                    payoutTx: 'waiting',
+                  },
+                  proofs: {
+                    ...prev.proofs,
+                    hubSettlement: {
+                      status: current.status,
+                      detail:
+                        current.status === 'refunded'
+                          ? 'Hub refunded — waiting for Base'
+                          : 'Settled on hub — waiting for Base payout',
+                    },
+                  },
+                }
+              : prev,
+          );
+          return;
+        }
+
+        const finishedAt = Date.now();
+        const explorer = config.spoke.explorer;
+        setActiveOrder((prev) => {
+          if (!prev || prev.nonce !== String(nonce)) return prev;
+          return {
+            ...prev,
+            status: current.status,
+            amountOut: current.amountOut,
+            amountOutRaw: current.amountOut.toString(),
+            finishedAt,
+            steps: {
+              ...prev.steps,
+              confirmations: 'done',
+              messageId: 'done',
+              signerQuorum: 'done',
+              hubSettlement: current.status === 'refunded' ? 'failed' : 'done',
+              returnMessage: 'done',
+              payoutTx: awaitsBase ? 'done' : 'skipped',
+            },
+            proofs: {
+              ...prev.proofs,
+              hubSettlement: {
+                status: current.status,
+                detail: current.status === 'refunded' ? 'Refunded' : 'Settled',
+              },
+              payoutTx: answer
+                ? {
+                    hash: answer.hash,
+                    url: explorer ? `${explorer}/tx/${answer.hash}` : null,
+                    label: answer.refund ? 'Refund on Base' : 'Payout on Base',
+                  }
+                : prev.proofs.payoutTx,
+            },
+          };
+        });
+        updateOrder(account, String(nonce), {
+          status: current.status,
+          amountOut: current.amountOut.toString(),
+          finishedAt,
+        });
+        void refresh();
       } catch {
         // Keep polling.
       }
@@ -354,7 +463,15 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
       cancelled = true;
       clearInterval(timer);
     };
-  }, [kind, rails, activeOrder, account, refresh]);
+    // Track by nonce/block/stays only — step updates must not restart the poller.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveTrackingKey, rails, account, refresh, config.spoke.explorer, config.signers.threshold]);
+
+  // Invalidate an open review if the live wallet session changes.
+  useEffect(() => {
+    if (kind !== 'live' || screen !== 'review') return;
+    if (!live.sessionReady) setScreen('form');
+  }, [kind, screen, live.sessionReady, live.session?.account, live.session?.chainId]);
 
   const available = effectiveSide === 'buy' ? stable : holding ? holding.balance : null;
   const exceeds = trade !== null && available !== null && trade.amountWallet > available;
@@ -376,6 +493,16 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
     if (!connected) {
       setAppError(
         toAppError(Object.assign(new Error('Connect a wallet first.'), {code: 'NO_WALLET'})),
+      );
+      return;
+    }
+    if (kind === 'live' && !live.sessionReady) {
+      setAppError(
+        toAppError(
+          Object.assign(new Error('Wallet account changed. Review the order again.'), {
+            code: 'SESSION_CHANGED',
+          }),
+        ),
       );
       return;
     }
@@ -429,28 +556,40 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         return;
       }
 
-      if (kind === 'live' && rails && live.signer && account) {
+      if (kind === 'live' && rails && live.signer && live.session && account) {
+        if (!live.sessionReady) {
+          throw Object.assign(new Error('Wallet account changed. Review the order again.'), {
+            code: 'SESSION_CHANGED',
+          });
+        }
+        const session = live.session;
         let sent;
         if (trade.source.kind === 'stable') {
           setBusy('Approve in your wallet');
+          await assertSignerSession(live.signer, session);
           await approve(rails, live.signer, trade.amountWallet);
           setBusy('Confirm in your wallet');
+          await assertSignerSession(live.signer, session);
+          // Rebuild destination from the bound session account for wallet-paid targets.
+          const target = retargetForSession(trade.target, session.account);
           sent = await deposit(
             rails,
             live.signer,
             trade.amountWallet,
-            trade.target,
+            target,
             minOut,
             ORDER_TTL_SECONDS,
           );
         } else if (token) {
           setBusy('Confirm in your wallet');
+          await assertSignerSession(live.signer, session);
+          const target = retargetForSession(trade.target, session.account);
           sent = await sell(
             rails,
             live.signer,
             token,
             trade.amountWallet,
-            trade.target,
+            target,
             minOut,
             ORDER_TTL_SECONDS,
           );
@@ -510,8 +649,12 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
     }
   };
 
+  const reviewedDestination = trade
+    ? destinationForReview(trade.target, tusdAddress)
+    : null;
+
   const review =
-    trade && quote.state === 'ready'
+    trade && quote.state === 'ready' && reviewedDestination
       ? buildReview({
           payAmount: formatAmount(
             trade.amountWallet,
@@ -523,7 +666,8 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
           receiveUnit: trade.receiveUnit,
           receiveDigits: trade.receiveDigits,
           route: trade.route,
-          recipient: account ?? 'Connect to set recipient',
+          recipient: reviewedDestination.full,
+          recipientKind: reviewedDestination.kind,
           quoteAgeSeconds: quoteAge,
           config,
         })
@@ -804,6 +948,7 @@ function SwapPageInner({backend}: {backend: ReturnType<typeof useSwapBackend>}) 
         scenarios={scenarios}
         onScenario={setScenario}
         onBackend={setBackend}
+        pilotEnabled={pilotEnabled}
       />
     </div>
   );
@@ -915,17 +1060,66 @@ function storedToMockRecord(order: StoredOrder, config: RailsConfig): MockOrderR
 }
 
 function settledSteps(stays: string | null, status: StoredOrder['status']): Record<PipelineStep, StepState> {
-  const done: StepState = status === 'pending' ? 'waiting' : 'done';
-  const failed: StepState = status === 'rejected' ? 'failed' : done;
+  // History without a Base payout proof only claims hub settlement — not Base delivery.
+  const hubDone: StepState =
+    status === 'pending' ? 'waiting' : status === 'rejected' || status === 'skipped' ? 'failed' : 'done';
+  const awaitsBase = status === 'refunded' || (status === 'settled' && !stays);
   return {
-    baseTx: done,
-    confirmations: done,
-    messageId: done,
-    signerQuorum: done,
-    hubSettlement: failed,
-    returnMessage: done,
-    payoutTx: stays ? 'skipped' : done,
+    baseTx: status === 'pending' ? 'waiting' : 'done',
+    confirmations: status === 'pending' ? 'waiting' : 'done',
+    messageId: status === 'pending' ? 'waiting' : 'done',
+    signerQuorum: status === 'pending' ? 'waiting' : 'done',
+    hubSettlement: hubDone,
+    returnMessage: awaitsBase ? 'waiting' : stays && status === 'settled' ? 'done' : 'waiting',
+    payoutTx: stays && status === 'settled' ? 'skipped' : 'waiting',
   };
+}
+
+/** Exact destination shown on the review screen (native format). */
+function destinationForReview(
+  target: Target,
+  tusdSs58: string,
+): {full: string; kind: string} {
+  switch (target.kind) {
+    case 'tusd':
+      return {
+        full: tusdSs58.trim() || target.account,
+        kind: 'Bittensor account',
+      };
+    case 'credits':
+      return {full: target.beneficiary, kind: 'Credits beneficiary (your wallet)'};
+    case 'stable':
+      return {full: target.to, kind: 'USDC recipient'};
+    case 'tao':
+      return {full: target.to, kind: 'Token recipient'};
+    case 'alpha':
+      return {full: target.to, kind: 'Token recipient'};
+    case 'basket':
+      return {full: target.to, kind: 'Token recipient'};
+    default: {
+      const unknown: never = target;
+      return unknown;
+    }
+  }
+}
+
+/** Rebind wallet destinations to the signer session that will pay. */
+function retargetForSession(target: Target, account: string): Target {
+  switch (target.kind) {
+    case 'tusd':
+      return target; // destination is a Bittensor account, not the EVM payer
+    case 'credits':
+      return {...target, beneficiary: account};
+    case 'stable':
+    case 'tao':
+    case 'alpha':
+    case 'basket':
+      return {...target, to: account};
+    default: {
+      const unknown: never = target;
+      return unknown;
+    }
+  }
 }
 
 function ModeFields(props: {
