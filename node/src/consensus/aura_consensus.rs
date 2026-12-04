@@ -151,13 +151,15 @@ impl ConsensusMechanism for AuraConsensus {
                   task_manager: &TaskManager,
                   telemetry: Option<TelemetryHandle>,
                   grandpa_block_import: GrandpaBlockImport,
-                  transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>| {
+                  transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>,
+                  warp_history: crate::consensus::pq_grandpa::SharedWarpSyncHistory| {
                 let expected_babe_config = get_expected_babe_configuration(&*client)?;
                 let conditional_block_import = HybridBlockImport::new(
                     client.clone(),
                     grandpa_block_import.clone(),
                     expected_babe_config.clone(),
                     skip_history_backfill,
+                    warp_history.clone(),
                 );
 
                 let slot_duration = sc_consensus_aura::slot_duration(&*client)?;
@@ -179,9 +181,10 @@ impl ConsensusMechanism for AuraConsensus {
                 // 3. Verify per-slot mixed classical and PQ/rotating Aura blocks and PQ GRANDPA
                 //    justifications seamlessly without restarting.
                 let pq_grandpa_justification_import =
-                    crate::consensus::pq_grandpa::PqGrandpaBlockImport::<_, _, FullBackend>::new(
+                    crate::consensus::pq_grandpa::PqGrandpaBlockImport::<_, _, FullBackend>::new_with_warp_history(
                         grandpa_block_import,
                         client.clone(),
+                        warp_history,
                     );
                 let import_queue = super::hybrid_import_queue::import_queue(
                     crate::consensus::hybrid_import_queue::HybridImportQueueParams {

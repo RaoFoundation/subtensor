@@ -50,9 +50,9 @@ use subtensor_pq_consensus::{
     ConsensusRole, GrandpaAuthorityEntry, PQ_AURA_ENGINE_ID, PQ_GRANDPA_ENGINE_ID, PqAuraPreDigest,
     PqGrandpaConsensusLog, PqGrandpaEquivocationProof, ProofOfPossession, RegistrationDescriptor,
     RoundNumber, SetId, authority_set_entry_root, descriptor_account_id,
-    descriptor_initial_commitment, descriptor_is_valid, descriptor_profile, is_valid_commitment,
-    key_commitment, registration_descriptor_from_parts, rejects_legacy_public_keys,
-    verify_grandpa_equivocation_entry, verify_pop,
+    descriptor_initial_commitment, descriptor_is_off_curve, descriptor_is_valid,
+    descriptor_profile, is_valid_commitment, key_commitment, registration_descriptor_from_parts,
+    rejects_legacy_public_keys, verify_grandpa_equivocation_entry, verify_pop,
 };
 
 #[cfg(feature = "runtime-benchmarks")]
@@ -648,6 +648,10 @@ pub mod pallet {
                     .iter()
                     .any(|(id, _)| *id == authority_id);
             ensure!(known, Error::<T>::UnknownAuthority);
+            ensure!(
+                controller.encode() != authority_id.as_slice(),
+                Error::<T>::InvalidDescriptor
+            );
             ValidatorControllers::<T>::insert(authority_id, controller.clone());
             Self::deposit_event(Event::ValidatorControllerSet {
                 authority_id,
@@ -837,7 +841,7 @@ pub mod pallet {
             ensure!(who == controller, Error::<T>::NotController);
 
             ensure!(
-                descriptor_is_valid(&new_descriptor),
+                descriptor_is_valid(&new_descriptor) && descriptor_is_off_curve(&new_descriptor),
                 Error::<T>::InvalidDescriptor
             );
             let profile =
@@ -846,6 +850,11 @@ pub mod pallet {
             ensure!(
                 new_id != old_authority_id,
                 Error::<T>::AuthorityAlreadyExists
+            );
+            ensure!(
+                who.encode() != new_id.as_slice()
+                    && T::HashedAccountBridge::registered_descriptor(&new_id).is_none(),
+                Error::<T>::InvalidDescriptor
             );
 
             ensure!(
@@ -867,7 +876,12 @@ pub mod pallet {
                 ConsensusRole::Aura => {
                     let mut list = T::AuraBridge::authorities();
                     ensure!(
-                        !list.contains(&new_id) && !AuraRecords::<T>::contains_key(new_id),
+                        !list.contains(&new_id)
+                            && !AuraRecords::<T>::contains_key(new_id)
+                            && !GrandpaRecords::<T>::contains_key(new_id)
+                            && !T::GrandpaBridge::authorities()
+                                .iter()
+                                .any(|(id, _)| *id == new_id),
                         Error::<T>::AuthorityAlreadyExists
                     );
                     let pos = list
@@ -917,7 +931,9 @@ pub mod pallet {
                     let mut list = T::GrandpaBridge::authorities();
                     ensure!(
                         !list.iter().any(|(id, _)| *id == new_id)
-                            && !GrandpaRecords::<T>::contains_key(new_id),
+                            && !GrandpaRecords::<T>::contains_key(new_id)
+                            && !AuraRecords::<T>::contains_key(new_id)
+                            && !T::AuraBridge::authorities().contains(&new_id),
                         Error::<T>::AuthorityAlreadyExists
                     );
                     let pos = list

@@ -4,7 +4,7 @@ use crate::consensus::pq_aura::{
     PqAuraVerifier, ensure_classical_aura_slot_allowed, is_classical_aura_digest,
     is_pq_aura_digest, verify_pq_aura_block_import,
 };
-use crate::consensus::pq_grandpa::PqGrandpaBlockImport;
+use crate::consensus::pq_grandpa::{PqGrandpaBlockImport, SharedWarpSyncHistory};
 use crate::service::GrandpaBlockImport;
 use fc_consensus::FrontierBlockImport;
 use node_subtensor_runtime::opaque::Block;
@@ -84,8 +84,13 @@ impl HybridBlockImport {
         grandpa_block_import: GrandpaBlockImport,
         babe_config: BabeConfiguration,
         skip_history_backfill: bool,
+        warp_history: SharedWarpSyncHistory,
     ) -> Self {
-        let pq_grandpa_import = PqGrandpaBlockImport::new(grandpa_block_import, client.clone());
+        let pq_grandpa_import = PqGrandpaBlockImport::new_with_warp_history(
+            grandpa_block_import,
+            client.clone(),
+            warp_history,
+        );
         let inner_aura = ConditionalEVMBlockImport::new(
             pq_grandpa_import.clone(),
             FrontierBlockImport::new(pq_grandpa_import.clone(), client.clone()),

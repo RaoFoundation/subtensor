@@ -8,10 +8,12 @@ use crate::consensus::pq_aura::{
     PqAuraAuthoringParams, PqGatedClassicalKeystore, run_pq_aura_authoring,
 };
 use crate::consensus::pq_grandpa::{
-    PqGatedGrandpaClient, PqGrandpaVoterParams, is_pq_grandpa_active_at,
+    PqGatedGrandpaClient, PqGrandpaVoterParams, SharedWarpSyncHistory, is_pq_grandpa_active_at,
     pq_grandpa_peers_set_config, run_pq_grandpa_voter,
 };
-use crate::pq_keystore::{self, PQ_KEYSTORE_DIR_NAME, PqKeystore, UnifiedRpcKeystore};
+use crate::pq_keystore::{
+    self, AuthoritySafetyChecker, PQ_KEYSTORE_DIR_NAME, PqKeystore, UnifiedRpcKeystore,
+};
 use futures::{FutureExt, StreamExt as _, channel::mpsc};
 use node_subtensor_runtime::{RuntimeApi, TransactionConverter, opaque::Block};
 use sc_chain_spec::ChainType;
@@ -75,6 +77,7 @@ fn warp_sync_provider(
     backend: Arc<FullBackend>,
     authority_set: sc_consensus_grandpa::SharedAuthoritySet<H256, NumberFor<Block>>,
     trusted_checkpoint: Option<sc_consensus_grandpa::AuthoritySetHardFork<Block>>,
+    warp_history: SharedWarpSyncHistory,
 ) -> WarpSyncConfig<Block> {
     let warp_sync_config = grandpa_warp_sync::config(genesis_hash, chain_type);
     log::warn!("{}", warp_sync_config.log_message());
@@ -85,15 +88,20 @@ fn warp_sync_provider(
         warp_sync_config.into_hard_forks(trusted_checkpoint),
     );
     let provider: Arc<dyn WarpSyncProvider<Block>> = match initial_set_id {
-        Some(initial_set_id) => {
-            Arc::new(crate::consensus::pq_grandpa::UnifiedWarpSyncProvider::new(
+        Some(initial_set_id) => Arc::new(
+            crate::consensus::pq_grandpa::UnifiedWarpSyncProvider::new_with_history(
                 grandpa_warp_sync::InitialSetIdProvider::new(inner, initial_set_id),
                 client,
-            ))
-        }
-        None => Arc::new(crate::consensus::pq_grandpa::UnifiedWarpSyncProvider::new(
-            inner, client,
-        )),
+                warp_history,
+            ),
+        ),
+        None => Arc::new(
+            crate::consensus::pq_grandpa::UnifiedWarpSyncProvider::new_with_history(
+                inner,
+                client,
+                warp_history,
+            ),
+        ),
     };
 
     WarpSyncConfig::WithProvider(provider)
@@ -109,6 +117,7 @@ pub type BIQ<'a> = Box<
             Option<TelemetryHandle>,
             GrandpaBlockImport,
             Arc<TransactionPoolHandle<Block, FullClient>>,
+            SharedWarpSyncHistory,
         ) -> Result<(BasicQueue<Block>, BoxBlockImport<Block>), sc_service::Error>
         + 'a,
 >;
@@ -131,6 +140,7 @@ pub fn new_partial(
             GrandpaLinkHalf,
             FrontierBackend,
             Arc<dyn StorageOverride<Block>>,
+            SharedWarpSyncHistory,
         ),
     >,
     ServiceError,
@@ -247,6 +257,7 @@ pub fn new_partial(
         .build(),
     );
 
+    let warp_history = SharedWarpSyncHistory::new();
     let (import_queue, block_import) = build_import_queue(
         client.clone(),
         backend.clone(),
@@ -256,6 +267,7 @@ pub fn new_partial(
         telemetry.as_ref().map(|x| x.handle()),
         grandpa_block_import,
         transaction_pool.clone(),
+        warp_history.clone(),
     )?;
 
     Ok(PartialComponents {
@@ -272,6 +284,7 @@ pub fn new_partial(
             grandpa_link,
             frontier_backend,
             storage_override,
+            warp_history,
         ),
     })
 }
@@ -288,6 +301,7 @@ pub fn build_manual_seal_import_queue(
     _telemetry: Option<TelemetryHandle>,
     grandpa_block_import: GrandpaBlockImport,
     _transaction_pool_handle: Arc<TransactionPoolHandle<Block, FullClient>>,
+    _warp_history: SharedWarpSyncHistory,
 ) -> Result<(BasicQueue<Block>, BoxBlockImport<Block>), ServiceError> {
     let conditional_block_import =
         crate::conditional_evm_block_import::ConditionalEVMBlockImport::new(
@@ -340,7 +354,15 @@ where
         keystore_container,
         select_chain,
         transaction_pool,
-        other: (mut telemetry, block_import, grandpa_link, frontier_backend, storage_override),
+        other:
+            (
+                mut telemetry,
+                block_import,
+                grandpa_link,
+                frontier_backend,
+                storage_override,
+                warp_history,
+            ),
     } = new_partial(&config, &eth_config, build_import_queue)?;
 
     let FrontierPartialComponents {
@@ -405,6 +427,7 @@ where
             backend.clone(),
             grandpa_link.shared_authority_set().clone(),
             trusted_checkpoint,
+            warp_history,
         ))
     };
 
@@ -591,7 +614,11 @@ where
         client: client.clone(),
         backend: backend.clone(),
         task_manager: &mut task_manager,
-        keystore: UnifiedRpcKeystore::wrap(keystore_container.keystore(), pq_keystore.clone()),
+        keystore: UnifiedRpcKeystore::wrap_with_safety_check(
+            keystore_container.keystore(),
+            pq_keystore.clone(),
+            build_authority_safety_check(client.clone()),
+        ),
         transaction_pool: transaction_pool.clone(),
         rpc_builder,
         network: network.clone(),
@@ -1217,6 +1244,87 @@ impl sc_network::NotificationService for KeepAliveNotificationService {
             .as_ref()
             .and_then(|inner| inner.message_sink(peer))
     }
+}
+
+fn build_authority_safety_check(client: Arc<FullClient>) -> AuthoritySafetyChecker {
+    use sc_client_api::StorageProvider;
+    use sp_core::{
+        hashing::{blake2_128, twox_128},
+        storage::StorageKey,
+    };
+
+    fn map_key(pallet: &[u8], storage: &[u8], account: &[u8; 32]) -> StorageKey {
+        let mut raw = Vec::with_capacity(80);
+        raw.extend_from_slice(&twox_128(pallet));
+        raw.extend_from_slice(&twox_128(storage));
+        raw.extend_from_slice(&blake2_128(account));
+        raw.extend_from_slice(account);
+        StorageKey(raw)
+    }
+
+    Arc::new(move |authority_id| {
+        let at = client.info().finalized_hash;
+
+        let mut sudo_key = Vec::with_capacity(32);
+        sudo_key.extend_from_slice(&twox_128(b"Sudo"));
+        sudo_key.extend_from_slice(&twox_128(b"Key"));
+        if let Some(data) = client
+            .storage(at, &StorageKey(sudo_key))
+            .map_err(|e| format!("failed to query Sudo::Key at finalized head: {e}"))?
+            && data.0.as_slice() == authority_id.as_slice()
+        {
+            return Err(
+                "authority_id matches live Sudo::Key; Sudo keys must never be imported into a \
+                 validator host's pq-keystore"
+                    .to_string(),
+            );
+        }
+
+        if client
+            .storage(at, &map_key(b"System", b"Account", authority_id))
+            .map_err(|e| format!("failed to query System::Account at finalized head: {e}"))?
+            .is_some()
+        {
+            return Err(
+                "authority_id is already a funded or active System::Account; use a dedicated \
+                 unfunded consensus session credential"
+                    .to_string(),
+            );
+        }
+
+        if client
+            .storage(at, &map_key(b"HashedAccounts", b"Accounts", authority_id))
+            .map_err(|e| {
+                format!("failed to query HashedAccounts::Accounts at finalized head: {e}")
+            })?
+            .is_some()
+        {
+            return Err(
+                "authority_id is already registered in HashedAccounts::Accounts as a spending \
+                 wallet; derive a separate consensus session credential"
+                    .to_string(),
+            );
+        }
+
+        if client
+            .storage(
+                at,
+                &map_key(b"HashedAccounts", b"MlDsaAccounts", authority_id),
+            )
+            .map_err(|e| {
+                format!("failed to query HashedAccounts::MlDsaAccounts at finalized head: {e}")
+            })?
+            .is_some()
+        {
+            return Err(
+                "authority_id is already registered in HashedAccounts::MlDsaAccounts as a spending \
+                 wallet; derive a separate consensus session credential"
+                    .to_string(),
+            );
+        }
+
+        Ok(())
+    })
 }
 
 fn init_pq_keystore(config: &Configuration) -> Result<Arc<PqKeystore>, ServiceError> {

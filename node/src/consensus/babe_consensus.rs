@@ -164,7 +164,8 @@ impl ConsensusMechanism for BabeConsensus {
                   task_manager: &TaskManager,
                   telemetry: Option<TelemetryHandle>,
                   grandpa_block_import: GrandpaBlockImport,
-                  transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>| {
+                  transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>,
+                  warp_history: crate::consensus::pq_grandpa::SharedWarpSyncHistory| {
                 let configuration = sc_consensus_babe::configuration(&*client)?;
                 // When Babe slot duration is zero, it means we are running an Aura runtime with a
                 // placeholder BabeApi, therefore the BabeApi is invalid.
@@ -179,9 +180,16 @@ impl ConsensusMechanism for BabeConsensus {
                     ));
                 }
 
+                let pq_grandpa_import = crate::consensus::pq_grandpa::PqGrandpaBlockImport::<
+                    _,
+                    _,
+                    FullBackend,
+                >::new_with_warp_history(
+                    grandpa_block_import, client.clone(), warp_history
+                );
                 let (babe_import, babe_link) = sc_consensus_babe::block_import(
                     configuration,
-                    grandpa_block_import.clone(),
+                    pq_grandpa_import.clone(),
                     client.clone(),
                 )?;
 
@@ -206,7 +214,7 @@ impl ConsensusMechanism for BabeConsensus {
                     sc_consensus_babe::import_queue(sc_consensus_babe::ImportQueueParams {
                         link: babe_link.clone(),
                         block_import: conditional_block_import.clone(),
-                        justification_import: Some(Box::new(grandpa_block_import)),
+                        justification_import: Some(Box::new(pq_grandpa_import)),
                         client,
                         select_chain: sc_consensus::LongestChain::new(backend.clone()),
                         create_inherent_data_providers,

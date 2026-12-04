@@ -168,16 +168,23 @@ pub enum UnifiedKeySubcommand {
     #[command(name = "generate-node-key")]
     GenerateNodeKey(GenerateNodeKeyForwardCmd),
 
-    /// Generate a random classical or PQ/rotating consensus key.
+    /// Generate a random classical key or standalone off-curve PQ/rotating consensus session key.
     Generate(UnifiedGenerateKeyCmd),
 
-    /// Inspect a secret URI, mnemonic, or public key / authority ID.
+    /// Offline one-way derivation of a role-specific PQ/rotating consensus session credential
+    /// tied to a separate controller wallet (keeps controller/spending master seeds off validator
+    /// hosts).
+    #[command(name = "derive-session")]
+    DeriveSession(DeriveConsensusSessionCmd),
+
+    /// Inspect a secret URI, PQ session credential URI, or public key / authority ID.
     Inspect(UnifiedInspectKeyCmd),
 
     /// Load a node key from a file or stdin and print the corresponding peer-id.
     InspectNodeKey(sc_cli::InspectNodeKeyCmd),
 
-    /// Insert a classical or PQ/rotating key into the node's keystore.
+    /// Insert a classical key or role-scoped PQ/rotating consensus session credential
+    /// (`pqsession:v1:...`) into the node's keystore.
     Insert(UnifiedInsertKeyCmd),
 }
 
@@ -189,11 +196,14 @@ pub struct GenerateNodeKeyForwardCmd {
     pub args: Vec<String>,
 }
 
-/// Unified `key insert` command (identical flags to upstream Substrate plus all 8 PQ/rotating schemes).
+/// Unified `key insert` command (identical flags to upstream Substrate plus all 8 PQ/rotating
+/// profiles using role-scoped `pqsession:v1:...` session credentials).
 #[derive(Debug, Clone, clap::Args)]
 pub struct UnifiedInsertKeyCmd {
-    /// The secret key URI (BIP39 mnemonic, 0x-hex seed, dev SURI, or path to file).
-    /// If not given, you will be prompted for the URI.
+    /// For classical keys: BIP39 mnemonic, 0x-hex seed, dev SURI, or path to file.
+    /// For PQ/rotating consensus keys: role-scoped `pqsession:v1:...` session credential URI
+    /// (produced by `key derive-session` or `key generate`; raw spending-wallet mnemonics and
+    /// master seeds are rejected). If not given, you will be prompted for the URI.
     #[arg(long)]
     pub suri: Option<String>,
 
@@ -214,17 +224,57 @@ pub struct UnifiedInsertKeyCmd {
     pub scheme: UnifiedScheme,
 }
 
-/// Unified `key generate` command supporting classical and PQ/rotating consensus keys.
+/// Offline one-way derivation of a role-specific PQ/rotating consensus session credential
+/// (`pqsession:v1:...`) bound to a separate controller wallet identity.
+#[derive(Debug, Clone, clap::Args)]
+pub struct DeriveConsensusSessionCmd {
+    /// Controller wallet secret URI (BIP39 mnemonic, 0x-hex seed, dev SURI, or path to file).
+    /// Runs strictly offline: only the one-way derived role-specific `pqsession:v1:...` credential
+    /// is emitted for validator-host insertion; the controller master seed is never written to disk.
+    #[arg(long)]
+    pub suri: Option<String>,
+
+    /// Target consensus role (`aura` or `gran`).
+    #[arg(long)]
+    pub key_type: String,
+
+    /// Separate controller account ID (SS58 or 0x-prefixed 32-byte hex). If omitted, derived from
+    /// `--suri` using `--controller-scheme` (which defaults to `--scheme`).
+    #[arg(long)]
+    pub controller: Option<String>,
+
+    /// Wallet scheme used to derive `--controller` from `--suri` when `--controller` is omitted.
+    #[arg(long, value_name = "SCHEME", value_enum, ignore_case = true)]
+    pub controller_scheme: Option<UnifiedScheme>,
+
+    /// Deterministic session rotation index (increment to derive a fresh consensus keypair).
+    #[arg(long, default_value_t = 0)]
+    pub session_index: u32,
+
+    #[allow(missing_docs)]
+    #[clap(flatten)]
+    pub keystore_params: sc_cli::KeystoreParams,
+
+    /// Consensus key profile (any of the 8 existing PQ/rotating Bittensor wallet profiles).
+    #[arg(long, value_name = "SCHEME", value_enum, ignore_case = true)]
+    pub scheme: UnifiedScheme,
+}
+
+/// Unified `key generate` command supporting classical and standalone PQ/rotating session keys.
 #[derive(Debug, Clone, clap::Args)]
 pub struct UnifiedGenerateKeyCmd {
-    /// Number of words in the generated phrase (12, 15, 18, 21, or 24).
+    /// Number of words in the generated phrase (classical schemes only: 12, 15, 18, 21, or 24).
     #[arg(short = 'w', long, value_name = "WORDS")]
     pub words: Option<usize>,
 
-    /// Optional consensus key type (`aura` or `gran`) when generating a PQ/rotating key.
-    /// If omitted for a PQ/rotating scheme, prints both Aura and GRANDPA public bundles.
+    /// Consensus key type (`aura` or `gran`) when generating a PQ/rotating consensus session key.
     #[arg(long)]
     pub key_type: Option<String>,
+
+    /// Optional separate controller account ID (SS58 or 0x-prefixed 32-byte hex) to bind into
+    /// the generated role-scoped `pqsession:v1:...` credential.
+    #[arg(long)]
+    pub controller: Option<String>,
 
     #[allow(missing_docs)]
     #[clap(flatten)]

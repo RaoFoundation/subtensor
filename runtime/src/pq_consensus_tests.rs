@@ -1678,3 +1678,195 @@ fn auto_register_advance_reserves_before_mutating_and_rolls_back_atomically() {
         assert!(!HashedAccounts::is_registered_mldsa(&pq_acct));
     });
 }
+
+#[test]
+fn validator_controller_isolation_enforces_separate_off_curve_unregistered_session_keys() {
+    use subtensor_pq_consensus::{
+        descriptor_is_off_curve,
+        signing::{derive_consensus_session_seed, dev_master_seed},
+    };
+
+    test_ext().execute_with(|| {
+        let controller_wallet = TestWallet::classical_sr25519(71);
+        let controller_acct = controller_wallet.account();
+        let controller_bytes: [u8; 32] = *controller_acct.as_ref();
+        let controller_seed = dev_master_seed("//ValidatorController71");
+        fund_account(&controller_acct);
+
+        // Derive independent role-separated off-curve session credentials for Aura & GRANDPA.
+        let (aura_seed, aura_raw, _, _) = derive_consensus_session_seed(
+            &controller_seed,
+            &controller_bytes,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::FixedMlDsa65,
+            0,
+        )
+        .unwrap();
+        let (gp_seed, gp_raw, _, _) = derive_consensus_session_seed(
+            &controller_seed,
+            &controller_bytes,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            0,
+        )
+        .unwrap();
+        assert_ne!(aura_raw, gp_raw);
+        assert_ne!(aura_raw, controller_bytes);
+        assert_ne!(gp_raw, controller_bytes);
+
+        // Activate Aura & GRANDPA authorities.
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            vec![aura_id(aura_raw)].try_into().unwrap(),
+        ));
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(grandpa_id(gp_raw), 1)],
+            0,
+            None,
+        ));
+        Grandpa::on_finalize(1);
+        PqConsensus::on_finalize(1);
+
+        // 1. Self-controlling authority MUST be rejected by `set_validator_controller`.
+        assert_noop!(
+            PqConsensus::set_validator_controller(
+                RuntimeOrigin::root(),
+                aura_raw,
+                AccountId::new(aura_raw),
+            ),
+            pallet_pq_consensus::Error::<Runtime>::InvalidDescriptor
+        );
+        assert_ok!(PqConsensus::set_validator_controller(
+            RuntimeOrigin::root(),
+            aura_raw,
+            controller_acct.clone(),
+        ));
+        assert_ok!(PqConsensus::set_validator_controller(
+            RuntimeOrigin::root(),
+            gp_raw,
+            controller_acct.clone(),
+        ));
+
+        // 2. Rotating Aura onto an active GRANDPA authority ID MUST fail (`AuthorityAlreadyExists`).
+        let gp_desc = derive_descriptor(&gp_seed, ConsensusKeyProfile::RotatingFalcon1024).unwrap();
+        let gp_as_aura_pop = sign_pop(
+            &gp_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            0,
+            &[1u8; 32],
+        )
+        .unwrap();
+        assert_noop!(
+            PqConsensus::rotate_controller_consensus_key(
+                RuntimeOrigin::signed(controller_acct.clone()),
+                ConsensusRole::Aura,
+                aura_raw,
+                gp_desc,
+                gp_as_aura_pop,
+            ),
+            pallet_pq_consensus::Error::<Runtime>::AuthorityAlreadyExists
+        );
+
+        // 3. Rotating onto a wallet registered in `pallet_hashed_accounts` MUST fail.
+        let spending_seed = dev_off_curve_master_seed(
+            "//RegisteredSpendingWallet",
+            ConsensusKeyProfile::RotatingMlDsa65,
+        )
+        .unwrap();
+        let spending_desc =
+            derive_descriptor(&spending_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
+        let spending_mldsa_desc = mldsa::Descriptor {
+            version: mldsa::VERSION,
+            algorithm: mldsa::ALGORITHM,
+            initial_commitment: subtensor_pq_consensus::descriptor_initial_commitment(
+                &spending_desc,
+            ),
+        };
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(controller_acct.clone()),
+            spending_mldsa_desc.into(),
+        ));
+        let spending_pop = sign_pop(
+            &spending_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            &[2u8; 32],
+        )
+        .unwrap();
+        assert_noop!(
+            PqConsensus::rotate_controller_consensus_key(
+                RuntimeOrigin::signed(controller_acct.clone()),
+                ConsensusRole::Aura,
+                aura_raw,
+                spending_desc,
+                spending_pop,
+            ),
+            pallet_pq_consensus::Error::<Runtime>::InvalidDescriptor
+        );
+
+        // 4. Rotating onto an on-curve rotating descriptor MUST fail.
+        let (on_curve_seed, on_curve_desc) = (0u8..=255)
+            .find_map(|b| {
+                let s = [b; 32];
+                let d = derive_descriptor(&s, ConsensusKeyProfile::RotatingFalcon1024).unwrap();
+                (!descriptor_is_off_curve(&d)).then_some((s, d))
+            })
+            .unwrap();
+        let on_curve_pop = sign_pop(
+            &on_curve_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            0,
+            &[3u8; 32],
+        )
+        .unwrap();
+        assert_noop!(
+            PqConsensus::rotate_controller_consensus_key(
+                RuntimeOrigin::signed(controller_acct.clone()),
+                ConsensusRole::Aura,
+                aura_raw,
+                on_curve_desc,
+                on_curve_pop,
+            ),
+            pallet_pq_consensus::Error::<Runtime>::InvalidDescriptor
+        );
+
+        // 5. Rotating onto a fresh derived off-curve session credential (session_index = 1) succeeds!
+        let (next_aura_seed, next_aura_raw, next_aura_desc, _) = derive_consensus_session_seed(
+            &controller_seed,
+            &controller_bytes,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+        )
+        .unwrap();
+        assert_ne!(next_aura_raw, aura_raw);
+        let next_pop = sign_pop(
+            &next_aura_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            &[4u8; 32],
+        )
+        .unwrap();
+        assert_ok!(PqConsensus::rotate_controller_consensus_key(
+            RuntimeOrigin::signed(controller_acct.clone()),
+            ConsensusRole::Aura,
+            aura_raw,
+            next_aura_desc,
+            next_pop,
+        ));
+        assert_eq!(
+            pallet_aura::Authorities::<Runtime>::get().as_slice(),
+            &[aura_id(next_aura_raw)]
+        );
+        assert_eq!(
+            pallet_pq_consensus::ValidatorControllers::<Runtime>::get(next_aura_raw),
+            Some(controller_acct)
+        );
+        let _ = aura_seed;
+    });
+}

@@ -991,3 +991,132 @@ fn reported_equivocations_pruned_before_unified_grandpa_active() {
         ));
     });
 }
+
+#[test]
+fn controller_rotation_enforces_separate_off_curve_unregistered_role_isolated_session_keys() {
+    new_test_ext().execute_with(|| {
+        let controller_id = 77u64;
+        let aura_seed =
+            dev_off_curve_master_seed("//IsoAura", ConsensusKeyProfile::FixedMlDsa65).unwrap();
+        let gp_seed =
+            dev_off_curve_master_seed("//IsoGrandpa", ConsensusKeyProfile::FixedMlDsa65).unwrap();
+        let aura_id = descriptor_account_id(
+            &derive_descriptor(&aura_seed, ConsensusKeyProfile::FixedMlDsa65).unwrap(),
+        );
+        let gp_id = descriptor_account_id(
+            &derive_descriptor(&gp_seed, ConsensusKeyProfile::FixedMlDsa65).unwrap(),
+        );
+        MockAuraBridge::change_authorities(vec![aura_id]).unwrap();
+        let s1 = MockGrandpaBridge::schedule_immediate_change(vec![(gp_id, 1)]).unwrap();
+        PqConsensus::note_grandpa_change_scheduled(s1, None);
+        enact_mock_grandpa_and_finalize(1);
+
+        assert_ok!(PqConsensus::set_validator_controller(
+            RuntimeOrigin::root(),
+            aura_id,
+            controller_id,
+        ));
+        assert_ok!(PqConsensus::set_validator_controller(
+            RuntimeOrigin::root(),
+            gp_id,
+            controller_id,
+        ));
+
+        // 1. Rotating Aura onto an authority ID already active in GRANDPA MUST fail!
+        let gp_desc = derive_descriptor(&gp_seed, ConsensusKeyProfile::FixedMlDsa65).unwrap();
+        let gp_as_aura_pop = sign_pop(
+            &gp_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::FixedMlDsa65,
+            0,
+            &[0x11u8; 32],
+        )
+        .unwrap();
+        assert_noop!(
+            PqConsensus::rotate_controller_consensus_key(
+                RuntimeOrigin::signed(controller_id),
+                ConsensusRole::Aura,
+                aura_id,
+                gp_desc,
+                gp_as_aura_pop,
+            ),
+            Error::<Test>::AuthorityAlreadyExists
+        );
+
+        // 2. Rotating GRANDPA onto an authority ID already active in Aura MUST fail!
+        let aura_desc = derive_descriptor(&aura_seed, ConsensusKeyProfile::FixedMlDsa65).unwrap();
+        let aura_as_gp_pop = sign_pop(
+            &aura_seed,
+            ConsensusRole::Grandpa,
+            ConsensusKeyProfile::FixedMlDsa65,
+            0,
+            &[0x22u8; 32],
+        )
+        .unwrap();
+        assert_noop!(
+            PqConsensus::rotate_controller_consensus_key(
+                RuntimeOrigin::signed(controller_id),
+                ConsensusRole::Grandpa,
+                gp_id,
+                aura_desc,
+                aura_as_gp_pop,
+            ),
+            Error::<Test>::AuthorityAlreadyExists
+        );
+
+        // 3. Rotating onto a wallet already registered in HashedAccounts MUST fail!
+        let hashed_seed = dev_off_curve_master_seed(
+            "//AlreadySpendingWallet",
+            ConsensusKeyProfile::RotatingMlDsa65,
+        )
+        .unwrap();
+        let hashed_desc =
+            derive_descriptor(&hashed_seed, ConsensusKeyProfile::RotatingMlDsa65).unwrap();
+        register_mock_hashed_account(hashed_desc);
+        let hashed_pop = sign_pop(
+            &hashed_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            &[0x33u8; 32],
+        )
+        .unwrap();
+        assert_noop!(
+            PqConsensus::rotate_controller_consensus_key(
+                RuntimeOrigin::signed(controller_id),
+                ConsensusRole::Aura,
+                aura_id,
+                hashed_desc,
+                hashed_pop,
+            ),
+            Error::<Test>::InvalidDescriptor
+        );
+
+        // 4. Rotating onto an on-curve rotating descriptor MUST fail!
+        let (on_curve_seed, on_curve_desc) = (0u8..=255)
+            .find_map(|b| {
+                let s = [b; 32];
+                let d = derive_descriptor(&s, ConsensusKeyProfile::RotatingFalcon1024).unwrap();
+                (!descriptor_is_off_curve(&d)).then_some((s, d))
+            })
+            .unwrap();
+        let on_curve_pop = sign_pop(
+            &on_curve_seed,
+            ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingFalcon1024,
+            0,
+            &[0x44u8; 32],
+        )
+        .unwrap();
+        assert_noop!(
+            PqConsensus::rotate_controller_consensus_key(
+                RuntimeOrigin::signed(controller_id),
+                ConsensusRole::Aura,
+                aura_id,
+                on_curve_desc,
+                on_curve_pop,
+            ),
+            Error::<Test>::InvalidDescriptor
+        );
+    });
+}

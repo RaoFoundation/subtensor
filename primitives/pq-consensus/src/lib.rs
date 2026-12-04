@@ -83,6 +83,10 @@ pub const POP_CONTEXT: &[u8] = b"bittensor/consensus-pop/v1";
 pub const HASHED_V1_DERIVATION_SALT: &[u8] = b"bittensor/hashed/v1/derive";
 pub const MLDSA_V2_DERIVATION_SALT: &[u8] = b"bittensor/ms/v2/derive";
 pub const FALCON_V1_DERIVATION_SALT: &[u8] = b"bittensor/falcon/v1/derive";
+/// One-way domain-separated HKDF salt for deriving independent, role-specific consensus session
+/// seeds from a separate controller wallet seed so spending/controller master seeds never reside
+/// on validator hosts.
+pub const CONSENSUS_SESSION_SEED_SALT: &[u8] = b"bittensor/pq-consensus/session-seed/v1";
 
 /// Permanent 32-byte authority / wallet account identity.
 pub type AuthorityIdHash = [u8; 32];
@@ -1993,6 +1997,57 @@ pub mod signing {
         Zeroizing::new(sp_core::hashing::blake2_256(&buf))
     }
 
+    /// One-way derive an independent, strictly off-curve, role-specific consensus session seed
+    /// from a separate controller/operator wallet master seed using `HKDF-SHA512`.
+    ///
+    /// Security properties:
+    /// - Compromising the returned `session_seed` on a validator host reveals zero bits of
+    ///   `controller_seed` (HKDF-SHA512 is one-way) and zero bits of the other consensus role or
+    ///   any spending key.
+    /// - The returned `authority_id` uses the exact existing Bittensor wallet `profile`
+    ///   (`1, 3, 4, 5, 6, 7, 8, 9`) and `RegistrationDescriptor`, is strictly off-curve
+    ///   (`rejects_legacy_public_keys`), and is strictly distinct from `controller_id`.
+    pub fn derive_consensus_session_seed(
+        controller_seed: &[u8; 32],
+        controller_id: &AuthorityIdHash,
+        role: ConsensusRole,
+        profile: ConsensusKeyProfile,
+        session_index: u32,
+    ) -> Result<
+        (
+            Zeroizing<[u8; 32]>,
+            AuthorityIdHash,
+            RegistrationDescriptor,
+            u64,
+        ),
+        &'static str,
+    > {
+        if profile.is_classical() {
+            return Err("Classical Ed25519 does not use PQ consensus session derivation");
+        }
+        let kdf = Hkdf::<Sha512>::new(Some(CONSENSUS_SESSION_SEED_SALT), controller_seed);
+        for nonce in 0u64..STATELESS_KEY_SEARCH_LIMIT {
+            let mut candidate = Zeroizing::new([0u8; 32]);
+            let info = (
+                CONSENSUS_TRANSCRIPT_VERSION,
+                role,
+                profile,
+                controller_id,
+                session_index,
+                nonce,
+            )
+                .encode();
+            kdf.expand(&info, candidate.as_mut())
+                .map_err(|_| "HKDF expansion failed for consensus session seed")?;
+            let (base_index, descriptor, _) = resolve_wallet_identity(&candidate, profile)?;
+            let authority_id = descriptor_account_id(&descriptor);
+            if descriptor_is_off_curve(&descriptor) && authority_id != *controller_id {
+                return Ok((candidate, authority_id, descriptor, base_index));
+            }
+        }
+        Err("Exhausted bounded search while deriving off-curve consensus session seed")
+    }
+
     /// Derive a deterministic 32-byte dev master seed whose existing `resolve_wallet_identity`
     /// lands strictly off-curve (`rejects_legacy_public_keys == true`) — useful for localnet
     /// dev specs and tests exercising zero-registration rotating authorities.
@@ -2502,5 +2557,136 @@ mod tests {
         assert_eq!(pop_a.authority_id, auth_id);
         assert_eq!(pop_g.authority_id, auth_id);
         assert_ne!(pop_a.signature, pop_g.signature);
+    }
+
+    #[test]
+    fn derive_consensus_session_seed_is_one_way_role_isolated_and_off_curve_for_all_profiles() {
+        let controller_seed = [0x42u8; 32];
+        let controller_id = [0x99u8; 32];
+        let other_controller_id = [0xAAu8; 32];
+
+        for profile in PQ_AND_ROTATING_PROFILES {
+            let (aura_seed, aura_id, aura_desc, aura_base) =
+                signing::derive_consensus_session_seed(
+                    &controller_seed,
+                    &controller_id,
+                    ConsensusRole::Aura,
+                    profile,
+                    0,
+                )
+                .unwrap();
+            let (gp_seed, gp_id, gp_desc, gp_base) = signing::derive_consensus_session_seed(
+                &controller_seed,
+                &controller_id,
+                ConsensusRole::Grandpa,
+                profile,
+                0,
+            )
+            .unwrap();
+            let (aura_rot_seed, aura_rot_id, _, _) = signing::derive_consensus_session_seed(
+                &controller_seed,
+                &controller_id,
+                ConsensusRole::Aura,
+                profile,
+                1,
+            )
+            .unwrap();
+            let (other_ctrl_seed, other_ctrl_id, _, _) = signing::derive_consensus_session_seed(
+                &controller_seed,
+                &other_controller_id,
+                ConsensusRole::Aura,
+                profile,
+                0,
+            )
+            .unwrap();
+
+            // Strict separation from controller seed, controller ID, opposite role, and rotations.
+            assert_ne!(*aura_seed, controller_seed);
+            assert_ne!(*gp_seed, controller_seed);
+            assert_ne!(*aura_seed, *gp_seed);
+            assert_ne!(*aura_seed, *aura_rot_seed);
+            assert_ne!(*aura_seed, *other_ctrl_seed);
+            assert_ne!(aura_id, controller_id);
+            assert_ne!(gp_id, controller_id);
+            assert_ne!(aura_id, gp_id);
+            assert_ne!(aura_id, aura_rot_id);
+            assert_ne!(aura_id, other_ctrl_id);
+            assert!(rejects_legacy_public_keys(&aura_id));
+            assert!(rejects_legacy_public_keys(&gp_id));
+            assert!(descriptor_is_off_curve(&aura_desc));
+            assert!(descriptor_is_off_curve(&gp_desc));
+
+            // Session credentials sign valid PoP, Aura seals, and GRANDPA votes under existing profiles.
+            let pop_a = signing::sign_pop_with_base(
+                &aura_seed,
+                ConsensusRole::Aura,
+                profile,
+                aura_base,
+                aura_id,
+                0,
+                &[0x11u8; 32],
+            )
+            .unwrap();
+            let pop_g = signing::sign_pop_with_base(
+                &gp_seed,
+                ConsensusRole::Grandpa,
+                profile,
+                gp_base,
+                gp_id,
+                0,
+                &[0x22u8; 32],
+            )
+            .unwrap();
+            assert!(verify_pop(&pop_a));
+            assert!(verify_pop(&pop_g));
+
+            let seal = signing::sign_aura_seal_with_base(
+                &aura_seed,
+                profile,
+                aura_base,
+                aura_id,
+                0,
+                &[0x55u8; 32],
+                1,
+                true,
+                &[0x33u8; 32],
+            )
+            .unwrap();
+            assert!(verify_aura_seal_entry(
+                &AuraAuthorityEntry::UnregisteredOffCurve {
+                    authority_id: aura_id,
+                },
+                &[0x55u8; 32],
+                1,
+                &seal
+            ));
+
+            let vote = PqGrandpaVote {
+                kind: PqGrandpaVoteKind::Precommit,
+                target_hash: [0x77u8; 32],
+                target_number: 9u32,
+            };
+            let gv = signing::sign_grandpa_vote_with_base(
+                &gp_seed,
+                profile,
+                gp_base,
+                gp_id,
+                0,
+                vote,
+                2,
+                1,
+                true,
+                &[0x44u8; 32],
+            )
+            .unwrap();
+            assert!(verify_grandpa_vote_entry(
+                &GrandpaAuthorityEntry::UnregisteredOffCurve {
+                    authority_id: gp_id,
+                },
+                2,
+                1,
+                &gv
+            ));
+        }
     }
 }
