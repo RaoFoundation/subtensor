@@ -336,6 +336,11 @@ default = []
 pow-faucet = []
 
 [patch.crates-io]
+# RISC Zero 3.1 verification-only builds unnecessarily pull std-only execution/proving
+# dependencies into bare-Wasm runtimes. Keep the upstream sources and gate those dependencies
+# behind their existing `execute`/`prove` features; the receipt verifier is unchanged.
+risc0-zkvm = { path = "vendor/risc0-zkvm" }
+risc0-circuit-rv32im = { path = "vendor/risc0-circuit-rv32im" }
 evm-gasometer = { path = "vendor/evm-gasometer" }
 w3f-bls = { path = "vendor/w3f-bls" }
 zstd-sys = { git = "https://github.com/gztensor/zstd-sys" }

@@ -19,7 +19,7 @@ btcli wallet migrate --wallet.name my_wallet --pq-wallet.name pq_wallet --type m
 
 1. Unlock `my_wallet` locally. Recover its BIP-39 entropy and password, or read exactly 32 raw seed bytes from standard input. Never print or transmit the secret.
 2. For a mnemonic, derive `mini_secret = substrate_bip39.mini_secret_from_entropy(entropy, password)`. A raw seed is already the mini secret. Derive `xi = BLAKE2b-256(mini_secret || b"bittensor/ml-dsa-65")`, generate ML-DSA-65 from that ξ and save the encrypted PQ wallet as `pq_wallet`. Confirm the displayed key fingerprint.
-3. Fetch the genesis hash and query `PqKeyOf[address]`; abort if a binding already exists. Build the mini-secret proof for the 98-byte journal `(address, Sr25519, MlDsa65, BLAKE2b-256(pq_public), genesis_hash)` using the future prover. Raw-seed keys use this same migration proof. Today this step has no implementation and the chain uses `DisabledVerifier`.
+3. Fetch the genesis hash and query `PqKeyOf[address]`; abort if a binding already exists. Build the C-only mini-secret proof for the 98-byte journal `(address, Sr25519, MlDsa65, BLAKE2b-256(pq_public), genesis_hash)` with the local RISC Zero prover. Mnemonic PBKDF2 happens on the host before proving; the guest receives only the mini secret. Raw-seed keys use the identical statement. The default chain uses `DisabledVerifier`; the `risc0-verifier` feature is required for real migration proofs. Unsigned migrations pay no fee, and only four succeed per block; retry in a later block if the cap is reached.
 4. Submit `PqKeys.migrate_with_proof` unsigned. Re-read the binding and verify its exact public key before recording locally `pq_wallet controls address X`.
 5. Custody and derived keys that cannot supply the base mini secret may use `bind_with_ec_signature` instead while unfrozen.
 
@@ -48,7 +48,7 @@ def migrate(old_wallet, pq_name, raw_seed=None):
     pq = MlDsa65Wallet.from_xi(xi).save_encrypted(pq_name)
     genesis = node.genesis_hash()
     assert node.query("PqKeys", "PqKeyOf", old_wallet.address) is None
-    journal = (old_wallet.address + b"\x01\x00"
+    journal = (old_wallet.address + b"\x00\x01"
                + blake2b(pq.public, digest_size=32).digest() + genesis)
     assert len(journal) == 98
     proof = prover.prove_mini_secret(witness=mini_secret, journal=journal)

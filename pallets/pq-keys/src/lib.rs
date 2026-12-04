@@ -77,6 +77,9 @@ pub mod pallet {
         /// Maximum encoded migration proof. A production bound must follow the selected prover.
         #[pallet::constant]
         type MaxMigrationProofLen: Get<u32>;
+        /// Unsigned migrations pay no fee; this cap is their per-block spam control.
+        #[pallet::constant]
+        type MaxMigrationsPerBlock: Get<u32>;
         #[pallet::constant]
         type MigrationLongevity: Get<TransactionLongevity>;
         #[pallet::constant]
@@ -97,6 +100,18 @@ pub mod pallet {
     #[pallet::storage]
     pub type EcFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
 
+    /// Number of successful fee-free unsigned migrations in this block.
+    #[pallet::storage]
+    pub type MigrationsThisBlock<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+    #[pallet::hooks]
+    impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+        fn on_initialize(_: BlockNumberFor<T>) -> Weight {
+            MigrationsThisBlock::<T>::kill();
+            T::DbWeight::get().writes(1)
+        }
+    }
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -112,6 +127,7 @@ pub mod pallet {
     #[pallet::error]
     pub enum Error<T> {
         AlreadyBound,
+        MigrationLimitReached,
         InvalidMigrationProof,
         InvalidPublicKey,
         InvalidPqSignature,
@@ -122,6 +138,7 @@ pub mod pallet {
     impl<T: Config> Pallet<T> {
         /// Self-authorizing mini-secret ownership proof; intentionally available during a freeze.
         /// The mini secret may come from a mnemonic or be a raw 32-byte seed.
+        /// This unsigned call pays no fee; `MaxMigrationsPerBlock` limits spam.
         #[pallet::call_index(0)]
         #[pallet::weight(T::WeightInfo::migrate_with_proof(proof.len() as u32))]
         pub fn migrate_with_proof(
@@ -132,6 +149,10 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
+            ensure!(
+                MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
+                Error::<T>::MigrationLimitReached
+            );
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
                 Self::valid_proof(
@@ -143,7 +164,9 @@ pub mod pallet {
                 ),
                 Error::<T>::InvalidMigrationProof
             );
-            Self::bind(address, scheme, pq_public)
+            Self::bind(address, scheme, pq_public)?;
+            MigrationsThisBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+            Ok(())
         }
 
         /// Legacy recovery path for custody and derived keys; unavailable after a freeze.
@@ -252,6 +275,10 @@ pub mod pallet {
                 !PqKeyOf::<T>::contains_key(address),
                 InvalidTransaction::Stale
             );
+            ensure!(
+                MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
+                InvalidTransaction::ExhaustsResources
+            );
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
                 Self::valid_proof(
@@ -263,6 +290,9 @@ pub mod pallet {
                 ),
                 InvalidTransaction::BadProof
             );
+            // Each ready migration has a unique tag: a full block must not leave distinct
+            // addresses in the future queue. After the reset, previously capped clients
+            // resubmit; a non-zero cap alone cannot guarantee liveness under sustained spam.
             ValidTransaction::with_tag_prefix("PqKeyMigration")
                 .priority(T::MigrationPriority::get())
                 .longevity(T::MigrationLongevity::get())

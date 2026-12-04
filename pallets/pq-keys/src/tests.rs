@@ -5,6 +5,7 @@ use crate::*;
 use codec::Encode;
 use frame_support::{
     assert_noop, assert_ok, dispatch::DispatchInfo, pallet_prelude::ValidateUnsigned,
+    traits::OnInitialize,
 };
 use sp_runtime::{
     AccountId32,
@@ -117,6 +118,53 @@ fn migration_replay_is_rejected_at_dispatch_and_validation() {
             },
         );
         assert_eq!(validity.unwrap_err(), InvalidTransaction::Stale.into());
+    });
+}
+
+#[test]
+fn migration_cap_rejects_fifth_and_resets_next_block() {
+    new_test_ext().execute_with(|| {
+        for n in 1..=4 {
+            let (public, _) = key(n);
+            assert_ok!(PqKeys::migrate_with_proof(
+                RuntimeOrigin::none(),
+                account(n),
+                PqScheme::MlDsa65,
+                public.try_into().unwrap(),
+                b"valid mock migration proof".to_vec().try_into().unwrap()
+            ));
+        }
+        assert_eq!(MigrationsThisBlock::<Test>::get(), 4);
+        let (public, _) = key(5);
+        let fifth = migration(account(5), public.clone(), b"valid mock migration proof");
+        let RuntimeCall::PqKeys(fifth_call) = &fifth else {
+            unreachable!()
+        };
+        assert_eq!(
+            PqKeys::validate_unsigned(TransactionSource::External, fifth_call),
+            Err(InvalidTransaction::ExhaustsResources.into())
+        );
+        assert_noop!(
+            fifth.clone().dispatch(RuntimeOrigin::none()),
+            Error::<Test>::MigrationLimitReached
+        );
+        assert!(!PqKeyOf::<Test>::contains_key(account(5)));
+
+        System::set_block_number(2);
+        PqKeys::on_initialize(2);
+        assert_eq!(MigrationsThisBlock::<Test>::get(), 0);
+        assert_ok!(PqKeys::validate_unsigned(
+            TransactionSource::External,
+            fifth_call
+        ));
+        assert_ok!(PqKeys::migrate_with_proof(
+            RuntimeOrigin::none(),
+            account(5),
+            PqScheme::MlDsa65,
+            public.try_into().unwrap(),
+            b"valid mock migration proof".to_vec().try_into().unwrap()
+        ));
+        assert_eq!(MigrationsThisBlock::<Test>::get(), 1);
     });
 }
 
@@ -376,9 +424,33 @@ fn proof_journal_has_the_committed_98_byte_layout() {
     assert_eq!(bytes.len(), MIGRATION_PROOF_JOURNAL_LEN);
     assert_eq!(&bytes[..32], &[1; 32]);
     assert_eq!(bytes[32], CLASSICAL_SR25519);
-    assert_eq!(bytes[33], 0);
+    assert_eq!(bytes[33], PQ_SCHEME_ML_DSA_65);
     assert_eq!(&bytes[34..66], &sp_core::hashing::blake2_256(&[2; 32]));
     assert_eq!(&bytes[66..], &[3; 32]);
+}
+
+#[cfg(feature = "risc0-verifier")]
+#[test]
+fn risc0_verifies_real_receipt_and_rejects_tampered_journal() {
+    let receipt = include_bytes!("fixtures/r0-mini-secret-succinct.borsh");
+    let pq_public = include_bytes!("fixtures/r0-mini-secret-pq-public.bin");
+    let journal = include_bytes!("fixtures/r0-mini-secret-journal.bin");
+    let address: [u8; 32] = journal[..32].try_into().unwrap();
+    let genesis: [u8; 32] = journal[66..].try_into().unwrap();
+    let expected = MigrationProofJournal::new(address, PqScheme::MlDsa65, pq_public, genesis);
+    assert_eq!(expected.to_bytes(), *journal);
+    assert!(Risc0Verifier::verify(journal, receipt));
+    let mut tampered = *journal;
+    tampered[66] ^= 1;
+    assert!(!Risc0Verifier::verify(&tampered, receipt));
+    assert!(!Risc0Verifier::verify(
+        journal,
+        &receipt[..receipt.len() - 1]
+    ));
+    assert!(!Risc0Verifier::verify(
+        journal,
+        &vec![0; MAX_RISC0_RECEIPT_LEN + 1]
+    ));
 }
 
 #[test]

@@ -23,13 +23,15 @@ impl frame_system::Config for Test {
 
 frame_support::parameter_types! {
     pub const MaxPublicKeyLen: u32 = 1952;
-    pub const MaxProofLen: u32 = 4096;
+    pub const MaxProofLen: u32 = 262144;
+    pub const MaxMigrationsPerBlock: u32 = 4;
 }
 impl pallet_pq_keys::Config for Test {
     type MigrationProofVerifier = pallet_pq_keys::MockVerifier;
     type FreezeOrigin = frame_system::EnsureRoot<AccountId32>;
     type MaxPqPublicKeyLen = MaxPublicKeyLen;
     type MaxMigrationProofLen = MaxProofLen;
+    type MaxMigrationsPerBlock = MaxMigrationsPerBlock;
     type MigrationLongevity = ConstU64<16>;
     type MigrationPriority = ConstU64<1000>;
     type WeightInfo = ();

@@ -179,6 +179,7 @@ substrate-wasm-builder = { workspace = true, optional = true }
 [features]
 default = ["std"]
 pow-faucet = ["pallet-subtensor/pow-faucet"]
+risc0-verifier = ["pallet-pq-keys/risc0-verifier"]
 fast-runtime = [
 	"pallet-subtensor/fast-runtime",
 	"subtensor-runtime-common/fast-runtime",

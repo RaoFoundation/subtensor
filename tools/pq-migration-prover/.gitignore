@@ -1,0 +1,8 @@
+/target/
+/guest/target/
+!/guest/Cargo.lock
+/Cargo.lock
+/statement/Cargo.lock
+/statement/target/
+/logs/
+/r0-mini-secret-succinct.borsh

@@ -1208,10 +1208,14 @@ use sp_runtime::BoundedVec;
 
 pub struct AuraPalletIntrf;
 impl pallet_pq_keys::Config for Runtime {
+    #[cfg(not(feature = "risc0-verifier"))]
     type MigrationProofVerifier = pallet_pq_keys::DisabledVerifier;
+    #[cfg(feature = "risc0-verifier")]
+    type MigrationProofVerifier = pallet_pq_keys::Risc0Verifier;
     type FreezeOrigin = EnsureRoot<AccountId>;
     type MaxPqPublicKeyLen = ConstU32<1952>;
-    type MaxMigrationProofLen = ConstU32<65536>;
+    type MaxMigrationProofLen = ConstU32<262144>;
+    type MaxMigrationsPerBlock = ConstU32<4>;
     type MigrationLongevity = ConstU64<16>;
     type MigrationPriority = ConstU64<1000>;
     type WeightInfo = ();
