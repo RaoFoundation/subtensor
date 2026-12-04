@@ -254,20 +254,30 @@ cd ~/subtensor && scripts/rails/pilot/pilot.sh redeem 0xYOUR_ADDRESS 2
 
 Open `https://3-135-206-31.sslip.io` in a browser with MetaMask or Coinbase Wallet.
 
-1. **Connect.** The page shows each wallet that the browser has. The wallet switches to
-   Base.
-2. **Choose** one of five tabs:
-   - **Subnet token**: buy and sell the alpha of subnet 64 or 51.
-   - **TAO**: buy and sell canonical TAO.
-   - **Basket**: buy and sell the validator basket.
-   - **Credits**: buy credits at a service.
-   - **tUSD**: mint tUSD to an account on Bittensor. Paste the account's address.
-3. **Trade.** Type an amount. The page asks the hub for a price.
-4. **See a refund.** Type a number in "Least you accept" that is more than the quote.
-   The hub then undoes the order, and all of your USDC comes back.
+The page is one card: a "Sell" box, a "Buy" box, and one button.
 
-The first order from a wallet needs two confirmations: one lets the vault take the
-amount, one sends the order.
+1. **Connect.** Press "Connect wallet". If the browser has more than one wallet, the
+   page lists them. The wallet switches to Base.
+2. **Choose.** Press the token in the "Buy" box. The list has:
+   - `TEST-TAO`: canonical TAO.
+   - `TEST-CHUTES` and `TEST-LIUM`: the alpha of subnets 64 and 51.
+   - `TEST-BETA`: the validator basket.
+   - "Chutes credits" and "lium.io credits": credits at a service.
+   - `tUSD`: tUSD at an account on Bittensor. Paste the account's address in
+     "Receive at".
+3. **Buy.** Type an amount in the "Sell" box. The "Buy" box shows what you get. Press
+   "Swap".
+4. **Sell.** Press the arrow between the two boxes. Now the token is in the "Sell" box,
+   and you get USDC. Credits and tUSD stay on Bittensor: the page does not sell them.
+5. **See a refund.** Press "Details" under the button. In "Receive at least", type a
+   number that is more than the price. The hub then undoes the order, and all of your
+   USDC comes back.
+
+Under the card, the page shows where the order is: sent, settled on Bittensor, paid to
+your wallet.
+
+A purchase needs two confirmations in the wallet: one lets the vault take the amount,
+one sends the order. A sale needs one.
 
 What the page can tell you:
 
