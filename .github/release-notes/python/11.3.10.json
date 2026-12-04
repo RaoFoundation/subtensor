@@ -1,0 +1,21 @@
+{
+  "kind": "python",
+  "packages": [
+    {
+      "name": "bittensor",
+      "version": "11.3.10"
+    },
+    {
+      "name": "bittensor-core",
+      "version": "0.1.17"
+    }
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v500-upgrade/page.tsx",
+  "public_path": "/releases/v500-upgrade",
+  "audiences": [
+    "Python SDK users",
+    "traders",
+    "sudo signers"
+  ],
+  "summary": "Bittensor 11.3.10 adds btcli lending and the Python intents and reads for the Lending pallet of runtime 500. btcli lending market, params, positions and show read the lending market of a subnet, the parameters in force and the shorts and longs of a coldkey. btcli lending open-short, close-short, open-long and close-long open and close positions with amounts in TAO and in alpha. Each command shows the chain's own quote before it asks for a signature, sets the price bound of a short from the quote and the rate tolerance, and stops before the signature when the collateral is below the cover or the balance cannot pay. Six root commands set the two switches and the parameter groups. The SDK adds the intents OpenShort, CloseShort, OpenLong and CloseLong, six root intents, and ten reads on client.lending. Bittensor-core 0.1.17 is a version-only companion release for the paired Python release train."
+}

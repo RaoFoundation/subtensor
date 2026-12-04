@@ -23,6 +23,19 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v500',
+    date: 'Proposed',
+    title: 'Lending on Subnet Alpha: Shorts and Longs',
+    summary:
+      'Adds the Lending pallet. A short mints alpha, sells it into the subnet pool and locks TAO ' +
+      'collateral. A long borrows TAO from the pool against alpha collateral, and its open does ' +
+      'not move the price. Both pay interest that follows the root proportion of the subnet, ' +
+      'take no top-up and end after at most 7 days. Each side has a root switch, and both start ' +
+      'off. The page has worked examples, the rate and cover rules, every parameter and the ' +
+      'risks. Python SDK 11.3.10 adds btcli lending.',
+    href: '/releases/v500-upgrade',
+  },
+  {
     tag: 'v498',
     date: 'Proposed',
     title: 'Transferable Gamma, Gamma EVM Precompile, and Subnet Services',
