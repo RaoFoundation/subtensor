@@ -1209,10 +1209,14 @@ partial fills {partial}, signer {signer}{tail}",
 
             let mut amount = pct.mul_floor(record.total);
             if order.order_type.is_buy() {
-                // Keep-alive maker debits must leave the existential deposit intact;
-                // cap linked buys so a 100% buy-back from a zero-TAO account succeeds.
-                amount =
-                    amount.min(T::SwapInterface::keep_alive_tao_balance(&order.signer).to_u64());
+                // Keep-alive maker debits must leave the existential deposit intact.
+                // Only trim the <= ED keep-alive shortfall when the maker actually holds
+                // the full resolved amount in spendable balance, so genuinely underfunded
+                // linked buys fail instead of partially filling for dust.
+                if T::SwapInterface::expendable_tao_balance(&order.signer).to_u64() >= amount {
+                    amount = amount
+                        .min(T::SwapInterface::keep_alive_tao_balance(&order.signer).to_u64());
+                }
             }
             ensure!(amount > 0, Error::<T>::LinkedAmountResolvedToZero);
 

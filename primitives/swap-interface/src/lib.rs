@@ -153,6 +153,10 @@ pub trait OrderSwapInterface<AccountId> {
         amount: TaoBalance,
     ) -> DispatchResult;
 
+    /// Total spendable TAO balance for `who`, including the existential deposit
+    /// (`Preservation::Expendable`, `Fortitude::Polite`).
+    fn expendable_tao_balance(who: &AccountId) -> TaoBalance;
+
     /// Maximum TAO balance that `who` can spend without dropping below the
     /// existential deposit (`Preservation::Preserve`, `Fortitude::Polite`).
     fn keep_alive_tao_balance(who: &AccountId) -> TaoBalance;

@@ -1647,3 +1647,92 @@ fn linked_full_buyback_preserves_existential_deposit_and_sell_fee_keep_alive() {
         );
     });
 }
+
+// PROTECTED_REGRESSION: underfunded linked buys must revert instead of partially filling for dust and marking Fulfilled; changes require explicit human approval.
+#[test]
+fn underfunded_linked_buy_reverts_instead_of_dust_filling_and_marking_fulfilled() {
+    for batched in [false, true] {
+        for remaining_tao in [501u64, 99_999u64] {
+            new_test_ext().execute_with(|| {
+                MockTime::set(1_000_000);
+                MockSwap::set_price(1.0);
+                MockSwap::set_sell_tao_return(100_000);
+                MockSwap::set_buy_alpha_return(100_000);
+                MockSwap::set_alpha_balance(alice(), bob(), netuid(), 100_000);
+                MockSwap::set_tao_balance(alice(), 0);
+                MockSwap::set_existential_deposit(500);
+
+                let provider = make_signed_v2_order(
+                    AccountKeyring::Alice,
+                    bob(),
+                    netuid(),
+                    OrderType::TakeProfit,
+                    OrderAmount::Fixed(100_000),
+                    0,
+                    true,
+                );
+                let provider_id = order_id(&provider.order);
+                assert_ok!(LimitOrders::execute_orders(
+                    RuntimeOrigin::signed(charlie()),
+                    bounded(vec![provider]),
+                    true,
+                ));
+                assert_eq!(MockSwap::tao_balance(&alice()), 100_000);
+
+                // Maker withdraws part or almost all of the TAO proceeds before the linked buy runs.
+                MockSwap::set_tao_balance(alice(), remaining_tao);
+
+                let buy_netuid = NetUid::from(2u16);
+                let consumer = make_signed_v2_order(
+                    AccountKeyring::Alice,
+                    bob(),
+                    buy_netuid,
+                    OrderType::LimitBuy,
+                    OrderAmount::LinkedPercentage {
+                        provider: provider_id,
+                        pct: Perbill::one(),
+                    },
+                    u64::MAX,
+                    false,
+                );
+                let consumer_id = order_id(&consumer.order);
+
+                if batched {
+                    // Pair with an offsetting sell order so an unconditional clamp would have
+                    // matched internally for dust (even 1 rao) and bypassed pool minimums.
+                    MockSwap::set_alpha_balance(bob(), bob(), buy_netuid, 100_000);
+                    let offset_sell = make_signed_v2_order(
+                        AccountKeyring::Bob,
+                        bob(),
+                        buy_netuid,
+                        OrderType::TakeProfit,
+                        OrderAmount::Fixed(100_000),
+                        0,
+                        false,
+                    );
+                    assert_noop!(
+                        LimitOrders::execute_batched_orders(
+                            RuntimeOrigin::signed(charlie()),
+                            buy_netuid,
+                            bounded(vec![consumer, offset_sell]),
+                        ),
+                        sp_runtime::DispatchError::Other("InsufficientTaoBalance")
+                    );
+                } else {
+                    assert_noop!(
+                        LimitOrders::execute_orders(
+                            RuntimeOrigin::signed(charlie()),
+                            bounded(vec![consumer]),
+                            true,
+                        ),
+                        sp_runtime::DispatchError::Other("NotEnoughBalanceToStake")
+                    );
+                }
+
+                assert_eq!(MockSwap::tao_balance(&alice()), remaining_tao);
+                assert!(LinkedOutputs::<Test>::get(provider_id).is_some());
+                assert!(Orders::<Test>::get(consumer_id).is_none());
+            });
+        }
+    }
+}

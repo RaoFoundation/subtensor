@@ -2529,7 +2529,7 @@ class TestCli:
         assert create_attempt.exit_code == 2
         assert "incomplete" in json.loads(create_attempt.stderr)["error"]
         shown = json.loads(invoke(*show).stdout)
-        assert shown["keys"] == {}
+        assert "keys" not in shown
         assert "incomplete" in shown["key_errors"]["create"]
         assert "incomplete" in shown["key_errors"]["list"]
         assert all(url in (DOC_URL, SPEC_URL, second_spec_url) for _, url, _, _ in cli.sent)

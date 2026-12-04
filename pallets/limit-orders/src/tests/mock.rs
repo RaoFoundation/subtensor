@@ -300,7 +300,7 @@ impl OrderSwapInterface<AccountId> for MockSwap {
         netuid: NetUid,
         tao_amount: TaoBalance,
         limit_price: TaoBalance,
-        _apply_limits: bool,
+        validate: bool,
     ) -> Result<AlphaBalance, frame_support::pallet_prelude::DispatchError> {
         if MOCK_SWAP_FAIL.with(|v| *v.borrow()) {
             return Err(frame_support::pallet_prelude::DispatchError::Other(
@@ -313,6 +313,12 @@ impl OrderSwapInterface<AccountId> for MockSwap {
             ));
         }
         let tao = tao_amount.to_u64();
+        let ed = MOCK_EXISTENTIAL_DEPOSIT.with(|v| *v.borrow());
+        if validate && ed > 0 && tao > Self::tao_balance(coldkey).saturating_sub(ed) {
+            return Err(frame_support::pallet_prelude::DispatchError::Other(
+                "NotEnoughBalanceToStake",
+            ));
+        }
         // Record the call (including rejected ones) so tests can verify the limit was passed.
         SWAP_LOG.with(|l| {
             l.borrow_mut().push(SwapCall::BuyAlpha {
@@ -481,6 +487,10 @@ impl OrderSwapInterface<AccountId> for MockSwap {
             return Ok(());
         }
         Self::transfer_tao(from, to, amount)
+    }
+
+    fn expendable_tao_balance(who: &AccountId) -> TaoBalance {
+        TaoBalance::from(Self::tao_balance(who))
     }
 
     fn keep_alive_tao_balance(who: &AccountId) -> TaoBalance {

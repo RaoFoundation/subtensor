@@ -113,6 +113,10 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
         Pallet::<T>::transfer_tao_keep_alive(from, to, amount)
     }
 
+    fn expendable_tao_balance(who: &T::AccountId) -> TaoBalance {
+        Pallet::<T>::get_coldkey_balance(who)
+    }
+
     fn keep_alive_tao_balance(who: &T::AccountId) -> TaoBalance {
         Pallet::<T>::get_keep_alive_balance(who)
     }
