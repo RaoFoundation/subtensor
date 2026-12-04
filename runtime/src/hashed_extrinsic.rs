@@ -13,6 +13,7 @@ use frame_support::{
     dispatch::{DispatchInfo, GetDispatchInfo},
     traits::{InherentBuilder, SignedTransactionBuilder},
 };
+use pallet_pq_keys::WeightInfo as _;
 use scale_info::{Type, TypeInfo};
 use sp_core::H160;
 use sp_runtime::{
@@ -401,6 +402,12 @@ impl GetDispatchInfo for CheckedExtrinsic {
         )) = &self.inner.signed
         {
             info.extension_weight = extension.weight(&self.inner.function);
+            if self.pq_signed {
+                let len = u32::try_from(self.inner.function.encoded_size()).unwrap_or(u32::MAX);
+                info.extension_weight = info.extension_weight.saturating_add(
+                    <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(len),
+                );
+            }
         }
         info
     }

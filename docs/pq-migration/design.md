@@ -19,13 +19,30 @@ The runtime extrinsic checker requires `Address::Id == signer`, loads `PqKeyOf` 
 
 ### Calls
 
-- `migrate_with_proof(address, scheme, pq_public, proof)` is unsigned and allowed during either freeze state. The mini-secret statement commits to the address, classical sr25519 scheme, PQ scheme, `BLAKE2b-256(pq_public)` and genesis hash. A substituted PQ public key invalidates the proof; genesis prevents chain replay. Duplicate binding is rejected in both dispatch and unsigned validation. Validation emits an address tag, priority 1,000 and longevity 16 blocks. Runtime config uses `DisabledVerifier` unless the `node-subtensor-runtime/risc0-verifier` feature is enabled, so **no migration proof can currently succeed in the default runtime**. Mempool resource limits must be established before enabling the real verifier.
+- `migrate_with_proof(address, scheme, pq_public, proof)` is unsigned and allowed during either freeze state. The mini-secret statement commits to the address, classical sr25519 scheme, PQ scheme, `BLAKE2b-256(pq_public)` and genesis hash. A substituted PQ public key invalidates the proof; genesis prevents chain replay. Duplicate binding is rejected in both dispatch and unsigned validation. Validation emits an address tag, priority 1,000 and longevity 16 blocks. **The production runtime unconditionally uses `Risc0Verifier`, so real migration verification is active on runtime upgrade.** There is no production feature switch that silently substitutes `DisabledVerifier`.
 - `bind_with_ec_signature(scheme, pq_public, pq_signature)` requires the existing signed account and an ML-DSA signature over `(genesis_hash, account, "bittensor/pq-bind").encode()`, with the same PQ transaction context. This proves PQ possession, not mnemonic knowledge, and is only available unfrozen.
 - `set_ec_frozen` is gated by `EnsureRoot` in the runtime (reached through sudo/root governance, never by an ordinary signed origin) and is **reversible**: both `set_ec_frozen(true)` and `set_ec_frozen(false)` emit `EcFreezeChanged { frozen }`. Unfreezing restores EC authentication for unbound accounts and re-enables the EC fallback; an account with a PQ binding remains PQ-only. Both binding calls emit events.
 
-The 256 KiB migration proof bound admits the benchmark's 223,371-byte Borsh succinct receipt. The runtime's 10 MiB block length has a 7.5 MiB normal-dispatch allowance, so four such receipts fit by length. The provisional weight is `2e9 + 2500 * proof_len` reference-time units and proof-size-proportional proof-size units: at the bound it reserves about 0.655 seconds per migration, keeping four within the 3-second normal weight allowance. This is a block-fit placeholder, not a measured execution weight. Unsigned migrations pay no fee: four successful migrations per block and `on_initialize` counter reset are the spam control. Both validation and dispatch enforce this cap. A full block returns `ExhaustsResources`; distinct addresses use distinct tags to avoid future-queue lockout, but clients must resubmit after the reset and sustained spam can still delay admission.
+The 256 KiB migration proof bound admits the benchmark's 223,371-byte Borsh succinct receipt. The runtime's 10 MiB block length has a 7,864,320-byte normal-dispatch allowance, so four such receipts fit by length. Unsigned migrations pay no fee: four successful migrations per block and `on_initialize` counter reset are the spam control. Both validation and dispatch enforce this cap. A full block returns `ExhaustsResources`; distinct addresses use distinct tags to avoid future-queue lockout, but clients must resubmit after the reset and sustained spam can still delay admission.
 
-ML-DSA verification and proof-length-proportional migration weights remain placeholders. Every weight needs reference benchmarking and a block-fit check; unknown proof costs must not be guessed into a production fee.
+The call and transaction-extension weights are generated from local FRAME measurements; this server is **not reference hardware**. `migrate_with_proof` uses the fixed real receipt rather than an artificial length range and measures both the `pre_dispatch` verification and the subsequent dispatch verification, which are the two executions in an applied unsigned migration. PQ-signed checked extrinsics additionally reserve the measured `pq_signature_verify` weight, parameterized by encoded call size through the 10 MiB absolute block bound; the benchmark intercept approximately covers the small extension/implicit payload. Reference-hardware measurements and block-fit checks remain mandatory before deployment.
+
+### Local benchmark measurements (2026-12-04)
+
+The production-profile node and compiled Wasm runtime ran `pallet_pq_keys` with 50 steps, 20 repeats, the benchmark genesis preset and the repository weight template. These results were **measured under contention conditions**: unrelated compilation was active shortly before the run, although the recorded start/end process snapshots contained no `rustc` or `cargo` processes. Start load was 0.55/3.77/10.68 and end load was 1.24/3.29/9.91 on this 16-vCPU AMD server. The values below include the generated RocksDB read/write additions for the runtime's `()` weight implementation. Ref-time is in milliseconds, not seconds.
+
+| Benchmark | Ref-time (ms) | Estimated proof size (bytes) | Notes |
+| --- | ---: | ---: | --- |
+| `migrate_with_proof` | 58.303084 | 5,468 | Real 223,371-byte receipt; includes pre-dispatch and dispatch verification |
+| `bind_with_ec_signature` | 0.535239 | 5,468 | Real ML-DSA-65 verification |
+| `set_ec_frozen` | 0.103431 | 0 | Root-only storage write |
+| `pq_signature_verify(n = 0)` | 0.326379171 | 5,468 | Full bound-key lookup and ML-DSA-65 verification |
+| `pq_signature_verify(n = 10,485,760)` | 35.967477411 | 5,468 | 10 MiB upper range; normal-dispatch length is smaller |
+| `check_pq_binding` | 0.053240 | 5,468 | Unbound signed origin; `EcFrozen` and `PqKeyOf` reads |
+
+The signature model is `0.326379171 ms + 0.000003399 ms/byte`. At the 7,864,320-byte normal-dispatch length it evaluates to 27.057202851 ms, and at 10 MiB to 35.967477411 ms. A full-block PQ call is bounded by the same block weight as other calls, but its real runtime cost requires reference-hardware confirmation. The benchmark's independently allocated payload approximates the production call/extensions/implicit payload; it is not a claim of byte-for-byte setup equivalence.
+
+The normal block ref-time allowance is 3 seconds. Four migrations plus four ordinary 125-microsecond extrinsic-base charges total approximately 233.712336 ms: 7.790% of normal ref-time and 77.904% of the 10% target. Five such migrations would be 292.140420 ms, still below 10%; six would exceed it. The 10%-target floor is therefore five migrations, while the configured cap remains **4**. Four real receipts occupy 893,484 bytes before call/extrinsic overhead, about 11.361% of the 7,864,320-byte normal length allowance. `MaxMigrationsPerBlock = 4` is supported as a conservative cap by these local measurements, not as a deployment certification.
 
 ## Deterministic wallets
 
@@ -47,7 +64,7 @@ The **mini-secret** statement uses the 32-byte mini secret as its private witnes
 
 The classical scheme byte is 0 for sr25519; ML-DSA-65's PQ scheme byte is 1. These are raw journal protocol bytes, not SCALE enum discriminants. `MigrationProofVerifier::verify` receives the complete journal and proof bytes. The pallet constructs the journal using the native BLAKE2b-256 hash of the submitted public key, so a verifier cannot substitute any public commitment. The C-only circuit has no mnemonic or PBKDF2 path: `--mnemonic-stdin` performs checksum validation and PBKDF2 on the host solely as a convenience before proving the identical mini-secret statement. Merely proving knowledge of an sr25519 signature is not equivalent. Raw-seed keys can now derive a PQ key and use this proof path. Accounts with hard/soft derivation paths, multisig, proxy, contracts or other schemes still need explicit statements and migration policies.
 
-**Owner decision (2026-12-04): RISC Zero with in-Wasm no_std verification; no host function.** The selected 3.1.0 guest is C-only and the succinct verifier is feature-gated. Enable it with `node-subtensor-runtime/risc0-verifier`; without that feature the runtime retains `DisabledVerifier`. The exact `risc0-zkvm` 3.1.0 and `risc0-circuit-rv32im` 4.1.0 sources are vendored with manifest-only corrections: the std-only `rrs-lib` profiler dependency is gated behind `prove`, and `bit-vec` is gated behind `execute`. Borsh explicitly uses its `hashbrown` no-std backend. The historical 604,604-byte module targeted `wasm32-unknown-unknown`, which supplies `std`; Subtensor's `wasm32v1-none` target does not, so these upstream feature leaks had to be removed. The verifier source is unchanged. Reusing audited schnorrkel/curve25519 guest code reduces the risk of hand-writing curve constraints in AIR. The complete STARK/recursion pipeline, security parameters and dependencies still require independent audit before production activation.
+**Owner decision (2026-12-04): RISC Zero with in-Wasm no_std verification; no host function.** The selected 3.1.0 guest is C-only and its succinct verifier is unconditionally enabled by the production runtime dependency and configuration. The exact `risc0-zkvm` 3.1.0 and `risc0-circuit-rv32im` 4.1.0 sources are vendored with manifest-only corrections: the std-only `rrs-lib` profiler dependency is gated behind `prove`, and `bit-vec` is gated behind `execute`. Borsh explicitly uses its `hashbrown` no-std backend. The historical 604,604-byte module targeted `wasm32-unknown-unknown`, which supplies `std`; Subtensor's `wasm32v1-none` target does not, so these upstream feature leaks had to be removed. The verifier source is unchanged. Reusing audited schnorrkel/curve25519 guest code reduces the risk of hand-writing curve constraints in AIR. The complete STARK/recursion pipeline, security parameters and dependencies still require independent audit before production activation.
 
 | Option | Advantages | Costs / decision |
 | --- | --- | --- |
@@ -78,16 +95,16 @@ Expected real-circuit work is **roughly 6–12 engineer-months** with proof-syst
 | EC fallback PQ-possession check | Real prototype |
 | `MigrationProofVerifier` interface and public inputs | Real interface |
 | `MockVerifier` | Test-only stub, never a production proof |
-| `DisabledVerifier` | Default fail-closed runtime configuration; migrations are unavailable without the feature |
-| RISC Zero C-only circuit, local prover and in-Wasm no_std succinct verifier | Implemented prototype behind `risc0-verifier`; unaudited and not production-weighted |
-| Benchmarks, production weights, fees and resource limits | Placeholders; not implemented |
+| `DisabledVerifier` | Fail-closed implementation retained for tests, but never selected by the production runtime |
+| RISC Zero C-only circuit, local prover and in-Wasm no_std succinct verifier | Implemented and unconditionally active in the runtime; unaudited |
+| Benchmarks, weights and block limits | FRAME benchmarks and local measured weights; not reference hardware, deployment requires reference measurements |
 | BTCLI command and proof generation | Documentation/pseudocode only |
 | PQ consensus/session signatures, Ledger/explorer support | Not implemented |
 
 ## Owner decisions / open questions
 
 - Is the complete RISC Zero pipeline independently acceptable as PQ-sound? Are recursive wrappers permitted?
-- Owner decision (2026-12-04): RISC Zero only; verify in the Wasm runtime without a host function. Keep the verifier feature off by default until activation review. Use a 256 KiB proof bound and four migrations per block; unsigned migrations pay no fee.
+- Owner decision (2026-12-04): RISC Zero only; verify in the Wasm runtime without a host function. Activate `Risc0Verifier` unconditionally on runtime upgrade; no production fallback to `DisabledVerifier`. Use a 256 KiB proof bound and four migrations per block; unsigned migrations pay no fee.
 - What production weight, mempool admission policy and resubmission behavior are safe for unpaid proofs?
 - Owner decision (2026-12-04): ML-DSA-65 is retained. Freeze is reversible and restricted to sudo/root governance; operational runbooks must cover both freezing and unfreezing.
 - Owner decision (2026-12-04): derive PQ keys from the 32-byte Substrate mini secret, use the mini-secret sr25519 proof statement and 98-byte journal, and permit raw-seed migration.

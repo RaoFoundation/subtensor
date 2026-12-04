@@ -1,4 +1,4 @@
-use crate::Config;
+use crate::{Config, WeightInfo};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{
     dispatch::{DispatchInfo, PostDispatchInfo},
@@ -53,7 +53,7 @@ where
     type Pre = ();
 
     fn weight(&self, _call: &<T as frame_system::Config>::RuntimeCall) -> Weight {
-        T::DbWeight::get().reads(2)
+        T::WeightInfo::check_pq_binding()
     }
 
     fn validate(

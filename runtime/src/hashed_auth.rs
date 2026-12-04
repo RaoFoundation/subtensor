@@ -912,7 +912,8 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
         let xt = crate::UncheckedExtrinsic::new_signed(
             call,
             sponsor.clone().into(),
-            sp_runtime::MultiSignature::Sr25519(sp_core::sr25519::Signature::from_raw([0; 64])),
+            sp_runtime::MultiSignature::Sr25519(sp_core::sr25519::Signature::from_raw([0; 64]))
+                .into(),
             extension,
         );
         // System's setter is std/test-only; benchmark setup also runs in Wasm.

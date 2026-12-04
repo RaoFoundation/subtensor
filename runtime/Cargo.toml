@@ -29,7 +29,7 @@ scale-info = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["alloc"] }
 pallet-aura = { workspace = true }
 pallet-alpha-assets = { workspace = true }
-pallet-pq-keys.workspace = true
+pallet-pq-keys = { workspace = true, features = ["risc0-verifier"] }
 pallet-balances = { workspace = true }
 pallet-subtensor = { workspace = true }
 pallet-subtensor-swap = { workspace = true }
@@ -302,6 +302,7 @@ std = [
 ]
 runtime-benchmarks = [
 	"pallet-hashed-accounts/runtime-benchmarks",
+	"pallet-pq-keys/runtime-benchmarks",
 	"frame-benchmarking/runtime-benchmarks",
 	"frame-support/runtime-benchmarks",
 	"frame-system-benchmarking/runtime-benchmarks",

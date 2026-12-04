@@ -254,6 +254,36 @@ fn assert_ok_root_freeze(frozen: bool) {
 }
 
 #[test]
+fn production_risc0_verifier_accepts_real_migration_through_runtime() {
+    let receipt =
+        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-mini-secret-succinct.borsh");
+    let pq_public =
+        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-mini-secret-pq-public.bin");
+    let journal = include_bytes!("../../pallets/pq-keys/src/fixtures/r0-mini-secret-journal.bin");
+    let address = AccountId::new(journal[..32].try_into().expect("fixture address"));
+    let genesis = sp_core::H256::from_slice(&journal[66..]);
+    new_test_ext().execute_with(|| {
+        frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
+        let expected = pallet_pq_keys::MigrationProofJournal::new(
+            address.clone().into(),
+            PqScheme::MlDsa65,
+            pq_public,
+            genesis.into(),
+        );
+        assert_eq!(&expected.to_bytes(), journal);
+        frame_support::assert_ok!(PqKeys::migrate_with_proof(
+            RuntimeOrigin::none(),
+            address.clone(),
+            PqScheme::MlDsa65,
+            pq_public.to_vec().try_into().expect("bounded public key"),
+            receipt.to_vec().try_into().expect("bounded receipt"),
+        ));
+        assert!(pallet_pq_keys::PqKeyOf::<Runtime>::contains_key(address));
+        assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
+    });
+}
+
+#[test]
 fn drand_adapter_preserves_sr25519_offchain_signing() {
     type DrandSigner = Signer<Runtime, pallet_drand::crypto::RuntimeAuthId>;
 

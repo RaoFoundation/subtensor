@@ -1208,9 +1208,6 @@ use sp_runtime::BoundedVec;
 
 pub struct AuraPalletIntrf;
 impl pallet_pq_keys::Config for Runtime {
-    #[cfg(not(feature = "risc0-verifier"))]
-    type MigrationProofVerifier = pallet_pq_keys::DisabledVerifier;
-    #[cfg(feature = "risc0-verifier")]
     type MigrationProofVerifier = pallet_pq_keys::Risc0Verifier;
     type FreezeOrigin = EnsureRoot<AccountId>;
     type MaxPqPublicKeyLen = ConstU32<1952>;
@@ -1935,6 +1932,7 @@ mod benches {
         [pallet_subtensor_utility, Utility]
         [pallet_limit_orders, LimitOrders]
         [pallet_hashed_accounts, HashedAccounts]
+        [pallet_pq_keys, PqKeys]
     );
 }
 

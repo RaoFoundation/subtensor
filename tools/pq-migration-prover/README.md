@@ -1,6 +1,6 @@
 # Local mini-secret migration prover
 
-This isolated tool reproduces the RISC Zero guest used by the optional
+This isolated tool reproduces the RISC Zero guest used by the runtime-enabled
 `pallet-pq-keys/risc0-verifier`. It is not a Subtensor workspace member and performs no RPC,
 extrinsic submission, deployment, or remote proving. Install the RISC Zero `risc0` Rust toolchain
 and its `riscv32im-risc0-zkvm-elf` target, then build locally:
@@ -39,5 +39,6 @@ The rebuilt C-only fixture receipt is 223,371 bytes (SHA-256
 `64f69789a6f078234ac4ab390aa6f9801a6e0e17dc897939a385d37cb4752691`). Its capped local run
 completed successfully in 1:51.63 wall time, including 29.31 seconds of host compilation, with
 9,602,972 KiB peak RSS. Proving began with no `rustc` processes active. Runtime calldata, block-size,
-execution weight, and malformed-input resource bounds need review before production activation. The
-runtime default stays `DisabledVerifier`; the optional feature is not a production activation decision.
+execution weight, and malformed-input resource bounds need review before production deployment. The
+runtime unconditionally selects `Risc0Verifier`; the optional pallet dependency feature is enabled
+by its runtime dependency, not left as a production activation switch.

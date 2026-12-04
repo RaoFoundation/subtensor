@@ -9,6 +9,8 @@ pub use pallet::*;
 pub use proof::*;
 pub use weights::WeightInfo;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
@@ -140,7 +142,7 @@ pub mod pallet {
         /// The mini secret may come from a mnemonic or be a raw 32-byte seed.
         /// This unsigned call pays no fee; `MaxMigrationsPerBlock` limits spam.
         #[pallet::call_index(0)]
-        #[pallet::weight(T::WeightInfo::migrate_with_proof(proof.len() as u32))]
+        #[pallet::weight(T::WeightInfo::migrate_with_proof())]
         pub fn migrate_with_proof(
             origin: OriginFor<T>,
             address: T::AccountId,

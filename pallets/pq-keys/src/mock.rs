@@ -27,7 +27,10 @@ frame_support::parameter_types! {
     pub const MaxMigrationsPerBlock: u32 = 4;
 }
 impl pallet_pq_keys::Config for Test {
+    #[cfg(not(feature = "runtime-benchmarks"))]
     type MigrationProofVerifier = pallet_pq_keys::MockVerifier;
+    #[cfg(feature = "runtime-benchmarks")]
+    type MigrationProofVerifier = pallet_pq_keys::Risc0Verifier;
     type FreezeOrigin = frame_system::EnsureRoot<AccountId32>;
     type MaxPqPublicKeyLen = MaxPublicKeyLen;
     type MaxMigrationProofLen = MaxProofLen;

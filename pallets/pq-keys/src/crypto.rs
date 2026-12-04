@@ -39,7 +39,7 @@ pub fn verify_pq_signature(
 }
 
 /// Wallet-only signing. Uses the exact FIPS 204 ξ input to `KeyGen_internal`.
-#[cfg(any(test, feature = "std"))]
+#[cfg(any(test, feature = "std", feature = "runtime-benchmarks"))]
 pub fn ml_dsa_65_public_from_seed(seed: &[u8; 32]) -> [u8; ML_DSA_65_PUBLIC_KEY_LEN] {
     let (public, _) = ml_dsa_65::KG::keygen_from_seed(seed);
     public.into_bytes()

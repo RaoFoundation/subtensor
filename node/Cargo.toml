@@ -99,6 +99,7 @@ pallet-transaction-payment-rpc-runtime-api.workspace = true
 # These dependencies are used for runtime benchmarking
 frame-benchmarking.workspace = true
 frame-benchmarking-cli.workspace = true
+pallet-pq-keys.workspace = true
 pallet-subtensor.workspace = true
 
 # Needed for Frontier
