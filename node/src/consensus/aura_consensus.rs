@@ -176,10 +176,17 @@ impl ConsensusMechanism for AuraConsensus {
                 //    consensus mode
                 // 2. Import the entire blockchain without restarting during warp sync, because
                 //    warp sync does not allow restarting sync midway.
+                // 3. Verify per-slot mixed classical and PQ/rotating Aura blocks and PQ GRANDPA
+                //    justifications seamlessly without restarting.
+                let pq_grandpa_justification_import =
+                    crate::consensus::pq_grandpa::PqGrandpaBlockImport::<_, _, FullBackend>::new(
+                        grandpa_block_import,
+                        client.clone(),
+                    );
                 let import_queue = super::hybrid_import_queue::import_queue(
                     crate::consensus::hybrid_import_queue::HybridImportQueueParams {
                         block_import: conditional_block_import.clone(),
-                        justification_import: Some(Box::new(grandpa_block_import.clone())),
+                        justification_import: Some(Box::new(pq_grandpa_justification_import)),
                         client,
                         create_inherent_data_providers,
                         spawner: &task_manager.spawn_essential_handle(),

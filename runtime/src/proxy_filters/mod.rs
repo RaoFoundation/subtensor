@@ -421,6 +421,7 @@ mod tests {
                 MevShieldStoreEncryptedCalls,
                 OwnerKeyCalls,
                 HashedAccountsCalls,
+                PqConsensusCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
             )>();
@@ -457,6 +458,7 @@ mod tests {
                 MevShieldStoreEncryptedCalls,
                 OwnerKeyCalls,
                 HashedAccountsCalls,
+                PqConsensusCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
             )>();
@@ -760,6 +762,7 @@ mod tests {
                 MevShieldStoreEncryptedCalls,
                 OwnerKeyCalls,
                 HashedAccountsCalls,
+                PqConsensusCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
             )>();

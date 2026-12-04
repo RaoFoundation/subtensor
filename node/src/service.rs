@@ -4,11 +4,21 @@ mod grandpa_warp_sync;
 mod warp_sync_checkpoint;
 
 use crate::consensus::ConsensusMechanism;
+use crate::consensus::pq_aura::{
+    PqAuraAuthoringParams, PqGatedClassicalKeystore, run_pq_aura_authoring,
+};
+use crate::consensus::pq_grandpa::{
+    PqGatedGrandpaClient, PqGrandpaVoterParams, is_pq_grandpa_active_at,
+    pq_grandpa_peers_set_config, run_pq_grandpa_voter,
+};
+use crate::pq_keystore::{self, PQ_KEYSTORE_DIR_NAME, PqKeystore, UnifiedRpcKeystore};
 use futures::{FutureExt, StreamExt as _, channel::mpsc};
 use node_subtensor_runtime::{RuntimeApi, TransactionConverter, opaque::Block};
 use sc_chain_spec::ChainType;
-use sc_client_api::{Backend as BackendT, BlockBackend};
-use sc_consensus::{BasicQueue, BoxBlockImport};
+use sc_client_api::{Backend as BackendT, BlockBackend, BlockchainEvents};
+use sc_consensus::{
+    BasicQueue, BlockCheckParams, BlockImport, BlockImportParams, BoxBlockImport, ImportResult,
+};
 use sc_consensus_grandpa::BlockNumberOps;
 use sc_consensus_slots::BackoffAuthoringOnFinalizedHeadLagging;
 use sc_consensus_slots::SlotProportion;
@@ -20,6 +30,7 @@ use sc_telemetry::{Telemetry, TelemetryHandle, TelemetryWorker, log};
 use sc_transaction_pool::TransactionPoolHandle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use sc_transaction_pool_api::TransactionPool as _;
+use sp_blockchain::HeaderBackend as _;
 use sp_core::H256;
 use sp_core::crypto::KeyTypeId;
 use sp_keystore::Keystore;
@@ -48,9 +59,14 @@ const LOG_TARGET: &str = "node-service";
 const GRANDPA_JUSTIFICATION_PERIOD: u32 = 512;
 
 pub type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
-pub type GrandpaBlockImport =
-    sc_consensus_grandpa::GrandpaBlockImport<FullBackend, Block, FullClient, FullSelectChain>;
-type GrandpaLinkHalf = sc_consensus_grandpa::LinkHalf<Block, FullClient, FullSelectChain>;
+pub type GrandpaBlockImport = sc_consensus_grandpa::GrandpaBlockImport<
+    FullBackend,
+    Block,
+    PqGatedGrandpaClient<FullClient>,
+    FullSelectChain,
+>;
+type GrandpaLinkHalf =
+    sc_consensus_grandpa::LinkHalf<Block, PqGatedGrandpaClient<FullClient>, FullSelectChain>;
 
 fn warp_sync_provider(
     genesis_hash: H256,
@@ -175,8 +191,9 @@ pub fn new_partial(
         config.chain_spec.chain_type()
     );
 
+    let gated_grandpa_client = Arc::new(PqGatedGrandpaClient::new(client.clone()));
     let (grandpa_block_import, grandpa_link) = sc_consensus_grandpa::block_import(
-        client.clone(),
+        gated_grandpa_client,
         GRANDPA_JUSTIFICATION_PERIOD,
         &client,
         select_chain.clone(),
@@ -338,18 +355,33 @@ where
     let genesis_hash = client.block_hash(0u32)?.expect("Genesis block exists; qed");
     let grandpa_protocol_name =
         sc_consensus_grandpa::protocol_standard_name(&genesis_hash, &config.chain_spec);
+    let enable_grandpa = !config.disable_grandpa && sealing.is_none();
+    let pq_grandpa_already_active =
+        is_pq_grandpa_active_at(&client, client.info().finalized_hash).unwrap_or(false);
 
     let (grandpa_protocol_config, grandpa_notification_service) =
         sc_consensus_grandpa::grandpa_peers_set_config::<_, NB>(
             grandpa_protocol_name.clone(),
             metrics.clone(),
-            peer_store_handle,
+            peer_store_handle.clone(),
         );
+    let (pq_grandpa_protocol_config, pq_grandpa_notification_service) =
+        pq_grandpa_peers_set_config::<Block, NB>(metrics.clone(), peer_store_handle);
+
+    let pq_keystore = init_pq_keystore(&config)?;
 
     let warp_sync_config = if sealing.is_some() {
         None
     } else {
-        net_config.add_notification_protocol(grandpa_protocol_config);
+        if enable_grandpa {
+            // Only register legacy `/grandpa/1` when the legacy voter will actually run;
+            // dropping an unused `NotificationService` causes litep2p to terminate its
+            // notification protocol with `EssentialTaskClosed` and drop peer connections.
+            if !pq_grandpa_already_active {
+                net_config.add_notification_protocol(grandpa_protocol_config);
+            }
+            net_config.add_notification_protocol(pq_grandpa_protocol_config);
+        }
         let trusted_checkpoint =
             warp_sync_checkpoint::trusted_checkpoint(config.chain_spec.as_ref())?;
         if let Some(checkpoint) = trusted_checkpoint.as_ref() {
@@ -442,7 +474,6 @@ where
         });
     let name = config.network.node_name.clone();
     let frontier_backend = Arc::new(frontier_backend);
-    let enable_grandpa = !config.disable_grandpa && sealing.is_none();
     let prometheus_registry = config.prometheus_registry().cloned();
 
     // Channel for the rpc handler to communicate with the authorship task.
@@ -495,6 +526,7 @@ where
             keystore_container.keystore(),
             select_chain.clone(),
         )?;
+        rpc_methods.push(pq_keystore::rpc_methods(pq_keystore.clone())?);
         if enable_warp_sync_checkpoint_rpc {
             rpc_methods.push(warp_sync_checkpoint::rpc_methods(
                 config.chain_spec.cloned_box(),
@@ -553,7 +585,7 @@ where
         client: client.clone(),
         backend: backend.clone(),
         task_manager: &mut task_manager,
-        keystore: keystore_container.keystore(),
+        keystore: UnifiedRpcKeystore::wrap(keystore_container.keystore(), pq_keystore.clone()),
         transaction_pool: transaction_pool.clone(),
         rpc_builder,
         network: network.clone(),
@@ -620,79 +652,174 @@ where
         );
 
         let slot_duration = consensus_mechanism.slot_duration(&client)?;
+        let shared_block_import = ArcBlockImport(Arc::new(block_import));
 
-        let create_inherent_data_providers = move |_, ()| {
-            let keystore = shield_keystore.clone();
-            async move { CM::create_inherent_data_providers(slot_duration, keystore) }
+        let create_inherent_data_providers = {
+            let shield_keystore = shield_keystore.clone();
+            move |_, ()| {
+                let keystore = shield_keystore.clone();
+                async move { CM::create_inherent_data_providers(slot_duration, keystore) }
+            }
         };
+
+        let pq_proposer_factory = sc_basic_authorship::ProposerFactory::new(
+            task_manager.spawn_handle(),
+            client.clone(),
+            transaction_pool.clone(),
+            None,
+            telemetry.as_ref().map(|x| x.handle()),
+            shield_keystore.clone(),
+        );
+        let pq_create_inherent_data_providers = {
+            let shield_keystore = shield_keystore.clone();
+            move |_, ()| {
+                let keystore = shield_keystore.clone();
+                async move { CM::create_inherent_data_providers(slot_duration, keystore) }
+            }
+        };
+
+        // Per-key Aura gating: classical Sr25519 validators keep authoring their own slots
+        // in mixed authority sets while PQ/rotating slots are handled by `pq-aura`.
+        let gated_classical_keystore =
+            PqGatedClassicalKeystore::wrap(keystore_container.keystore(), client.clone());
 
         consensus_mechanism.start_authoring(
             &mut task_manager,
             crate::consensus::StartAuthoringParams {
                 slot_duration,
-                client,
-                select_chain,
-                block_import,
+                client: client.clone(),
+                select_chain: select_chain.clone(),
+                block_import: shared_block_import.clone(),
                 proposer_factory,
                 sync_oracle: sync_service.clone(),
                 justification_sync_link: sync_service.clone(),
                 create_inherent_data_providers,
                 force_authoring,
                 backoff_authoring_blocks,
-                keystore: keystore_container.keystore(),
+                keystore: gated_classical_keystore,
                 block_proposal_slot_portion: SlotProportion::new(2f32 / 3f32),
                 max_block_proposal_slot_portion: None,
                 telemetry: telemetry.as_ref().map(|x| x.handle()),
             },
         )?;
+
+        let pq_aura_task = run_pq_aura_authoring(PqAuraAuthoringParams {
+            slot_duration,
+            client: client.clone(),
+            select_chain: select_chain.clone(),
+            block_import: shared_block_import,
+            proposer_factory: pq_proposer_factory,
+            sync_oracle: sync_service.clone(),
+            create_inherent_data_providers: pq_create_inherent_data_providers,
+            force_authoring,
+            pq_keystore: pq_keystore.clone(),
+        });
+        task_manager.spawn_essential_handle().spawn(
+            "pq-aura",
+            Some("block-authoring"),
+            pq_aura_task,
+        );
     }
 
     if enable_grandpa {
-        // if the node isn't actively participating in consensus then it doesn't
-        // need a keystore, regardless of which protocol we use below.
-        let keystore = if role.is_authority() {
-            Some(keystore_container.keystore())
-        } else {
-            None
-        };
-
-        let grandpa_config = sc_consensus_grandpa::Config {
-            // FIXME #1578 make this available through chainspec
-            gossip_duration: Duration::from_millis(333),
-            justification_generation_period: GRANDPA_JUSTIFICATION_PERIOD,
-            name: Some(name),
-            observer_enabled: false,
-            keystore,
-            local_role: role,
-            telemetry: telemetry.as_ref().map(|x| x.handle()),
-            protocol_name: grandpa_protocol_name,
-        };
-
-        // start the full GRANDPA voter
-        // NOTE: non-authorities could run the GRANDPA observer protocol, but at
-        // this point the full voter should provide better guarantees of block
-        // and vote data availability than the observer. The observer has not
-        // been tested extensively yet and having most nodes in a network run it
-        // could lead to finality stalls.
-        let grandpa_voter =
-            sc_consensus_grandpa::run_grandpa_voter(sc_consensus_grandpa::GrandpaParams {
-                config: grandpa_config,
-                link: grandpa_link,
-                network,
-                sync: sync_service,
-                notification_service: grandpa_notification_service,
-                voting_rule: sc_consensus_grandpa::VotingRulesBuilder::default().build(),
-                prometheus_registry,
-                shared_voter_state: sc_consensus_grandpa::SharedVoterState::empty(),
-                telemetry: telemetry.as_ref().map(|x| x.handle()),
-                offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(transaction_pool),
-            })?;
-
-        // the GRANDPA voter task is considered infallible, i.e.
-        // if it fails we take down the service with it.
+        // Spawn the unified mixed/PQ GRANDPA finality voter on `/bittensor/pq-grandpa/1`.
+        // Idles silently while `UnifiedGrandpaActive` is false on-chain. Receives BOTH
+        // `pq_keystore` and the unwrapped `classical_keystore` so untouched legacy Ed25519
+        // validators participate seamlessly alongside stateless fixed PQ and rotating validators
+        // in mixed authority sets.
+        let pq_grandpa_voter =
+            run_pq_grandpa_voter::<FullClient, FullBackend>(PqGrandpaVoterParams {
+                client: client.clone(),
+                pq_keystore: pq_keystore.clone(),
+                classical_keystore: keystore_container.keystore(),
+                notification_service: pq_grandpa_notification_service,
+                is_authority: role.is_authority(),
+                round_interval: Duration::from_millis(1000),
+            });
         task_manager
             .spawn_essential_handle()
-            .spawn_blocking("grandpa-voter", None, grandpa_voter);
+            .spawn("pq-grandpa-voter", None, pq_grandpa_voter);
+
+        // Only run the legacy classical GRANDPA voter while all active authorities remain
+        // classical (`UnifiedGrandpaActive == false`). Once the first non-classical GRANDPA
+        // authority is enacted and finalized, `PqGatedGrandpaClient` synchronously blocks any
+        // legacy finalization and this task retires cleanly while `pq-grandpa-voter` takes over.
+        // Wrap `grandpa_notification_service` in `KeepAliveNotificationService` so cancelling the
+        // legacy voter on live cutover hands the channel to a passive drain task instead of
+        // closing the litep2p notification protocol.
+        if pq_grandpa_already_active {
+            log::info!(
+                target: LOG_TARGET,
+                "Unified mixed/PQ GRANDPA is active at finalized head; legacy classical GRANDPA voter disabled"
+            );
+        } else {
+            let keystore = if role.is_authority() {
+                Some(PqGatedClassicalKeystore::wrap(
+                    keystore_container.keystore(),
+                    client.clone(),
+                ))
+            } else {
+                None
+            };
+
+            let grandpa_config = sc_consensus_grandpa::Config {
+                // FIXME #1578 make this available through chainspec
+                gossip_duration: Duration::from_millis(333),
+                justification_generation_period: GRANDPA_JUSTIFICATION_PERIOD,
+                name: Some(name),
+                observer_enabled: false,
+                keystore,
+                local_role: role,
+                telemetry: telemetry.as_ref().map(|x| x.handle()),
+                protocol_name: grandpa_protocol_name,
+            };
+
+            let keepalive_grandpa_service = KeepAliveNotificationService::wrap(
+                grandpa_notification_service,
+                &task_manager.spawn_handle(),
+            );
+
+            let grandpa_voter =
+                sc_consensus_grandpa::run_grandpa_voter(sc_consensus_grandpa::GrandpaParams {
+                    config: grandpa_config,
+                    link: grandpa_link,
+                    network,
+                    sync: sync_service,
+                    notification_service: keepalive_grandpa_service,
+                    voting_rule: sc_consensus_grandpa::VotingRulesBuilder::default().build(),
+                    prometheus_registry,
+                    shared_voter_state: sc_consensus_grandpa::SharedVoterState::empty(),
+                    telemetry: telemetry.as_ref().map(|x| x.handle()),
+                    offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(transaction_pool),
+                })?;
+
+            let cutover_client = client.clone();
+            let mut finality_stream = client.finality_notification_stream();
+            let retire_on_pq_cutover = async move {
+                while let Some(notification) = finality_stream.next().await {
+                    if is_pq_grandpa_active_at(&cutover_client, notification.hash).unwrap_or(false)
+                    {
+                        log::info!(
+                            target: LOG_TARGET,
+                            "Unified mixed/PQ GRANDPA enactment block #{} ({:?}) finalized; retiring legacy classical GRANDPA voter",
+                            notification.header.number,
+                            notification.hash,
+                        );
+                        return;
+                    }
+                }
+                futures::future::pending::<()>().await;
+            };
+            let gated_grandpa_voter = async move {
+                let voter = Box::pin(grandpa_voter);
+                let retire = Box::pin(retire_on_pq_cutover);
+                let _ = futures::future::select(voter, retire).await;
+            };
+
+            task_manager
+                .spawn_handle()
+                .spawn_blocking("grandpa-voter", None, gated_grandpa_voter);
+        }
     }
 
     Ok(task_manager)
@@ -943,4 +1070,226 @@ fn copy_keys(
     }
 
     Ok(())
+}
+
+#[derive(Clone)]
+struct ArcBlockImport(Arc<BoxBlockImport<Block>>);
+
+#[async_trait::async_trait]
+impl BlockImport<Block> for ArcBlockImport {
+    type Error = sp_consensus::Error;
+
+    async fn check_block(
+        &self,
+        block: BlockCheckParams<Block>,
+    ) -> Result<ImportResult, Self::Error> {
+        self.0.check_block(block).await
+    }
+
+    async fn import_block(
+        &self,
+        block: BlockImportParams<Block>,
+    ) -> Result<ImportResult, Self::Error> {
+        self.0.import_block(block).await
+    }
+}
+
+/// Wrapper around a [`sc_network::NotificationService`] that transfers the underlying service
+/// to a passive background drain task on `Drop` instead of closing the protocol channel.
+///
+/// Prevents litep2p from treating legacy GRANDPA voter retirement during a live PQ GRANDPA
+/// cutover as `EssentialTaskClosed` and tearing down peer connections.
+#[derive(Debug)]
+struct KeepAliveNotificationService {
+    inner: Option<Box<dyn sc_network::NotificationService>>,
+    handoff: Option<futures::channel::oneshot::Sender<Box<dyn sc_network::NotificationService>>>,
+    protocol: sc_network::ProtocolName,
+}
+
+impl KeepAliveNotificationService {
+    fn wrap(
+        inner: Box<dyn sc_network::NotificationService>,
+        spawn_handle: &sc_service::SpawnTaskHandle,
+    ) -> Box<dyn sc_network::NotificationService> {
+        use sc_network::service::traits::{NotificationEvent, ValidationResult};
+        let protocol = inner.protocol().clone();
+        let (tx, rx) =
+            futures::channel::oneshot::channel::<Box<dyn sc_network::NotificationService>>();
+        spawn_handle.spawn("retired-grandpa-protocol-drain", None, async move {
+            let Ok(mut service) = rx.await else {
+                return;
+            };
+            while let Some(event) = service.next_event().await {
+                if let NotificationEvent::ValidateInboundSubstream { result_tx, .. } = event {
+                    let _ = result_tx.send(ValidationResult::Reject);
+                }
+            }
+        });
+        Box::new(Self {
+            inner: Some(inner),
+            handoff: Some(tx),
+            protocol,
+        })
+    }
+}
+
+impl Drop for KeepAliveNotificationService {
+    fn drop(&mut self) {
+        if let (Some(inner), Some(tx)) = (self.inner.take(), self.handoff.take()) {
+            let _ = tx.send(inner);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl sc_network::NotificationService for KeepAliveNotificationService {
+    async fn open_substream(&mut self, peer: sc_network::PeerId) -> Result<(), ()> {
+        match self.inner.as_mut() {
+            Some(inner) => inner.open_substream(peer).await,
+            None => Err(()),
+        }
+    }
+
+    async fn close_substream(&mut self, peer: sc_network::PeerId) -> Result<(), ()> {
+        match self.inner.as_mut() {
+            Some(inner) => inner.close_substream(peer).await,
+            None => Err(()),
+        }
+    }
+
+    fn send_sync_notification(&mut self, peer: &sc_network::PeerId, notification: Vec<u8>) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.send_sync_notification(peer, notification);
+        }
+    }
+
+    async fn send_async_notification(
+        &mut self,
+        peer: &sc_network::PeerId,
+        notification: Vec<u8>,
+    ) -> Result<(), sc_network::error::Error> {
+        match self.inner.as_mut() {
+            Some(inner) => inner.send_async_notification(peer, notification).await,
+            None => Err(sc_network::error::Error::ChannelClosed),
+        }
+    }
+
+    async fn set_handshake(&mut self, handshake: Vec<u8>) -> Result<(), ()> {
+        match self.inner.as_mut() {
+            Some(inner) => inner.set_handshake(handshake).await,
+            None => Err(()),
+        }
+    }
+
+    fn try_set_handshake(&mut self, handshake: Vec<u8>) -> Result<(), ()> {
+        match self.inner.as_mut() {
+            Some(inner) => inner.try_set_handshake(handshake),
+            None => Err(()),
+        }
+    }
+
+    async fn next_event(&mut self) -> Option<sc_network::service::traits::NotificationEvent> {
+        match self.inner.as_mut() {
+            Some(inner) => inner.next_event().await,
+            None => None,
+        }
+    }
+
+    fn clone(&mut self) -> Result<Box<dyn sc_network::NotificationService>, ()> {
+        match self.inner.as_mut() {
+            Some(inner) => inner.clone(),
+            None => Err(()),
+        }
+    }
+
+    fn protocol(&self) -> &sc_network::ProtocolName {
+        &self.protocol
+    }
+
+    fn message_sink(&self, peer: &sc_network::PeerId) -> Option<Box<dyn sc_network::MessageSink>> {
+        self.inner
+            .as_ref()
+            .and_then(|inner| inner.message_sink(peer))
+    }
+}
+
+fn init_pq_keystore(config: &Configuration) -> Result<Arc<PqKeystore>, ServiceError> {
+    let keystore = match &config.keystore {
+        sc_service::config::KeystoreConfig::Path { path, .. } => {
+            let pq_dir = path
+                .parent()
+                .unwrap_or(path.as_path())
+                .join(PQ_KEYSTORE_DIR_NAME);
+            PqKeystore::open(pq_dir).map_err(ServiceError::Other)?
+        }
+        sc_service::config::KeystoreConfig::InMemory => PqKeystore::new_in_memory(),
+    };
+
+    // Auto-seed dev PQ authorities for local/dev testing (`--dev`, `--alice`, `--bob`, `--charlie`).
+    if let Some(dev_seed) = config.dev_key_seed.as_deref() {
+        use subtensor_pq_consensus::ConsensusKeyProfile;
+        let chain_id = config.chain_spec.id();
+        let dev_authority = match (chain_id, dev_seed) {
+            ("pq_dev", "//Alice" | "//One") => Some((
+                "//One",
+                (
+                    ConsensusKeyProfile::FixedMlDsa65,
+                    ConsensusKeyProfile::FixedMlDsa65,
+                ),
+            )),
+            ("pq_rotating_dev", "//Alice" | "//One") => Some((
+                "//One",
+                (
+                    ConsensusKeyProfile::RotatingFalcon1024,
+                    ConsensusKeyProfile::RotatingMlDsa65,
+                ),
+            )),
+            ("pq_local", "//Bob") => Some((
+                "//Bob",
+                (
+                    ConsensusKeyProfile::FixedMlDsa65,
+                    ConsensusKeyProfile::FixedMlDsa65,
+                ),
+            )),
+            ("pq_local", "//Charlie") => Some((
+                "//Charlie",
+                (
+                    ConsensusKeyProfile::RotatingFalcon1024,
+                    ConsensusKeyProfile::RotatingMlDsa65,
+                ),
+            )),
+            (_, "//One") => Some((
+                "//One",
+                (
+                    ConsensusKeyProfile::FixedMlDsa65,
+                    ConsensusKeyProfile::FixedMlDsa65,
+                ),
+            )),
+            (_, "//Two") => Some((
+                "//Two",
+                (
+                    ConsensusKeyProfile::FixedFalcon1024,
+                    ConsensusKeyProfile::FixedFalcon1024,
+                ),
+            )),
+            (_, "//Three") => Some((
+                "//Three",
+                (
+                    ConsensusKeyProfile::RotatingSr25519,
+                    ConsensusKeyProfile::RotatingEd25519,
+                ),
+            )),
+            _ => None,
+        };
+        if let Some((suri, (aura_profile, grandpa_profile))) = dev_authority
+            && let Err(e) = keystore.seed_dev_authority(suri, aura_profile, grandpa_profile)
+        {
+            log::warn!(
+                target: LOG_TARGET,
+                "Failed to seed dev PQ authority {suri}: {e}"
+            );
+        }
+    }
+
+    Ok(Arc::new(keystore))
 }

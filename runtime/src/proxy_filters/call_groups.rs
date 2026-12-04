@@ -20,6 +20,7 @@ use pallet_grandpa::Call as GrandpaCall;
 use pallet_hashed_accounts::Call as HashedAccountsCall;
 use pallet_limit_orders::Call as LimitOrdersCall;
 use pallet_multisig::Call as MultisigCall;
+use pallet_pq_consensus::Call as PqConsensusCall;
 use pallet_preimage::Call as PreimageCall;
 use pallet_safe_mode::Call as SafeModeCall;
 use pallet_scheduler::Call as SchedulerCall;
@@ -61,6 +62,19 @@ call_filter_group!(
         RuntimeCall::Grandpa(GrandpaCall::report_equivocation),
         RuntimeCall::Grandpa(GrandpaCall::report_equivocation_unsigned),
         RuntimeCall::Grandpa(GrandpaCall::note_stalled),
+    ]
+);
+
+// Validator consensus key registration, rotation, and equivocation governance
+// require full authority (root or direct validator controller); keep off restricted proxies.
+call_filter_group!(
+    PqConsensusCalls,
+    [
+        RuntimeCall::PqConsensus(PqConsensusCall::register_consensus_key),
+        RuntimeCall::PqConsensus(PqConsensusCall::set_validator_controller),
+        RuntimeCall::PqConsensus(PqConsensusCall::advance_grandpa_key_generation),
+        RuntimeCall::PqConsensus(PqConsensusCall::rotate_controller_consensus_key),
+        RuntimeCall::PqConsensus(PqConsensusCall::report_pq_grandpa_equivocation),
     ]
 );
 
@@ -906,6 +920,7 @@ type WholesalePalletCalls = (
     ProxyAnnouncementCalls,
     HashedAccountsCalls,
     HashedAccountChecks,
+    PqConsensusCalls,
     SudoCalls,
     MultisigCalls,
     MevShieldStoreEncryptedCalls,

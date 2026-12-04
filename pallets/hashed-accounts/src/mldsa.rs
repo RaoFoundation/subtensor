@@ -414,7 +414,30 @@ impl<T: Config> Pallet<T> {
         generation: u64,
         next_commitment: [u8; 64],
     ) -> Result<ValidatedMlDsaProof, DispatchError> {
-        ensure!(T::Enabled::get(), Error::<T>::Disabled);
+        Self::check_mldsa_authorization_with_override(
+            account,
+            profile,
+            public_key,
+            generation,
+            next_commitment,
+            false,
+        )
+    }
+
+    /// Same as [`Self::check_mldsa_authorization`], optionally permitting an active Sudo call
+    /// when `T::Enabled` is `false` so a quantum Sudo key can never brick itself.
+    pub fn check_mldsa_authorization_with_override(
+        account: &AccountId32,
+        profile: u8,
+        public_key: &[u8],
+        generation: u64,
+        next_commitment: [u8; 64],
+        allow_when_disabled: bool,
+    ) -> Result<ValidatedMlDsaProof, DispatchError> {
+        ensure!(
+            allow_when_disabled || T::Enabled::get(),
+            Error::<T>::Disabled
+        );
         if profile == subtensor_hashed::mldsa::FIXED_ALGORITHM {
             let header = subtensor_hashed::mldsa::Header {
                 account: account.clone().into(),
@@ -494,7 +517,19 @@ impl<T: Config> Pallet<T> {
 
     /// Consume in transaction-extension preparation, outside inner-call rollback.
     pub fn advance_mldsa(validated: &ValidatedMlDsaProof) -> DispatchResult {
-        ensure!(T::Enabled::get(), Error::<T>::Disabled);
+        Self::advance_mldsa_with_override(validated, false)
+    }
+
+    /// Same as [`Self::advance_mldsa`], optionally permitting an active Sudo call when
+    /// `T::Enabled` is `false`.
+    pub fn advance_mldsa_with_override(
+        validated: &ValidatedMlDsaProof,
+        allow_when_disabled: bool,
+    ) -> DispatchResult {
+        ensure!(
+            allow_when_disabled || T::Enabled::get(),
+            Error::<T>::Disabled
+        );
         if validated.profile == subtensor_hashed::mldsa::FIXED_ALGORITHM
             || subtensor_hashed::falcon::is_fixed_profile(validated.profile)
         {

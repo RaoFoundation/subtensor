@@ -92,6 +92,116 @@ impl WeightInfo for TestWeights {
     }
 }
 
+/// True when `account` is dispatching a `Sudo` call directly as the active on-chain Sudo key,
+/// or acting as a registered Proxy delegate or Multisig signatory targeting the active Sudo key.
+///
+/// Ensures Sudo works identically across every Bittensor wallet family (classical, rotating
+/// classical, fixed quantum, rotating quantum, proxy, and PQ-safe/standard multisig) and can
+/// never lock itself out even when `HashedAccountsEnabled` is `false`.
+pub(crate) fn is_active_sudo_call(account: &AccountId, call: &RuntimeCall) -> bool {
+    if !matches!(
+        call,
+        RuntimeCall::Sudo(_) | RuntimeCall::Proxy(_) | RuntimeCall::Multisig(_)
+    ) {
+        return false;
+    }
+    let Some(sudo_key) = pallet_sudo::Key::<Runtime>::get() else {
+        return false;
+    };
+    if matches!(call, RuntimeCall::Sudo(_)) && *account == sudo_key {
+        return true;
+    }
+    match call {
+        RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy {
+            real, call: inner, ..
+        }) if matches!(inner.as_ref(), RuntimeCall::Sudo(_)) => {
+            matches!(real, crate::Address::Id(real_id) if *real_id == sudo_key)
+                && crate::pallet_proxy::Proxies::<Runtime>::get(&sudo_key)
+                    .0
+                    .iter()
+                    .any(|p| p.delegate == *account)
+        }
+        RuntimeCall::Multisig(ms_call) => {
+            let max_sigs = crate::MaxSignatories::get() as usize;
+            let matches_multisig = |other: &[AccountId], threshold: u16, safe: bool| -> bool {
+                if other.len() >= max_sigs || threshold == 0 {
+                    return false;
+                }
+                let mut members = Vec::with_capacity(other.len().saturating_add(1));
+                members.extend_from_slice(other);
+                members.push(account.clone());
+                members.sort();
+                members.dedup();
+                if members.len() != other.len().saturating_add(1) {
+                    return false;
+                }
+                if safe {
+                    crate::Multisig::safe_multi_account_id(&members, threshold)
+                        .is_ok_and(|id| id == sudo_key)
+                } else {
+                    crate::Multisig::multi_account_id(&members, threshold) == sudo_key
+                }
+            };
+            match ms_call {
+                pallet_multisig::Call::as_multi {
+                    threshold,
+                    other_signatories,
+                    call: inner,
+                    ..
+                } => {
+                    matches!(inner.as_ref(), RuntimeCall::Sudo(_))
+                        && matches_multisig(other_signatories, *threshold, false)
+                }
+                pallet_multisig::Call::as_multi_threshold_1 {
+                    other_signatories,
+                    call: inner,
+                } => {
+                    matches!(inner.as_ref(), RuntimeCall::Sudo(_))
+                        && matches_multisig(other_signatories, 1, false)
+                }
+                pallet_multisig::Call::approve_as_multi {
+                    threshold,
+                    other_signatories,
+                    ..
+                }
+                | pallet_multisig::Call::cancel_as_multi {
+                    threshold,
+                    other_signatories,
+                    ..
+                } => matches_multisig(other_signatories, *threshold, false),
+                pallet_multisig::Call::as_multi_safe {
+                    threshold,
+                    other_signatories,
+                    call: inner,
+                    ..
+                } => {
+                    matches!(inner.as_ref(), RuntimeCall::Sudo(_))
+                        && matches_multisig(other_signatories, *threshold, true)
+                }
+                pallet_multisig::Call::as_multi_threshold_1_safe {
+                    other_signatories,
+                    call: inner,
+                } => {
+                    matches!(inner.as_ref(), RuntimeCall::Sudo(_))
+                        && matches_multisig(other_signatories, 1, true)
+                }
+                pallet_multisig::Call::approve_as_multi_safe {
+                    threshold,
+                    other_signatories,
+                    ..
+                }
+                | pallet_multisig::Call::cancel_as_multi_safe {
+                    threshold,
+                    other_signatories,
+                    ..
+                } => matches_multisig(other_signatories, *threshold, true),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Wire-independent context, reconstructed exclusively from the signer address.
 /// Post-quantum headers are boxed to keep transaction-extension stack frames small.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,32 +358,38 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                 frame_system::ensure_signed(origin.clone()).ok().as_ref() == Some(&account),
                 InvalidTransaction::BadSigner
             );
+            let sudo_override = is_active_sudo_call(&account, call);
             let ticket = match address {
-                AccountAuthorization::V1(address) => crate::HashedAccounts::check_authorization(
-                    &account,
-                    address.scheme,
-                    &address.public_key,
-                    address.generation,
-                    address.next_commitment,
-                )
-                .map(ValidatedAuthorization::V1),
+                AccountAuthorization::V1(address) => {
+                    crate::HashedAccounts::check_authorization_with_override(
+                        &account,
+                        address.scheme,
+                        &address.public_key,
+                        address.generation,
+                        address.next_commitment,
+                        sudo_override,
+                    )
+                    .map(ValidatedAuthorization::V1)
+                }
                 AccountAuthorization::Falcon(address) => {
-                    crate::HashedAccounts::check_mldsa_authorization(
+                    crate::HashedAccounts::check_mldsa_authorization_with_override(
                         &account,
                         address.algorithm,
                         &address.public_key,
                         address.generation,
                         address.next_commitment,
+                        sudo_override,
                     )
                     .map(ValidatedAuthorization::MlDsa)
                 }
                 AccountAuthorization::MlDsa(address) => {
-                    crate::HashedAccounts::check_mldsa_authorization(
+                    crate::HashedAccounts::check_mldsa_authorization_with_override(
                         &account,
                         address.algorithm,
                         &address.public_key,
                         address.generation,
                         address.next_commitment,
+                        sudo_override,
                     )
                     .map(ValidatedAuthorization::MlDsa)
                 }
@@ -330,10 +446,15 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         len: usize,
     ) -> Result<Self::Pre, TransactionValidityError> {
         if let Some(ticket) = ticket {
+            let sudo_override = frame_system::ensure_signed(origin.clone())
+                .ok()
+                .is_some_and(|who| is_active_sudo_call(&who, call));
             match ticket {
-                ValidatedAuthorization::V1(ticket) => crate::HashedAccounts::advance(&ticket),
+                ValidatedAuthorization::V1(ticket) => {
+                    crate::HashedAccounts::advance_with_override(&ticket, sudo_override)
+                }
                 ValidatedAuthorization::MlDsa(ticket) => {
-                    crate::HashedAccounts::advance_mldsa(&ticket)
+                    crate::HashedAccounts::advance_mldsa_with_override(&ticket, sudo_override)
                 }
             }
             .map_err(|_| InvalidTransaction::Stale)?;

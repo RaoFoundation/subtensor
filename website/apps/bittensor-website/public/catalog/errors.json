@@ -507,6 +507,24 @@
         }
       ]
     },
+    "AuthorityAlreadyActive": {
+      "code": "already_exists",
+      "description": "Cannot register a consensus key whose 32-byte authority_id is already active in Aura.Authorities or Grandpa.Authorities. Register rotating keys before swapping them in.",
+      "docs_url": "/docs/errors/chain/AuthorityAlreadyActive",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AuthorityAlreadyActive/content.md",
+      "pallets": [
+        "PqConsensus"
+      ]
+    },
+    "AuthorityAlreadyExists": {
+      "code": "already_exists",
+      "description": "A consensus key with this 32-byte authority_id is already registered in PqConsensus.AuraRecords or PqConsensus.GrandpaRecords. Generate a fresh key seed or different profile before registering or rotating.",
+      "docs_url": "/docs/errors/chain/AuthorityAlreadyExists",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AuthorityAlreadyExists/content.md",
+      "pallets": [
+        "PqConsensus"
+      ]
+    },
     "AuthorizationListTooLarge": {
       "code": "limit_exceeded",
       "description": "The EIP-7702 authorization list exceeds the maximum of 255 entries. Split the authorizations across transactions; oversized lists are rejected before signature recovery.",
@@ -1659,6 +1677,15 @@
         }
       ]
     },
+    "CounterOverflow": {
+      "code": "internal",
+      "description": "The GRANDPA set_id or validator key generation counter reached its u64 maximum. Further advancement requires a runtime governance intervention.",
+      "docs_url": "/docs/errors/chain/CounterOverflow",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CounterOverflow/content.md",
+      "pallets": [
+        "PqConsensus"
+      ]
+    },
     "CreateOriginNotAllowed": {
       "code": "not_authorized",
       "description": "A CREATE, or a CALL that performs a nested CREATE, was attempted from an EVM address not permitted to deploy contracts. Check whether the deploying address is in the chain's allowed-deployers list.",
@@ -1954,6 +1981,15 @@
         }
       ]
     },
+    "DuplicateAuthority": {
+      "code": "invalid_argument",
+      "description": "The submitted authority list contains duplicate 32-byte authority IDs. Deduplicate entries before submitting.",
+      "docs_url": "/docs/errors/chain/DuplicateAuthority",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DuplicateAuthority/content.md",
+      "pallets": [
+        "PqConsensus"
+      ]
+    },
     "DuplicateChild": {
       "code": "invalid_argument",
       "description": "The children list passed to `set_children` contains the same child hotkey more than once. Deduplicate the `children` argument; current relations are visible in the `ChildKeys` storage for the parent hotkey and netuid.",
@@ -1979,6 +2015,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/DuplicateContract/content.md",
       "pallets": [
         "Contracts"
+      ]
+    },
+    "DuplicateEquivocationReport": {
+      "code": "already_exists",
+      "description": "An equivocation report for this `(set_id, round, authority_id)` is already recorded in PqConsensus.ReportedEquivocations.",
+      "docs_url": "/docs/errors/chain/DuplicateEquivocationReport",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DuplicateEquivocationReport/content.md",
+      "pallets": [
+        "PqConsensus"
       ]
     },
     "DuplicateOffenceReport": {
@@ -2150,6 +2195,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L461",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "EmptyAuthorities": {
+      "code": "invalid_argument",
+      "description": "An Aura or GRANDPA authority set must contain at least one validator. Supply a non-empty list of valid 32-byte authority IDs.",
+      "docs_url": "/docs/errors/chain/EmptyAuthorities",
+      "markdown_url": "/llms.mdx/docs/errors/chain/EmptyAuthorities/content.md",
+      "pallets": [
+        "PqConsensus"
       ]
     },
     "Entered": {
@@ -2627,6 +2681,15 @@
           "url": "/code/pallets/admin-utils/src/lib.rs#L311",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
+      ]
+    },
+    "GrandpaChangePending": {
+      "code": "already_exists",
+      "description": "A GRANDPA authority-set change is already pending enactment in this block (PqConsensus.PendingGrandpaEnactment). Wait for the next block before scheduling another.",
+      "docs_url": "/docs/errors/chain/GrandpaChangePending",
+      "markdown_url": "/llms.mdx/docs/errors/chain/GrandpaChangePending/content.md",
+      "pallets": [
+        "PqConsensus"
       ]
     },
     "HotKeyAccountNotExists": {
@@ -3168,6 +3231,15 @@
         }
       ]
     },
+    "InvalidDescriptor": {
+      "code": "invalid_argument",
+      "description": "The consensus key descriptor version, role, profile, initial commitment, or off-curve authority ID check failed. Verify version == 1, the expected Aura/Grandpa role, a nonzero 64-byte commitment, and an off-curve authority_id.",
+      "docs_url": "/docs/errors/chain/InvalidDescriptor",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidDescriptor/content.md",
+      "pallets": [
+        "PqConsensus"
+      ]
+    },
     "InvalidDifficulty": {
       "code": "invalid_argument",
       "description": "The submitted proof-of-work hash does not meet the required difficulty (the faucet uses a fixed 1,000,000; PoW registration uses the subnet's difficulty). Check the `Difficulty` storage for the netuid and regenerate work against the current block.",
@@ -3192,7 +3264,8 @@
       "docs_url": "/docs/errors/chain/InvalidEquivocationProof",
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidEquivocationProof/content.md",
       "pallets": [
-        "Grandpa"
+        "Grandpa",
+        "PqConsensus"
       ]
     },
     "InvalidFinalizationConfig": {
@@ -3211,6 +3284,15 @@
           "url": "/code/pallets/crowdloan/src/lib.rs#L287",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
+      ]
+    },
+    "InvalidFixedProfileInput": {
+      "code": "invalid_argument",
+      "description": "Fixed quantum profile registration requires an explicit generation-0 public key and must omit `next_commitment` rotation fields. Note that fixed quantum keys also work statelessly in Aura and GRANDPA without calling `register_consensus_key`.",
+      "docs_url": "/docs/errors/chain/InvalidFixedProfileInput",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidFixedProfileInput/content.md",
+      "pallets": [
+        "PqConsensus"
       ]
     },
     "InvalidIdentity": {
@@ -3318,7 +3400,8 @@
       "docs_url": "/docs/errors/chain/InvalidNextCommitment",
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidNextCommitment/content.md",
       "pallets": [
-        "HashedAccounts"
+        "HashedAccounts",
+        "PqConsensus"
       ],
       "sources": [
         {
@@ -3373,6 +3456,24 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L17",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "InvalidProofOfPossession": {
+      "code": "invalid_argument",
+      "description": "The Proof of Possession failed cryptographic verification or did not match the expected authority_id, role, profile, generation, or committed public key.",
+      "docs_url": "/docs/errors/chain/InvalidProofOfPossession",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidProofOfPossession/content.md",
+      "pallets": [
+        "PqConsensus"
+      ]
+    },
+    "InvalidPublicKey": {
+      "code": "invalid_argument",
+      "description": "The supplied consensus public key failed profile length/encoding validation or did not match the descriptor's key commitment. Re-export the public key via `node-subtensor key inspect --scheme <profile>`.",
+      "docs_url": "/docs/errors/chain/InvalidPublicKey",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPublicKey/content.md",
+      "pallets": [
+        "PqConsensus"
       ]
     },
     "InvalidRecoveredPublicKey": {
@@ -4651,6 +4752,15 @@
         "SafeMode"
       ]
     },
+    "NotController": {
+      "code": "not_authorized",
+      "description": "The transaction origin is not the validator's registered controller account in PqConsensus.ValidatorControllers. Sign with the assigned controller wallet.",
+      "docs_url": "/docs/errors/chain/NotController",
+      "markdown_url": "/llms.mdx/docs/errors/chain/NotController/content.md",
+      "pallets": [
+        "PqConsensus"
+      ]
+    },
     "NotEnoughAlphaOutToRecycle": {
       "code": "insufficient_liquidity",
       "description": "A recycle or burn of alpha requested more than the subnet's outstanding alpha supply. Compare the amount against the `SubnetAlphaOut` storage value for the netuid and reduce the recycle amount.",
@@ -4966,6 +5076,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L116",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "NotRotatingProfile": {
+      "code": "invalid_argument",
+      "description": "Advancing key generation applies only to rotating GRANDPA profiles (tags 1, 3, 4, 6, 8). Fixed quantum keys use `rotate_controller_consensus_key` or `AdminUtils` to swap keys.",
+      "docs_url": "/docs/errors/chain/NotRotatingProfile",
+      "markdown_url": "/llms.mdx/docs/errors/chain/NotRotatingProfile/content.md",
+      "pallets": [
+        "PqConsensus"
       ]
     },
     "NotSubnetOwner": {
@@ -5793,6 +5912,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L363",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "RotatingAuraMustNotDiscloseInitialKey": {
+      "code": "invalid_argument",
+      "description": "Rotating Aura authority registration must set `public_key = None` so generation-0 keys stay hidden until first block authoring. Pass only the descriptor commitment.",
+      "docs_url": "/docs/errors/chain/RotatingAuraMustNotDiscloseInitialKey",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RotatingAuraMustNotDiscloseInitialKey/content.md",
+      "pallets": [
+        "PqConsensus"
       ]
     },
     "SafeDerivationFailed": {
@@ -6975,6 +7103,15 @@
         }
       ]
     },
+    "UnknownAuthority": {
+      "code": "not_found",
+      "description": "The target 32-byte authority_id is not registered or present in the active authority set. Query Aura.Authorities, Grandpa.Authorities, PqConsensus.AuraRecords, or PqConsensus.GrandpaRecords to verify active IDs.",
+      "docs_url": "/docs/errors/chain/UnknownAuthority",
+      "markdown_url": "/llms.mdx/docs/errors/chain/UnknownAuthority/content.md",
+      "pallets": [
+        "PqConsensus"
+      ]
+    },
     "UnlockAmountTooHigh": {
       "code": "insufficient_balance",
       "description": "An unlock requested more alpha than remains locked for the coldkey on that subnet. Check the lock's remaining decaying locked mass in the `Lock` storage entry and request at most that amount.",
@@ -7288,6 +7425,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/XCMDecodeFailed/content.md",
       "pallets": [
         "Contracts"
+      ]
+    },
+    "ZeroAuthorityWeight": {
+      "code": "invalid_argument",
+      "description": "Every GRANDPA authority must have a strictly positive voting weight. Set `weight >= 1` for each validator entry.",
+      "docs_url": "/docs/errors/chain/ZeroAuthorityWeight",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ZeroAuthorityWeight/content.md",
+      "pallets": [
+        "PqConsensus"
       ]
     },
     "ZeroBalanceAfterWithdrawn": {

@@ -60,7 +60,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "ChangePending": _C.ALREADY_EXISTS,
     "TooSoon": _C.RATE_LIMITED,
     "InvalidKeyOwnershipProof": _C.INVALID_ARGUMENT,
-    "InvalidEquivocationProof": _C.INVALID_ARGUMENT,
+    "InvalidEquivocationProof": _C.INVALID_ARGUMENT,  # also PqConsensus
     "DuplicateOffenceReport": _C.ALREADY_EXISTS,
     # ── Balances ────────────────────────────────────────────────────────
     "VestingBalance": _C.INSUFFICIENT_BALANCE,
@@ -532,13 +532,30 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "NotRegistered": _C.NOT_REGISTERED,
     "WrongGeneration": _C.INVALID_ARGUMENT,
     "WrongCommitment": _C.NOT_AUTHORIZED,
-    "InvalidNextCommitment": _C.INVALID_ARGUMENT,
+    "InvalidNextCommitment": _C.INVALID_ARGUMENT,  # also PqConsensus
     "GenerationExhausted": _C.LIMIT_EXCEEDED,
     "AliasCollision": _C.ALREADY_EXISTS,
     "AuthenticationKindConflict": _C.POLICY_VIOLATION,
     "InvalidDerivedAuthority": _C.INVALID_ARGUMENT,
     "DerivedAuthorityTooComplex": _C.LIMIT_EXCEEDED,
     "RegistrationDepositTooHigh": _C.LIMIT_EXCEEDED,
+    # ── PqConsensus ─────────────────────────────────────────────────────
+    "EmptyAuthorities": _C.INVALID_ARGUMENT,
+    "DuplicateAuthority": _C.INVALID_ARGUMENT,
+    "InvalidDescriptor": _C.INVALID_ARGUMENT,
+    "InvalidPublicKey": _C.INVALID_ARGUMENT,
+    "RotatingAuraMustNotDiscloseInitialKey": _C.INVALID_ARGUMENT,
+    "InvalidFixedProfileInput": _C.INVALID_ARGUMENT,
+    "ZeroAuthorityWeight": _C.INVALID_ARGUMENT,
+    "GrandpaChangePending": _C.ALREADY_EXISTS,
+    "CounterOverflow": _C.INTERNAL,
+    "UnknownAuthority": _C.NOT_FOUND,
+    "NotController": _C.NOT_AUTHORIZED,
+    "NotRotatingProfile": _C.INVALID_ARGUMENT,
+    "InvalidProofOfPossession": _C.INVALID_ARGUMENT,
+    "DuplicateEquivocationReport": _C.ALREADY_EXISTS,
+    "AuthorityAlreadyExists": _C.ALREADY_EXISTS,
+    "AuthorityAlreadyActive": _C.ALREADY_EXISTS,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

@@ -1,5 +1,10 @@
-use crate::client::FullClient;
+use crate::client::{FullBackend, FullClient};
 use crate::conditional_evm_block_import::ConditionalEVMBlockImport;
+use crate::consensus::pq_aura::{
+    PqAuraVerifier, ensure_classical_aura_slot_allowed, is_classical_aura_digest,
+    is_pq_aura_digest, verify_pq_aura_block_import,
+};
+use crate::consensus::pq_grandpa::PqGrandpaBlockImport;
 use crate::service::GrandpaBlockImport;
 use fc_consensus::FrontierBlockImport;
 use node_subtensor_runtime::opaque::Block;
@@ -11,6 +16,8 @@ use sc_consensus::BlockImport;
 use sc_consensus::BlockImportParams;
 use sc_consensus::BoxJustificationImport;
 use sc_consensus::ImportResult;
+use sc_consensus::StateAction;
+use sc_consensus::StorageChanges;
 use sc_consensus::Verifier;
 use sc_consensus::{BasicQueue, DefaultImportQueue};
 use sc_consensus_aura::AuraVerifier;
@@ -44,21 +51,26 @@ use sp_runtime::traits::NumberFor;
 use sp_runtime::traits::{Block as BlockT, Header as HeaderT};
 use std::sync::Arc;
 use substrate_prometheus_endpoint::Registry;
+use subtensor_pq_consensus::PqAuraApi;
 
-/// `BlockImport` implementations that supports importing both Aura and Babe blocks.
+type WrappedGrandpaImport = PqGrandpaBlockImport<GrandpaBlockImport, FullClient, FullBackend>;
+
+/// `BlockImport` implementation that supports importing classical Aura, PQ/rotating Aura (including
+/// per-slot mixed sets), and Babe blocks, with unified mixed/PQ GRANDPA finality layered
+/// transparently over legacy GRANDPA.
 #[derive(Clone)]
 pub struct HybridBlockImport {
     inner_aura: ConditionalEVMBlockImport<
         Block,
-        GrandpaBlockImport,
-        FrontierBlockImport<Block, GrandpaBlockImport, FullClient>,
+        WrappedGrandpaImport,
+        FrontierBlockImport<Block, WrappedGrandpaImport, FullClient>,
     >,
     inner_babe: ConditionalEVMBlockImport<
         Block,
-        BabeBlockImport<Block, FullClient, GrandpaBlockImport>,
+        BabeBlockImport<Block, FullClient, WrappedGrandpaImport>,
         FrontierBlockImport<
             Block,
-            BabeBlockImport<Block, FullClient, GrandpaBlockImport>,
+            BabeBlockImport<Block, FullClient, WrappedGrandpaImport>,
             FullClient,
         >,
     >,
@@ -73,19 +85,17 @@ impl HybridBlockImport {
         babe_config: BabeConfiguration,
         skip_history_backfill: bool,
     ) -> Self {
+        let pq_grandpa_import = PqGrandpaBlockImport::new(grandpa_block_import, client.clone());
         let inner_aura = ConditionalEVMBlockImport::new(
-            grandpa_block_import.clone(),
-            FrontierBlockImport::new(grandpa_block_import.clone(), client.clone()),
+            pq_grandpa_import.clone(),
+            FrontierBlockImport::new(pq_grandpa_import.clone(), client.clone()),
             skip_history_backfill,
         );
 
         #[allow(clippy::expect_used)]
-        let (babe_import, babe_link) = sc_consensus_babe::block_import(
-            babe_config,
-            grandpa_block_import.clone(),
-            client.clone(),
-        )
-        .expect("Failed to create Babe block_import");
+        let (babe_import, babe_link) =
+            sc_consensus_babe::block_import(babe_config, pq_grandpa_import, client.clone())
+                .expect("Failed to create Babe block_import");
 
         let inner_babe = ConditionalEVMBlockImport::new(
             babe_import.clone(),
@@ -124,6 +134,50 @@ impl BlockImport<Block> for HybridBlockImport {
         &self,
         block: BlockImportParams<Block>,
     ) -> Result<ImportResult, Self::Error> {
+        let skips_parent_state = matches!(
+            block.state_action,
+            StateAction::Skip | StateAction::ApplyChanges(StorageChanges::Import(_))
+        );
+
+        // Enforce per-slot mixed Aura ownership and pure PQ/rotating seal authentication at the
+        // shared import boundary for every live block import with parent state available.
+        if *block.header.number() > 0 {
+            let is_pq_digest = is_pq_aura_digest(block.header.digest());
+            let is_classical_digest = is_classical_aura_digest(block.header.digest());
+            if is_pq_digest && is_classical_digest {
+                return Err(ConsensusError::ClientImport(
+                    "rejected block carrying both classical AURA and PQAU pre-runtime digests"
+                        .to_string(),
+                ));
+            }
+            if is_pq_digest {
+                if skips_parent_state && !block.finalized {
+                    return Err(ConsensusError::ClientImport(
+                        "rejected unfinalized state-skipped PQ Aura block without parent state"
+                            .to_string(),
+                    ));
+                }
+                if !skips_parent_state {
+                    verify_pq_aura_block_import::<Block, FullClient>(&*self.client, &block)
+                        .map_err(ConsensusError::ClientImport)?;
+                }
+                return self
+                    .inner_aura
+                    .import_block(block)
+                    .await
+                    .map_err(Into::into);
+            }
+            if !skips_parent_state && !is_babe_digest(block.header.digest()) {
+                let parent_hash = *block.header.parent_hash();
+                ensure_classical_aura_slot_allowed::<Block, FullClient>(
+                    &*self.client,
+                    parent_hash,
+                    block.header.digest(),
+                )
+                .map_err(ConsensusError::ClientImport)?;
+            }
+        }
+
         if is_babe_digest(block.header.digest()) {
             self.inner_babe
                 .import_block(block)
@@ -138,18 +192,23 @@ impl BlockImport<Block> for HybridBlockImport {
     }
 }
 
-/// `Verifier` implementation that supports verifying both Aura and Babe blocks.
+/// `Verifier` implementation that supports verifying classical Aura, PQ/rotating Aura (including
+/// per-slot mixed sets), and Babe blocks.
 struct HybridVerifier<B: BlockT, C, CIDP, N, SC> {
     inner_aura: AuraVerifier<C, AuraAuthorityPair, CIDP, N>,
+    inner_pq_aura: PqAuraVerifier<C, CIDP, B>,
     inner_babe: BabeVerifier<B, C, SC, CIDP>,
+    client: Arc<C>,
 }
 
 impl<B: BlockT, C, CIDP, N, SC> HybridVerifier<B, C, CIDP, N, SC>
 where
+    B::Hash: AsRef<[u8]>,
     CIDP: CreateInherentDataProviders<B, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
-    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
+    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore + 'static,
+    C::Api:
+        BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + PqAuraApi<B> + ApiExt<B>,
     C: HeaderBackend<B> + HeaderMetadata<B, Error = sp_blockchain::Error>,
     SC: SelectChain<B> + 'static,
 {
@@ -175,6 +234,9 @@ where
         let inner_aura =
             sc_consensus_aura::build_verifier::<AuraAuthorityPair, C, CIDP, N>(aura_params);
 
+        let inner_pq_aura =
+            PqAuraVerifier::new(client.clone(), create_inherent_data_providers.clone());
+
         let inner_babe = BabeVerifier::new(
             client.clone(),
             select_chain,
@@ -187,7 +249,9 @@ where
 
         HybridVerifier {
             inner_aura,
+            inner_pq_aura,
             inner_babe,
+            client,
         }
     }
 }
@@ -195,8 +259,10 @@ where
 #[async_trait::async_trait]
 impl<B: BlockT, C, CIDP, SC> Verifier<B> for HybridVerifier<B, C, CIDP, NumberFor<B>, SC>
 where
-    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
+    B::Hash: AsRef<[u8]>,
+    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore + 'static,
+    C::Api:
+        BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + PqAuraApi<B> + ApiExt<B>,
     C: HeaderBackend<B> + HeaderMetadata<B, Error = sp_blockchain::Error>,
     CIDP: CreateInherentDataProviders<B, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
@@ -205,9 +271,25 @@ where
     async fn verify(&self, block: BlockImportParams<B>) -> Result<BlockImportParams<B>, String> {
         let number: NumberFor<B> = *block.post_header().number();
         log::debug!("Verifying block: {number:?}");
-        if is_babe_digest(block.header.digest()) {
+        let is_pq_digest = is_pq_aura_digest(block.header.digest());
+        let is_classical_digest = is_classical_aura_digest(block.header.digest());
+        if is_pq_digest && is_classical_digest {
+            return Err(
+                "rejected block carrying both classical AURA and PQAU pre-runtime digests"
+                    .to_string(),
+            );
+        }
+        if is_pq_digest {
+            self.inner_pq_aura.verify(block).await
+        } else if is_babe_digest(block.header.digest()) {
             self.inner_babe.verify(block).await
         } else {
+            let parent_hash = *block.header.parent_hash();
+            ensure_classical_aura_slot_allowed::<B, C>(
+                &*self.client,
+                parent_hash,
+                block.header.digest(),
+            )?;
             self.inner_aura.verify(block).await
         }
     }
@@ -245,13 +327,15 @@ pub struct HybridImportQueueParams<'a, Block: BlockT, I, C, S, CIDP, SC> {
     pub offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
 }
 
-/// Start a hybrid import queue that supports importing both Aura and Babe blocks.
+/// Start a hybrid import queue that supports importing classical Aura, PQ/rotating Aura, and Babe blocks.
 pub fn import_queue<B, I, C, S, CIDP, SC>(
     params: HybridImportQueueParams<B, I, C, S, CIDP, SC>,
 ) -> Result<DefaultImportQueue<B>, sp_consensus::Error>
 where
     B: BlockT,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
+    B::Hash: AsRef<[u8]>,
+    C::Api:
+        BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + PqAuraApi<B> + ApiExt<B>,
     C: 'static
         + ProvideRuntimeApi<B>
         + BlockOf

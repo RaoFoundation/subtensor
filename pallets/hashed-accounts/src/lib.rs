@@ -517,7 +517,30 @@ pub mod pallet {
             generation: u64,
             next_commitment: [u8; 32],
         ) -> Result<ValidatedProof, DispatchError> {
-            ensure!(T::Enabled::get(), Error::<T>::Disabled);
+            Self::check_authorization_with_override(
+                account,
+                scheme,
+                public_key,
+                generation,
+                next_commitment,
+                false,
+            )
+        }
+
+        /// Same as [`Self::check_authorization`], optionally permitting an active Sudo call
+        /// when `T::Enabled` is `false` so a rotating Sudo key can never brick itself.
+        pub fn check_authorization_with_override(
+            account: &AccountId32,
+            scheme: Scheme,
+            public_key: &[u8; 32],
+            generation: u64,
+            next_commitment: [u8; 32],
+            allow_when_disabled: bool,
+        ) -> Result<ValidatedProof, DispatchError> {
+            ensure!(
+                allow_when_disabled || T::Enabled::get(),
+                Error::<T>::Disabled
+            );
             let record = Accounts::<T>::get(account).ok_or(Error::<T>::NotRegistered)?;
             ensure!(
                 record.descriptor.is_supported() && record.descriptor.scheme == scheme,
@@ -549,7 +572,19 @@ pub mod pallet {
         /// consumed if the inner call fails. Never call from the inner call's
         /// transactional scope, and never roll it back in post-dispatch.
         pub fn advance(validated: &ValidatedProof) -> DispatchResult {
-            ensure!(T::Enabled::get(), Error::<T>::Disabled);
+            Self::advance_with_override(validated, false)
+        }
+
+        /// Same as [`Self::advance`], optionally permitting an active Sudo call when
+        /// `T::Enabled` is `false`.
+        pub fn advance_with_override(
+            validated: &ValidatedProof,
+            allow_when_disabled: bool,
+        ) -> DispatchResult {
+            ensure!(
+                allow_when_disabled || T::Enabled::get(),
+                Error::<T>::Disabled
+            );
             let generation = validated
                 .generation
                 .checked_add(1)

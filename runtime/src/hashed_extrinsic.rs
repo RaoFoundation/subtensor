@@ -277,12 +277,13 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        crate::HashedAccounts::check_mldsa_authorization(
+                        crate::HashedAccounts::check_mldsa_authorization_with_override(
                             &account,
                             header.algorithm,
                             &header.public_key,
                             header.generation,
                             header.next_commitment,
+                            crate::hashed_auth::is_active_sudo_call(&account, &xt.0.function),
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
                         let address = subtensor_hashed::falcon::SignerAddress::from_bytes(bytes)
@@ -310,12 +311,13 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         ) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        crate::HashedAccounts::check_mldsa_authorization(
+                        crate::HashedAccounts::check_mldsa_authorization_with_override(
                             &account,
                             header.algorithm,
                             &header.public_key,
                             header.generation,
                             header.next_commitment,
+                            crate::hashed_auth::is_active_sudo_call(&account, &xt.0.function),
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
                         let address = subtensor_hashed::mldsa::SignerAddress::from_bytes(bytes)
