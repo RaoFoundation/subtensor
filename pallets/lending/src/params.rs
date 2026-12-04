@@ -36,16 +36,17 @@ fn ensure_range<V: PartialOrd>(
 }
 
 /// Short parameters (`set_short_params`).
-#[freeze_struct("d4a81a732cbf8f97")]
+#[freeze_struct("32519b45a21f3e0b")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct ShortParams {
     /// Cover multiple `M` in bps: a short opens only with `C + P >= M * max(P, q * spot)`,
-    /// with the spot price read before its sale.
+    /// with the spot price of the start of the block.
     pub cover_bps: u32,
     /// The open-interest cap in bps: the proceeds of a subnet's open shorts may be at most
-    /// this share of its live pool TAO, measured right after each open.
+    /// this share of its pool TAO at the start of the block of an open, less the proceeds
+    /// of that open.
     pub max_short_share_bps: u32,
     /// Blocks after which a short expires: the chain closes it in full, or it becomes
     /// overdue.
@@ -125,8 +126,8 @@ impl LongParams {
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
 pub struct LendingParams {
-    /// Minimum size of a position at its open, in rao TAO: `q * spot` before its sale for a
-    /// short, the lifted TAO `L` for a long.
+    /// Minimum size of a position at its open, in rao TAO: `q * spot` at the start of the
+    /// block for a short, the lifted TAO `L` for a long.
     pub min_notional: u64,
     /// Base APR in bps. Positive: interest is what ends a stretched position.
     pub apr_bps: u32,

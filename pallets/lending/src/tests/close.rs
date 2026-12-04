@@ -558,6 +558,7 @@ fn a_high_price_pool_and_a_pumped_pool_close_within_the_dust_limit() {
         uncap(netuid);
         // 50,000 TAO against 1 alpha: 50,000 TAO per alpha, above 32,767.
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(RAO));
+        begin_block_on(netuid);
         assert!(spot(netuid).to_num::<f64>() > 32_767.0);
         let q = 300_000;
         let quote = Lending::quote_open_short(netuid, q).unwrap();

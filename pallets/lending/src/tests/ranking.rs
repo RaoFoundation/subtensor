@@ -145,6 +145,7 @@ fn property_the_ranking_is_the_mainnet_rule_whatever_lending_holds() {
             let netuid = subnets[rng.range(0, 2) as usize];
             let who = trader(round % 6);
             if position(who, netuid).is_none() {
+                begin_block_on(netuid);
                 if let Ok(quote) = Lending::quote_open_short(netuid, 200 * RAO) {
                     assert_ok!(Lending::open_short(
                         RuntimeOrigin::signed(who),

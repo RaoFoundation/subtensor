@@ -38,6 +38,8 @@
 //!   it could not close, and the expiry of a long;
 //! - [`dissolution`]: the settlement of a dissolved subnet's positions;
 //! - [`hooks`]: what `pallet_subtensor` calls (`LendingInterface`);
+//! - [`pool`]: the pool of a subnet at the start of a block, which the checks of an open
+//!   read;
 //! - [`params`]: the root-settable parameters;
 //! - [`custody`]: custody accounts and the TAO operations that cannot fail;
 //! - [`math`]: the numeric core;
@@ -58,6 +60,7 @@ pub mod longs;
 pub mod math;
 pub mod migrations;
 pub mod params;
+pub mod pool;
 pub mod positions;
 pub mod types;
 pub mod views;
@@ -100,7 +103,7 @@ pub mod pallet {
         migrations,
         params::{LendingParams, LongParams, ShortParams, WorkBudgets},
         positions::CloseBy,
-        types::{DebtIndex, LongPosition, Position, Side},
+        types::{BlockStartPool, DebtIndex, LongPosition, Position, Side},
     };
 
     /// Storage layout version.
@@ -266,6 +269,14 @@ pub mod pallet {
     #[pallet::storage]
     pub type DebtIndexes<T: Config> =
         StorageMap<_, Identity, NetUid, DebtIndex<BlockNumberFor<T>>, OptionQuery>;
+
+    /// The pool of each live subnet at the start of the block of its `at`: the reserves and
+    /// the spot price the checks of an open read (`pool`). `on_initialize` writes it every
+    /// block while any switch is on. A record of an earlier block is not read. The entry of
+    /// a subnet is removed at its dissolution settlement.
+    #[pallet::storage]
+    pub type BlockStartPools<T: Config> =
+        StorageMap<_, Identity, NetUid, BlockStartPool<BlockNumberFor<T>>, OptionQuery>;
 
     /// Scheduled interest charges by block. Every open position of a live subnet has exactly
     /// one entry, at its `charge_at`.
@@ -514,7 +525,9 @@ pub mod pallet {
 
     #[pallet::error]
     pub enum Error<T> {
-        /// Shorting is off: no short opens.
+        /// Shorting is off: no short opens. Also in the block in which the first switch
+        /// of the pallet was turned on: that block has no record of the pool at its
+        /// start, and shorts open from the next block.
         ShortingDisabled,
         /// The subnet is being dissolved: its positions are settled by the dissolution alone,
         /// so none opens or closes.
@@ -535,14 +548,15 @@ pub mod pallet {
         /// The trade is worse than the caller's bound: the sale pays less than `min_tao_out`,
         /// or the buy-back costs more than `max_tao_in` or cannot be made at any price.
         SlippageExceeded,
-        /// The position is below `min_notional`: a short's size at the spot price before its
-        /// sale, a long's lifted TAO.
+        /// The position is below `min_notional`: a short's size at the spot price of the
+        /// start of the block, a long's lifted TAO.
         BelowMinNotional,
         /// The open would take the proceeds of the subnet's shorts past
-        /// `max_short_share_bps` of its live pool TAO.
+        /// `max_short_share_bps` of its pool TAO at the start of the block, less the
+        /// proceeds of this short.
         ShortInterestCapExceeded,
         /// The cover is not met. A short: the collateral and proceeds are below
-        /// `M * max(P, q * spot)`, with the spot price read before its sale. A long: the
+        /// `M * max(P, q * spot)`, with the spot price of the start of the block. A long: the
         /// collateral and the lifted alpha together are below the dump cover of the lift,
         /// the alpha count that makes the pool whole after a dump of all the alpha the
         /// subnet has at the open, plus the alpha that pays the most interest the long can
@@ -594,7 +608,9 @@ pub mod pallet {
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
-        /// Adds this block to the debt index of every subnet with open positions, takes the
+        /// Records the pool of every subnet as it is at the start of this block, if any
+        /// switch is on (`pool`): the checks of an open in this block read that record.
+        /// Then adds this block to the debt index of every subnet with open positions, takes the
         /// positions that have expired (a short is closed in full or becomes overdue, a
         /// long defaults) and runs the interest charges that are due. Expiries and charges
         /// each run within their per-block budget, which shorts and longs share; the rest
@@ -606,8 +622,10 @@ pub mod pallet {
         /// of a subnet being dissolved) is charged as the work it replaces. A charge and an
         /// expiry are charged at the heaviest way each can end (`Self::short_charges_weight`,
         /// `Self::short_expiries_weight`), and those of a long with their searches at their
-        /// limits (`Self::long_charges_weight`, `Self::long_expiries_weight`).
+        /// limits (`Self::long_charges_weight`, `Self::long_expiries_weight`). The records
+        /// of the pools are charged by their storage access (`Self::block_start_weight`).
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
+            let recorded = Self::record_block_start_pools(now);
             let indexed = Self::step_debt_indexes(now);
             let expired = Self::expire_due(now);
             let collected = Self::collect_due(now);
@@ -620,6 +638,7 @@ pub mod pallet {
                 }
             };
             <T as Config>::WeightInfo::on_initialize_idle()
+                .saturating_add(Self::block_start_weight(recorded))
                 .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
                 .saturating_add(part(expired.shorts, Self::short_expiries_weight))
                 .saturating_add(part(expired.longs, Self::long_expiries_weight))

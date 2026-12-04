@@ -80,8 +80,8 @@ pub fn value_floor(q: u64, price: Price) -> u64 {
 }
 
 /// The cover of a short: `ceil(max(P, floor(q * spot)) * cover_bps / 10,000)`, with `spot` the
-/// pool price read before the short's own sale. The position is covered at its open when
-/// `C + P >= cover`. It reads the position alone.
+/// pool price at the start of the block of the open, before the short's own sale. The
+/// position is covered at its open when `C + P >= cover`. It reads the position alone.
 ///
 /// `None` is a cover that does not fit `u64`: no holdings reach it.
 #[must_use]

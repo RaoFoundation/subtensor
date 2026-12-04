@@ -126,6 +126,15 @@ pub fn spot(netuid: NetUid) -> U64F64 {
 pub fn set_spot(netuid: NetUid, price: f64) {
     let alpha = pool_alpha(netuid) as f64 * spot(netuid).to_num::<f64>() / price;
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha as u64));
+    begin_block_on(netuid);
+}
+
+/// Makes the pool of `netuid` as it is now the pool of the start of this block: what the
+/// block hook records, and what the checks of an open read. A test that writes a pool
+/// calls it, so the pool it wrote is the pool the block began with. A test of a trade
+/// inside a block does not: the trade then comes after the record.
+pub fn begin_block_on(netuid: NetUid) {
+    Lending::record_block_start_pool(netuid, System::block_number());
 }
 
 /// The moving price of `netuid`: the price the deregistration ranking reads, and the price
@@ -256,6 +265,7 @@ pub fn setup_pool(netuid: NetUid, weight: u64) {
     FeeRate::<Test>::insert(netuid, 33);
     SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1_000_000 * RAO));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::saturating_from_num(spot(netuid)));
+    begin_block_on(netuid);
 }
 
 /// A subnet with the standard pool at quote weight `weight`%, shorting on, and Alice, Bob,
@@ -350,6 +360,14 @@ pub fn long_subnet() -> NetUid {
 
 pub fn long(who: U256, netuid: NetUid) -> Option<LongPosition<U256, u64>> {
     LongPositions::<Test>::get(netuid, who)
+}
+
+/// Records the pool of `netuid` as the pool of the start of this block, if the block has
+/// no record yet: a test that moved the clock without running the block hook.
+pub fn ensure_block_began(netuid: NetUid) {
+    if Lending::block_start_pool(netuid).is_none() {
+        begin_block_on(netuid);
+    }
 }
 
 /// `open_long` by `who` from the hotkey of the tests' longs.
@@ -614,6 +632,7 @@ pub fn custody(who: U256, netuid: NetUid) -> U256 {
 
 /// Opens the standard short for `who`.
 pub fn open_standard(who: U256, netuid: NetUid) {
+    ensure_block_began(netuid);
     assert_ok!(Lending::open_short(
         RuntimeOrigin::signed(who),
         netuid,
@@ -625,6 +644,9 @@ pub fn open_standard(who: U256, netuid: NetUid) {
 
 /// Opens a short of `q` for `who` with exactly the collateral its cover needs.
 pub fn open_min(who: U256, netuid: NetUid, q: u64) {
+    // The open is the first trade of its block: the pool the quote reads is the pool the
+    // open's checks read.
+    begin_block_on(netuid);
     let quote = Lending::quote_open_short(netuid, q).expect("the open is quotable");
     assert_ok!(Lending::open_short(
         RuntimeOrigin::signed(who),
@@ -742,6 +764,7 @@ pub fn has_lending_records(netuid: NetUid) -> bool {
         || ShortProceedsTotal::<Test>::contains_key(netuid)
         || LongLiftTotal::<Test>::contains_key(netuid)
         || LongCollateralTotal::<Test>::contains_key(netuid)
+        || crate::BlockStartPools::<Test>::contains_key(netuid)
 }
 
 /// Stakes `amount` rao from a fresh coldkey on `netuid`; returns the coldkey.

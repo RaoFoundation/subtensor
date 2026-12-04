@@ -131,6 +131,12 @@ fn pool_subnet(netuid: u16) -> NetUid {
     netuid
 }
 
+/// Runs the lending hook of the current block: with a switch on, it records the pool of
+/// every subnet at the start of the block, which the checks of an open read.
+fn begin_block() {
+    <Lending as Hooks<u32>>::on_initialize(System::block_number());
+}
+
 /// A chain with one deep subnet and shorting switched on by root; Alice holds 100,000 TAO.
 fn enabled_market() -> NetUid {
     let netuid = pool_subnet(7);
@@ -139,6 +145,7 @@ fn enabled_market() -> NetUid {
         true
     ));
     fund(&alice(), START);
+    begin_block();
     netuid
 }
 
@@ -358,11 +365,13 @@ fn each_switch_gates_its_own_side_only() {
         };
         let open_short =
             || Lending::open_short(RuntimeOrigin::signed(alice()), netuid, Q, COLLATERAL, 0);
-        // Shorting on, longing off: a short opens and a long does not.
+        // Shorting on, longing off: a short opens and a long does not. Positions open from
+        // the block after the first switch is turned on.
         assert_ok!(Lending::set_is_shorting_enabled(
             RuntimeOrigin::root(),
             true
         ));
+        begin_block();
         assert_noop!(
             open_long(),
             pallet_lending::Error::<Runtime>::LongingDisabled
@@ -494,6 +503,13 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
             RuntimeOrigin::root(),
             true
         ));
+        // In the block of the switch the chain has no record of the pool at its start: no
+        // short opens. The next block has one.
+        assert_noop!(
+            Lending::open_short(RuntimeOrigin::signed(alice()), netuid, Q, COLLATERAL, 0),
+            pallet_lending::Error::<Runtime>::ShortingDisabled
+        );
+        begin_block();
         let issued = alpha_issuance(netuid);
 
         open(&alice(), netuid);
@@ -777,7 +793,10 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
     // The one expiry queue reads the due entries of each side, up to the budget, before it
     // puts them in order: at most a budget of entries that it reads and leaves.
     let left_in_queue = Lending::left_in_queue_weight;
+    // The record of the pool of every subnet at the start of the block.
+    let block_start = Lending::block_start_weight(u32::from(subnets));
     let worst_on_initialize = Weights::on_initialize_idle()
+        + block_start
         + Weights::step_debt_indexes(u32::from(subnets))
         + worst_expiries
         + left_in_queue(expiries)
@@ -785,10 +804,11 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
         + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);
     println!(
         "on_initialize at the hard maxima: {worst_on_initialize:?} (expiries \
-         {worst_expiries:?}, charges {worst_charges:?})"
+         {worst_expiries:?}, charges {worst_charges:?}, block-start pools {block_start:?})"
     );
     let launch = WorkBudgets::default();
     let launch_on_initialize = Weights::on_initialize_idle()
+        + block_start
         + Weights::step_debt_indexes(u32::from(subnets))
         + worst_split(
             launch.max_expiries_per_block,

@@ -120,6 +120,7 @@ fn interest_at_cap(netuid: NetUid, q: u64, blocks: u64, remainder: u128) -> u64 
 
 /// Opens a short of 120 alpha (about 12 TAO) for `who`.
 fn open_small(who: U256, netuid: NetUid) {
+    ensure_block_began(netuid);
     assert_ok!(Lending::open_short(
         RuntimeOrigin::signed(who),
         netuid,

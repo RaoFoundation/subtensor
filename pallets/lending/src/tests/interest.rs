@@ -964,9 +964,13 @@ fn a_charge_of_a_dissolving_subnet_is_dropped() {
 fn the_hook_reports_the_weight_of_the_work_it_ran() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        let idle = <() as WeightInfo>::on_initialize_idle();
+        // The idle hook, and the record of the one subnet's pool at the start of the block.
+        let idle =
+            <() as WeightInfo>::on_initialize_idle().saturating_add(Lending::block_start_weight(1));
         // No position: the idle hook, and nothing on top of it.
         assert_eq!(Lending::on_initialize(2), idle);
+        // The test stays in block 1, where the shorts below open.
+        begin_block_on(netuid);
         for index in 0..5 {
             assert_ok!(Lending::open_short(
                 RuntimeOrigin::signed(trader(index)),
@@ -1010,7 +1014,7 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         let weight = Lending::on_initialize(7_201);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
-        assert_eq!(Lending::on_initialize(7_202), idle_hook_weight());
+        assert_eq!(Lending::on_initialize(7_202), idle);
         assert_eq!(
             weight,
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
@@ -1129,9 +1133,4 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_goes_into_the_pool() {
             }
         });
     }
-}
-
-/// The weight of a hook that has nothing to do and no debt index to step.
-fn idle_hook_weight() -> frame_support::weights::Weight {
-    <() as WeightInfo>::on_initialize_idle()
 }

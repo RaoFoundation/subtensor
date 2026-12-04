@@ -1,8 +1,10 @@
 //! Read-only views for the runtime API: the parameters, a subnet's market, a holder's
 //! positions and the quotes of an open and a close, for shorts and for longs.
 //!
-//! The quotes run the operation itself and roll it back, or read what its checks read, so a
-//! quote is what the call would do on the same state: one swap prices both.
+//! The quotes run the operation itself and roll it back, or run its checks, so a quote is
+//! what the call would do on the same state: one swap prices both. The checks of an open
+//! read the pool of the start of its block (`pool`). A quote of an open reads the pool as
+//! it is when the quote runs: the closest reading of the start of the next block.
 
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode};
@@ -360,9 +362,10 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// What `open_short(netuid, q, ..)` would do now, or the error it would fail with before
-    /// it reads the caller: the checks on the switch, the subnet, the size, the supply cap,
-    /// the minimum size and the open-interest cap. The sale is run and rolled back.
+    /// What `open_short(netuid, q, ..)` would do on the pool as it is now, or the error it
+    /// would fail with before it reads the caller: the checks on the switch, the subnet,
+    /// the size, the supply cap, the minimum size and the open-interest cap. The sale is
+    /// run and rolled back.
     pub fn quote_open_short(netuid: NetUid, q: u64) -> Result<OpenQuote, DispatchError> {
         with_transaction(|| {
             let quote = (|| {
@@ -373,6 +376,7 @@ impl<T: Config> Pallet<T> {
                     0,
                     &ShortParamsStore::<T>::get(),
                     &LendingParamsStore::<T>::get(),
+                    &Self::live_pool(netuid),
                 )?;
                 let cover = sale.cover.ok_or(Error::<T>::Overflow)?;
                 Ok(OpenQuote {

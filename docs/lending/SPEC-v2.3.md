@@ -40,10 +40,11 @@ Notation:
 
 Lending adds no price average. It adds no price storage to pallet-subtensor.
 
-* **Spot** is the current price of the subnet's pool, as the swap reports it. Inside lending, spot is the price for:
-  * the minimum size (section 3), read before the short's own sale;
-  * the cover (section 4), read before the short's own sale;
+* **Spot** is the price of the subnet's pool, as the swap reports it. Inside lending, spot is the price for:
+  * the minimum size (section 3), read at the start of the block of the open;
+  * the cover (section 4), read at the start of the block of the open;
   * the utilisation `u` and the debt value that interest is charged on (section 7), read once per block.
+* **The start of a block** (update 31). The checks of an open read the spot price and the pool TAO as they were at the start of the block: after the chain's own block step, before any extrinsic of the block and before lending's own trades of the block. A buy or a sale earlier in the same block does not move them. The chain records them once per block for every live subnet, while any switch of the pallet is on.
 * **`SubnetMovingPrice`** is the price for the deregistration settlement (section 10). It is the price that `get_network_to_prune` ranks on. Lending reads it and never writes it.
 * **Deregistration ranking and emission do not change.** `get_network_to_prune` and the emission code stay exactly as on mainnet `main`. The diff to them must be zero.
 
@@ -51,13 +52,13 @@ Lending adds no price average. It adds no price storage to pallet-subtensor.
 
 `open_short(netuid, q, collateral, min_tao_out)` checks, in this order:
 
-1. `IsShortingEnabled` is true. Otherwise `ShortingDisabled`.
+1. `IsShortingEnabled` is true, and the chain recorded the subnet's pool at the start of this block (section 2). Otherwise `ShortingDisabled`. The chain keeps the record only while a switch of the pallet is on, so no short opens in the block in which the first switch is turned on (`SPEC-longs.md`, FILL-IN 10).
 2. The subnet is not being dissolved. Otherwise `DissolutionInProgress`.
 3. The subnet is in the emission set, meaning the coinbase emits to it now (`get_subnets_to_emit_to`). Otherwise `SubnetNotInEmission`.
 4. The caller has no open short on this subnet. One short per coldkey per subnet; otherwise `PositionExists`. The caller is also within the per-holder position limit: 32 positions, shorts and longs together; otherwise `TooManyPositions`. A long on the same subnet does not block a short: one coldkey may hold one of each.
 5. `q > 0` and the mint keeps alpha issuance within the 21M cap. Otherwise `InvalidAmount` / `AlphaSupplyCap`.
 6. The simulated sale pays at least `min_tao_out`. Otherwise `SlippageExceeded`.
-7. **Minimum size:** `q × spot ≥ min_notional`, default **10 TAO**, with spot read before the short's own sale. Otherwise `BelowMinNotional`.
+7. **Minimum size:** `q × spot ≥ min_notional`, default **10 TAO**, with spot read at the start of the block. Otherwise `BelowMinNotional`.
 8. **Open-interest cap** (section 5). Otherwise `ShortInterestCapExceeded`.
 9. **Cover** (section 4). Otherwise `CoverageNotMet`.
 10. The caller can pay `C`. Otherwise `InsufficientBalance`.
@@ -72,7 +73,7 @@ Each position must satisfy, at open:
 
 `C + P ≥ M × max(P, q × spot)` with `M = 4` (`cover_bps = 40,000`).
 
-* Spot is read **before** the short's own sale. The sale lowers the price. The short is held to the price that it found, not to the price that it left.
+* Spot is read at **the start of the block** (section 2; update 31). The short's own sale lowers the price, and a trade earlier in the same block moves it. The short is held to the price the block began with, not to a price that it or anyone made inside the block.
 * The right side is rounded up, and `q × spot` is rounded down before the max.
 * The check uses the position's own numbers only. There is no whole-book rule.
 * On a pool, the sale pays less than `q × spot` (slippage and the fee), so `q × spot` is the larger term. `P` stays in the rule: the cover is never below `M × P`, so the proceeds of a sale can never be the whole cover of the short.
@@ -85,7 +86,7 @@ Each subnet keeps a running sum `ShortProceedsTotal[netuid]`, equal to Σ `P` ov
 `ShortProceedsTotal + P_new > max_short_share_bps / 10,000 × T_after`
 
 * `P_new` is this mint's proceeds.
-* `T_after` is the **live** pool TAO after this mint's own sale.
+* `T_after` is the pool TAO at **the start of the block**, less `P_new` (update 31; `SPEC-longs.md`, FILL-IN 11). It is not the live pool TAO.
 * The default for `max_short_share_bps` is **100 (1%)**. It is sudo-settable (section 9).
 
 The sum uses stored proceeds, not current value, so it does not creep as the price moves. It changes by exactly the change in a position's stored `P`:
@@ -102,7 +103,7 @@ The entry is removed when the subnet's lending record is dropped.
 | 1% (default) | `T0 / 101` | `0.990 T0` | `0.980 ×` | about 2% |
 | 50% | `T0 / 3` | `2/3 T0` | `0.444 ×` | about 56% |
 
-A same-block pump can make the live `T` briefly larger and so enlarge one short slightly. That is accepted.
+A same-block pump does not enlarge a short: the cap reads the pool TAO of the start of the block (update 31). A pump that is still in the pool when the next block begins counts from that block.
 
 The cap is shared by every short on a subnet. One short can fill it and keep the others out until it ends. At launch, 1% is the size of the experiment. Sudo raises it later.
 
@@ -298,7 +299,7 @@ All parameters are sudo-settable. Every change applies in the block of the call 
 |---|---|---|---|
 | `IsShortingEnabled` | false at launch | bool | `set_is_shorting_enabled` |
 | `cover_bps` (M) | 40,000 (4×) | 10,000 – 100,000 | `set_short_params` |
-| `max_short_share_bps` | 100 (1% of live pool TAO) | 1 – 10,000 | `set_short_params` |
+| `max_short_share_bps` | 100 (1% of the pool TAO at the start of the block) | 1 – 10,000 | `set_short_params` |
 | `max_short_duration_blocks` | 50,400 (7 days) | 7,200 – 2,628,000 | `set_short_params` |
 | `min_notional` | 10 TAO | 0.1 – 10,000 TAO | `set_lending_params` |
 | `apr_bps` | 2,000 (20%) | 1 – 10,000 | `set_lending_params` |
@@ -346,6 +347,7 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 * `HolderPositions`, `TotalPositions`;
 * `SyntheticOutstanding[netuid]`, `ResidualAlpha[netuid]`, `ShortProceedsTotal[netuid]`;
 * `DebtIndexes[netuid]`, the debt index that interest accrues on (section 7);
+* `BlockStartPools[netuid]`, the pool TAO, the pool alpha and the spot price at the start of a block, with that block's number (section 2). It is written every block while a switch is on, and removed at the subnet's dissolution settlement;
 * interest index `Due` / `NextDue`;
 * expiry index (ordered by `opened_at`). An overdue short has no entry.
 
@@ -360,8 +362,8 @@ Each of these is checked in try-state and in tests.
 1. Σ `q` over a subnet's open shorts = `SyntheticOutstanding[netuid]`.
 2. Σ `P` over a subnet's open shorts = `ShortProceedsTotal[netuid]`.
 3. Custody TAO of each position = its `C + P`.
-4. Every open ends with `C + P ≥ M × max(P, q × spot)` for that position, with spot read before its sale.
-5. Every open ends with `ShortProceedsTotal ≤ max_short_share_bps × T / 10,000`, measured right after the open.
+4. Every open ends with `C + P ≥ M × max(P, q × spot)` for that position, with spot read at the start of the block of the open.
+5. Every open ends with `ShortProceedsTotal ≤ max_short_share_bps × T / 10,000`, with `T` the pool TAO at the start of the block of the open, less the proceeds of that open.
 6. Alpha issuance changes only by `+q` at an open, by `−bought` at a close, expiry or default, and by the alpha an interest payment buys and burns. A close and an expiry buy all of `q` or nothing. Residual alpha comes only from a default and is never burned. An interest payment never lowers `q`.
 7. Interest charged = TAO that leaves `C` and goes into the pool's reserve (`SubnetTAO`). No TAO is burned for interest, and no account is credited. A close is paid from custody only: it takes nothing from the holder's free balance.
 8. After a scheduled charge, no position has `C = 0` with interest due; such a position has defaulted. Only an overdue short can be stored in that state, from its expiry to its next scheduled charge.
@@ -451,3 +453,7 @@ These updates are applied in the sections above.
     * `ShortDefaulted.tao_to_pool` reports the leftover. The event has no new field.
 29. **A short's buy-back pays a safety margin (2026-12-04).** Decided by Jacob. The buy-back no longer searches, and a short fill is no longer forgiven. The chain prices `q` with the pool formula rounded up, then pays `ceil(cost × (1 + 1/1,000,000))` from custody and runs one swap. Alpha above `q` stays in the pool. It is not returned to the holder. The refund is what custody held minus that payment. If the swap still returns less than `q`, the close is refused with `BuyBackUnderfilled` and nothing is kept. If custody cannot pay the margined amount, the close is the existing insolvent close: `CloseInsolvent` for a holder or an expiry, and a default buys what its proceeds can. There is no second path for a short that can pay the formula but not the margin. Fill-in, awaiting Jacob: the fraction is one millionth. The stress test ran 3,004 real swaps, from tiny pools to a pool priced at 50,000 TAO per alpha, at quote weights 1%, 50% and 99%, with and without the swap fee. The worst shortfall without the margin was 0 rao, so one millionth is already more than ten times any miss that search produced. A larger fraction, up to 0.1%, would not remove any further code: the dust allowance and the second deposit of missing alpha are already gone, and a short that cannot pay the margin uses the existing insolvent close. One millionth still rounds a 1 rao cost up to 2 rao. A close whose buy-back costs less than the existential deposit (500 rao) still empties custody in one withdrawal and splits it, so the cost is not left behind to be dusted. Approved by Jacob on 2026-12-04: a long's interest sale that misses still counts as paid, and there is no second sale. The alpha offered goes into the pool. That rule is not the short's margin.
 30. **The start-up step has no version gate (2026-12-04).** Decided by Jacob. The start-up step of the pallet ran once, behind a storage-version marker. On the upgrade that adds the pallet to a running chain, the chain stores that version before the upgrade hooks run, so the step read "already set up" and wrote nothing (audit finding M1). The marker and the gate are removed. The step runs at every runtime upgrade (section 12). How a second run is made harmless is `SPEC-longs.md`, FILL-IN 9.
+31. **The checks of an open read the start of the block (2026-12-04).** The minimum size, the cover and the open-interest cap of a short read the spot price and the pool TAO as they were at the start of the block, and not the live pool (sections 2 to 5). The attack this stops: buy alpha, open a short on the pumped pool in the same block, and sell the alpha back. A test runs it, and the checks do not move. The parts that were not stated are fill-ins, awaiting Jacob, in `SPEC-longs.md`:
+    * FILL-IN 10: the record is made by the block hook, and only while a switch is on. The other way, a record at the first use in a block, comes after a pump of the same block.
+    * FILL-IN 11: the cap is on the pool TAO of the start of the block, less the proceeds of the open.
+    * FILL-IN 12: a quote reads the pool as it is when the quote runs.

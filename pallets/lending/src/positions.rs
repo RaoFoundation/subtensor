@@ -3,9 +3,11 @@
 //! The collateral of a short is fixed at its open: there is no top-up and no withdrawal.
 //!
 //! Every trade goes through the swap of `pallet_subtensor`. An open runs its sale first and
-//! checks the result afterwards: the proceeds and the pool the checks read are the ones the
-//! sale really left, and a failed check rolls the whole call back. A buy-back of an exact
-//! amount of alpha is priced by simulating the same swap ([`Pallet::buy_cost`]).
+//! checks the result afterwards: the proceeds the checks read are the ones the sale really
+//! paid, and a failed check rolls the whole call back. The spot price and the pool TAO the
+//! checks read are those of the start of the block (`pool`), so a trade earlier in the same
+//! block does not move them. A buy-back of an exact amount of alpha is priced by the pool
+//! formula ([`Pallet::buy_cost`]).
 //!
 //! Fees ([`Fee`]). The sale of an open and the buy-back of a holder's close pay the swap
 //! fee. The trades the chain makes pay none: the interest buy, the buy-back of a default
@@ -40,6 +42,7 @@ use crate::{
         value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
+    pool::Pool,
     types::{Position, Side},
 };
 
@@ -53,7 +56,7 @@ pub(crate) const FEE_DEN: u128 = 65_535;
 pub struct Sale {
     /// `P`: the TAO the sale paid. It is on the subnet account until the open moves it.
     pub proceeds: u64,
-    /// `floor(q * spot)`: the short's size at the spot price before the sale.
+    /// `floor(q * spot)`: the short's size at the spot price of the pool the checks read.
     pub notional: u64,
     /// The cover `M * max(P, q * spot)`, rounded up; `None` if it does not fit `u64`.
     pub cover: Option<u64>,
@@ -434,14 +437,17 @@ impl<T: Config> Pallet<T> {
     /// order. The sale is executed here; the caller's storage layer rolls it back if this or
     /// a later check fails. The proceeds stay on the subnet account.
     ///
-    /// The minimum size and the cover read the spot price as it is before the sale: the
-    /// short's own sale lowers the price, and must not lower what the short is held to.
+    /// The minimum size, the open-interest cap and the cover read `pool` and not the live
+    /// pool: an open passes the pool of the start of the block, so neither the short's own
+    /// sale nor a trade earlier in the same block moves what the short is held to. The cap
+    /// is on that pool's TAO less the proceeds of this sale.
     pub(crate) fn mint_and_check(
         netuid: NetUid,
         q: u64,
         min_tao_out: u64,
         short: &ShortParams,
         lending: &LendingParams,
+        pool: &Pool,
     ) -> Result<Sale, DispatchError> {
         ensure!(q > 0, Error::<T>::InvalidAmount);
         let issued = pallet_subtensor::Pallet::<T>::get_alpha_issuance(netuid).to_u64();
@@ -451,17 +457,16 @@ impl<T: Config> Pallet<T> {
                 .is_some_and(|total| total <= ALPHA_SUPPLY_CAP),
             Error::<T>::AlphaSupplyCap
         );
-        let spot = Self::spot_price(netuid);
         let proceeds =
             pallet_subtensor::Pallet::<T>::lending_mint_and_sell(netuid, AlphaBalance::from(q))?
                 .to_u64();
         ensure!(proceeds >= min_tao_out, Error::<T>::SlippageExceeded);
-        let notional = value_floor(q, spot);
+        let notional = value_floor(q, pool.spot);
         ensure!(
             notional >= lending.min_notional,
             Error::<T>::BelowMinNotional
         );
-        let pool_tao_after = SubnetTAO::<T>::get(netuid).to_u64();
+        let pool_tao_after = pool.tao.saturating_sub(proceeds);
         let proceeds_total =
             u128::from(ShortProceedsTotal::<T>::get(netuid)).saturating_add(u128::from(proceeds));
         ensure!(
@@ -471,7 +476,7 @@ impl<T: Config> Pallet<T> {
         Ok(Sale {
             proceeds,
             notional,
-            cover: short_cover(q, proceeds, spot, short.cover_bps),
+            cover: short_cover(q, proceeds, pool.spot, short.cover_bps),
         })
     }
 
@@ -505,9 +510,12 @@ impl<T: Config> Pallet<T> {
                 < T::MaxPositionsPerHolder::get() as usize,
             Error::<T>::TooManyPositions
         );
+        // The pool of the start of this block. There is none in the block in which the
+        // first switch was turned on: shorts open from the next block.
+        let pool = Self::block_start_pool(netuid).ok_or(Error::<T>::ShortingDisabled)?;
         let short = ShortParamsStore::<T>::get();
         let lending = LendingParamsStore::<T>::get();
-        let sale = Self::mint_and_check(netuid, q, min_tao_out, &short, &lending)?;
+        let sale = Self::mint_and_check(netuid, q, min_tao_out, &short, &lending, &pool)?;
         let held = collateral
             .checked_add(sale.proceeds)
             .ok_or(Error::<T>::Overflow)?;

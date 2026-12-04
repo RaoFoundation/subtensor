@@ -52,6 +52,7 @@ fn an_open_mints_sells_locks_and_records() {
         let author_before = balance(&U256::from(BLOCK_AUTHOR));
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
         System::set_block_number(7);
+        begin_block_on(netuid);
         System::reset_events();
 
         assert_ok!(open(alice(), netuid, Q, COLLATERAL, quote.proceeds));
@@ -473,9 +474,11 @@ fn check_8_the_cap_is_exact_at_its_boundary() {
         );
         assert_ok!(open(alice(), netuid, low, 10_000 * RAO, 0));
         let total = u128::from(books(netuid).2);
-        let pool = pool_tao(netuid);
+        // The cap reads the pool TAO of the start of the block, less the proceeds of the
+        // sale.
+        let pool = POOL_TAO - position(alice(), netuid).unwrap().proceeds;
         // Invariant 5 holds, and with almost no room left: the sum is within a few rao of 1%
-        // of the pool as the sale left it.
+        // of that pool.
         assert!(within_share(total, pool, 100));
         assert!(!within_share(total + 2_000, pool, 100));
         // The spec's arithmetic: the sum is at most `T0 / 101`.
@@ -645,7 +648,9 @@ fn the_cover_follows_its_parameter() {
         assert_eq!(pos.collateral, quote.min_collateral);
         assert_eq!(balance(&alice()), START_BALANCE - quote.min_collateral);
         assert_invariants();
-        // At the highest, 10x.
+        // At the highest, 10x, in a later block: the price the first sale left is the price
+        // this block begins with.
+        begin_block_on(netuid);
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
             ShortParams {

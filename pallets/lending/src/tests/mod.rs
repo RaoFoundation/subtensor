@@ -3,6 +3,7 @@
 pub(crate) mod mock;
 pub(crate) mod setup;
 
+mod block_start;
 mod buy_back_margin;
 mod buy_long;
 mod close;

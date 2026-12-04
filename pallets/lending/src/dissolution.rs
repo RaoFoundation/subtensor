@@ -69,8 +69,8 @@ use pallet_subtensor::SubnetTAO;
 use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use crate::{
-    Config, DebtIndexes, Event, LongCollateralTotal, LongLiftTotal, LongPositions, Pallet,
-    Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding, WeightInfo,
+    BlockStartPools, Config, DebtIndexes, Event, LongCollateralTotal, LongLiftTotal, LongPositions,
+    Pallet, Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding, WeightInfo,
     longs::LongOf,
     math::{Price, pot_price, pro_rata_floor, value_floor},
     types::Position,
@@ -327,5 +327,6 @@ impl<T: Config> Pallet<T> {
         ShortProceedsTotal::<T>::remove(netuid);
         LongLiftTotal::<T>::remove(netuid);
         LongCollateralTotal::<T>::remove(netuid);
+        BlockStartPools::<T>::remove(netuid);
     }
 }

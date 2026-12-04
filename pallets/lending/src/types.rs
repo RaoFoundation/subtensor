@@ -297,3 +297,30 @@ impl<BlockNumber> DebtIndex<BlockNumber> {
         }
     }
 }
+
+/// The pool of a subnet as it was at the start of a block: after the chain's own block
+/// step, before any extrinsic of the block and before lending's own trades of the block.
+/// The checks of an open read it, so a trade earlier in the same block does not move them.
+#[freeze_struct("299c2ee106771c23")]
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Debug,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    MaxEncodedLen,
+    TypeInfo,
+)]
+pub struct BlockStartPool<BlockNumber> {
+    /// The block whose start this is. A record of an earlier block is not read.
+    pub at: BlockNumber,
+    /// `T`: the pool TAO (`SubnetTAO`), in rao.
+    pub tao: u64,
+    /// `R`: the pool alpha (`SubnetAlphaIn`), in rao.
+    pub alpha: u64,
+    /// The spot price, in TAO per alpha.
+    pub spot: Price,
+}

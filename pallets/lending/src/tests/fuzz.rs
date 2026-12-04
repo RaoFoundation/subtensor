@@ -216,6 +216,10 @@ fn run(seed: u64, steps: u32) -> Seen {
                         Err(_) => rng.range(0, 500) * RAO,
                     };
                     let had = position(who, netuid).is_some();
+                    // The open is the first trade of its block: the pool the quote read
+                    // is the pool the block began with.
+                    begin_block_on(netuid);
+                    let pool_before = pool_tao(netuid);
                     let spot_before = spot(netuid);
                     let opened =
                         Lending::open_short(RuntimeOrigin::signed(who), netuid, q, collateral, 0);
@@ -238,11 +242,12 @@ fn run(seed: u64, steps: u32) -> Seen {
                         let cover =
                             short_cover(pos.q, pos.proceeds, spot_before, short.cover_bps).unwrap();
                         assert!(pos.collateral + pos.proceeds >= cover, "seed {seed}");
-                        // Invariant 5.
+                        // Invariant 5: on the pool TAO of the start of the block, less
+                        // the proceeds of this sale.
                         assert!(
                             within_share(
                                 u128::from(books(netuid).2),
-                                pool_tao(netuid),
+                                pool_before - pos.proceeds,
                                 short.max_short_share_bps
                             ),
                             "seed {seed} step {step}"
@@ -445,6 +450,7 @@ fn random_market(rng: &mut Rng, cover_bps: u32, share_bps: u32) -> NetUid {
 fn move_price(netuid: NetUid, percent: u64) {
     let alpha = u128::from(pool_alpha(netuid)) * 100 / u128::from(percent);
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha as u64));
+    begin_block_on(netuid);
 }
 
 fn open(who: U256, netuid: NetUid, q: u64, collateral: u64) -> Result<(), DispatchError> {
@@ -498,23 +504,27 @@ fn property_an_open_needs_exactly_its_cover_for_any_price_size_and_multiple() {
 }
 
 /// What the open of `q` by `who` would do with the open-interest cap lifted: its proceeds and
-/// the pool TAO its sale leaves. Nothing is kept.
+/// the pool TAO the cap reads, that of the start of the block less those proceeds. Nothing
+/// is kept.
 fn uncapped_sale(who: U256, netuid: NetUid, q: u64) -> (u64, u64) {
     with_transaction(|| {
         uncap(netuid);
+        let pool_before = pool_tao(netuid);
         let quote = Lending::quote_open_short(netuid, q).expect("the open is quotable");
         assert_ok!(open(who, netuid, q, quote.min_collateral));
-        let sale = (position(who, netuid).unwrap().proceeds, pool_tao(netuid));
+        let proceeds = position(who, netuid).unwrap().proceeds;
+        let sale = (proceeds, pool_before - proceeds);
         TransactionOutcome::Rollback(Ok::<_, DispatchError>(sale))
     })
     .unwrap()
 }
 
 // Invariant 5, as a property. For any pool weight and any share: after every open the
-// proceeds total is within the share of the pool TAO the sale left, a refused open is one
-// whose own sale would have taken the total past it, and a refused open changes nothing.
+// proceeds total is within the share of the pool TAO of the start of the block less the
+// proceeds of the sale, a refused open is one whose own sale would have taken the total
+// past it, and a refused open changes nothing. Each open is the first trade of its block.
 #[test]
-fn property_the_open_interest_cap_is_measured_on_the_live_pool_after_each_sale() {
+fn property_the_open_interest_cap_is_measured_on_the_block_start_pool_less_each_sale() {
     let mut refused = 0u32;
     let mut opened = 0u32;
     for seed in 1..=30 {
@@ -532,15 +542,17 @@ fn property_the_open_interest_cap_is_measured_on_the_live_pool_after_each_sale()
                 match Lending::quote_open_short(netuid, q) {
                     Ok(quote) => {
                         assert_ok!(open(who, netuid, q, quote.min_collateral));
-                        total += position(who, netuid).unwrap().proceeds;
+                        let proceeds = position(who, netuid).unwrap().proceeds;
+                        total += proceeds;
                         assert_eq!(books(netuid).2, total);
-                        // The cap is read on the pool as this sale left it.
+                        // The cap is read on the pool TAO the block began with, less
+                        // the proceeds of this sale.
+                        let pool = before.1 - proceeds;
                         assert!(
-                            u128::from(total) * 10_000
-                                <= u128::from(share_bps) * u128::from(pool_tao(netuid)),
+                            u128::from(total) * 10_000 <= u128::from(share_bps) * u128::from(pool),
                             "seed {seed} open {index}"
                         );
-                        assert!(within_share(u128::from(total), pool_tao(netuid), share_bps));
+                        assert!(within_share(u128::from(total), pool, share_bps));
                         opened += 1;
                     }
                     Err(error) => {

@@ -21,9 +21,10 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BuyLongPositions, Config, DebtIndexes, Due, Expiries, HolderPositions, LendingParamsStore,
-    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, NextDue, Pallet, Positions,
-    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    BlockStartPools, BuyLongPositions, Config, DebtIndexes, Due, Expiries, HolderPositions,
+    LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions,
+    NextDue, Pallet, Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    TotalPositions, WorkBudgetsStore,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     types::Side,
@@ -364,6 +365,15 @@ impl<T: Config> Pallet<T> {
             TotalPositions::<T>::get() == open,
             "TotalPositions is not the number of open positions"
         );
+        // The record of a pool at the start of a block is of this block or of an earlier
+        // one.
+        let now = frame_system::Pallet::<T>::block_number();
+        for (_, recorded) in BlockStartPools::<T>::iter() {
+            ensure!(
+                recorded.at <= now,
+                "a block-start pool is ahead of the chain"
+            );
+        }
         Ok(())
     }
 

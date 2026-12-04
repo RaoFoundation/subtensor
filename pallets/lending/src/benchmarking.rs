@@ -157,6 +157,8 @@ fn setup_subnet<T: Config>(netuid: NetUid) {
         netuid,
         I96F32::saturating_from_num(Pallet::<T>::spot_price(netuid)),
     );
+    // The pool the block began with: the checks of an open read it.
+    Pallet::<T>::record_block_start_pool(netuid, frame_system::Pallet::<T>::block_number());
 }
 
 /// [`setup_chain`] with one subnet.

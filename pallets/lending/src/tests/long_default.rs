@@ -405,6 +405,7 @@ fn expiries_are_one_queue_across_shorts_and_longs_oldest_first() {
         ];
         for (block, side, who) in opens {
             System::set_block_number(block);
+            begin_block_on(netuid);
             match side {
                 Side::Long => open_standard_long(who, netuid),
                 Side::BuyLong => {}
