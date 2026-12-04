@@ -160,6 +160,18 @@ impl<T: Config> PCRelations<T> {
 }
 
 impl<T: Config> Pallet<T> {
+    /// Returns `true` if any pending child in `children` was disassociated at or after
+    /// `scheduled_at`, invalidating this pending delegation.
+    pub(crate) fn pending_children_invalidated_by_disassociation(
+        children: &[(u64, T::AccountId)],
+        scheduled_at: u64,
+    ) -> bool {
+        children.iter().any(|(_, child)| {
+            HotkeyDisassociatedAt::<T>::get(child)
+                .is_some_and(|released_at| released_at >= scheduled_at)
+        })
+    }
+
     /// Set childkeys vector making sure there are no empty vectors in the state
     fn set_childkeys(parent: T::AccountId, netuid: NetUid, childkey_vec: Vec<(u64, T::AccountId)>) {
         if childkey_vec.is_empty() {
@@ -465,11 +477,37 @@ impl<T: Config> Pallet<T> {
         // Fail if consistency breaks
         if PendingChildKeys::<T>::contains_key(netuid, old_hotkey) {
             let (children, cool_down_block) = PendingChildKeys::<T>::get(netuid, old_hotkey);
-            relations.ensure_pending_consistency(&children)?;
+            let scheduled_at =
+                TransactionType::SetChildren.last_block_on_subnet::<T>(old_hotkey, netuid);
+            let children_reads = children.len() as u64;
+            if Self::pending_children_invalidated_by_disassociation(&children, scheduled_at) {
+                // Drop already-invalidated pending delegations rather than moving them onto
+                // `new_hotkey`, which may carry a newer `SetChildren` timestamp.
+                PendingChildKeys::<T>::remove(netuid, old_hotkey);
+                weight.saturating_accrue(
+                    T::DbWeight::get().reads_writes(2u64.saturating_add(children_reads), 1),
+                );
+            } else {
+                relations.ensure_pending_consistency(&children)?;
 
-            PendingChildKeys::<T>::remove(netuid, old_hotkey);
-            PendingChildKeys::<T>::insert(netuid, new_hotkey, (children, cool_down_block));
-            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 2));
+                PendingChildKeys::<T>::remove(netuid, old_hotkey);
+                PendingChildKeys::<T>::insert(netuid, new_hotkey, (children, cool_down_block));
+                // Carry the `SetChildren` schedule block onto `new_hotkey` so valid pending
+                // delegations are not misread as scheduled at block 0 and dropped at activation.
+                let new_last =
+                    TransactionType::SetChildren.last_block_on_subnet::<T>(new_hotkey, netuid);
+                if scheduled_at > new_last {
+                    TransactionType::SetChildren.set_last_block_on_subnet::<T>(
+                        new_hotkey,
+                        netuid,
+                        scheduled_at,
+                    );
+                    weight.saturating_accrue(T::DbWeight::get().writes(1));
+                }
+                weight.saturating_accrue(
+                    T::DbWeight::get().reads_writes(3u64.saturating_add(children_reads), 2),
+                );
+            }
         }
 
         // 5) Persist relations under the new pivot (diffs vs existing state at new_hotkey)
@@ -644,11 +682,8 @@ impl<T: Config> Pallet<T> {
                 if (cool_down_block < current_block) || !start_call_occured {
                     let scheduled_at =
                         TransactionType::SetChildren.last_block_on_subnet::<T>(&hotkey, netuid);
-                    let any_child_disassociated = children.iter().any(|(_, child)| {
-                        HotkeyDisassociatedAt::<T>::get(child)
-                            .is_some_and(|released_at| released_at >= scheduled_at)
-                    });
-                    if any_child_disassociated {
+                    if Self::pending_children_invalidated_by_disassociation(&children, scheduled_at)
+                    {
                         log::debug!(
                             "Dropping pending children of {hotkey:?} on {netuid:?}: a pending child was disassociated after scheduling"
                         );

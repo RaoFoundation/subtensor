@@ -1124,21 +1124,48 @@ impl<T: Config> Pallet<T> {
         // 6. Swap PendingChildKeys.
         Self::parent_child_swap_hotkey(old_hotkey, new_hotkey, netuid, weight)?;
 
-        // Also check for others with our hotkey as a child
+        // Also check for others with our hotkey as a child.
+        // Drop any pending entry already invalidated by a disassociation rather than
+        // rewriting `old_hotkey` to `new_hotkey` (which would bypass `HotkeyDisassociatedAt`).
+        let mut stale_parents = Vec::new();
+        let mut updated_pending = Vec::new();
         for (hotkey, (children, cool_down_block)) in PendingChildKeys::<T>::iter_prefix(netuid) {
             weight.saturating_accrue(T::DbWeight::get().reads(1));
 
-            if let Some(potential_idx) =
-                children.iter().position(|(_, child)| *child == *old_hotkey)
-            {
-                let mut new_children = children.clone();
-                let entry_to_remove = new_children.remove(potential_idx);
-                new_children.push((entry_to_remove.0, new_hotkey.clone())); // Keep the proportion.
-
-                PendingChildKeys::<T>::remove(netuid, hotkey.clone());
-                PendingChildKeys::<T>::insert(netuid, hotkey, (new_children, cool_down_block));
-                weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 2));
+            if children.iter().any(|(_, child)| *child == *old_hotkey) {
+                let scheduled_at =
+                    TransactionType::SetChildren.last_block_on_subnet::<T>(&hotkey, netuid);
+                let children_reads = children.len() as u64;
+                weight.saturating_accrue(
+                    T::DbWeight::get().reads(1u64.saturating_add(children_reads)),
+                );
+                if Self::pending_children_invalidated_by_disassociation(&children, scheduled_at) {
+                    stale_parents.push(hotkey);
+                } else {
+                    let mut moved_props = Vec::new();
+                    let mut new_children = Vec::with_capacity(children.len());
+                    for (prop, child) in children {
+                        if child == *old_hotkey {
+                            moved_props.push(prop);
+                        } else {
+                            new_children.push((prop, child));
+                        }
+                    }
+                    for prop in moved_props {
+                        new_children.push((prop, new_hotkey.clone())); // Keep the proportion.
+                    }
+                    updated_pending.push((hotkey, new_children, cool_down_block));
+                }
             }
+        }
+        for hotkey in stale_parents {
+            PendingChildKeys::<T>::remove(netuid, hotkey);
+            weight.saturating_accrue(T::DbWeight::get().writes(1));
+        }
+        for (hotkey, new_children, cool_down_block) in updated_pending {
+            PendingChildKeys::<T>::remove(netuid, hotkey.clone());
+            PendingChildKeys::<T>::insert(netuid, hotkey, (new_children, cool_down_block));
+            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 2));
         }
 
         // 6.4 Swap AutoStakeDestination
