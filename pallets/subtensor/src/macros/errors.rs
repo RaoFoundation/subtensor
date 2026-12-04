@@ -510,5 +510,7 @@ mod errors {
         NotMechWeightDelegate,
         /// A Null weight row exceeds the total row budget divided by mechanism count.
         TooManyWeightsForNullMechanism,
+        /// The hotkey still has stake, a registration, a relationship or a position.
+        HotkeyStillInUse,
     }
 }

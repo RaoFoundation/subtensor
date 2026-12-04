@@ -73,6 +73,29 @@ impl<T: Config> Pallet<T> {
         Self::transfer_allow_death_update_ti(origin_coldkey, destination_coldkey, amount)
     }
 
+    /// Transfer TAO from one coldkey account to another while preserving the
+    /// origin account above the existential deposit (keep-alive).
+    pub fn transfer_tao_keep_alive(
+        origin_coldkey: &T::AccountId,
+        destination_coldkey: &T::AccountId,
+        amount: BalanceOf<T>,
+    ) -> DispatchResult {
+        let max_transferrable = Self::get_keep_alive_balance(origin_coldkey);
+        ensure!(
+            amount <= max_transferrable,
+            Error::<T>::InsufficientTaoBalance
+        );
+
+        <T as pallet::Config>::Currency::transfer(
+            origin_coldkey,
+            destination_coldkey,
+            amount,
+            Preservation::Preserve,
+        )?;
+
+        Ok(())
+    }
+
     /// Transfer all transferable TAO from `origin_coldkey` to `destination_coldkey`,
     /// allowing the origin account to be reaped.
     ///

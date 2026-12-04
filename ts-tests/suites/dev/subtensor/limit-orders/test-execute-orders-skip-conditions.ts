@@ -66,7 +66,7 @@ describeSuite({
                 });
 
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();
@@ -93,7 +93,7 @@ describeSuite({
                 });
 
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();
@@ -119,7 +119,7 @@ describeSuite({
                 });
 
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();
@@ -151,7 +151,7 @@ describeSuite({
                 };
 
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeOrders([tampered], false).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeOrders([tampered], false).signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();
@@ -176,7 +176,7 @@ describeSuite({
                 });
 
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();
@@ -204,12 +204,12 @@ describeSuite({
 
                 // First execution — should succeed.
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice, { era: 0 }),
                 ]);
 
                 // Second attempt — order already Fulfilled, must be skipped.
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();
@@ -261,7 +261,7 @@ describeSuite({
                 await context.createBlock([
                     await polkadotJs.tx.limitOrders
                         .executeOrders([valid, expired, priceNotMet], false)
-                        .signAsync(alice),
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();

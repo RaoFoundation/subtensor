@@ -287,36 +287,41 @@ def verify_message(
 
     Receiving addresses bind their descriptor's scheme. Bare SS58 addresses
     require ``crypto_type`` from trusted configuration or the account registry.
+    Post-quantum schemes have no message signatures and raise ``ValueError``
+    unless a caller-supplied classical ``crypto_type`` already rejects the
+    address as a scheme mismatch.
     """
     from .receiving import parse_recipient
 
+    if crypto_type in PQ_CRYPTO_TYPES:
+        raise ValueError("post-quantum message verification is not supported")
     try:
-        raw = bytes.fromhex(signature.removeprefix("0x"))
         recipient = parse_recipient(ss58_address)
         descriptor_key = (
             Keypair.from_hashed_descriptor(recipient.descriptor)
             if recipient.descriptor is not None
             else None
         )
-        if (
-            descriptor_key is not None
-            and crypto_type is not None
-            and crypto_type != descriptor_key.crypto_type
-        ):
-            return False
-        if descriptor_key is not None:
-            return descriptor_key.verify(message.encode(), raw)
     except (ValueError, TypeError):
         return False
-    if crypto_type is None:
+    if descriptor_key is not None:
+        if crypto_type is not None and crypto_type != descriptor_key.crypto_type:
+            return False
+        if descriptor_key.crypto_type in PQ_CRYPTO_TYPES:
+            raise ValueError("post-quantum message verification is not supported")
+    elif crypto_type is None:
         raise ValueError(
             "bare SS58 verification requires a trusted crypto_type "
             "(--crypto-type), or use a descriptor-bearing receiving address"
         )
     try:
-        return Keypair(ss58_address=recipient.account, crypto_type=crypto_type).verify(
-            message.encode(), raw
+        raw = bytes.fromhex(signature.removeprefix("0x"))
+        verifier = (
+            descriptor_key
+            if descriptor_key is not None
+            else Keypair(ss58_address=recipient.account, crypto_type=crypto_type)
         )
+        return verifier.verify(message.encode(), raw)
     except (ValueError, TypeError):
         return False
 

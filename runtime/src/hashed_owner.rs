@@ -16,8 +16,21 @@ impl pallet_subtensor::HotkeyOwnerPolicy<AccountId> for HashedHotkeyOwnerPolicy 
     }
 
     fn weight() -> Weight {
+        use codec::MaxEncodedLen;
+        // Two `authority_meets` lookups (hotkey and owner/delegate), each reading
+        // `Accounts`, `MlDsaAccounts`, and `DerivedAuthorities` (6 reads total).
+        let per_account_proof = 112u64
+            .saturating_add(pallet_hashed_accounts::AccountRecord::max_encoded_len() as u64)
+            .saturating_add(112)
+            .saturating_add(pallet_hashed_accounts::MlDsaAccountRecord::max_encoded_len() as u64)
+            .saturating_add(112)
+            .saturating_add(
+                pallet_hashed_accounts::DerivedAuthorityRecord::max_encoded_len() as u64,
+            );
         pallet_subtensor::staking::fee_preserving_additional_work(
-            <Runtime as frame_system::Config>::DbWeight::get().reads(6),
+            <Runtime as frame_system::Config>::DbWeight::get()
+                .reads(6)
+                .add_proof_size(per_account_proof.saturating_mul(2)),
         )
     }
 }

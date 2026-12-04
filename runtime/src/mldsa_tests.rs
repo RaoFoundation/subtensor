@@ -1102,3 +1102,100 @@ fn shield_mldsa_outer_and_inner_consume_exactly_the_two_prepared_generations() {
         assert!(Executive::apply_extrinsic(inner).is_err());
     });
 }
+
+#[test]
+fn mech_weight_delegate_enforces_pq_floor_at_grant_and_use() {
+    with_profiles(|| {
+        let netuid = NetUid::from(11);
+        let mecid = subtensor_runtime_common::MechId::MAIN;
+        SubtensorModule::init_new_network(netuid, 100);
+        pallet_subtensor::CommitRevealWeightsEnabled::<Runtime>::insert(netuid, false);
+        let pq_hotkey = register(61);
+        let pq_delegate = register(62);
+        let classical_delegate = AccountId::from(pair(63).public());
+        let _ =
+            Balances::make_free_balance_be(&classical_delegate, TaoBalance::new(1_000_000_000_000));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &pq_delegate,
+            &pq_hotkey
+        ));
+        assert_ok!(SubtensorModule::register_neuron(netuid, &pq_hotkey));
+
+        // PQ hotkey cannot grant MechWeightDelegate to a classical delegate.
+        assert_noop!(
+            SubtensorModule::set_mech_weight_delegate(
+                RuntimeOrigin::signed(pq_hotkey.clone()),
+                netuid,
+                mecid,
+                Some(classical_delegate.clone())
+            ),
+            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
+        );
+        // PQ hotkey can grant MechWeightDelegate to a PQ delegate.
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(pq_hotkey.clone()),
+            netuid,
+            mecid,
+            Some(pq_delegate.clone())
+        ));
+        // Even if a classical delegate were present in storage, use-time enforcement rejects it.
+        let index = SubtensorModule::get_mechanism_storage_index(netuid, mecid);
+        pallet_subtensor::MechWeightDelegate::<Runtime>::insert(
+            (index, &pq_hotkey),
+            &classical_delegate,
+        );
+        assert_noop!(
+            SubtensorModule::set_mechanism_weights_for(
+                RuntimeOrigin::signed(classical_delegate.clone()),
+                netuid,
+                mecid,
+                pq_hotkey.clone(),
+                vec![0],
+                vec![1],
+                0
+            ),
+            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
+        );
+
+        // Registering an account as PQ does not walk subnets for preexisting classical
+        // MechWeightDelegate rows; instead, the classical delegate becomes immediately inert
+        // at use time and can be replaced with a PQ delegate.
+        let sponsor = AccountId::from(pair(64).public());
+        let _ = Balances::make_free_balance_be(&sponsor, TaoBalance::new(1_000_000_000_000));
+        let incoming = descriptor(65);
+        let incoming_account = AccountId::new(mldsa::account_id(&incoming));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &pq_delegate,
+            &incoming_account
+        ));
+        assert_ok!(SubtensorModule::register_neuron(netuid, &incoming_account));
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(incoming_account.clone()),
+            netuid,
+            mecid,
+            Some(classical_delegate.clone())
+        ));
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(sponsor),
+            incoming.into()
+        ));
+        assert_noop!(
+            SubtensorModule::set_mechanism_weights_for(
+                RuntimeOrigin::signed(classical_delegate),
+                netuid,
+                mecid,
+                incoming_account.clone(),
+                vec![0],
+                vec![1],
+                0
+            ),
+            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
+        );
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(incoming_account),
+            netuid,
+            mecid,
+            Some(pq_delegate)
+        ));
+    });
+}

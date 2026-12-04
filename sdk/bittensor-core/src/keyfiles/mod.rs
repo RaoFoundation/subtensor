@@ -458,8 +458,9 @@ pub fn deserialize_keypair_from_keyfile_data(keyfile_data: &[u8]) -> Result<Keyp
         .and_then(|value| value.as_str())
     {
         let seed = seed.trim_start_matches("0x");
+        // Don't interpolate the hex error: it echoes offending secret characters.
         let seed_bytes =
-            hex::decode(seed).map_err(|error| key_err(format!("invalid secret seed: {error}")))?;
+            Zeroizing::new(hex::decode(seed).map_err(|_| key_err("invalid secret seed"))?);
         return resolve_checked(&keyfile_dict, crypto_type, "secretSeed", |ct| {
             Keypair::from_seed(&seed_bytes, ct)
         });
@@ -586,6 +587,19 @@ mod tests {
         let restored = deserialize_keypair_from_keyfile_data(&data).unwrap();
         assert_eq!(restored.crypto_type(), CRYPTO_SR25519);
         assert_eq!(restored.ss58_address(), original.ss58_address());
+    }
+
+    #[test]
+    fn malformed_secret_seed_error_omits_seed_characters() {
+        let seed = format!("0x{}1x", "11".repeat(31));
+        let data = serde_json::to_vec(&json!({ "secretSeed": seed })).unwrap();
+        let Err(error) = deserialize_keypair_from_keyfile_data(&data) else {
+            panic!("malformed secret seed accepted");
+        };
+        assert!(matches!(error, CoreError::Keyfile(_)));
+        for rendered in [error.to_string(), format!("{error:?}")] {
+            assert!(!rendered.contains("'x'"), "{rendered}");
+        }
     }
 
     #[test]

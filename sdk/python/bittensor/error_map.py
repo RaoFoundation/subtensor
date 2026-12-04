@@ -84,6 +84,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "HotKeyAccountNotExists": _C.NOT_REGISTERED,
     "HotKeyNotRegisteredInNetwork": _C.NOT_REGISTERED,
     "NonAssociatedColdKey": _C.NOT_AUTHORIZED,
+    "HotkeyStillInUse": _C.POLICY_VIOLATION,
     "HotkeyOwnerPolicyViolation": _C.NOT_AUTHORIZED,
     "NotEnoughStake": _C.INSUFFICIENT_BALANCE,
     "NotEnoughStakeToWithdraw": _C.INSUFFICIENT_BALANCE,

@@ -844,7 +844,8 @@ pub mod pallet {
             T::PalletId::get().into_account_truncating()
         }
 
-        /// Transfer `fee_tao` from `signer` to `recipient`.
+        /// Transfer `fee_tao` from `signer` to `recipient`, allowing `signer`
+        /// to drain to zero (used for the pallet intermediary account).
         /// Returns an error if the transfer fails, causing the surrounding operation to revert.
         /// Does nothing when `fee_tao` is zero.
         fn forward_fee(
@@ -856,6 +857,20 @@ pub mod pallet {
                 return Ok(());
             }
             T::SwapInterface::transfer_tao(signer, recipient, fee_tao)
+        }
+
+        /// Transfer `fee_tao` from a maker `signer` to `recipient` while
+        /// preserving the maker account above ED so order execution cannot
+        /// silently reap the maker and wipe remaining `ApprovedOrders`.
+        fn forward_fee_keep_alive(
+            signer: &T::AccountId,
+            recipient: &T::AccountId,
+            fee_tao: TaoBalance,
+        ) -> DispatchResult {
+            if fee_tao.is_zero() {
+                return Ok(());
+            }
+            T::SwapInterface::transfer_tao_keep_alive(signer, recipient, fee_tao)
         }
 
         /// Verify the signature over the **raw** SCALE-encoded order — the original,
@@ -1121,11 +1136,7 @@ partial fills {partial}, signer {signer}{tail}",
                     Error::<T>::RelayerMissMatch
                 );
             }
-            // Resolve after cheap deterministic checks so a bad order still
-            // reports its precise reason, and so v1 never pays for a storage read.
-            let (amount, provider) = Self::resolve_amount(order, now_ms)?;
-
-            if let Some(partial_fill) = partial_fill {
+            if partial_fill.is_some() {
                 ensure!(
                     !order.amount.is_linked(),
                     Error::<T>::PartialFillNotSupportedForLinkedAmount
@@ -1142,6 +1153,12 @@ partial fills {partial}, signer {signer}{tail}",
                     order.partial_fills_enabled,
                     Error::<T>::PartialFillsNotEnabled
                 );
+            }
+            // Resolve after cheap deterministic checks so a bad order still
+            // reports its precise reason, and so v1 never pays for a storage read.
+            let (amount, provider) = Self::resolve_amount(order, now_ms)?;
+
+            if let Some(partial_fill) = partial_fill {
                 let max_fill =
                     if let Some(OrderStatus::PartiallyFilled(already_filled)) = order_status {
                         amount.saturating_sub(already_filled)
@@ -1190,7 +1207,17 @@ partial fills {partial}, signer {signer}{tail}",
             );
             ensure!(now_ms <= record.expires_at, Error::<T>::LinkedOutputExpired);
 
-            let amount = pct.mul_floor(record.total);
+            let mut amount = pct.mul_floor(record.total);
+            if order.order_type.is_buy() {
+                // Keep-alive maker debits must leave the existential deposit intact.
+                // Only trim the <= ED keep-alive shortfall when the maker actually holds
+                // the full resolved amount in spendable balance, so genuinely underfunded
+                // linked buys fail instead of partially filling for dust.
+                if T::SwapInterface::expendable_tao_balance(&order.signer).to_u64() >= amount {
+                    amount = amount
+                        .min(T::SwapInterface::keep_alive_tao_balance(&order.signer).to_u64());
+                }
+            }
             ensure!(amount > 0, Error::<T>::LinkedAmountResolvedToZero);
 
             Ok((amount, Some(provider)))
@@ -1343,8 +1370,8 @@ partial fills {partial}, signer {signer}{tail}",
                     true,
                 )?;
 
-                // Forward the fee TAO to the order's fee recipient.
-                Self::forward_fee(&order.signer, &order.fee_recipient, fee_tao)?;
+                // Forward the fee TAO to the order's fee recipient without reaping the maker.
+                Self::forward_fee_keep_alive(&order.signer, &order.fee_recipient, fee_tao)?;
                 (tao_after_fee.to_u64(), alpha_out.to_u64())
             } else {
                 // partial fill validations have passed, it is safe here to do this
@@ -1360,9 +1387,9 @@ partial fills {partial}, signer {signer}{tail}",
                     true,
                 )?;
 
-                // Deduct fee from TAO output and forward to the order's fee recipient.
+                // Deduct fee from TAO output and forward to the order's fee recipient without reaping the maker.
                 let fee_tao = TaoBalance::from(order.fee_rate.mul_floor(tao_out.to_u64()));
-                Self::forward_fee(&order.signer, &order.fee_recipient, fee_tao)?;
+                Self::forward_fee_keep_alive(&order.signer, &order.fee_recipient, fee_tao)?;
                 (alpha_in.to_u64(), tao_out.saturating_sub(fee_tao).to_u64())
             };
 
@@ -1674,7 +1701,11 @@ partial fills {partial}, signer {signer}{tail}",
             netuid: NetUid,
         ) -> DispatchResult {
             for e in buys.iter() {
-                T::SwapInterface::transfer_tao(&e.signer, pallet_acct, TaoBalance::from(e.gross))?;
+                T::SwapInterface::transfer_tao_keep_alive(
+                    &e.signer,
+                    pallet_acct,
+                    TaoBalance::from(e.gross),
+                )?;
             }
             for e in sells.iter() {
                 T::SwapInterface::transfer_staked_alpha(

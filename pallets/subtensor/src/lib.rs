@@ -4375,6 +4375,13 @@ pub mod pallet {
     pub type ColdkeySwapV2PolicySnapshots<T: Config> =
         StorageMap<_, Twox64Concat, T::AccountId, bool, OptionQuery>;
 
+    /// MAP ( hotkey ) --> block_number | Last block at which `hotkey` was disassociated
+    /// from its coldkey. Used at pending-child activation to invalidate any incoming
+    /// `PendingChildKeys` entry scheduled before the release.
+    #[pallet::storage]
+    pub type HotkeyDisassociatedAt<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, u64, OptionQuery>;
+
     #[pallet::genesis_config]
     pub struct GenesisConfig<T: Config> {
         /// Stakes record in genesis.

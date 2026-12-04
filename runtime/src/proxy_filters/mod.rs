@@ -423,6 +423,7 @@ mod tests {
                 HashedAccountsCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
+                MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         assert_eq!(
@@ -459,6 +460,7 @@ mod tests {
                 HashedAccountsCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
+                MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         assert_eq!(
@@ -762,6 +764,7 @@ mod tests {
                 HashedAccountsCalls,
                 LimitOrderApprovalCalls,
                 ProtectedAccountCreationCalls,
+                MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
         assert_eq!(
@@ -1208,7 +1211,8 @@ mod tests {
             )>();
         // `SubtensorCommonCalls` still holds take changes, identity, and the
         // coldkey-side association calls; none of them belong to a hotkey grant.
-        let forbidden = &forbidden | &group_calls::<SubtensorCommonCalls>();
+        let forbidden =
+            &forbidden | &group_calls::<(SubtensorCommonCalls, MechWeightDelegateCalls)>();
 
         for proxy_type in [ProxyType::Validate, ProxyType::Weights] {
             let leaked = allowed_calls(proxy_type)
@@ -1805,5 +1809,28 @@ mod pow_proxy_tests {
         assert!(ProxyType::NonCritical.filter(&pow));
         assert!(!ProxyType::NonCritical.filter(&legacy));
         assert!(!ProxyType::Staking.filter(&pow));
+    }
+
+    #[test]
+    fn restricted_proxies_cannot_set_mech_weight_delegate() {
+        let delegate = AccountId::new([9; 32]);
+        let call = RuntimeCall::SubtensorModule(Call::set_mech_weight_delegate {
+            netuid: NetUid::from(1),
+            mecid: subtensor_runtime_common::MechId::MAIN,
+            delegate: Some(delegate),
+        });
+        assert!(ProxyType::Any.filter(&call));
+        for restricted in [
+            ProxyType::NonTransfer,
+            ProxyType::NonFungible,
+            ProxyType::NonCritical,
+            ProxyType::Validate,
+            ProxyType::Weights,
+        ] {
+            assert!(
+                !restricted.filter(&call),
+                "{restricted:?} must not dispatch set_mech_weight_delegate"
+            );
+        }
     }
 }

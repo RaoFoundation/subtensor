@@ -230,3 +230,35 @@ def test_root_commands_preserve_vault_scheme(
     result = runner.invoke(app, args)
     assert result.exit_code == 0, (result.output, result.exception)
     assert len(submissions) == 1
+
+
+@pytest.mark.parametrize("bad_field", ["content", "type"])
+def test_regen_coldkey_json_parse_error_omits_input_sentinel(wallet_path, tmp_path, bad_field):
+    sentinel = "sentinel-recovery-phrase-never-echo"
+    encoding = {
+        "content": ["pkcs8", "ed25519"],
+        "type": ["xsalsa20-poly1305"],
+        "version": "3",
+    }
+    encoding[bad_field] = sentinel
+    keystore = tmp_path / f"malformed-{bad_field}.json"
+    keystore.write_text(json.dumps({"encoded": "AA==", "encoding": encoding}))
+    result = runner.invoke(
+        app,
+        [
+            "--yes",
+            "wallet",
+            "regen-coldkey",
+            "--json-path",
+            str(keystore),
+            "--json-password",
+            "test-only-password",
+            "--no-password",
+        ],
+    )
+    assert result.exit_code == 1, (result.output, result.exception)
+    rendered = " ".join(result.output.replace("│", " ").split())
+    assert "invalid encrypted JSON" in rendered, result.output
+    assert sentinel not in result.output
+    assert sentinel not in rendered
+    assert not (wallet_path / "recipient").exists()

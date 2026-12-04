@@ -49,6 +49,39 @@ class AssociateHotkey(Intent):
 
 @register
 @dataclass
+class DisassociateHotkey(Intent):
+    """Release a hotkey owned by the signing coldkey so any coldkey can associate it.
+
+    The reverse of ``AssociateHotkey``. The chain refuses while anything still
+    refers to the hotkey: stake, a registration, children, take, a root fund or
+    claim, an auto-stake route, swap lineage, voting power, a lease payout, a
+    gamma deposit, a service, collateral or a lock.
+    """
+
+    op = "disassociate_hotkey"
+    signer = "coldkey"
+    wraps = (("SubtensorModule", "disassociate_hotkey"),)
+
+    hotkey_ss58: Optional[str] = field(
+        default=None,
+        metadata={"help": "Hotkey to release from the signing coldkey."},
+    )
+
+    async def build(self, substrate, wallet: Any):
+        public = public_view(wallet, "hotkey") if self.hotkey_ss58 is None else None
+        hotkey = (
+            public.ss58_address
+            if public is not None and public is not wallet
+            else self.hotkey_address(wallet, self.hotkey_ss58)
+        )
+        return await substrate.compose(calls.SubtensorModule.disassociate_hotkey(hotkey=hotkey))
+
+    def summary(self) -> str:
+        return f"release hotkey {self.hotkey_ss58 or 'the wallet hotkey'} from the coldkey"
+
+
+@register
+@dataclass
 class AssociateEvmKey(Intent):
     """Associate an EVM key with a hotkey on a subnet.
 

@@ -3405,6 +3405,49 @@ fn gamma_shares_leaving_the_split_return_to_miners() {
     });
 }
 
+#[test]
+fn removing_a_gamma_target_leaves_the_other_shares() {
+    new_test_ext(1).execute_with(|| {
+        let (source, target) = gamma_emission_subnets();
+        let other = add_dynamic_network(&U256::from(40), &U256::from(41));
+        enable_gamma(other, 1_000 * TAO, 1_000 * TAO);
+        SubnetGammaEmissionWhitelisted::<Test>::insert(other, true);
+        assert!(target < other);
+        let share = emission_fraction(2, 100);
+        let mut split = split_with_gamma(target, 4 * share);
+        split.pop();
+        split.extend([
+            (EmissionSlot::Gamma { netuid: target }, share),
+            (EmissionSlot::Gamma { netuid: other }, 3 * share),
+        ]);
+        assert_ok!(set_split(source, split));
+        PendingGammaEmission::<Test>::insert(source, AlphaBalance::from(4 * TAO));
+        UnconvertedGammaEmission::<Test>::insert(source, target, AlphaBalance::from(TAO));
+        let server = PendingServerEmission::<Test>::get(source);
+
+        SubtensorModule::remove_gamma_emission_target(target);
+
+        // The removed share returns its unconverted alpha and its quarter of the pending emission.
+        assert_eq!(
+            SubnetGammaEmission::<Test>::get(source).into_inner(),
+            vec![(other, 3 * share)]
+        );
+        assert_eq!(
+            PendingServerEmission::<Test>::get(source),
+            server + AlphaBalance::from(2 * TAO)
+        );
+        assert!(UnconvertedGammaEmission::<Test>::get(source, other).is_zero());
+
+        // The other share is allotted what the old split gave it.
+        SubtensorModule::allot_gamma_emission(source, &SubnetGammaEmission::<Test>::get(source));
+        assert_eq!(
+            UnconvertedGammaEmission::<Test>::get(source, other),
+            AlphaBalance::from(3 * TAO)
+        );
+        assert!(PendingGammaEmission::<Test>::get(source).is_zero());
+    });
+}
+
 /// Every `GammaEmissionMinted` as `(alpha_sold, tao, gamma)`.
 fn gamma_emission_mints() -> Vec<(AlphaBalance, TaoBalance, GammaBalance)> {
     System::events()

@@ -119,7 +119,10 @@ pub(crate) fn signing_hash(
     call: &RuntimeCall,
     extension: &TxExtension,
 ) -> Result<[u8; 32], TransactionValidityError> {
-    Ok(address.signing_hash(&(call, extension, extension.implicit()?).encode()))
+    let payload = (call, extension, extension.implicit()?);
+    address
+        .signing_hash_encoded(&payload)
+        .ok_or_else(|| InvalidTransaction::ExhaustsResources.into())
 }
 
 impl Decode for UncheckedExtrinsic {
@@ -231,6 +234,39 @@ impl<'de> serde::Deserialize<'de> for UncheckedExtrinsic {
     }
 }
 
+/// Compute the exact SCALE-encoded length of a signed v4 extrinsic without
+/// allocating, and enforce the runtime's class-independent `BlockLength`
+/// ceiling (`DispatchClass::Mandatory`) before hashing or running signature
+/// verification on an oversized extrinsic, without inspecting `get_dispatch_info()`.
+fn ensure_within_mandatory_block_length(
+    address: &Address,
+    signature: &Signature,
+    extension: &AccountTxExtension,
+    call_len: usize,
+) -> Result<(), TransactionValidityError> {
+    // Signed v4 body: version byte (0x84) + address + signature + extension + call,
+    // prefixed by `Compact<u32>(body_len)` (matches `UncheckedExtrinsic::decode`).
+    let body_len = 1usize
+        .checked_add(address.encoded_size())
+        .and_then(|n| n.checked_add(signature.encoded_size()))
+        .and_then(|n| n.checked_add(extension.encoded_size()))
+        .and_then(|n| n.checked_add(call_len))
+        .ok_or(InvalidTransaction::ExhaustsResources)?;
+    let body_len_u32 =
+        u32::try_from(body_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
+    let encoded_len = Compact(body_len_u32)
+        .encoded_size()
+        .checked_add(body_len)
+        .ok_or(InvalidTransaction::ExhaustsResources)?;
+    let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
+        .max
+        .get(frame_support::dispatch::DispatchClass::Mandatory) as usize;
+    if encoded_len > max_len {
+        return Err(InvalidTransaction::ExhaustsResources.into());
+    }
+    Ok(())
+}
+
 pub struct CheckedExtrinsic(LegacyChecked);
 impl Checkable<ChainContext> for UncheckedExtrinsic {
     type Checked = CheckedExtrinsic;
@@ -239,13 +275,20 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         if let Preamble::Signed(address, signature, extension) = &mut xt.0.preamble {
             // Context is derived only from the signed address, never caller-supplied state.
             extension.1 = None;
-            if let Address::Raw(bytes) = address {
+            extension.2 = None;
+            if let Address::Raw(ref bytes) = *address {
                 if xt.0.function.is_self_contained() {
                     return Err(InvalidTransaction::Call.into());
                 }
                 let authorization = AccountAuthorization::from_bytes(bytes)
                     .map_err(|_| InvalidTransaction::BadProof)?;
                 let account = authorization.account();
+                let call_len = xt.0.function.encoded_size();
+                let len =
+                    u32::try_from(call_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
+                ensure_within_mandatory_block_length(address, signature, extension, call_len)?;
+                let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
+                let mut validated_stateless = None;
                 match &authorization {
                     AccountAuthorization::V1(address) => {
                         let matches = matches!(
@@ -253,12 +296,26 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             (Signature::Sr25519(_), subtensor_hashed::Scheme::Sr25519)
                                 | (Signature::Ed25519(_), subtensor_hashed::Scheme::Ed25519)
                         );
-                        if !matches
-                            || !signature.verify(
-                                signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
-                                &AccountId::new(address.public_key),
-                            )
+                        if !matches {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        if crate::hashed_auth::v1_authorization_weight(address.scheme, len)
+                            .any_gt(max_block)
                         {
+                            return Err(InvalidTransaction::ExhaustsResources.into());
+                        }
+                        crate::HashedAccounts::check_authorization(
+                            &account,
+                            address.scheme,
+                            &address.public_key,
+                            address.generation,
+                            address.next_commitment,
+                        )
+                        .map_err(|_| InvalidTransaction::BadProof)?;
+                        if !signature.verify(
+                            signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
+                            &AccountId::new(address.public_key),
+                        ) {
                             return Err(InvalidTransaction::BadProof.into());
                         }
                     }
@@ -268,16 +325,19 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        let len = u32::try_from(xt.0.function.encoded_size())
-                            .map_err(|_| InvalidTransaction::ExhaustsResources)?;
-                        if crate::hashed_auth::falcon_authorization_weight(header.algorithm, len)
-                            .any_gt(
-                                <Runtime as frame_system::Config>::BlockWeights::get().max_block,
-                            )
-                        {
+                        if !<Runtime as pallet_hashed_accounts::Config>::Enabled::get() {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        let auth_weight =
+                            crate::hashed_auth::falcon_authorization_weight(header.algorithm, len);
+                        if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        crate::HashedAccounts::check_mldsa_authorization(
+                        let is_fixed = subtensor_hashed::falcon::is_fixed_profile(header.algorithm);
+                        if is_fixed && header.generation != 0 {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        let ticket = crate::HashedAccounts::check_mldsa_authorization(
                             &account,
                             header.algorithm,
                             &header.public_key,
@@ -288,29 +348,34 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         let address = subtensor_hashed::falcon::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
-                        if !address.verify_encoded(&payload) {
+                        if !address.verify_signature_encoded(&payload) {
                             return Err(InvalidTransaction::BadProof.into());
+                        }
+                        if is_fixed {
+                            validated_stateless = Some(ticket);
                         }
                     }
                     AccountAuthorization::MlDsa(header) => {
-                        use pallet_hashed_accounts::weights::WeightInfo;
                         if !matches!(signature, Signature::Ed25519(marker)
                             if marker.0 == subtensor_hashed::mldsa::CARRIER_SIGNATURE)
                         {
                             return Err(InvalidTransaction::BadProof.into());
                         }
+                        if !<Runtime as pallet_hashed_accounts::Config>::Enabled::get() {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
                         // Fail before matrix expansion when the protocol is disabled,
                         // state is stale, or calibrated verification cannot fit a block.
-                        let len = u32::try_from(xt.0.function.encoded_size())
-                            .map_err(|_| InvalidTransaction::ExhaustsResources)?;
-                        let cost = <Runtime as pallet_hashed_accounts::Config>::WeightInfo::authorize_mldsa65(len)
-                            .max(<Runtime as pallet_hashed_accounts::Config>::WeightInfo::authorize_mldsa65_invalid(len));
-                        if cost.any_gt(
-                            <Runtime as frame_system::Config>::BlockWeights::get().max_block,
-                        ) {
+                        let auth_weight =
+                            crate::hashed_auth::mldsa_authorization_weight(header.algorithm, len);
+                        if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        crate::HashedAccounts::check_mldsa_authorization(
+                        let is_fixed = header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM;
+                        if is_fixed && header.generation != 0 {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        let ticket = crate::HashedAccounts::check_mldsa_authorization(
                             &account,
                             header.algorithm,
                             &header.public_key,
@@ -321,12 +386,16 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         let address = subtensor_hashed::mldsa::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
-                        if !address.verify_encoded(&payload) {
+                        if !address.verify_signature_encoded(&payload) {
                             return Err(InvalidTransaction::BadProof.into());
+                        }
+                        if is_fixed {
+                            validated_stateless = Some(ticket);
                         }
                     }
                 }
                 extension.1 = Some(authorization);
+                extension.2 = validated_stateless;
                 return Ok(CheckedExtrinsic(LegacyChecked {
                     signed: fp_self_contained::CheckedSignature::GenericDelegated(
                         ExtrinsicFormat::Signed(account, extension.clone()),

@@ -76,7 +76,9 @@ describeSuite({
                 const {
                     result: [attempt],
                 } = await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [valid, tampered]).signAsync(alice),
+                    await polkadotJs.tx.limitOrders
+                        .executeBatchedOrders(netuid, [valid, tampered])
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 // The whole extrinsic should fail — hard-fail on invalid signature
@@ -118,7 +120,7 @@ describeSuite({
                 } = await context.createBlock([
                     await polkadotJs.tx.limitOrders
                         .executeBatchedOrders(netuid, [correct, wrongNetuid])
-                        .signAsync(alice),
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 expect(attempt.successful).toEqual(false);
@@ -145,7 +147,7 @@ describeSuite({
                 const {
                     result: [attempt],
                 } = await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeBatchedOrders(0, [order]).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeBatchedOrders(0, [order]).signAsync(alice, { era: 0 }),
                 ]);
 
                 expect(attempt.successful).toEqual(false);

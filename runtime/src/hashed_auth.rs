@@ -78,6 +78,12 @@ impl WeightInfo for TestWeights {
     fn authorize_mldsa65_invalid(_: u32) -> Weight {
         TestVerificationWeight::get()
     }
+    fn authorize_fixed_mldsa65(_: u32) -> Weight {
+        TestVerificationWeight::get()
+    }
+    fn authorize_fixed_mldsa65_invalid(_: u32) -> Weight {
+        TestVerificationWeight::get()
+    }
     fn authorize_ed25519(_: u32) -> Weight {
         TestVerificationWeight::get()
     }
@@ -136,6 +142,29 @@ impl AccountAuthorization {
     }
 }
 
+/// Charge each classical hashed-v1 signature scheme independently.
+pub(crate) fn v1_authorization_weight(scheme: subtensor_hashed::Scheme, len: u32) -> Weight {
+    type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
+    match scheme {
+        subtensor_hashed::Scheme::Sr25519 => Weights::authorize(len),
+        subtensor_hashed::Scheme::Ed25519 => Weights::authorize_ed25519(len),
+    }
+}
+
+/// Charge each ML-DSA profile independently, including invalid proofs.
+pub(crate) fn mldsa_authorization_weight(profile: u8, len: u32) -> Weight {
+    type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
+    match profile {
+        subtensor_hashed::mldsa::ALGORITHM => {
+            Weights::authorize_mldsa65(len).max(Weights::authorize_mldsa65_invalid(len))
+        }
+        subtensor_hashed::mldsa::FIXED_ALGORITHM => {
+            Weights::authorize_fixed_mldsa65(len).max(Weights::authorize_fixed_mldsa65_invalid(len))
+        }
+        _ => Weight::MAX,
+    }
+}
+
 /// Charge each Falcon parameter set independently, including invalid proofs.
 pub(crate) fn falcon_authorization_weight(profile: u8, len: u32) -> Weight {
     type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
@@ -164,6 +193,7 @@ pub enum ValidatedAuthorization {
 pub struct AccountTxExtension(
     pub TxExtension,
     #[codec(skip)] pub(crate) Option<AccountAuthorization>,
+    #[codec(skip)] pub(crate) Option<pallet_hashed_accounts::ValidatedMlDsaProof>,
 );
 impl TypeInfo for AccountTxExtension {
     type Identity = Self;
@@ -173,7 +203,7 @@ impl TypeInfo for AccountTxExtension {
 }
 impl From<TxExtension> for AccountTxExtension {
     fn from(value: TxExtension) -> Self {
-        Self(value, None)
+        Self(value, None, None)
     }
 }
 fn authorized_extension(extension: TxExtension) -> TxExtension<true> {
@@ -210,21 +240,13 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         if let Some(address) = &self.1 {
             let len = u32::try_from(call.encoded_size()).unwrap_or(u32::MAX);
             let auth = match address {
-                AccountAuthorization::V1(subtensor_hashed::SignerAddress {
-                    scheme: subtensor_hashed::Scheme::Sr25519, ..
-                }) => {
-                    <Runtime as pallet_hashed_accounts::Config>::WeightInfo::authorize(len)
+                AccountAuthorization::V1(address) => v1_authorization_weight(address.scheme, len),
+                AccountAuthorization::MlDsa(header) => {
+                    mldsa_authorization_weight(header.algorithm, len)
                 }
-                AccountAuthorization::V1(subtensor_hashed::SignerAddress {
-                    scheme: subtensor_hashed::Scheme::Ed25519, ..
-                }) => {
-                    <Runtime as pallet_hashed_accounts::Config>::WeightInfo::authorize_ed25519(len)
+                AccountAuthorization::Falcon(header) => {
+                    falcon_authorization_weight(header.algorithm, len)
                 }
-                AccountAuthorization::MlDsa(_) => {
-                    <Runtime as pallet_hashed_accounts::Config>::WeightInfo::authorize_mldsa65(len)
-                        .max(<Runtime as pallet_hashed_accounts::Config>::WeightInfo::authorize_mldsa65_invalid(len))
-                }
-                AccountAuthorization::Falcon(header) => falcon_authorization_weight(header.algorithm, len),
             };
             self.0.weight(call).saturating_add(auth)
         } else {
@@ -248,37 +270,62 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                 frame_system::ensure_signed(origin.clone()).ok().as_ref() == Some(&account),
                 InvalidTransaction::BadSigner
             );
-            let ticket = match address {
-                AccountAuthorization::V1(address) => crate::HashedAccounts::check_authorization(
-                    &account,
-                    address.scheme,
-                    &address.public_key,
-                    address.generation,
-                    address.next_commitment,
-                )
-                .map(ValidatedAuthorization::V1),
-                AccountAuthorization::Falcon(address) => {
-                    crate::HashedAccounts::check_mldsa_authorization(
-                        &account,
-                        address.algorithm,
-                        &address.public_key,
-                        address.generation,
-                        address.next_commitment,
-                    )
-                    .map(ValidatedAuthorization::MlDsa)
+            // Fixed stateless keys use the ordinary account nonce, including
+            // queued consecutive transactions. Their proof generation is always zero.
+            let stateless = match address {
+                AccountAuthorization::MlDsa(header) => {
+                    header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM
                 }
-                AccountAuthorization::MlDsa(address) => {
-                    crate::HashedAccounts::check_mldsa_authorization(
-                        &account,
-                        address.algorithm,
-                        &address.public_key,
-                        address.generation,
-                        address.next_commitment,
-                    )
-                    .map(ValidatedAuthorization::MlDsa)
+                AccountAuthorization::Falcon(header) => {
+                    subtensor_hashed::falcon::is_fixed_profile(header.algorithm)
                 }
-            }
-            .map_err(|_| InvalidTransaction::BadProof)?;
+                AccountAuthorization::V1(_) => false,
+            };
+            let ticket = if stateless && let Some(cached) = &self.2 {
+                // `UncheckedExtrinsic::check` already ran the stateless header
+                // binding check and signature verification; only re-verify the
+                // runtime pause switch here so curve decompression is not
+                // repeated a third time.
+                ensure!(
+                    <Runtime as pallet_hashed_accounts::Config>::Enabled::get(),
+                    InvalidTransaction::BadProof
+                );
+                ValidatedAuthorization::MlDsa(cached.clone())
+            } else {
+                match address {
+                    AccountAuthorization::V1(address) => {
+                        crate::HashedAccounts::check_authorization(
+                            &account,
+                            address.scheme,
+                            &address.public_key,
+                            address.generation,
+                            address.next_commitment,
+                        )
+                        .map(ValidatedAuthorization::V1)
+                    }
+                    AccountAuthorization::Falcon(address) => {
+                        crate::HashedAccounts::check_mldsa_authorization(
+                            &account,
+                            address.algorithm,
+                            &address.public_key,
+                            address.generation,
+                            address.next_commitment,
+                        )
+                        .map(ValidatedAuthorization::MlDsa)
+                    }
+                    AccountAuthorization::MlDsa(address) => {
+                        crate::HashedAccounts::check_mldsa_authorization(
+                            &account,
+                            address.algorithm,
+                            &address.public_key,
+                            address.generation,
+                            address.next_commitment,
+                        )
+                        .map(ValidatedAuthorization::MlDsa)
+                    }
+                }
+                .map_err(|_| InvalidTransaction::BadProof)?
+            };
             let (mut valid, val, origin) = authorized_extension(self.0.clone()).validate(
                 origin,
                 call,
@@ -292,17 +339,6 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                 frame_system::ensure_signed(origin.clone()).ok().as_ref() == Some(&account),
                 InvalidTransaction::BadSigner
             );
-            // Fixed stateless keys use the ordinary account nonce, including
-            // queued consecutive transactions. Their proof generation is always zero.
-            let stateless = match address {
-                AccountAuthorization::MlDsa(header) => {
-                    header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM
-                }
-                AccountAuthorization::Falcon(header) => {
-                    subtensor_hashed::falcon::is_fixed_profile(header.algorithm)
-                }
-                AccountAuthorization::V1(_) => false,
-            };
             if !stateless {
                 valid
                     .provides
