@@ -565,6 +565,353 @@
   color: var(--bad);
 }
 
+/* ------------------------------------------------------------------ connect / trust / review */
+
+.topRow {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 8px;
+  text-align: left;
+}
+
+.headerWallet {
+  width: 100%;
+  max-width: 30rem;
+  margin: 20px auto 0;
+  text-align: left;
+}
+
+.testPill {
+  display: inline-block;
+  margin-left: 10px;
+  padding: 2px 8px;
+  border: 1px solid var(--bad);
+  color: var(--bad);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+}
+
+.connectBar {
+  display: grid;
+  gap: 10px;
+}
+
+.accountChip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chipRow .ghost {
+  width: auto;
+  min-height: 36px;
+  padding: 0 12px;
+}
+
+.wrongNet {
+  display: grid;
+  gap: 10px;
+}
+
+.walletModal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.walletModalCard {
+  width: min(22rem, 100%);
+  border: 1px solid var(--line);
+  background: var(--background-default, #fff);
+}
+
+.link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.fullAddress {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+}
+
+.trustToggle {
+  appearance: none;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.trustList {
+  display: grid;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.capsMeter {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: var(--wash);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.capRow {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.capTrack {
+  height: 6px;
+  background: var(--line-soft);
+}
+
+.capFill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.reviewActions {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 10px;
+}
+
+.errorBanner {
+  width: 100%;
+  max-width: 30rem;
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--bad);
+  background: var(--wash);
+}
+
+.errorTitle {
+  margin: 0 0 6px;
+  font-family: var(--sans);
+  font-size: 16px;
+  color: var(--bad);
+}
+
+.errorActions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.supportId,
+.copyId {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.copyId {
+  appearance: none;
+  border: 0;
+  border-bottom: 1px solid currentColor;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+}
+
+.rpcPill {
+  width: 100%;
+  max-width: 30rem;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: center;
+}
+
+.historyList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.historyItem {
+  appearance: none;
+  width: 100%;
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  background: transparent;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.historyItem:hover {
+  border-color: var(--line);
+}
+
+.buildInfo {
+  width: 100%;
+  max-width: 30rem;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------------ scenario panel (dev) */
+
+.scenarioPanel {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 40;
+  width: min(22rem, calc(100vw - 24px));
+  max-height: min(70vh, 520px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--background-default, #fff);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  font-family: var(--mono);
+}
+
+.scenarioCollapsed {
+  width: auto;
+}
+
+.scenarioHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.scenarioToggle {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.scenarioBackend {
+  display: flex;
+  gap: 6px;
+}
+
+.chip {
+  appearance: none;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-soft);
+  background: transparent;
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.chipOn {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: #fff;
+}
+
+.scenarioBody {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+}
+
+.scenarioGroup {
+  display: grid;
+  gap: 4px;
+}
+
+.scenarioGroupLabel {
+  margin: 0;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.scenarioItem {
+  appearance: none;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  background: var(--wash);
+  text-align: left;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.scenarioItemOn,
+.scenarioItem:hover {
+  border-color: var(--line);
+}
+
+.scenarioItemOn {
+  border-color: var(--ink);
+}
+
+.scenarioHint {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.scenarioHint code {
+  font-size: 10px;
+}
+
 @media (max-width: 560px) {
   .page {
     padding: 40px 16px 120px;
@@ -572,6 +919,25 @@
 
   .big {
     font-size: 32px;
+  }
+
+  .topRow {
+    flex-direction: column;
+  }
+
+  .headerWallet {
+    max-width: none;
+    margin-left: 0;
+  }
+
+  .reviewActions,
+  .errorActions {
+    grid-template-columns: 1fr;
+  }
+
+  .scenarioPanel {
+    right: 8px;
+    bottom: 8px;
   }
 }
 
