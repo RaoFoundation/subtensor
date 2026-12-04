@@ -173,10 +173,10 @@ fn a_close_needs_the_lifted_tao_in_the_holder_s_balance() {
         fund(&alice(), 1);
         assert_eq!(balance(&alice()), LIFT);
         assert_noop!(close(alice(), netuid), Error::<Test>::InsufficientBalance);
-        assert_eq!(
-            Lending::quote_close_long(&alice(), netuid),
-            Err(Error::<Test>::InsufficientBalance.into())
-        );
+        // The quote does not look at the free balance: it still prints the close.
+        let quote = Lending::quote_close_long(&alice(), netuid).unwrap();
+        assert_eq!(quote.lifted_tao, LIFT);
+        assert!(quote.collateral_returned > 0);
         fund(&alice(), EXISTENTIAL_DEPOSIT);
         assert_ok!(close(alice(), netuid));
         assert_eq!(balance(&alice()), EXISTENTIAL_DEPOSIT);

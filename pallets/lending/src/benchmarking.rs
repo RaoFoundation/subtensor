@@ -714,8 +714,9 @@ mod benchmarks {
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
-    /// The settlement of a dissolved subnet with `n` shorts and no long: each short pays its
-    /// interest, the pot and its holder.
+    /// The settlement of a dissolved subnet with `n` shorts and no long: each short pays
+    /// what it owes into the pot and refunds the rest to its holder. The settlement
+    /// charges no interest.
     #[benchmark]
     fn settle_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);
@@ -740,8 +741,9 @@ mod benchmarks {
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
-    /// The settlement of a dissolved subnet with `n` longs and no short: each long burns
-    /// its interest out of its share, has its debt deducted and pays its holder.
+    /// The settlement of a dissolved subnet with `n` longs and no short: each long has its
+    /// debt deducted from its share and the rest is paid to its holder. The settlement
+    /// charges no interest.
     #[benchmark]
     fn settle_longs_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);

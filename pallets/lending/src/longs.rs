@@ -59,10 +59,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use crate::{
     Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
-    math::{
-        RateSums, bisect_smallest, dump_cover_alpha, interest_at_cap, lifted_alpha, smallest_input,
-        value_floor, within_share,
-    },
+    math::{RateSums, dump_cover_alpha, interest_at_cap, lifted_alpha, value_floor, within_share},
     params::{LendingParams, LongParams},
     types::{LongAccrual, LongPosition, Side},
 };
@@ -218,6 +215,24 @@ impl<T: Config> Pallet<T> {
         if long.dump_cover_bps == 0 {
             return Some(0);
         }
+        // A stable subnet trades one for one, the same guard the buy and sale
+        // estimates use. The dynamic balancer's powers would not match those
+        // estimates. Fill-in, awaiting Jacob: the cover is
+        // `ceil((L + interest) * dump_cover_bps / 10,000)`, with `interest` the
+        // most the long can owe, because a one-for-one sale of that many alpha
+        // pays that many TAO.
+        if SubnetMechanism::<T>::get(netuid) != 1 {
+            let interest = interest_at_cap(
+                pool.lifted_tao,
+                lending.rate_cap_bps,
+                long.max_long_duration_blocks,
+            )?;
+            let base = u128::from(pool.lifted_tao.checked_add(interest)?);
+            let scaled = base
+                .checked_mul(u128::from(long.dump_cover_bps))?
+                .div_ceil(10_000);
+            return u64::try_from(scaled).ok();
+        }
         let balancer = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid);
         let supply = Self::dumpable_alpha(netuid);
         let tao_left = pool.tao.checked_sub(pool.lifted_tao)?;
@@ -316,15 +331,13 @@ impl<T: Config> Pallet<T> {
         );
     }
 
-    /// The least part of `alpha` whose sale into the pool of `netuid` would pay at least
-    /// `tao` now, or all of `alpha` if no part would. `worth` is `sale(alpha)`, which the
-    /// caller has read. Every candidate is priced by the swap's own simulation.
+    /// The alpha whose sale into the pool of `netuid` pays `tao`, by the pool formula
+    /// rounded up, or all of `alpha` if no part of it would. `worth` is `sale(alpha)`,
+    /// which the caller has read. There is no search. The sale runs once. A fill short of
+    /// `tao` by at most [`SWAP_FILL_DUST`] still counts: the pool absorbs it.
     ///
     /// This sizes the collateral an interest charge sells and the collateral a default
-    /// keeps. The search starts at the pool invariant's own answer and corrects it against
-    /// the simulation. If that does not lead to the amount within its probes, a bisection
-    /// of `alpha` does: its result pays `tao` and is above the least such amount by at most
-    /// `alpha / 2^MAX_BISECT_PROBES`.
+    /// keeps.
     #[must_use]
     pub fn alpha_to_raise(netuid: NetUid, alpha: u64, worth: u64, tao: u64) -> u64 {
         if tao == 0 {
@@ -333,17 +346,12 @@ impl<T: Config> Pallet<T> {
         if worth < tao {
             return alpha;
         }
-        let pays = |amount: u64| Self::sale_value(netuid, amount) >= tao;
-        Self::sale_cost_estimate(netuid, tao)
-            .and_then(|estimate| smallest_input(estimate.min(alpha), pays, MAX_ESTIMATE_PROBES))
-            .filter(|amount| *amount <= alpha)
-            .unwrap_or_else(|| bisect_smallest(0, alpha, pays, MAX_BISECT_PROBES))
+        Self::sale_cost_estimate(netuid, tao).map_or(alpha, |amount| amount.min(alpha))
     }
 
-    /// Where [`Self::alpha_to_raise`] starts its search: the alpha whose sale pays `tao_out`
-    /// by the pool invariant, `X * ((T / (T - t))^(w_quote / w_base) - 1)`. Only a starting
-    /// point: the search corrects it against the swap's simulation. `None` if the invariant
-    /// has no answer.
+    /// The pool formula for [`Self::alpha_to_raise`], rounded up: the alpha whose sale
+    /// pays `tao_out`, `X * ((T / (T - t))^(w_quote / w_base) - 1)`. The balancer rounds
+    /// down, so one rao is added. `None` if the pool holds no more TAO than `tao_out`.
     fn sale_cost_estimate(netuid: NetUid, tao_out: u64) -> Option<u64> {
         if SubnetMechanism::<T>::get(netuid) != 1 {
             // A stable subnet trades one for one.
@@ -356,7 +364,8 @@ impl<T: Config> Pallet<T> {
         }
         let net = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid)
             .get_base_needed_for_quote(pool_tao, pool_alpha, tao_out);
-        (net > 0).then_some(net)
+        // The balancer rounds down. One rao more is the amount rounded up.
+        Some(net.saturating_add(1))
     }
 
     /// The interest sale of a long: sells `alpha` of its collateral into the pool, with no
@@ -410,6 +419,9 @@ impl<T: Config> Pallet<T> {
         }
         let alpha_sold = Self::alpha_to_raise(netuid, pos.collateral, worth, due);
         let burned = Self::sell_and_burn(netuid, alpha_sold);
+        // The formula was rounded up and sold once. There is no second sale to chase a
+        // few rao. The alpha offered goes into the pool either way, and the interest of
+        // these blocks counts as paid.
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
         Self::lower_collateral_total(netuid, alpha_sold);
         if alpha_sold > 0 {

@@ -622,9 +622,10 @@ class CloseLong(Intent):
         repay = substrate.balance(int(quote["lifted_tao"]), 0)
         returned = substrate.balance(int(quote["collateral_returned"]), self.netuid)
         if free < repay.rao:
+            short = repay.rao - free
             preview.blocks.append(
-                f"the close repays {repay} from the free balance, which is "
-                f"{substrate.balance(free, 0)}"
+                f"you need {substrate.balance(short, 0)} more TAO: the close repays "
+                f"{repay} and the free balance is {substrate.balance(free, 0)}"
             )
         show_facts(
             preview,

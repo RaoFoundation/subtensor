@@ -9,13 +9,16 @@
 )]
 
 use frame_support::{assert_noop, assert_ok, traits::GetCallName};
-use pallet_subtensor::{SubnetAlphaIn, TotalStake};
+use pallet_subtensor::{SubnetAlphaIn, SubnetTAO, TotalStake};
 use sp_core::U256;
 use sp_runtime::DispatchError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
-use crate::{Due, Error, Event, Expiries, HolderPositions, TotalPositions, positions::Fee};
+use crate::{
+    DebtIndexes, Due, Error, Event, Expiries, HolderPositions, Positions, TotalPositions,
+    math::SWAP_FILL_DUST, positions::Fee,
+};
 
 fn close(who: U256, netuid: NetUid, max_tao_in: u64) -> frame_support::dispatch::DispatchResult {
     Lending::close_short(RuntimeOrigin::signed(who), netuid, max_tao_in)
@@ -157,19 +160,21 @@ fn a_close_respects_max_tao_in_to_the_rao() {
 }
 
 #[test]
-fn the_buy_back_cost_is_the_smallest_input_that_buys_q() {
+fn the_buy_back_cost_is_the_pool_formula_and_fills_within_the_dust_limit() {
     for weight in [10, 30, 50, 70, 90] {
         new_test_ext().execute_with(|| {
             let netuid = lending_subnet_weighted(weight);
             for q in [Q, 137 * RAO + 1, 3_333 * RAO] {
                 let cost = Lending::buy_cost(netuid, q, Fee::Normal).unwrap();
-                let buys = |tao: u64| {
-                    SubtensorModule::lending_sim_buy(netuid, TaoBalance::from(tao), false)
+                let bought =
+                    SubtensorModule::lending_sim_buy(netuid, TaoBalance::from(cost), false)
                         .unwrap()
-                        .to_u64()
-                };
-                assert!(buys(cost) >= q, "weight {weight} q {q}");
-                assert!(buys(cost - 1) < q, "weight {weight} q {q}");
+                        .to_u64();
+                let gap = q.saturating_sub(bought);
+                assert!(
+                    gap <= SWAP_FILL_DUST,
+                    "weight {weight} q {q}: the buy of the formula is short by {gap}"
+                );
             }
             assert_eq!(Lending::buy_cost(netuid, 0, Fee::Normal), Some(0));
             // The pool cannot sell all of its alpha, or more.
@@ -424,6 +429,193 @@ fn the_collateral_of_a_short_only_falls_and_only_by_its_interest() {
             collateral = pos.collateral;
         }
         assert!(collateral < opened.collateral);
+        assert_invariants();
+    });
+}
+
+/// Lowers the pool's TAO reserve until buying `q` back costs between 1 rao and the
+/// existential deposit. Returns that cost.
+fn buyback_below_deposit(netuid: NetUid, q: u64, fee: Fee) -> u64 {
+    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(POOL_ALPHA));
+    let mut low = 1u64;
+    let mut high = POOL_TAO;
+    while low <= high {
+        let mid = low + (high - low) / 2;
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(mid));
+        match Lending::buy_cost(netuid, q, fee) {
+            Some(cost) if (1..EXISTENTIAL_DEPOSIT).contains(&cost) => return cost,
+            Some(cost) if cost >= EXISTENTIAL_DEPOSIT => high = mid.saturating_sub(1),
+            _ => low = mid.saturating_add(1),
+        }
+        if mid == 0 || mid == POOL_TAO {
+            break;
+        }
+    }
+    panic!("no pool makes the buy-back cost 1..{EXISTENTIAL_DEPOSIT} rao");
+}
+
+#[test]
+fn a_buy_back_cheaper_than_the_existential_deposit_closes_and_expires() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let cost = buyback_below_deposit(netuid, Q, Fee::Normal);
+        assert!((1..EXISTENTIAL_DEPOSIT).contains(&cost));
+        let before = balance(&alice());
+        let custody_account = custody(alice(), netuid);
+        assert!(balance(&custody_account) > cost);
+        System::reset_events();
+
+        assert_ok!(close(alice(), netuid, cost));
+
+        let Event::PositionClosed {
+            alpha,
+            cost: paid,
+            refund,
+            ..
+        } = last_event()
+        else {
+            panic!("the close paid the buy-back and refunded the rest");
+        };
+        assert_eq!((alpha, paid), (Q, cost));
+        assert!(refund > 0);
+        assert_eq!(balance(&alice()), before + refund);
+        assert_eq!(balance(&custody_account), 0);
+        assert!(position(alice(), netuid).is_none());
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert_invariants();
+    });
+
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            crate::params::ShortParams {
+                max_short_duration_blocks: 7_200,
+                ..crate::ShortParamsStore::<Test>::get()
+            }
+        ));
+        // The block before the expiry. Interest up to here is charged at the
+        // open's price; the buy-back then sees a pool where it costs less than
+        // the existential deposit, and no further interest is due.
+        run_lending_to(7_200);
+        let mut pos = position(alice(), netuid).unwrap();
+        pos.accrual.seen = DebtIndexes::<Test>::get(netuid).unwrap().sums;
+        Positions::<Test>::insert(netuid, alice(), pos);
+        let cost = buyback_below_deposit(netuid, Q, Fee::None);
+        assert!((1..EXISTENTIAL_DEPOSIT).contains(&cost));
+        let before = balance(&alice());
+        System::reset_events();
+
+        run_lending_to(7_201);
+
+        let expired: Vec<_> = lending_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::ShortExpired {
+                    alpha_bought,
+                    tao_spent,
+                    refund,
+                    ..
+                } => Some((alpha_bought, tao_spent, refund)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(expired.len(), 1);
+        assert_eq!((expired[0].0, expired[0].1), (Q, cost));
+        assert!(expired[0].2 > 0);
+        assert_eq!(balance(&alice()), before + expired[0].2);
+        assert!(position(alice(), netuid).is_none());
+        assert!(overdue_shorts().is_empty());
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert_invariants();
+    });
+}
+
+fn overdue_shorts() -> Vec<U256> {
+    lending_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ShortOverdue { who, .. } => Some(who),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_high_price_pool_and_a_pumped_pool_close_within_the_dust_limit() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        // 50,000 TAO against 1 alpha: 50,000 TAO per alpha, above 32,767.
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(RAO));
+        assert!(spot(netuid).to_num::<f64>() > 32_767.0);
+        let q = 300_000;
+        let quote = Lending::quote_open_short(netuid, q).unwrap();
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            q,
+            quote.min_collateral,
+            0
+        ));
+        let preview = Lending::quote_close_short(&alice(), netuid).unwrap();
+        assert_eq!(
+            preview.cost,
+            Lending::buy_cost(netuid, q, Fee::Normal).unwrap()
+        );
+        System::reset_events();
+        let issued = alpha_issuance(netuid);
+        assert_ok!(close(alice(), netuid, preview.cost));
+        let Event::PositionClosed { alpha, cost, .. } = last_event() else {
+            panic!("the close ran");
+        };
+        assert_eq!(cost, preview.cost);
+        assert_eq!(alpha, q);
+        let burned = issued - alpha_issuance(netuid);
+        let gap = q.saturating_sub(burned);
+        assert!(
+            gap <= SWAP_FILL_DUST,
+            "the buy-back burned {burned} of {q}, short by {gap}"
+        );
+        assert!(position(alice(), netuid).is_none());
+        assert_invariants();
+    });
+
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        // Collateral enough that the buy-back is still payable after the price
+        // is driven up. The buy-back is large; the formula, not a search, prices it.
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            Q,
+            2_000 * RAO,
+            0
+        ));
+        pump(netuid);
+        let preview = Lending::quote_close_short(&alice(), netuid).unwrap();
+        assert_eq!(
+            preview.cost,
+            Lending::buy_cost(netuid, Q, Fee::Normal).unwrap()
+        );
+        System::reset_events();
+        let issued = alpha_issuance(netuid);
+        assert_ok!(close(alice(), netuid, preview.cost));
+        let Event::PositionClosed { alpha, cost, .. } = last_event() else {
+            panic!("the close ran");
+        };
+        assert_eq!(cost, preview.cost);
+        assert_eq!(alpha, Q);
+        let burned = issued - alpha_issuance(netuid);
+        let gap = Q.saturating_sub(burned);
+        assert!(
+            gap <= SWAP_FILL_DUST,
+            "the buy-back burned {burned} of {Q}, short by {gap}"
+        );
+        assert!(position(alice(), netuid).is_none());
         assert_invariants();
     });
 }

@@ -103,3 +103,13 @@ def test_lending_help_uses_the_page_commands():
     assert "--collateral" not in borrow.output
     missing = runner.invoke(app, ["long", "open", "--help"])
     assert missing.exit_code != 0
+
+
+async def test_borrow_close_quote_tells_you_the_tao_you_still_need():
+    wallet = dev_wallet()
+    fake = FakeSubstrate()
+    fake.seed("System", "Account", [wallet.coldkey.ss58_address], {"data": {"free": 0}})
+    plan = await Client("local", substrate=fake).plan(build("close_long", {"netuid": 1}), wallet)
+    text = " ".join(plan.violations)
+    assert "you need" in text and "more TAO" in text
+    assert plan.preview["repay_tao"] == "1"

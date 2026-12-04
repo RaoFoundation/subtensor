@@ -8,10 +8,13 @@
 
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
-use frame_support::{traits::Get, weights::Weight};
+use frame_support::{
+    traits::{Get, GetStorageVersion},
+    weights::Weight,
+};
 
 use crate::{
-    Config, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore,
+    Config, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore, Pallet,
     ShortParamsStore, WorkBudgetsStore,
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
 };
@@ -20,6 +23,12 @@ use crate::{
 /// `LendingParams`, the work budgets (each at most its hard maximum) and the two switches,
 /// shorting and longing, both off.
 pub fn initialize<T: Config>() -> Weight {
+    // The in-code version is written at the end of the first run. A later upgrade
+    // reads it and skips, so a chain that already has the pallet is left alone.
+    let in_code = Pallet::<T>::in_code_storage_version();
+    if Pallet::<T>::on_chain_storage_version() >= in_code {
+        return T::DbWeight::get().reads(1);
+    }
     let mut writes: u64 = 0;
     if !ShortParamsStore::<T>::exists() {
         ShortParamsStore::<T>::put(ShortParams::default());
@@ -45,7 +54,9 @@ pub fn initialize<T: Config>() -> Weight {
         IsLongingEnabled::<T>::put(false);
         writes = writes.saturating_add(1);
     }
-    T::DbWeight::get().reads_writes(6, writes)
+    in_code.put::<Pallet<T>>();
+    // The version read, the six existence checks, the version write.
+    T::DbWeight::get().reads_writes(7, writes.saturating_add(1))
 }
 
 /// The two switches as stored: shorting, then longing. `None` is a switch that is not
@@ -90,6 +101,10 @@ pub fn ensure_initialized<T: Config>(
     ensure!(
         longing == Some(before.1.unwrap_or(false)),
         "lending: the upgrade left the longing switch unstored, or moved it"
+    );
+    ensure!(
+        Pallet::<T>::on_chain_storage_version() >= Pallet::<T>::in_code_storage_version(),
+        "lending: the upgrade did not store the pallet version"
     );
     Ok(())
 }

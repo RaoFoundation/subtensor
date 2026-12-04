@@ -169,6 +169,21 @@ impl<T: Config> Pallet<T> {
         let subnet_account =
             Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
         Self::transfer_tao(from, &subnet_account, tao)?;
+        Self::lending_buy_and_burn_deposited(netuid, tao, max_alpha, fee_free)
+    }
+
+    /// The swap and burn of [`Self::lending_buy_and_burn`] once `tao` is already on the
+    /// subnet account. A close uses it after emptying custody in one withdrawal, so no
+    /// remainder below the existential deposit is left in custody for a second transfer.
+    pub fn lending_buy_and_burn_deposited(
+        netuid: NetUid,
+        tao: TaoBalance,
+        max_alpha: AlphaBalance,
+        fee_free: bool,
+    ) -> Result<AlphaBalance, DispatchError> {
+        if tao.is_zero() {
+            return Ok(AlphaBalance::ZERO);
+        }
         let swap = Self::swap_tao_for_alpha(
             netuid,
             tao,

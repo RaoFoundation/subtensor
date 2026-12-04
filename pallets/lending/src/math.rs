@@ -35,6 +35,16 @@ pub const ACCRUAL_DEN: u128 = Q64 * BPS * BLOCKS_PER_YEAR;
 /// rao of interest is `10,000 * blocks per year` of `L * sum`.
 pub const RATE_DEN: u128 = BPS * BLOCKS_PER_YEAR;
 
+/// How far a single swap may fall short of the amount the pool formula asked for, in rao,
+/// and still count as filled. The formula is rounded up, in the pool's favour, and then
+/// executed once. The swap's own rounding can land a few rao under that amount. A gap of
+/// this size is forgiven: the pool absorbs it and the debt counts as paid. A larger gap is
+/// refused. Fill-in, awaiting Jacob: the pallet tests, including a pool priced above
+/// 32,767 TAO per alpha and a large buy-back after the price was driven up, filled
+/// exactly. 1 rao is the smallest forgiveness above that exact fill, so one rao of swap
+/// rounding still counts and two rao or more is refused.
+pub const SWAP_FILL_DUST: u64 = 1;
+
 /// `floor(a * b / c)` with a 256-bit product; `None` if `c == 0` or the result exceeds `u128`.
 #[must_use]
 pub fn mul_div_floor(a: u128, b: u128, c: u128) -> Option<u128> {
@@ -463,89 +473,6 @@ pub fn next_charge_block(opened_at: u64, now: u64, interval: u32) -> u64 {
     opened_at.saturating_add(periods.saturating_add(1).saturating_mul(step))
 }
 
-/// The smallest input for which `reaches` holds, for a predicate that is false below some
-/// input and true from it on. Starts at `estimate`, brackets the threshold with doubling steps
-/// and bisects, calling `reaches` at most `max_probes` times.
-///
-/// If the probes run out after an input that reaches was found, that input is returned: it
-/// reaches, and is the smallest known. `None` if no input that reaches was found.
-pub fn smallest_input(
-    estimate: u64,
-    mut reaches: impl FnMut(u64) -> bool,
-    max_probes: u32,
-) -> Option<u64> {
-    let mut probes_left = max_probes;
-    let mut probe = |input: u64| -> Option<bool> {
-        probes_left = probes_left.checked_sub(1)?;
-        Some(reaches(input))
-    };
-    let mut step = 1u64;
-    // After bracketing: `reaches(high)` and not `reaches(low)`.
-    let (mut low, mut high) = if probe(estimate)? {
-        let mut high = estimate;
-        loop {
-            if high == 0 {
-                return Some(0);
-            }
-            let candidate = high.saturating_sub(step);
-            match probe(candidate) {
-                Some(true) => {
-                    high = candidate;
-                    step = step.saturating_mul(2);
-                }
-                Some(false) => break (candidate, high),
-                None => return Some(high),
-            }
-        }
-    } else {
-        let mut low = estimate;
-        loop {
-            let candidate = low.checked_add(step)?;
-            if probe(candidate)? {
-                break (low, candidate);
-            }
-            low = candidate;
-            step = step.saturating_mul(2);
-        }
-    };
-    while high.saturating_sub(low) > 1 {
-        let mid = low.saturating_add(high.saturating_sub(low) >> 1);
-        match probe(mid) {
-            Some(true) => high = mid,
-            Some(false) => low = mid,
-            None => break,
-        }
-    }
-    Some(high)
-}
-
-/// The smallest input in `low + 1..=high` for which `reaches` holds, to the precision the
-/// probes give, for a predicate that is false below some input and true from it on. The
-/// caller knows that `high` reaches and treats `low` as not reaching. Bisects, calling
-/// `reaches` at most `max_probes` times.
-///
-/// The result always reaches. It is above the smallest such input by less than
-/// `(high - low) / 2^max_probes`, rounded up to one.
-pub fn bisect_smallest(
-    mut low: u64,
-    mut high: u64,
-    mut reaches: impl FnMut(u64) -> bool,
-    max_probes: u32,
-) -> u64 {
-    for _ in 0..max_probes {
-        if high.saturating_sub(low) <= 1 {
-            break;
-        }
-        let mid = low.saturating_add(high.saturating_sub(low) >> 1);
-        if reaches(mid) {
-            high = mid;
-        } else {
-            low = mid;
-        }
-    }
-    high
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -912,77 +839,6 @@ mod tests {
         assert_eq!(next_charge_block(100, 150, 0), 151);
         assert_eq!(next_charge_block(u64::MAX - 5, u64::MAX - 1, 360), u64::MAX);
         assert_eq!(next_charge_block(0, u64::MAX, u32::MAX), u64::MAX);
-    }
-
-    #[test]
-    fn smallest_input_finds_the_threshold_from_any_estimate() {
-        for threshold in [0u64, 1, 2, 7, 1_000, 123_456_789] {
-            for estimate in [
-                0u64,
-                1,
-                threshold.saturating_sub(3),
-                threshold,
-                threshold + 1,
-                threshold + 40,
-                threshold * 2 + 5,
-            ] {
-                let found = smallest_input(estimate, |input| input >= threshold, 200);
-                assert_eq!(found, Some(threshold), "{threshold} from {estimate}");
-            }
-        }
-    }
-
-    #[test]
-    fn smallest_input_respects_its_probe_budget() {
-        let mut probes = 0u32;
-        // An exact estimate costs two probes: it reaches, and one below does not.
-        let found = smallest_input(
-            500,
-            |input| {
-                probes += 1;
-                input >= 500
-            },
-            16,
-        );
-        assert_eq!((found, probes), (Some(500), 2));
-        // Out of probes above the threshold: the smallest input known to reach.
-        let found = smallest_input(1_000_000, |input| input >= 3, 4);
-        assert!(found.is_some_and(|input| (3..1_000_000).contains(&input)));
-        // Out of probes below the threshold: no input found.
-        assert_eq!(smallest_input(0, |input| input >= 1_000_000, 4), None);
-        assert_eq!(smallest_input(5, |_| true, 0), None);
-        // Nothing reaches: the search ends at the top of the range.
-        assert_eq!(smallest_input(u64::MAX - 2, |_| false, 200), None);
-    }
-
-    #[test]
-    fn bisect_smallest_reaches_and_is_as_precise_as_its_probes() {
-        // Enough probes: the exact threshold.
-        for threshold in [1u64, 2, 7, 1_000, 123_456_789, u64::MAX] {
-            let found = bisect_smallest(0, u64::MAX, |input| input >= threshold, 64);
-            assert_eq!(found, threshold);
-        }
-        // A threshold at the top or just above the bottom of the range.
-        assert_eq!(bisect_smallest(0, 100, |input| input >= 100, 64), 100);
-        assert_eq!(bisect_smallest(0, 100, |input| input >= 1, 64), 1);
-        // Few probes: a result that reaches, above the threshold by less than the range
-        // halved once per probe.
-        let mut probes = 0u32;
-        let found = bisect_smallest(
-            0,
-            1 << 40,
-            |input| {
-                probes += 1;
-                input >= 777_777
-            },
-            16,
-        );
-        assert_eq!(probes, 16);
-        assert!(found >= 777_777 && found - 777_777 < (1 << 24));
-        // No probe: the top of the range, which the caller knows reaches.
-        assert_eq!(bisect_smallest(3, 9, |_| false, 0), 9);
-        // An empty range needs no probe.
-        assert_eq!(bisect_smallest(8, 9, |_| panic!("no probe"), 16), 9);
     }
 
     #[test]

@@ -72,7 +72,7 @@ mod config {
         type AlphaAssets: AlphaAssetsInterface;
 
         /// Lending hooks: the coldkey-swap re-key of positions and the settlement of a
-        /// dissolved subnet's shorts. `()` is a runtime without lending.
+        /// dissolved subnet's shorts and longs. `()` is a runtime without lending.
         type Lending: crate::LendingInterface<Self::AccountId>;
 
         /// Rate limit for associating an EVM key.

@@ -6,7 +6,10 @@
 
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode};
-use frame_support::storage::{TransactionOutcome, with_transaction};
+use frame_support::{
+    ensure,
+    storage::{TransactionOutcome, with_transaction},
+};
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{NetworksAdded, SubnetAlphaIn, SubnetTAO};
 use scale_info::TypeInfo;
@@ -326,20 +329,33 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// What `close_long(netuid)` by `who` would do now, or the error it would fail with. The
-    /// close is run and rolled back.
+    /// What `close_long(netuid)` by `who` would settle now: the interest, the TAO to repay
+    /// and the collateral that would come back. It does not look at the caller's free
+    /// TAO, so a borrower who has spent the borrowed TAO still gets the numbers. The
+    /// close extrinsic keeps that balance check. The interest sale is run and rolled back.
     pub fn quote_close_long(
         who: &T::AccountId,
         netuid: NetUid,
     ) -> Result<LongCloseQuote, DispatchError> {
         with_transaction(|| {
-            let quote = Self::do_close_long(who, netuid).map(|closed| LongCloseQuote {
-                interest_burned: closed.interest.burned,
-                alpha_sold: closed.interest.alpha_sold,
-                lifted_tao: closed.lifted_tao,
-                lifted_alpha: closed.lifted_alpha,
-                collateral_returned: closed.collateral_returned,
-            });
+            let quote = (|| {
+                ensure!(
+                    !Self::is_dissolving(netuid),
+                    Error::<T>::DissolutionInProgress
+                );
+                let mut pos = LongPositions::<T>::get(netuid, who).ok_or(Error::<T>::NoPosition)?;
+                let now = frame_system::Pallet::<T>::block_number();
+                let lending = LendingParamsStore::<T>::get();
+                let rates = Self::rate_sums(netuid, now, &lending);
+                let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, &lending);
+                Ok(LongCloseQuote {
+                    interest_burned: interest.burned,
+                    alpha_sold: interest.alpha_sold,
+                    lifted_tao: pos.lifted_tao,
+                    lifted_alpha: pos.lifted_alpha,
+                    collateral_returned: pos.collateral,
+                })
+            })();
             TransactionOutcome::Rollback(quote)
         })
     }

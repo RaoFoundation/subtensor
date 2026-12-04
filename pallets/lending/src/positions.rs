@@ -36,7 +36,7 @@ use crate::{
     Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions,
     math::{
-        ALPHA_SUPPLY_CAP, DebtSums, Price, next_charge_block, short_cover, smallest_input,
+        ALPHA_SUPPLY_CAP, DebtSums, Price, SWAP_FILL_DUST, next_charge_block, short_cover,
         value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
@@ -44,9 +44,6 @@ use crate::{
 };
 
 type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
-
-/// The most swap simulations one buy-back quote runs. An exact estimate costs two.
-pub const MAX_QUOTE_PROBES: u32 = 16;
 
 /// The swap fee rate is in parts of `u16::MAX`.
 pub(crate) const FEE_DEN: u128 = 65_535;
@@ -308,34 +305,22 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// The smallest TAO input whose buy on `netuid` returns at least `alpha_out` now, with
-    /// the swap fee `fee` pays. Every candidate is priced by the swap's own simulation, so
-    /// a buy of the result returns at least `alpha_out` on the same state. `None` if the
-    /// pool cannot sell that much alpha at any price it accepts.
+    /// The TAO a buy of `alpha_out` on `netuid` is given, with the swap fee `fee` pays:
+    /// the pool formula, rounded up. There is no search. The swap is run once with this
+    /// amount. A fill short of `alpha_out` by at most [`SWAP_FILL_DUST`] still counts.
+    /// `None` if the pool has no such buy: it holds no more alpha than `alpha_out`, or the
+    /// amount does not fit.
     #[must_use]
     pub fn buy_cost(netuid: NetUid, alpha_out: u64, fee: Fee) -> Option<u64> {
         if alpha_out == 0 {
             return Some(0);
         }
-        let estimate = Self::buy_cost_estimate(netuid, alpha_out, fee)?;
-        smallest_input(
-            estimate,
-            |tao| {
-                pallet_subtensor::Pallet::<T>::lending_sim_buy(
-                    netuid,
-                    TaoBalance::from(tao),
-                    fee.is_free(),
-                )
-                .is_some_and(|out| out.to_u64() >= alpha_out)
-            },
-            MAX_QUOTE_PROBES,
-        )
+        Self::buy_cost_estimate(netuid, alpha_out, fee)
     }
 
-    /// Where [`Self::buy_cost`] starts its search: the pool invariant's own answer,
+    /// The pool formula for [`Self::buy_cost`], rounded up:
     /// `T * ((X / (X - a))^(w_base / w_quote) - 1)`, grossed up by the swap fee if the buy
-    /// pays one. Only a starting point: the search corrects it against the swap's
-    /// simulation.
+    /// pays one.
     fn buy_cost_estimate(netuid: NetUid, alpha_out: u64, fee: Fee) -> Option<u64> {
         if SubnetMechanism::<T>::get(netuid) != 1 {
             // A stable subnet trades one for one.
@@ -402,12 +387,22 @@ impl<T: Config> Pallet<T> {
                 true,
             )?
             .to_u64();
-            // The cost of all of `q` was priced by the swap's own simulation on this state.
+            // The cost of all of `q` is the pool formula on this state. A fill short by
+            // at most the dust limit still counts: the pool absorbs that alpha.
             ensure!(
-                all_of_q.is_none() || burned == q,
+                all_of_q.is_none() || q.saturating_sub(burned) <= SWAP_FILL_DUST,
                 Error::<T>::SlippageExceeded
             );
-            Ok(burned)
+            if all_of_q.is_some() {
+                let shortfall = q.saturating_sub(burned);
+                if shortfall > 0 {
+                    pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
+                        netuid,
+                        AlphaBalance::from(shortfall),
+                    );
+                }
+            }
+            Ok(if all_of_q.is_some() { q } else { burned })
         });
         if let Ok(burned) = bought {
             done.alpha_bought = burned;
@@ -624,19 +619,32 @@ impl<T: Config> Pallet<T> {
             u128::from(cost) <= pos.holdings(),
             Error::<T>::CloseInsolvent
         );
-        // The refund leaves custody before the buy does, so the buy never leaves a remainder
-        // below the existential deposit behind.
-        let unspent = Self::balance(&custody).saturating_sub(cost);
-        let refund = Self::pay(&custody, who, unspent);
-        let burned = pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
+        // Empty custody in one withdrawal and split it, as a dissolution does. `cost`
+        // goes to the subnet account for the buy-back and the rest is the holder's
+        // refund. Leaving `cost` in custody for a later transfer reaps the account when
+        // `cost` is below the existential deposit: the chain dusts it, the buy finds
+        // nothing, and the close rolls back.
+        let subnet = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid)
+            .ok_or(pallet_subtensor::Error::<T>::SubnetNotExists)?;
+        let (paid, refund) = Self::pay_out(&custody, Some(&subnet), cost, who);
+        ensure!(paid == cost, Error::<T>::CloseInsolvent);
+        let burned = pallet_subtensor::Pallet::<T>::lending_buy_and_burn_deposited(
             netuid,
-            &custody,
-            TaoBalance::from(cost),
+            TaoBalance::from(paid),
             AlphaBalance::from(pos.q),
             by.fee().is_free(),
         )?;
-        // The cost was priced by the swap's own simulation on this state.
-        ensure!(burned.to_u64() == pos.q, Error::<T>::SlippageExceeded);
+        // The cost is the pool formula on this state. A fill short by at most the dust
+        // limit still counts: that alpha is deposited into the pool and the debt is paid.
+        let got = burned.to_u64();
+        let shortfall = pos.q.saturating_sub(got);
+        ensure!(shortfall <= SWAP_FILL_DUST, Error::<T>::SlippageExceeded);
+        if shortfall > 0 {
+            pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
+                netuid,
+                AlphaBalance::from(shortfall),
+            );
+        }
         Self::retire(netuid, who, &pos, 0);
         let refund = refund.saturating_add(Self::sweep(&custody, who));
         Self::deposit_event(match by {
