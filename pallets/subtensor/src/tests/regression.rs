@@ -1812,7 +1812,7 @@ fn test_swap_weight_commits_allows_fresh_commit_and_reveal() {
     }
 }
 
-// A coldkey swap must fit a block at every subnet count the chain can reach.
+// A coldkey swap must fit a block at the theoretical maximum of subnets.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
 #[allow(clippy::expect_used)]
@@ -1832,7 +1832,7 @@ fn coldkey_swap_fits_a_block_at_the_largest_subnet_count() {
             .get(DispatchClass::Normal)
             .max_extrinsic
             .expect("normal extrinsics have a configured maximum");
-        let declared = |call: crate::Call<Test>| {
+        let assert_fits = |call: crate::Call<Test>| {
             let declared = RuntimeCall::SubtensorModule(call)
                 .get_dispatch_info()
                 .call_weight;
@@ -1842,15 +1842,15 @@ fn coldkey_swap_fits_a_block_at_the_largest_subnet_count() {
             );
             declared
         };
-        declared(crate::Call::announce_coldkey_swap_v2 {
+        assert_fits(crate::Call::announce_coldkey_swap_v2 {
             new_coldkey: destination,
         });
-        declared(crate::Call::swap_coldkey {
+        assert_fits(crate::Call::swap_coldkey {
             old_coldkey: source,
             new_coldkey: destination,
             swap_cost: TaoBalance::ZERO,
         });
-        let declared = declared(crate::Call::swap_coldkey_announced {
+        let declared = assert_fits(crate::Call::swap_coldkey_announced {
             new_coldkey: destination,
         });
 
