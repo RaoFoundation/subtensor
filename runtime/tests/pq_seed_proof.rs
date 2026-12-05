@@ -1,7 +1,7 @@
 //! Production RISC Zero seed and EVM migrations through the Executive unsigned path.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use frame_support::traits::Get;
+use frame_support::traits::Get as _;
 use node_subtensor_runtime::{
     Executive, PqKeys, Runtime, RuntimeCall, RuntimeGenesisConfig, RuntimeOrigin, System,
     UncheckedExtrinsic,
@@ -63,7 +63,7 @@ fn ledger_receipt_migrates_through_executive() {
         assert!(pallet_pq_keys::PqKeyOf::<Runtime>::contains_key(address));
         assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
         assert_eq!(
-            <<Runtime as pallet_pq_keys::Config>::MaxMigrationProofLen as Get<_>>::get() as usize,
+            <<Runtime as pallet_pq_keys::Config>::MaxMigrationProofLen as frame_support::traits::Get<u32>>::get() as usize,
             256 * 1024
         );
     });
