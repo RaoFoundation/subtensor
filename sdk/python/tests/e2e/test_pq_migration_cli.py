@@ -30,6 +30,10 @@ class MigrationCLI:
     def __init__(self, directory):
         self.directory = directory
         self.path = str(directory / "wallets")
+        self.evidence = []
+        self.evidence_dir = None
+        self.append_evidence = False
+        self.evidence_heading = None
         self.env = dict(os.environ)
         self.env["BT_WALLET_PASSWORD"] = "disposable-local-password"
         for setting in (
@@ -44,7 +48,16 @@ class MigrationCLI:
             "PROXY_ANNOUNCEMENTS_PATH",
         ):
             self.env[f"BTCLI_{setting}"] = str(directory / f"{setting.lower()}.json")
-        self.evidence = []
+
+    def save_evidence(self):
+        if self.evidence_dir is not None:
+            self.write_evidence(
+                self.evidence_dir,
+                append=self.append_evidence,
+                heading=self.evidence_heading,
+            )
+            self.append_evidence = False
+            self.evidence_heading = None
 
     async def cli(self, wallet, *args, ok=True):
         process = await asyncio.create_subprocess_exec(
@@ -80,19 +93,17 @@ class MigrationCLI:
             }
         )
         if ok and process.returncode != 0:
-            if location := os.getenv("E2E_EVIDENCE_DIR"):
-                self.write_evidence(location)
+            self.save_evidence()
             assert process.returncode == 0, out.decode() + err.decode()
         decoder, results, remaining = json.JSONDecoder(), [], out.decode().strip()
+        self.save_evidence()
         while remaining:
             value, end = decoder.raw_decode(remaining)
             results.append(value)
             remaining = remaining[end:].strip()
-        if location := os.getenv("E2E_EVIDENCE_DIR"):
-            self.write_evidence(location)
         return results[-1] if results else None
 
-    def write_evidence(self, location):
+    def write_evidence(self, location, append=False, heading=None):
         evidence = []
         for entry in self.evidence:
             args = " ".join(entry["args"])
@@ -105,8 +116,15 @@ class MigrationCLI:
                 + entry["stdout"]
                 + entry["stderr"]
             )
-        (Path(location) / "pq-evidence.json").write_text(json.dumps(self.evidence, indent=2))
-        (Path(location) / "pq-btcli-e2e-output.txt").write_text("\n".join(evidence))
+        evidence_path = Path(location) / "pq-evidence.json"
+        if append and evidence_path.exists():
+            self.evidence = json.loads(evidence_path.read_text()) + self.evidence
+        evidence_path.write_text(json.dumps(self.evidence, indent=2))
+        transcript_path = Path(location) / "pq-btcli-e2e-output.txt"
+        prefix = transcript_path.read_text().rstrip() + "\n\n" if append else ""
+        if heading:
+            prefix += f"=== {heading} ===\n\n"
+        transcript_path.write_text(prefix + "\n".join(evidence) + "\n")
 
     async def create(self, name):
         # Use the low-level wallet API here so its generated mnemonic is never
@@ -217,3 +235,77 @@ async def test_pq_migration_cli_mnemonic_transfer_and_refusals(tmp_path):
         assert stub is None or not stub.get("success", False)
         if location := os.getenv("E2E_EVIDENCE_DIR"):
             run.write_evidence(location)
+
+
+async def test_pq_migration_cli_ec_freeze_and_unfreeze(tmp_path):
+    run = MigrationCLI(tmp_path)
+    if location := os.getenv("E2E_EVIDENCE_DIR"):
+        run.evidence_dir = location
+        run.append_evidence = True
+        run.evidence_heading = "EC freeze / unfreeze scenario"
+    source = await run.create("pq")
+    await run.create("recipient")
+    recipient = bt.Wallet("recipient", path=run.path).coldkeypub.ss58_address
+    await run.create("unbound")
+    unbound = bt.Wallet("unbound", path=run.path).coldkeypub.ss58_address
+
+    async def set_frozen(client, frozen):
+        inner = bt.calls.PqKeys.set_ec_frozen(frozen=frozen)
+        result = await client.submit_call(
+            bt.calls.Sudo.sudo(call=await client.compose(inner)),
+            dev_wallet(),
+        )
+        assert result.success, result.to_dict()
+        run.evidence.append(
+            {
+                "wallet": "//Alice (local sudo)",
+                "args": ("<local sudo>", "PqKeys.set_ec_frozen", str(frozen).lower()),
+                "code": 0,
+                "stdout": json.dumps({"success": True, "ec_frozen": frozen}) + "\n",
+                "stderr": "",
+            }
+        )
+        run.save_evidence()
+
+    async with bt.Client(ENDPOINT, fallback_endpoints=[], archive_endpoints=[]) as client:
+        for address in (source.ss58_address, unbound):
+            result = await client.execute(
+                bt.intents.Transfer(address, 20), dev_wallet(), shielded=False
+            )
+            assert result.success, result.to_dict()
+        migrated = await run.cli(
+            "pq", "wallet", "migrate", "--pq-wallet-name", "pq-linked", "--no-prompt"
+        )
+        assert migrated["bound"] is True
+        await set_frozen(client, True)
+        try:
+            status = await run.cli("pq", "wallet", "pq-status")
+            assert status["ec_frozen"] is True and status["bound"] is True
+            before = await free_balance(client, recipient)
+            transferred = await run.cli(
+                "pq-linked", "wallet", "transfer", "--dest", recipient, "--amount", "1"
+            )
+            assert transferred["success"] is True
+            assert await free_balance(client, recipient) > before
+            rejected = await run.cli(
+                "unbound", "wallet", "transfer", "--dest", recipient, "--amount", "1", ok=False
+            )
+            assert rejected["success"] is False
+            frozen_migration = await run.cli(
+                "unbound", "wallet", "migrate", "--pq-wallet-name", "frozen-pq", ok=False
+            )
+            assert frozen_migration is None or "EC binding is frozen" in json.dumps(
+                frozen_migration
+            )
+        finally:
+            await set_frozen(client, False)
+        status = await run.cli("unbound", "wallet", "pq-status")
+        assert status["ec_frozen"] is False and status["bound"] is False
+        before = await free_balance(client, recipient)
+        transferred = await run.cli(
+            "unbound", "wallet", "transfer", "--dest", recipient, "--amount", "1"
+        )
+        assert transferred["success"] is True
+        assert await free_balance(client, recipient) > before
+
+    run.save_evidence()
