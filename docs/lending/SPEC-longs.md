@@ -5,7 +5,7 @@ description: "Normative specification of the longs of the lending pallet: the li
 
 # Longs (team TAO raise): spec
 
-Status: design decided by Jacob on 2026-12-02 UTC. This is a companion to `SPEC-v2.3.md` (shorts). Longs ship in the same runtime upgrade as shorts (scope change of 2026-12-02 12:58 UTC). Each side has its own sudo switch, and both switches start off. Longs change one thing in v2.3: neither side has a top-up (design change of 2026-12-02 14:14 UTC). The cover of a long counts alpha: the dump cover of section 4 (decision 19). The dissolution settlement of both sides is one call in one block (decision 20). The decisions of 2026-12-03 UTC (decisions 24 to 34 of section 18) are applied in the text. Decision 35 (2026-12-04 UTC) keeps the choices that it names as they are coded.
+Status: design decided by Jacob on 2026-12-02 UTC. This is a companion to `SPEC-v2.3.md` (shorts). Longs ship in the same runtime upgrade as shorts (scope change of 2026-12-02 12:58 UTC). Each side has its own sudo switch, and both switches start off. Longs change one thing in v2.3: neither side has a top-up (design change of 2026-12-02 14:14 UTC). The cover of a long counts alpha: the dump cover of section 4 (decision 19). The dissolution settlement of both sides is one call in one block (decision 20). The decisions of 2026-12-03 UTC (decisions 24 to 34 of section 18) are applied in the text. Decision 35 (2026-12-04 UTC) keeps the choices that it names as they are coded. Section 20 specifies the second kind of long, the buying long, and lists every fill-in that awaits Jacob.
 
 All times are in blocks (12 s each, 7,200 a day). All amounts are in rao (1 TAO = 10^9 rao). "Sudo" means a root-origin call.
 
@@ -58,7 +58,7 @@ Deregistration ranking is unchanged: `get_network_to_prune` stays exactly as on 
 
 `open_long(netuid, lifted_tao, collateral_alpha, hotkey)` checks, in this order:
 
-1. `IsLongingEnabled` is true. Otherwise `LongingDisabled`.
+1. `IsLongingEnabled` is true, and the chain recorded the subnet's pool at the start of this block (`SPEC-v2.3.md` section 2). Otherwise `LongingDisabled`. No long opens in the block in which the first switch of the pallet is turned on (FILL-IN 10).
 2. The subnet is not being dissolved. Otherwise `DissolutionInProgress`.
 3. The subnet is in the emission set, meaning the coinbase emits to it now (`get_subnets_to_emit_to`). Otherwise `SubnetNotInEmission`.
 4. The caller has no open long on this subnet. One long per coldkey per subnet; otherwise `PositionExists`. The caller is also within the per-holder position limit: 32 positions, shorts and longs together; otherwise `TooManyPositions`. A short on the same subnet does not block a long.
@@ -83,6 +83,7 @@ Otherwise the open is refused with `CoverageNotMet`.
 **The parts.**
 
 * `l = L / T`, with `T` the pool TAO **before** this open's lift.
+* **Two pools** (FILL-IN 13). The right side is computed twice: with `T`, `R` and `α_lift` of the pool at the start of the block, and with those of the live pool. The open must pass both. With no trade earlier in the block the two are the same pool.
 * `w_α` is the alpha weight of the subnet's pool, read from the pool. On a constant-product pool `w_α = 0.5` and the factor is `2l − l²`. The chain computes the power with the pool's own fixed-point function.
 * `X` is the subnet's **current alpha supply**, read at the open only (decision 27):
 
@@ -105,7 +106,7 @@ Interest is paid by sales of collateral. After a dump the alpha is cheap, so the
 
 * Every part is rounded up, in the pool's favour.
 * The cover is checked only at open. `A` is fixed at open and is not rechecked. Later changes (alpha the chain emits, alpha that shorts mint, a longer maximum duration) do not close or recheck open longs.
-* The check reads no price and no sale value. A pump before the open and the moving price do not change the count.
+* The check reads no price and no sale value. The moving price does not change the count. A pump moves the pool TAO, and so the lifted share `l`: a pump of the same block as the open is left out by the pool of the start of the block (FILL-IN 13).
 * The cover grows faster than the lift: two lifts need more alpha than one lift of their sum. A split of one long over many coldkeys gets no more lift for the same alpha.
 * There is no whole-book rule. Existing longs are not rechecked when a new long opens.
 * `quote_open_long` reports `α_lift` and the alpha the right side asks for. The open needs `A + α_lift` to reach it.
@@ -121,7 +122,7 @@ Each subnet keeps a running sum `LongLiftTotal[netuid]`, equal to Σ `L` over al
 `LongLiftTotal + L_new > max_long_share_bps / 10,000 × T_after`
 
 * `L_new` is this open's lifted TAO.
-* `T_after` is the **live** pool TAO after this open's own lift.
+* `T_after` is the pool TAO after this open's own lift. The open must be within the cap on **two** pools: the pool at the start of the block, and the live pool (FILL-IN 13).
 * The default for `max_long_share_bps` is **100 (1%)**. It is sudo-settable (section 14).
 
 The sum uses stored `L`, not current value, so it does not creep as the price moves. It changes by exactly the change in a position's stored `L`:
@@ -138,7 +139,7 @@ The entry is removed when the subnet's lending record is dropped.
 | 1% (default) | `T0 / 101` | `0.990 T0` | unchanged |
 | 50% | `T0 / 3` | `2/3 T0` | unchanged |
 
-The pool is thinner, so a later trade of a given size moves the price more. A same-block add of TAO to the pool can make the live `T` briefly larger and so enlarge one long slightly. That is accepted.
+The pool is thinner, so a later trade of a given size moves the price more. A same-block add of TAO to the pool does not enlarge a long: the cap is also on the pool of the start of the block (FILL-IN 13).
 
 The cap is shared by every long on the subnet. One long can fill it and keep others out. There is no rule against this: at launch settings 1% is the size of the experiment, and the cap is raised by sudo as longs prove themselves. Lowering the cap below the live sum does not close open longs; it only refuses new opens.
 
@@ -345,6 +346,7 @@ The main use of a long is a team taking TAO out of its pool without lowering the
 * **Interest cannot use up the cover.** After a dump the alpha is cheap and the interest sells more of it. The headroom `h` is the alpha the most interest can sell on the dumped pool. What is left still gives the factor back.
 * **A split gains nothing.** The cover grows faster than the lift. Ten longs of a tenth need more alpha than the one long.
 * **A pump gains nothing.** A holder can buy alpha first. The pool then holds more TAO and the cap allows a larger lift. But a pump is a trade: the invariant is as before. The cover is sized on the lifted share of the pumped pool and on all the alpha, the alpha the pump bought with it. The bound holds for the holder's TAO at the end less the TAO it pumped with.
+* **A trade of the same block does not count** (FILL-IN 13). An audit found that a pump in the block of the open stretches the lift cap and the cover: the holder buys alpha, opens on the larger pool and sells the alpha back. The cap and the cover are therefore also checked on the pool of the start of the block. The other order is a dump in the block of the open: the pool of the start of the block is then the larger one, and a lift sized on it comes out of a pool that holds less TAO. The cover is sized for a dump after the open, not before it. So the open must pass on the live pool as well. A test runs both orders.
 * **The cap can be raised.** The bound does not depend on the cap. The tests run the attack at lift caps of 1%, 5%, 10% and 20%, on a constant-product pool and on pools of alpha weight 0.4 and 0.6, with each time of the dump. In every case the holder ends with no more than the plain exit, and the pool's invariant is not below its start. With the check off, the same holder takes TAO from the pool.
 
 **What the cover does not cover.** `X` is the alpha supply at the open and nothing more (decision 27). Alpha that comes later is not covered: the alpha the chain emits while the long is open, and the alpha that shorts mint. The headroom `h` reads the maximum duration and the rate cap of the open: a duration or a rate cap that sudo raises later is not covered either. With `dump_cover_bps` below 10,000 the pool is made whole only in part. With zero there is no cover.
@@ -362,8 +364,9 @@ All parameters are sudo-settable, and every change applies in the block of the c
 | Parameter | Default | Bounds | Setter |
 |---|---|---|---|
 | `IsLongingEnabled` | false at launch | bool | `set_is_longing_enabled` |
+| `IsBuyLongingEnabled` (section 20) | false at launch | bool | `set_is_buy_longing_enabled` |
 | `dump_cover_bps` | 10,000 (the whole dump cover) | 0 – 100,000; 0 turns the cover check off | `set_long_params` |
-| `max_long_share_bps` | 100 (1% of live pool TAO) | 1 – 10,000 | `set_long_params` |
+| `max_long_share_bps` | 100 (1% of the pool TAO, at the start of the block and live) | 1 – 10,000 | `set_long_params` |
 | `max_long_duration_blocks` | 50,400 (7 days) | 7,200 – 2,628,000 | `set_long_params` |
 | `min_notional` | 10 TAO (shared with shorts) | 0.1 – 10,000 TAO | `set_lending_params` |
 | `apr_bps` | 2,000 (20%), shared | 1 – 10,000 | `set_lending_params` |
@@ -419,8 +422,8 @@ Each of these is checked in try-state and in tests.
 
 1. Σ `L` over a subnet's open longs = `LongLiftTotal[netuid]`.
 2. Each long's record holds exactly that position's `A` and `α_lift`. The alpha the longs of a subnet hold is outside the pool: Σ `A` + Σ `α_lift` ≤ `SubnetAlphaOut`. A long locks no TAO.
-3. Every open ends with `A + α_lift` at or above the dump cover of the lift and its interest headroom (section 4), unless `dump_cover_bps` is zero. One long of `A` split over any number of longs gets no more total lift than the one long. The check reads no price. A long that is never repaid, with all the other alpha the subnet had at the open sold into the pool at any time, leaves the pool's invariant no lower than before the open, and its holder with no more TAO than a plain sale of the alpha pays.
-4. Every open ends with `LongLiftTotal ≤ max_long_share_bps × T / 10,000`, measured right after the open.
+3. Every open ends with `A + α_lift` at or above the dump cover of the lift and its interest headroom (section 4), on the pool of the start of the block and on the live pool, unless `dump_cover_bps` is zero. One long of `A` split over any number of longs gets no more total lift than the one long. The check reads no price. A long that is never repaid, with all the other alpha the subnet had at the open sold into the pool at any time, leaves the pool's invariant no lower than before the open, and its holder with no more TAO than a plain sale of the alpha pays.
+4. Every open ends with `LongLiftTotal ≤ max_long_share_bps × T / 10,000`, with `T` the pool TAO after the lift, on the pool of the start of the block and on the live pool.
 5. A long never mints or burns alpha, and never mints TAO. Alpha issuance does not change at open, charge, close or default.
 6. Interest charged = TAO burned = the TAO the sale of collateral paid. The pool's TAO falls by it and the pool's alpha rises by the alpha sold: all of it, with no swap fee. No charged interest reaches any account, and none is taken from the holder's free balance.
 7. No long carries unpaid interest, at any time. After a scheduled charge, no open long has a collateral of zero; such a position has defaulted. `A` only falls, and only by the alpha sold for interest.
@@ -527,22 +530,32 @@ These are the places the decisions left a gap. Each line is the simplest choice,
 
 ## 20. Buying long
 
-The holder locks alpha. The pool lifts TAO the same way a borrow does, and the same call spends that TAO buying alpha from the same pool. The bought alpha is locked with the holder's alpha. The holder never receives the TAO. The product has its own sudo switch, `IsBuyLongingEnabled`, off at genesis and after the first upgrade. Shorts, borrow, and buying longs are gated separately.
+There are two kinds of long. The first is the walk-away long of sections 1 to 19: the holder gets the lifted TAO. `btcli` calls it a **borrow** (`btcli lending borrow`). The second is the **buying long** (`btcli lending long`): the holder gets no TAO.
 
-Chain calls: `open_buy_long`, `close_buy_long`, `set_is_buy_longing_enabled`. The borrow calls stay `open_long` and `close_long`.
+The holder locks alpha. The pool lifts TAO the same way a borrow does, and the same call spends that TAO buying alpha from the same pool. The bought alpha is locked with the holder's alpha. The holder never receives the TAO. A buying long gains alpha when the price rises and loses alpha when it falls.
 
-Fill-ins, awaiting Jacob:
+Each kind is gated by sudo, with a switch of its own. The switch of the buying long is `IsBuyLongingEnabled`, off at genesis and after the first upgrade. Shorts, borrows and buying longs are gated separately.
 
-1. **Cover.** The dump cover is applied to the alpha the holder puts up. The bought alpha does not count toward that minimum.
-2. **Lift cap.** Borrow and buying longs share `LongLiftTotal` and the 10 TAO minimum.
-3. **Interest.** Same rate, same charge interval, same check-ups as a borrow. Interest is paid by selling locked collateral, with no swap fee, and the TAO is burned. The event is `LongInterestCharged`.
-4. **Close.** The chain sells locked collateral, with no swap fee, to put the lifted TAO back into the pool, and returns the remaining alpha to the holder's stake on the same hotkey. No TAO is taken from the wallet. If the sale raises less than the lifted TAO, the close is refused and the position stays. The short buy-back's safety margin is not applied to this sale.
-5. **End date and default.** Same duration as a borrow. A default keeps the collateral whose sale would pay the lifted TAO and returns the rest to the stake. The lifted TAO is not taken from the holder, because the holder never received it.
-6. **Price protection.** `open_buy_long` takes `min_alpha_out`. The call is refused if the buy returns less.
-7. **Same-block order and dissolution.** Buying longs are after borrows in the expiry queue. At dissolution the share uses the same formula as a borrow, and the lifted TAO is deducted from the share even though the holder never received it. The event is `LongSettledOnDissolution`.
-8. **Open fee.** The alpha buy pays the normal swap fee, like a holder's own trade. It is not fee-free.
+Chain calls: `open_buy_long(netuid, lifted_tao, collateral_alpha, hotkey, min_alpha_out)`, `close_buy_long(netuid)`, `set_is_buy_longing_enabled(enabled)`. The borrow calls stay `open_long` and `close_long`.
 
-More fill-ins, awaiting Jacob. They continue the numbers above, and they are for both sides of the pallet:
+Everything that section 20 does not name is as for a borrow: the checks of an open and their order (section 3), the dump cover (section 4), the lift cap (section 5), the interest (section 7), the default (section 8), the duration and the expiry (section 9), the deregistration settlement (section 10) and the coldkey swap (section 11).
+
+Events: `IsBuyLongingEnabledSet`, `BuyLongOpened`, `BuyLongClosed`, `BuyLongDefaulted`, `BuyLongExpired`. The interest and the deregistration settlement use the events of a borrow, `LongInterestCharged` and `LongSettledOnDissolution`. Errors: `BuyLongingDisabled`, and `CloseInsolvent` for a close the locked alpha cannot pay. Storage: `IsBuyLongingEnabled`, `BuyLongPositions`. Runtime API: `buy_long_position`, `buy_longs_of`, `quote_open_buy_long`, `quote_close_buy_long`; `long_params` also reports the switch.
+
+**Every fill-in of the pallet is listed here, in one numbered list.** Each one is a design point that the decisions did not state. Each awaits Jacob.
+
+Fill-ins of the buying long:
+
+1. **Cover (FILL-IN 1).** The dump cover is applied to the alpha the holder puts up. The bought alpha does not count toward that minimum. Why: the bought alpha comes out of the pool, so it cannot also be what makes the pool whole.
+2. **Lift cap (FILL-IN 2).** Borrows and buying longs share `LongLiftTotal`, `max_long_share_bps` and the 10 TAO minimum. Why: both take the same TAO out of the same pool.
+3. **Interest (FILL-IN 3).** Same rate, same charge interval, same check-ups as a borrow. Interest is paid by selling locked alpha, with no swap fee, and the TAO is burned. The event is `LongInterestCharged`.
+4. **Close (FILL-IN 4, changed by FILL-IN 14).** The chain sells locked alpha, with no swap fee, to put the lifted TAO back into the pool, and returns the remaining alpha to the holder's stake on the same hotkey. No TAO is taken from the wallet. The short buy-back's safety margin is not applied to this sale. When the close is refused is FILL-IN 14.
+5. **End date and default (FILL-IN 5).** Same duration as a borrow. A default keeps the alpha whose sale would pay the lifted TAO and returns the rest to the stake. The lifted TAO is not taken from the holder, because the holder never received it.
+6. **Price protection (FILL-IN 6).** `open_buy_long` takes `min_alpha_out`. The call is refused with `SlippageExceeded` if the buy returns less.
+7. **Same-block order and dissolution (FILL-IN 7).** Buying longs are after borrows in the expiry queue. At dissolution the share uses the same formula as a borrow, and the lifted TAO is deducted from the share even though the holder never received it. The event is `LongSettledOnDissolution`.
+8. **Open fee (FILL-IN 8).** The alpha buy pays the normal swap fee, like a holder's own trade. It is not fee-free.
+
+Fill-ins of both sides of the pallet:
 
 9. **The start-up step writes only what is missing (FILL-IN 9).** Jacob decided on 2026-12-04 to drop the storage-version gate and to run the start-up step at every runtime upgrade (`SPEC-v2.3.md`, update 30). The step has seven values: the three switches, `ShortParams`, `LongParams`, `LendingParams` and the work budgets. Each value has its own check. It is written only if its storage key is missing, and a stored value is never read back or replaced. The step writes no version and touches no other storage. Why: a per-value check needs no marker, so it also repairs a chain where only some values are stored. A test runs the step twice on a chain with changed settings, switches on and open positions, and compares every stored key and value of the pallet.
 
@@ -554,6 +567,28 @@ More fill-ins, awaiting Jacob. They continue the numbers above, and they are for
     * The weight of the record is the database weight of its reads and writes. It is not a measurement.
 11. **The cap of the shorts on the start-of-block pool (FILL-IN 11).** The cap was `ShortProceedsTotal + P_new ≤ share × T_after`, with `T_after` the live pool TAO after the short's own sale. It is now the pool TAO of the start of the block less `P_new`. Why: it keeps "after its own sale" and reads nothing live. Two shorts of one block are both counted in `ShortProceedsTotal`, and each is held to the same start-of-block pool.
 12. **A quote reads the pool as it is (FILL-IN 12).** `quote_open_short`, `quote_open_long` and `quote_open_buy_long` read the pool as it is when the quote runs. Why: a quote runs on the state at the end of a block. The open runs in the next block, whose start is that state plus one emission step. The record of the block the quote runs in is one block older.
+
+13. **Longs: the cap and the cover on two pools (FILL-IN 13).** The lift cap and the dump cover of an open, of a borrow and of a buying long, are checked on the pool of the start of the block and on the live pool. The open must pass both.
+    * The request was to read the pool of the start of the block and not the live pool, because a pump of the same block stretches the cap and the cover. The pool of the start of the block does that.
+    * It is not enough alone. A dump of the same block makes the live pool smaller than the pool of the start of the block. A lift sized on the larger pool then comes out of the smaller one. The dump cover is sized for a dump after the open (section 13), not before it. Worked example on a constant-product pool of 50,000 TAO and 500,000 alpha, with 1,400,000 alpha outside it, at the 1% cap: a holder of that alpha sells 1,365,000 of it, lifts 495 TAO in the same block and never repays. By the pool formula, with no fees, it ends with about 250 TAO more than a plain sale of all its alpha pays, and the pool with as much less. With the live pool checked as well, the cap refuses that lift (it is 3.7% of the dumped pool).
+    * For a pump the pool of the start of the block is the stricter one, so the checks do not move. For a dump the live pool is the stricter one, as it was before this change.
+    * The lift itself takes alpha in the ratio of the live pool, so the price does not move.
+    * `X`, the alpha supply, and the pool's weights are read live. A trade does not change them.
+    * The other choice is the pool of the start of the block alone. It is a smaller change, and it leaves the dump order open.
+14. **Buying long: when a close is refused (FILL-IN 14, changes FILL-IN 4).** FILL-IN 4 refused a close whose sale paid less than the lifted TAO, with no margin. A test of 1,384 sales on random pools found 50 sales that paid 1 rao less than the lifted TAO, by the rounding of the pool formula. Such a close was refused although the locked alpha was worth far more. Now:
+    * the close is refused with `CloseInsolvent` when all the locked alpha would sell for less than the lifted TAO, by the swap's own simulation, or when the pool takes only a part of the sale;
+    * otherwise the chain sells the alpha the pool formula gives for the lifted TAO, rounded up, in one sale, and the sale counts as paying the lifted TAO. A miss of a few rao still counts as paid. This is the rule Jacob approved for the interest sale and the default of a long (point 29);
+    * the TAO the sale paid goes back into the pool.
+    * The other choices are a safety margin on the sale, as for the short buy-back, or a second sale.
+15. **Buying long: the views (FILL-IN 15).** `quote_open_buy_long` runs the lift and the buy and rolls them back, with the pallet's own account as the holder, and reports the lifted alpha, the alpha the cover asks for and the alpha the buy returns. `quote_close_buy_long` runs the close and rolls it back. `buy_long_position` and `buy_longs_of` report a buying long in the shape of a borrow: `collateral` is the holder's alpha and the bought alpha, less the alpha sold for interest. `long_params` reports both switches.
+16. **Buying long: `btcli` (FILL-IN 16).** `btcli lending borrow` is the walk-away long and `btcli lending long` is the buying long.
+    * `btcli lending long open --netuid N --hotkey HK` takes `--alpha` (the alpha to lock; the command borrows the most TAO the cover and the cap allow) or `--tao` (the TAO to borrow; the command locks the least alpha the cover needs), as `borrow open` does.
+    * It sets `min_alpha_out` to the alpha the quote says the buy returns, less `--rate-tolerance` (5% unless set), the tolerance the staking and short commands use.
+    * `btcli lending long close --netuid N` takes no price bound: the chain call has none.
+    * Both commands go through the MEV shield unless told not to, as the short commands do.
+    * `btcli lending set-buy-longing-enabled` is the sudo switch. `btcli lending positions`, `show`, `market` and `params` name the two kinds `borrow` and `long`.
+17. **Buying long: one per coldkey per subnet (FILL-IN 17).** A coldkey may hold one buying long on a subnet, next to at most one borrow and one short. All count towards the limit of 32 positions.
+18. **Buying long: weights (FILL-IN 18).** The weights of `open_buy_long`, `close_buy_long` and `set_is_buy_longing_enabled` are sums of measured weights of the borrow and the short. They are not measured themselves. A reference measurement should replace them.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

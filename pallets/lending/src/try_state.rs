@@ -152,7 +152,7 @@ impl<T: Config> Pallet<T> {
         // Invariant 2 of the longs: the alpha the longs of a subnet hold (collateral and
         // lifted alpha) is part of the subnet's alpha outside the pool. A long locks no TAO.
         let mut held = BTreeMap::<NetUid, u128>::new();
-        for (netuid, _, pos) in LongPositions::<T>::iter() {
+        for (netuid, _, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
             let alpha = held.entry(netuid).or_default();
             *alpha = alpha
                 .saturating_add(u128::from(pos.collateral))
@@ -196,7 +196,7 @@ impl<T: Config> Pallet<T> {
                 "a subnet with open positions has no debt index"
             );
         }
-        for (netuid, _, pos) in LongPositions::<T>::iter() {
+        for (netuid, _, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
             let rates = DebtIndexes::<T>::get(netuid)
                 .map(|index| index.rates)
                 .ok_or("a long has no rate sums to accrue to")?;
@@ -389,5 +389,11 @@ impl<T: Config> Pallet<T> {
     #[must_use]
     pub fn longs_of_subnet(netuid: NetUid) -> alloc::vec::Vec<(T::AccountId, LongOf<T>)> {
         LongPositions::<T>::iter_prefix(netuid).collect()
+    }
+
+    /// The open buying longs of `netuid` with their holders, for the tests' book checks.
+    #[must_use]
+    pub fn buy_longs_of_subnet(netuid: NetUid) -> alloc::vec::Vec<(T::AccountId, LongOf<T>)> {
+        BuyLongPositions::<T>::iter_prefix(netuid).collect()
     }
 }

@@ -1,4 +1,4 @@
-"""Lending intents of the chain's root: the two switches and the parameter groups.
+"""Lending intents of the chain's root: the three switches and the parameter groups.
 
 Each intent builds the inner call the chain accepts from its root origin only.
 ``Executor`` nests it in ``Sudo.sudo`` from ``origin = "root"``. Every intent here
@@ -89,7 +89,9 @@ class SetShortingEnabled(_SetSwitch):
 class SetLongingEnabled(_SetSwitch):
     """Allow or stop the opening of longs (root only).
 
-    Sets the ``IsLongingEnabled`` switch, which is off at launch. The switch
+    Sets the ``IsLongingEnabled`` switch, which is off at launch. It is the
+    switch of the borrow (``btcli lending borrow``); buying longs have their own
+    (``set_buy_longing_enabled``). The switch
     stops new longs only: open longs still close, pay interest, default, expire
     and settle while it is off. Verify the effect afterwards with the
     ``lending_params`` read (``longing_enabled``).
@@ -104,6 +106,34 @@ class SetLongingEnabled(_SetSwitch):
 
     async def build(self, substrate, wallet: Any):
         return await substrate.compose(calls.Lending.set_is_longing_enabled(enabled=self.enabled))
+
+
+@register
+@dataclass
+class SetBuyLongingEnabled(_SetSwitch):
+    """Allow or stop the opening of buying longs (root only).
+
+    Sets the ``IsBuyLongingEnabled`` switch, which is off at launch. It is a
+    switch of its own: borrows (``set_longing_enabled``) and shorts
+    (``set_shorting_enabled``) have theirs. The switch stops new buying longs
+    only: open ones still close, pay interest, default, expire and settle while
+    it is off. Verify the effect afterwards with the ``lending_params`` read
+    (``buy_longing_enabled``).
+    """
+
+    op = "set_buy_longing_enabled"
+    wraps = (("Lending", "set_is_buy_longing_enabled"), ("Sudo", "sudo"))
+    side = "buying longs"
+    cli_example = "btcli lending set-buy-longing-enabled"
+
+    enabled: bool = field(
+        metadata={"help": "True to let buying longs open, false to stop new buying longs."}
+    )
+
+    async def build(self, substrate, wallet: Any):
+        return await substrate.compose(
+            calls.Lending.set_is_buy_longing_enabled(enabled=self.enabled)
+        )
 
 
 def _range_help(text: str, bounds: tuple[int, int]) -> str:

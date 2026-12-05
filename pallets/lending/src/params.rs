@@ -78,7 +78,7 @@ impl ShortParams {
 }
 
 /// Long parameters (`set_long_params`).
-#[freeze_struct("6b00991348ab9fd7")]
+#[freeze_struct("685192208ca77a0e")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -89,8 +89,9 @@ pub struct LongParams {
     /// is the amount that keeps the pool whole after a dump of all that alpha. Zero turns
     /// the cover check off.
     pub dump_cover_bps: u32,
-    /// The lift cap in bps: the lifted TAO of a subnet's open longs may be at most this
-    /// share of its live pool TAO, measured right after each open.
+    /// The lift cap in bps: the lifted TAO of a subnet's open longs and buying longs may
+    /// be at most this share of its pool TAO after the lift of an open, on the pool of the
+    /// start of the block and on the live pool.
     pub max_long_share_bps: u32,
     /// Blocks after which a long expires and the chain defaults it.
     pub max_long_duration_blocks: u32,

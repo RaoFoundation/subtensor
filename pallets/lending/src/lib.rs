@@ -15,12 +15,17 @@
 //! a default (a charge that leaves no collateral, or the expiry) or the dissolution of its
 //! subnet.
 //!
+//! A buying long is a second kind of long. It locks alpha and lifts TAO in the same way,
+//! but the holder does not get the TAO: the same call spends it on alpha from the pool,
+//! and that alpha is locked with the holder's. A close sells locked alpha for the lifted
+//! TAO and returns the rest to the holder's stake.
+//!
 //! A trade a holder asks for (the sale of an open, the buy-back of a close) pays the swap
 //! fee. A trade the chain makes for lending (interest, a default, an expiry) pays none.
 //!
 //! A position is opened and then ends: there is no top-up and no withdrawal on either side.
-//! Each side has its own switch, off until root turns it on, and its own cover, cap and
-//! duration. The interest parameters, the minimum size, the per-holder limit, the work
+//! Shorts, longs and buying longs each have their own switch, off until root turns it on.
+//! A short has its own cover, cap and duration; the two kinds of long share theirs. The interest parameters, the minimum size, the per-holder limit, the work
 //! budgets and the indexes of charges and expiries are shared.
 //!
 //! The pallet keeps no price average and no pool of its own. Inside lending the price is the
@@ -32,6 +37,7 @@
 //! - [`positions`]: `open_short`, `close_short` and the buy-back they share with the paths
 //!   below;
 //! - [`longs`]: `open_long`, `close_long`, the interest of a long and its default;
+//! - [`buy_longs`]: `open_buy_long`, `close_buy_long` and the default of a buying long;
 //! - [`interest`]: the debt index interest accrues on, the due index, the scheduled charge
 //!   and the default of a short;
 //! - [`expiry`]: the expiry index, the chain's full close of a short, the overdue short
@@ -560,29 +566,35 @@ pub mod pallet {
         /// collateral and the lifted alpha together are below the dump cover of the lift,
         /// the alpha count that makes the pool whole after a dump of all the alpha the
         /// subnet has at the open, plus the alpha that pays the most interest the long can
-        /// owe.
+        /// owe, on the pool of the start of the block or on the live pool.
         CoverageNotMet,
         /// The caller cannot pay the TAO (a short's collateral, or the lifted TAO the close
         /// of a long repays) and keep its account alive.
         InsufficientBalance,
-        /// A short cannot pay for its close: its proceeds and collateral do not pay the
-        /// buy-back of all the alpha it owes, including the safety margin on that cost.
-        /// The close takes nothing from the holder's free balance. A long never gets this
-        /// error.
+        /// A position cannot pay for its close. A short: its proceeds and collateral do
+        /// not pay the buy-back of all the alpha it owes, including the safety margin on
+        /// that cost. A buying long: the sale of its locked alpha does not pay the lifted
+        /// TAO. The close takes nothing from the holder's free balance. A long that is not
+        /// a buying long never gets this error.
         CloseInsolvent,
         /// A parameter is outside its bounds; nothing was written.
         InvalidParams,
         /// An amount does not fit; the operation is refused.
         Overflow,
-        /// Longing is off: no long opens.
+        /// Longing is off: no long opens. Also in the block in which the first switch of
+        /// the pallet was turned on: that block has no record of the pool at its start,
+        /// and longs open from the next block.
         LongingDisabled,
-        /// The open would take the lifted TAO of the subnet's longs past
-        /// `max_long_share_bps` of its live pool TAO.
+        /// The open would take the lifted TAO of the subnet's longs and buying longs past
+        /// `max_long_share_bps` of its pool TAO after the lift, on the pool of the start
+        /// of the block or on the live pool.
         LongInterestCapExceeded,
         /// The caller does not have that much free stake on the hotkey on this subnet. Stake
         /// that a lock or a miner collateral holds does not count.
         InsufficientStake,
-        /// Buying longs are off: no buying long opens.
+        /// Buying longs are off: no buying long opens. Also in the block in which the first
+        /// switch of the pallet was turned on: that block has no record of the pool at
+        /// its start, and buying longs open from the next block.
         BuyLongingDisabled,
         /// The buy-back paid the rounded-up cost plus its safety margin, and the swap
         /// returned less alpha than the short owes. The close is refused and nothing is
@@ -822,7 +834,7 @@ pub mod pallet {
         #[pallet::weight(<T as Config>::WeightInfo::close_buy_long())]
         pub fn close_buy_long(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
             let who = ensure_signed(origin)?;
-            Self::do_close_buy_long(&who, netuid)
+            Self::do_close_buy_long(&who, netuid).map(|_| ())
         }
 
         /// Turns buying longs on or off. Open buying longs keep closing, paying interest,

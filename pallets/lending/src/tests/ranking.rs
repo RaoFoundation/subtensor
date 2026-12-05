@@ -95,6 +95,7 @@ fn opening_and_holding_longs_does_not_move_the_ranking() {
         assert_eq!(before.0, Some(n3));
         // The largest long the cap allows, on the subnet that is next to go.
         give_stake(alice(), long_hotkey(), n3, START_STAKE);
+        begin_block_on(n3);
         assert_ok!(open_long(alice(), n3, POOL_TAO / 101, 50_000 * RAO));
         // Neither the moving price nor the spot price of any subnet moved.
         assert_eq!(ranked(), before);

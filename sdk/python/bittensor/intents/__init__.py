@@ -52,8 +52,9 @@ from .governance import (
 from .hyperparameters import OWNER_HYPERPARAMETERS, SetHyperparameter
 from .identity import SetIdentity, SetSubnetIdentity
 from .leasing import RegisterLeasedNetwork, TerminateLease
-from .lending import CloseLong, CloseShort, OpenLong, OpenShort
+from .lending import CloseBuyLong, CloseLong, CloseShort, OpenBuyLong, OpenLong, OpenShort
 from .lending_admin import (
+    SetBuyLongingEnabled,
     SetLendingParams,
     SetLendingWorkBudgets,
     SetLongingEnabled,
@@ -148,6 +149,7 @@ __all__ = [
     "ClaimRoot",
     "ClaimRootWithHotkey",
     "ClearColdkeySwapAnnouncement",
+    "CloseBuyLong",
     "CloseGammaDeposit",
     "CloseLong",
     "CloseShort",
@@ -184,6 +186,7 @@ __all__ = [
     "MultisigCancel",
     "MultisigExecute",
     "MultisigThreshold1",
+    "OpenBuyLong",
     "OpenLong",
     "OpenShort",
     "Plan",
@@ -205,6 +208,7 @@ __all__ = [
     "ServeAxonTls",
     "ServePrometheus",
     "SetAutoStake",
+    "SetBuyLongingEnabled",
     "SetChannelCommitment",
     "SetChildkeyTake",
     "SetChildren",

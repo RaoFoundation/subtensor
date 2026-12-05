@@ -68,9 +68,9 @@
         "container": "SwapRuntimeApi",
         "name": "current_alpha_price_all",
         "path": "runtime/src/lib.rs",
-        "line": 3038,
-        "end_line": 3048,
-        "url": "/code/runtime/src/lib.rs#L3038-L3048",
+        "line": 3066,
+        "end_line": 3076,
+        "url": "/code/runtime/src/lib.rs#L3066-L3076",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -391,6 +391,62 @@
         "line": 3005,
         "url": "/code/pallets/subtensor/src/lib.rs#L3005",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "buy_long_position",
+    "summary": "The buying long a coldkey holds on a subnet, or None.",
+    "description": "The buying long a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one buying long on a subnet. `amount_tao` is the TAO\nthe pool lent and the open spent on alpha; the close puts it back by a sale\nof locked alpha. `collateral_alpha` is the alpha locked: the alpha taken\nfrom the stake on `hotkey` and the alpha the open bought, less the alpha\nsold for interest. `collateral_value_tao` is what the pool would pay for it\nnow. `lifted_alpha` is the alpha taken out of the pool with the TAO, which\nthe close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`,\n`next_charge_at` and `expires_at` are block numbers; a buying long that is\nnot closed before `expires_at` defaults.",
+    "params": {
+      "netuid": "integer",
+      "coldkey_ss58": "string"
+    },
+    "param_docs": {
+      "netuid": "Subnet of the buying long.",
+      "coldkey_ss58": "Coldkey holding the buying long."
+    },
+    "category": "Lending",
+    "docs_url": "/docs/query/buy-long-position",
+    "markdown_url": "/llms.mdx/docs/query/buy-long-position/content.md",
+    "python": "sub.lending.buy_long_position(...)",
+    "hits": [
+      {
+        "kind": "runtime",
+        "container": "LendingRuntimeApi",
+        "name": "buy_long_position",
+        "path": "runtime/src/lib.rs",
+        "line": 3030,
+        "end_line": 3035,
+        "url": "/code/runtime/src/lib.rs#L3030-L3035",
+        "raw_url": "/code/raw/runtime/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "buy_long_positions",
+    "summary": "Every buying long a coldkey holds. Each is as `buy_long_position` gives it.",
+    "description": "Every buying long a coldkey holds. Each is as `buy_long_position` gives it.",
+    "params": {
+      "coldkey_ss58": "string"
+    },
+    "param_docs": {
+      "coldkey_ss58": "Coldkey holding the buying longs."
+    },
+    "category": "Lending",
+    "docs_url": "/docs/query/buy-long-positions",
+    "markdown_url": "/llms.mdx/docs/query/buy-long-positions/content.md",
+    "python": "sub.lending.buy_long_positions(...)",
+    "hits": [
+      {
+        "kind": "runtime",
+        "container": "LendingRuntimeApi",
+        "name": "buy_longs_of",
+        "path": "pallets/lending/src/views.rs",
+        "line": 349,
+        "end_line": 357,
+        "url": "/code/pallets/lending/src/views.rs#L349-L357",
+        "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
   },
@@ -1350,7 +1406,7 @@
   {
     "name": "lending_params",
     "summary": "Whether shorts and longs may open, and every lending parameter in force.",
-    "description": "Whether shorts and longs may open, and every lending parameter in force.\n\n`shorting_enabled` and `longing_enabled` are the two root switches. A switch\nstops new opens only: open positions still close, pay interest and expire.\n\nThe parameter groups, with rates and shares in basis points (bps; 10,000 bps\nare 100%) and durations in blocks:\n\n- `short`: `cover_bps` (the collateral and the proceeds of a short must reach\n  this multiple of its size), `max_short_share_bps` (the proceeds of a\n  subnet's shorts may be at most this share of its pool TAO) and\n  `max_short_duration_blocks` (a short expires after it).\n- `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover\n  check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at\n  most this share of its pool TAO) and `max_long_duration_blocks`.\n- `lending`, for both sides: `min_notional_tao` (the smallest position),\n  `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at\n  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)\n  and `charge_interval_blocks` (the blocks between two interest charges).\n  A change of a parameter is live at once.\n- `budgets`: the most interest charges and the most expiries the chain runs\n  in one block.",
+    "description": "Whether shorts and longs may open, and every lending parameter in force.\n\n`shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`\n(buying longs) are the three root switches. A switch stops new opens only:\nopen positions still close, pay interest and expire.\n\nThe parameter groups, with rates and shares in basis points (bps; 10,000 bps\nare 100%) and durations in blocks:\n\n- `short`: `cover_bps` (the collateral and the proceeds of a short must reach\n  this multiple of its size), `max_short_share_bps` (the proceeds of a\n  subnet's shorts may be at most this share of its pool TAO) and\n  `max_short_duration_blocks` (a short expires after it).\n- `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover\n  check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at\n  most this share of its pool TAO) and `max_long_duration_blocks`. Borrows\n  and buying longs share this group.\n- `lending`, for both sides: `min_notional_tao` (the smallest position),\n  `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at\n  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)\n  and `charge_interval_blocks` (the blocks between two interest charges).\n  A change of a parameter is live at once.\n- `budgets`: the most interest charges and the most expiries the chain runs\n  in one block.",
     "params": {},
     "param_docs": {},
     "category": "Lending",
@@ -1483,9 +1539,9 @@
         "container": "LendingRuntimeApi",
         "name": "longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 309,
-        "end_line": 315,
-        "url": "/code/pallets/lending/src/views.rs#L309-L315",
+        "line": 381,
+        "end_line": 387,
+        "url": "/code/pallets/lending/src/views.rs#L381-L387",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1969,6 +2025,35 @@
     ]
   },
   {
+    "name": "quote_close_buy_long",
+    "summary": "What closing a coldkey's buying long would do now.",
+    "description": "What closing a coldkey's buying long would do now.\n\n`interest_tao` is the interest the close settles first, and\n`interest_alpha_sold` is the locked alpha it would sell to pay it.\n`repay_tao` is the borrowed TAO the close puts back into the pool, and\n`repay_alpha_sold` is the locked alpha it would sell for it. No TAO is taken\nfrom the free balance. `collateral_returned_alpha` is the alpha that goes to\nthe holder's stake. `lifted_alpha` is the alpha the close puts back into the\npool.\n\nRaises the chain error that stops the close, such as `NoPosition`, or\n`CloseInsolvent` when the locked alpha does not sell for the borrowed TAO.",
+    "params": {
+      "netuid": "integer",
+      "coldkey_ss58": "string"
+    },
+    "param_docs": {
+      "netuid": "Subnet of the buying long.",
+      "coldkey_ss58": "Coldkey holding the buying long."
+    },
+    "category": "Lending",
+    "docs_url": "/docs/query/quote-close-buy-long",
+    "markdown_url": "/llms.mdx/docs/query/quote-close-buy-long/content.md",
+    "python": "sub.lending.quote_close_buy_long(...)",
+    "hits": [
+      {
+        "kind": "runtime",
+        "container": "LendingRuntimeApi",
+        "name": "quote_close_buy_long",
+        "path": "pallets/lending/src/views.rs",
+        "line": 448,
+        "end_line": 463,
+        "url": "/code/pallets/lending/src/views.rs#L448-L463",
+        "raw_url": "/code/raw/pallets/lending/src/views.rs"
+      }
+    ]
+  },
+  {
     "name": "quote_close_long",
     "summary": "What closing a coldkey's long would do now.",
     "description": "What closing a coldkey's long would do now.\n\n`interest_tao` is the interest the close settles first, and\n`interest_alpha_sold` is the collateral it would sell to pay it. `repay_tao`\nis the borrowed TAO the close takes from the holder's free balance.\n`collateral_returned_alpha` is the collateral that goes back to the holder's\nstake. `lifted_alpha` is the alpha the close puts back into the pool.\n\nRaises the chain error that stops the close, such as `NoPosition`. A close\nof a long is never stopped by its interest.",
@@ -1990,9 +2075,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 338,
-        "end_line": 363,
-        "url": "/code/pallets/lending/src/views.rs#L338-L363",
+        "line": 469,
+        "end_line": 494,
+        "url": "/code/pallets/lending/src/views.rs#L469-L494",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2019,9 +2104,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 395,
-        "end_line": 410,
-        "url": "/code/pallets/lending/src/views.rs#L395-L410",
+        "line": 526,
+        "end_line": 541,
+        "url": "/code/pallets/lending/src/views.rs#L526-L541",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2085,6 +2170,37 @@
     ]
   },
   {
+    "name": "quote_open_buy_long",
+    "summary": "What a buying long that borrows `amount_tao` would do now.",
+    "description": "What a buying long that borrows `amount_tao` would do now.\n\n`bought_alpha` is the alpha the borrowed TAO would buy from the pool, swap\nfee included; the open locks it with the collateral. `lifted_alpha` is the\nalpha the chain takes out of the pool with the TAO. `required_alpha` is what\nthe collateral and the lifted alpha together must reach (the cover): 0 when\nthe cover check is off, None when no collateral covers this amount. The\nbought alpha does not count towards the cover. `min_collateral_alpha` is a\ncollateral that meets the cover now (None when none does). `covered` says\nwhether `collateral_alpha` meets it.\n\nRaises the chain error that stops the open, such as `BuyLongingDisabled`,\n`SubnetNotInEmission`, `BelowMinNotional` or `LongInterestCapExceeded`.",
+    "params": {
+      "netuid": "integer",
+      "amount_tao": "number",
+      "collateral_alpha": "number"
+    },
+    "param_docs": {
+      "netuid": "Subnet to open the buying long on.",
+      "amount_tao": "TAO the pool lends. The open spends it on alpha.",
+      "collateral_alpha": "Alpha the long would lock. Omit to ask for the least collateral."
+    },
+    "category": "Lending",
+    "docs_url": "/docs/query/quote-open-buy-long",
+    "markdown_url": "/llms.mdx/docs/query/quote-open-buy-long/content.md",
+    "python": "sub.lending.quote_open_buy_long(...)",
+    "hits": [
+      {
+        "kind": "runtime",
+        "container": "LendingRuntimeApi",
+        "name": "quote_open_buy_long",
+        "path": "pallets/lending/src/views.rs",
+        "line": 416,
+        "end_line": 444,
+        "url": "/code/pallets/lending/src/views.rs#L416-L444",
+        "raw_url": "/code/raw/pallets/lending/src/views.rs"
+      }
+    ]
+  },
+  {
     "name": "quote_open_long",
     "summary": "What a long that borrows `amount_tao` would do now, and the collateral it needs.",
     "description": "What a long that borrows `amount_tao` would do now, and the collateral it needs.\n\n`lifted_alpha` is the alpha the chain takes out of the pool with the TAO, so\nthat the price does not move. `required_alpha` is what the collateral and the\nlifted alpha together must reach (the cover): 0 when the cover check is off,\nNone when no collateral covers this amount. `min_collateral_alpha` is a\ncollateral that meets the cover now (None when none does). `covered` says\nwhether `collateral_alpha` meets it. The cover moves with the pool, so lock\nmore than the minimum.\n\nRaises the chain error that stops the open, such as `LongingDisabled`,\n`SubnetNotInEmission`, `BelowMinNotional` or `LongInterestCapExceeded`.",
@@ -2108,9 +2224,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 321,
-        "end_line": 332,
-        "url": "/code/pallets/lending/src/views.rs#L321-L332",
+        "line": 394,
+        "end_line": 410,
+        "url": "/code/pallets/lending/src/views.rs#L394-L410",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2137,9 +2253,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 369,
-        "end_line": 391,
-        "url": "/code/pallets/lending/src/views.rs#L369-L391",
+        "line": 500,
+        "end_line": 522,
+        "url": "/code/pallets/lending/src/views.rs#L500-L522",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2166,9 +2282,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_tao_for_alpha",
         "path": "runtime/src/lib.rs",
-        "line": 3050,
-        "end_line": 3078,
-        "url": "/code/runtime/src/lib.rs#L3050-L3078",
+        "line": 3078,
+        "end_line": 3106,
+        "url": "/code/runtime/src/lib.rs#L3078-L3106",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2195,9 +2311,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_alpha_for_tao",
         "path": "runtime/src/lib.rs",
-        "line": 3080,
-        "end_line": 3108,
-        "url": "/code/runtime/src/lib.rs#L3080-L3108",
+        "line": 3108,
+        "end_line": 3136,
+        "url": "/code/runtime/src/lib.rs#L3108-L3136",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2493,9 +2609,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 277,
-        "end_line": 283,
-        "url": "/code/pallets/lending/src/views.rs#L277-L283",
+        "line": 314,
+        "end_line": 320,
+        "url": "/code/pallets/lending/src/views.rs#L314-L320",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]

@@ -14,14 +14,20 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "BuyLongingDisabled": (
         "`open_buy_long` was called while the `Lending.IsBuyLongingEnabled` switch is off. "
-        "Root sets it with `set_is_buy_longing_enabled`. Only new opens stop. Shorts and "
-        "borrows have their own switches. `btcli lending params` shows the switches."
+        "Root sets it with `set_is_buy_longing_enabled`. Only new opens stop: an open "
+        "buying long still closes, pays interest, expires and settles. Shorts and "
+        "borrows have their own switches. `btcli lending params` shows the switches. The "
+        "error also comes in the block in which root turned on the first switch of the "
+        "pallet: the chain has no record of the pool at the start of that block. Retry "
+        "in the next block."
     ),
     "LongingDisabled": (
         "`open_long` was called while the `Lending.IsLongingEnabled` switch is off. Root "
         "sets it with `set_is_longing_enabled`. Only new opens stop: an open long still "
-        "closes, pays interest, expires and settles. Shorts have their own switch. "
-        "`btcli lending params` shows both switches."
+        "closes, pays interest, expires and settles. Shorts and buying longs have their "
+        "own switches. `btcli lending params` shows the switches. The error also comes in "
+        "the block in which root turned on the first switch of the pallet: the chain has "
+        "no record of the pool at the start of that block. Retry in the next block."
     ),
     "DissolutionInProgress": (
         "The subnet is being dissolved (`SubtensorModule.SubnetState` is `PendingDissolution` "
@@ -30,7 +36,8 @@ DESCRIPTIONS: dict[str, str] = {
         "or `LongSettledOnDissolution` event of the position."
     ),
     "SubnetNotInEmission": (
-        "`open_short` or `open_long` targets a subnet the coinbase does not emit to now: it "
+        "`open_short`, `open_long` or `open_buy_long` targets a subnet the coinbase does not "
+        "emit to now: it "
         "does not exist, it has no first emission block, its subtoken is disabled, or its "
         "registrations are closed. Check `FirstEmissionBlockNumber`, `SubtokenEnabled` and "
         "`NetworkRegistrationAllowed` of the subnet. `btcli lending market --netuid N` says "
@@ -38,8 +45,9 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "PositionExists": (
         "The caller already has a position of this side on this subnet. A coldkey holds at "
-        "most one short and one long per subnet. Read `Lending.Positions` (shorts) or "
-        "`Lending.LongPositions` (longs) for the subnet and the coldkey, or list them with "
+        "most one short, one long and one buying long per subnet. Read `Lending.Positions` "
+        "(shorts), `Lending.LongPositions` (longs) or `Lending.BuyLongPositions` (buying "
+        "longs) for the subnet and the coldkey, or list them with "
         "`btcli lending positions`. Close the position before opening another one of the "
         "same side."
     ),
@@ -50,15 +58,17 @@ DESCRIPTIONS: dict[str, str] = {
         "`btcli lending positions`, and close a position first."
     ),
     "NoPosition": (
-        "`close_short`, `close_long` or a close quote names a subnet on which the caller has "
-        "no open position of that side. Read `Lending.Positions` (shorts) or "
-        "`Lending.LongPositions` (longs) for the subnet and the coldkey, or list them with "
+        "`close_short`, `close_long`, `close_buy_long` or a close quote names a subnet on "
+        "which the caller has no open position of that side. Read `Lending.Positions` "
+        "(shorts), `Lending.LongPositions` (longs) or `Lending.BuyLongPositions` (buying "
+        "longs) for the subnet and the coldkey, or list them with "
         "`btcli lending positions`. A position that expired, defaulted or was settled at a "
         "dissolution is already removed."
     ),
     "InvalidAmount": (
         "An amount is zero or too large for the pool: the alpha `q` of `open_short` is zero, "
-        "the `lifted_tao` of `open_long` is zero, or the lift would take all of the pool's "
+        "the `lifted_tao` of `open_long` or `open_buy_long` is zero, or the lift would take "
+        "all of the pool's "
         "TAO or alpha. Pass a value above zero, in rao, and below the pool's reserves."
     ),
     "AlphaSupplyCap": (
@@ -72,7 +82,9 @@ DESCRIPTIONS: dict[str, str] = {
         "costs more than `max_tao_in`, or the pool cannot sell that much alpha at any price. "
         "Call the `quote_open_short` or `quote_close_short` runtime API for the current "
         "amounts and set the bound from them. `btcli lending short open` and `short close` "
-        "set it from the quote and `--rate-tolerance`; retry, or pass a larger tolerance."
+        "set it from the quote and `--rate-tolerance`; retry, or pass a larger tolerance. "
+        "For `open_buy_long`, the buy returns less alpha than `min_alpha_out`; the "
+        "`quote_open_buy_long` runtime API gives the alpha the buy returns now."
     ),
     "BelowMinNotional": (
         "The position is too small. For a short, `q` times the pool's spot price at the "
@@ -90,11 +102,13 @@ DESCRIPTIONS: dict[str, str] = {
         "or wait for other shorts to end."
     ),
     "LongInterestCapExceeded": (
-        "The open would take the lifted TAO of the subnet's open longs "
-        "(`Lending.LongLiftTotal`) past `max_long_share_bps` of the pool's live TAO after "
-        "the lift. The `market` runtime API gives the room left as `long_cap_room`, and "
-        "`btcli lending market --netuid N` shows it. Lift less TAO or wait for other longs "
-        "to end."
+        "The open would take the lifted TAO of the subnet's open longs and buying longs "
+        "(`Lending.LongLiftTotal`) past `max_long_share_bps` of the pool's TAO after the "
+        "lift. The open must be within the cap on the pool as it was at the start of the "
+        "block and on the pool as it is now, so a buy earlier in the same block adds no "
+        "room. The `market` runtime API gives the room left on the pool now as "
+        "`long_cap_room`, and `btcli lending market --netuid N` shows it. Lift less TAO or "
+        "wait for other longs to end."
     ),
     "CoverageNotMet": (
         "The cover of the open is not met. For a short, the collateral plus the sale "
@@ -105,7 +119,10 @@ DESCRIPTIONS: dict[str, str] = {
         "the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that "
         "makes the pool whole if the lifted TAO never comes back and all the subnet's "
         "alpha is sold into the pool, plus the alpha that pays the most interest the long "
-        "can owe; `dump_cover_bps` scales it. The `quote_open_long` runtime API gives the "
+        "can owe; `dump_cover_bps` scales it. The open must meet the cover on the pool as "
+        "it was at the start of the block and on the pool as it is now. A buying long "
+        "needs the same cover; the alpha its buy adds does not count. The "
+        "`quote_open_long` and `quote_open_buy_long` runtime APIs give the "
         "two sides as `lifted_alpha` and `required_alpha`: the open needs "
         "`collateral_alpha + lifted_alpha >= required_alpha`. `btcli lending short open` "
         "locks the least TAO the short quote needs, and `btcli lending borrow open --tao` "
@@ -114,7 +131,8 @@ DESCRIPTIONS: dict[str, str] = {
         "reject the open."
     ),
     "InsufficientStake": (
-        "`open_long` names a hotkey on which the caller has less free alpha stake on this "
+        "`open_long` or `open_buy_long` names a hotkey on which the caller has less free "
+        "alpha stake on this "
         "subnet than `collateral_alpha`. Stake that a conviction lock or a miner collateral "
         "holds does not count. Check the coldkey's stake on the hotkey and the subnet, e.g. "
         "via `btcli stake list`, and name less alpha or stake more first."
@@ -127,7 +145,10 @@ DESCRIPTIONS: dict[str, str] = {
         "includes a safety margin on the rounded-up pool cost. After its expiry it pays "
         "the highest rate, and the chain tries the full close again at each interest charge, "
         "until the close can be paid or the short defaults. Collateral is fixed at the open "
-        "and cannot be added. A long never fails with this error."
+        "and cannot be added. A buying long fails with this error at its close when all "
+        "its locked alpha would sell for less than the TAO it borrowed, or when the pool "
+        "takes only a part of that sale: the buying long stays open until the price rises "
+        "enough or it defaults. A borrow (`close_long`) never fails with this error."
     ),
     "BuyBackUnderfilled": (
         "The short's buy-back paid the rounded-up pool cost plus its safety margin, and "

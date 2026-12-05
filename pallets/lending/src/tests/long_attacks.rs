@@ -9,14 +9,17 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::assert_ok;
+use frame_support::{
+    assert_noop, assert_ok,
+    storage::{TransactionOutcome, with_transaction},
+};
 use sp_core::U256;
 use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Event, HolderPositions, LongParamsStore, TotalPositions, math::within_share,
-    params::LongParams,
+    DebtIndexes, Due, Error, Event, HolderPositions, LongParamsStore, TotalPositions,
+    math::within_share, params::LongParams,
 };
 
 /// Sells `alpha` of the stake of `who` on the tests' hotkey into the pool, with the normal
@@ -89,6 +92,81 @@ fn team_longs_dumps_and_defaults() -> u64 {
         assert_invariants();
     });
     gain
+}
+
+/// The largest lift an open of a long by the team would be let through with now, by the
+/// open itself, run and rolled back.
+fn largest_open(netuid: NetUid, collateral: u64) -> u64 {
+    let opens = |lift: u64| {
+        with_transaction(|| {
+            TransactionOutcome::Rollback(open_long(alice(), netuid, lift, collateral))
+        })
+        .is_ok()
+    };
+    let mut low = crate::LendingParamsStore::<Test>::get().min_notional;
+    assert!(opens(low));
+    let mut high = pool_tao(netuid) / 2;
+    assert!(!opens(high));
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if opens(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// The TAO the team ends with over what it started with, when it dumps its other alpha
+/// first and opens the largest long it can in the same block, never repays, and sells the
+/// collateral the default gives back. The dump comes before the open: the pool of the
+/// start of the block is the pool before the dump.
+fn team_dumps_longs_in_the_same_block_and_defaults() -> u64 {
+    let mut gain = 0;
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        uncap_longs();
+        let start = balance(&alice());
+        // What the pool of the start of the block alone would let the collateral lift.
+        let on_the_start_pool = largest_lift(netuid, TEAM_COLLATERAL);
+        sell(alice(), netuid, TEAM_OTHER_ALPHA);
+        let dumped = balance(&alice());
+        // The open must pass on the live pool too. On the dumped pool the same lift is a
+        // larger share, so the collateral covers less of it.
+        assert_noop!(
+            open_long(alice(), netuid, on_the_start_pool, TEAM_COLLATERAL),
+            Error::<Test>::CoverageNotMet
+        );
+        let lift = largest_open(netuid, TEAM_COLLATERAL);
+        assert!(lift < on_the_start_pool && lift > on_the_start_pool / 2);
+        assert_ok!(open_long(alice(), netuid, lift, TEAM_COLLATERAL));
+        assert_eq!(balance(&alice()), dumped + lift);
+        System::reset_events();
+        run_lending_to(60_000);
+        assert!(long(alice(), netuid).is_none());
+        let refunded = stake(alice(), netuid);
+        if refunded > 0 {
+            sell(alice(), netuid, refunded);
+        }
+        gain = balance(&alice()) - start;
+        assert_invariants();
+    });
+    gain
+}
+
+// The dump cover is sized for a dump after the open. A dump before the open, in the same
+// block, leaves the pool of the start of the block as it was: on that pool alone the team
+// would lift as much as with no dump, out of a pool that holds less TAO. The open must
+// pass on the live pool too, so the team does not beat the plain sale.
+#[test]
+fn a_team_that_dumps_and_then_opens_in_the_same_block_does_not_beat_selling_the_collateral() {
+    let sold = team_sells();
+    let dumped_first = team_dumps_longs_in_the_same_block_and_defaults();
+    assert!(
+        dumped_first < sold,
+        "the long after a dump paid {dumped_first}, the plain sale {sold}"
+    );
 }
 
 #[test]

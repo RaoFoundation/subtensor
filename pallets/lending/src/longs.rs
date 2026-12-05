@@ -11,8 +11,15 @@
 //! alpha together must be at least the alpha that makes the pool whole if the lifted TAO
 //! never comes back and all the alpha the subnet has at the open is sold into the pool,
 //! plus the alpha that pays the most interest the long can owe on that pool. The check
-//! reads no price and no sale value, so a pump before the open and a split of the long
-//! gain nothing.
+//! reads no price and no sale value, so a split of the long gains nothing.
+//!
+//! The lift cap and the cover of an open are checked twice ([`Pallet::checked_lift`]): on
+//! the pool of the start of the block (`pool`) and on the live pool. An open must pass
+//! both. A buy earlier in the same block makes the live pool larger, and a larger pool
+//! asks for less: the pool of the start of the block then holds the open to what it would
+//! have needed with no such buy. A sale earlier in the same block makes the live pool
+//! smaller, and the live pool then holds the open to more. The lift itself is taken from
+//! the live pool, in its own ratio.
 //!
 //! The collateral is valued by what the pool would pay for it only after the open:
 //! `sale(A)`, the swap's own simulation of a sale with no swap fee, after price impact
@@ -61,6 +68,7 @@ use crate::{
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
     math::{RateSums, dump_cover_alpha, interest_at_cap, lifted_alpha, value_floor, within_share},
     params::{LendingParams, LongParams},
+    pool::Pool,
     types::{LongAccrual, LongPosition, Side},
 };
 
@@ -86,10 +94,11 @@ pub const MAX_PROBES_PER_SEARCH: u32 = MAX_ESTIMATE_PROBES + MAX_BISECT_PROBES;
 /// keeps all of it.
 pub const MAX_EXPIRY_PROBES: u32 = 2 * MAX_PROBES_PER_SEARCH;
 
-/// What an open of a long would do: the amounts its checks read.
+/// What an open of a long would do on one reading of the pool: the amounts its checks
+/// read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Lift {
-    /// The alpha lifted with `L`: `floor(L * R / T)`.
+    /// The alpha lifted with `L` on that pool: `floor(L * R / T)`.
     pub lifted_alpha: u64,
     /// The alpha the collateral and the lifted alpha together must reach
     /// ([`Pallet::dump_cover`]). Zero when the cover check is off. `None` if no amount of
@@ -272,19 +281,20 @@ impl<T: Config> Pallet<T> {
         dump.checked_add(headroom)
     }
 
-    /// Checks 5 to 7 of an open of a long, and the amount check 8 reads: the size, what the
-    /// lift leaves in the pool, the minimum size and the lift cap, in that order, and then
-    /// the dump cover of the lift. Reads only: nothing is lifted here.
-    pub(crate) fn check_lift(
+    /// Checks 5 to 7 of an open of a long on the reading `pool` of the subnet's pool, and
+    /// the amount check 8 reads: the size, what the lift leaves in the pool, the minimum
+    /// size and the lift cap, in that order, and then the dump cover of the lift. Reads
+    /// only: nothing is lifted here.
+    pub(crate) fn check_lift_on(
         netuid: NetUid,
         lifted_tao: u64,
         collateral: u64,
+        pool: &Pool,
     ) -> Result<Lift, DispatchError> {
         let long = LongParamsStore::<T>::get();
         let lending = LendingParamsStore::<T>::get();
         ensure!(lifted_tao > 0, Error::<T>::InvalidAmount);
-        let pool_tao = SubnetTAO::<T>::get(netuid).to_u64();
-        let pool_alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
+        let (pool_tao, pool_alpha) = (pool.tao, pool.alpha);
         let lifted_alpha =
             lifted_alpha(lifted_tao, pool_tao, pool_alpha).ok_or(Error::<T>::InvalidAmount)?;
         ensure!(
@@ -312,6 +322,26 @@ impl<T: Config> Pallet<T> {
             lifted_alpha,
             required_alpha: Self::dump_cover(netuid, &pool, collateral, &long, &lending),
         })
+    }
+
+    /// Checks 5 to 8 of an open of a long or of a buying long: the size, the minimum size,
+    /// the lift cap and the cover, on the pool `start` of the start of the block and on the
+    /// live pool. The open must pass on both: a trade earlier in the same block cannot
+    /// make the cap or the cover easier than either pool makes it. Returns the alpha the
+    /// lift takes out of the live pool. Reads only.
+    pub(crate) fn checked_lift(
+        netuid: NetUid,
+        lifted_tao: u64,
+        collateral: u64,
+        start: &Pool,
+    ) -> Result<u64, DispatchError> {
+        let at_start = Self::check_lift_on(netuid, lifted_tao, collateral, start)?;
+        let live = Self::check_lift_on(netuid, lifted_tao, collateral, &Self::live_pool(netuid))?;
+        ensure!(
+            at_start.is_covered_by(collateral) && live.is_covered_by(collateral),
+            Error::<T>::CoverageNotMet
+        );
+        Ok(live.lifted_alpha)
     }
 
     /// Takes `lifted` out of the lift total of `netuid`.
@@ -585,8 +615,10 @@ impl<T: Config> Pallet<T> {
                 < T::MaxPositionsPerHolder::get() as usize,
             Error::<T>::TooManyPositions
         );
-        let lift = Self::check_lift(netuid, lifted_tao, collateral)?;
-        ensure!(lift.is_covered_by(collateral), Error::<T>::CoverageNotMet);
+        // The pool of the start of this block. There is none in the block in which the
+        // first switch was turned on: longs open from the next block.
+        let start = Self::block_start_pool(netuid).ok_or(Error::<T>::LongingDisabled)?;
+        let lifted_alpha = Self::checked_lift(netuid, lifted_tao, collateral, &start)?;
         ensure!(
             pallet_subtensor::Pallet::<T>::get_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey, who, netuid
@@ -610,14 +642,14 @@ impl<T: Config> Pallet<T> {
             netuid,
             who,
             TaoBalance::from(lifted_tao),
-            AlphaBalance::from(lift.lifted_alpha),
+            AlphaBalance::from(lifted_alpha),
         )?;
 
         let charge_at = Self::grid_block(now, now, lending.charge_interval_blocks);
         let seen = Self::open_debt_index(netuid, now, &lending).rates;
         let pos = LongOf::<T> {
             lifted_tao,
-            lifted_alpha: lift.lifted_alpha,
+            lifted_alpha,
             collateral,
             hotkey: hotkey.clone(),
             opened_at: now,
@@ -642,7 +674,7 @@ impl<T: Config> Pallet<T> {
             who: who.clone(),
             netuid,
             lifted_tao,
-            lifted_alpha: lift.lifted_alpha,
+            lifted_alpha,
             collateral,
         });
         Ok(())

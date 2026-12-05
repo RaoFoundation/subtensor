@@ -1,5 +1,7 @@
-//! A buying long: the holder locks alpha, the pool lifts TAO, and the same call spends
-//! that TAO on alpha that stays locked.
+//! A buying long (`SPEC-longs.md` section 20): the holder locks alpha, the pool lifts TAO,
+//! and the same call spends that TAO on alpha that stays locked. It has its own switch, and
+//! it shares the lift cap, the cover, the interest, the duration and the dissolution with
+//! the borrow.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -8,11 +10,36 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::assert_ok;
-use sp_runtime::DispatchError;
+use frame_support::{
+    assert_noop, assert_ok,
+    storage::{TransactionOutcome, with_transaction},
+};
+use pallet_subtensor::{SubnetAlphaIn, SubnetAlphaOut, SubnetTAO};
+use pallet_subtensor_swap::SwapBalancer;
+use sp_core::U256;
+use sp_runtime::{DispatchError, Perquintill};
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
-use crate::{BuyLongPositions, Error, Event};
+use crate::{
+    BuyLongPositions, Error, Event, IsBuyLongingEnabled, IsLongingEnabled, LongParamsStore,
+    params::LongParams,
+    views::{BuyLongCloseQuote, BuyLongOpenQuote},
+};
+
+fn close(who: U256, netuid: NetUid) -> frame_support::dispatch::DispatchResult {
+    Lending::close_buy_long(RuntimeOrigin::signed(who), netuid)
+}
+
+fn set_long_duration(blocks: u32) {
+    assert_ok!(Lending::set_long_params(
+        RuntimeOrigin::root(),
+        LongParams {
+            max_long_duration_blocks: blocks,
+            ..LongParamsStore::<Test>::get()
+        }
+    ));
+}
 
 #[test]
 fn a_buying_long_locks_the_bought_alpha_and_pays_the_holder_no_tao() {
@@ -20,55 +47,567 @@ fn a_buying_long_locks_the_bought_alpha_and_pays_the_holder_no_tao() {
         let netuid = long_subnet();
         let held = balance(&alice());
         let staked = stake(alice(), netuid);
-        assert_eq!(
-            Lending::open_buy_long(
-                RuntimeOrigin::signed(alice()),
-                netuid,
-                LIFT,
-                LONG_COLLATERAL,
-                long_hotkey(),
-                0
-            ),
-            Err(DispatchError::from(Error::<Test>::BuyLongingDisabled))
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::BuyLongingDisabled
         );
         assert_ok!(Lending::set_is_buy_longing_enabled(
             RuntimeOrigin::root(),
             true
         ));
+        let pool = (pool_tao(netuid), pool_alpha(netuid));
+        let issued = alpha_issuance(netuid);
+        let quote = Lending::quote_open_buy_long(netuid, LIFT, LONG_COLLATERAL).unwrap();
+        // The cover is the cover of a borrow of the same lift.
+        let required = required_alpha(netuid, LIFT, LONG_COLLATERAL);
         System::reset_events();
-        assert_ok!(Lending::open_buy_long(
-            RuntimeOrigin::signed(alice()),
-            netuid,
-            LIFT,
-            LONG_COLLATERAL,
-            long_hotkey(),
-            0
-        ));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
         // The holder does not receive the lifted TAO.
         assert_eq!(balance(&alice()), held);
-        let pos = BuyLongPositions::<Test>::get(netuid, alice()).unwrap();
-        assert!(pos.collateral > LONG_COLLATERAL);
+        let pos = buy_long(alice(), netuid).unwrap();
         assert_eq!(pos.lifted_tao, LIFT);
         let Event::BuyLongOpened {
             alpha_bought,
             collateral_locked,
+            lifted_alpha,
             ..
         } = last_event()
         else {
             panic!("the buying long opened");
         };
+        // The quote is the open.
+        assert_eq!(
+            quote,
+            BuyLongOpenQuote {
+                lifted_alpha,
+                required_alpha: required,
+                alpha_bought,
+            }
+        );
+        // The lift takes alpha in the pool's own ratio: 100 TAO of 50,000 is 1,000 alpha of
+        // 500,000. The buy returns a little less than that: it pays the price impact and
+        // the swap fee.
+        assert_eq!(lifted_alpha, 1_000 * RAO);
+        assert!(alpha_bought > 990 * RAO && alpha_bought < 1_000 * RAO);
         assert_eq!(collateral_locked, LONG_COLLATERAL + alpha_bought);
-        assert!(alpha_bought > 0);
+        assert_eq!(pos.collateral, collateral_locked);
+        assert_eq!(pos.lifted_alpha, lifted_alpha);
         assert_eq!(stake(alice(), netuid), staked - LONG_COLLATERAL);
-
-        System::reset_events();
-        assert_ok!(Lending::close_buy_long(
-            RuntimeOrigin::signed(alice()),
-            netuid
-        ));
-        assert!(BuyLongPositions::<Test>::get(netuid, alice()).is_none());
-        assert_eq!(balance(&alice()), held);
-        assert!(stake(alice(), netuid) > staked - LONG_COLLATERAL);
+        // The lifted TAO is back in the pool, less the swap fee of the buy. The pool holds
+        // less alpha: the lifted alpha and the bought alpha are on the position's books.
+        assert!(pool_tao(netuid) <= pool.0 && pool_tao(netuid) > pool.0 - LIFT / 100);
+        assert_eq!(pool_alpha(netuid), pool.1 - lifted_alpha - alpha_bought);
+        // No alpha is minted or burned.
+        assert_eq!(alpha_issuance(netuid), issued);
+        assert_eq!(lift_total(netuid), LIFT);
+        assert_eq!(collateral_total(netuid), collateral_locked);
         assert_invariants();
+
+        // A close in the same block sells locked alpha for the lifted TAO and returns the
+        // rest. The holder pays the price impact of the round trip, in alpha.
+        let quote = Lending::quote_close_buy_long(&alice(), netuid).unwrap();
+        System::reset_events();
+        assert_ok!(close(alice(), netuid));
+        let Event::BuyLongClosed {
+            lifted_tao,
+            alpha_sold,
+            collateral_returned,
+            interest_burned,
+            ..
+        } = last_event()
+        else {
+            panic!("the buying long closed");
+        };
+        assert_eq!(
+            quote,
+            BuyLongCloseQuote {
+                interest_burned,
+                interest_alpha_sold: 0,
+                lifted_tao,
+                alpha_sold,
+                lifted_alpha,
+                collateral_returned,
+            }
+        );
+        assert_eq!((lifted_tao, interest_burned), (LIFT, 0));
+        assert_eq!(collateral_returned, collateral_locked - alpha_sold);
+        assert!(alpha_sold > alpha_bought);
+        assert!(buy_long(alice(), netuid).is_none());
+        assert_eq!(balance(&alice()), held);
+        assert_eq!(
+            stake(alice(), netuid),
+            staked - LONG_COLLATERAL + collateral_returned
+        );
+        assert!(stake(alice(), netuid) < staked);
+        // The pool has its alpha back, and the alpha the round trip cost the holder.
+        assert_eq!(pool_alpha(netuid), pool.1 + alpha_sold - alpha_bought);
+        assert_eq!((lift_total(netuid), collateral_total(netuid)), (0, 0));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_buying_long_has_its_own_switch() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        for who in [alice(), bob()] {
+            give_stake(who, long_hotkey(), netuid, START_STAKE);
+        }
+        assert!(!IsLongingEnabled::<Test>::get() && !IsBuyLongingEnabled::<Test>::get());
+        // Shorting is on, so the chain has the pool of this block. Both kinds of long are
+        // off.
+        assert_noop!(
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::LongingDisabled
+        );
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::BuyLongingDisabled
+        );
+        // The switch of the borrow does not open a buying long.
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::BuyLongingDisabled
+        );
+        assert_noop!(
+            Lending::quote_open_buy_long(netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::BuyLongingDisabled
+        );
+        // The switch of the buying long does not open a borrow.
+        assert_ok!(Lending::set_is_longing_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert_eq!(
+            last_event(),
+            Event::IsBuyLongingEnabledSet { enabled: true }
+        );
+        assert_noop!(
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::LongingDisabled
+        );
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        // The switch is root-only, and it stops new opens only: the open one still closes.
+        assert_noop!(
+            Lending::set_is_buy_longing_enabled(RuntimeOrigin::signed(alice()), false),
+            DispatchError::BadOrigin
+        );
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert_noop!(
+            open_buy_long(bob(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::BuyLongingDisabled
+        );
+        assert_ok!(close(alice(), netuid));
+        let view = Lending::long_params_view();
+        assert!(!view.is_longing_enabled && !view.is_buy_longing_enabled);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_checks_of_an_open_are_those_of_a_borrow_and_the_bought_alpha_covers_nothing() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        // Size, minimum size and the emission set.
+        assert_noop!(
+            open_buy_long(alice(), netuid, 0, LONG_COLLATERAL),
+            Error::<Test>::InvalidAmount
+        );
+        assert_noop!(
+            open_buy_long(alice(), netuid, 10 * RAO - 1, LONG_COLLATERAL),
+            Error::<Test>::BelowMinNotional
+        );
+        // The cover: the least collateral a borrow of the same lift needs, to the rao. The
+        // alpha the buy adds, about 1,000 alpha here, does not count towards it.
+        let least = least_collateral_for(netuid, LIFT);
+        assert!(least > 5_000 * RAO);
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, least - 1),
+            Error::<Test>::CoverageNotMet
+        );
+        assert_noop!(
+            open_long(alice(), netuid, LIFT, least - 1),
+            Error::<Test>::CoverageNotMet
+        );
+        // Stake the holder does not have.
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, START_STAKE + 1),
+            Error::<Test>::InsufficientStake
+        );
+        // The bound on the buy: one rao more than the buy returns is refused.
+        let bought = Lending::quote_open_buy_long(netuid, LIFT, least)
+            .unwrap()
+            .alpha_bought;
+        assert_noop!(
+            Lending::open_buy_long(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                LIFT,
+                least,
+                long_hotkey(),
+                bought + 1
+            ),
+            Error::<Test>::SlippageExceeded
+        );
+        assert_ok!(Lending::open_buy_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            least,
+            long_hotkey(),
+            bought
+        ));
+        assert_eq!(
+            buy_long(alice(), netuid).unwrap().collateral,
+            least + bought
+        );
+        // One buying long per coldkey per subnet. A borrow and a short next to it are
+        // their own positions.
+        begin_block_on(netuid);
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::PositionExists
+        );
+        assert_ok!(open_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        open_standard(alice(), netuid);
+        assert_eq!(crate::HolderPositions::<Test>::get(alice()).len(), 3);
+        assert_eq!(Lending::buy_longs_of(&alice()).len(), 1);
+        assert_eq!(Lending::longs_of(&alice()).len(), 1);
+        assert_eq!(Lending::positions_of(&alice()).len(), 1);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn borrows_and_buying_longs_share_the_lift_cap() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        // The cap is 1% of the pool TAO the lift leaves: about 495 TAO on 50,000.
+        let room = Lending::market_view(netuid).unwrap().long_cap_room;
+        assert!(room > 494 * RAO && room < 496 * RAO);
+        assert_ok!(open_long(alice(), netuid, 300 * RAO, 50_000 * RAO));
+        begin_block_on(netuid);
+        // A buying long of 200 TAO would take the sum past the cap; one of 190 fits.
+        assert_noop!(
+            open_buy_long(bob(), netuid, 200 * RAO, 50_000 * RAO),
+            Error::<Test>::LongInterestCapExceeded
+        );
+        assert_ok!(open_buy_long(bob(), netuid, 190 * RAO, 50_000 * RAO));
+        assert_eq!(lift_total(netuid), 490 * RAO);
+        begin_block_on(netuid);
+        assert_noop!(
+            open_long(carol(), netuid, 10 * RAO, 50_000 * RAO),
+            Error::<Test>::LongInterestCapExceeded
+        );
+        // A close of either frees its part.
+        assert_ok!(close(bob(), netuid));
+        begin_block_on(netuid);
+        assert_ok!(open_long(carol(), netuid, 10 * RAO, 50_000 * RAO));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_buying_long_pays_interest_by_sales_of_its_locked_alpha() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let opened = buy_long(alice(), netuid).unwrap();
+        let held = balance(&alice());
+        let issued = tao_issuance();
+        System::reset_events();
+        // The first scheduled charge: 1,800 blocks at the base rate of 20% a year.
+        run_lending_to(1_801);
+        let due = interest_at(LIFT, 2_000, 1_800);
+        let charges = long_charges();
+        assert_eq!(charges.len(), 1);
+        let (who, burned, alpha_sold, rate_bps) = charges[0];
+        assert_eq!((who, rate_bps), (alice(), 2_000));
+        assert!(burned >= due && burned <= due + 2);
+        assert!(alpha_sold > 0);
+        let pos = buy_long(alice(), netuid).unwrap();
+        assert_eq!(pos.collateral, opened.collateral - alpha_sold);
+        assert_eq!(collateral_total(netuid), pos.collateral);
+        assert_eq!(pos.charge_at, 3_601);
+        // The TAO the sale paid is burned, and nothing is taken from the holder.
+        assert_eq!(tao_issuance(), issued - burned);
+        assert_eq!(balance(&alice()), held);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_close_returns_more_alpha_after_a_rise_and_is_refused_under_water() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        uncover_longs();
+        // A thin position: 100 TAO of buying against 200 alpha of the holder's own.
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, 200 * RAO));
+        let opened = buy_long(alice(), netuid).unwrap();
+        let bought = opened.collateral - 200 * RAO;
+        let staked = stake(alice(), netuid);
+        let held = balance(&alice());
+
+        // The price falls to a tenth. All the locked alpha sells for less than the lifted
+        // TAO: the close is refused, the position stays, and nothing is taken from the
+        // holder.
+        let alpha = pool_alpha(netuid);
+        set_spot(netuid, 0.01);
+        assert!(sale(netuid, opened.collateral) < LIFT);
+        assert_noop!(close(alice(), netuid), Error::<Test>::CloseInsolvent);
+        assert_noop!(
+            Lending::quote_close_buy_long(&alice(), netuid),
+            Error::<Test>::CloseInsolvent
+        );
+        assert_eq!(buy_long(alice(), netuid), Some(opened.clone()));
+        assert_eq!(balance(&alice()), held);
+
+        // The price doubles from the open. The lifted TAO now costs about half of the
+        // alpha it bought: the holder gets back its own alpha and about half of the bought.
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 2));
+        begin_block_on(netuid);
+        System::reset_events();
+        assert_ok!(close(alice(), netuid));
+        let Event::BuyLongClosed {
+            alpha_sold,
+            collateral_returned,
+            ..
+        } = last_event()
+        else {
+            panic!("the buying long closed");
+        };
+        assert!(alpha_sold < bought * 6 / 10 && alpha_sold > bought * 4 / 10);
+        assert_eq!(collateral_returned, opened.collateral - alpha_sold);
+        assert_eq!(stake(alice(), netuid), staked + collateral_returned);
+        assert!(collateral_returned > 200 * RAO + bought * 4 / 10);
+        assert_eq!(balance(&alice()), held);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn an_expired_buying_long_defaults_and_nothing_is_taken_from_the_holder() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        set_long_duration(7_200);
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let staked = stake(alice(), netuid);
+        let held = balance(&alice());
+        let pool_a = pool_alpha(netuid);
+        System::reset_events();
+        run_lending_to(7_201);
+        assert!(buy_long(alice(), netuid).is_none());
+        let expired = lending_events()
+            .into_iter()
+            .find_map(|event| match event {
+                Event::BuyLongExpired {
+                    who,
+                    lifted_tao,
+                    lifted_alpha,
+                    alpha_kept,
+                    alpha_refunded,
+                    ..
+                } => Some((who, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded)),
+                _ => None,
+            })
+            .expect("the buying long expired");
+        let (who, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded) = expired;
+        assert_eq!((who, lifted_tao), (alice(), LIFT));
+        // The pool keeps the alpha whose sale would pay the lifted TAO, about what the TAO
+        // bought, and the rest goes back to the stake.
+        assert!(alpha_kept > 900 * RAO && alpha_kept < 1_100 * RAO);
+        assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
+        assert!(alpha_refunded > LONG_COLLATERAL - 200 * RAO);
+        let sold_for_interest: u64 = long_charges().iter().map(|charge| charge.2).sum();
+        assert_eq!(
+            pool_alpha(netuid),
+            pool_a + sold_for_interest + lifted_alpha + alpha_kept
+        );
+        // The holder never received the lifted TAO, and none is asked of it.
+        assert_eq!(balance(&alice()), held);
+        assert_eq!((lift_total(netuid), collateral_total(netuid)), (0, 0));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_charge_that_uses_up_the_locked_alpha_defaults_the_buying_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        // Interest has eaten nearly all of the locked alpha: the test writes the books.
+        BuyLongPositions::<Test>::mutate(netuid, alice(), |pos| {
+            let pos = pos.as_mut().unwrap();
+            crate::LongCollateralTotal::<Test>::mutate(netuid, |total| {
+                *total = *total - pos.collateral + 1_000;
+            });
+            pos.collateral = 1_000;
+        });
+        System::reset_events();
+        run_lending_to(1_801);
+        assert!(buy_long(alice(), netuid).is_none());
+        assert!(lending_events().iter().any(|event| matches!(
+            event,
+            Event::BuyLongDefaulted {
+                alpha_kept: 0,
+                alpha_refunded: 0,
+                ..
+            }
+        )));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_dissolution_settles_a_buying_long_on_the_share_of_its_locked_alpha() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let pos = buy_long(alice(), netuid).unwrap();
+        let held = balance(&alice());
+        let events = dissolve_to_completion(netuid);
+        let settled: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::LongSettledOnDissolution {
+                    who, paid, refund, ..
+                } => Some((*who, *paid, *refund)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(settled.len(), 1);
+        let (who, paid, refund) = settled[0];
+        assert_eq!(who, alice());
+        // The lifted TAO is deducted from the share, and the holder is paid the rest.
+        assert_eq!(paid, LIFT);
+        assert!(refund > 0);
+        // The cleanup also pays the holder for the stake it still has.
+        assert!(balance(&alice()) >= held + refund);
+        assert!(pos.collateral > LONG_COLLATERAL);
+        assert!(buy_long(alice(), netuid).is_none());
+        assert!(!has_lending_records(netuid));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_coldkey_swap_moves_a_buying_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        let pos = buy_long(alice(), netuid).unwrap();
+        let new = U256::from(9_001);
+        assert_ok!(Lending::rekey_positions(&alice(), &new));
+        assert!(buy_long(alice(), netuid).is_none());
+        assert_eq!(buy_long(new, netuid), Some(pos));
+        assert_eq!(Lending::buy_longs_of(&new).len(), 1);
+        assert_invariants();
+    });
+}
+
+fn xorshift(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn log_uniform(state: &mut u64, lo: u64, hi: u64) -> u64 {
+    if lo >= hi {
+        return lo;
+    }
+    let t = (xorshift(state) % 10_000) as f64 / 10_000.0;
+    let value = ((lo as f64).ln() + t * ((hi as f64).ln() - (lo as f64).ln())).exp();
+    (value as u64).clamp(lo, hi)
+}
+
+// The close of a buying long sells the alpha the pool formula gives for the lifted TAO,
+// rounded up, in one sale with no margin. This search measures how far that sale can come
+// up short of the lifted TAO although the locked alpha is worth more. A close that refused
+// every such sale would refuse closes for a rounding miss, so the close counts the sale
+// as paid when the pool takes all of it. The miss is at most a few rao.
+#[test]
+fn the_sale_of_a_close_misses_the_lifted_tao_by_rounding_only() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(u64::MAX / 2));
+        let mut rng = 0x0BAD_5EED_1234_5678_u64;
+        let mut cases: Vec<(u64, u64, u64, u64)> = Vec::new();
+        for weight in [1, 50, 99] {
+            for lift in [RAO / 10, 10 * RAO, 400 * RAO] {
+                cases.push((50_000 * RAO, RAO, lift, weight));
+                cases.push((50_000 * RAO, 500_000 * RAO, lift, weight));
+                cases.push((1_000 * RAO, 1_000_000_000 * RAO, lift, weight));
+            }
+        }
+        for _ in 0..2_000 {
+            let weight = [1, 10, 50, 90, 99][(xorshift(&mut rng) % 5) as usize];
+            let tao = log_uniform(&mut rng, 100 * RAO, 1_000_000 * RAO);
+            let price = log_uniform(&mut rng, 1, 50_000 * RAO);
+            let alpha = (u128::from(tao) * u128::from(RAO) / u128::from(price)).max(2);
+            if alpha > u128::from(u64::MAX / 4) {
+                continue;
+            }
+            // A lift between the smallest size and a twentieth of the pool.
+            let lift = log_uniform(&mut rng, RAO / 10, tao / 20);
+            cases.push((tao, alpha as u64, lift, weight));
+        }
+
+        let (mut checked, mut misses, mut worst) = (0u32, 0u32, 0u64);
+        let mut worst_case = String::new();
+        for (tao, alpha, lift, weight) in cases {
+            SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao));
+            SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha));
+            let mut balancer = SwapBalancer::<Test>::get(netuid);
+            balancer
+                .set_quote_weight(Perquintill::from_percent(weight))
+                .unwrap();
+            SwapBalancer::<Test>::insert(netuid, balancer);
+            // Locked alpha worth well above the lifted TAO.
+            let locked = alpha;
+            let worth = sale(netuid, locked);
+            if worth < lift {
+                continue;
+            }
+            let sold = Lending::alpha_to_raise(netuid, locked, worth, lift);
+            let sale = with_transaction(|| {
+                let sale = SubtensorModule::lending_sell(netuid, AlphaBalance::from(sold));
+                TransactionOutcome::Rollback(
+                    sale.map(|(taken, paid)| (taken.to_u64(), paid.to_u64())),
+                )
+            });
+            let Ok((taken, paid)) = sale else { continue };
+            // The pool takes the whole sale: the close does not refuse it.
+            assert_eq!(taken, sold, "tao {tao} alpha {alpha} lift {lift} weight {weight}%");
+            checked += 1;
+            if paid < lift {
+                misses += 1;
+                if lift - paid > worst {
+                    worst = lift - paid;
+                    worst_case = format!(
+                        "tao {tao} alpha {alpha} lift {lift} weight {weight}% sold {sold} paid {paid}"
+                    );
+                }
+            }
+        }
+        eprintln!(
+            "close sale: {checked} sales, {misses} short of the lifted TAO, worst {worst} rao ({worst_case})"
+        );
+        assert!(checked > 1_000, "the search priced only {checked} sales");
+        // A miss is the rounding of the formula: a few rao, never a part of the debt.
+        assert!(
+            worst <= 10,
+            "a close sale came up short by {worst} rao: {worst_case}"
+        );
     });
 }

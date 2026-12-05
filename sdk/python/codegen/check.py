@@ -74,15 +74,6 @@ COVERED_PALLETS = (
 )
 
 RAW_ONLY: dict[str, set[str]] = {
-    # The buying long is on chain, behind its own switch, off by default.
-    # btcli does not wrap it yet: the command has to quote the alpha the buy
-    # returns before it asks for a signature, and that quote is not on the
-    # runtime API. Until then the calls stay reachable through substrate.compose.
-    "Lending": {
-        "open_buy_long",
-        "close_buy_long",
-        "set_is_buy_longing_enabled",
-    },
     # Ordinary funding and migration intents insert registration automatically
     # when they have the recipient descriptor. Expose standalone sponsorship
     # through the raw call surface, not a second wallet-creation workflow.

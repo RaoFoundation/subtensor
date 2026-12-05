@@ -102,6 +102,7 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
     },
     ("LendingRuntimeApi", "long_params"): {
         "is_longing_enabled": True,
+        "is_buy_longing_enabled": True,
         "long": {
             "dump_cover_bps": 10_000,
             "max_long_share_bps": 100,
@@ -149,6 +150,21 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
             "lifted_tao": 10**9,
             "lifted_alpha": 10**9,
             "collateral_returned": 10**9,
+        }
+    },
+    # A buying long of 1 TAO takes 1 alpha out of the pool, needs 0.5 alpha of
+    # collateral and buys 0.9 alpha; its close sells 1.1 alpha for the 1 TAO.
+    ("LendingRuntimeApi", "quote_open_buy_long"): {
+        "Ok": {"lifted_alpha": 10**9, "required_alpha": 15 * 10**8, "alpha_bought": 9 * 10**8}
+    },
+    ("LendingRuntimeApi", "quote_close_buy_long"): {
+        "Ok": {
+            "interest_burned": 0,
+            "interest_alpha_sold": 0,
+            "lifted_tao": 10**9,
+            "alpha_sold": 11 * 10**8,
+            "lifted_alpha": 10**9,
+            "collateral_returned": 3 * 10**8,
         }
     },
 }

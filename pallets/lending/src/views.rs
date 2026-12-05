@@ -20,9 +20,9 @@ use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::{NetUid, Token};
 
 use crate::{
-    Config, Error, HolderPositions, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions, ResidualAlpha,
-    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    BuyLongPositions, Config, Error, HolderPositions, IsBuyLongingEnabled, IsLongingEnabled,
+    IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
+    Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     math::{BPS, Price},
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
     positions::CloseBy,
@@ -43,13 +43,15 @@ pub struct ParamsView {
     pub budgets: WorkBudgets,
 }
 
-/// The longing switch and the long parameters.
-#[freeze_struct("8d2fa903ea327efc")]
+/// The switches of the two kinds of long and the long parameters.
+#[freeze_struct("290f15f1f53523d0")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct LongParamsView {
     /// Whether longs may open.
     pub is_longing_enabled: bool,
-    /// The live long parameters.
+    /// Whether buying longs may open.
+    pub is_buy_longing_enabled: bool,
+    /// The live long parameters. Longs and buying longs share them.
     pub long: LongParams,
 }
 
@@ -156,6 +158,40 @@ pub struct LongCloseQuote {
     pub collateral_returned: u64,
 }
 
+/// What `open_buy_long(netuid, lifted_tao, collateral_alpha, ..)` would do now.
+#[freeze_struct("8913fda55236315f")]
+#[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
+pub struct BuyLongOpenQuote {
+    /// The alpha the lift would take out of the pool with the TAO, in rao.
+    pub lifted_alpha: u64,
+    /// The alpha the collateral and the lifted alpha together must reach, in rao, as in
+    /// [`LongOpenQuote`]. The alpha the buy adds does not count towards it. Zero when the
+    /// cover check is off; `u64::MAX` if no amount of alpha covers this lift.
+    pub required_alpha: u64,
+    /// The alpha the lifted TAO would buy from the pool, with the swap fee paid, in rao.
+    /// The open locks it with the collateral.
+    pub alpha_bought: u64,
+}
+
+/// What `close_buy_long(netuid)` would do now.
+#[freeze_struct("46312d8de91e0a47")]
+#[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
+pub struct BuyLongCloseQuote {
+    /// Interest the close would settle first, in rao TAO: what the first sale of locked
+    /// alpha would pay, and what would be burned.
+    pub interest_burned: u64,
+    /// The locked alpha the close would sell for that interest, in rao.
+    pub interest_alpha_sold: u64,
+    /// `L`: the TAO the close would put back into the pool, in rao.
+    pub lifted_tao: u64,
+    /// The locked alpha the close would sell for `L`, in rao.
+    pub alpha_sold: u64,
+    /// The alpha the close would put back into the pool, in rao.
+    pub lifted_alpha: u64,
+    /// The locked alpha the close would return to the holder's stake, in rao.
+    pub collateral_returned: u64,
+}
+
 /// What `open_short(netuid, q, ..)` would do now.
 #[freeze_struct("80ae5cdc79637341")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
@@ -195,11 +231,12 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// The longing switch and the long parameters.
+    /// The switches of the two kinds of long and the long parameters.
     #[must_use]
     pub fn long_params_view() -> LongParamsView {
         LongParamsView {
             is_longing_enabled: IsLongingEnabled::<T>::get(),
+            is_buy_longing_enabled: IsBuyLongingEnabled::<T>::get(),
             long: LongParamsStore::<T>::get(),
         }
     }
@@ -288,10 +325,45 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         netuid: NetUid,
     ) -> Option<LongPositionView<T::AccountId, BlockNumberFor<T>>> {
-        let position = LongPositions::<T>::get(netuid, who)?;
+        Some(Self::view_of_long(
+            netuid,
+            LongPositions::<T>::get(netuid, who)?,
+        ))
+    }
+
+    /// The buying long of `who` on `netuid`, if it is open. Its `collateral` is the alpha
+    /// the holder locked and the alpha the open bought, less the alpha sold for interest.
+    #[must_use]
+    pub fn buy_long_position_view(
+        who: &T::AccountId,
+        netuid: NetUid,
+    ) -> Option<LongPositionView<T::AccountId, BlockNumberFor<T>>> {
+        Some(Self::view_of_long(
+            netuid,
+            BuyLongPositions::<T>::get(netuid, who)?,
+        ))
+    }
+
+    /// Every open buying long of `who`.
+    #[must_use]
+    pub fn buy_longs_of(
+        who: &T::AccountId,
+    ) -> Vec<LongPositionView<T::AccountId, BlockNumberFor<T>>> {
+        HolderPositions::<T>::get(who)
+            .into_iter()
+            .filter(|(side, _)| *side == Side::BuyLong)
+            .filter_map(|(_, netuid)| Self::buy_long_position_view(who, netuid))
+            .collect()
+    }
+
+    /// A long or a buying long with what its holder needs to read it.
+    fn view_of_long(
+        netuid: NetUid,
+        position: LongPosition<T::AccountId, BlockNumberFor<T>>,
+    ) -> LongPositionView<T::AccountId, BlockNumberFor<T>> {
         let lending = LendingParamsStore::<T>::get();
         let sale_value = Self::sale_value(netuid, position.collateral);
-        Some(LongPositionView {
+        LongPositionView {
             netuid,
             sale_value,
             rate_bps: position.rate_bps(
@@ -301,7 +373,7 @@ impl<T: Config> Pallet<T> {
             ),
             expires_at: Self::long_expires_at(position.opened_at),
             position,
-        })
+        }
     }
 
     /// Every open long of `who`.
@@ -314,20 +386,79 @@ impl<T: Config> Pallet<T> {
             .collect()
     }
 
-    /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now, or the error
-    /// it would fail with before it reads the caller: the checks on the switch, the subnet,
-    /// the size, the minimum size and the lift cap. The cover is reported, not checked: the
-    /// open needs `collateral_alpha + lifted_alpha >= required_alpha`.
+    /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do on the pool as
+    /// it is now, or the error it would fail with before it reads the caller: the checks
+    /// on the switch, the subnet, the size, the minimum size and the lift cap. The cover is
+    /// reported, not checked: the open needs
+    /// `collateral_alpha + lifted_alpha >= required_alpha`.
     pub fn quote_open_long(
         netuid: NetUid,
         lifted_tao: u64,
         collateral_alpha: u64,
     ) -> Result<LongOpenQuote, DispatchError> {
         Self::ensure_long_open_allowed(netuid)?;
-        let lift = Self::check_lift(netuid, lifted_tao, collateral_alpha)?;
+        let lift = Self::check_lift_on(
+            netuid,
+            lifted_tao,
+            collateral_alpha,
+            &Self::live_pool(netuid),
+        )?;
         Ok(LongOpenQuote {
             lifted_alpha: lift.lifted_alpha,
             required_alpha: lift.required_alpha.unwrap_or(u64::MAX),
+        })
+    }
+
+    /// What `open_buy_long(netuid, lifted_tao, collateral_alpha, ..)` would do on the pool
+    /// as it is now, or the error it would fail with before it reads the caller. The cover
+    /// is reported, not checked, as in [`Self::quote_open_long`]. The lift and the buy are
+    /// run and rolled back.
+    pub fn quote_open_buy_long(
+        netuid: NetUid,
+        lifted_tao: u64,
+        collateral_alpha: u64,
+    ) -> Result<BuyLongOpenQuote, DispatchError> {
+        with_transaction(|| {
+            let quote = (|| {
+                Self::ensure_buy_long_open_allowed(netuid)?;
+                let lift = Self::check_lift_on(
+                    netuid,
+                    lifted_tao,
+                    collateral_alpha,
+                    &Self::live_pool(netuid),
+                )?;
+                let alpha_bought = Self::lift_and_buy(
+                    netuid,
+                    &Self::quote_pot(netuid),
+                    lifted_tao,
+                    lift.lifted_alpha,
+                )?;
+                Ok(BuyLongOpenQuote {
+                    lifted_alpha: lift.lifted_alpha,
+                    required_alpha: lift.required_alpha.unwrap_or(u64::MAX),
+                    alpha_bought,
+                })
+            })();
+            TransactionOutcome::Rollback(quote)
+        })
+    }
+
+    /// What `close_buy_long(netuid)` by `who` would do now, or the error it would fail
+    /// with. The close is run and rolled back.
+    pub fn quote_close_buy_long(
+        who: &T::AccountId,
+        netuid: NetUid,
+    ) -> Result<BuyLongCloseQuote, DispatchError> {
+        with_transaction(|| {
+            let quote = Self::do_close_buy_long(who, netuid).map(|closed| BuyLongCloseQuote {
+                interest_burned: closed.interest.burned,
+                interest_alpha_sold: closed.interest.alpha_sold,
+                lifted_tao: closed.lifted_tao,
+                alpha_sold: closed.alpha_sold,
+                lifted_alpha: closed.lifted_alpha,
+                collateral_returned: closed.collateral_returned,
+            });
+            TransactionOutcome::Rollback(quote)
         })
     }
 

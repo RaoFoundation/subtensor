@@ -702,8 +702,9 @@ so:             base = min(200%, max(20%, 2 × root proportion + 5 points))`}
                 the short.
               </li>
               <li>
-                The spot price is read before the short&apos;s own sale. The sale lowers the price,
-                and the short is held to the price it found.
+                The spot price is read at the start of the block, before the short&apos;s own sale
+                and before any other trade of the block. The short is held to the price the block
+                began with.
               </li>
               <li>
                 In practice the holder locks about 3 TAO of collateral for each TAO of alpha it
@@ -810,11 +811,11 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
                 <strong>Shorts:</strong> the sale proceeds of all open shorts of a subnet may be at
-                most 1% of its pool TAO, measured after the new sale.
+                most 1% of its pool TAO at the start of the block, less the new sale.
               </li>
               <li>
                 <strong>Longs:</strong> the borrowed TAO of all open longs of a subnet may be at
-                most 1% of its pool TAO, measured after the new lift.
+                most 1% of its pool TAO after the new lift, at the start of the block and now.
               </li>
               <li>
                 Each cap is shared by all positions of that side on the subnet. One position can
@@ -1448,6 +1449,10 @@ btcli lending borrow open --netuid 64 --alpha <amount> --hotkey HOTKEY
 btcli lending borrow open --netuid 64 --tao <amount> --hotkey HOTKEY
 btcli lending borrow close --netuid 64
 
+# Buy alpha with borrowed TAO. The alpha stays locked until the close.
+btcli lending long open --netuid 64 --alpha <amount> --hotkey HOTKEY
+btcli lending long close --netuid 64
+
 # Every position of the coldkey, and what a close would do now
 btcli lending positions
 btcli lending show --netuid 64`}
@@ -1513,9 +1518,9 @@ btcli lending show --netuid 64`}
               <tr>
                 <td>Storage migration</td>
                 <td>
-                  None for existing storage. The first upgrade writes the launch parameters of
-                  lending and sets both switches to off. It writes only what is not stored yet, so a
-                  second run changes nothing.
+                  None for existing storage. The upgrade writes the launch parameters of lending
+                  and sets every switch to off. The step runs at every upgrade and writes only what
+                  is not stored yet, so a later run changes nothing.
                 </td>
               </tr>
               <tr>
@@ -1554,9 +1559,10 @@ btcli lending show --netuid 64`}
               <tr>
                 <td>Block weight</td>
                 <td>
-                  Lending works in <code>on_initialize</code>: one step for each subnet with open
+                  Lending works in <code>on_initialize</code>: a record of each subnet&apos;s pool at
+                  the start of the block while a switch is on, one step for each subnet with open
                   positions, and the check-ups and expiries of the block, within the two work
-                  budgets. With the budgets at their upper bounds this is at most 7.75% of a block
+                  budgets. With the budgets at their upper bounds this is at most 8.71% of a block
                   by the measured weights.
                 </td>
               </tr>
@@ -1580,8 +1586,10 @@ btcli lending show --netuid 64`}
               </li>
               <li>
                 <strong>Sudo signers:</strong> lending starts with{' '}
-                <code>set_is_shorting_enabled(true)</code> or{' '}
-                <code>set_is_longing_enabled(true)</code>. The two switches are independent.
+                <code>set_is_shorting_enabled(true)</code>,{' '}
+                <code>set_is_longing_enabled(true)</code> or{' '}
+                <code>set_is_buy_longing_enabled(true)</code>. The switches are independent.
+                Positions open from the block after the first switch is turned on.
                 Regenerate and review pending root proposals after the upgrade.
               </li>
               <li>

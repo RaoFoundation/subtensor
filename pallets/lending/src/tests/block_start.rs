@@ -350,3 +350,136 @@ fn a_same_block_dump_does_not_lower_the_cover_of_a_short() {
         assert_invariants();
     });
 }
+
+// The attack on a long: buy alpha, open a long on the pumped pool in the same block, and
+// sell the alpha back. The pump raises the live pool TAO: the lift is a smaller share of a
+// larger pool, so the live pool has more room under the lift cap and asks for less cover.
+// The open must pass on the pool of the start of the block too, so the pump stretches
+// neither. Both kinds of long run the same checks.
+#[test]
+fn a_same_block_pump_does_not_stretch_the_cap_or_the_cover_of_a_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        step_lending(1);
+        let calm = start(netuid);
+        let lift = 400 * RAO;
+        let calm_room = Lending::market_view(netuid).unwrap().long_cap_room;
+        let calm_least = least_collateral_for(netuid, lift);
+
+        let pumper = pump(netuid, 1, 10_000 * RAO);
+        assert_eq!(start(netuid), calm);
+        // The live pool: more room and less cover.
+        let pumped_room = Lending::market_view(netuid).unwrap().long_cap_room;
+        let pumped_least = least_collateral_for(netuid, lift);
+        assert!(pumped_room > calm_room + 50 * RAO);
+        assert!(pumped_least < calm_least / 10 * 9);
+
+        for open in [open_long, open_buy_long] {
+            // A lift the pumped pool has room for, and the calm pool has not.
+            assert_noop!(
+                open(alice(), netuid, pumped_room, START_STAKE),
+                Error::<Test>::LongInterestCapExceeded
+            );
+            // The collateral the pumped pool asks for, and one rao under what the calm
+            // pool asks for.
+            assert_noop!(
+                open(alice(), netuid, lift, pumped_least),
+                Error::<Test>::CoverageNotMet
+            );
+            assert_noop!(
+                open(alice(), netuid, lift, calm_least - 1),
+                Error::<Test>::CoverageNotMet
+            );
+        }
+        // The cover of the calm pool opens the long. The lift itself is taken from the
+        // live pool, in its own ratio, so the price does not move.
+        let (live_tao, live_alpha) = (pool_tao(netuid), pool_alpha(netuid));
+        let price = spot(netuid);
+        assert_ok!(open_long(alice(), netuid, lift, calm_least));
+        let pos = long(alice(), netuid).unwrap();
+        assert_eq!(
+            u128::from(pos.lifted_alpha),
+            u128::from(lift) * u128::from(live_alpha) / u128::from(live_tao)
+        );
+        let moved = (spot(netuid).to_num::<f64>() / price.to_num::<f64>() - 1.0).abs();
+        assert!(moved < 1e-9, "the lift moved the price by {moved}");
+        assert_ok!(open_buy_long(bob(), netuid, 50 * RAO, calm_least));
+
+        unpump(netuid, pumper);
+        assert_invariants();
+    });
+}
+
+// The other direction: a sale of alpha in the same block makes the live pool smaller, so
+// the lift is a larger share of it. The pool of the start of the block has more room and
+// asks for less cover than the live pool. The open must pass on the live pool too.
+#[test]
+fn a_same_block_dump_does_not_loosen_the_cap_or_the_cover_of_a_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        step_lending(1);
+        let calm = start(netuid);
+        let lift = 300 * RAO;
+        let calm_room = Lending::market_view(netuid).unwrap().long_cap_room;
+        let calm_least = least_collateral_for(netuid, lift);
+
+        dump(netuid, bob(), 80_000 * RAO);
+        assert_eq!(start(netuid), calm);
+        let dumped_room = Lending::market_view(netuid).unwrap().long_cap_room;
+        let dumped_least = least_collateral_for(netuid, lift);
+        assert!(dumped_room < calm_room - 50 * RAO);
+        assert!(dumped_least > calm_least / 10 * 11);
+
+        for open in [open_long, open_buy_long] {
+            assert_noop!(
+                open(alice(), netuid, calm_room, START_STAKE),
+                Error::<Test>::LongInterestCapExceeded
+            );
+            assert_noop!(
+                open(alice(), netuid, lift, calm_least),
+                Error::<Test>::CoverageNotMet
+            );
+            assert_noop!(
+                open(alice(), netuid, lift, dumped_least - 1),
+                Error::<Test>::CoverageNotMet
+            );
+        }
+        assert_ok!(open_long(alice(), netuid, lift, dumped_least));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn no_long_opens_in_the_block_that_turns_the_first_switch_on() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        give_stake(alice(), long_hotkey(), netuid, START_STAKE);
+        BlockStartPools::<Test>::remove(netuid);
+        step_lending(1);
+        assert_eq!(BlockStartPools::<Test>::iter().count(), 0);
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert_noop!(
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::LongingDisabled
+        );
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::BuyLongingDisabled
+        );
+        // The quotes read the pool as it is.
+        assert_ok!(Lending::quote_open_long(netuid, LIFT, LONG_COLLATERAL));
+        assert_ok!(Lending::quote_open_buy_long(netuid, LIFT, LONG_COLLATERAL));
+        step_lending(1);
+        assert_ok!(open_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert_invariants();
+    });
+}

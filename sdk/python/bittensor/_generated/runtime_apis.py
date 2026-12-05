@@ -123,6 +123,10 @@ class LendingRuntimeApi:
     longs_of = Method('LendingRuntimeApi', 'longs_of')
     quote_open_long = Method('LendingRuntimeApi', 'quote_open_long')
     quote_close_long = Method('LendingRuntimeApi', 'quote_close_long')
+    buy_long_position = Method('LendingRuntimeApi', 'buy_long_position')
+    buy_longs_of = Method('LendingRuntimeApi', 'buy_longs_of')
+    quote_open_buy_long = Method('LendingRuntimeApi', 'quote_open_buy_long')
+    quote_close_buy_long = Method('LendingRuntimeApi', 'quote_close_buy_long')
 
 class Metadata:
     metadata = Method('Metadata', 'metadata')

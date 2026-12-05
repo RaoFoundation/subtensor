@@ -155,6 +155,7 @@ _POLICIES: dict[str, IntentPromptPolicy] = {
     ),
     # The collateral of a long leaves a stake position, so its hotkey is picked from them.
     "open_long": IntentPromptPolicy(rules=(_source("hotkey_ss58", "netuid"),)),
+    "open_buy_long": IntentPromptPolicy(rules=(_source("hotkey_ss58", "netuid"),)),
 }
 
 

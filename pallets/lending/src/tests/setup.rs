@@ -386,8 +386,41 @@ pub fn open_long(
     )
 }
 
+/// The buying long of `who` on `netuid`, if it is open.
+pub fn buy_long(who: U256, netuid: NetUid) -> Option<LongPosition<U256, u64>> {
+    BuyLongPositions::<Test>::get(netuid, who)
+}
+
+/// `open_buy_long` by `who` from the hotkey of the tests' longs, with no bound on the buy.
+pub fn open_buy_long(
+    who: U256,
+    netuid: NetUid,
+    lifted_tao: u64,
+    collateral: u64,
+) -> frame_support::dispatch::DispatchResult {
+    Lending::open_buy_long(
+        RuntimeOrigin::signed(who),
+        netuid,
+        lifted_tao,
+        collateral,
+        long_hotkey(),
+        0,
+    )
+}
+
+/// [`long_subnet`] with buying longs on as well.
+pub fn buy_long_subnet() -> NetUid {
+    let netuid = long_subnet();
+    assert_ok!(Lending::set_is_buy_longing_enabled(
+        RuntimeOrigin::root(),
+        true
+    ));
+    netuid
+}
+
 /// Opens the standard long for `who`.
 pub fn open_standard_long(who: U256, netuid: NetUid) {
+    ensure_block_began(netuid);
     assert_ok!(open_long(who, netuid, LIFT, LONG_COLLATERAL));
 }
 
@@ -584,9 +617,11 @@ pub fn collateral_total(netuid: NetUid) -> u64 {
     LongCollateralTotal::<Test>::get(netuid)
 }
 
-/// The sum of the collateral of the open longs of `netuid`, from the positions themselves.
+/// The sum of the collateral of the open longs and buying longs of `netuid`, from the
+/// positions themselves.
 pub fn locked_collateral(netuid: NetUid) -> u64 {
     LongPositions::<Test>::iter_prefix(netuid)
+        .chain(BuyLongPositions::<Test>::iter_prefix(netuid))
         .map(|(_, pos)| pos.collateral)
         .sum()
 }
@@ -758,6 +793,9 @@ pub fn counted_alpha(netuid: NetUid) -> u128 {
 pub fn has_lending_records(netuid: NetUid) -> bool {
     Positions::<Test>::iter_prefix(netuid).next().is_some()
         || LongPositions::<Test>::iter_prefix(netuid).next().is_some()
+        || BuyLongPositions::<Test>::iter_prefix(netuid)
+            .next()
+            .is_some()
         || DebtIndexes::<Test>::contains_key(netuid)
         || SyntheticOutstanding::<Test>::contains_key(netuid)
         || ResidualAlpha::<Test>::contains_key(netuid)

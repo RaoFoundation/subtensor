@@ -422,6 +422,8 @@ fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
             pallet_lending::Error::<Runtime>::LongingDisabled
         );
         assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        // Longs open from the block after the first switch is turned on.
+        begin_block();
         let issued = alpha_issuance(netuid);
         let quote = Api::quote_open_long(netuid, LIFT, LONG_COLLATERAL).expect("quotable");
         // The cover counts alpha: the collateral and the lifted alpha reach it.
@@ -635,6 +637,7 @@ fn a_coldkey_swap_moves_the_long_to_the_new_coldkey() {
     new_test_ext().execute_with(|| {
         let netuid = pool_subnet(7);
         assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        begin_block();
         fund(&alice(), START);
         give_stake(&alice(), netuid, LONG_COLLATERAL);
         assert_ok!(Lending::open_long(

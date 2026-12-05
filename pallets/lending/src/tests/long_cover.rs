@@ -162,6 +162,9 @@ fn run(exit: Exit) -> Outcome {
                 TaoBalance::from(exit.pump)
             ));
             assert!(spot(netuid) > before);
+            // The pump is in the pool when the block of the opens begins: a pump of the
+            // same block as an open does not count for it (`block_start`).
+            begin_block_on(netuid);
         }
         let dump_all = || {
             for who in &holders {

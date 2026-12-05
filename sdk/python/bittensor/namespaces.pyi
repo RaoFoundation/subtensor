@@ -391,6 +391,23 @@ class Leasing(_ReadNamespace):
 class Lending(_ReadNamespace):
     """Lending: the switches and parameters, markets, shorts, longs, and quotes."""
 
+    async def buy_long_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
+        """The buying long a coldkey holds on a subnet, or None.
+
+        A coldkey holds at most one buying long on a subnet. `amount_tao` is the TAO
+        the pool lent and the open spent on alpha; the close puts it back by a sale
+        of locked alpha. `collateral_alpha` is the alpha locked: the alpha taken
+        from the stake on `hotkey` and the alpha the open bought, less the alpha
+        sold for interest. `collateral_value_tao` is what the pool would pay for it
+        now. `lifted_alpha` is the alpha taken out of the pool with the TAO, which
+        the close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`,
+        `next_charge_at` and `expires_at` are block numbers; a buying long that is
+        not closed before `expires_at` defaults.
+        """
+
+    async def buy_long_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
+        """Every buying long a coldkey holds. Each is as `buy_long_position` gives it."""
+
     async def lending_market(self, netuid: int, *, block: Optional[int] = None) -> Optional[dict]:
         """A subnet's lending market: its pool, what is borrowed, the room left, and the rates.
 
@@ -414,8 +431,9 @@ class Lending(_ReadNamespace):
     async def lending_params(self, *, block: Optional[int] = None) -> dict:
         """Whether shorts and longs may open, and every lending parameter in force.
 
-        `shorting_enabled` and `longing_enabled` are the two root switches. A switch
-        stops new opens only: open positions still close, pay interest and expire.
+        `shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`
+        (buying longs) are the three root switches. A switch stops new opens only:
+        open positions still close, pay interest and expire.
 
         The parameter groups, with rates and shares in basis points (bps; 10,000 bps
         are 100%) and durations in blocks:
@@ -426,7 +444,8 @@ class Lending(_ReadNamespace):
           `max_short_duration_blocks` (a short expires after it).
         - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
           check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
-          most this share of its pool TAO) and `max_long_duration_blocks`.
+          most this share of its pool TAO) and `max_long_duration_blocks`. Borrows
+          and buying longs share this group.
         - `lending`, for both sides: `min_notional_tao` (the smallest position),
           `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at
           least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
@@ -452,6 +471,21 @@ class Lending(_ReadNamespace):
     async def long_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
         """Every long a coldkey holds, on every subnet. Each is as `long_position` gives it."""
 
+    async def quote_close_buy_long(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
+        """What closing a coldkey's buying long would do now.
+
+        `interest_tao` is the interest the close settles first, and
+        `interest_alpha_sold` is the locked alpha it would sell to pay it.
+        `repay_tao` is the borrowed TAO the close puts back into the pool, and
+        `repay_alpha_sold` is the locked alpha it would sell for it. No TAO is taken
+        from the free balance. `collateral_returned_alpha` is the alpha that goes to
+        the holder's stake. `lifted_alpha` is the alpha the close puts back into the
+        pool.
+
+        Raises the chain error that stops the close, such as `NoPosition`, or
+        `CloseInsolvent` when the locked alpha does not sell for the borrowed TAO.
+        """
+
     async def quote_close_long(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> dict:
         """What closing a coldkey's long would do now.
 
@@ -476,6 +510,22 @@ class Lending(_ReadNamespace):
 
         Raises the chain error that stops the close, such as `NoPosition` or
         `CloseInsolvent` (the position cannot pay for the buy-back).
+        """
+
+    async def quote_open_buy_long(self, netuid: int, amount_tao: float, collateral_alpha: float = 0.0, *, block: Optional[int] = None) -> dict:
+        """What a buying long that borrows `amount_tao` would do now.
+
+        `bought_alpha` is the alpha the borrowed TAO would buy from the pool, swap
+        fee included; the open locks it with the collateral. `lifted_alpha` is the
+        alpha the chain takes out of the pool with the TAO. `required_alpha` is what
+        the collateral and the lifted alpha together must reach (the cover): 0 when
+        the cover check is off, None when no collateral covers this amount. The
+        bought alpha does not count towards the cover. `min_collateral_alpha` is a
+        collateral that meets the cover now (None when none does). `covered` says
+        whether `collateral_alpha` meets it.
+
+        Raises the chain error that stops the open, such as `BuyLongingDisabled`,
+        `SubnetNotInEmission`, `BelowMinNotional` or `LongInterestCapExceeded`.
         """
 
     async def quote_open_long(self, netuid: int, amount_tao: float, collateral_alpha: float = 0.0, *, block: Optional[int] = None) -> dict:

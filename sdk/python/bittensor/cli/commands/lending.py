@@ -1,4 +1,4 @@
-"""`btcli lending`: shorts and longs on subnet alpha."""
+"""`btcli lending`: shorts, borrows and buying longs on subnet alpha."""
 
 from __future__ import annotations
 
@@ -18,11 +18,13 @@ from ..tx import intent_command
 app = typer.Typer(
     no_args_is_help=True,
     help=(
-        "Lending: short a subnet's alpha, or borrow TAO against your stake.\n\n"
+        "Lending: short a subnet's alpha, borrow TAO against your stake, or buy "
+        "alpha with borrowed TAO.\n\n"
         "A short borrows alpha and sells it for TAO: it gains when the alpha price "
-        "falls. A long locks alpha from your stake and borrows TAO from the subnet "
-        "pool. Both pay interest, take no top-up, and end after a fixed number of "
-        "blocks.\n\n"
+        "falls. A borrow locks alpha from your stake and pays you TAO from the subnet "
+        "pool. A long locks alpha too, and the chain spends the borrowed TAO on more "
+        "alpha and locks it: it gains alpha when the price rises. All three pay "
+        "interest, take no top-up, and end after a fixed number of blocks.\n\n"
         "You name the size. The command reads the chain's quote and fills in the "
         "collateral.\n\n"
         "A short names the alpha to sell. The command prints the least TAO "
@@ -34,6 +36,11 @@ app = typer.Typer(
         "btcli lending borrow open --netuid 1 --alpha 500 --hotkey HK\n"
         "btcli lending borrow open --netuid 1 --tao 10 --hotkey HK\n"
         "btcli lending borrow close --netuid 1\n\n"
+        "A long buys alpha with borrowed TAO and keeps it locked. Name the alpha to "
+        "lock, or the TAO to borrow:\n\n"
+        "btcli lending long open --netuid 1 --alpha 500 --hotkey HK\n"
+        "btcli lending long open --netuid 1 --tao 10 --hotkey HK\n"
+        "btcli lending long close --netuid 1\n\n"
         f"Docs: {tx_docs_url('open_short')}"
     ),
 )
@@ -41,6 +48,7 @@ app = typer.Typer(
 PANEL_VIEW = "Market & positions"
 PANEL_SHORTS = "Shorts"
 PANEL_BORROW = "Borrow"
+PANEL_LONGS = "Longs"
 PANEL_ROOT = "Root (chain sudo)"
 
 _BPS_PER_UNIT = 10_000
@@ -114,8 +122,9 @@ def show_market(
 ):
     """Show a subnet's lending market: whether positions can open, the rates, and the room.
 
-    The room is what one more position can add under the cap of its side. With
-    --json it prints the `lending_market` read and the two switches.
+    The room is what one more position can add under the cap of its side.
+    Borrows and longs share one cap. With --json it prints the `lending_market`
+    read and the three switches.
     """
     app_ctx: AppContext = ctx_of(ctx)
 
@@ -145,8 +154,9 @@ def show_market(
                 "proceeds": str(market["short_proceeds_tao"]),
                 "room": f"{market['short_room_tao']} of proceeds (cap: {short_cap} of the pool)",
             },
-            "longs": {
-                "new longs": _open_status(params["longing_enabled"], market, "longs"),
+            "borrows and longs": {
+                "new borrows": _open_status(params["longing_enabled"], market, "borrows"),
+                "new longs": _open_status(params["buy_longing_enabled"], market, "longs"),
                 "base rate": _yearly(market["long_base_rate_bps"]),
                 "borrowed": str(market["long_borrowed_tao"]),
                 "room": f"{market['long_room_tao']} to borrow (cap: {long_cap} of the pool)",
@@ -156,6 +166,7 @@ def show_market(
             **market,
             "shorting_enabled": params["shorting_enabled"],
             "longing_enabled": params["longing_enabled"],
+            "buy_longing_enabled": params["buy_longing_enabled"],
         },
     )
 
@@ -173,7 +184,7 @@ def _interest_fields(group: dict, seconds_per_block: float) -> dict[str, Any]:
 @app.command("params", rich_help_panel=PANEL_VIEW)
 @with_globals
 def show_params(ctx: typer.Context):
-    """Show the two switches and every lending parameter in force.
+    """Show the three switches and every lending parameter in force.
 
     With --json it prints the `lending_params` read: rates and shares in basis
     points, durations in blocks.
@@ -188,13 +199,14 @@ def show_params(ctx: typer.Context):
     short, long = params["short"], params["long"]
     fields: dict[str, Any] = {
         "new shorts": _switch(params["shorting_enabled"]),
-        "new longs": _switch(params["longing_enabled"]),
+        "new borrows": _switch(params["longing_enabled"]),
+        "new longs": _switch(params["buy_longing_enabled"]),
         "shorts": {
             "cover": _times(short["cover_bps"]),
             "cap": f"{_percent(short['max_short_share_bps'])} of the pool TAO",
             "longest duration": _blocks(short["max_short_duration_blocks"], seconds),
         },
-        "longs": {
+        "borrows and longs": {
             "cover scale": _times(long["dump_cover_bps"]) if long["dump_cover_bps"] else "off",
             "cap": f"{_percent(long['max_long_share_bps'])} of the pool TAO",
             "longest duration": _blocks(long["max_long_duration_blocks"], seconds),
@@ -211,24 +223,26 @@ def show_params(ctx: typer.Context):
 @app.command("positions", rich_help_panel=PANEL_VIEW)
 @with_globals
 def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_option()):
-    """List every short and long of a coldkey, on every subnet.
+    """List every short, borrow and long of a coldkey, on every subnet.
 
-    `borrowed` is the alpha a short owes or the TAO a long owes. `collateral` is
-    the TAO a short locked or the alpha a long locked, as it is now.
+    `borrowed` is the alpha a short owes, or the TAO a borrow or a long owes.
+    `collateral` is the TAO a short locked, or the alpha a borrow or a long has
+    locked, as it is now.
     """
     app_ctx: AppContext = ctx_of(ctx)
     coldkey = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)
 
     async def _op(client):
         view = await client.at()
-        shorts, longs, seconds = await asyncio.gather(
+        shorts, borrows, longs, seconds = await asyncio.gather(
             view.read("short_positions", coldkey_ss58=coldkey),
             view.read("long_positions", coldkey_ss58=coldkey),
+            view.read("buy_long_positions", coldkey_ss58=coldkey),
             view.read("block_time"),
         )
-        return view.block, shorts, longs, seconds
+        return view.block, shorts, borrows, longs, seconds
 
-    now, shorts, longs, seconds = app_ctx.run(_op)
+    now, shorts, borrows, longs, seconds = app_ctx.run(_op)
     rows = [
         [
             "short",
@@ -241,20 +255,22 @@ def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_op
         for short in shorts
     ] + [
         [
-            "long",
+            side,
             long["netuid"],
             str(long["amount_tao"]),
             str(long["collateral_alpha"]),
             _yearly(long["rate_bps"]),
             _at_block(long["expires_at"], now, seconds),
         ]
-        for long in longs
+        for side, positions in (("borrow", borrows), ("long", longs))
+        for long in positions
     ]
     app_ctx.output.columns(
         "lending positions",
         ["side", "netuid", "borrowed", "collateral", "rate", "expires"],
         rows,
         [{"side": "short", **short} for short in shorts]
+        + [{"side": "borrow", **borrow} for borrow in borrows]
         + [{"side": "long", **long} for long in longs],
         right_align={1, 2, 3, 4},
     )
@@ -296,6 +312,28 @@ def _short_fields(short: dict, close: Any, now: int, seconds: float) -> dict[str
     }
 
 
+def _buy_long_fields(long: dict, close: Any, now: int, seconds: float) -> dict[str, Any]:
+    if isinstance(close, ChainError):
+        closing = f"not possible: {close.name or close}"
+    else:
+        closing = (
+            f"~{close['repay_alpha_sold']} of locked alpha repays {close['repay_tao']}, "
+            f"interest {close['interest_tao']}, "
+            f"~{close['collateral_returned_alpha']} goes back to your stake"
+        )
+    return {
+        "owes": str(long["amount_tao"]),
+        "locked": (
+            f"{long['collateral_alpha']} of alpha, worth {long['collateral_value_tao']} now"
+        ),
+        "stake hotkey": long["hotkey"],
+        "rate": _yearly(long["rate_bps"]),
+        "next charge": _at_block(long["next_charge_at"], now, seconds),
+        "expires": _at_block(long["expires_at"], now, seconds),
+        "a close now": closing,
+    }
+
+
 def _long_fields(long: dict, close: Any, now: int, seconds: float) -> dict[str, Any]:
     if isinstance(close, ChainError):
         closing = f"not possible: {close.name or close}"
@@ -324,13 +362,13 @@ def show_position(
     netuid: int = typer.Option(..., "--netuid", help="Subnet of the positions."),
     coldkey_ss58: Optional[str] = _coldkey_option(),
 ):
-    """Show a coldkey's short and long on a subnet, and what a close would do now.
+    """Show a coldkey's short, borrow and long on a subnet, and what a close would do now.
 
     A short that is not closed before its expiry is closed by the chain with no
     price bound, if its locked TAO can pay for the whole buy-back. If it cannot,
     the short stays open, is shown as overdue and pays the highest rate, and the
-    chain tries the close again at each interest charge. A long that is not
-    closed before its expiry defaults.
+    chain tries the close again at each interest charge. A borrow or a long that
+    is not closed before its expiry defaults.
     """
     app_ctx: AppContext = ctx_of(ctx)
     coldkey = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)
@@ -339,22 +377,24 @@ def show_position(
 
     async def _op(client):
         view = await client.at()
-        short, long, seconds = await asyncio.gather(
+        short, borrow, long, seconds = await asyncio.gather(
             view.read("short_position", **position),
             view.read("long_position", **position),
+            view.read("buy_long_position", **position),
             view.read("block_time"),
         )
-        close_short, close_long = await asyncio.gather(
+        close_short, close_borrow, close_long = await asyncio.gather(
             _close_quote(view, "quote_close_short", **position) if short else _none(),
-            _close_quote(view, "quote_close_long", **position) if long else _none(),
+            _close_quote(view, "quote_close_long", **position) if borrow else _none(),
+            _close_quote(view, "quote_close_buy_long", **position) if long else _none(),
         )
-        return view.block, short, long, close_short, close_long, seconds
+        return view.block, short, borrow, long, close_short, close_borrow, close_long, seconds
 
-    now, short, long, close_short, close_long, seconds = app_ctx.run(_op)
+    now, short, borrow, long, close_short, close_borrow, close_long, seconds = app_ctx.run(_op)
     out = app_ctx.output
-    if short is None and long is None:
+    if short is None and borrow is None and long is None:
         out.error(
-            f"{coldkey} has no short and no long on netuid {netuid}",
+            f"{coldkey} has no short, no borrow and no long on netuid {netuid}",
             help="list a coldkey's positions with `btcli lending positions`",
         )
         raise typer.Exit(1)
@@ -362,23 +402,26 @@ def show_position(
         out.value(
             {
                 "short": short and {**short, "close": _close_json(close_short)},
+                "borrow": borrow and {**borrow, "close": _close_json(close_borrow)},
                 "long": long and {**long, "close": _close_json(close_long)},
             }
         )
         return
     if short is not None:
         out.detail(f"short on netuid {netuid}", _short_fields(short, close_short, now, seconds))
+    if borrow is not None:
+        out.detail(f"borrow on netuid {netuid}", _long_fields(borrow, close_borrow, now, seconds))
     if long is not None:
-        out.detail(f"long on netuid {netuid}", _long_fields(long, close_long, now, seconds))
+        out.detail(f"long on netuid {netuid}", _buy_long_fields(long, close_long, now, seconds))
 
 
 async def _none() -> None:
     return None
 
 
-# The calls are the generated intent commands. `borrow` is today's walk-away long:
-# the chain calls stay `open_long` and `close_long`. `lending long` is not this
-# product; that name is reserved for a later buying long.
+# The calls are the generated intent commands. `borrow` is the walk-away long: the
+# chain calls are `open_long` and `close_long`. `long` is the buying long: the chain
+# calls are `open_buy_long` and `close_buy_long`.
 short_app = typer.Typer(
     no_args_is_help=True,
     help="Short a subnet's alpha. `open` names the alpha to sell.",
@@ -390,16 +433,28 @@ borrow_app = typer.Typer(
         "or the TAO to borrow. The chain calls are open_long and close_long."
     ),
 )
+long_app = typer.Typer(
+    no_args_is_help=True,
+    help=(
+        "Buy alpha with borrowed TAO and keep it locked. `open` names the alpha to "
+        "lock, or the TAO to borrow. The chain calls are open_buy_long and "
+        "close_buy_long."
+    ),
+)
 short_app.command("open")(intent_command("open_short"))
 short_app.command("close")(intent_command("close_short"))
 borrow_app.command("open")(intent_command("open_long"))
 borrow_app.command("close")(intent_command("close_long"))
+long_app.command("open")(intent_command("open_buy_long"))
+long_app.command("close")(intent_command("close_buy_long"))
 app.add_typer(short_app, name="short", rich_help_panel=PANEL_SHORTS)
 app.add_typer(borrow_app, name="borrow", rich_help_panel=PANEL_BORROW)
+app.add_typer(long_app, name="long", rich_help_panel=PANEL_LONGS)
 
 for _alias, _op in (
     ("set-shorting-enabled", "set_shorting_enabled"),
     ("set-longing-enabled", "set_longing_enabled"),
+    ("set-buy-longing-enabled", "set_buy_longing_enabled"),
     ("set-short-params", "set_short_params"),
     ("set-long-params", "set_long_params"),
     ("set-lending-params", "set_lending_params"),

@@ -3026,6 +3026,34 @@ impl_runtime_apis! {
         ) -> Result<pallet_lending::views::LongCloseQuote, sp_runtime::DispatchError> {
             Lending::quote_close_long(&coldkey, netuid)
         }
+
+        fn buy_long_position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::buy_long_position_view(&coldkey, netuid)
+        }
+
+        fn buy_longs_of(
+            coldkey: AccountId,
+        ) -> Vec<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::buy_longs_of(&coldkey)
+        }
+
+        fn quote_open_buy_long(
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+        ) -> Result<pallet_lending::views::BuyLongOpenQuote, sp_runtime::DispatchError> {
+            Lending::quote_open_buy_long(netuid, lifted_tao, collateral_alpha)
+        }
+
+        fn quote_close_buy_long(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<pallet_lending::views::BuyLongCloseQuote, sp_runtime::DispatchError> {
+            Lending::quote_close_buy_long(&coldkey, netuid)
+        }
     }
 
     impl pallet_subtensor_swap_runtime_api::SwapRuntimeApi<Block> for Runtime {
