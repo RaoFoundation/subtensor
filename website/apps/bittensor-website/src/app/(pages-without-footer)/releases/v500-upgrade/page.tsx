@@ -97,11 +97,8 @@ export default function Page() {
             <p>
               Both kinds pay interest and have a fixed collateral with no top-up. At launch a position
               ends after at most 7 days. That longest life is a root setting, and root can change
-              it. Lending adds no price average, and it does not change which subnet is
-              deregistered first. One emission rule changes in this upgrade, apart from lending: the
-              emission share of a subnet is its moving-price share alone. The multiplier{' '}
-              <code>1 − MinerBurned</code> on that share is removed. The emission gate is not
-              changed.
+              it. The upgrade adds no price average. It does not change emission, and it does not
+              change which subnet is deregistered first.
             </p>
           </div>
           <Note title='Both sides start switched off'>
@@ -1557,11 +1554,8 @@ btcli lending show --netuid 64`}
               <tr>
                 <td>Emission and deregistration</td>
                 <td>
-                  Lending adds no price average and writes no price that emission or the
-                  deregistration ranking reads. The ranking is not changed. One emission rule
-                  changes: the multiplier <code>1 − MinerBurned</code> on the emission share of a
-                  subnet is removed, so the shares are purely EMA-price based. The emission gate is
-                  not changed, and the <code>MinerBurned</code> storage stays.
+                  Not changed. Lending adds no price average and writes no price that emission or
+                  the deregistration ranking reads.
                 </td>
               </tr>
               <tr>

@@ -192,74 +192,26 @@ fn get_shares_ignores_root_prop_storage_when_prices_and_burns_match() {
     });
 }
 
-/// Emission shares are purely EMA-price based: `MinerBurned` does not reweight
-/// them. Two subnets with equal EMA prices get equal shares, whatever share of
-/// its miner emission each one's owner withholds, also when one or both
-/// withhold all of it.
+/// Miner-burn scaling is applied before the emission gate. Equal EMA prices
+/// with burns 0.25 : 0.75 produce pre-gate shares 0.75 : 0.25. With the
+/// default h=3 gate and theta=0.25, the final shares are 81/95 : 14/95.
 #[test]
-fn get_shares_ignores_miner_burn() {
-    for (burned_1, burned_2) in [(0.25, 0.75), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.0, 0.0)] {
-        new_test_ext(1).execute_with(|| {
-            let owner_hotkey = U256::from(90);
-            let owner_coldkey = U256::from(91);
-            let n1 = add_dynamic_network(&owner_hotkey, &owner_coldkey);
-            let n2 = add_dynamic_network(&owner_hotkey, &owner_coldkey);
-
-            SubnetMovingPrice::<Test>::insert(n1, i96f32(1.0));
-            SubnetMovingPrice::<Test>::insert(n2, i96f32(1.0));
-            MinerBurned::<Test>::insert(n1, U96F32::saturating_from_num(burned_1));
-            MinerBurned::<Test>::insert(n2, U96F32::saturating_from_num(burned_2));
-
-            let shares = SubtensorModule::get_shares(&[n1, n2]);
-            let s1 = shares.get(&n1).copied().unwrap().to_num::<f64>();
-            let s2 = shares.get(&n2).copied().unwrap().to_num::<f64>();
-
-            // Equal prices are equal shares, before the emission gate and after it.
-            let price_shares = SubtensorModule::get_shares_price_ema(&[n1, n2]);
-            assert_abs_diff_eq!(price_shares[&n1].to_num::<f64>(), 0.5, epsilon = 1e-9);
-            assert_abs_diff_eq!(price_shares[&n2].to_num::<f64>(), 0.5, epsilon = 1e-9);
-            assert_abs_diff_eq!(s1, 0.5, epsilon = 1e-9);
-            assert_abs_diff_eq!(s2, 0.5, epsilon = 1e-9);
-            // The record itself is not touched.
-            assert_abs_diff_eq!(
-                MinerBurned::<Test>::get(n1).to_num::<f64>(),
-                burned_1,
-                epsilon = 1e-9
-            );
-            assert_abs_diff_eq!(
-                MinerBurned::<Test>::get(n2).to_num::<f64>(),
-                burned_2,
-                epsilon = 1e-9
-            );
-        });
-    }
-}
-
-/// A different price still gives a different share, with the same miner burn:
-/// the price is the one input.
-#[test]
-fn get_shares_follow_the_price_alone() {
+fn get_shares_scales_by_miner_burn_before_gate() {
     new_test_ext(1).execute_with(|| {
-        let owner_hotkey = U256::from(92);
-        let owner_coldkey = U256::from(93);
+        let owner_hotkey = U256::from(90);
+        let owner_coldkey = U256::from(91);
         let n1 = add_dynamic_network(&owner_hotkey, &owner_coldkey);
         let n2 = add_dynamic_network(&owner_hotkey, &owner_coldkey);
 
-        SubnetMovingPrice::<Test>::insert(n1, i96f32(3.0));
+        SubnetMovingPrice::<Test>::insert(n1, i96f32(1.0));
         SubnetMovingPrice::<Test>::insert(n2, i96f32(1.0));
-        // The subnet with the higher price withholds all of its miner emission.
-        MinerBurned::<Test>::insert(n1, U96F32::saturating_from_num(1.0));
-        MinerBurned::<Test>::insert(n2, U96F32::saturating_from_num(0.0));
-
-        let price_shares = SubtensorModule::get_shares_price_ema(&[n1, n2]);
-        assert_abs_diff_eq!(price_shares[&n1].to_num::<f64>(), 0.75, epsilon = 1e-9);
-        assert_abs_diff_eq!(price_shares[&n2].to_num::<f64>(), 0.25, epsilon = 1e-9);
+        MinerBurned::<Test>::insert(n1, U96F32::saturating_from_num(0.25));
+        MinerBurned::<Test>::insert(n2, U96F32::saturating_from_num(0.75));
 
         let shares = SubtensorModule::get_shares(&[n1, n2]);
-        let s1 = shares[&n1].to_num::<f64>();
-        let s2 = shares[&n2].to_num::<f64>();
-        // The emission gate is as it was: on price shares of 0.75 and 0.25, with the
-        // default h = 3, its bar is 0.25 and the final shares are 81/95 and 14/95.
+        let s1 = shares.get(&n1).copied().unwrap().to_num::<f64>();
+        let s2 = shares.get(&n2).copied().unwrap().to_num::<f64>();
+
         assert_abs_diff_eq!(
             EmissionGateBar::<Test>::get().to_num::<f64>(),
             0.25,
@@ -268,6 +220,44 @@ fn get_shares_follow_the_price_alone() {
         assert_abs_diff_eq!(s1, 81.0 / 95.0, epsilon = 1e-6);
         assert_abs_diff_eq!(s2, 14.0 / 95.0, epsilon = 1e-6);
         assert_abs_diff_eq!(s1 + s2, 1.0, epsilon = 1e-9);
+    });
+}
+
+#[test]
+fn get_shares_full_miner_burn_gets_zero() {
+    new_test_ext(1).execute_with(|| {
+        let owner_hotkey = U256::from(92);
+        let owner_coldkey = U256::from(93);
+        let n1 = add_dynamic_network(&owner_hotkey, &owner_coldkey);
+        let n2 = add_dynamic_network(&owner_hotkey, &owner_coldkey);
+
+        SubnetMovingPrice::<Test>::insert(n1, i96f32(1.0));
+        SubnetMovingPrice::<Test>::insert(n2, i96f32(1.0));
+        MinerBurned::<Test>::insert(n1, U96F32::saturating_from_num(1.0));
+        MinerBurned::<Test>::insert(n2, U96F32::saturating_from_num(0.0));
+
+        let shares = SubtensorModule::get_shares(&[n1, n2]);
+        assert_abs_diff_eq!(shares[&n1].to_num::<f64>(), 0.0, epsilon = 1e-9);
+        assert_abs_diff_eq!(shares[&n2].to_num::<f64>(), 1.0, epsilon = 1e-9);
+    });
+}
+
+#[test]
+fn get_shares_all_full_miner_burn_falls_back_to_price_shares() {
+    new_test_ext(1).execute_with(|| {
+        let owner_hotkey = U256::from(94);
+        let owner_coldkey = U256::from(95);
+        let n1 = add_dynamic_network(&owner_hotkey, &owner_coldkey);
+        let n2 = add_dynamic_network(&owner_hotkey, &owner_coldkey);
+
+        SubnetMovingPrice::<Test>::insert(n1, i96f32(1.0));
+        SubnetMovingPrice::<Test>::insert(n2, i96f32(1.0));
+        MinerBurned::<Test>::insert(n1, U96F32::saturating_from_num(1.0));
+        MinerBurned::<Test>::insert(n2, U96F32::saturating_from_num(1.0));
+
+        let shares = SubtensorModule::get_shares(&[n1, n2]);
+        assert_abs_diff_eq!(shares[&n1].to_num::<f64>(), 0.5, epsilon = 1e-9);
+        assert_abs_diff_eq!(shares[&n2].to_num::<f64>(), 0.5, epsilon = 1e-9);
     });
 }
 
