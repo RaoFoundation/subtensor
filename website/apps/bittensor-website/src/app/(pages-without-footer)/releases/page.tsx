@@ -38,11 +38,14 @@ const releases: Release[] = [
   {
     tag: 'v499',
     date: 'Proposed',
-    title: 'Yuma Emission Reporting and SDK Key Hardening',
+    title: 'Hotkey Disassociation, Runtime Hardening, and Gamma Service Keys',
     summary:
-      'Fixes double-weighted stored Emission aggregation on multi-mechanism Yuma subnets ' +
-      'without changing payouts, and ships Python SDK 11.3.9 / bittensor-core 0.1.16 with ' +
-      'Ed25519 signing key zeroization on drop and secret-free key derivation errors.',
+      'Adds SubtensorModule::disassociate_hotkey to release unused hotkeys, fixes double-weighted ' +
+      'multi-mechanism Yuma Emission aggregation, cuts Gamma emission whitelist weight, hardens ' +
+      'PQ/hashed verification, delegate policy, limit-order keep-alive, and EVM RPC state ' +
+      'overrides, and ships Python SDK 11.3.9 / bittensor-core 0.1.16 with Gamma service API ' +
+      'keys (btcli service key), PQ verify_message rejection, Ed25519 zeroization, and ' +
+      'secret-free key derivation errors.',
     href: '/releases/v499-upgrade',
   },
   {

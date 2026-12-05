@@ -394,6 +394,7 @@ class SubtensorModule:
     HasMigrationRun = Item('SubtensorModule', 'HasMigrationRun', 'bool')
     PendingChildKeyCooldown = Item('SubtensorModule', 'PendingChildKeyCooldown', 'u64')
     ColdkeySwapV2PolicySnapshots = Item('SubtensorModule', 'ColdkeySwapV2PolicySnapshots', 'bool')
+    HotkeyDisassociatedAt = Item('SubtensorModule', 'HotkeyDisassociatedAt', 'u64')
 
 class Sudo:
     Key = Item('Sudo', 'Key', 'AccountId32')

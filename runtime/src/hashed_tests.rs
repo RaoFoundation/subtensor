@@ -1759,10 +1759,11 @@ mod composable_accounts {
             );
             hashed_auth::TestVerificationWeight::set(Weight::zero());
 
-            // 2. Oversized call exceeding BlockLength fails with ExhaustsResources BEFORE signing_hash.
+            // 2. Oversized call exceeding the class-independent BlockLength ceiling fails with
+            //    ExhaustsResources BEFORE signing_hash without calling get_dispatch_info().
             let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
                 .max
-                .get(frame_support::dispatch::DispatchClass::Normal)
+                .get(frame_support::dispatch::DispatchClass::Mandatory)
                 as usize;
             let mut oversized = bad_sig.clone();
             let UncheckedExtrinsic::Legacy(ref mut legacy) = oversized;
@@ -1782,7 +1783,14 @@ mod composable_accounts {
                 Some(InvalidTransaction::BadProof.into())
             );
             pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
-            assert!(valid.check(&ChainContext::default()).is_ok());
+            assert!(valid.clone().check(&ChainContext::default()).is_ok());
+
+            // 4. Unregistered account fails `check_authorization` with BadProof before verifying.
+            pallet_hashed_accounts::Accounts::<Runtime>::remove(account());
+            assert_eq!(
+                valid.check(&ChainContext::default()).err(),
+                Some(InvalidTransaction::BadProof.into())
+            );
         });
     }
 }

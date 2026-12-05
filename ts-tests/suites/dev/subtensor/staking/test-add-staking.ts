@@ -33,7 +33,7 @@ describeSuite({
 
                 // Register network
                 let tx = polkadotJs.tx.subtensorModule.registerNetwork(bob.address);
-                await context.createBlock([await tx.signAsync(alice)]);
+                await context.createBlock([await tx.signAsync(alice, { era: 0 })]);
 
                 let events = await polkadotJs.query.system.events<Vec<EventRecord>>();
                 const event = events.filter((a) => {
@@ -44,11 +44,11 @@ describeSuite({
 
                 // Enabling subtokens
                 const tx1 = polkadotJs.tx.adminUtils.sudoSetSubtokenEnabled(netuid1, true);
-                await context.createBlock([await polkadotJs.tx.sudo.sudo(tx1).signAsync(alice)]);
+                await context.createBlock([await polkadotJs.tx.sudo.sudo(tx1).signAsync(alice, { era: 0 })]);
 
                 // Adding stake
                 tx = polkadotJs.tx.subtensorModule.addStake(bob.address, netuid1, 1000_000_000);
-                await context.createBlock([await tx.signAsync(alice)]);
+                await context.createBlock([await tx.signAsync(alice, { era: 0 })]);
 
                 events = await polkadotJs.query.system.events<Vec<EventRecord>>();
                 const stakeAddedEvent = events.filter((a) => {
@@ -65,7 +65,7 @@ describeSuite({
             test: async () => {
                 // Removing stake
                 const tx = polkadotJs.tx.subtensorModule.removeStake(bob.address, netuid1, 500_000_000);
-                await context.createBlock([await tx.signAsync(alice)]);
+                await context.createBlock([await tx.signAsync(alice, { era: 0 })]);
 
                 const events = await polkadotJs.query.system.events<Vec<EventRecord>>();
                 const removeAddedEvent = events.filter((a) => {

@@ -151,9 +151,15 @@ pub trait OrderSwapInterface<AccountId> {
         from: &AccountId,
         to: &AccountId,
         amount: TaoBalance,
-    ) -> DispatchResult {
-        Self::transfer_tao(from, to, amount)
-    }
+    ) -> DispatchResult;
+
+    /// Total spendable TAO balance for `who`, including the existential deposit
+    /// (`Preservation::Expendable`, `Fortitude::Polite`).
+    fn expendable_tao_balance(who: &AccountId) -> TaoBalance;
+
+    /// Maximum TAO balance that `who` can spend without dropping below the
+    /// existential deposit (`Preservation::Preserve`, `Fortitude::Polite`).
+    fn keep_alive_tao_balance(who: &AccountId) -> TaoBalance;
 
     /// Move `amount` staked alpha directly between two (coldkey, hotkey) pairs
     /// on `netuid` **without going through the AMM pool**.

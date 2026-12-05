@@ -506,6 +506,17 @@ class Service(ServiceDocument):
         keys = self.document["keys"]
         if not isinstance(keys, dict):
             return {}, {"create": "keys must be an object"}
+        incomplete = next((skip for skip in self.skipped if not skip.method), None)
+        if incomplete is not None:
+            reason = _line(
+                f"cannot resolve key operations while API discovery is incomplete: {incomplete}"
+            )
+            actions = [
+                action
+                for action in ("create", "list", "revoke")
+                if action == "create" or action in keys
+            ]
+            return {}, {action: reason for action in actions}
         found = {}
         problems = {}
         for action in ("create", "list", "revoke"):

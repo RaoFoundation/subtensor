@@ -790,7 +790,7 @@ fn test_disassociate_hotkey_refuses_while_in_use() {
             daily_spend_cap: None,
         }
     }
-    let uses: [fn(U256, U256, NetUid); 17] = [
+    let uses: &[fn(U256, U256, NetUid)] = &[
         |hot, cold, netuid| {
             SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
                 &hot,
@@ -801,12 +801,16 @@ fn test_disassociate_hotkey_refuses_while_in_use() {
         },
         |hot, _, netuid| IsNetworkMember::<Test>::insert(hot, netuid, true),
         |hot, cold, netuid| ChildKeys::<Test>::insert(hot, netuid, vec![(1, cold)]),
+        |hot, cold, netuid| ParentKeys::<Test>::insert(hot, netuid, vec![(1, cold)]),
+        |hot, _, netuid| ChildkeyTake::<Test>::insert(hot, netuid, PerU16::from_percent(10)),
+        |hot, cold, netuid| PendingChildKeys::<Test>::insert(netuid, hot, (vec![(1, cold)], 10)),
         |hot, _, _| Delegates::<Test>::insert(hot, PerU16::zero()),
         |hot, _, _| BasketShares::<Test>::insert(hot, 1),
         // A former root staker's watermark outlives the last fund share.
         |hot, cold, _| BasketClaimed::<Test>::insert(hot, cold, 1),
         |hot, _, _| BasketDepositedTao::<Test>::insert(hot, TaoBalance::from(1)),
         |hot, _, _| BasketRedeemedTao::<Test>::insert(hot, TaoBalance::from(1)),
+        |hot, _, netuid| PendingBasketDeposits::<Test>::insert(hot, netuid, AlphaBalance::from(1)),
         |hot, cold, netuid| AutoStakeDestinationColdkeys::<Test>::insert(hot, netuid, vec![cold]),
         |hot, cold, netuid| HotkeyRoot::<Test>::insert(netuid, hot, cold),
         |hot, cold, netuid| HotkeySuccessor::<Test>::insert(netuid, hot, cold),
@@ -814,6 +818,51 @@ fn test_disassociate_hotkey_refuses_while_in_use() {
         |hot, _, _| SubnetLeaseTerminationHotkey::<Test>::insert(0, hot),
         |hot, _, netuid| SubnetOwnerHotkey::<Test>::insert(netuid, hot),
         |hot, cold, netuid| GammaDeposits::<Test>::insert(netuid, hot, deposit(cold)),
+        |hot, _, netuid| {
+            Services::<Test>::insert(
+                netuid,
+                hot,
+                ServiceInfo {
+                    url: b"https://example.com".to_vec().try_into().unwrap(),
+                },
+            )
+        },
+        |hot, _, netuid| {
+            HotkeyLock::<Test>::insert(
+                netuid,
+                hot,
+                crate::staking::lock::LockState {
+                    locked_mass: AlphaBalance::from(1),
+                    conviction: substrate_fixed::types::U64F64::from_num(0),
+                    last_update: 1,
+                },
+            )
+        },
+        |hot, _, netuid| {
+            DecayingHotkeyLock::<Test>::insert(
+                netuid,
+                hot,
+                crate::staking::lock::LockState {
+                    locked_mass: AlphaBalance::from(1),
+                    conviction: substrate_fixed::types::U64F64::from_num(0),
+                    last_update: 1,
+                },
+            )
+        },
+        |hot, cold, _| {
+            NetworkRegistrationQueue::<Test>::put(vec![
+                crate::subnets::subnet::NetworkRegistrationInfo {
+                    coldkey: cold,
+                    hotkey: hot,
+                    mechid: 0,
+                    identity: None,
+                    lock_amount: TaoBalance::from(1),
+                    median_subnet_alpha_price: substrate_fixed::types::U64F64::from_num(1),
+                    registration_block: 1,
+                    lock_id: 1,
+                },
+            ])
+        },
         |hot, cold, netuid| {
             MinerCollateral::<Test>::insert(
                 (netuid, hot, cold),
@@ -832,7 +881,7 @@ fn test_disassociate_hotkey_refuses_while_in_use() {
             GammaDeposits::<Test>::insert(netuid, hot, deposit(cold));
         },
     ];
-    for use_hotkey in uses {
+    for &use_hotkey in uses {
         new_test_ext(1).execute_with(|| {
             let hotkey = U256::from(1);
             let coldkey = U256::from(2);
@@ -849,6 +898,314 @@ fn test_disassociate_hotkey_refuses_while_in_use() {
             );
         });
     }
+}
+
+#[test]
+fn test_disassociate_hotkey_invalidates_incoming_pending_child_delegation() {
+    new_test_ext(1).execute_with(|| {
+        let (parent_cold, parent_hot, old_owner, new_owner, child_hot) = (
+            U256::from(1),
+            U256::from(2),
+            U256::from(3),
+            U256::from(4),
+            U256::from(5),
+        );
+        let netuid = add_dynamic_network(&U256::from(6), &U256::from(7));
+        SubtokenEnabled::<Test>::insert(netuid, true);
+        StakeThreshold::<Test>::put(0);
+        PendingChildKeyCooldown::<Test>::put(10);
+        register_ok_neuron(netuid, parent_hot, parent_cold, 0);
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(old_owner),
+            child_hot
+        ));
+
+        // Schedule child delegation, then release and reassociate the child during cooldown.
+        System::set_block_number(200);
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(parent_cold),
+            parent_hot,
+            netuid,
+            vec![(u64::MAX, child_hot)],
+        ));
+        assert!(PendingChildKeys::<Test>::contains_key(netuid, parent_hot));
+
+        System::set_block_number(205);
+        assert_ok!(SubtensorModule::disassociate_hotkey(
+            RuntimeOrigin::signed(old_owner),
+            child_hot
+        ));
+        assert_eq!(HotkeyDisassociatedAt::<Test>::get(child_hot), Some(205));
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(new_owner),
+            child_hot
+        ));
+
+        // Activation must drop the stale pending delegation instead of installing it under new_owner.
+        System::set_block_number(212);
+        SubtensorModule::do_set_pending_children(netuid);
+        assert!(!PendingChildKeys::<Test>::contains_key(netuid, parent_hot));
+        assert!(ChildKeys::<Test>::get(parent_hot, netuid).is_empty());
+        assert!(ParentKeys::<Test>::get(child_hot, netuid).is_empty());
+
+        // A fresh delegation scheduled after the ownership handoff activates normally.
+        System::set_block_number(400);
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(parent_cold),
+            parent_hot,
+            netuid,
+            vec![(u64::MAX, child_hot)],
+        ));
+        System::set_block_number(412);
+        SubtensorModule::do_set_pending_children(netuid);
+        assert_eq!(
+            ChildKeys::<Test>::get(parent_hot, netuid),
+            vec![(u64::MAX, child_hot)]
+        );
+        assert_eq!(
+            ParentKeys::<Test>::get(child_hot, netuid),
+            vec![(u64::MAX, parent_hot)]
+        );
+    });
+}
+
+// PROTECTED_REGRESSION: swapping a disassociated child hotkey to a fresh key must not bypass pending-delegation invalidation; changes require explicit human approval.
+#[test]
+fn test_child_swap_hotkey_does_not_bypass_disassociation_invalidation() {
+    new_test_ext(1).execute_with(|| {
+        let (
+            parent_cold,
+            parent_hot,
+            fresh_parent_cold,
+            fresh_parent_hot,
+            old_owner,
+            new_owner,
+            child1,
+            child2,
+        ) = (
+            U256::from(1),
+            U256::from(2),
+            U256::from(3),
+            U256::from(4),
+            U256::from(5),
+            U256::from(6),
+            U256::from(7),
+            U256::from(8),
+        );
+        let netuid = add_dynamic_network(&U256::from(9), &U256::from(10));
+        SubtokenEnabled::<Test>::insert(netuid, true);
+        StakeThreshold::<Test>::put(0);
+        PendingChildKeyCooldown::<Test>::put(10);
+        register_ok_neuron(netuid, parent_hot, parent_cold, 0);
+        register_ok_neuron(netuid, fresh_parent_hot, fresh_parent_cold, 0);
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(old_owner),
+            child1
+        ));
+
+        // Pre-release pending delegation is scheduled before child1 is disassociated.
+        System::set_block_number(200);
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(parent_cold),
+            parent_hot,
+            netuid,
+            vec![(u64::MAX, child1)],
+        ));
+
+        // Owner A releases child1; Owner B claims it.
+        System::set_block_number(205);
+        assert_ok!(SubtensorModule::disassociate_hotkey(
+            RuntimeOrigin::signed(old_owner),
+            child1
+        ));
+        assert_eq!(HotkeyDisassociatedAt::<Test>::get(child1), Some(205));
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(new_owner),
+            child1
+        ));
+
+        // A distinct parent validly schedules child1 after the ownership handoff.
+        System::set_block_number(207);
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(fresh_parent_cold),
+            fresh_parent_hot,
+            netuid,
+            vec![(u64::MAX, child1)],
+        ));
+
+        // Owner B swaps child1 -> child2 before cooldown expiry.
+        System::set_block_number(208);
+        let mut weight = Weight::zero();
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
+            &child1,
+            &child2,
+            &new_owner,
+            &mut weight,
+            false,
+        ));
+
+        // Stale pre-release pending entry must be dropped rather than moved onto child2,
+        // while the valid post-release pending entry follows the swap onto child2.
+        assert!(!PendingChildKeys::<Test>::contains_key(netuid, parent_hot));
+        assert_eq!(
+            PendingChildKeys::<Test>::get(netuid, fresh_parent_hot).0,
+            vec![(u64::MAX, child2)]
+        );
+
+        System::set_block_number(220);
+        SubtensorModule::do_set_pending_children(netuid);
+        assert!(ChildKeys::<Test>::get(parent_hot, netuid).is_empty());
+        assert!(ParentKeys::<Test>::get(child1, netuid).is_empty());
+        assert_eq!(
+            ChildKeys::<Test>::get(fresh_parent_hot, netuid),
+            vec![(u64::MAX, child2)]
+        );
+        assert_eq!(
+            ParentKeys::<Test>::get(child2, netuid),
+            vec![(u64::MAX, fresh_parent_hot)]
+        );
+    });
+}
+
+// PROTECTED_REGRESSION: parent swap_hotkey must preserve valid pending delegations for previously disassociated children while dropping stale ones; changes require explicit human approval.
+#[test]
+fn test_parent_swap_hotkey_preserves_valid_and_drops_stale_pending_delegations() {
+    new_test_ext(1).execute_with(|| {
+        let (
+            parent_cold,
+            parent_old,
+            parent_new,
+            stale_parent_old,
+            stale_parent_new,
+            old_owner,
+            new_owner,
+            child1,
+            child2,
+        ) = (
+            U256::from(1),
+            U256::from(2),
+            U256::from(3),
+            U256::from(4),
+            U256::from(5),
+            U256::from(6),
+            U256::from(7),
+            U256::from(8),
+            U256::from(9),
+        );
+        let netuid = add_dynamic_network(&U256::from(10), &U256::from(11));
+        SubtokenEnabled::<Test>::insert(netuid, true);
+        StakeThreshold::<Test>::put(0);
+        PendingChildKeyCooldown::<Test>::put(10);
+        register_ok_neuron(netuid, parent_old, parent_cold, 0);
+        register_ok_neuron(netuid, stale_parent_old, parent_cold, 0);
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(parent_cold),
+            stale_parent_new
+        ));
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(old_owner),
+            child1
+        ));
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(old_owner),
+            child2
+        ));
+
+        // 1. child1 is disassociated at 200, claimed at 205, legitimately scheduled at 210,
+        //    and parent_old swaps to parent_new at 215 before activation.
+        System::set_block_number(200);
+        assert_ok!(SubtensorModule::disassociate_hotkey(
+            RuntimeOrigin::signed(old_owner),
+            child1
+        ));
+        System::set_block_number(205);
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(new_owner),
+            child1
+        ));
+        System::set_block_number(210);
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(parent_cold),
+            parent_old,
+            netuid,
+            vec![(u64::MAX, child1)],
+        ));
+        System::set_block_number(215);
+        let mut weight = Weight::zero();
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
+            &parent_old,
+            &parent_new,
+            &parent_cold,
+            &mut weight,
+            false,
+        ));
+        assert_eq!(
+            PendingChildKeys::<Test>::get(netuid, parent_new).0,
+            vec![(u64::MAX, child1)]
+        );
+        assert_eq!(
+            TransactionType::SetChildren.last_block_on_subnet::<Test>(&parent_new, netuid),
+            210
+        );
+
+        System::set_block_number(225);
+        SubtensorModule::do_set_pending_children(netuid);
+        assert_eq!(
+            ChildKeys::<Test>::get(parent_new, netuid),
+            vec![(u64::MAX, child1)]
+        );
+        assert_eq!(
+            ParentKeys::<Test>::get(child1, netuid),
+            vec![(u64::MAX, parent_new)]
+        );
+
+        // 2. Stale pending delegation (scheduled at 300, child2 disassociated at 305) must be
+        //    dropped during parent swap even if stale_parent_new already has a newer SetChildren block.
+        System::set_block_number(300);
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(parent_cold),
+            stale_parent_old,
+            netuid,
+            vec![(u64::MAX, child2)],
+        ));
+        System::set_block_number(305);
+        assert_ok!(SubtensorModule::disassociate_hotkey(
+            RuntimeOrigin::signed(old_owner),
+            child2
+        ));
+        assert_ok!(SubtensorModule::try_associate_hotkey(
+            RuntimeOrigin::signed(new_owner),
+            child2
+        ));
+        System::set_block_number(308);
+        TransactionType::SetChildren.set_last_block_on_subnet::<Test>(
+            &stale_parent_new,
+            netuid,
+            308,
+        );
+        System::set_block_number(310);
+        let mut weight = Weight::zero();
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_one_subnet(
+            &stale_parent_old,
+            &stale_parent_new,
+            &mut weight,
+            netuid,
+            false,
+        ));
+        assert!(!PendingChildKeys::<Test>::contains_key(
+            netuid,
+            stale_parent_old
+        ));
+        assert!(!PendingChildKeys::<Test>::contains_key(
+            netuid,
+            stale_parent_new
+        ));
+
+        System::set_block_number(325);
+        SubtensorModule::do_set_pending_children(netuid);
+        assert!(ChildKeys::<Test>::get(stale_parent_new, netuid).is_empty());
+        assert!(ParentKeys::<Test>::get(child2, netuid).is_empty());
+    });
 }
 
 #[test]

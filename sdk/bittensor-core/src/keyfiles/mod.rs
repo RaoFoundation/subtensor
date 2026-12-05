@@ -459,7 +459,8 @@ pub fn deserialize_keypair_from_keyfile_data(keyfile_data: &[u8]) -> Result<Keyp
     {
         let seed = seed.trim_start_matches("0x");
         // Don't interpolate the hex error: it echoes offending secret characters.
-        let seed_bytes = hex::decode(seed).map_err(|_| key_err("invalid secret seed"))?;
+        let seed_bytes =
+            Zeroizing::new(hex::decode(seed).map_err(|_| key_err("invalid secret seed"))?);
         return resolve_checked(&keyfile_dict, crypto_type, "secretSeed", |ct| {
             Keypair::from_seed(&seed_bytes, ct)
         });

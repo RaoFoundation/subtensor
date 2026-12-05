@@ -25,7 +25,9 @@ describeSuite({
             title: "root can disable the pallet",
             test: async () => {
                 await context.createBlock([
-                    await polkadotJs.tx.sudo.sudo(polkadotJs.tx.limitOrders.setPalletStatus(false)).signAsync(alice),
+                    await polkadotJs.tx.sudo
+                        .sudo(polkadotJs.tx.limitOrders.setPalletStatus(false))
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();
@@ -54,7 +56,7 @@ describeSuite({
                 const {
                     result: [attempt],
                 } = await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeOrders([signed], false).signAsync(alice, { era: 0 }),
                 ]);
 
                 expect(attempt.successful).toEqual(false);
@@ -81,7 +83,7 @@ describeSuite({
                 const {
                     result: [attempt],
                 } = await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeBatchedOrders(1, [signed]).signAsync(alice),
+                    await polkadotJs.tx.limitOrders.executeBatchedOrders(1, [signed]).signAsync(alice, { era: 0 }),
                 ]);
 
                 expect(attempt.successful).toEqual(false);
@@ -94,7 +96,9 @@ describeSuite({
             title: "root can re-enable the pallet",
             test: async () => {
                 await context.createBlock([
-                    await polkadotJs.tx.sudo.sudo(polkadotJs.tx.limitOrders.setPalletStatus(true)).signAsync(alice),
+                    await polkadotJs.tx.sudo
+                        .sudo(polkadotJs.tx.limitOrders.setPalletStatus(true))
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();

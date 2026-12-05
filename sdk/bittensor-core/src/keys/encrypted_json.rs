@@ -45,14 +45,18 @@ fn pad_right(mut data: Vec<u8>, total_len: usize, pad_byte: u8) -> Vec<u8> {
     data
 }
 
-fn pair_from_ed25519_secret_key(secret: &[u8]) -> Result<([u8; 64], [u8; 32]), CoreError> {
+fn pair_from_ed25519_secret_key(
+    secret: &[u8],
+) -> Result<(Zeroizing<[u8; 64]>, [u8; 32]), CoreError> {
     let secret_key = SecretKey::from_ed25519_bytes(secret)
         .map_err(|_| value_err("invalid ed25519 secret key in encrypted JSON"))?;
     let public_key: PublicKey = secret_key.to_public();
-    Ok((secret_key.to_bytes(), public_key.to_bytes()))
+    Ok((Zeroizing::new(secret_key.to_bytes()), public_key.to_bytes()))
 }
 
-fn decode_pkcs8(ciphertext: &[u8]) -> Result<([u8; SEC_LENGTH], [u8; PUB_LENGTH]), CoreError> {
+fn decode_pkcs8(
+    ciphertext: &[u8],
+) -> Result<(Zeroizing<[u8; SEC_LENGTH]>, [u8; PUB_LENGTH]), CoreError> {
     let min_len = PKCS8_HEADER.len() + SEC_LENGTH + PKCS8_DIVIDER.len() + PUB_LENGTH;
     if ciphertext.len() < min_len {
         return Err(value_err("decrypted PKCS8 payload too short"));
@@ -64,7 +68,7 @@ fn decode_pkcs8(ciphertext: &[u8]) -> Result<([u8; SEC_LENGTH], [u8; PUB_LENGTH]
     }
     current_offset += PKCS8_HEADER.len();
     let secret_key = &ciphertext[current_offset..current_offset + SEC_LENGTH];
-    let mut secret_key_array = [0u8; SEC_LENGTH];
+    let mut secret_key_array = Zeroizing::new([0u8; SEC_LENGTH]);
     secret_key_array.copy_from_slice(secret_key);
     current_offset += SEC_LENGTH;
     let divider = &ciphertext[current_offset..current_offset + PKCS8_DIVIDER.len()];
@@ -100,8 +104,10 @@ fn validate_scrypt_params(n: u32, r: u32, p: u32) -> Result<(), CoreError> {
 pub fn create_from_encrypted_json(json_data: &str, passphrase: &str) -> Result<Keypair, CoreError> {
     sodiumoxide::init().map_err(|_| value_err("failed to initialize libsodium"))?;
 
-    let json_data: JsonStructure = serde_json::from_str(json_data)
-        .map_err(|error| value_err(format!("invalid JSON: {error}")))?;
+    // Return fixed errors so malformed JSON/base64 cannot echo sensitive input
+    // (e.g. a recovery phrase supplied in an unexpected field) into CLI stderr.
+    let json_data: JsonStructure =
+        serde_json::from_str(json_data).map_err(|_| value_err("invalid encrypted JSON format"))?;
 
     if json_data.encoding.version != "3" {
         return Err(value_err("unsupported encrypted JSON format version"));
@@ -109,7 +115,7 @@ pub fn create_from_encrypted_json(json_data: &str, passphrase: &str) -> Result<K
 
     let mut encrypted = general_purpose::STANDARD
         .decode(json_data.encoded.trim())
-        .map_err(|error| value_err(format!("invalid base64 in encrypted JSON: {error}")))?;
+        .map_err(|_| value_err("invalid base64 in encrypted JSON"))?;
 
     let password = if json_data.encoding.enc_type.iter().any(|t| t == "scrypt") {
         if encrypted.len() < 44 {
@@ -136,10 +142,10 @@ pub fn create_from_encrypted_json(json_data: &str, passphrase: &str) -> Result<K
         validate_scrypt_params(n, r, p)?;
         let log_n: u8 = n.ilog2() as u8;
         let params = ScryptParams::new(log_n, r, p, 32)
-            .map_err(|error| value_err(format!("invalid scrypt params: {error}")))?;
+            .map_err(|_| value_err("invalid scrypt params in encrypted JSON"))?;
         let mut derived_key = Zeroizing::new(vec![0u8; 32]);
         scrypt(passphrase.as_bytes(), salt, &params, &mut derived_key)
-            .map_err(|error| value_err(format!("scrypt key derivation failed: {error}")))?;
+            .map_err(|_| value_err("scrypt key derivation failed"))?;
         encrypted = encrypted[44..].to_vec();
         derived_key
     } else {
@@ -160,11 +166,11 @@ pub fn create_from_encrypted_json(json_data: &str, passphrase: &str) -> Result<K
     let (private_key, public_key) = decode_pkcs8(&decrypted_data)?;
 
     if json_data.encoding.content.iter().any(|c| c == "sr25519") {
-        let (secret, derived_public_key) = pair_from_ed25519_secret_key(&private_key)?;
+        let (secret, derived_public_key) = pair_from_ed25519_secret_key(private_key.as_slice())?;
         if public_key != derived_public_key {
             return Err(value_err("sr25519 public key mismatch in encrypted JSON"));
         }
-        let secret_hex = Zeroizing::new(hex::encode(secret));
+        let secret_hex = Zeroizing::new(hex::encode(secret.as_slice()));
         Keypair::from_private_key(&secret_hex, CRYPTO_SR25519)
     } else if json_data.encoding.content.iter().any(|c| c == "ed25519") {
         let seed = &private_key[..32];
@@ -256,5 +262,34 @@ mod tests {
     fn rejects_unsupported_version() {
         let json = r#"{"encoded":"AA==","encoding":{"content":["pkcs8","ed25519"],"type":["xsalsa20-poly1305"],"version":"2"}}"#;
         assert!(create_from_encrypted_json(json, "pass").is_err());
+    }
+
+    #[test]
+    fn parse_errors_do_not_echo_input_strings() {
+        let sentinel = "sentinel-recovery-phrase-never-echo";
+        let bad_cases = [
+            // String supplied where `encoding.content` expects an array (Serde type error).
+            format!(
+                r#"{{"encoded":"AA==","encoding":{{"content":"{sentinel}","type":["xsalsa20-poly1305"],"version":"3"}}}}"#
+            ),
+            // String supplied where `encoding.type` expects an array.
+            format!(
+                r#"{{"encoded":"AA==","encoding":{{"content":["pkcs8","ed25519"],"type":"{sentinel}","version":"3"}}}}"#
+            ),
+            // Raw secret text instead of JSON.
+            sentinel.to_string(),
+            // Invalid base64 payload containing sentinel text.
+            format!(
+                r#"{{"encoded":"***{sentinel}***","encoding":{{"content":["pkcs8","ed25519"],"type":["xsalsa20-poly1305"],"version":"3"}}}}"#
+            ),
+        ];
+        for payload in &bad_cases {
+            let Err(err) = create_from_encrypted_json(payload, "pass") else {
+                panic!("malformed encrypted JSON accepted");
+            };
+            for rendered in [err.to_string(), format!("{err:?}")] {
+                assert!(!rendered.contains(sentinel), "{rendered}");
+            }
+        }
     }
 }

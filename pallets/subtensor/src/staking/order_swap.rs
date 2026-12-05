@@ -26,7 +26,7 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
                 Error::<T>::AmountTooLow
             );
             ensure!(
-                Self::can_remove_balance_from_coldkey_account(coldkey, tao_amount),
+                tao_amount <= Self::get_keep_alive_balance(coldkey),
                 Error::<T>::NotEnoughBalanceToStake
             );
         }
@@ -111,6 +111,14 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
         amount: TaoBalance,
     ) -> DispatchResult {
         Pallet::<T>::transfer_tao_keep_alive(from, to, amount)
+    }
+
+    fn expendable_tao_balance(who: &T::AccountId) -> TaoBalance {
+        Pallet::<T>::get_coldkey_balance(who)
+    }
+
+    fn keep_alive_tao_balance(who: &T::AccountId) -> TaoBalance {
+        Pallet::<T>::get_keep_alive_balance(who)
     }
 
     #[transactional]
