@@ -569,6 +569,4 @@ class Lending:
     LongCollateralTotal = Item('Lending', 'LongCollateralTotal', 'u64')
     DebtIndexes = Item('Lending', 'DebtIndexes', 'DebtIndex')
     BlockStartPools = Item('Lending', 'BlockStartPools', 'BlockStartPool')
-    Due = Item('Lending', 'Due', '()')
-    NextDue = Item('Lending', 'NextDue', 'u32')
-    Expiries = Item('Lending', 'Expiries', '()')
+    Schedule = Item('Lending', 'Schedule', '()')

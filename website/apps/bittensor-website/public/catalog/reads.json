@@ -397,7 +397,7 @@
   {
     "name": "buy_long_position",
     "summary": "The buying long a coldkey holds on a subnet, or None.",
-    "description": "The buying long a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one buying long on a subnet. `amount_tao` is the TAO\nthe pool lent and the open spent on alpha; the close puts it back by a sale\nof locked alpha. `collateral_alpha` is the alpha locked: the alpha taken\nfrom the stake on `hotkey` and the alpha the open bought, less the alpha\nsold for interest. `collateral_value_tao` is what the pool would pay for it\nnow. `lifted_alpha` is the alpha taken out of the pool with the TAO, which\nthe close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`,\n`next_charge_at` and `expires_at` are block numbers; a buying long that is\nnot closed before `expires_at` defaults.",
+    "description": "The buying long a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one buying long on a subnet. `amount_tao` is the TAO\nthe pool lent and the open spent on alpha; the close puts it back by a sale\nof locked alpha. `collateral_alpha` is the alpha locked: the alpha taken\nfrom the stake on `hotkey` and the alpha the open bought, less the alpha\nsold for interest. `collateral_value_tao` is what the pool would pay for it\nnow. `lifted_alpha` is the alpha taken out of the pool with the TAO, which\nthe close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`,\n`charge_by`, `ends_from` and `ends_by` are block numbers. The next interest\ncharge is at a random block, at the latest `charge_by`. A buying long that\nis not closed before `ends_from` defaults at a random block from there to\n`ends_by`.",
     "params": {
       "netuid": "integer",
       "coldkey_ss58": "string"
@@ -443,9 +443,9 @@
         "container": "LendingRuntimeApi",
         "name": "buy_longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 349,
-        "end_line": 357,
-        "url": "/code/pallets/lending/src/views.rs#L349-L357",
+        "line": 356,
+        "end_line": 364,
+        "url": "/code/pallets/lending/src/views.rs#L356-L364",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1493,7 +1493,7 @@
   {
     "name": "long_position",
     "summary": "The long a coldkey holds on a subnet, or None.",
-    "description": "The long a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one long on a subnet. `amount_tao` is the TAO the long\nborrowed; the close repays it. `collateral_alpha` is the alpha locked from the\nstake on `hotkey`; interest is paid by sales of it, so it falls, and the close\nreturns the rest to that stake. `collateral_value_tao` is what the pool would\npay for the collateral now. `lifted_alpha` is the alpha taken out of the pool\nwith the TAO, which the close puts back. `rate_bps` is its yearly rate now, in\nbps. `opened_at`, `next_charge_at` and `expires_at` are block numbers; a long\nthat is not closed before `expires_at` defaults.",
+    "description": "The long a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one long on a subnet. `amount_tao` is the TAO the long\nborrowed; the close repays it. `collateral_alpha` is the alpha locked from the\nstake on `hotkey`; interest is paid by sales of it, so it falls, and the close\nreturns the rest to that stake. `collateral_value_tao` is what the pool would\npay for the collateral now. `lifted_alpha` is the alpha taken out of the pool\nwith the TAO, which the close puts back. `rate_bps` is its yearly rate now, in\nbps. `opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers.\nThe next interest charge is at a random block, at the latest `charge_by`. A\nlong that is not closed before `ends_from` defaults at a random block from\nthere to `ends_by`.",
     "params": {
       "netuid": "integer",
       "coldkey_ss58": "string"
@@ -1539,9 +1539,9 @@
         "container": "LendingRuntimeApi",
         "name": "longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 381,
-        "end_line": 387,
-        "url": "/code/pallets/lending/src/views.rs#L381-L387",
+        "line": 389,
+        "end_line": 395,
+        "url": "/code/pallets/lending/src/views.rs#L389-L395",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2046,9 +2046,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_buy_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 448,
-        "end_line": 463,
-        "url": "/code/pallets/lending/src/views.rs#L448-L463",
+        "line": 456,
+        "end_line": 471,
+        "url": "/code/pallets/lending/src/views.rs#L456-L471",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2075,9 +2075,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 469,
-        "end_line": 494,
-        "url": "/code/pallets/lending/src/views.rs#L469-L494",
+        "line": 477,
+        "end_line": 502,
+        "url": "/code/pallets/lending/src/views.rs#L477-L502",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2104,9 +2104,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 526,
-        "end_line": 541,
-        "url": "/code/pallets/lending/src/views.rs#L526-L541",
+        "line": 534,
+        "end_line": 549,
+        "url": "/code/pallets/lending/src/views.rs#L534-L549",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2193,9 +2193,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_buy_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 416,
-        "end_line": 444,
-        "url": "/code/pallets/lending/src/views.rs#L416-L444",
+        "line": 424,
+        "end_line": 452,
+        "url": "/code/pallets/lending/src/views.rs#L424-L452",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2224,9 +2224,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 394,
-        "end_line": 410,
-        "url": "/code/pallets/lending/src/views.rs#L394-L410",
+        "line": 402,
+        "end_line": 418,
+        "url": "/code/pallets/lending/src/views.rs#L402-L418",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2253,9 +2253,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 500,
-        "end_line": 522,
-        "url": "/code/pallets/lending/src/views.rs#L500-L522",
+        "line": 508,
+        "end_line": 530,
+        "url": "/code/pallets/lending/src/views.rs#L508-L530",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2563,7 +2563,7 @@
   {
     "name": "short_position",
     "summary": "The short a coldkey holds on a subnet, or None.",
-    "description": "The short a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the\nshort owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are\nlocked in the `custody` account; interest is taken from the collateral, so it\nfalls. The interest buys alpha that is burned; it does not lower\n`amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.\n`rate_bps` is its yearly rate now, in bps. `opened_at`, `next_charge_at` (its\nnext interest charge) and `expires_at` are block numbers. At `expires_at` the\nchain closes the short in full, if the locked TAO can pay for the whole\nbuy-back. If it cannot, the short stays open and `overdue` is true: the short\nthen pays the highest rate, and the chain tries the close again at each\n`next_charge_at`,\nuntil the close goes through or the short defaults.",
+    "description": "The short a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the\nshort owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are\nlocked in the `custody` account; interest is taken from the collateral, so it\nfalls. The interest buys alpha that is burned; it does not lower\n`amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.\n`rate_bps` is its yearly rate now, in bps. `opened_at`, `charge_by`,\n`ends_from` and `ends_by` are block numbers. The next interest charge is at\na random block, at the latest `charge_by`; no one knows the block ahead of\ntime. The chain does not end the short before `ends_from`. From that block\nto `ends_by`, at a random block, the chain closes the short in full with no\nprice bound, if the locked TAO can pay for the whole buy-back. If it cannot,\nthe short stays open and `overdue` is true: the short then pays the highest\nrate, and the chain tries the close again at each interest charge, until\nthe close goes through or the short defaults.",
     "params": {
       "netuid": "integer",
       "coldkey_ss58": "string"
@@ -2609,9 +2609,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 314,
-        "end_line": 320,
-        "url": "/code/pallets/lending/src/views.rs#L314-L320",
+        "line": 321,
+        "end_line": 327,
+        "url": "/code/pallets/lending/src/views.rs#L321-L327",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]

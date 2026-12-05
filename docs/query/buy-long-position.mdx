@@ -12,8 +12,10 @@ from the stake on `hotkey` and the alpha the open bought, less the alpha
 sold for interest. `collateral_value_tao` is what the pool would pay for it
 now. `lifted_alpha` is the alpha taken out of the pool with the TAO, which
 the close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`,
-`next_charge_at` and `expires_at` are block numbers; a buying long that is
-not closed before `expires_at` defaults.
+`charge_by`, `ends_from` and `ends_by` are block numbers. The next interest
+charge is at a random block, at the latest `charge_by`. A buying long that
+is not closed before `ends_from` defaults at a random block from there to
+`ends_by`.
 
 **Category:** Lending
 

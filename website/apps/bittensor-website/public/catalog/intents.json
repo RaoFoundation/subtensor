@@ -822,9 +822,9 @@
         "pallet": "Lending",
         "call": "close_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 835,
-        "end_line": 838,
-        "url": "/code/pallets/lending/src/lib.rs#L833-L838",
+        "line": 851,
+        "end_line": 854,
+        "url": "/code/pallets/lending/src/lib.rs#L849-L854",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -911,9 +911,9 @@
         "pallet": "Lending",
         "call": "close_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 743,
-        "end_line": 746,
-        "url": "/code/pallets/lending/src/lib.rs#L739-L746",
+        "line": 759,
+        "end_line": 762,
+        "url": "/code/pallets/lending/src/lib.rs#L755-L762",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -957,9 +957,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 710,
-        "end_line": 717,
-        "url": "/code/pallets/lending/src/lib.rs#L708-L717",
+        "line": 726,
+        "end_line": 733,
+        "url": "/code/pallets/lending/src/lib.rs#L724-L733",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2940,9 +2940,9 @@
         "pallet": "Lending",
         "call": "open_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 811,
-        "end_line": 828,
-        "url": "/code/pallets/lending/src/lib.rs#L809-L828",
+        "line": 827,
+        "end_line": 844,
+        "url": "/code/pallets/lending/src/lib.rs#L825-L844",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3030,9 +3030,9 @@
         "pallet": "Lending",
         "call": "open_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 724,
-        "end_line": 733,
-        "url": "/code/pallets/lending/src/lib.rs#L722-L733",
+        "line": 740,
+        "end_line": 749,
+        "url": "/code/pallets/lending/src/lib.rs#L738-L749",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3040,7 +3040,7 @@
   {
     "name": "open_short",
     "summary": "Open a short on a subnet's alpha: name the alpha to sell.",
-    "description": "Open a short on a subnet's alpha: name the alpha to sell.\n\nThe chain mints `alpha` and sells it into the subnet pool. The TAO the\nsale pays (the proceeds) is locked with your TAO collateral. The short owes\nthe alpha back: `close_short` buys it back with the locked TAO and refunds\nthe rest. The short gains when the alpha price falls and loses when it\nrises.\n\nThe collateral and the proceeds together must reach the cover, a multiple\nof the short's size at the price at the start of the block of the open (4\ntimes at launch). The collateral is fixed at the open: there is no top-up.\n\nThe command reads `quote_open_short` and fills in the collateral. The\npool can move between the quote and the open, so it does not lock the bare\nminimum of the quote. It locks `ceil(cover * (1 + rate_tolerance)) -\nmin_tao_out`: enough to meet the cover when the price is up to\n`rate_tolerance` above the quote and the sale pays as little as the price\nbound allows. A move inside the tolerance does not fail the open. A larger\nmove does: with `SlippageExceeded` when the sale pays too little, and\nwith `CoverageNotMet` when the price rose too far. Pass `collateral` to\nlock your own amount; the command then adds no cushion.\n\nInterest accrues in every block and is charged on a fixed interval. It is\ntaken from the collateral: the chain buys alpha from the pool with it and\nburns that alpha. This does not lower the alpha the short owes. A short\nwhose collateral cannot pay a charge defaults: the chain buys the alpha\nback with the proceeds, as far as they reach, and the position ends. A\ndefault refunds nothing: TAO the buy-back does not spend goes into the\npool. Close a short that is in profit before its collateral runs out. A\nshort that is still open after the longest duration (7 days at launch) expires:\nthe chain closes it in full with no price bound. If the locked TAO cannot\npay for the whole buy-back, the short stays open and pays the highest rate,\nand the chain tries the close again at each interest charge until the close\ngoes through or the short defaults. Close it yourself before the expiry.\n\nA coldkey holds at most one short on a subnet. The open fails rather than\nselling for less than the quote less `rate_tolerance`. A plan's\n`preview` holds `proceeds_tao`, `min_tao_out`, `cover_tao`,\n`min_collateral_tao` (the least collateral on the pool as it is now) and\n`collateral_tao` (what the open locks) as exact decimal strings.",
+    "description": "Open a short on a subnet's alpha: name the alpha to sell.\n\nThe chain mints `alpha` and sells it into the subnet pool. The TAO the\nsale pays (the proceeds) is locked with your TAO collateral. The short owes\nthe alpha back: `close_short` buys it back with the locked TAO and refunds\nthe rest. The short gains when the alpha price falls and loses when it\nrises.\n\nThe collateral and the proceeds together must reach the cover, a multiple\nof the short's size at the price at the start of the block of the open (4\ntimes at launch). The collateral is fixed at the open: there is no top-up.\n\nThe command reads `quote_open_short` and fills in the collateral. The\npool can move between the quote and the open, so it does not lock the bare\nminimum of the quote. It locks `ceil(cover * (1 + rate_tolerance)) -\nmin_tao_out`: enough to meet the cover when the price is up to\n`rate_tolerance` above the quote and the sale pays as little as the price\nbound allows. A move inside the tolerance does not fail the open. A larger\nmove does: with `SlippageExceeded` when the sale pays too little, and\nwith `CoverageNotMet` when the price rose too far. Pass `collateral` to\nlock your own amount; the command then adds no cushion.\n\nInterest accrues in every block and is charged on a fixed interval. It is\ntaken from the collateral: the chain buys alpha from the pool with it and\nburns that alpha. This does not lower the alpha the short owes. A short\nwhose collateral cannot pay a charge defaults: the chain buys the alpha\nback with the proceeds, as far as they reach, and the position ends. A\ndefault refunds nothing: TAO the buy-back does not spend goes into the\npool. Close a short that is in profit before its collateral runs out. A\nshort that is still open after the longest duration (7 days at launch) is\nclosed by the chain, in full and with no price bound, at a random block of\nthe next day: no one knows the block ahead of time. If the locked TAO cannot\npay for the whole buy-back, the short stays open and pays the highest rate,\nand the chain tries the close again at each interest charge until the close\ngoes through or the short defaults. Close it yourself before the 7 days end\nif you want your own price limit.\n\nA coldkey holds at most one short on a subnet. The open fails rather than\nselling for less than the quote less `rate_tolerance`. A plan's\n`preview` holds `proceeds_tao`, `min_tao_out`, `cover_tao`,\n`min_collateral_tao` (the least collateral on the pool as it is now) and\n`collateral_tao` (what the open locks) as exact decimal strings.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -3103,9 +3103,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 694,
-        "end_line": 703,
-        "url": "/code/pallets/lending/src/lib.rs#L692-L703",
+        "line": 710,
+        "end_line": 719,
+        "url": "/code/pallets/lending/src/lib.rs#L708-L719",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4226,9 +4226,9 @@
         "pallet": "Lending",
         "call": "set_is_buy_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 844,
-        "end_line": 849,
-        "url": "/code/pallets/lending/src/lib.rs#L842-L849",
+        "line": 860,
+        "end_line": 865,
+        "url": "/code/pallets/lending/src/lib.rs#L858-L865",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5240,7 +5240,7 @@
         },
         "charge_interval_blocks": {
           "type": "integer",
-          "description": "Blocks between two interest charges of a position (1,800 = 6 hours). From 1 to 7,200. Omit to keep the value in force."
+          "description": "Blocks of a charge window: a position pays interest once in each, at a random block (1,800 = 6 hours). From 1 to 7,200. Omit to keep the value in force."
         }
       },
       "required": [],
@@ -5254,9 +5254,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 771,
-        "end_line": 774,
-        "url": "/code/pallets/lending/src/lib.rs#L769-L774",
+        "line": 787,
+        "end_line": 790,
+        "url": "/code/pallets/lending/src/lib.rs#L785-L790",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5302,9 +5302,9 @@
         "pallet": "Lending",
         "call": "set_work_budgets",
         "path": "pallets/lending/src/lib.rs",
-        "line": 780,
-        "end_line": 783,
-        "url": "/code/pallets/lending/src/lib.rs#L778-L783",
+        "line": 796,
+        "end_line": 799,
+        "url": "/code/pallets/lending/src/lib.rs#L794-L799",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5312,7 +5312,7 @@
   {
     "name": "set_long_params",
     "summary": "Set the parameters of longs (root only).",
-    "description": "Set the parameters of longs (root only).\n\nChanges the scale of the cover, the cap on borrowed TAO and the longest\nduration of longs. Pass the parameters to change; the others keep the value\nin force. The change is live at once. The cover and the cap are checked\nonly when a long opens, so they do not touch open longs. The duration is\nread at each expiry: a shorter one makes older longs default at once.\n\nVerify the effect afterwards with the `lending_params` read (`long`).",
+    "description": "Set the parameters of longs (root only).\n\nChanges the scale of the cover, the cap on borrowed TAO and the longest\nduration of longs. Pass the parameters to change; the others keep the value\nin force. The change is live at once. The cover and the cap are checked\nonly when a long opens, so they do not touch open longs. The duration is\nread when the chain ends a long: a shorter one makes older longs default at\nonce.\n\nVerify the effect afterwards with the `lending_params` read (`long`).",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -5340,7 +5340,7 @@
         },
         "max_long_duration_blocks": {
           "type": "integer",
-          "description": "Blocks after which a long expires and defaults (50,400 = 7 days). From 7,200 to 2,628,000. Omit to keep the value in force."
+          "description": "Blocks after which a long defaults, at a random block of the next day (50,400 = 7 days). From 7,200 to 2,628,000. Omit to keep the value in force."
         }
       },
       "required": [],
@@ -5354,9 +5354,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 800,
-        "end_line": 803,
-        "url": "/code/pallets/lending/src/lib.rs#L798-L803",
+        "line": 816,
+        "end_line": 819,
+        "url": "/code/pallets/lending/src/lib.rs#L814-L819",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5400,9 +5400,9 @@
         "pallet": "Lending",
         "call": "set_is_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 790,
-        "end_line": 795,
-        "url": "/code/pallets/lending/src/lib.rs#L788-L795",
+        "line": 806,
+        "end_line": 811,
+        "url": "/code/pallets/lending/src/lib.rs#L804-L811",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5804,7 +5804,7 @@
   {
     "name": "set_short_params",
     "summary": "Set the parameters of shorts (root only).",
-    "description": "Set the parameters of shorts (root only).\n\nChanges the cover multiple, the open-interest cap and the longest duration\nof shorts. Pass the parameters to change; the others keep the value in\nforce. The change is live at once. The cover and the cap are checked only\nwhen a short opens, so they do not touch open shorts. The duration is read\nat each expiry: a shorter one makes older shorts expire at once.\n\nVerify the effect afterwards with the `lending_params` read (`short`).",
+    "description": "Set the parameters of shorts (root only).\n\nChanges the cover multiple, the open-interest cap and the longest duration\nof shorts. Pass the parameters to change; the others keep the value in\nforce. The change is live at once. The cover and the cap are checked only\nwhen a short opens, so they do not touch open shorts. The duration is read\nwhen the chain ends a short: a shorter one makes the chain close older\nshorts at once.\n\nVerify the effect afterwards with the `lending_params` read (`short`).",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -5832,7 +5832,7 @@
         },
         "max_short_duration_blocks": {
           "type": "integer",
-          "description": "Blocks after which a short expires and the chain closes it (50,400 = 7 days). From 7,200 to 2,628,000. Omit to keep the value in force."
+          "description": "Blocks after which the chain closes a short, at a random block of the next day (50,400 = 7 days). From 7,200 to 2,628,000. Omit to keep the value in force."
         }
       },
       "required": [],
@@ -5846,9 +5846,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 763,
-        "end_line": 766,
-        "url": "/code/pallets/lending/src/lib.rs#L761-L766",
+        "line": 779,
+        "end_line": 782,
+        "url": "/code/pallets/lending/src/lib.rs#L777-L782",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5892,9 +5892,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 753,
-        "end_line": 758,
-        "url": "/code/pallets/lending/src/lib.rs#L751-L758",
+        "line": 769,
+        "end_line": 774,
+        "url": "/code/pallets/lending/src/lib.rs#L767-L774",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]

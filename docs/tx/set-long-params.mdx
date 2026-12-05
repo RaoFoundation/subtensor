@@ -9,13 +9,14 @@ Changes the scale of the cover, the cap on borrowed TAO and the longest
 duration of longs. Pass the parameters to change; the others keep the value
 in force. The change is live at once. The cover and the cap are checked
 only when a long opens, so they do not touch open longs. The duration is
-read at each expiry: a shorter one makes older longs default at once.
+read when the chain ends a long: a shorter one makes older longs default at
+once.
 
 Verify the effect afterwards with the `lending_params` read (`long`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_long_params`](/code/pallets/lending/src/lib.rs#L798-L803), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_long_params`](/code/pallets/lending/src/lib.rs#L814-L819), `Sudo.sudo` |
 
 ## Verify
 
@@ -32,7 +33,7 @@ btcli query lending-params --json
 | --- | --- | --- | --- |
 | `dump_cover_bps` | integer | no | Scale of a long's cover in bps (10,000 = 1 times). 0 turns the cover check off. From 0 to 100,000. Omit to keep the value in force. |
 | `max_long_share_bps` | integer | no | Cap in bps: the TAO a subnet's longs borrow may be at most this share of its pool TAO (100 = 1%). From 1 to 10,000. Omit to keep the value in force. |
-| `max_long_duration_blocks` | integer | no | Blocks after which a long expires and defaults (50,400 = 7 days). From 7,200 to 2,628,000. Omit to keep the value in force. |
+| `max_long_duration_blocks` | integer | no | Blocks after which a long defaults, at a random block of the next day (50,400 = 7 days). From 7,200 to 2,628,000. Omit to keep the value in force. |
 
 Address parameters (`--hotkey`, `--coldkey`, `--dest`, ...) accept a raw ss58
 address, an address-book or proxy-book name, or a local wallet/hotkey name.
@@ -75,7 +76,7 @@ result = sub.execute_tool("set_long_params", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_long_params` — [`pallets/lending/src/lib.rs#L800`](/code/pallets/lending/src/lib.rs#L798-L803):
+`Lending.set_long_params` — [`pallets/lending/src/lib.rs#L816`](/code/pallets/lending/src/lib.rs#L814-L819):
 
 ```rust
 #[pallet::call_index(15)]
