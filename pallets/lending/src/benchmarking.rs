@@ -41,10 +41,10 @@ use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
-    BenchmarkHelper, Call, Config, DebtIndexes, Due, Expiries, HolderPositions, IsLongingEnabled,
-    IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, NextDue,
-    Pallet, Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
-    WorkBudgetsStore,
+    BenchmarkHelper, BuyLongPositions, Call, Config, DebtIndexes, Due, Expiries, HolderPositions,
+    IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongLiftTotal,
+    LongParamsStore, LongPositions, NextDue, Pallet, Positions, ShortParamsStore,
+    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     interest::MAX_DUE_BUCKETS_PER_BLOCK,
     longs::{LongOf, MAX_EXPIRY_PROBES},
     math::RAO,
@@ -230,6 +230,22 @@ fn open_long_of<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
         &long_hotkey::<T>(),
     )
     .expect("the benchmark long opens");
+    who
+}
+
+/// Opens one benchmark buying long on `netuid` for a fresh holder: the lift and the
+/// collateral of a benchmark long, with no bound on the buy.
+fn open_buy_long_of<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
+    let who = long_holder::<T>(index, netuid);
+    Pallet::<T>::do_open_buy_long(
+        &who,
+        netuid,
+        LONG_LIFT,
+        LONG_COLLATERAL,
+        &long_hotkey::<T>(),
+        0,
+    )
+    .expect("the benchmark buying long opens");
     who
 }
 
@@ -424,6 +440,60 @@ mod benchmarks {
         _(RawOrigin::Root, true);
 
         assert!(IsLongingEnabled::<T>::get());
+    }
+
+    /// An open of a buying long on a subnet that already has one: the checks of a long on
+    /// the pool of the start of the block and on the live pool, the lift, and the buy of
+    /// alpha with the lifted TAO, with its swap fee.
+    #[benchmark]
+    fn open_buy_long() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        IsBuyLongingEnabled::<T>::put(true);
+        open_buy_long_of::<T>(1, netuid);
+        let caller = long_holder::<T>(0, netuid);
+        // The holder's list is one short of full: the longest list an open appends to.
+        let held: Vec<(Side, NetUid)> = (2..=T::MaxPositionsPerHolder::get().saturating_sub(1))
+            .map(|raw| (Side::BuyLong, NetUid::from(raw as u16)))
+            .collect();
+        HolderPositions::<T>::insert(&caller, BoundedVec::truncate_from(held));
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(caller.clone()),
+            netuid,
+            LONG_LIFT,
+            LONG_COLLATERAL,
+            long_hotkey::<T>(),
+            0,
+        );
+
+        assert!(BuyLongPositions::<T>::contains_key(netuid, &caller));
+    }
+
+    /// A close of a buying long that sells locked alpha for the interest of 1,000 blocks,
+    /// sells more for the lifted TAO and returns the rest to a hotkey it has to create
+    /// again.
+    #[benchmark]
+    fn close_buy_long() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        IsBuyLongingEnabled::<T>::put(true);
+        let caller = open_buy_long_of::<T>(0, netuid);
+        advance::<T>(1_000);
+
+        #[extrinsic_call]
+        _(RawOrigin::Signed(caller.clone()), netuid);
+
+        assert!(!BuyLongPositions::<T>::contains_key(netuid, &caller));
+    }
+
+    #[benchmark]
+    fn set_is_buy_longing_enabled() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, true);
+
+        assert!(IsBuyLongingEnabled::<T>::get());
     }
 
     #[benchmark]
