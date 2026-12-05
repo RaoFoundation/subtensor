@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shlex
@@ -12,11 +13,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional, TypedDict
 
+import bittensor_core
 import typer
 from rich.text import Text
 
+from ... import calls, macos_password, storage, wallets
 from ... import config as cfg
-from ... import macos_password, wallets
 from ...balance import Balance
 from ...intents import (
     AnnounceColdkeySwap,
@@ -2076,6 +2078,164 @@ def wallet_history(
     owner_label = app_ctx.output.address_names.get(owner)
     title = f"transfer history — {f'{owner_label} ({owner})' if owner_label else owner}"
     app_ctx.output.transfer_history(title, records)
+
+
+@app.command("migrate", rich_help_panel=PANEL_SECURITY)
+@with_tx_globals
+def migrate_wallet(
+    ctx: typer.Context,
+    pq_wallet_name: str = typer.Option(..., "--pq-wallet-name", "--pq-wallet.name"),
+    migration_type: str = typer.Option("ml-dsa-65", "--type"),
+    seed_stdin: bool = typer.Option(
+        False, "--seed-stdin", help="Read the 32-byte hex mini secret from stdin."
+    ),
+    zk: bool = typer.Option(False, "--zk", help="Reserved for the future proof migration path."),
+):
+    """Bind a deterministic ML-DSA-65 key to this sr25519 coldkey before the EC freeze."""
+    from ... import pq_migration as pq
+    from ...keyfiles import resolve_key_password
+    from ...signing import resolve_signer
+
+    app_ctx: AppContext = ctx_of(ctx)
+    if zk:
+        app_ctx.output.error(
+            "zk proof migration path is not enabled in this tool yet; bind before the freeze"
+        )
+        raise typer.Exit(1)
+    if migration_type != "ml-dsa-65":
+        app_ctx.output.error("only --type ml-dsa-65 is supported")
+        raise typer.Exit(2)
+    confirm_wallet(app_ctx, help_text="Existing sr25519 wallet to migrate.")
+    source = app_ctx.wallet()
+    destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
+    if (
+        Path(destination.coldkey_file.path).exists()
+        or Path(destination.coldkeypub_file.path).exists()
+    ):
+        app_ctx.output.error("the PQ wallet already exists; choose a new wallet name")
+        raise typer.Exit(1)
+    try:
+        coldkey = source.get_coldkey(
+            wallets.resolve_wallet_password(source, **_unlock_options(app_ctx))
+        )
+        secret = pq.mini_secret(source, coldkey, seed_stdin=seed_stdin)
+        key = bittensor_core.PqMigrationKeypair.from_mini_secret(secret)
+        address = source.coldkeypub.ss58_address
+    except (KeyfileError, ValueError, OSError) as error:
+        _report_unlock_error(app_ctx, error)
+
+    async def check(client):
+        substrate = client._substrate.raw
+        bound, frozen = await asyncio.gather(
+            substrate.query("PqKeys", "PqKeyOf", [address]),
+            substrate.query("PqKeys", "EcFrozen"),
+        )
+        return await substrate.genesis_hash(), bound, frozen
+
+    genesis, bound, frozen = app_ctx.run(check)
+    if bound is not None:
+        app_ctx.output.error("this address already has an on-chain PQ key binding")
+        raise typer.Exit(1)
+    if frozen:
+        app_ctx.output.error(
+            "EC binding is frozen; zk proof migration is not enabled in this tool yet"
+        )
+        raise typer.Exit(1)
+    password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+    if password is None:
+        password = resolve_key_password(prompt="Enter new PQ wallet password: ", confirm=True)
+    if password is None:
+        app_ctx.output.error("a password is required for the encrypted PQ wallet")
+        raise typer.Exit(1)
+    account = pq.ss58_decode(address)
+    signature = key.sign_ec_binding(bytes.fromhex(genesis.removeprefix("0x")), account)
+    pq.save_wallet(key, source, destination, password)
+    fields = {
+        "address": address,
+        "scheme": "ml-dsa-65",
+        "pq_fingerprint": pq.fingerprint(bytes(key.public_key)),
+        "pq_wallet": pq_wallet_name,
+    }
+    app_ctx.output.detail("PQ migration binding", fields)
+    app_ctx.confirm(f"Bind this PQ key to {address}?")
+    try:
+
+        async def bind(client):
+            result = await client.submit_call(
+                calls.PqKeys.bind_with_ec_signature(
+                    scheme="MlDsa65", pq_public=bytes(key.public_key), pq_signature=signature
+                ),
+                resolve_signer(
+                    source,
+                    password=wallets.resolve_wallet_password(source, **_unlock_options(app_ctx)),
+                ),
+                shielded=False,
+                wait_for_inclusion=True,
+                wait_for_finalization=False,
+            )
+            result.raise_for_failure()
+            stored = await client.query(storage.PqKeys.PqKeyOf, [address])
+            if not isinstance(stored, dict) or pq.public_bytes(stored["public"]) != bytes(
+                key.public_key
+            ):
+                raise ValueError("on-chain PQ binding did not match the derived public key")
+            return result
+
+        result = app_ctx.run(bind)
+    except (ValueError, OSError) as error:
+        app_ctx.output.error(
+            f"PQ binding failed: {error}",
+            note="the local PQ wallet was saved; check pq-status before retrying",
+        )
+        raise typer.Exit(1)
+    app_ctx.output.detail(
+        "PQ migration complete", {**fields, "bound": True, "block_hash": result.block_hash}
+    )
+
+
+@app.command("pq-status", rich_help_panel=PANEL_INFO)
+@with_globals
+def pq_status(
+    ctx: typer.Context,
+    address: Optional[str] = typer.Option(
+        None, "--ss58", "--address", help="Account to inspect; defaults to this wallet."
+    ),
+):
+    """Show the account's PQ binding, local key match, and chain-wide EC freeze state."""
+    from ... import pq_migration as pq
+
+    app_ctx: AppContext = ctx_of(ctx)
+    if address is None:
+        confirm_wallet(app_ctx, help_text="Wallet whose PQ status to inspect.")
+    address = app_ctx.resolve_address("coldkey_ss58", address)
+    wallet = app_ctx.wallet()
+    local, linked, local_fingerprint = pq.local_binding(wallet)
+
+    async def fetch(client):
+        bound, frozen = await asyncio.gather(
+            client.query(storage.PqKeys.PqKeyOf, [address]),
+            client.query(storage.PqKeys.EcFrozen),
+        )
+        return bound, frozen
+
+    bound, frozen = app_ctx.run(fetch)
+    public = (
+        pq.public_bytes(bound["public"])
+        if isinstance(bound, dict) and bound.get("public") is not None
+        else None
+    )
+    fp = pq.fingerprint(public) if public is not None else None
+    scheme = bound.get("scheme") if isinstance(bound, dict) else None
+    fields = {
+        "address": address,
+        "bound": public is not None,
+        "scheme": scheme,
+        "pq_fingerprint": fp,
+        "local_pq_wallet": local,
+        "local_wallet_match": bool(local and linked and fp is not None and local_fingerprint == fp),
+        "ec_frozen": bool(frozen),
+    }
+    app_ctx.output.detail("PQ migration status", fields)
 
 
 @app.command("transfer", rich_help_panel=PANEL_OPS)

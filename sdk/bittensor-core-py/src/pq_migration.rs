@@ -2,6 +2,7 @@
 
 use std::{fs, path::Path};
 
+use bittensor_core::keys::mini_secret_from_mnemonic as core_mini_secret_from_mnemonic;
 use bittensor_core::{
     keyfiles::{decrypt_keyfile_data, encrypt_keyfile_data},
     keys::{self, PqMigrationKeypair},
@@ -46,6 +47,26 @@ impl PqMigrationKeypairPy {
     #[getter]
     fn public_key<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, self.inner.public_key())
+    }
+
+    fn sign_ec_binding<'py>(
+        &self,
+        py: Python<'py>,
+        genesis_hash: &[u8],
+        account: &[u8],
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let genesis_hash = address(genesis_hash)?;
+        let account = address(account)?;
+        let signature = self
+            .inner
+            .sign_ec_binding(genesis_hash, account)
+            .map_err(to_py_err)?;
+        if !keys::verify_ec_binding(self.inner.public_key(), genesis_hash, account, &signature) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "local PQ binding signature verification failed",
+            ));
+        }
+        Ok(PyBytes::new(py, &signature))
     }
 
     fn signer(&self, bound_address: &[u8]) -> PyResult<PqMigrationSignerPy> {
@@ -110,6 +131,11 @@ impl PqMigrationSignerPy {
     #[getter]
     fn public_key<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, self.inner.public_key())
+    }
+
+    #[getter]
+    fn bound_address<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.address())
     }
 
     #[getter]
@@ -294,9 +320,21 @@ fn migrate_proof<'py>(
     Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
 }
 
+#[pyfunction]
+#[pyo3(signature = (mnemonic, password=None))]
+fn mini_secret_from_mnemonic<'py>(
+    py: Python<'py>,
+    mnemonic: &str,
+    password: Option<&str>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let secret = core_mini_secret_from_mnemonic(mnemonic, password).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, secret.as_slice()))
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PqMigrationKeypairPy>()?;
     module.add_class::<PqMigrationSignerPy>()?;
+    module.add_function(wrap_pyfunction!(mini_secret_from_mnemonic, module)?)?;
     module.add(
         "PQ_MIGRATION_SIGNATURE_VERSION",
         keys::PQ_MIGRATION_SIGNATURE_VERSION,

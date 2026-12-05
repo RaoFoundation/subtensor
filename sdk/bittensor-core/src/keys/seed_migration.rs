@@ -34,6 +34,7 @@ pub fn bip39_seed_from_mnemonic(
 }
 
 pub fn ledger_path(account: u32, index: u32) -> [u32; 5] {
+    assert!(account < HARDENED && index < HARDENED, "Ledger path index exceeds 2^31 - 1");
     [
         44 | HARDENED,
         LEDGER_COIN_TYPE | HARDENED,
@@ -44,6 +45,7 @@ pub fn ledger_path(account: u32, index: u32) -> [u32; 5] {
 }
 
 pub fn default_evm_path(index: u32) -> [u32; 5] {
+    assert!(index < HARDENED, "EVM path index exceeds 2^31 - 1");
     [44 | HARDENED, 60 | HARDENED, HARDENED, 0, index]
 }
 

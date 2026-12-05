@@ -150,4 +150,5 @@ required-features = ["pq-prover"]
 
 [dev-dependencies]
 bs58 = "0.5.1"
+pallet-pq-keys = { path = "../../pallets/pq-keys", default-features = false, features = ["std"] }
 subtensor-runtime-common = { workspace = true, features = ["std"] }
