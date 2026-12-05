@@ -312,6 +312,7 @@ impl<T: Config> Pallet<T> {
                 false,
             )
         });
+        let now = frame_system::Pallet::<T>::block_number();
         let mut open = 0u32;
         for (side, netuid, who, charge_at, opened_at, overdue) in
             shorts.chain(longs).chain(buy_longs)
@@ -330,8 +331,11 @@ impl<T: Config> Pallet<T> {
             );
             let indexed =
                 Expiries::<T>::contains_key((side, Self::block_key(opened_at), netuid, who));
+            // A long whose expiry was refused has left the index and is past its
+            // maximum duration: its scheduled charges try its default again.
+            let refused = side != Side::Short && Self::long_is_due(opened_at, now);
             ensure!(
-                overdue || indexed,
+                overdue || indexed || refused,
                 "10: position missing from the expiry index"
             );
             ensure!(
@@ -367,7 +371,6 @@ impl<T: Config> Pallet<T> {
         );
         // The record of a pool at the start of a block is of this block or of an earlier
         // one.
-        let now = frame_system::Pallet::<T>::block_number();
         for (_, recorded) in BlockStartPools::<T>::iter() {
             ensure!(
                 recorded.at <= now,

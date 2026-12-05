@@ -140,13 +140,13 @@ fn a_default_whose_sale_power_overflows_keeps_all_the_collateral() {
             pos.collateral
         );
         System::reset_events();
-        Lending::default_long(
+        assert_ok!(Lending::default_long(
             netuid,
             &alice(),
             &pos,
             &crate::longs::LongInterest::default(),
             DefaultCause::Expiry,
-        );
+        ));
         let Event::LongExpired {
             alpha_kept,
             alpha_refunded,

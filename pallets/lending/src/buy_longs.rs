@@ -239,12 +239,8 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha),
         );
         let left = pos.collateral.saturating_sub(alpha_sold);
-        pallet_subtensor::Pallet::<T>::lending_return_stake(
-            netuid,
-            who,
-            &pos.hotkey,
-            AlphaBalance::from(left),
-        );
+        // The rest goes back to a stake the holder can use, or the close is refused.
+        Self::return_collateral(netuid, who, &pos.hotkey, left)?;
         Self::lower_collateral_total(netuid, alpha_sold);
         pos.collateral = left;
         Self::retire_buy_long(netuid, who, &pos);
@@ -282,8 +278,19 @@ impl<T: Config> Pallet<T> {
         }
         let rates = Self::rate_sums(netuid, now, lending);
         let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
-        if pos.collateral == 0 {
-            Self::default_buy_long(netuid, who, &pos, &interest, DefaultCause::Charge);
+        // As for a borrow: a buying long with no locked alpha left defaults, and one whose
+        // expiry was refused is tried again.
+        if (pos.collateral == 0 || Self::expiry_was_refused(Side::BuyLong, netuid, who, &pos, now))
+            && with_storage_layer(|| {
+                let cause = if pos.collateral == 0 {
+                    DefaultCause::Charge
+                } else {
+                    DefaultCause::Expiry
+                };
+                Self::default_buy_long(netuid, who, &pos, &interest, cause)
+            })
+            .is_ok()
+        {
             return true;
         }
         pos.charge_at = Self::grid_block(pos.opened_at, now, lending.charge_interval_blocks);
@@ -293,39 +300,51 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Ends one expired buying long: settles its accrued interest from its locked alpha,
-    /// then defaults it.
+    /// then defaults it. If the alpha that goes back cannot be returned to a stake the
+    /// holder can use, the expiry is refused, as for a borrow
+    /// ([`Self::expire_long`]): the buying long stays open and is tried again at each of
+    /// its scheduled charges.
     pub(crate) fn expire_buy_long(
         netuid: NetUid,
         who: &T::AccountId,
-        mut pos: LongOf<T>,
+        pos: LongOf<T>,
         now: BlockNumberFor<T>,
         lending: &LendingParams,
     ) {
-        let rates = Self::rate_sums(netuid, now, lending);
-        let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
-        Self::default_buy_long(netuid, who, &pos, &interest, DefaultCause::Expiry);
+        let hotkey = pos.hotkey.clone();
+        let ended = with_storage_layer(|| {
+            let mut pos = pos;
+            let rates = Self::rate_sums(netuid, now, lending);
+            let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
+            Self::default_buy_long(netuid, who, &pos, &interest, DefaultCause::Expiry)
+        });
+        if ended.is_err() {
+            Self::deposit_event(Event::CollateralReturnRefused {
+                who: who.clone(),
+                netuid,
+                hotkey,
+            });
+        }
     }
 
     /// Defaults a buying long whose accrued interest has just been settled: the pool keeps
     /// the locked alpha whose sale would pay the lifted TAO, or all of it, and gets the
     /// lifted alpha back; the rest goes back to the holder's stake. Nothing is taken from
     /// the holder: the holder never received the lifted TAO.
+    ///
+    /// It fails, with nothing moved, only if the alpha that goes back cannot be returned
+    /// to a stake the holder can use ([`Self::return_collateral`]).
     fn default_buy_long(
         netuid: NetUid,
         who: &T::AccountId,
         pos: &LongOf<T>,
         interest: &LongInterest,
         cause: DefaultCause,
-    ) {
+    ) -> DispatchResult {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
-        pallet_subtensor::Pallet::<T>::lending_return_stake(
-            netuid,
-            who,
-            &pos.hotkey,
-            AlphaBalance::from(alpha_refunded),
-        );
+        Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded)?;
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,
             AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),
@@ -353,6 +372,7 @@ impl<T: Config> Pallet<T> {
                 tao_burned,
             },
         });
+        Ok(())
     }
 
     /// Removes every record of a buying long that ended, and takes its lifted TAO off the
@@ -361,6 +381,9 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn retire_buy_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         BuyLongPositions::<T>::remove(netuid, who);
         Self::drop_position_records(Side::BuyLong, netuid, who, pos.charge_at, pos.opened_at);
+        // As for a borrow: the hotkey leaves the holder's list of staking hotkeys if no
+        // stake and no other open long keep it there.
+        pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);
         Self::lower_lift_total(netuid, pos.lifted_tao);
         Self::lower_collateral_total(netuid, pos.collateral);
         Self::drop_idle_debt_index(netuid);

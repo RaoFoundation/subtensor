@@ -704,11 +704,14 @@ fn collateral_leaves_stake_without_a_sale_and_goes_back_to_it() {
         );
         assert_eq!(stake_of(&hotkey, netuid), 6_000 * RAO);
 
-        SubtensorModule::lending_return_stake(
-            netuid,
-            &trader(),
-            &hotkey,
-            AlphaBalance::from(4_000 * RAO),
+        assert_eq!(
+            SubtensorModule::lending_return_stake(
+                netuid,
+                &trader(),
+                &hotkey,
+                AlphaBalance::from(4_000 * RAO),
+            ),
+            Ok(hotkey)
         );
         assert_eq!(stake_of(&hotkey, netuid), 10_000 * RAO);
         assert_eq!((pool(netuid), issuance(netuid), balance(&trader())), before);
@@ -760,11 +763,14 @@ fn a_return_to_a_hotkey_that_was_removed_makes_it_the_holders_again() {
         // A hotkey swap removes the old hotkey's account.
         Owner::<Test>::remove(hotkey);
         assert!(!SubtensorModule::hotkey_account_exists(&hotkey));
-        SubtensorModule::lending_return_stake(
-            netuid,
-            &trader(),
-            &hotkey,
-            AlphaBalance::from(10_000 * RAO),
+        assert_eq!(
+            SubtensorModule::lending_return_stake(
+                netuid,
+                &trader(),
+                &hotkey,
+                AlphaBalance::from(10_000 * RAO),
+            ),
+            Ok(hotkey)
         );
         // The stake is back, on a hotkey that exists again and is the holder's: it can be
         // unstaked or moved.
@@ -773,7 +779,10 @@ fn a_return_to_a_hotkey_that_was_removed_makes_it_the_holders_again() {
         assert_eq!(Owner::<Test>::get(hotkey), trader());
         // A return of nothing does not touch the hotkey.
         let other = U256::from(1_005);
-        SubtensorModule::lending_return_stake(netuid, &trader(), &other, AlphaBalance::ZERO);
+        assert_eq!(
+            SubtensorModule::lending_return_stake(netuid, &trader(), &other, AlphaBalance::ZERO),
+            Ok(other)
+        );
         assert!(!SubtensorModule::hotkey_account_exists(&other));
     });
 }

@@ -128,4 +128,19 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
     fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> Weight {
         Self::settle_at_dissolution(netuid, counted_alpha)
     }
+
+    /// One read of the holder's list of positions, at most `MaxPositionsPerHolder`
+    /// entries, and one read for each long on it. A holder with no position costs the
+    /// one read.
+    fn uses_staking_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
+        HolderPositions::<T>::get(coldkey)
+            .into_iter()
+            .any(|(side, netuid)| match side {
+                Side::Short => false,
+                Side::Long => LongPositions::<T>::get(netuid, coldkey)
+                    .is_some_and(|pos| pos.hotkey == *hotkey),
+                Side::BuyLong => BuyLongPositions::<T>::get(netuid, coldkey)
+                    .is_some_and(|pos| pos.hotkey == *hotkey),
+            })
+    }
 }

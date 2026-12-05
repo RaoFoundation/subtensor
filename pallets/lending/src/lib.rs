@@ -457,6 +457,27 @@ pub mod pallet {
         },
         /// `LongParams` were replaced.
         LongParamsSet { old: LongParams, new: LongParams },
+        /// A long of either kind ended, and `alpha` of its collateral went back to its
+        /// holder's stake on `owner_hotkey`, the owner hotkey of the subnet, and not on
+        /// `hotkey`, the hotkey of the open: that hotkey could not take the stake as a
+        /// position the holder can unstake.
+        CollateralReturnedToOwnerHotkey {
+            who: T::AccountId,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            owner_hotkey: T::AccountId,
+            alpha: u64,
+        },
+        /// A long of either kind reached its maximum duration, and the chain could not
+        /// return its collateral to a stake its holder can use: neither `hotkey`, the
+        /// hotkey of the open, nor the owner hotkey of the subnet can take it. The expiry
+        /// is refused and the long stays open. It keeps paying interest, and the chain
+        /// tries again at each of its scheduled charges.
+        CollateralReturnRefused {
+            who: T::AccountId,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+        },
         /// A long was opened: `lifted_tao` and `lifted_alpha` left the pool, the TAO was paid
         /// to the holder and `collateral` alpha left the holder's stake.
         LongOpened {

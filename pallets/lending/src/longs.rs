@@ -64,7 +64,7 @@ use sp_runtime::DispatchError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
-    Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore,
+    Config, Error, Event, Expiries, HolderPositions, IsLongingEnabled, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
     math::{RateSums, dump_cover_alpha, interest_at_cap, lifted_alpha, value_floor, within_share},
     params::{LendingParams, LongParams},
@@ -479,6 +479,41 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Returns `alpha` of the collateral of a long, of either kind, to a stake of its
+    /// holder `who`: to the hotkey of the open, or, if that hotkey cannot take the stake
+    /// as a position the holder can use, to the subnet's owner hotkey, with an event.
+    /// Fails, and moves nothing, if neither can take it: the caller then refuses its
+    /// operation, and the alpha stays on the position's books.
+    pub(crate) fn return_collateral(
+        netuid: NetUid,
+        who: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: u64,
+    ) -> DispatchResult {
+        let taken_by = pallet_subtensor::Pallet::<T>::lending_return_stake(
+            netuid,
+            who,
+            hotkey,
+            AlphaBalance::from(alpha),
+        )?;
+        if taken_by != *hotkey {
+            Self::deposit_event(Event::CollateralReturnedToOwnerHotkey {
+                who: who.clone(),
+                netuid,
+                hotkey: hotkey.clone(),
+                owner_hotkey: taken_by,
+                alpha,
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether a long of either kind opened at `opened_at` has reached its maximum
+    /// duration at `now`.
+    pub(crate) fn long_is_due(opened_at: BlockNumberFor<T>, now: BlockNumberFor<T>) -> bool {
+        Self::long_expires_at(opened_at) <= now
+    }
+
     /// Removes every record of a long that ended (a close, a default, an expiry or a
     /// dissolution settlement): the position, its scheduled charge, its expiry entry, the
     /// holder's entry and the count, and takes its lifted TAO off the subnet's lift total
@@ -487,6 +522,9 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn retire_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         LongPositions::<T>::remove(netuid, who);
         Self::drop_position_records(Side::Long, netuid, who, pos.charge_at, pos.opened_at);
+        // The long no longer uses its hotkey: the hotkey leaves the holder's list of
+        // staking hotkeys if no stake and no other open long keep it there.
+        pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);
         Self::lower_lift_total(netuid, pos.lifted_tao);
         Self::lower_collateral_total(netuid, pos.collateral);
         Self::drop_idle_debt_index(netuid);
@@ -500,22 +538,21 @@ impl<T: Config> Pallet<T> {
     ///
     /// If the pool cannot make the trade that sizes the kept collateral (its sale value is
     /// zero), all of the long's alpha goes into the pool and nothing goes to the holder.
+    ///
+    /// The one way this fails: the collateral that goes back cannot be returned to a stake
+    /// the holder can use ([`Self::return_collateral`]). Nothing has moved then, and the
+    /// caller keeps the long open.
     pub(crate) fn default_long(
         netuid: NetUid,
         who: &T::AccountId,
         pos: &LongOf<T>,
         interest: &LongInterest,
         cause: DefaultCause,
-    ) {
+    ) -> DispatchResult {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
-        pallet_subtensor::Pallet::<T>::lending_return_stake(
-            netuid,
-            who,
-            &pos.hotkey,
-            AlphaBalance::from(alpha_refunded),
-        );
+        Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded)?;
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,
             AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),
@@ -544,6 +581,7 @@ impl<T: Config> Pallet<T> {
                 tao_burned,
             },
         });
+        Ok(())
     }
 
     /// Charges one long whose `Due` entry was just taken, and schedules its next charge or
@@ -564,8 +602,20 @@ impl<T: Config> Pallet<T> {
         }
         let rates = Self::rate_sums(netuid, now, lending);
         let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
-        if pos.collateral == 0 {
-            Self::default_long(netuid, who, &pos, &interest, DefaultCause::Charge);
+        // A long with no collateral left defaults: nothing goes back to the holder, so
+        // this default cannot fail. A long whose expiry was refused (`Self::expire_long`)
+        // is tried again here.
+        if (pos.collateral == 0 || Self::expiry_was_refused(Side::Long, netuid, who, &pos, now))
+            && with_storage_layer(|| {
+                let cause = if pos.collateral == 0 {
+                    DefaultCause::Charge
+                } else {
+                    DefaultCause::Expiry
+                };
+                Self::default_long(netuid, who, &pos, &interest, cause)
+            })
+            .is_ok()
+        {
             return true;
         }
         pos.charge_at = Self::grid_block(pos.opened_at, now, lending.charge_interval_blocks);
@@ -574,19 +624,54 @@ impl<T: Config> Pallet<T> {
         false
     }
 
+    /// Whether the expiry of a long of `side` was refused: the long has reached its
+    /// maximum duration and has left the expiry index. The expiry queue takes a long out
+    /// of the index when it tries to end it.
+    pub(crate) fn expiry_was_refused(
+        side: Side,
+        netuid: NetUid,
+        who: &T::AccountId,
+        pos: &LongOf<T>,
+        now: BlockNumberFor<T>,
+    ) -> bool {
+        Self::long_is_due(pos.opened_at, now)
+            && !Expiries::<T>::contains_key((
+                side,
+                Self::block_key(pos.opened_at),
+                netuid,
+                who.clone(),
+            ))
+    }
+
     /// Ends one expired long: settles its accrued interest from its collateral, then
     /// defaults it. What the long owes at its expiry is its lifted TAO and no interest. The
     /// chain does not take the lifted TAO from the holder.
+    ///
+    /// If the collateral that goes back cannot be returned to a stake the holder can use,
+    /// the expiry is refused: nothing of it is kept, and the long stays open, out of the
+    /// expiry index. It keeps paying interest, the chain tries the default again at each
+    /// of its scheduled charges ([`Self::charge_long_due`]), and the holder can close it.
     pub(crate) fn expire_long(
         netuid: NetUid,
         who: &T::AccountId,
-        mut pos: LongOf<T>,
+        pos: LongOf<T>,
         now: BlockNumberFor<T>,
         lending: &LendingParams,
     ) {
-        let rates = Self::rate_sums(netuid, now, lending);
-        let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
-        Self::default_long(netuid, who, &pos, &interest, DefaultCause::Expiry);
+        let hotkey = pos.hotkey.clone();
+        let ended = with_storage_layer(|| {
+            let mut pos = pos;
+            let rates = Self::rate_sums(netuid, now, lending);
+            let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
+            Self::default_long(netuid, who, &pos, &interest, DefaultCause::Expiry)
+        });
+        if ended.is_err() {
+            Self::deposit_event(Event::CollateralReturnRefused {
+                who: who.clone(),
+                netuid,
+                hotkey,
+            });
+        }
     }
 
     /// `open_long`: the nine checks of the spec in their order, then the position. The whole
@@ -721,12 +806,8 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha),
         )
         .map_err(|_| Error::<T>::InsufficientBalance)?;
-        pallet_subtensor::Pallet::<T>::lending_return_stake(
-            netuid,
-            who,
-            &pos.hotkey,
-            AlphaBalance::from(pos.collateral),
-        );
+        // The collateral goes back to a stake the holder can use, or the close is refused.
+        Self::return_collateral(netuid, who, &pos.hotkey, pos.collateral)?;
         Self::retire_long(netuid, who, &pos);
         Self::deposit_event(Event::LongClosed {
             who: who.clone(),

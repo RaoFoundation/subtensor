@@ -960,11 +960,15 @@ impl<T: Config> Pallet<T> {
             || DeferredBasketDebts::<T>::contains_key(hotkey, coldkey)
             || DeferredBasketCashClaimed::<T>::get(hotkey, coldkey) != 0
             || AutoStakeDestination::<T>::iter_prefix(coldkey).any(|(_, target)| target == *hotkey)
+            // An open long of the coldkey took its collateral from the stake on this
+            // hotkey and returns it there.
+            || T::Lending::uses_staking_hotkey(coldkey, hotkey)
     }
 
     /// Remove a staking-hotkey association once the pair has no alpha keys left anywhere.
     ///
-    /// A non-zero basket watermark also keeps the association alive. In particular, an
+    /// A non-zero basket watermark also keeps the association alive, and so does an open
+    /// long whose collateral came from the stake on the hotkey. In particular, an
     /// unstaked root claimant can have a negative watermark representing basket shares that
     /// still need to be claimed or moved during a coldkey swap.
     pub(crate) fn maybe_remove_staking_hotkey(hotkey: &T::AccountId, coldkey: &T::AccountId) {

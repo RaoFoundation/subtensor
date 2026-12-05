@@ -16,7 +16,8 @@
 //! their return ([`Pallet::lending_lift`], [`Pallet::lending_return_lift`]), the
 //! deposit of alpha into the pool ([`Pallet::lending_deposit_alpha`]), and the collateral
 //! that leaves and re-enters stake ([`Pallet::lending_take_stake`],
-//! [`Pallet::lending_return_stake`]). Its one trade is the sale of collateral that pays its
+//! [`Pallet::lending_return_stake`]; a return never leaves stake where its holder cannot
+//! unstake it). Its one trade is the sale of collateral that pays its
 //! interest ([`Pallet::lending_sell`]), with no fee. Alpha a long holds (its collateral and
 //! its lifted alpha) is on no stake and in no reserve: it stays in `SubnetAlphaOut`, the
 //! alpha outside the pool, so a long never changes alpha issuance.
@@ -38,7 +39,7 @@ use subtensor_swap_interface::{Order, SwapHandler};
 
 use crate::{
     Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaOut,
-    SubnetLifecycleState, SubnetMechanism, SubnetState, TotalStake,
+    SubnetLifecycleState, SubnetMechanism, SubnetOwnerHotkey, SubnetState, TotalStake,
 };
 
 /// Blocks per year at 12 s: 7,200 a day for 365 days.
@@ -312,6 +313,12 @@ impl<T: Config> Pallet<T> {
     /// collateral of a long. Stake that a conviction lock or a miner collateral holds cannot
     /// leave, as for an unstake. The alpha is not sold: it stays in the outstanding alpha
     /// and in issuance, on the caller's books.
+    ///
+    /// The hotkey stays on the holder's list of staking hotkeys, also when no stake is
+    /// left on it: the long that takes this collateral uses the hotkey, and its
+    /// collateral goes back there ([`LendingInterface::uses_staking_hotkey`]). A coldkey
+    /// swap then sees the hotkey among those it moves. The caller releases the hotkey when
+    /// the long ends ([`Self::lending_release_staking_hotkey`]).
     pub fn lending_take_stake(
         netuid: NetUid,
         coldkey: &T::AccountId,
@@ -323,28 +330,88 @@ impl<T: Config> Pallet<T> {
         let removed =
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
         ensure!(removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
-        Self::maybe_remove_staking_hotkey(hotkey, coldkey);
         Self::cleanup_lock_if_zero(coldkey, netuid);
         Ok(())
     }
 
-    /// Puts `alpha` that [`Self::lending_take_stake`] took back on the stake of `coldkey` on
-    /// `hotkey`. It cannot fail. If the hotkey no longer exists (a hotkey swap removed it),
-    /// it is created for `coldkey` when the chain's hotkey rules allow, so the stake stays
-    /// within the holder's reach.
+    /// Takes `hotkey` off the list of staking hotkeys of `coldkey` if nothing keeps it
+    /// there any more: no stake of the pair is left, and no open long of `coldkey` uses
+    /// the hotkey. Lending calls it when a long has ended and its record is removed.
+    pub fn lending_release_staking_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) {
+        Self::maybe_remove_staking_hotkey(hotkey, coldkey);
+    }
+
+    /// Puts `alpha` that [`Self::lending_take_stake`] took back on a stake of `coldkey`
+    /// that the holder can use: one it can unstake or move. Returns the hotkey that took
+    /// the stake. A return of nothing moves nothing and returns `hotkey`.
+    ///
+    /// A hotkey can take the stake if it is a hotkey account and the holder's list of
+    /// staking hotkeys admits it ([`Self::lending_can_stake_on`]). The hotkey of the open
+    /// is on that list for as long as the long is open, so it is always admitted.
+    ///
+    /// The stake goes back to `hotkey`, the hotkey it was taken from, if that hotkey can
+    /// take it. A hotkey that a hotkey swap retired is first made the holder's hotkey
+    /// again, when the chain's hotkey rules allow.
+    ///
+    /// If they do not allow it, the stake must not land on `hotkey`: stake on an address
+    /// that is no hotkey account cannot be unstaked or moved. The address can be reserved
+    /// as the destination of a coldkey swap, the holder can be at its limit of staking
+    /// hotkeys, or the hotkey owner policy can refuse it. The stake then goes to the
+    /// subnet's owner hotkey, for the same coldkey ([`Self::lending_owner_hotkey`]). The
+    /// stake does not follow the hotkey swap of the validator.
+    ///
+    /// If the owner hotkey of the subnet cannot take the stake either, nothing moves and
+    /// the call fails with `HotKeyAccountNotExists`: the caller refuses its operation and
+    /// the alpha stays on its books. No failure is ignored.
     pub fn lending_return_stake(
         netuid: NetUid,
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
-    ) {
+    ) -> Result<T::AccountId, DispatchError> {
         if alpha.is_zero() {
-            return;
+            return Ok(hotkey.clone());
         }
-        if !Self::hotkey_account_exists(hotkey) {
-            let _ = Self::create_account_if_non_existent(coldkey, hotkey);
-        }
-        Self::increase_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
+        // A retired hotkey becomes the holder's again, if the holder's list admits it and
+        // the hotkey rules allow. If they do not, it is no hotkey account and cannot take
+        // the stake.
+        let restored = Self::lending_list_admits(coldkey, hotkey)
+            && (Self::hotkey_account_exists(hotkey)
+                || Self::create_account_if_non_existent(coldkey, hotkey).is_ok());
+        let destination = if restored {
+            hotkey.clone()
+        } else {
+            Self::lending_owner_hotkey(netuid)
+                .filter(|owner_hotkey| Self::lending_can_stake_on(coldkey, owner_hotkey))
+                .ok_or(Error::<T>::HotKeyAccountNotExists)?
+        };
+        Self::increase_stake_for_hotkey_and_coldkey_on_subnet(&destination, coldkey, netuid, alpha);
+        Ok(destination)
+    }
+
+    /// Whether stake of `coldkey` on `hotkey` is a position the holder can use: `hotkey`
+    /// is a hotkey account, so the stake can be unstaked and moved, and the holder's list
+    /// of staking hotkeys admits it ([`Self::lending_list_admits`]).
+    pub fn lending_can_stake_on(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
+        Self::hotkey_account_exists(hotkey) && Self::lending_list_admits(coldkey, hotkey)
+    }
+
+    /// Whether the list of staking hotkeys of `coldkey` has `hotkey`, or may get it from a
+    /// return of collateral. A hotkey that is not on the list is one the holder did not
+    /// put there, so it is admitted by the rule of a deposit by a third party
+    /// ([`Self::ensure_third_party_staking_hotkeys_can_grow`]): never on the list of a
+    /// holder that has opted out of new staking hotkeys, and never past that rule's limit.
+    pub fn lending_list_admits(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
+        Self::ensure_third_party_staking_hotkeys_can_grow(coldkey, hotkey).is_ok()
+    }
+
+    /// The owner hotkey of `netuid`, if the subnet stores one and it is a hotkey account.
+    /// `SubnetOwnerHotkey` has a default value, a placeholder account, for a subnet that
+    /// stores none: the entry is read as it is stored, and a missing entry is `None`.
+    pub fn lending_owner_hotkey(netuid: NetUid) -> Option<T::AccountId> {
+        SubnetOwnerHotkey::<T>::try_get(netuid)
+            .ok()
+            .filter(Self::hotkey_account_exists)
     }
 
     /// The lift of a long: takes `tao` and `alpha` out of the pool's reserves and pays the
@@ -456,6 +523,11 @@ pub trait LendingInterface<AccountId> {
     /// charges it in full ([`Pallet::charge_in_full`]). A subnet with no position costs a
     /// few reads and writes.
     fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> Weight;
+    /// Whether an open long of `coldkey`, of either kind, took its collateral from the
+    /// stake on `hotkey`: the collateral goes back to that hotkey when the long ends. Such
+    /// a hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
+    /// on it, so that a coldkey swap counts it among the hotkeys it moves. Read-only.
+    fn uses_staking_hotkey(coldkey: &AccountId, hotkey: &AccountId) -> bool;
 }
 
 impl<AccountId> LendingInterface<AccountId> for () {
@@ -480,5 +552,9 @@ impl<AccountId> LendingInterface<AccountId> for () {
 
     fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> Weight {
         Weight::zero()
+    }
+
+    fn uses_staking_hotkey(_coldkey: &AccountId, _hotkey: &AccountId) -> bool {
+        false
     }
 }
