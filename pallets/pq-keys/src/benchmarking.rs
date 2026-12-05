@@ -141,8 +141,8 @@ mod benchmarks {
     #[benchmark]
     fn evm_call() -> Result<(), BenchmarkError> {
         use frame_support::traits::Currency;
-        use pallet_evm::{AddressMapping, FeeCalculator};
-        use sp_runtime::traits::UniqueSaturatedInto;
+        use pallet_evm::{AddressMapping, BalanceConverter, FeeCalculator};
+        use sp_runtime::{Saturating, traits::UniqueSaturatedInto};
 
         let address = sp_core::H160::repeat_byte(0x11);
         let target = sp_core::H160::repeat_byte(0x22);
@@ -153,9 +153,9 @@ mod benchmarks {
             pallet_evm::EvmBalance::new(max_fee.saturating_mul(25_000.into())),
         )
         .ok_or(BenchmarkError::Stop("gas balance conversion"))?
-        .0;
+        .into_u256();
         let funding = native_value
-            .saturating_add(gas.unique_saturated_into())
+            .saturating_add(gas.as_u64().unique_saturated_into())
             .saturating_add(<T as pallet_evm::Config>::Currency::minimum_balance())
             .max(1u32.into());
         <T as pallet_evm::Config>::Currency::make_free_balance_be(&account, funding);
@@ -167,9 +167,12 @@ mod benchmarks {
                 .try_into()
                 .unwrap(),
         )?;
-        let value = <T as pallet_evm::Config>::BalanceConverter::into_evm_balance(native_value)
-            .ok_or(BenchmarkError::Stop("EVM balance conversion"))?
-            .into_u256();
+        let native_value_u128: u128 = native_value.unique_saturated_into();
+        let value = <T as pallet_evm::Config>::BalanceConverter::into_evm_balance(
+            pallet_evm::SubstrateBalance::from(native_value_u128),
+        )
+        .ok_or(BenchmarkError::Stop("EVM balance conversion"))?
+        .into_u256();
         #[extrinsic_call]
         _(
             RawOrigin::Signed(account),
@@ -183,13 +186,11 @@ mod benchmarks {
             Vec::new(),
         );
 
-        assert_eq!(
-            <T as pallet_evm::Config>::Currency::free_balance(
-                &T::EvmAddressMapping::into_account_id(target),
-            )
-            .unique_saturated_into::<u128>(),
-            native_value.unique_saturated_into::<u128>()
-        );
+        let target_value: u128 = <T as pallet_evm::Config>::Currency::free_balance(
+            &T::EvmAddressMapping::into_account_id(target),
+        )
+        .unique_saturated_into();
+        assert_eq!(target_value, native_value_u128);
         Ok(())
     }
 

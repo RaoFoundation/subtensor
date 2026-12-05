@@ -26,8 +26,8 @@ from . import (  # noqa: F401
     contracts_cmd,
     keys,
     money,
-    precompiles_cmd,
     pq,
+    precompiles_cmd,
     setup,
     stake,
 )

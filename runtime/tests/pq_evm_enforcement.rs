@@ -53,6 +53,7 @@ fn new_test_ext(pair: &ecdsa::Pair) -> sp_io::TestExternalities {
     .into();
     ext.execute_with(|| {
         System::set_block_number(1);
+        pallet_evm_chain_id::ChainId::<Runtime>::put(964);
         pallet_evm::DisableWhitelistCheck::<Runtime>::put(true);
     });
     ext
@@ -123,7 +124,7 @@ fn ethereum_call(pair: &ecdsa::Pair, nonce: u64) -> RuntimeCall {
             input: message.input,
             signature: ethereum::legacy::TransactionSignature::new(
                 u64::from(signature.0[64])
-                    + 37
+                    + 35
                     + 2 * node_subtensor_runtime::ConfigurableChainId::get(),
                 H256::from_slice(&signature.0[..32]),
                 H256::from_slice(&signature.0[32..64]),
@@ -173,6 +174,25 @@ fn bind(pair: &ecdsa::Pair) -> UncheckedExtrinsic {
     ))
 }
 
+fn ethereum_source(call: &pallet_ethereum::Call<Runtime>) -> H160 {
+    let pallet_ethereum::Call::transact { transaction } = call else {
+        unreachable!()
+    };
+    let ethereum::TransactionV3::Legacy(transaction) = transaction else {
+        panic!("expected a legacy transaction")
+    };
+    let mut signature = [0; 65];
+    signature[..32].copy_from_slice(&transaction.signature.r()[..]);
+    signature[32..64].copy_from_slice(&transaction.signature.s()[..]);
+    signature[64] = transaction.signature.standard_v();
+    let message = ethereum::LegacyTransactionMessage::from(transaction.clone()).hash();
+    let Ok(public) = sp_io::crypto::secp256k1_ecdsa_recover(&signature, message.as_fixed_bytes())
+    else {
+        panic!("valid fixture signature")
+    };
+    H160::from_slice(&sp_io::hashing::keccak_256(&public)[12..])
+}
+
 fn assert_ethereum_allowed(call: RuntimeCall, expected: Option<u8>) {
     assert_ethereum_allowed_at(call, expected, None);
 }
@@ -183,7 +203,7 @@ fn assert_ethereum_allowed_at(call: RuntimeCall, expected: Option<u8>, nonce: Op
     };
     // Recover the source through the underlying pallet so negative runtime-hook
     // results can still be checked in validation and pre-dispatch.
-    let source = ethereum.check_self_contained().unwrap().unwrap();
+    let source = ethereum_source(ethereum);
     let info = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call);
     let len = call.encoded_size();
     let actual = call.validate_self_contained(&source, &info, len).unwrap();
@@ -253,7 +273,7 @@ fn bound_and_frozen_ethereum_transactions_are_rejected_in_both_phases() {
         );
 
         let unbound = ecdsa::Pair::from_seed(&[20; 32]);
-        assert_ethereum_allowed_at(ethereum_call(&unbound, 0), None, Some(1));
+        assert_ethereum_allowed_at(ethereum_call(&unbound, 0), None, None);
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
             true

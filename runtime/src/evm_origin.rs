@@ -73,7 +73,6 @@ impl AddressMapping<AccountId32> for HashedAddressMapping {
 
     fn is_ethereum_authority_allowed(address: H160) -> bool {
         hashed_owner(&address).is_none()
-            && pallet_pq_keys::Pallet::<crate::Runtime>::ethereum_tx_allowed(&address)
     }
 
     fn into_account_id(address: H160) -> AccountId32 {

@@ -36,7 +36,7 @@ use codec::{Compact, Decode, Encode};
 use ethereum::AuthorizationList;
 use frame_support::{
     PalletId,
-    dispatch::DispatchResult,
+    dispatch::{DispatchErrorWithPostInfo, DispatchResult, PostDispatchInfo},
     genesis_builder_helper::{build_state, get_preset},
     pallet_prelude::Get,
     traits::{Contains, InsideBoth, LinearStoragePrice, fungible::HoldConsideration},
@@ -1531,11 +1531,20 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         info: Self::SignedInfo,
     ) -> Option<sp_runtime::DispatchResultWithInfo<PostDispatchInfoOf<Self>>> {
         match self {
-            RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }) => Some(
-                RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }).dispatch(
-                    RuntimeOrigin::from(pallet_ethereum::RawOrigin::EthereumTransaction(info)),
-                ),
-            ),
+            RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }) => {
+                if evm_origin::ensure_legacy_ethereum_allowed(&info).is_err() {
+                    return Some(Err(DispatchErrorWithPostInfo {
+                        post_info: PostDispatchInfo::default(),
+                        error: sp_runtime::DispatchError::BadOrigin,
+                    }));
+                }
+                Some(
+                    RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction })
+                        .dispatch(RuntimeOrigin::from(
+                            pallet_ethereum::RawOrigin::EthereumTransaction(info),
+                        )),
+                )
+            }
             _ => None,
         }
     }

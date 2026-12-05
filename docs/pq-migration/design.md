@@ -62,7 +62,7 @@ Ethereum signs Keccak-256 of `"\x19Ethereum Signed Message:\n" || decimal_messag
 
 The production runtime uses `evm_origin::HashedAddressMapping`. An ordinary H160 maps to the legacy BlakeTwo256 hash of `b"evm:" || H160`; a registered alias instead maps to its complete alias-owner account. `CallOrigin` and `WithdrawOrigin` are both `EnsureAddressTruncatedNonZero`: native `evm.call/create/create2` and `withdraw` cannot use a PQ-bound H160, and freeze closes their ordinary legacy routes. A pre-existing protected hashed alias retains its native route, but cannot be rebound through H160 migration.
 
-`ethereum.transact` is self-contained. Ordinary signed extensions, including `CheckPqBinding`, do not normally execute for these transactions. The runtime therefore rejects them at self-contained signature checking, validation and pre-dispatch: custom invalid-transaction code **220** means the recovered H160 is PQ-bound; **221** means legacy EC authorization is frozen. An unbound Ethereum transaction still works unfrozen. This closes ECDSA refusal independently of native origin checks.
+`ethereum.transact` is self-contained. Ordinary signed extensions, including `CheckPqBinding`, do not normally execute for these transactions. The runtime therefore rejects them at self-contained signature checking, validation and pre-dispatch: custom invalid-transaction code **220** means the recovered H160 is PQ-bound; **221** means legacy EC authorization is frozen. A final apply-phase authorization check prevents a binding or freeze admitted later from bypassing those earlier checks. An unbound Ethereum transaction still works unfrozen. This closes ECDSA refusal independently of native origin checks.
 
 The appended signed `evm_call` (index 4) carries source, target, input, value, gas limit, max fee/priority fee and access list. Its origin must be exactly the mapped native account and `PqKeyOfH160[source]` must exist. The configured Frontier runner executes with `msg.sender == source`, configured gas/fee behavior and `GasPaidExecution`; it remains available during freeze. Native outer nonces supply replay protection; the configured `NoncePreservingAccountProvider` advances the shared native/EVM account nonce on successful execution, so clients use the next outer nonce rather than an independent EVM nonce. EVM transfers to H160 use the value field; SS58 transfers use the existing balance-transfer precompile. `ColdkeySwapCalls` contains both new calls.
 
@@ -129,7 +129,7 @@ Expected real-circuit work is **roughly 6–12 engineer-months** with proof-syst
 | `DisabledVerifier` | Fail-closed implementation retained for tests, but never selected by the production runtime |
 | RISC Zero C-only circuit, local prover and in-Wasm no_std succinct verifier | Implemented and unconditionally active in the runtime; unaudited |
 | Benchmarks, weights and block limits | FRAME benchmarks and local measured weights; not reference hardware, deployment requires reference measurements |
-| BTCLI command and proof generation | Documentation/pseudocode only |
+| BTCLI migration and EVM commands | Real client prototype; local-chain E2E coverage, no remote-network approval |
 | PQ consensus/session signatures, Ledger/explorer support | Not implemented |
 
 ## Owner decisions / open questions

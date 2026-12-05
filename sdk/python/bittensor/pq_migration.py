@@ -143,9 +143,7 @@ class PqMigrationSigner:
     def sign_unsigned_extrinsic(self, unsigned) -> bytes:
         """Sign the full payload; never apply the legacy 256-byte hash shortening."""
         payload = (
-            unsigned.call_data
-            + unsigned.included_in_extrinsic
-            + unsigned.included_in_signed_data
+            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
         )
         return self.sign(payload)
 
