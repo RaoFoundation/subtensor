@@ -106,10 +106,10 @@ fn h160_binds_only_h160_map_and_duplicate_is_rejected() {
         ));
         assert_eq!(PqKeyOfH160::<Test>::get(address).unwrap().public, key(22));
         let mapped = <Test as Config>::h160_binding_account(address).unwrap();
-        assert_eq!(
-            PqKeyOf::<Test>::get(mapped.clone()),
-            PqKeyOfH160::<Test>::get(address)
-        );
+        let mirrored = PqKeyOf::<Test>::get(mapped.clone()).unwrap();
+        let h160_binding = PqKeyOfH160::<Test>::get(address).unwrap();
+        assert_eq!(mirrored.scheme, h160_binding.scheme);
+        assert_eq!(mirrored.public, h160_binding.public);
         assert_eq!(MigrationsThisBlock::<Test>::get(), 1);
         System::assert_last_event(RuntimeEvent::PqKeys(Event::PqH160Bound {
             address,

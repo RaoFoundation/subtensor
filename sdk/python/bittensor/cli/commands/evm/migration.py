@@ -26,7 +26,7 @@ def register(app: typer.Typer) -> None:
             help="Read exactly one phrase line from stdin; never put a phrase in argv/env.",
         ),
     ):
-        """Bind a seed-derived PQ key; subsequent EVM transactions require PQ authorization."""
+        """Bind a seed-derived PQ key; enforcement is ACTIVE when the native binding mirrors it."""
         migrate_seed(
             ctx_of(ctx),
             kind="evm",
@@ -47,5 +47,5 @@ def register(app: typer.Typer) -> None:
         ctx: typer.Context,
         address: str = typer.Option(..., "--address", help="0x EVM address to inspect."),
     ):
-        """Show an H160's PQ binding and whether ECDSA authorization is refused."""
+        """Show whether mirrored H160/native bindings make PQ enforcement ACTIVE."""
         h160_status(ctx_of(ctx), address)

@@ -62,7 +62,7 @@ def test_cli_has_no_mnemonic_argv_or_environment_option():
         assert result.exit_code == 0, result.output
         assert "--mnemonic-stdin" in result.output or "pq-status" in command
         assert "--mnemonic " not in result.output
-        assert "enforcement is NOT yet live" in result.output
+        assert "ACTIVE" in result.output
 
     for command in (["wallet", "migrate", "--help"],):
         result = CliRunner().invoke(app, command)

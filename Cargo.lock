@@ -1832,14 +1832,12 @@ dependencies = [
 name = "bittensor-core-py"
 version = "0.1.0"
 dependencies = [
- "bip39",
  "bittensor-core",
  "hex",
  "parity-scale-codec",
  "pyo3",
  "scale-info",
  "sp-core",
- "zeroize",
 ]
 
 [[package]]

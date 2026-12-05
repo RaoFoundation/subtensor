@@ -99,6 +99,15 @@ fallback or archive endpoints. The sanitized transcript is
   stored key and encrypted local wallet matched byte-for-byte; status and
   duplicate refusal passed without reproving. Pre-enforcement status correctly
   reported `evm_enforcement=false` on this chain.
+- After the enforcement merge, a fresh local-chain EVM seed migration succeeded;
+  `evm pq-status` reported `evm_enforcement=true`, `mirror_matches=true`, and
+  exact H160/native key equality. Stored/encrypted key equality, wrong-address
+  refusal and duplicate refusal passed. The temporary wrapper timed out at
+  600 s under shared host load, but the CLI prover completed and submitted the
+  binding; a separate verification run passed without reproving.
+- The enforcement CLI E2E passed in 383.32 s: H160 binding and native mirror,
+  ECDSA refusal codes 220 and 221, PQ transfers/calls, and PQ `evm_call` while
+  frozen all succeeded.
 - Wrong Ledger and EVM target addresses were refused after derivation but
   before wallet creation, network submission or proving.
 

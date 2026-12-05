@@ -49,6 +49,7 @@ PulsesPayload = Any
 RecycleOrBurnEnum = Any
 RegistrationDescriptor = Any
 RuntimeCall = Any
+SeedStatement = Any
 TaoBalance = Any
 TickIndex = Any
 Timepoint = Any
@@ -2015,9 +2016,19 @@ class PqKeys:
         return Call('PqKeys', 'evm_call', {'source': source, 'target': target, 'input': input, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
 
     @staticmethod
+    def migrate_h160_with_proof(address: 'H160', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
+        'Self-authorizing EVM seed proof; intentionally available during either freeze state.'
+        return Call('PqKeys', 'migrate_h160_with_proof', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
+
+    @staticmethod
     def migrate_with_proof(address: 'AccountId32', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
         'Self-authorizing mini-secret ownership proof; intentionally available during a freeze. The mini secret may come from a mnemonic or be a raw 32-byte seed. This unsigned call pays no fee; `MaxMigrationsPerBlock` limits spam.'
         return Call('PqKeys', 'migrate_with_proof', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
+
+    @staticmethod
+    def migrate_with_seed_proof(address: 'AccountId32', statement: 'SeedStatement', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
+        'Self-authorizing Ledger seed proof; intentionally available during either freeze state.'
+        return Call('PqKeys', 'migrate_with_seed_proof', {'address': address, 'statement': statement, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
 
     @staticmethod
     def set_ec_frozen(frozen: 'bool') -> Call:

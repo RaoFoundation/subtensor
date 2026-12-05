@@ -1,7 +1,6 @@
 //! Production RISC Zero seed and EVM migrations through the Executive unsigned path.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use frame_support::traits::Get as _;
 use node_subtensor_runtime::{
     Executive, PqKeys, Runtime, RuntimeCall, RuntimeGenesisConfig, RuntimeOrigin, System,
     UncheckedExtrinsic,
@@ -98,10 +97,12 @@ fn evm_receipt_migrates_through_executive() {
                 address,
             )
             .expect("fixture H160 maps to its native balance account");
-        assert_eq!(
-            pallet_pq_keys::PqKeyOf::<Runtime>::get(mapped),
-            pallet_pq_keys::PqKeyOfH160::<Runtime>::get(address)
-        );
+        let mirrored = pallet_pq_keys::PqKeyOf::<Runtime>::get(mapped)
+            .expect("H160 migration writes the native mirror");
+        let h160_binding = pallet_pq_keys::PqKeyOfH160::<Runtime>::get(address)
+            .expect("H160 migration writes its binding");
+        assert_eq!(mirrored.scheme, h160_binding.scheme);
+        assert_eq!(mirrored.public, h160_binding.public);
         assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
         assert_eq!(
             PqKeys::migrate_h160_with_proof(
