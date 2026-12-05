@@ -5,6 +5,8 @@ edition = "2021"
 publish = false
 description = "The chain-defined compute core for Bittensor clients: sp-core key primitives, keyfiles, drand timelock, and ML-KEM, built against the same crate revisions as the runtime"
 license = "Apache-2.0"
+# The canonical guest must travel with the crate for clean/offline proving.
+include = ["src/**", "guests/**", "Cargo.toml", "LICENSE*"]
 
 [lib]
 name = "bittensor_core"
@@ -56,8 +58,8 @@ zeroize = "1"
 # Local RISC Zero migration proving. The guest remains an independent RISC-V
 # build; these host-only dependencies never enter the portable core.
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ["client", "prove"], optional = true }
-risc0-binfmt = { version = "3.0.6", optional = true }
-risc0-zkos-v1compat = { version = "2.2.3", optional = true }
+risc0-binfmt = { version = "3.0.6" }
+risc0-zkos-v1compat = { version = "2.2.3" }
 borsh = { version = "1.5", default-features = false, optional = true }
 pq-statement = { path = "../../tools/pq-migration-prover/statement", optional = true }
 
@@ -138,7 +140,7 @@ host = [
     "subtensor-hashed/std",
 ]
 ledger = ["dep:ledger-apdu", "dep:hidapi"]
-pq-prover = ["host", "dep:risc0-zkvm", "dep:risc0-binfmt", "dep:risc0-zkos-v1compat", "dep:borsh", "dep:pq-statement", "risc0-zkvm/std"]
+pq-prover = ["host", "dep:risc0-zkvm", "dep:borsh", "dep:pq-statement", "risc0-zkvm/std"]
 
 [lints]
 workspace = true

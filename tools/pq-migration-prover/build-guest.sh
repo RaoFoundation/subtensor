@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Quick local-development build. This is NOT the canonical artifact: use
+# reproducible-build.sh build/verify for the checked-in, auditable ELF.
 set -euo pipefail
 
 cd "$(dirname "$0")/guest"

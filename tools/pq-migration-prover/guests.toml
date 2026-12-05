@@ -1,0 +1,10 @@
+# Canonical Docker-built guests. `reproducible-build.sh check` verifies every field.
+[[guest]]
+name = "pq-guest-r0"
+crate_dir = "guest"
+elf_filename = "pq-guest-r0"
+embedded_file = "sdk/bittensor-core/guests/pq-guest-r0.elf"
+program_binary = false
+sha256 = "61248c0f07ddbf8440fa5b925b41297bf81e3488790af65e028164389cb099ac"
+image_id = "f4961242babdd54db5add0aa626d7a7fd752507e06de03302d22e50d532b01bc"
+runtime_constant = "RISC0_MIGRATION_IMAGE_ID"

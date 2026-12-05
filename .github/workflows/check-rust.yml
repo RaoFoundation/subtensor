@@ -232,6 +232,11 @@ jobs:
           sccache-credential-mode: auto
           sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
           sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+      - name: Check shipped PQ guest pins
+        run: |
+          if [[ -x tools/pq-migration-prover/check-guest-pins.sh ]]; then
+            tools/pq-migration-prover/check-guest-pins.sh
+          fi
       - name: Install cargo-nextest
         run: |
           contract=/etc/fireactions-runner-image/image-contract.env

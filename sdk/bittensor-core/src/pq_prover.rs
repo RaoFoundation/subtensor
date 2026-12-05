@@ -1,44 +1,20 @@
 //! Host-only local proving for the pinned RISC Zero migration statement.
 //! No prover network, RPC transport, or submission client is used here.
 
-use std::{fs, path::Path};
-
 use pq_statement::{classical_public, pq_public_hash, PublicInputs};
 use risc0_zkvm::{get_prover_server, ExecutorEnv, ProverOpts};
 
 use crate::error::CoreError;
-
-pub const RISC0_MIGRATION_IMAGE_ID: [u8; 32] = [
-    0x63, 0xf3, 0x6e, 0x60, 0x4d, 0x0d, 0x78, 0xd9, 0x79, 0xc0, 0x55, 0x4f, 0x66, 0xdc, 0x6c, 0xaa,
-    0x65, 0xf4, 0xc6, 0x9c, 0x58, 0xf7, 0xcb, 0xad, 0x15, 0x4e, 0xe5, 0x62, 0xe0, 0x51, 0x43, 0xa7,
-];
-pub const RISC0_MIGRATION_IMAGE_ID_HEX: &str =
-    "63f36e604d0d78d979c0554f66dc6caa65f4c69c58f7cbad154ee562e05143a7";
+pub use crate::pq_guest::{RISC0_MIGRATION_IMAGE_ID, RISC0_MIGRATION_IMAGE_ID_HEX};
 
 fn prover_err(error: impl std::fmt::Display) -> CoreError {
     CoreError::Crypto(format!("local PQ proof generation failed: {error}"))
 }
 
-/// Read and wrap the independently rebuilt C-only mini-secret guest. Its image
-/// ID must match the production verifier before any expensive proving begins.
+/// Wrap the checked-in, Docker-reproducible mini-secret guest. A clean SDK
+/// installation needs neither the guest toolchain nor a filesystem build tree.
 pub fn migration_guest() -> Result<Vec<u8>, CoreError> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-        "../../tools/pq-migration-prover/guest/target/riscv32im-risc0-zkvm-elf/release/pq-guest-r0",
-    );
-    let elf = fs::read(&path).map_err(|error| {
-        prover_err(format!(
-            "read pinned guest {}: {error}; run tools/pq-migration-prover/build-guest.sh",
-            path.display()
-        ))
-    })?;
-    let elf = risc0_binfmt::ProgramBinary::new(&elf, risc0_zkos_v1compat::V1COMPAT_ELF).encode();
-    let image_id = risc0_binfmt::compute_image_id(&elf).map_err(prover_err)?;
-    if image_id.to_string() != RISC0_MIGRATION_IMAGE_ID_HEX {
-        return Err(prover_err(format!(
-            "guest image ID {image_id} differs from pinned {RISC0_MIGRATION_IMAGE_ID_HEX}"
-        )));
-    }
-    Ok(elf)
+    crate::pq_guest::migration_program_binary().map_err(prover_err)
 }
 
 /// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
@@ -86,6 +62,7 @@ mod tests {
     use crate::keys::PqMigrationKeypair;
     use borsh::BorshDeserialize;
     use risc0_zkvm::Receipt;
+    use std::fs;
 
     /// Local CPU proving takes roughly two minutes on the original benchmark
     /// host. Run explicitly with `--ignored`; no remote prover is configured.
