@@ -173,61 +173,16 @@ impl MigrationProofVerifier for DisabledVerifier {
 #[cfg(feature = "risc0-verifier")]
 pub struct Risc0Verifier;
 
-/// SHA-256 image ID of the RISC Zero 3.1.0 mini-secret guest in
-/// `tools/pq-migration-prover`; upgrade only with a reviewed guest change.
 #[cfg(feature = "risc0-verifier")]
-pub const RISC0_MIGRATION_IMAGE_ID: [u8; 32] = [
-    0x63, 0xf3, 0x6e, 0x60, 0x4d, 0x0d, 0x78, 0xd9, 0x79, 0xc0, 0x55, 0x4f, 0x66, 0xdc, 0x6c, 0xaa,
-    0x65, 0xf4, 0xc6, 0x9c, 0x58, 0xf7, 0xcb, 0xad, 0x15, 0x4e, 0xe5, 0x62, 0xe0, 0x51, 0x43, 0xa7,
-];
-
-/// SHA-256 image ID of the reviewed Ledger Ed25519 BIP32 guest.
-#[cfg(feature = "risc0-verifier")]
-pub const RISC0_LEDGER_SEED_IMAGE_ID: [u8; 32] = [
-    0x1e, 0xa5, 0xae, 0x5b, 0x31, 0x1a, 0x94, 0xd0, 0x5b, 0xeb, 0xf2, 0x24, 0x2e, 0xbc, 0x08, 0xd0,
-    0x3c, 0xe0, 0x37, 0x96, 0xe0, 0xd9, 0x51, 0x3e, 0x4c, 0xf9, 0x4e, 0x3e, 0x1c, 0xce, 0xd6, 0xfa,
-];
-/// SHA-256 image ID of the reviewed EVM guest.
-#[cfg(feature = "risc0-verifier")]
-pub const RISC0_EVM_SEED_IMAGE_ID: [u8; 32] = [
-    0x5e, 0x95, 0x98, 0xe2, 0x3c, 0x26, 0xe5, 0x75, 0xdd, 0xd3, 0xb5, 0x16, 0xa1, 0x3d, 0xaf, 0xef,
-    0x20, 0x71, 0xd6, 0xc9, 0xc0, 0x42, 0x8e, 0xdb, 0x54, 0xaa, 0x26, 0x98, 0x95, 0x67, 0xb1, 0x27,
-];
-
-/// Bounded calldata must include the 223,371-byte Borsh receipt of the benchmark guest.
-#[cfg(feature = "risc0-verifier")]
-pub const MAX_RISC0_RECEIPT_LEN: usize = 256 * 1024;
-
-#[cfg(feature = "risc0-verifier")]
-impl Risc0Verifier {
-    fn verify_image(journal: &[u8], proof: &[u8], image_id: [u8; 32]) -> bool {
-        use borsh::BorshDeserialize;
-        use risc0_zkvm::{InnerReceipt, MaybePruned, Receipt, ReceiptClaim, sha::Digestible};
-
-        if proof.is_empty() || proof.len() > MAX_RISC0_RECEIPT_LEN {
-            return false;
-        }
-        let Ok(receipt) = Receipt::try_from_slice(proof) else {
-            return false;
-        };
-        if receipt.journal.bytes.as_slice() != journal {
-            return false;
-        }
-        let InnerReceipt::Succinct(inner) = receipt.inner else {
-            return false;
-        };
-        let expected = ReceiptClaim::ok(
-            risc0_zkp::core::digest::Digest::from(image_id),
-            MaybePruned::Pruned(journal.digest()),
-        );
-        inner.verify_integrity().is_ok() && inner.claim.digest() == expected.digest()
-    }
-}
+pub use crate::risc0::{
+    MAX_RISC0_RECEIPT_LEN, RISC0_EVM_SEED_IMAGE_ID, RISC0_LEDGER_SEED_IMAGE_ID,
+    RISC0_MIGRATION_IMAGE_ID,
+};
 
 #[cfg(feature = "risc0-verifier")]
 impl MigrationProofVerifier for Risc0Verifier {
     fn verify(journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
-        Self::verify_image(journal, proof, RISC0_MIGRATION_IMAGE_ID)
+        crate::risc0::verify_image(journal, proof, RISC0_MIGRATION_IMAGE_ID)
     }
 
     fn verify_statement(statement: MigrationProofStatement, journal: &[u8], proof: &[u8]) -> bool {
@@ -238,7 +193,7 @@ impl MigrationProofVerifier for Risc0Verifier {
             }
             MigrationProofStatement::Evm => RISC0_EVM_SEED_IMAGE_ID,
         };
-        Self::verify_image(journal, proof, image_id)
+        crate::risc0::verify_image(journal, proof, image_id)
     }
 }
 

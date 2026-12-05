@@ -3,8 +3,12 @@
 
 use std::{fs, path::Path};
 
-use pq_statement::{classical_public, pq_public_hash, EvmPublicInputs, PublicInputs};
+use pq_seed_statement::{
+    pq_public_hash, EvmPublicInputs, PublicInputs, CLASSICAL_EVM_SECP256K1_BIP32,
+    CLASSICAL_LEDGER_ED25519_BIP32, CLASSICAL_SR25519, PQ_PUBLIC_LEN, PQ_SCHEME_ML_DSA_65,
+};
 use risc0_zkvm::{get_prover_server, ExecutorEnv, ProverOpts};
+use sp_core::Pair;
 
 use crate::error::CoreError;
 
@@ -42,21 +46,25 @@ pub fn migration_guest() -> Result<Vec<u8>, CoreError> {
 }
 
 /// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
-/// The PQ public key is a public input committed by hash; it is not derived in
-/// the guest. All proving and compression execute locally on the host CPU.
+/// The mini-secret statement binds the classical key and hashes the caller's PQ
+/// public key; seed statements additionally derive and compare that PQ key.
+/// All proving and compression execute locally on the host CPU.
 pub fn migrate_proof(
     mini_secret: &[u8; 32],
     pq_public: &[u8],
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
-    if pq_public.len() != pq_statement::PQ_PUBLIC_LEN {
+    if pq_public.len() != PQ_PUBLIC_LEN {
         return Err(prover_err("PQ public key must be exactly 1952 bytes"));
     }
     let elf = migration_guest()?;
+    let public = sp_core::sr25519::Pair::from_seed_slice(mini_secret)
+        .map_err(prover_err)?
+        .public();
     let input = PublicInputs {
-        address: classical_public(mini_secret, pq_statement::CLASSICAL_SR25519),
-        scheme: pq_statement::CLASSICAL_SR25519,
-        pq_scheme: pq_statement::PQ_SCHEME_ML_DSA_65,
+        address: public.0,
+        scheme: CLASSICAL_SR25519,
+        pq_scheme: PQ_SCHEME_ML_DSA_65,
         pq_public_hash: pq_public_hash(pq_public),
         genesis_hash,
     };
@@ -80,9 +88,9 @@ pub fn migrate_proof(
 }
 
 pub const RISC0_LEDGER_IMAGE_ID_HEX: &str =
-    "1ea5ae5b311a94d05bebf2242ebc08d03ce03796e0d9513e4cf94e3e1cced6fa";
+    "da0c14d2bf868396d7446959afb2009b4bb158033d0564885f380b3ba6af1866";
 pub const RISC0_EVM_IMAGE_ID_HEX: &str =
-    "5e9598e23c26e575ddd3b516a13dafef2071d6c9c0428edb54aa26989567b127";
+    "fbf310f8cd94a133ab91cca6cbd3bdf46a9a65370b5612a01afae3b9d2bd2dc3";
 
 fn seed_guest(binary: &str, expected_id: &str) -> Result<Vec<u8>, CoreError> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -105,7 +113,7 @@ fn seed_guest(binary: &str, expected_id: &str) -> Result<Vec<u8>, CoreError> {
 }
 
 fn encode_path(path: &[u32]) -> Result<Vec<u8>, CoreError> {
-    pq_statement::derivation::validate_path(path);
+    pq_seed_statement::derivation::validate_path(path);
     Ok(path.iter().flat_map(|index| index.to_le_bytes()).collect())
 }
 
@@ -132,14 +140,19 @@ pub fn prove_ledger_migration(
     if derived != address {
         return Err(prover_err("derived Ledger address does not match target"));
     }
-    if pq_public.len() != pq_statement::PQ_PUBLIC_LEN {
+    if pq_public.len() != PQ_PUBLIC_LEN {
         return Err(prover_err("PQ public key must be exactly 1952 bytes"));
+    }
+    if pq_public != crate::keys::ledger_pq_keypair(seed, path)?.public_key() {
+        return Err(prover_err(
+            "PQ public key is not derived from the Ledger seed and path",
+        ));
     }
     let elf = seed_guest("pq-ledger-guest-r0", RISC0_LEDGER_IMAGE_ID_HEX)?;
     let input = PublicInputs {
         address,
-        scheme: pq_statement::CLASSICAL_LEDGER_ED25519_BIP32,
-        pq_scheme: pq_statement::PQ_SCHEME_ML_DSA_65,
+        scheme: CLASSICAL_LEDGER_ED25519_BIP32,
+        pq_scheme: PQ_SCHEME_ML_DSA_65,
         pq_public_hash: pq_public_hash(pq_public),
         genesis_hash,
     };
@@ -168,14 +181,19 @@ pub fn prove_evm_migration(
     if derived != address {
         return Err(prover_err("derived EVM address does not match target"));
     }
-    if pq_public.len() != pq_statement::PQ_PUBLIC_LEN {
+    if pq_public.len() != PQ_PUBLIC_LEN {
         return Err(prover_err("PQ public key must be exactly 1952 bytes"));
+    }
+    if pq_public != crate::keys::evm_pq_keypair(seed, path)?.public_key() {
+        return Err(prover_err(
+            "PQ public key is not derived from the EVM seed and path",
+        ));
     }
     let elf = seed_guest("pq-evm-guest-r0", RISC0_EVM_IMAGE_ID_HEX)?;
     let input = EvmPublicInputs {
         address,
-        scheme: pq_statement::CLASSICAL_EVM_SECP256K1_BIP32,
-        pq_scheme: pq_statement::PQ_SCHEME_ML_DSA_65,
+        scheme: CLASSICAL_EVM_SECP256K1_BIP32,
+        pq_scheme: PQ_SCHEME_ML_DSA_65,
         pq_public_hash: pq_public_hash(pq_public),
         genesis_hash,
     };

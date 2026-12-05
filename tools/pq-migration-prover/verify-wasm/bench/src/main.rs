@@ -2,7 +2,10 @@
 use anyhow::{Context, Result};
 use std::{env, fs, path::PathBuf, time::Instant};
 use wasmtime::{Engine, Module, Store, TypedFunc};
-use wasmtime_wasi::{WasiCtxBuilder, p1::{self, WasiP1Ctx}};
+use wasmtime_wasi::{
+    WasiCtxBuilder,
+    p1::{self, WasiP1Ctx},
+};
 
 fn field(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
@@ -11,8 +14,11 @@ fn field(out: &mut Vec<u8>, bytes: &[u8]) {
 
 fn main() -> Result<()> {
     let mut args = env::args().skip(1);
-    let kind = args.next().context("usage: pq-verify-wasmtime <mini-secret|ledger|evm>")?;
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../pallets/pq-keys/src/fixtures");
+    let kind = args
+        .next()
+        .context("usage: pq-verify-wasmtime <mini-secret|ledger|evm>")?;
+    let root =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../pallets/pq-keys/src/fixtures");
     let prefix = format!("r0-{kind}");
     let journal = fs::read(root.join(format!("{prefix}-journal.bin")))?;
     let receipt = fs::read(root.join(format!("{prefix}-succinct.borsh")))?;
@@ -34,7 +40,9 @@ fn main() -> Result<()> {
     let mut linker = wasmtime::Linker::new(&engine);
     p1::add_to_linker_sync(&mut linker, |ctx| ctx)?;
     let instance = linker.instantiate(&mut store, &module)?;
-    let memory = instance.get_memory(&mut store, "memory").context("memory export")?;
+    let memory = instance
+        .get_memory(&mut store, "memory")
+        .context("memory export")?;
     let alloc: TypedFunc<i32, i32> = instance.get_typed_func(&mut store, "alloc")?;
     let verify: TypedFunc<(i32, i32), i32> = instance.get_typed_func(&mut store, "pq_verify")?;
     let mut times = Vec::new();
@@ -46,6 +54,11 @@ fn main() -> Result<()> {
         times.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     times.sort_by(f64::total_cmp);
-    println!("{kind}_wasmtime_verify_median11_ms={:.3} input_bytes={} module_bytes={}", times[5], input.len(), wasm.len());
+    println!(
+        "{kind}_wasmtime_verify_median11_ms={:.3} input_bytes={} module_bytes={}",
+        times[5],
+        input.len(),
+        wasm.len()
+    );
     Ok(())
 }

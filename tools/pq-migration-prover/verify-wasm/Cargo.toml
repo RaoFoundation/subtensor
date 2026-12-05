@@ -12,14 +12,9 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pallet-pq-keys = { path = "../../../pallets/pq-keys", default-features = false, features = ["risc0-verifier"] }
-# Keep derive-macro inputs identical to the root lockfile for frozen runtime types.
-frame-metadata = { version = "=23.0.0", default-features = false }
-syn = { version = "=2.0.106" }
-proc-macro2 = "=1.0.101"
-quote = "=1.0.41"
-serde = { version = "=1.0.228", default-features = false, features = ["derive"] }
-derive_more = { version = "=2.0.1", default-features = false }
+risc0-zkvm = { version = "3.1.0", default-features = false }
+risc0-zkp = { version = "3.0.6", default-features = false }
+borsh = { version = "1.5", default-features = false, features = ["hashbrown"] }
 dlmalloc = { version = "0.2", features = ["global"] }
 
 [profile.release]

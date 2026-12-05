@@ -1,0 +1,58 @@
+# Seed-proof benchmark protocol
+
+These are local engineering measurements, not reference-hardware runtime weights.
+The two new pallet weight methods deliberately retain the explicitly provisional
+mini-secret value until CI performs reference measurements.
+
+## Method
+
+- Guest: RISC Zero 3.1.0, release ELF, one statement per guest.
+- Inputs: only the public test mnemonic `abandon ... about`, empty passphrase,
+  Ledger `m/44'/354'/0'/0'/0'`, EVM `m/44'/60'/0'/0/0`.
+- Execution: `ExecutorImpl`; report user, paging, reserved, total cycles and segments.
+- Proving: release composite followed by succinct compression; Borsh receipt size.
+- Native verification: median of 11 `Receipt::verify(image_id)` calls.
+- Wasm verification: the exact `pallets/pq-keys/src/risc0.rs` source is included by
+  the dependency-minimal `no_std` harness; Wasmtime median of 11.
+- Proving is serialized and run with `prlimit --as=24000000000` and `/usr/bin/time -v`.
+- Machine: 16-core AMD EPYC 9R14, 30 GiB RAM plus swap. This is a shared build host.
+  Record load immediately before each proving run; timings are not idle-machine claims.
+
+## Results
+
+The PQ-binding guests derive the PQ seed from the BIP-39 seed, statement domain
+and SCALE-encoded private path, regenerate the complete ML-DSA-65 public key,
+and compare it in the guest. This demonstrates that the PQ key is recoverable
+from the phrase. The earlier address-only measurements are retained for comparison.
+
+| Statement | Address-only user cycles | Address-only segments | With-keygen user cycles | With-keygen paging cycles | With-keygen reserved cycles | With-keygen total cycles | With-keygen segments | Execution (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ledger Ed25519 BIP32 | 1,665,810 | 2 | 8,373,522 | 541,412 | 522,250 | 9,437,184 | 9 | 5.083040 |
+| EVM secp256k1 BIP32 | 2,961,476 | 4 | 9,669,543 | 583,015 | 298,738 | 10,551,296 | 11 | 5.938159 |
+
+The earlier address-only executions took 1.484944 s (Ledger; 2,097,152 total
+cycles) and 3.359507 s (EVM; 3,276,800 total cycles). The with-keygen timings
+above are from the final serialized execution-only run on the loaded host.
+
+For both new statements, successful execution was followed by guest panics for a
+wrong target and for an unrelated PQ public key. These executions produce no
+receipt. Native prover entry points also reject these mismatches before loading
+the guest.
+
+Release proving, receipt size, native verification and new Wasm verification
+measurements will be filled from the serialized capped runs below.
+
+Historical mini-secret baseline, for comparison rather than a contemporaneous
+remeasurement: 748,665 user cycles; 81.854 s composite plus succinct proving;
+223,371-byte receipt; 604,604-byte historical no_std Wasm module; 27.095 ms
+Wasmtime median of 11; 489.060 ms Wasmi median of 11; 9,602,972 KiB peak RSS
+for the successful capped invocation.
+
+The new exact-production-source harness verified that mini-secret receipt in
+26.675 ms (Wasmtime median of 11); its module is 623,479 bytes and its input is
+223,482 bytes. The small module size difference follows the dependency-minimal
+build; the verification routine, receipt and journal are identical to the
+pallet's production path.
+
+The runtime weight remains provisional: `58_028_084_000` ref-time, reused from
+`migrate_with_proof`. No local measurement is committed as reference weight.

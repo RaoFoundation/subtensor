@@ -25,6 +25,7 @@ from . import (  # noqa: F401
     association,
     contracts_cmd,
     keys,
+    migration,
     money,
     precompiles_cmd,
     setup,
@@ -44,6 +45,7 @@ app.add_typer(stake_app, name="stake", rich_help_panel=PANEL_CHAIN)
 address.register(app)
 money.register(app)
 association.register(app)
+migration.register(app)
 precompiles_cmd.register(app)
 contracts_cmd.register(app)
 setup.register(app)

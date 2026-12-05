@@ -1,6 +1,6 @@
 //! Seed-based Ledger/EVM migration wallets. No private classical leaf key is
 //! used as PQ secret material: ξ commits to the BIP-39 seed and SCALE(path).
-use pq_statement::derivation::{
+use pq_seed_statement::derivation::{
     derive_evm_secp256k1_address, derive_ledger_ed25519_public, pq_seed_from_bip39,
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -8,8 +8,8 @@ use zeroize::{Zeroize, Zeroizing};
 use super::PqMigrationKeypair;
 use crate::error::CoreError;
 
-pub const LEDGER_PQ_DOMAIN: &[u8] = b"bittensor/ml-dsa-65/ledger-ed25519";
-pub const EVM_PQ_DOMAIN: &[u8] = b"bittensor/ml-dsa-65/evm-secp256k1";
+pub const LEDGER_PQ_DOMAIN: &[u8] = pq_seed_statement::LEDGER_PQ_DOMAIN;
+pub const EVM_PQ_DOMAIN: &[u8] = pq_seed_statement::EVM_PQ_DOMAIN;
 pub const HARDENED: u32 = 0x8000_0000;
 pub const LEDGER_COIN_TYPE: u32 = 354;
 
@@ -24,17 +24,20 @@ pub fn bip39_seed_from_mnemonic(
 ) -> Result<Zeroizing<[u8; 64]>, CoreError> {
     let parsed = bip39::Mnemonic::parse_normalized(phrase)
         .map_err(|error| crypto_err(format!("invalid BIP39 mnemonic: {error}")))?;
-    // pq-statement performs the exact standard NFKD PBKDF2 operation and avoids
+    // pq-seed-statement performs the exact standard NFKD PBKDF2 operation and avoids
     // exposing another Python cryptographic implementation.
     let normalized = Zeroizing::new(parsed.to_string());
-    Ok(Zeroizing::new(pq_statement::bip39_seed_from_mnemonic(
+    Ok(Zeroizing::new(pq_seed_statement::bip39_seed_from_mnemonic(
         &normalized,
         passphrase,
     )))
 }
 
 pub fn ledger_path(account: u32, index: u32) -> [u32; 5] {
-    assert!(account < HARDENED && index < HARDENED, "Ledger path index exceeds 2^31 - 1");
+    assert!(
+        account < HARDENED && index < HARDENED,
+        "Ledger path index exceeds 2^31 - 1"
+    );
     [
         44 | HARDENED,
         LEDGER_COIN_TYPE | HARDENED,
@@ -70,7 +73,7 @@ pub fn parse_bip32_path(path: &str) -> Result<Vec<u32>, CoreError> {
             Ok(index | if hardened { HARDENED } else { 0 })
         })
         .collect::<Result<_, CoreError>>()?;
-    if path.is_empty() || path.len() > pq_statement::derivation::MAX_DERIVATION_DEPTH {
+    if path.is_empty() || path.len() > pq_seed_statement::derivation::MAX_DERIVATION_DEPTH {
         return Err(crypto_err("BIP32 path depth must be between 1 and 8"));
     }
     Ok(path)

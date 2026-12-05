@@ -2,8 +2,8 @@
 //! Test mnemonic only; never accepts secret material from argv.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use bittensor_core::keys;
-use pq_statement::{EvmPublicInputs, PublicInputs, pq_public_hash};
-use risc0_zkvm::{ExecutorEnv, ExecutorImpl, ProverOpts, VerifierContext, get_prover_server};
+use pq_seed_statement::{pq_public_hash, EvmPublicInputs, PublicInputs};
+use risc0_zkvm::{get_prover_server, ExecutorEnv, ExecutorImpl, ProverOpts, VerifierContext};
 use std::{fs, path::Path, time::Instant};
 
 const MNEMONIC: &str =
@@ -22,8 +22,15 @@ fn main() {
         {
             continue;
         }
-        if kind == "mini-secret" || image_ids_only {
-            let elf = bittensor_core::pq_prover::migration_guest().unwrap();
+        if kind == "mini-secret" || image_ids_only && kind_selector == "both" {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                "../../tools/pq-migration-prover/guest/target/riscv32im-risc0-zkvm-elf/release/pq-guest-r0",
+            );
+            let elf = risc0_binfmt::ProgramBinary::new(
+                &fs::read(path).unwrap(),
+                risc0_zkos_v1compat::V1COMPAT_ELF,
+            )
+            .encode();
             let image_id = risc0_binfmt::compute_image_id(&elf).unwrap();
             println!("mini_secret_image_id={image_id}");
             assert_eq!(
@@ -104,41 +111,6 @@ fn main() {
         );
         let journal = session.journal.as_ref().unwrap().bytes.clone();
         println!("{kind}_journal={}", hex::encode(&journal));
-        if execute_only {
-            continue;
-        }
-        let prover = get_prover_server(&ProverOpts::composite()).unwrap();
-        let start = Instant::now();
-        let info = prover
-            .prove_session(&VerifierContext::default(), &session)
-            .unwrap();
-        let core = start.elapsed().as_secs_f64();
-        let start = Instant::now();
-        let receipt = prover
-            .compress(&ProverOpts::succinct(), &info.receipt)
-            .unwrap();
-        let succinct = start.elapsed().as_secs_f64();
-        let bytes = borsh::to_vec(&receipt).unwrap();
-        let mut native_times = Vec::new();
-        for _ in 0..11 {
-            let start = Instant::now();
-            receipt.verify(image_id).unwrap();
-            native_times.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        native_times.sort_by(f64::total_cmp);
-        println!(
-            "{kind}_composite_prove_seconds={core:.6} succinct_prove_seconds={succinct:.6} total_prove_seconds={} succinct_borsh_bytes={} native_verify_median11_ms={:.3}",
-            core + succinct,
-            bytes.len(),
-            native_times[5]
-        );
-        fs::write(out.join(format!("r0-{kind}-succinct.borsh")), &bytes).unwrap();
-        fs::write(
-            out.join(format!("r0-{kind}-pq-public.bin")),
-            pq.public_key(),
-        )
-        .unwrap();
-        fs::write(out.join(format!("r0-{kind}-journal.bin")), &journal).unwrap();
         // Wrong seed/path/address must yield no session or receipt.
         let mut wrong_env = ExecutorEnv::builder();
         if ledger {
@@ -177,5 +149,84 @@ fn main() {
             "wrong target must panic"
         );
         println!("{kind}_wrong_target_execute_rejected=true");
+        let wrong_pq = if ledger {
+            keys::ledger_pq_keypair(&seed, &keys::ledger_path(0, 1)).unwrap()
+        } else {
+            keys::evm_pq_keypair(&seed, &keys::default_evm_path(1)).unwrap()
+        };
+        let mut wrong_pq_env = ExecutorEnv::builder();
+        if ledger {
+            wrong_pq_env
+                .write(&PublicInputs {
+                    address: keys::derive_ledger_address(&seed, &path),
+                    scheme: 2,
+                    pq_scheme: 1,
+                    pq_public_hash: pq_public_hash(wrong_pq.public_key()),
+                    genesis_hash: genesis,
+                })
+                .unwrap();
+        } else {
+            wrong_pq_env
+                .write(&EvmPublicInputs {
+                    address: keys::derive_evm_address(&seed, &path),
+                    scheme: 0x10,
+                    pq_scheme: 1,
+                    pq_public_hash: pq_public_hash(wrong_pq.public_key()),
+                    genesis_hash: genesis,
+                })
+                .unwrap();
+        }
+        let wrong_pq_env = wrong_pq_env
+            .write(&seed.as_slice())
+            .unwrap()
+            .write(&path_bytes)
+            .unwrap()
+            .write(&wrong_pq.public_key().to_vec())
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(
+            ExecutorImpl::from_elf(wrong_pq_env, &elf)
+                .unwrap()
+                .run()
+                .is_err(),
+            "unrelated PQ public key must panic"
+        );
+        println!("{kind}_wrong_pq_execute_rejected=true");
+        if execute_only {
+            continue;
+        }
+        let prover = get_prover_server(&ProverOpts::composite()).unwrap();
+        let start = Instant::now();
+        let info = prover
+            .prove_session(&VerifierContext::default(), &session)
+            .unwrap();
+        let core = start.elapsed().as_secs_f64();
+        let start = Instant::now();
+        let receipt = prover
+            .compress(&ProverOpts::succinct(), &info.receipt)
+            .unwrap();
+        let succinct = start.elapsed().as_secs_f64();
+        let bytes = borsh::to_vec(&receipt).unwrap();
+        let mut native_times = Vec::new();
+        for _ in 0..11 {
+            let start = Instant::now();
+            receipt.verify(image_id).unwrap();
+            native_times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        native_times.sort_by(f64::total_cmp);
+        println!(
+            "{kind}_composite_prove_seconds={core:.6} succinct_prove_seconds={succinct:.6} total_prove_seconds={} succinct_borsh_bytes={} native_verify_median11_ms={:.3}",
+            core + succinct,
+            bytes.len(),
+            native_times[5]
+        );
+        fs::write(out.join(format!("r0-{kind}-succinct.borsh")), &bytes).unwrap();
+        fs::write(
+            out.join(format!("r0-{kind}-pq-public.bin")),
+            pq.public_key(),
+        )
+        .unwrap();
+        fs::write(out.join(format!("r0-{kind}-journal.bin")), &journal).unwrap();
     }
 }

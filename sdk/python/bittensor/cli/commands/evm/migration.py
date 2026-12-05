@@ -1,0 +1,51 @@
+"""Seed-proof PQ migration and status for EVM addresses."""
+
+from __future__ import annotations
+
+import typer
+
+from ....seed_migration import h160_status, migrate_seed
+from ...context import ctx_of
+from ...globals import with_globals, with_tx_globals
+from ._shared import PANEL_CHAIN
+
+
+def register(app: typer.Typer) -> None:
+    @app.command("migrate", rich_help_panel=PANEL_CHAIN)
+    @with_tx_globals
+    def migrate(
+        ctx: typer.Context,
+        address: str = typer.Option(..., "--address", help="Expected 0x EVM address."),
+        derivation_path: str = typer.Option(
+            "m/44'/60'/0'/0/0", "--derivation-path", help="BIP32 path (maximum depth 8)."
+        ),
+        pq_wallet_name: str = typer.Option(..., "--pq-wallet-name", "--pq-wallet.name"),
+        mnemonic_stdin: bool = typer.Option(
+            False,
+            "--mnemonic-stdin",
+            help="Read exactly one phrase line from stdin; never put a phrase in argv/env.",
+        ),
+    ):
+        """Bind a seed-derived PQ key; EVM ECDSA enforcement is NOT yet live."""
+        migrate_seed(
+            ctx_of(ctx),
+            kind="evm",
+            address=address,
+            derivation_path=derivation_path,
+            pq_wallet_name=pq_wallet_name,
+            mnemonic_stdin=mnemonic_stdin,
+            unlock_options={
+                "password_file": ctx_of(ctx).wallet_password_file,
+                "macos_prompt": ctx_of(ctx).macos_password,
+                "keychain": ctx_of(ctx).keychain_password,
+            },
+        )
+
+    @app.command("pq-status", rich_help_panel=PANEL_CHAIN)
+    @with_globals
+    def pq_status(
+        ctx: typer.Context,
+        address: str = typer.Option(..., "--address", help="0x EVM address to inspect."),
+    ):
+        """Show an H160's PQ binding; EVM ECDSA enforcement is NOT yet live."""
+        h160_status(ctx_of(ctx), address)

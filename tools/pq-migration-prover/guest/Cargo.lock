@@ -685,6 +685,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
+name = "fips204"
+version = "0.4.6"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha2",
+ "sha3",
+ "zeroize",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1050,7 +1060,7 @@ dependencies = [
 name = "pq-evm-guest-r0"
 version = "0.1.0"
 dependencies = [
- "pq-statement",
+ "pq-seed-statement",
  "risc0-zkvm",
  "serde",
 ]
@@ -1068,9 +1078,24 @@ dependencies = [
 name = "pq-ledger-guest-r0"
 version = "0.1.0"
 dependencies = [
- "pq-statement",
+ "pq-seed-statement",
  "risc0-zkvm",
  "serde",
+]
+
+[[package]]
+name = "pq-seed-statement"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "ed25519-dalek",
+ "fips204",
+ "hmac",
+ "k256",
+ "serde",
+ "sha2",
+ "tiny-keccak",
+ "zeroize",
 ]
 
 [[package]]
@@ -1078,14 +1103,8 @@ name = "pq-statement"
 version = "0.1.0"
 dependencies = [
  "blake2",
- "ed25519-dalek",
- "hmac",
- "k256",
  "schnorrkel",
  "serde",
- "sha2",
- "tiny-keccak",
- "zeroize",
 ]
 
 [[package]]
@@ -1514,6 +1533,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest",
+]
+
+[[package]]
+name = "sha3"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
+dependencies = [
+ "digest",
+ "keccak",
 ]
 
 [[package]]

@@ -309,6 +309,31 @@ mod tests {
     }
 
     #[test]
+    fn guest_statement_rejects_an_unrelated_pq_public_key() {
+        let seed = seed(ABANDON, "");
+        let path = ledger_path(354, 0, 0);
+        let encoded_path = scale_path(&path)[1..].to_vec();
+        let pq_seed = pq_seed_from_bip39(&seed, &path, crate::LEDGER_PQ_DOMAIN);
+        let unrelated = pq_seed_from_bip39(&seed, &path, b"another-domain");
+        let public = crate::ml_dsa_65_public_from_seed(&unrelated);
+        let input = crate::PublicInputs {
+            address: derive_ledger_ed25519_public(&seed, &path),
+            scheme: crate::CLASSICAL_LEDGER_ED25519_BIP32,
+            pq_scheme: crate::PQ_SCHEME_ML_DSA_65,
+            pq_public_hash: crate::pq_public_hash(&public),
+            genesis_hash: [0x42; 32],
+        };
+        assert!(
+            std::panic::catch_unwind(|| {
+                crate::prove_ledger_statement(seed, encoded_path, input, &public)
+            })
+            .is_err()
+        );
+        assert_eq!(public.len(), crate::PQ_PUBLIC_LEN);
+        assert_ne!(pq_seed, unrelated);
+    }
+
+    #[test]
     fn pq_seed_matches_independent_blake2b_vector() {
         // Independent host calculation:
         // BLAKE2b-256(BIP39 seed || domain || SCALE([44', 354', 0', 0', 0'])).

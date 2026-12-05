@@ -59,7 +59,7 @@ risc0-zkvm = { version = "3.1.0", default-features = false, features = ["client"
 risc0-binfmt = { version = "3.0.6", optional = true }
 risc0-zkos-v1compat = { version = "2.2.3", optional = true }
 borsh = { version = "1.5", default-features = false, optional = true }
-pq-statement = { path = "../../tools/pq-migration-prover/statement", features = ["host-mnemonic"] }
+pq-seed-statement = { path = "../../tools/pq-migration-prover/seed-statement", features = ["host-mnemonic"] }
 
 # timelock (absorbed from bittensor-drand). tle and w3f-bls inherit the
 # workspace pins (the ideal-lab5 rev and the vendored no-std fork in

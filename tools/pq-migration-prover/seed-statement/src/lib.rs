@@ -1,0 +1,139 @@
+//! Ledger/EVM statements shared by their guests and native clients. Kept
+//! separate so the original mini-secret guest's image remains unchanged.
+#![no_std]
+extern crate alloc;
+use alloc::vec::Vec;
+
+pub mod derivation;
+use blake2::{Blake2b, Digest, digest::consts::U32};
+use serde::{Deserialize, Serialize};
+
+pub const CLASSICAL_SR25519: u8 = 0;
+pub const CLASSICAL_LEDGER_ED25519_BIP32: u8 = 2;
+pub const CLASSICAL_EVM_SECP256K1_BIP32: u8 = 0x10;
+pub const PQ_SCHEME_ML_DSA_65: u8 = 1;
+pub const PQ_PUBLIC_LEN: usize = 1952;
+pub const LEDGER_PQ_DOMAIN: &[u8] = b"bittensor/ml-dsa-65/ledger-ed25519";
+pub const EVM_PQ_DOMAIN: &[u8] = b"bittensor/ml-dsa-65/evm-secp256k1";
+pub const JOURNAL_LEN: usize = 98;
+pub const EVM_JOURNAL_LEN: usize = 86;
+pub type Blake2b256 = Blake2b<U32>;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct PublicInputs {
+    pub address: [u8; 32],
+    pub scheme: u8,
+    pub pq_scheme: u8,
+    pub pq_public_hash: [u8; 32],
+    pub genesis_hash: [u8; 32],
+}
+
+impl PublicInputs {
+    pub fn journal(&self) -> [u8; JOURNAL_LEN] {
+        let mut out = [0u8; JOURNAL_LEN];
+        out[..32].copy_from_slice(&self.address);
+        out[32] = self.scheme;
+        out[33] = self.pq_scheme;
+        out[34..66].copy_from_slice(&self.pq_public_hash);
+        out[66..].copy_from_slice(&self.genesis_hash);
+        out
+    }
+}
+
+pub fn pq_public_hash(pq_public: &[u8]) -> [u8; 32] {
+    Blake2b256::digest(pq_public).into()
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct EvmPublicInputs {
+    pub address: [u8; 20],
+    pub scheme: u8,
+    pub pq_scheme: u8,
+    pub pq_public_hash: [u8; 32],
+    pub genesis_hash: [u8; 32],
+}
+
+impl EvmPublicInputs {
+    pub fn journal(&self) -> [u8; EVM_JOURNAL_LEN] {
+        let mut out = [0u8; EVM_JOURNAL_LEN];
+        out[..20].copy_from_slice(&self.address);
+        out[20] = self.scheme;
+        out[21] = self.pq_scheme;
+        out[22..54].copy_from_slice(&self.pq_public_hash);
+        out[54..].copy_from_slice(&self.genesis_hash);
+        out
+    }
+}
+
+pub fn prove_ledger_statement(
+    seed: [u8; 64],
+    path: Vec<u8>,
+    input: PublicInputs,
+    pq_public: &[u8],
+) -> PublicInputs {
+    assert_eq!(input.scheme, CLASSICAL_LEDGER_ED25519_BIP32);
+    assert_eq!(input.pq_scheme, PQ_SCHEME_ML_DSA_65);
+    assert_eq!(pq_public.len(), PQ_PUBLIC_LEN);
+    assert!(path.len() % 4 == 0, "invalid path encoding");
+    let path: Vec<u32> = path
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
+        .collect();
+    assert_eq!(
+        derivation::derive_ledger_ed25519_public(&seed, &path),
+        input.address,
+        "derived Ledger public key != address"
+    );
+    let pq_seed = derivation::pq_seed_from_bip39(&seed, &path, LEDGER_PQ_DOMAIN);
+    let expected_public = ml_dsa_65_public_from_seed(&pq_seed);
+    assert_eq!(pq_public, expected_public);
+    assert_eq!(input.pq_public_hash, pq_public_hash(pq_public));
+    input
+}
+
+fn ml_dsa_65_public_from_seed(seed: &[u8; 32]) -> [u8; PQ_PUBLIC_LEN] {
+    use fips204::traits::{KeyGen, SerDes};
+    fips204::ml_dsa_65::KG::keygen_from_seed(seed)
+        .0
+        .into_bytes()
+}
+
+pub fn prove_evm_statement(
+    seed: [u8; 64],
+    path: Vec<u8>,
+    input: EvmPublicInputs,
+    pq_public: &[u8],
+) -> EvmPublicInputs {
+    assert_eq!(input.scheme, CLASSICAL_EVM_SECP256K1_BIP32);
+    assert_eq!(input.pq_scheme, PQ_SCHEME_ML_DSA_65);
+    assert_eq!(pq_public.len(), PQ_PUBLIC_LEN);
+    assert!(path.len() % 4 == 0, "invalid path encoding");
+    let path: Vec<u32> = path
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
+        .collect();
+    assert_eq!(
+        derivation::derive_evm_secp256k1_address(&seed, &path),
+        input.address,
+        "derived EVM address != target"
+    );
+    let pq_seed = derivation::pq_seed_from_bip39(&seed, &path, EVM_PQ_DOMAIN);
+    let expected_public = ml_dsa_65_public_from_seed(&pq_seed);
+    assert_eq!(pq_public, expected_public);
+    assert_eq!(input.pq_public_hash, pq_public_hash(pq_public));
+    input
+}
+
+/// Standard BIP-39 seed expansion; PBKDF2 never runs in the guest.
+#[cfg(feature = "host-mnemonic")]
+pub fn bip39_seed_from_mnemonic(mnemonic: &str, passphrase: &str) -> [u8; 64] {
+    let parsed =
+        parity_bip39::Mnemonic::parse_normalized(mnemonic).expect("invalid BIP39 mnemonic");
+    let mut salt = Vec::from(&b"mnemonic"[..]);
+    salt.extend_from_slice(passphrase.as_bytes());
+    let mut seed = [0u8; 64];
+    let normalized = alloc::format!("{parsed}");
+    pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha512>>(normalized.as_bytes(), &salt, 2048, &mut seed)
+        .expect("valid PBKDF2 parameters");
+    seed
+}

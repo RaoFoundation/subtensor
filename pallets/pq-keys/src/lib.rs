@@ -21,6 +21,8 @@ mod tests;
 mod crypto;
 mod extension;
 mod proof;
+#[cfg(feature = "risc0-verifier")]
+pub mod risc0;
 pub mod weights;
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};

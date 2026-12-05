@@ -1,0 +1,132 @@
+"""Offline argument, phrase-safety, and encoding tests for seed migration."""
+
+from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import bittensor_core
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from bittensor import seed_migration as seed
+from bittensor.cli.main import app
+
+ABANDON = (
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+)
+LEDGER = "5De8b1jPECML4jHRqeHoPonvYZaSufMheRcvGyt3Fhy6xxyk"
+EVM = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+
+
+def test_core_seed_derivation_matches_independent_vectors():
+    phrase_seed = bytes(bittensor_core.bip39_seed_from_mnemonic(ABANDON, ""))
+    assert len(phrase_seed) == 64
+    path = bittensor_core.parse_bip32_path("m/44'/354'/0'/0'/0'")
+    assert bytes(bittensor_core.derive_ledger_address(phrase_seed, path)) == bytes.fromhex(
+        "45ba94a6b068f7330138bdb2f94e4c3fb89fc8b972c62cc398bd9e97147f79cb"
+    )
+    path = bittensor_core.parse_bip32_path("m/44'/60'/0'/0/0")
+    assert bytes(bittensor_core.derive_evm_address(phrase_seed, path)) == bytes.fromhex(EVM[2:])
+    with pytest.raises(ValueError, match=r"checksum|Checksum"):
+        bittensor_core.bip39_seed_from_mnemonic(ABANDON[:-5] + "abandon", "")
+    for path in ("44'/60'/0'/0/0", "m", "m/0/0/0/0/0/0/0/0/0", "m/2147483648"):
+        with pytest.raises(ValueError):
+            bittensor_core.parse_bip32_path(path)
+
+
+def test_mnemonic_stdin_accepts_one_line_and_never_echoes(monkeypatch):
+    monkeypatch.setattr(seed.sys, "stdin", StringIO(ABANDON + "\n"))
+    assert seed.read_mnemonic(stdin=True) == ABANDON
+    monkeypatch.setattr(seed.sys, "stdin", StringIO(ABANDON + "\nextra\n"))
+    with pytest.raises(ValueError, match="exactly one"):
+        seed.read_mnemonic(stdin=True)
+    monkeypatch.setattr(seed.sys, "stdin", StringIO("\n"))
+    with pytest.raises(ValueError, match="required"):
+        seed.read_mnemonic(stdin=True)
+
+
+def test_noninteractive_input_requires_stdin_flag(monkeypatch):
+    stdin = Mock(isatty=Mock(return_value=False))
+    monkeypatch.setattr(seed.sys, "stdin", stdin)
+    with pytest.raises(ValueError, match="--mnemonic-stdin"):
+        seed.read_mnemonic(stdin=False)
+
+
+def test_cli_has_no_mnemonic_argv_or_environment_option():
+    for command in (
+        ["evm", "migrate", "--help"],
+        ["evm", "pq-status", "--help"],
+    ):
+        result = CliRunner().invoke(app, command)
+        assert result.exit_code == 0, result.output
+        assert "--mnemonic-stdin" in result.output or "pq-status" in command
+        assert "--mnemonic " not in result.output
+        assert "enforcement is NOT yet live" in result.output
+
+    for command in (["wallet", "migrate", "--help"],):
+        result = CliRunner().invoke(app, command)
+        assert result.exit_code == 0, result.output
+        assert "--ledger" in result.output
+        assert "--mnemonic-stdin" in result.output
+        assert "--mnemonic " not in result.output
+
+
+def test_seed_mode_arguments_fail_before_local_wallet_access():
+    for options in (
+        ("--ledger",),
+        ("--ledger", "--zk"),
+        ("--ledger", "--address", LEDGER, "--seed-stdin"),
+        ("--zk", "--address", LEDGER),
+        ("--zk", "--mnemonic-stdin"),
+    ):
+        result = CliRunner().invoke(
+            app,
+            ["--yes", "wallet", "migrate", "--pq-wallet-name", "new", *options],
+        )
+        assert result.exit_code != 0
+        assert result.output
+
+    for size in (1, 63, 64, 16_383, 16_384):
+        data = bytes([7]) * size
+        extrinsic = seed.unsigned_extrinsic(data)
+        payload = bytes(extrinsic.data)
+        body = b"\x04" + data
+        assert payload.endswith(body)
+        prefix = payload[: -len(body)]
+        if len(body) < 64:
+            assert prefix == bytes([len(body) << 2])
+        elif len(body) < 1 << 14:
+            assert int.from_bytes(prefix, "little") >> 2 == len(body)
+            assert len(prefix) == 2
+        else:
+            assert int.from_bytes(prefix, "little") >> 2 == len(body)
+            assert len(prefix) == 4
+        assert len(extrinsic.extrinsic_hash) == 66
+
+
+def test_address_mismatch_is_rejected_before_wallet_or_prover(monkeypatch, tmp_path):
+    output = SimpleNamespace(error=Mock(), detail=Mock())
+    context = SimpleNamespace(
+        output=output,
+        wallet_path=str(tmp_path),
+        run=Mock(side_effect=AssertionError("network must not be contacted")),
+        confirm=Mock(side_effect=AssertionError("confirmation must not be requested")),
+    )
+    prover = Mock(side_effect=AssertionError("prover must not run"))
+    monkeypatch.setattr(bittensor_core, "prove_evm_migration", prover, raising=False)
+    # Exercise the actual mismatch using a real, public test vector. No phrase
+    # is logged or supplied through argv, environment, or a file.
+    monkeypatch.setattr(seed, "read_mnemonic", lambda *, stdin: ABANDON)
+    with pytest.raises(typer.Exit):
+        seed.migrate_seed(
+            context,
+            kind="evm",
+            address="0x0000000000000000000000000000000000000000",
+            derivation_path="m/44'/60'/0'/0/0",
+            pq_wallet_name="unused",
+            mnemonic_stdin=True,
+        )
+    prover.assert_not_called()
+    assert not list(tmp_path.iterdir())
+    assert all(ABANDON not in str(call) for call in output.error.call_args_list)

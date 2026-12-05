@@ -1799,7 +1799,7 @@ dependencies = [
  "pallet-pq-keys",
  "parity-scale-codec",
  "pbkdf2 0.12.2",
- "pq-statement",
+ "pq-seed-statement",
  "rand_core 0.6.4",
  "rayon",
  "reqwest",
@@ -14535,16 +14535,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "pq-statement"
+name = "pq-seed-statement"
 version = "0.1.0"
 dependencies = [
  "blake2 0.10.6",
  "ed25519-dalek",
+ "fips204",
  "hmac 0.12.1",
  "k256",
  "parity-bip39",
  "pbkdf2 0.12.2",
- "schnorrkel 0.11.5",
  "serde",
  "sha2 0.10.9",
  "tiny-keccak",

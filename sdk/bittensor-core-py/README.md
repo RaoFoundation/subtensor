@@ -47,7 +47,7 @@ returns a signer whose signature payload is the original `AccountId32` and whose
 wire signature version is 3. Use `Runtime.pq_signature_payload` for the complete
 unhashed `(call, extensions, implicit)` encoding.
 
-Local receipt generation is not part of ordinary wheels. Build with
-`--features pq-prover` after rebuilding the pinned guest under
-`tools/pq-migration-prover`; this exposes `migrate_proof(mini_secret, pq_public,
-genesis_hash)`. It uses local CPU proving only and performs no RPC or submission.
+Local receipt generation is enabled by the default `pq-prover` feature. It exposes
+`migrate_proof(mini_secret, pq_public, genesis_hash)` and the Ledger/EVM seed-proof
+entry points. Rebuild the pinned guests under `tools/pq-migration-prover` before a
+source build. All proving uses the local CPU only and performs no RPC or submission.

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-pq-statement = { path = "../../statement" }
+pq-seed-statement = { path = "../../seed-statement" }
 serde = { version = "1", default-features = false }
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
 

@@ -55,7 +55,7 @@ impl PqMigrationKeypairPy {
         genesis_hash: &[u8],
         account: &[u8],
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let genesis_hash = address(genesis_hash)?;
+        let genesis_hash = self::address(genesis_hash)?;
         let account = address(account)?;
         let signature = self
             .inner
@@ -100,6 +100,15 @@ impl PqMigrationKeypairPy {
         let (inner, address) =
             keys::pq_keypair_from_keyfile_data(&plain, expected).map_err(to_py_err)?;
         Ok((Self { inner }, PyBytes::new(py, &address)))
+    }
+    #[staticmethod]
+    fn from_pq_seed(seed: &[u8]) -> PyResult<Self> {
+        let seed: [u8; 32] = seed
+            .try_into()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("PQ seed must be 32 bytes"))?;
+        Ok(Self {
+            inner: PqMigrationKeypair::from_pq_seed(seed).map_err(to_py_err)?,
+        })
     }
 }
 
@@ -233,19 +242,6 @@ fn derive_evm_pq_seed<'py>(
     ))
 }
 
-#[pymethods]
-impl PqMigrationKeypairPy {
-    #[staticmethod]
-    fn from_pq_seed(seed: &[u8]) -> PyResult<Self> {
-        let seed: [u8; 32] = seed
-            .try_into()
-            .map_err(|_| pyo3::exceptions::PyValueError::new_err("PQ seed must be 32 bytes"))?;
-        Ok(Self {
-            inner: PqMigrationKeypair::from_pq_seed(seed).map_err(to_py_err)?,
-        })
-    }
-}
-
 #[cfg(feature = "pq-prover")]
 #[pyfunction]
 fn prove_ledger_migration<'py>(
@@ -259,8 +255,8 @@ fn prove_ledger_migration<'py>(
     let seed: &[u8; 64] = seed
         .try_into()
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
-    let address = address(address)?;
-    let genesis_hash = address(genesis_hash)?;
+    let address = self::address(address)?;
+    let genesis_hash = self::address(genesis_hash)?;
     let receipt = py.allow_threads(|| {
         bittensor_core::pq_prover::prove_ledger_migration(
             seed,
@@ -289,7 +285,7 @@ fn prove_evm_migration<'py>(
     let address: [u8; 20] = address
         .try_into()
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("H160 address must be 20 bytes"))?;
-    let genesis_hash = address(genesis_hash)?;
+    let genesis_hash = self::address(genesis_hash)?;
     let receipt = py.allow_threads(|| {
         bittensor_core::pq_prover::prove_evm_migration(
             seed,
@@ -313,7 +309,7 @@ fn migrate_proof<'py>(
     let mini_secret: &[u8; 32] = mini_secret.try_into().map_err(|_| {
         pyo3::exceptions::PyValueError::new_err("mini secret must be exactly 32 bytes")
     })?;
-    let genesis_hash = address(genesis_hash)?;
+    let genesis_hash = self::address(genesis_hash)?;
     let receipt = py.allow_threads(|| {
         bittensor_core::pq_prover::migrate_proof(mini_secret, pq_public, genesis_hash)
     });

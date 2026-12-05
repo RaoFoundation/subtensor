@@ -2,7 +2,8 @@
 #![no_std]
 extern crate alloc;
 
-use pallet_pq_keys::{MigrationProofStatement, MigrationProofVerifier, Risc0Verifier};
+#[path = "../../../../pallets/pq-keys/src/risc0.rs"]
+mod risc0;
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
@@ -37,15 +38,7 @@ pub extern "C" fn pq_verify(ptr: *const u8, len: usize) -> bool {
         offset = end;
         Some(out)
     };
-    let result = (|| {
-        let statement = match read()? {
-            [0] => MigrationProofStatement::MiniSecret,
-            [2] => MigrationProofStatement::Seed(pallet_pq_keys::SeedStatement::LedgerEd25519Bip32),
-            [0x10] => MigrationProofStatement::Evm,
-            _ => return None,
-        };
-        Some(Risc0Verifier::verify_statement(statement, read()?, read()?))
-    })();
+    let result = (|| Some(risc0::verify_statement(*read()?.first()?, read()?, read()?)))();
     if offset != len {
         return false;
     }

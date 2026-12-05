@@ -2089,7 +2089,21 @@ def migrate_wallet(
     seed_stdin: bool = typer.Option(
         False, "--seed-stdin", help="Read the 32-byte hex mini secret from stdin."
     ),
-    zk: bool = typer.Option(False, "--zk", help="Reserved for the future proof migration path."),
+    zk: bool = typer.Option(False, "--zk", help="Use the unsigned RISC Zero migration proof."),
+    ledger: bool = typer.Option(
+        False, "--ledger", help="Derive from a Ledger BIP32-Ed25519 recovery phrase."
+    ),
+    address: Optional[str] = typer.Option(
+        None, "--address", help="Expected Ledger SS58 address (required with --ledger)."
+    ),
+    derivation_path: str = typer.Option(
+        "m/44'/354'/0'/0'/0'", "--derivation-path", help="Ledger BIP32 path (maximum depth 8)."
+    ),
+    mnemonic_stdin: bool = typer.Option(
+        False,
+        "--mnemonic-stdin",
+        help="Read exactly one phrase line from stdin; never put a phrase in argv/env.",
+    ),
 ):
     """Bind a deterministic ML-DSA-65 key to this sr25519 coldkey before the EC freeze."""
     from ... import pq_migration as pq
@@ -2097,14 +2111,57 @@ def migrate_wallet(
     from ...signing import resolve_signer
 
     app_ctx: AppContext = ctx_of(ctx)
-    if zk:
-        app_ctx.output.error(
-            "zk proof migration path is not enabled in this tool yet; bind before the freeze"
-        )
-        raise typer.Exit(1)
     if migration_type != "ml-dsa-65":
         app_ctx.output.error("only --type ml-dsa-65 is supported")
         raise typer.Exit(2)
+    if ledger and zk:
+        app_ctx.output.error("--ledger and --zk are mutually exclusive")
+        raise typer.Exit(2)
+    if ledger:
+        if seed_stdin:
+            app_ctx.output.error("--seed-stdin is only used with --zk")
+            raise typer.Exit(2)
+        if address is None:
+            app_ctx.output.error("--address is required with --ledger")
+            raise typer.Exit(2)
+        from ...seed_migration import migrate_seed
+
+        migrate_seed(
+            app_ctx,
+            kind="ledger",
+            address=address,
+            derivation_path=derivation_path,
+            pq_wallet_name=pq_wallet_name,
+            mnemonic_stdin=mnemonic_stdin,
+            unlock_options=_unlock_options(app_ctx),
+        )
+        return
+    if zk:
+        if address is not None or mnemonic_stdin or derivation_path != "m/44'/354'/0'/0'/0'":
+            app_ctx.output.error(
+                "--address, --derivation-path and --mnemonic-stdin are only used with --ledger"
+            )
+            raise typer.Exit(2)
+        try:
+            confirm_wallet(app_ctx, help_text="Existing sr25519 wallet to migrate.")
+            source = app_ctx.wallet()
+            address = source.coldkeypub.ss58_address
+        except OSError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(1)
+        from ...seed_migration import migrate_seed
+
+        migrate_seed(
+            app_ctx,
+            kind="mini-secret",
+            address=address,
+            derivation_path="",
+            pq_wallet_name=pq_wallet_name,
+            mnemonic_stdin=False,
+            seed_stdin=seed_stdin,
+            unlock_options=_unlock_options(app_ctx),
+        )
+        return
     confirm_wallet(app_ctx, help_text="Existing sr25519 wallet to migrate.")
     source = app_ctx.wallet()
     destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
