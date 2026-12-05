@@ -20,6 +20,7 @@ use pallet_grandpa::Call as GrandpaCall;
 use pallet_hashed_accounts::Call as HashedAccountsCall;
 use pallet_limit_orders::Call as LimitOrdersCall;
 use pallet_multisig::Call as MultisigCall;
+use pallet_pq_keys::Call as PqKeysCall;
 use pallet_preimage::Call as PreimageCall;
 use pallet_safe_mode::Call as SafeModeCall;
 use pallet_scheduler::Call as SchedulerCall;
@@ -477,6 +478,11 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::dispute_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap_keep_locked),
+        // Permanent PQ identity binding changes the account's signing authority,
+        // so it belongs to the same account-takeover surface as coldkey swaps.
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_proof),
+        RuntimeCall::PqKeys(PqKeysCall::set_ec_frozen),
         // Destination-authorized release of an announce reservation — same
         // coldkey-swap surface as the rest of this group.
         RuntimeCall::SubtensorModule(
