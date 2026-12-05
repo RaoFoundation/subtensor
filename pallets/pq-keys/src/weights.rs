@@ -38,6 +38,7 @@ use core::marker::PhantomData;
 pub trait WeightInfo {
 	fn migrate_with_proof() -> Weight;
 	fn bind_with_ec_signature() -> Weight;
+	fn bind_h160_with_ec_signature() -> Weight;
 	fn set_ec_frozen() -> Weight;
 	fn pq_signature_verify(n: u32, ) -> Weight;
 	fn check_pq_binding() -> Weight;
@@ -75,6 +76,14 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(360_164_000, 5468)
 			.saturating_add(T::DbWeight::get().reads(3_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	/// PLACEHOLDER ONLY: not measured on reference hardware. Production values
+	/// must come from the benchmark pipeline before release.
+	/// Conservative allowance for both cryptographic checks in validation and dispatch.
+	fn bind_h160_with_ec_signature() -> Weight {
+		Weight::from_parts(1_200_000_000, 10_936)
+			.saturating_add(T::DbWeight::get().reads(6_u64))
+			.saturating_add(T::DbWeight::get().writes(4_u64))
 	}
 	/// Storage: `PqKeys::EcFrozen` (r:0 w:1)
 	/// Proof: `PqKeys::EcFrozen` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
@@ -115,6 +124,17 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 
 // For backwards compatibility and tests.
 impl WeightInfo for () {
+	/// PLACEHOLDER ONLY: not measured on reference hardware. Production values
+	/// must come from the benchmark pipeline before release.
+	/// Storage: `PqKeys::EcFrozen` (r:1 w:0)
+	/// Storage: `PqKeys::PqKeyOfH160` (r:1 w:1)
+	/// Storage: `PqKeys::PqKeyOf` (r:1 w:1)
+	/// Storage: `PqKeys::MigrationsThisBlock` (r:1 w:1)
+	fn bind_h160_with_ec_signature() -> Weight {
+		Weight::from_parts(1_200_000_000, 10_936)
+			.saturating_add(RocksDbWeight::get().reads(6_u64))
+			.saturating_add(RocksDbWeight::get().writes(4_u64))
+	}
 	/// Storage: `PqKeys::PqKeyOf` (r:1 w:1)
 	/// Proof: `PqKeys::PqKeyOf` (`max_values`: None, `max_size`: Some(2003), added: 4478, mode: `MaxEncodedLen`)
 	/// Storage: `PqKeys::MigrationsThisBlock` (r:1 w:1)

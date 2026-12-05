@@ -1,4 +1,5 @@
 use crate::PqScheme;
+use alloc::{string::ToString, vec::Vec};
 use fips204::{
     ml_dsa_65,
     traits::{KeyGen, SerDes, Signer, Verifier},
@@ -7,6 +8,56 @@ use fips204::{
 pub const ML_DSA_65_PUBLIC_KEY_LEN: usize = 1952;
 pub const ML_DSA_65_SIGNATURE_LEN: u32 = 3309;
 pub const PQ_TRANSACTION_CONTEXT: &[u8] = b"bittensor/pq-keys/v1/transaction";
+pub const H160_BIND_DOMAIN: &[u8; 22] = b"bittensor/pq-bind-h160";
+
+/// Byte-for-byte EIP-191 personal_sign statement shared by runtime and clients.
+pub fn h160_bind_message(genesis: &[u8; 32], address: &sp_core::H160, public: &[u8]) -> Vec<u8> {
+    use alloc::fmt::Write;
+    let mut message = alloc::string::String::new();
+    // Formatting fixed-size hexadecimal values and a fixed scheme cannot fail.
+    let _ = write!(
+        message,
+        "{}\ngenesis: 0x{}\naddress: {address:?}\nscheme: ml-dsa-65\npq_key: 0x{}",
+        alloc::string::String::from_utf8_lossy(H160_BIND_DOMAIN),
+        hex::encode(genesis),
+        hex::encode(sp_io::hashing::blake2_256(public)),
+    );
+    message.into_bytes()
+}
+
+fn ethereum_message_hash(message: &[u8]) -> [u8; 32] {
+    let mut prefixed = b"\x19Ethereum Signed Message:\n".to_vec();
+    prefixed.extend_from_slice(message.len().to_string().as_bytes());
+    prefixed.extend_from_slice(message);
+    sp_io::hashing::keccak_256(&prefixed)
+}
+
+/// Reject high-s signatures before secp256k1 recovery to prevent malleability.
+pub fn recover_h160_bind_signer(
+    genesis: &[u8; 32],
+    address: &sp_core::H160,
+    public: &[u8],
+    signature: &[u8; 65],
+) -> Option<sp_core::H160> {
+    let s = &signature[32..64];
+    // secp256k1 n/2, big endian.
+    const HALF_ORDER: [u8; 32] =
+        hex_literal::hex!("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0");
+    if s > HALF_ORDER.as_slice() || ![0, 1, 27, 28].contains(&signature[64]) {
+        return None;
+    }
+    let mut recoverable = *signature;
+    recoverable[64] = signature[64] % 27;
+    let hash = ethereum_message_hash(&h160_bind_message(genesis, address, public));
+    let recovered = sp_io::crypto::secp256k1_ecdsa_recover(&recoverable, &hash).ok()?;
+    let hash = sp_io::hashing::keccak_256(&recovered);
+    Some(sp_core::H160::from_slice(&hash[12..]))
+}
+
+/// Payload signed by ML-DSA, with a fixed-size domain array (no Vec length).
+pub fn h160_bind_pq_payload(genesis: &[u8; 32], address: &sp_core::H160) -> Vec<u8> {
+    codec::Encode::encode(&(genesis, address, H160_BIND_DOMAIN))
+}
 
 pub fn valid_public_key(scheme: PqScheme, public: &[u8]) -> bool {
     match scheme {

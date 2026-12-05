@@ -482,6 +482,8 @@ call_filter_group!(
         // so it belongs to the same account-takeover surface as coldkey swaps.
         RuntimeCall::PqKeys(PqKeysCall::bind_with_ec_signature),
         RuntimeCall::PqKeys(PqKeysCall::migrate_with_proof),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::evm_call),
         RuntimeCall::PqKeys(PqKeysCall::set_ec_frozen),
         // Destination-authorized release of an announce reservation — same
         // coldkey-swap surface as the rest of this group.

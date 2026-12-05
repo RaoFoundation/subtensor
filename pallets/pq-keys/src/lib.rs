@@ -12,6 +12,8 @@ pub use weights::WeightInfo;
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 #[cfg(test)]
+mod h160_tests;
+#[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
@@ -54,12 +56,21 @@ pub struct BoundPqKey<MaxPublicKeyLen: frame_support::traits::Get<u32>> {
     pub public: sp_runtime::BoundedVec<u8, MaxPublicKeyLen>,
 }
 
+/// Shared value type for native-account and H160 bindings.
+pub type PqPublicKey<T> = BoundPqKey<<T as pallet::Config>::MaxPqPublicKeyLen>;
+
 #[frame_support::pallet]
 #[allow(clippy::expect_used)] // FRAME-generated storage and metadata code.
 pub mod pallet {
     use super::*;
-    use frame_support::pallet_prelude::*;
+    use alloc::vec::Vec;
+    use frame_support::{
+        dispatch::{DispatchErrorWithPostInfo, PostDispatchInfo},
+        pallet_prelude::*,
+    };
     use frame_system::pallet_prelude::*;
+    use pallet_evm::AddressMapping;
+    use pallet_evm::GasWeightMapping;
     use sp_runtime::transaction_validity::{
         InvalidTransaction, TransactionLongevity, TransactionPriority, TransactionSource,
         TransactionValidity, ValidTransaction,
@@ -69,7 +80,15 @@ pub mod pallet {
     pub struct Pallet<T>(_);
 
     #[pallet::config]
-    pub trait Config: frame_system::Config<AccountId = sp_runtime::AccountId32> {
+    pub trait Config:
+        frame_system::Config<AccountId = sp_runtime::AccountId32> + pallet_evm::Config
+    {
+        /// Resolve an H160 to the exact account that holds its native balance.
+        type EvmAddressMapping: AddressMapping<Self::AccountId>;
+        /// Custom mappings must be stable before a permanent H160 binding.
+        fn h160_binding_account(address: sp_core::H160) -> Option<Self::AccountId> {
+            Some(Self::EvmAddressMapping::into_account_id(address))
+        }
         /// A verifier must prove ownership of the account's mini secret, never a static byte string.
         type MigrationProofVerifier: MigrationProofVerifier;
         type FreezeOrigin: EnsureOrigin<Self::RuntimeOrigin>;
@@ -90,13 +109,14 @@ pub mod pallet {
     }
 
     #[pallet::storage]
-    pub type PqKeyOf<T: Config> = StorageMap<
-        _,
-        Blake2_128Concat,
-        T::AccountId,
-        BoundPqKey<T::MaxPqPublicKeyLen>,
-        OptionQuery,
-    >;
+    pub type PqKeyOf<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, PqPublicKey<T>, OptionQuery>;
+
+    /// The immutable Ethereum address binding. The seed-proof migration must
+    /// call `do_bind_h160` too, keeping this storage layout and all invariants.
+    #[pallet::storage]
+    pub type PqKeyOfH160<T: Config> =
+        StorageMap<_, Blake2_128Concat, sp_core::H160, PqPublicKey<T>, OptionQuery>;
 
     /// Freezes all sr25519, ed25519 and ECDSA account authentication.
     #[pallet::storage]
@@ -121,6 +141,11 @@ pub mod pallet {
             account: T::AccountId,
             scheme: PqScheme,
         },
+        PqH160Bound {
+            address: sp_core::H160,
+            account: T::AccountId,
+            scheme: PqScheme,
+        },
         EcFreezeChanged {
             frozen: bool,
         },
@@ -134,6 +159,9 @@ pub mod pallet {
         InvalidPublicKey,
         InvalidPqSignature,
         EcFrozen,
+        InvalidEthereumSignature,
+        IncompatibleEvmMapping,
+        UnboundH160,
     }
 
     #[pallet::call]
@@ -142,7 +170,7 @@ pub mod pallet {
         /// The mini secret may come from a mnemonic or be a raw 32-byte seed.
         /// This unsigned call pays no fee; `MaxMigrationsPerBlock` limits spam.
         #[pallet::call_index(0)]
-        #[pallet::weight(T::WeightInfo::migrate_with_proof())]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_proof())]
         pub fn migrate_with_proof(
             origin: OriginFor<T>,
             address: T::AccountId,
@@ -173,7 +201,7 @@ pub mod pallet {
 
         /// Legacy recovery path for custody and derived keys; unavailable after a freeze.
         #[pallet::call_index(1)]
-        #[pallet::weight(T::WeightInfo::bind_with_ec_signature())]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_with_ec_signature())]
         pub fn bind_with_ec_signature(
             origin: OriginFor<T>,
             scheme: PqScheme,
@@ -192,16 +220,214 @@ pub mod pallet {
         }
 
         #[pallet::call_index(2)]
-        #[pallet::weight(T::WeightInfo::set_ec_frozen())]
+        #[pallet::weight(<T as Config>::WeightInfo::set_ec_frozen())]
         pub fn set_ec_frozen(origin: OriginFor<T>, frozen: bool) -> DispatchResult {
             T::FreezeOrigin::ensure_origin(origin)?;
             EcFrozen::<T>::put(frozen);
             Self::deposit_event(Event::EcFreezeChanged { frozen });
             Ok(())
         }
+        /// Authorize an H160 using its Ethereum ECDSA key and the new ML-DSA key.
+        /// Both signatures are checked in unsigned validation and again in dispatch.
+        #[pallet::call_index(3)]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_h160_with_ec_signature())]
+        pub fn bind_h160_with_ec_signature(
+            origin: OriginFor<T>,
+            address: sp_core::H160,
+            scheme: PqScheme,
+            pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+            eth_signature: [u8; 65],
+            pq_signature: BoundedVec<u8, ConstU32<ML_DSA_65_SIGNATURE_LEN>>,
+        ) -> DispatchResult {
+            ensure_none(origin)?;
+            ensure!(
+                MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
+                Error::<T>::MigrationLimitReached
+            );
+            Self::verify_h160_binding(address, scheme, &pq_public, &eth_signature, &pq_signature)?;
+            Self::do_bind_h160(address, scheme, pq_public)?;
+            MigrationsThisBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+            Ok(())
+        }
+
+        /// Execute as the bound H160. The outer PQ signature, nonce and ordinary
+        /// transaction fees are checked by Executive; EVM gas is charged by the runner.
+        #[pallet::call_index(4)]
+        #[pallet::weight({
+            <T as pallet_evm::Config>::GasWeightMapping::gas_to_weight(*gas_limit, true)
+                .saturating_add(T::DbWeight::get().reads(2))
+        })]
+        pub fn evm_call(
+            origin: OriginFor<T>,
+            source: sp_core::H160,
+            target: sp_core::H160,
+            input: Vec<u8>,
+            value: sp_core::U256,
+            gas_limit: u64,
+            max_fee_per_gas: sp_core::U256,
+            max_priority_fee_per_gas: Option<sp_core::U256>,
+            access_list: Vec<(sp_core::H160, Vec<sp_core::H256>)>,
+        ) -> DispatchResultWithPostInfo {
+            use pallet_evm::Runner;
+            use sp_runtime::traits::UniqueSaturatedInto;
+
+            let account = ensure_signed(origin)?;
+            ensure!(
+                account == T::EvmAddressMapping::into_account_id(source),
+                DispatchError::BadOrigin
+            );
+            ensure!(
+                PqKeyOfH160::<T>::get(source).is_some_and(|binding| {
+                    PqKeyOf::<T>::get(&account).is_some_and(|mirrored| {
+                        mirrored.scheme == binding.scheme && mirrored.public == binding.public
+                    })
+                }),
+                Error::<T>::UnboundH160
+            );
+            let info = match <T as pallet_evm::Config>::Runner::call(
+                source,
+                target,
+                input,
+                value,
+                gas_limit,
+                Some(max_fee_per_gas),
+                max_priority_fee_per_gas,
+                None,
+                access_list,
+                Vec::new(),
+                true,
+                true,
+                None,
+                None,
+                <T as pallet_evm::Config>::config(),
+            ) {
+                Ok(info) => info,
+                Err(error) => {
+                    return Err(DispatchErrorWithPostInfo {
+                        post_info: PostDispatchInfo {
+                            actual_weight: Some(error.weight),
+                            pays_fee: Pays::Yes,
+                        },
+                        error: error.error.into(),
+                    });
+                }
+            };
+            let mut actual_weight = <T as pallet_evm::Config>::GasWeightMapping::gas_to_weight(
+                info.used_gas.effective.unique_saturated_into(),
+                true,
+            );
+            if let Some(proof_size_usage) =
+                info.weight_info.and_then(|weight| weight.proof_size_usage)
+            {
+                *actual_weight.proof_size_mut() = proof_size_usage;
+            }
+            if matches!(info.exit_reason, fp_evm::ExitReason::Succeed(_)) {
+                frame_system::Pallet::<T>::deposit_event(
+                    <T as frame_system::Config>::RuntimeEvent::from(pallet_evm::Event::Executed {
+                        address: target,
+                    }),
+                );
+            } else {
+                frame_system::Pallet::<T>::deposit_event(
+                    <T as frame_system::Config>::RuntimeEvent::from(
+                        pallet_evm::Event::ExecutedFailed { address: target },
+                    ),
+                );
+            }
+            Ok(PostDispatchInfo {
+                actual_weight: Some(actual_weight.saturating_add(T::DbWeight::get().reads(2))),
+                pays_fee: Pays::No,
+            })
+        }
     }
 
     impl<T: Config> Pallet<T> {
+        /// Shared by the pre-freeze bind and post-crack seed-proof migration.
+        /// Bindings are permanent and mirror the exact native balance account.
+        pub fn do_bind_h160(
+            address: sp_core::H160,
+            scheme: PqScheme,
+            public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+        ) -> DispatchResult {
+            ensure!(
+                valid_public_key(scheme, &public),
+                Error::<T>::InvalidPublicKey
+            );
+            ensure!(
+                !PqKeyOfH160::<T>::contains_key(address),
+                Error::<T>::AlreadyBound
+            );
+            let account =
+                T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
+            ensure!(
+                !PqKeyOf::<T>::contains_key(&account),
+                Error::<T>::AlreadyBound
+            );
+            PqKeyOf::<T>::insert(
+                &account,
+                BoundPqKey {
+                    scheme,
+                    public: public.clone(),
+                },
+            );
+            PqKeyOfH160::<T>::insert(address, BoundPqKey { scheme, public });
+            Self::deposit_event(Event::PqKeyBound {
+                account: account.clone(),
+                scheme,
+            });
+            Self::deposit_event(Event::PqH160Bound {
+                address,
+                account,
+                scheme,
+            });
+            Ok(())
+        }
+
+        pub fn ethereum_tx_allowed(address: &sp_core::H160) -> bool {
+            !EcFrozen::<T>::get() && !PqKeyOfH160::<T>::contains_key(address)
+        }
+
+        fn verify_h160_binding(
+            address: sp_core::H160,
+            scheme: PqScheme,
+            public: &[u8],
+            eth_signature: &[u8; 65],
+            pq_signature: &[u8],
+        ) -> DispatchResult {
+            ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
+            ensure!(
+                !PqKeyOfH160::<T>::contains_key(address),
+                Error::<T>::AlreadyBound
+            );
+            let account =
+                T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
+            ensure!(
+                !PqKeyOf::<T>::contains_key(account),
+                Error::<T>::AlreadyBound
+            );
+            ensure!(
+                valid_public_key(scheme, public),
+                Error::<T>::InvalidPublicKey
+            );
+            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+            let genesis: [u8; 32] = genesis
+                .as_ref()
+                .try_into()
+                .map_err(|_| Error::<T>::InvalidPqSignature)?;
+            ensure!(
+                recover_h160_bind_signer(&genesis, &address, public, eth_signature)
+                    .is_some_and(|recovered| recovered == address),
+                Error::<T>::InvalidEthereumSignature
+            );
+            // Fixed array, not a slice: no SCALE length prefix on the domain bytes.
+            let payload = h160_bind_pq_payload(&genesis, &address);
+            ensure!(
+                verify_pq_signature(scheme, public, pq_signature, &payload),
+                Error::<T>::InvalidPqSignature
+            );
+            Ok(())
+        }
+
         pub fn is_ec_allowed(account: &T::AccountId) -> bool {
             !EcFrozen::<T>::get() && !PqKeyOf::<T>::contains_key(account)
         }
@@ -271,7 +497,34 @@ pub mod pallet {
                 proof,
             } = call
             else {
-                return InvalidTransaction::Call.into();
+                let Call::bind_h160_with_ec_signature {
+                    address,
+                    scheme,
+                    pq_public,
+                    eth_signature,
+                    pq_signature,
+                } = call
+                else {
+                    return InvalidTransaction::Call.into();
+                };
+                ensure!(
+                    MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
+                    InvalidTransaction::ExhaustsResources
+                );
+                Self::verify_h160_binding(
+                    *address,
+                    *scheme,
+                    pq_public,
+                    eth_signature,
+                    pq_signature,
+                )
+                .map_err(|_| InvalidTransaction::BadProof)?;
+                return ValidTransaction::with_tag_prefix("PqKeyMigration")
+                    .priority(T::MigrationPriority::get())
+                    .longevity(T::MigrationLongevity::get())
+                    .and_provides((b"pq-h160", address))
+                    .propagate(true)
+                    .build();
             };
             ensure!(
                 !PqKeyOf::<T>::contains_key(address),

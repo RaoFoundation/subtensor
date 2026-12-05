@@ -53,7 +53,7 @@ where
     type Pre = ();
 
     fn weight(&self, _call: &<T as frame_system::Config>::RuntimeCall) -> Weight {
-        T::WeightInfo::check_pq_binding()
+        <T as crate::Config>::WeightInfo::check_pq_binding()
     }
 
     fn validate(

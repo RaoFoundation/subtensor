@@ -98,6 +98,94 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn bind_h160_with_ec_signature() -> Result<(), BenchmarkError> {
+        use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
+        use sp_core::{H160, Pair, ecdsa};
+        let pair = ecdsa::Pair::from_seed(&[7; 32]);
+        let public_key = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0)
+            .map_err(|_| BenchmarkError::Stop("secp256k1 public key"))?;
+        let uncompressed = public_key.to_encoded_point(false);
+        let address =
+            H160::from_slice(&sp_io::hashing::keccak_256(&uncompressed.as_bytes()[1..])[12..]);
+        let seed = [8; 32];
+        let public = ml_dsa_65_public_from_seed(&seed);
+        let genesis: [u8; 32] = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero())
+            .as_ref()
+            .try_into()
+            .map_err(|_| BenchmarkError::Stop("32-byte genesis"))?;
+        let message = h160_bind_message(&genesis, &address, &public);
+        let mut prefixed = b"\x19Ethereum Signed Message:\n".to_vec();
+        prefixed.extend_from_slice(message.len().to_string().as_bytes());
+        prefixed.extend_from_slice(&message);
+        let signature = pair.sign_prehashed(&sp_io::hashing::keccak_256(&prefixed));
+        let payload = h160_bind_pq_payload(&genesis, &address);
+        let pq_signature = sign_ml_dsa_65(&seed, &payload, PQ_TRANSACTION_CONTEXT, &[9; 32])
+            .ok_or(BenchmarkError::Stop("ML-DSA signing"))?;
+        let call = Call::<T>::bind_h160_with_ec_signature {
+            address,
+            scheme: PqScheme::MlDsa65,
+            pq_public: public.to_vec().try_into().unwrap(),
+            eth_signature: signature.0,
+            pq_signature: pq_signature.to_vec().try_into().unwrap(),
+        };
+        #[block]
+        {
+            Pallet::<T>::pre_dispatch(&call).expect("bind pre-dispatch");
+            call.dispatch_bypass_filter(frame_system::RawOrigin::None.into())
+                .expect("bind dispatch");
+        }
+        assert!(PqKeyOfH160::<T>::contains_key(address));
+        Ok(())
+    }
+
+    #[benchmark]
+    fn evm_call() -> Result<(), BenchmarkError> {
+        use frame_support::traits::Currency;
+        use pallet_evm::{AddressMapping, FeeCalculator};
+        use sp_runtime::traits::UniqueSaturatedInto;
+
+        let address = sp_core::H160::repeat_byte(0x11);
+        let target = sp_core::H160::repeat_byte(0x22);
+        let account = T::EvmAddressMapping::into_account_id(address);
+        let funding = <T as pallet_evm::Config>::Currency::minimum_balance().max(1u32.into());
+        <T as pallet_evm::Config>::Currency::make_free_balance_be(&account, funding);
+        Pallet::<T>::do_bind_h160(
+            address,
+            PqScheme::MlDsa65,
+            ml_dsa_65_public_from_seed(&[10; 32])
+                .to_vec()
+                .try_into()
+                .unwrap(),
+        )?;
+        let max_fee = <T as pallet_evm::Config>::FeeCalculator::min_gas_price().0;
+        let native_value = <T as pallet_evm::Config>::Currency::minimum_balance();
+        let value = <T as pallet_evm::Config>::BalanceConverter::into_evm_balance(native_value)
+            .ok_or(BenchmarkError::Stop("EVM balance conversion"))?
+            .into_u256();
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(account),
+            address,
+            target,
+            Vec::new(),
+            value,
+            25_000,
+            max_fee,
+            None,
+            Vec::new(),
+        );
+
+        assert_eq!(
+            <T as pallet_evm::Config>::Currency::free_balance(
+                &T::EvmAddressMapping::into_account_id(target),
+            )
+            .unique_saturated_into::<u128>(),
+            native_value.unique_saturated_into::<u128>()
+        );
+        Ok(())
+    }
+
+    #[benchmark]
     fn set_ec_frozen() -> Result<(), BenchmarkError> {
         #[extrinsic_call]
         _(RawOrigin::Root, true);
