@@ -2,8 +2,9 @@
 //! Test mnemonic only; never accepts secret material from argv.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use bittensor_core::keys;
-use pq_seed_statement::{pq_public_hash, EvmPublicInputs, PublicInputs};
-use risc0_zkvm::{get_prover_server, ExecutorEnv, ExecutorImpl, ProverOpts, VerifierContext};
+use borsh::BorshDeserialize;
+use pq_seed_statement::{EvmPublicInputs, PublicInputs, pq_public_hash};
+use risc0_zkvm::{ExecutorEnv, ExecutorImpl, ProverOpts, VerifierContext, get_prover_server};
 use std::{fs, path::Path, time::Instant};
 
 const MNEMONIC: &str =
@@ -18,6 +19,7 @@ fn main() {
     for kind in ["mini-secret", "ledger", "evm"] {
         if kind_selector != "both"
             && kind_selector != kind
+            && !(kind_selector == "mini-secret-verify" && kind == "mini-secret")
             && !(kind_selector == "seed" && kind != "mini-secret")
         {
             continue;
@@ -31,6 +33,23 @@ fn main() {
                 bittensor_core::pq_prover::RISC0_MIGRATION_IMAGE_ID_HEX,
                 "canonical mini-secret guest changed"
             );
+            if kind_selector == "mini-secret-verify" {
+                use risc0_zkvm::Receipt;
+                let receipt = Receipt::try_from_slice(
+                    &fs::read(std::env::var_os("PQ_RECEIPT_PATH").expect("PQ_RECEIPT_PATH"))
+                        .unwrap(),
+                )
+                .unwrap();
+                receipt.verify(image_id).unwrap();
+                let mut times = Vec::new();
+                for _ in 0..11 {
+                    let start = Instant::now();
+                    receipt.verify(image_id).unwrap();
+                    times.push(start.elapsed().as_secs_f64() * 1000.0);
+                }
+                times.sort_by(f64::total_cmp);
+                println!("mini_secret_native_verify_median11_ms={:.3}", times[5]);
+            }
             continue;
         }
         let ledger = kind == "ledger";
