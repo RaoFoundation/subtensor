@@ -46,6 +46,7 @@ fn extra(nonce: u32) -> TxExtension {
             pallet_shield::CheckShieldedTxValidity::new(),
             pallet_subtensor::SubtensorTransactionExtension::new(),
             pallet_drand::drand_priority::DrandPriority::new(),
+            pallet_pq_keys::CheckPqBinding::new(),
         ),
         frame_metadata_hash_extension::CheckMetadataHash::new(false),
     )

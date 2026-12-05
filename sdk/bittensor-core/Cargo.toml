@@ -58,7 +58,7 @@ zeroize = "1"
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ["client", "prove"], optional = true }
 risc0-binfmt = { version = "3.0.6", optional = true }
 risc0-zkos-v1compat = { version = "2.2.3", optional = true }
-borsh = { version = "1.5", optional = true }
+borsh = { version = "1.5", default-features = false, optional = true }
 pq-statement = { path = "../../tools/pq-migration-prover/statement", optional = true }
 
 # timelock (absorbed from bittensor-drand). tle and w3f-bls inherit the
@@ -138,7 +138,7 @@ host = [
     "subtensor-hashed/std",
 ]
 ledger = ["dep:ledger-apdu", "dep:hidapi"]
-pq-prover = ["host", "dep:risc0-zkvm", "dep:risc0-binfmt", "dep:risc0-zkos-v1compat", "dep:borsh", "dep:pq-statement", "risc0-zkvm/std", "borsh/std"]
+pq-prover = ["host", "dep:risc0-zkvm", "dep:risc0-binfmt", "dep:risc0-zkos-v1compat", "dep:borsh", "dep:pq-statement", "risc0-zkvm/std"]
 
 [lints]
 workspace = true

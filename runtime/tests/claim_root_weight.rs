@@ -48,6 +48,7 @@ fn assert_call_fits_normal_limit(call: RuntimeCall) {
             pallet_shield::CheckShieldedTxValidity::<Runtime>::new(),
             pallet_subtensor::SubtensorTransactionExtension::<Runtime>::new(),
             pallet_drand::drand_priority::DrandPriority::<Runtime>::new(),
+            pallet_pq_keys::CheckPqBinding::<Runtime>::new(),
         ),
         frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(true),
     );
