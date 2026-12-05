@@ -2000,9 +2000,19 @@ class PqKeys:
     """Call builders for the PqKeys pallet."""
 
     @staticmethod
+    def bind_h160_with_ec_signature(address: 'H160', scheme: 'PqScheme', pq_public: 'BoundedVec', eth_signature: 'Any', pq_signature: 'BoundedVec') -> Call:
+        'Authorize an H160 using its Ethereum ECDSA key and the new ML-DSA key. Both signatures are checked in unsigned validation and again in dispatch.'
+        return Call('PqKeys', 'bind_h160_with_ec_signature', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'eth_signature': eth_signature, 'pq_signature': pq_signature})
+
+    @staticmethod
     def bind_with_ec_signature(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
         'Legacy recovery path for custody and derived keys; unavailable after a freeze.'
         return Call('PqKeys', 'bind_with_ec_signature', {'scheme': scheme, 'pq_public': pq_public, 'pq_signature': pq_signature})
+
+    @staticmethod
+    def evm_call(source: 'H160', target: 'H160', input: 'Any', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Execute as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_call', {'source': source, 'target': target, 'input': input, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
 
     @staticmethod
     def migrate_with_proof(address: 'AccountId32', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:

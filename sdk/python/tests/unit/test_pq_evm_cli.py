@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
+from types import SimpleNamespace
 
 import bittensor_core
 from typer.testing import CliRunner
@@ -13,7 +16,8 @@ from bittensor.pq_evm import (
     encode_unsigned_extrinsic,
     evm_execution_succeeded,
 )
-from bittensor.pq_migration import PqMigrationSigner
+from bittensor.pq_migration import PqMigrationSigner, unlock_pq_signer
+from bittensor.wallet import Wallet
 
 MNEMONIC = (
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
@@ -63,6 +67,46 @@ def test_pq_adapter_uses_unshortened_payload():
     assert payloads == [Unsigned.call_data + b"extensionsimplicit"]
 
 
+def test_pq_call_composes_u256_as_little_endian_limbs(monkeypatch):
+    calls = []
+
+    class Raw:
+        async def compose_call(self, pallet, call, fields):
+            calls.append(fields)
+            return fields
+
+    client = SimpleNamespace(
+        _substrate=SimpleNamespace(raw=Raw()),
+        query=lambda *_: None,
+    )
+    signer = SimpleNamespace(pq_public_key=b"public")
+    fields = {"value_wei": 2**64 + 5, "max_fee": 2**192 + 7}
+
+    async def authorized(*args):
+        return signer, bytes(32), "0x" + "11" * 20
+
+    async def submitted(*args):
+        return SimpleNamespace(success=True, block_hash="0x00")
+
+    monkeypatch.setattr(pq, "_authorized_wallet", authorized)
+    monkeypatch.setattr(pq, "submit_pq_call", submitted)
+    monkeypatch.setattr(pq, "evm_execution_succeeded", lambda _: True)
+    asyncio.run(
+        pq._pq_evm_call(
+            client,
+            SimpleNamespace(dry_run=False),
+            "pq",
+            bytes(20),
+            b"",
+            **fields,
+            gas_limit=100_000,
+            password_stdin=False,
+        )
+    )
+    assert calls[0]["value"] == [5, 1, 0, 0]
+    assert calls[0]["max_fee_per_gas"] == [7, 0, 0, 1]
+
+
 def test_evm_password_never_reads_environment(monkeypatch):
     monkeypatch.setenv("BT_WALLET_PASSWORD", "must-not-be-read")
     monkeypatch.setattr(
@@ -101,6 +145,60 @@ def test_secret_arguments_are_only_stdin_flags():
         assert result.exit_code == 0, result.output
         assert "--private-key" not in result.output
         assert "--mnemonic" not in result.output
+
+
+def test_bind_persists_new_pq_wallet_once_before_submission(tmp_path, monkeypatch):
+    derived = bittensor_core.evm_bind_from_mnemonic(MNEMONIC, bytes([7]) * 32)
+
+    async def genesis(client):
+        return bytes([7]) * 32
+
+    async def precheck(*args):
+        return None
+
+    monkeypatch.setattr(pq, "_chain_genesis", genesis)
+    monkeypatch.setattr(pq, "_bind_precheck", precheck)
+    monkeypatch.setattr(
+        pq,
+        "_secret",
+        lambda *args: MNEMONIC if args[1] == "BIP39 mnemonic" else "local-test-password",
+    )
+    saved = []
+
+    async def verify_submission(client, app_ctx, derivation):
+        wallet_path = tmp_path / "wallets" / "pq_evm"
+        public = json.loads((wallet_path / "coldkeypub.txt").read_text())
+        signer = unlock_pq_signer(
+            Wallet("pq_evm", path=str(tmp_path / "wallets")), password="local-test-password"
+        )
+        saved.append(public["h160"])
+        assert public["ss58Address"] == pq._mapped_ss58(derived["mapped_account"])
+        assert bytes(signer.public_key) == derived["pq_public"]
+        return {"verified": True}
+
+    monkeypatch.setattr(pq, "_bind_chain", verify_submission)
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path / "wallets"),
+        dry_run=False,
+        run=lambda function: asyncio.run(function(None)),
+        output=SimpleNamespace(
+            alert=lambda *args: None,
+            detail=lambda *args: None,
+            error=lambda message: (_ for _ in ()).throw(AssertionError(message)),
+            message=lambda *args: None,
+        ),
+        confirm=lambda *args: True,
+    )
+    pq.bind(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="pq_evm",
+        index=None,
+        path=None,
+        private_key_stdin=False,
+        mnemonic_stdin=True,
+        passphrase_stdin=False,
+        password_stdin=True,
+    )
 
 
 def test_secret_stdin_is_read_without_argv_or_echo(monkeypatch, capsys):

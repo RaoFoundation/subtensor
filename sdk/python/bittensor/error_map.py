@@ -546,6 +546,9 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidPublicKey": _C.INVALID_ARGUMENT,
     "InvalidPqSignature": _C.INVALID_ARGUMENT,
     "EcFrozen": _C.DISABLED,
+    "InvalidEthereumSignature": _C.INVALID_ARGUMENT,
+    "IncompatibleEvmMapping": _C.POLICY_VIOLATION,
+    "UnboundH160": _C.NOT_REGISTERED,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

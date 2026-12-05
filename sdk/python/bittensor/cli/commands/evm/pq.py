@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import bittensor_core
@@ -28,6 +29,7 @@ from ....pq_evm import (
     wallet_keyfile,
 )
 from ....pq_migration import PqMigrationSigner, save_wallet
+from ....sp_core import Keypair
 from ...context import ctx_of
 from ...globals import with_globals, with_tx_globals
 from ...prompt import interactive
@@ -236,8 +238,10 @@ def bind(
             app_ctx.output.alert("Without this phrase the PQ wallet cannot be recovered.")
         password = _password(app_ctx, stdin=password_stdin, confirm=True)
         try:
-            destination.regenerate_coldkeypub(ss58_address=_mapped_ss58(derived["mapped_account"]))
-            save_wallet(key, destination, destination, password)
+            linked = SimpleNamespace(
+                coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
+            )
+            save_wallet(key, linked, destination, password)
             metadata = json.loads(public_keyfile.read_text())
             metadata["h160"] = "0x" + derived["h160"].hex()
             public_keyfile.write_text(json.dumps(metadata))
@@ -296,9 +300,10 @@ async def _pq_evm_call(
             "source": bytes.fromhex(h160[2:]),
             "target": target,
             "input": data,
-            "value": value_wei,
+            # primitive_types::U256 SCALE-encodes as four little-endian u64 limbs.
+            "value": [(value_wei >> (64 * index)) & (2**64 - 1) for index in range(4)],
             "gas_limit": gas_limit,
-            "max_fee_per_gas": max_fee,
+            "max_fee_per_gas": [(max_fee >> (64 * index)) & (2**64 - 1) for index in range(4)],
             "max_priority_fee_per_gas": None,
             "access_list": [],
         },
@@ -336,10 +341,9 @@ def transfer(
             target = bytes.fromhex(normalize_h160(dest)[2:])
             data = b""
         else:
-            native = bytes.fromhex(ss58_decode(dest))
             precompile = evm_precompiles.get_precompile("balance-transfer")
             target = bytes.fromhex(precompile.address.removeprefix("0x"))
-            encoded = evm_precompiles.encode_call(precompile.function("transfer"), [native])
+            encoded = evm_precompiles.encode_call(precompile.function("transfer"), [dest])
             data = bytes.fromhex(encoded.removeprefix("0x"))
         result = app_ctx.run(
             lambda client: _pq_evm_call(

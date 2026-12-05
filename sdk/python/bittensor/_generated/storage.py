@@ -550,5 +550,6 @@ class HashedAccounts:
 
 class PqKeys:
     PqKeyOf = Item('PqKeys', 'PqKeyOf', 'BoundPqKey')
+    PqKeyOfH160 = Item('PqKeys', 'PqKeyOfH160', 'BoundPqKey')
     EcFrozen = Item('PqKeys', 'EcFrozen', 'bool')
     MigrationsThisBlock = Item('PqKeys', 'MigrationsThisBlock', 'u32')

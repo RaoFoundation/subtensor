@@ -77,8 +77,9 @@ async def submit_unsigned(client: Any, call: Any, *, finalize: bool = True):
     # decodes dispatch errors; SignedExtrinsic is also its bare-byte container.
     from ._transport.contract import SignedExtrinsic
 
-    return await raw.submit_extrinsic(
+    report = await raw.submit_extrinsic(
         SignedExtrinsic(data=data, extrinsic_hash=extrinsic_hash),
         wait_for_inclusion=True,
         wait_for_finalization=finalize,
     )
+    return client._substrate._result_from_report(report, True)

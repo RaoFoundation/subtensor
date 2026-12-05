@@ -490,4 +490,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (34, 3): ErrorInfo('PqKeys', 'InvalidPublicKey', ''),
     (34, 4): ErrorInfo('PqKeys', 'InvalidPqSignature', ''),
     (34, 5): ErrorInfo('PqKeys', 'EcFrozen', ''),
+    (34, 6): ErrorInfo('PqKeys', 'InvalidEthereumSignature', ''),
+    (34, 7): ErrorInfo('PqKeys', 'IncompatibleEvmMapping', ''),
+    (34, 8): ErrorInfo('PqKeys', 'UnboundH160', ''),
 }
