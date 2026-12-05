@@ -34,6 +34,8 @@ FixedU128 = Any
 GammaBalance = Any
 H160 = Any
 H256 = Any
+LendingParams = Any
+LongParams = Any
 MechId = Any
 MultiAddress = Any
 NetUid = Any
@@ -48,6 +50,7 @@ PulsesPayload = Any
 RecycleOrBurnEnum = Any
 RegistrationDescriptor = Any
 RuntimeCall = Any
+ShortParams = Any
 TaoBalance = Any
 TickIndex = Any
 Timepoint = Any
@@ -56,6 +59,7 @@ U256 = Any
 VersionedOrder = Any
 Void = Any
 Weight = Any
+WorkBudgets = Any
 i16 = int
 i64 = int
 u128 = int
@@ -1998,3 +2002,72 @@ class HashedAccounts:
     def register_derived_sponsored(descriptor: 'DerivedDescriptor', deposit_payer: 'AccountId32') -> Call:
         "Register through the derived account's own authority while an explicitly consenting outer signer pays the permanent deposit."
         return Call('HashedAccounts', 'register_derived_sponsored', {'descriptor': descriptor, 'deposit_payer': deposit_payer})
+
+
+class Lending:
+    """Call builders for the Lending pallet."""
+
+    @staticmethod
+    def close_buy_long(netuid: 'NetUid') -> Call:
+        "Closes the caller's buying long: sells locked alpha to put the lifted TAO back into the pool and returns the rest to the caller's stake. No TAO is taken from the caller's free balance."
+        return Call('Lending', 'close_buy_long', {'netuid': netuid})
+
+    @staticmethod
+    def close_long(netuid: 'NetUid') -> Call:
+        "Closes the caller's whole long on `netuid`: settles the accrued interest from the collateral, takes the lifted TAO from the caller, puts it and the lifted alpha back into the pool and returns what is left of the collateral to the caller's stake."
+        return Call('Lending', 'close_long', {'netuid': netuid})
+
+    @staticmethod
+    def close_short(netuid: 'NetUid', max_tao_in: 'u64') -> Call:
+        "Closes the caller's whole short on `netuid`: settles the accrued interest, buys the minted alpha back for at most `max_tao_in`, burns it and refunds the rest of the custody."
+        return Call('Lending', 'close_short', {'netuid': netuid, 'max_tao_in': max_tao_in})
+
+    @staticmethod
+    def open_buy_long(netuid: 'NetUid', lifted_tao: 'u64', collateral_alpha: 'u64', hotkey: 'AccountId32', min_alpha_out: 'u64') -> Call:
+        "Opens a buying long: locks `collateral_alpha` of the caller's stake, lifts `lifted_tao` out of the pool and spends it buying alpha. The bought alpha is locked with the collateral. The caller does not receive the TAO. Refused if the buy returns less than `min_alpha_out`."
+        return Call('Lending', 'open_buy_long', {'netuid': netuid, 'lifted_tao': lifted_tao, 'collateral_alpha': collateral_alpha, 'hotkey': hotkey, 'min_alpha_out': min_alpha_out})
+
+    @staticmethod
+    def open_long(netuid: 'NetUid', lifted_tao: 'u64', collateral_alpha: 'u64', hotkey: 'AccountId32') -> Call:
+        "Opens a long on `netuid`: locks `collateral_alpha` of the caller's stake on `hotkey`, lifts `lifted_tao` and the matching alpha out of the pool and pays the TAO to the caller. The collateral is fixed here: it is never topped up."
+        return Call('Lending', 'open_long', {'netuid': netuid, 'lifted_tao': lifted_tao, 'collateral_alpha': collateral_alpha, 'hotkey': hotkey})
+
+    @staticmethod
+    def open_short(netuid: 'NetUid', q: 'u64', collateral: 'u64', min_tao_out: 'u64') -> Call:
+        "Opens a short on `netuid`: mints `q` alpha, sells it into the pool for at least `min_tao_out` and locks the proceeds with `collateral` in the position's custody."
+        return Call('Lending', 'open_short', {'netuid': netuid, 'q': q, 'collateral': collateral, 'min_tao_out': min_tao_out})
+
+    @staticmethod
+    def set_is_buy_longing_enabled(enabled: 'bool') -> Call:
+        'Turns buying longs on or off. Open buying longs keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_buy_longing_enabled', {'enabled': enabled})
+
+    @staticmethod
+    def set_is_longing_enabled(enabled: 'bool') -> Call:
+        'Turns longing on or off: the one switch of `open_long`. Open longs keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_longing_enabled', {'enabled': enabled})
+
+    @staticmethod
+    def set_is_shorting_enabled(enabled: 'bool') -> Call:
+        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        return Call('Lending', 'set_is_shorting_enabled', {'enabled': enabled})
+
+    @staticmethod
+    def set_lending_params(params: 'LendingParams') -> Call:
+        'Replaces `LendingParams` at once.'
+        return Call('Lending', 'set_lending_params', {'params': params})
+
+    @staticmethod
+    def set_long_params(params: 'LongParams') -> Call:
+        'Replaces `LongParams` at once.'
+        return Call('Lending', 'set_long_params', {'params': params})
+
+    @staticmethod
+    def set_short_params(params: 'ShortParams') -> Call:
+        'Replaces `ShortParams` at once.'
+        return Call('Lending', 'set_short_params', {'params': params})
+
+    @staticmethod
+    def set_work_budgets(budgets: 'WorkBudgets') -> Call:
+        'Replaces the per-block work budgets at once. A budget above its hard maximum is stored as that maximum.'
+        return Call('Lending', 'set_work_budgets', {'budgets': budgets})

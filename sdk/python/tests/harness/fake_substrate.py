@@ -83,6 +83,90 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
     ("GammaRuntimeApi", "sim_mint_gamma_with_stake"): {"Ok": (10**9, 10**9, 400 * 10**9)},
     # 1 alpha staked, for the mint_gamma_with_stake sample.
     ("StakeInfoRuntimeApi", "get_stake_info_for_hotkey_coldkey_netuid"): {"stake": 10**9},
+    # Lending at its launch parameters, on a pool of 1,000 TAO and 1,000 alpha.
+    ("LendingRuntimeApi", "params"): {
+        "is_shorting_enabled": True,
+        "short": {
+            "cover_bps": 40_000,
+            "max_short_share_bps": 100,
+            "max_short_duration_blocks": 50_400,
+        },
+        "lending": {
+            "min_notional": 10**9,
+            "apr_bps": 2_000,
+            "yield_margin_bps": 500,
+            "rate_cap_bps": 20_000,
+            "charge_interval_blocks": 1_800,
+        },
+        "budgets": {"max_charges_per_block": 32, "max_expiries_per_block": 16},
+    },
+    ("LendingRuntimeApi", "long_params"): {
+        "is_longing_enabled": True,
+        "is_buy_longing_enabled": True,
+        "long": {
+            "dump_cover_bps": 10_000,
+            "max_long_share_bps": 100,
+            "max_long_duration_blocks": 50_400,
+        },
+    },
+    ("LendingRuntimeApi", "market"): {
+        "pool_tao": 1_000 * 10**9,
+        "pool_alpha": 1_000 * 10**9,
+        "spot_price": {"bits": 2**64},
+        "synthetic_outstanding": 0,
+        "residual_alpha": 0,
+        "short_proceeds_total": 0,
+        "cap_room": 9 * 10**9,
+        "staker_yield_bps": 0,
+        "base_rate_bps": 2_000,
+        "long_lift_total": 0,
+        "long_cap_room": 9 * 10**9,
+        "long_base_rate_bps": 2_000,
+        "in_emission_set": True,
+        "is_dissolving": False,
+    },
+    # A short of 1 alpha sells for 1 TAO and needs 3 TAO of collateral; its close
+    # buys the alpha back for 1 TAO.
+    ("LendingRuntimeApi", "quote_open_short"): {
+        "Ok": {
+            "proceeds": 10**9,
+            "notional": 10**9,
+            "cover": 4 * 10**9,
+            "min_collateral": 3 * 10**9,
+        }
+    },
+    ("LendingRuntimeApi", "quote_close_short"): {
+        "Ok": {"interest": 0, "cost": 10**9, "refund": 3 * 10**9}
+    },
+    # A long of 1 TAO takes 1 alpha out of the pool and needs 0.5 alpha of
+    # collateral; its close repays the 1 TAO.
+    ("LendingRuntimeApi", "quote_open_long"): {
+        "Ok": {"lifted_alpha": 10**9, "required_alpha": 15 * 10**8}
+    },
+    ("LendingRuntimeApi", "quote_close_long"): {
+        "Ok": {
+            "interest_burned": 0,
+            "alpha_sold": 0,
+            "lifted_tao": 10**9,
+            "lifted_alpha": 10**9,
+            "collateral_returned": 10**9,
+        }
+    },
+    # A buying long of 1 TAO takes 1 alpha out of the pool, needs 0.5 alpha of
+    # collateral and buys 0.9 alpha; its close sells 1.1 alpha for the 1 TAO.
+    ("LendingRuntimeApi", "quote_open_buy_long"): {
+        "Ok": {"lifted_alpha": 10**9, "required_alpha": 15 * 10**8, "alpha_bought": 9 * 10**8}
+    },
+    ("LendingRuntimeApi", "quote_close_buy_long"): {
+        "Ok": {
+            "interest_burned": 0,
+            "interest_alpha_sold": 0,
+            "lifted_tao": 10**9,
+            "alpha_sold": 11 * 10**8,
+            "lifted_alpha": 10**9,
+            "collateral_returned": 3 * 10**8,
+        }
+    },
 }
 
 GENESIS_HASH = "0x" + "00" * 32

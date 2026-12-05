@@ -259,6 +259,12 @@ class Leasing(_ReadNamespace):
     _category = "Leases & crowdloans"
 
 
+class Lending(_ReadNamespace):
+    """Lending: the switches and parameters, markets, shorts, longs, and quotes."""
+
+    _category = "Lending"
+
+
 class Collateral(_ReadNamespace):
     """Miner registration collateral."""
 
@@ -302,6 +308,7 @@ NAMESPACES: dict[str, type[_ReadNamespace]] = {
     "hyperparameters": Hyperparameters,
     "identity": Identity,
     "leasing": Leasing,
+    "lending": Lending,
     "locks": Locks,
     "neurons": Neurons,
     "prices": Prices,

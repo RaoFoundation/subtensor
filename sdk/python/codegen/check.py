@@ -70,6 +70,7 @@ COVERED_PALLETS = (
     "AdminUtils",
     "Contracts",
     "HashedAccounts",
+    "Lending",
 )
 
 RAW_ONLY: dict[str, set[str]] = {

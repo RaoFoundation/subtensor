@@ -280,7 +280,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 499,
+    spec_version: 500,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 2,
@@ -1158,6 +1158,7 @@ impl pallet_subtensor::Config for Runtime {
     type MaxImmuneUidsPercentage = MaxImmuneUidsPercentage;
     type CommitmentsInterface = CommitmentsI;
     type AlphaAssets = AlphaAssets;
+    type Lending = Lending;
     type EvmKeyAssociateRateLimit = EvmKeyAssociateRateLimit;
     type AuthorshipProvider = BlockAuthorFromAura<Aura>;
     type SubtensorPalletId = SubtensorPalletId;
@@ -1534,6 +1535,65 @@ impl pallet_crowdloan::Config for Runtime {
     type MaxContributors = MaxContributors;
 }
 
+// Lending
+parameter_types! {
+    /// Seed of every lending custody account.
+    pub const LendingPalletId: PalletId = PalletId(*b"bt/lends");
+    /// The most positions one coldkey holds, shorts and longs together, at most one of each
+    /// side per subnet. It bounds the re-key of a coldkey swap.
+    pub const LendingMaxPositionsPerHolder: u32 = 32;
+    /// Hard maximum of scheduled interest charges per block, whatever root sets. Shorts and
+    /// longs share it. By the measured weights, 64 charges take about 185 ms at the worst:
+    /// each one on a subnet of its own, a short that defaults, an overdue short that is
+    /// charged and then closed, or a long with its search at its limit.
+    pub const LendingMaxChargesPerBlockLimit: u32 = 64;
+    /// Hard maximum of expiries per block, whatever root sets. Shorts and longs share it. By
+    /// the measured weights, 16 expiries take about 84 ms at the worst: each one a long on a
+    /// subnet of its own, with both of its searches at their limits (16 shorts take about
+    /// 45 ms). With the charges above and the step of the debt indexes (about 38 ms when
+    /// each of 128 subnets has open positions), the block hook of lending stays below a
+    /// tenth of the block (`runtime/tests/lending.rs`).
+    pub const LendingMaxExpiriesPerBlockLimit: u32 = 16;
+}
+
+impl pallet_lending::Config for Runtime {
+    type WeightInfo = pallet_lending::weights::SubstrateWeight<Runtime>;
+    type PalletId = LendingPalletId;
+    type MaxPositionsPerHolder = LendingMaxPositionsPerHolder;
+    type MaxChargesPerBlockLimit = LendingMaxChargesPerBlockLimit;
+    type MaxExpiriesPerBlockLimit = LendingMaxExpiriesPerBlockLimit;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = LendingBenchmarkHelper;
+}
+
+/// Makes a block author known to the lending benchmarks, so they measure the fee transfer of
+/// every swap leg.
+#[cfg(feature = "runtime-benchmarks")]
+pub struct LendingBenchmarkHelper;
+
+#[cfg(feature = "runtime-benchmarks")]
+impl pallet_lending::BenchmarkHelper for LendingBenchmarkHelper {
+    /// Seeds one Aura authority and the pre-runtime digest naming it, then funds that author.
+    fn setup_block_author() {
+        let authorities_key: Vec<u8> = [
+            sp_io::hashing::twox_128(b"Aura"),
+            sp_io::hashing::twox_128(b"Authorities"),
+        ]
+        .concat();
+        frame_support::storage::unhashed::put(&authorities_key, &vec![[7u8; 32]]);
+        let digest = sp_runtime::Digest {
+            logs: vec![sp_runtime::DigestItem::PreRuntime(*b"aura", 0u64.encode())],
+        };
+        // `initialize` records the parent's hash, so the block is at least 1.
+        let block = System::block_number().max(1);
+        System::initialize(&block, &Default::default(), &digest);
+        if let Some(author) = <BlockAuthorFromAura<Aura> as AuthorshipInfo<AccountId>>::author() {
+            let credit = SubtensorModule::mint_tao(TaoBalance::new(1_000_000_000));
+            let _ = SubtensorModule::spend_tao(&author, credit, TaoBalance::new(1_000_000_000));
+        }
+    }
+}
+
 // Limit Orders
 parameter_types! {
     pub const LimitOrdersPalletId: PalletId = PalletId(*b"bt/limit");
@@ -1758,6 +1818,7 @@ construct_runtime!(
         AlphaAssets: pallet_alpha_assets = 31,
         LimitOrders: pallet_limit_orders = 32,
         HashedAccounts: pallet_hashed_accounts = 33,
+        Lending: pallet_lending = 34,
     }
 );
 
@@ -1919,6 +1980,7 @@ mod benches {
         [pallet_subtensor_utility, Utility]
         [pallet_limit_orders, LimitOrders]
         [pallet_hashed_accounts, HashedAccounts]
+        [pallet_lending, Lending]
     );
 }
 
@@ -2894,6 +2956,103 @@ impl_runtime_apis! {
             _key_owner_proof: sp_consensus_babe::OpaqueKeyOwnershipProof,
         ) -> Option<()> {
             None
+        }
+    }
+
+    impl pallet_lending_runtime_api::LendingRuntimeApi<Block, AccountId, BlockNumber> for Runtime {
+        fn params() -> pallet_lending::views::ParamsView {
+            Lending::params_view()
+        }
+
+        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
+            Lending::market_view(netuid)
+        }
+
+        fn position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<pallet_lending::views::PositionView<AccountId, BlockNumber>> {
+            Lending::position_view(&coldkey, netuid)
+        }
+
+        fn positions_of(
+            coldkey: AccountId,
+        ) -> Vec<pallet_lending::views::PositionView<AccountId, BlockNumber>> {
+            Lending::positions_of(&coldkey)
+        }
+
+        fn quote_open_short(
+            netuid: NetUid,
+            q: u64,
+        ) -> Result<pallet_lending::views::OpenQuote, sp_runtime::DispatchError> {
+            Lending::quote_open_short(netuid, q)
+        }
+
+        fn quote_close_short(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<pallet_lending::views::CloseQuote, sp_runtime::DispatchError> {
+            Lending::quote_close_short(&coldkey, netuid)
+        }
+
+        fn long_params() -> pallet_lending::views::LongParamsView {
+            Lending::long_params_view()
+        }
+
+        fn long_position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::long_position_view(&coldkey, netuid)
+        }
+
+        fn longs_of(
+            coldkey: AccountId,
+        ) -> Vec<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::longs_of(&coldkey)
+        }
+
+        fn quote_open_long(
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+        ) -> Result<pallet_lending::views::LongOpenQuote, sp_runtime::DispatchError> {
+            Lending::quote_open_long(netuid, lifted_tao, collateral_alpha)
+        }
+
+        fn quote_close_long(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<pallet_lending::views::LongCloseQuote, sp_runtime::DispatchError> {
+            Lending::quote_close_long(&coldkey, netuid)
+        }
+
+        fn buy_long_position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::buy_long_position_view(&coldkey, netuid)
+        }
+
+        fn buy_longs_of(
+            coldkey: AccountId,
+        ) -> Vec<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::buy_longs_of(&coldkey)
+        }
+
+        fn quote_open_buy_long(
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+        ) -> Result<pallet_lending::views::BuyLongOpenQuote, sp_runtime::DispatchError> {
+            Lending::quote_open_buy_long(netuid, lifted_tao, collateral_alpha)
+        }
+
+        fn quote_close_buy_long(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<pallet_lending::views::BuyLongCloseQuote, sp_runtime::DispatchError> {
+            Lending::quote_close_buy_long(&coldkey, netuid)
         }
     }
 

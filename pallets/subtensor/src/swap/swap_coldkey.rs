@@ -206,6 +206,7 @@ impl<T: Config> Pallet<T> {
                 ),
             )
             .saturating_add(reservation)
+            .saturating_add(T::Lending::coldkey_swap_admission_weight())
             .saturating_add(policy_snapshot)
             .saturating_add(lock_terms_snapshot)
             .saturating_add(lock_mode_check)
@@ -335,6 +336,8 @@ impl<T: Config> Pallet<T> {
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
             Self::coldkey_swap_max_work(),
         )
+        // The lending re-key, at its bound.
+        .saturating_add(T::Lending::coldkey_swap_weight())
         .saturating_add(T::DbWeight::get().writes(2))
     }
 
@@ -344,6 +347,8 @@ impl<T: Config> Pallet<T> {
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
             work,
         )
+        // The lending re-key, at its bound.
+        .saturating_add(T::Lending::coldkey_swap_weight())
         .saturating_add(T::DbWeight::get().writes(2))
     }
 
@@ -353,6 +358,8 @@ impl<T: Config> Pallet<T> {
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey_announced(),
             Self::coldkey_swap_max_work(),
         )
+        // The lending re-key, at its bound.
+        .saturating_add(T::Lending::coldkey_swap_weight())
         // V2 commitment recovery reads the announcement-time policy and lock terms.
         .saturating_add(T::DbWeight::get().reads(2))
         // Successful execution removes the announcement and both V2 snapshot rows.
@@ -365,6 +372,8 @@ impl<T: Config> Pallet<T> {
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey_announced(),
             work,
         )
+        // The lending re-key, at its bound.
+        .saturating_add(T::Lending::coldkey_swap_weight())
         .saturating_add(T::DbWeight::get().writes(3))
     }
 
@@ -746,6 +755,19 @@ impl<T: Config> Pallet<T> {
         // and grief the victim with ActiveLockExists (Skeptic fid:fb099e4c).
         Self::ensure_coldkey_swap_destination_reservable(old_coldkey, new_coldkey)
             .map_err(|e| (precheck().saturating_add(reservation_weight), e))?;
+        // Lending: a destination that holds any open lending position is refused here,
+        // read-only, when the swap is requested with its destination in clear
+        // (`announce_coldkey_swap_v2`) and when it is carried out (`swap_coldkey_announced`,
+        // `swap_coldkey`). The legacy announcement names its destination by a hash, so its
+        // refusal comes when it is carried out.
+        if !T::Lending::coldkey_swap_destination_ok(old_coldkey, new_coldkey) {
+            return Err((
+                precheck()
+                    .saturating_add(reservation_weight)
+                    .saturating_add(T::Lending::coldkey_swap_admission_weight()),
+                Error::<T>::ColdkeySwapDestinationHasLendingPositions,
+            ));
+        }
         // Blocking locks on the destination (locked mass or residual conviction
         // above dust) cannot be merged safely with source locks, and announce
         // admission must stay read-only w.r.t. the destination — a third party
@@ -955,6 +977,14 @@ impl<T: Config> Pallet<T> {
         }
         with_transaction(|| {
             let result = (|| -> DispatchResult {
+                // Lending: every position of `old_coldkey`, with its interest schedule, its
+                // expiry entry and its custody, follows it to `new_coldkey`. If `new_coldkey`
+                // holds any open lending position, the hook moves nothing and fails, and this
+                // transaction rolls the whole swap back: nothing moves. Its weight is the
+                // bound the dispatch declares (`T::Lending::coldkey_swap_weight`).
+                T::Lending::on_coldkey_swap(old_coldkey, new_coldkey)
+                    .map_err(|_| Error::<T>::ColdkeySwapDestinationHasLendingPositions)?;
+
                 // Decide which destination policies to preserve before moving any state.
                 let saved_dest_flags = AccountFlags::<T>::get(new_coldkey);
                 let saved_source_flags = AccountFlags::<T>::get(old_coldkey);

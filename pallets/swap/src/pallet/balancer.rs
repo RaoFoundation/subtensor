@@ -129,14 +129,24 @@ impl Balancer {
         }
     }
 
+    /// [`Self::try_exp_scaled`], or zero when the power does not fit. Callers that must
+    /// not treat that overflow as a real zero use [`Self::try_exp_scaled`].
+    fn exp_scaled(&self, x: u64, dx: i128, base_quote: bool) -> U64F64 {
+        self.try_exp_scaled(x, dx, base_quote)
+            .unwrap_or(U64F64::saturating_from_num(0))
+    }
+
     /// If base_quote is true, calculate (x / (x + ∆x))^(weight_base / weight_quote),
-    /// otherwise, calculate (x / (x + ∆x))^(weight_quote / weight_base)
+    /// otherwise, calculate (x / (x + ∆x))^(weight_quote / weight_base).
+    ///
+    /// `None` when the power does not fit in the fixed-point result. A reserve of zero
+    /// (`x + ∆x == 0`) is `Some(0)`, not an overflow.
     ///
     /// Here we use SafeInt from bigmath crate for high-precision exponentiation,
     /// which exposes the function pow_ratio_scaled.
     ///
     /// Note: ∆x may be negative
-    fn exp_scaled(&self, x: u64, dx: i128, base_quote: bool) -> U64F64 {
+    fn try_exp_scaled(&self, x: u64, dx: i128, base_quote: bool) -> Option<U64F64> {
         let x_plus_dx = if dx >= 0 {
             x.saturating_add(dx as u64)
         } else {
@@ -144,7 +154,7 @@ impl Balancer {
         };
 
         if x_plus_dx == 0 {
-            return U64F64::saturating_from_num(0);
+            return Some(U64F64::saturating_from_num(0));
         }
         let w1: u128 = self.get_base_weight().deconstruct() as u128;
         let w2: u128 = self.get_quote_weight().deconstruct() as u128;
@@ -189,13 +199,13 @@ impl Balancer {
         {
             let result = U64F64::saturating_from_num(result_u64)
                 .safe_div(U64F64::saturating_from_num(ACCURACY));
-            return if dx >= 0 {
+            return Some(if dx >= 0 {
                 result.min(U64F64::from_num(1))
             } else {
                 result
-            };
+            });
         }
-        U64F64::saturating_from_num(0)
+        None
     }
 
     /// Calculates exponent of (x / (x + ∆x)) ^ (w_base/w_quote)
@@ -210,6 +220,18 @@ impl Balancer {
     /// (∆y is given by user, ∆x is paid out by the pool)
     pub fn exp_quote_base(&self, y: u64, dy: u64) -> U64F64 {
         self.exp_scaled(y, dy as i128, false)
+    }
+
+    /// [`Self::exp_base_quote`], or `None` when the power does not fit. A caller that must
+    /// not read that overflow as a real zero uses this form.
+    pub fn try_exp_base_quote(&self, x: u64, dx: u64) -> Option<U64F64> {
+        self.try_exp_scaled(x, dx as i128, true)
+    }
+
+    /// [`Self::exp_quote_base`], or `None` when the power does not fit. A caller that must
+    /// not read that overflow as a real zero uses this form.
+    pub fn try_exp_quote_base(&self, y: u64, dy: u64) -> Option<U64F64> {
+        self.try_exp_scaled(y, dy as i128, false)
     }
 
     /// Calculates price as (w1/w2) * (y/x), where
@@ -384,20 +406,35 @@ impl Balancer {
         }
     }
 
-    /// Calculates amount of Alpha that needs to be sold to get a given amount of TAO
+    /// [`Self::try_get_base_needed_for_quote`], or zero when the power does not fit.
+    /// Callers that must not treat that overflow as a real zero use the try form.
     pub fn get_base_needed_for_quote(
         &self,
         tao_reserve: u64,
         alpha_reserve: u64,
         delta_tao: u64,
     ) -> u64 {
-        let e = self.exp_scaled(tao_reserve, (delta_tao as i128).neg(), false);
+        self.try_get_base_needed_for_quote(tao_reserve, alpha_reserve, delta_tao)
+            .unwrap_or(0)
+    }
+
+    /// The alpha that needs to be sold to get `delta_tao` out of the pool.
+    /// `None` when the power does not fit. A result of `Some(0)` is a real zero.
+    pub fn try_get_base_needed_for_quote(
+        &self,
+        tao_reserve: u64,
+        alpha_reserve: u64,
+        delta_tao: u64,
+    ) -> Option<u64> {
+        let e = self.try_exp_scaled(tao_reserve, (delta_tao as i128).neg(), false)?;
         let one = U64F64::from_num(1);
         let alpha_reserve_fixed = U64F64::from_num(alpha_reserve);
         // e > 1 in this case
-        alpha_reserve_fixed
-            .saturating_mul(e.saturating_sub(one))
-            .saturating_to_num::<u64>()
+        Some(
+            alpha_reserve_fixed
+                .saturating_mul(e.saturating_sub(one))
+                .saturating_to_num::<u64>(),
+        )
     }
 }
 

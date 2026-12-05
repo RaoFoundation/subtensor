@@ -426,6 +426,7 @@ mod tests {
                 MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonTransfer),
             &all_runtime_calls() - &denied
@@ -463,6 +464,7 @@ mod tests {
                 MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonFungible),
             &all_runtime_calls() - &denied
@@ -767,6 +769,7 @@ mod tests {
                 MechWeightDelegateCalls,
             )>();
         let denied = &denied | &group_calls::<TaoUsdPriceFeedCalls>();
+        let denied = &denied | &group_calls::<(LendingCalls, LendingRootCalls)>();
         assert_eq!(
             allowed_calls(ProxyType::NonCritical),
             &all_runtime_calls() - &denied

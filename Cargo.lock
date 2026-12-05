@@ -8917,6 +8917,8 @@ dependencies = [
  "pallet-hashed-accounts",
  "pallet-hotfix-sufficients",
  "pallet-insecure-randomness-collective-flip",
+ "pallet-lending",
+ "pallet-lending-runtime-api",
  "pallet-limit-orders",
  "pallet-multisig 41.0.0",
  "pallet-nomination-pools",
@@ -10510,6 +10512,48 @@ dependencies = [
  "polkadot-sdk-frame",
  "safe-mix",
  "scale-info",
+]
+
+[[package]]
+name = "pallet-lending"
+version = "0.1.0"
+dependencies = [
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "log",
+ "pallet-alpha-assets",
+ "pallet-balances",
+ "pallet-commitments",
+ "pallet-crowdloan",
+ "pallet-drand",
+ "pallet-preimage",
+ "pallet-scheduler",
+ "pallet-subtensor",
+ "pallet-subtensor-swap",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "sp-std",
+ "sp-tracing",
+ "substrate-fixed",
+ "subtensor-macros",
+ "subtensor-runtime-common",
+ "subtensor-swap-interface",
+]
+
+[[package]]
+name = "pallet-lending-runtime-api"
+version = "0.1.0"
+dependencies = [
+ "pallet-lending",
+ "parity-scale-codec",
+ "sp-api",
+ "sp-runtime",
+ "sp-std",
+ "subtensor-runtime-common",
 ]
 
 [[package]]

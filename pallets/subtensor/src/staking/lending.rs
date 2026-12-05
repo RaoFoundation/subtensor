@@ -1,0 +1,560 @@
+//! What lending needs from this pallet, and what this pallet asks of lending.
+//!
+//! The first half is the pool adapter of `pallet_lending`: the two swap legs of a short (the
+//! mint-and-sell of an open; the buy-and-burn of a close, of an interest charge, of an
+//! expiry and of a default), the staker yield the base rate reads, and the two subnet states
+//! an open reads. Both legs go through [`Pallet::swap_alpha_for_tao`] and
+//! [`Pallet::swap_tao_for_alpha`], the swaps every stake and unstake runs.
+//!
+//! Fees. A trade a holder asks for (the sale of an open, the buy-back of a close) pays the
+//! swap fee, and the fee is settled as for any stake or unstake. A trade the chain makes for
+//! lending (interest, a default, an expiry) pays no swap fee: it runs the same swap with
+//! its fee dropped.
+//!
+//! The adapter of a long moves reserves and stake: the simulated sale that values its
+//! collateral ([`Pallet::lending_sim_sell`]), the lift of TAO and alpha out of the pool and
+//! their return ([`Pallet::lending_lift`], [`Pallet::lending_return_lift`]), the
+//! deposit of alpha into the pool ([`Pallet::lending_deposit_alpha`]), and the collateral
+//! that leaves and re-enters stake ([`Pallet::lending_take_stake`],
+//! [`Pallet::lending_return_stake`]; a return never leaves stake where its holder cannot
+//! unstake it). Its one trade is the sale of collateral that pays its
+//! interest ([`Pallet::lending_sell`]), with no fee. Alpha a long holds (its collateral and
+//! its lifted alpha) is on no stake and in no reserve: it stays in `SubnetAlphaOut`, the
+//! alpha outside the pool, so a long never changes alpha issuance.
+//!
+//! The second half is [`LendingInterface`], the hooks `pallet_lending` implements: the re-key
+//! of positions at a coldkey swap and the settlement of a dissolved subnet's positions. `()`
+//! is the implementation of a runtime without lending.
+
+use frame_support::{
+    dispatch::DispatchResult,
+    ensure,
+    traits::tokens::{Preservation, fungible::Mutate},
+    weights::{Weight, WeightMeter},
+};
+use sp_runtime::{DispatchError, traits::Zero};
+use substrate_fixed::types::U96F32;
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
+use subtensor_swap_interface::{Order, SwapHandler};
+
+use crate::{
+    Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaOut,
+    SubnetLifecycleState, SubnetMechanism, SubnetOwnerHotkey, SubnetState, TotalStake,
+};
+
+/// Blocks per year at 12 s: 7,200 a day for 365 days.
+pub const BLOCKS_PER_YEAR: u128 = 2_628_000;
+
+/// The staker yield lending reads is this many times the subnet's root proportion.
+const YIELD_PER_ROOT_PROPORTION: u128 = 2;
+
+/// Basis-point denominator.
+const BPS: u128 = 10_000;
+
+impl<T: Config> Pallet<T> {
+    /// Whether the coinbase emits to `netuid` now: the subnet is live, so the coinbase lists
+    /// it, and it passes [`Self::get_subnets_to_emit_to`].
+    pub fn lending_in_emission_set(netuid: NetUid) -> bool {
+        NetworksAdded::<T>::get(netuid) && !Self::get_subnets_to_emit_to(&[netuid]).is_empty()
+    }
+
+    /// Whether `netuid` is being dissolved: flagged by `do_dissolve_network` and not yet
+    /// cleaned up.
+    pub fn lending_is_dissolving(netuid: NetUid) -> bool {
+        matches!(
+            SubnetState::<T>::get(netuid),
+            Some(SubnetLifecycleState::PendingDissolution | SubnetLifecycleState::Dissolving)
+        )
+    }
+
+    /// The yearly yield `y` of the subnet's stakers in bps, as lending reads it:
+    /// `y = 2 * r`, with `r` the subnet's root proportion ([`Self::root_proportion`]). It
+    /// is a simple approximation of the staker yield (owner decision of 2026-12-03), and
+    /// reads nothing else: no emission, no emission set, no validator share and no staked
+    /// alpha.
+    ///
+    /// This function is the one place lending reads `y` from: its base rate and its
+    /// market view call it and nothing else.
+    pub fn lending_staker_yield_bps(netuid: NetUid) -> u32 {
+        Self::lending_yield_bps_of(Self::root_proportion(netuid))
+    }
+
+    /// `2 * root_proportion` in bps, rounded to the nearest bps. A root proportion is at
+    /// most one, so the result is at most 20,000.
+    pub fn lending_yield_bps_of(root_proportion: U96F32) -> u32 {
+        // `root_proportion` has 32 fractional bits.
+        let scaled = root_proportion
+            .to_bits()
+            .saturating_mul(YIELD_PER_ROOT_PROPORTION.saturating_mul(BPS));
+        let half = 1u128 << 31;
+        u32::try_from(scaled.saturating_add(half) >> 32).unwrap_or(u32::MAX)
+    }
+
+    /// The alpha a buy of `tao` would return now, by the swap's own simulation. With
+    /// `fee_free`, the buy of a trade the chain makes for lending, which pays no swap fee;
+    /// without, the buy of a holder's close, fee included. `None` if the swap would fail or
+    /// would fill only part of `tao`.
+    pub fn lending_sim_buy(
+        netuid: NetUid,
+        tao: TaoBalance,
+        fee_free: bool,
+    ) -> Option<AlphaBalance> {
+        let order = GetAlphaForTao::<T>::with_amount(tao);
+        let swap = if fee_free && SubnetMechanism::<T>::get(netuid) == 1 {
+            T::SwapInterface::swap(
+                netuid.into(),
+                order,
+                T::SwapInterface::max_price::<TaoBalance>(),
+                true,
+                true,
+            )
+        } else {
+            // A stable subnet trades one for one and takes no fee.
+            T::SwapInterface::sim_swap(netuid.into(), order)
+        }
+        .ok()?;
+        (swap.amount_paid_in.saturating_add(swap.fee_paid) == tao).then_some(swap.amount_paid_out)
+    }
+
+    /// The largest TAO input one buy of `netuid` accepts.
+    pub fn lending_max_buy_input(netuid: NetUid) -> TaoBalance {
+        T::SwapInterface::max_swap_input::<GetAlphaForTao<T>>(netuid.into())
+    }
+
+    /// The first leg of a short: mints `alpha` and sells all of it into the pool with the swap
+    /// an unstake runs. Returns the TAO the sale paid, which stays on the subnet account for
+    /// the caller to move ([`Self::transfer_tao_from_subnet`]).
+    ///
+    /// The mint is counted once in alpha issuance: it lands in the outstanding alpha and the
+    /// sale moves it into the reserve. The swap's fee alpha is settled as for any sale: sold
+    /// into the pool for the block author, or burned when no author is known. A sale the pool
+    /// fills only in part (its price limit) is refused.
+    pub fn lending_mint_and_sell(
+        netuid: NetUid,
+        alpha: AlphaBalance,
+    ) -> Result<TaoBalance, DispatchError> {
+        Self::resolve_to_alpha_out(Self::mint_alpha(netuid, alpha));
+        let swap = Self::swap_alpha_for_tao(
+            netuid,
+            alpha,
+            T::SwapInterface::min_price::<TaoBalance>(),
+            false,
+        )?;
+        ensure!(
+            swap.amount_paid_in.saturating_add(swap.fee_paid) == alpha,
+            Error::<T>::LendingSwapNotFilled
+        );
+        Self::settle_alpha_fee_to_author(netuid, swap.fee_to_block_author)?;
+        Ok(swap.amount_paid_out)
+    }
+
+    /// The buying leg of a short: buys alpha with `tao` of `from` through the swap a stake
+    /// runs and burns what it bought, up to `max_alpha`. Alpha bought beyond `max_alpha` goes
+    /// back to the reserve. Returns the alpha burned.
+    ///
+    /// The burn takes the alpha out of the outstanding alpha and out of issuance. Without
+    /// `fee_free` (the buy-back of a holder's close) the swap's fee is settled as for any
+    /// buy: paid to the block author, or burned when no author is known. With `fee_free`
+    /// (interest, a default, the chain's close at an expiry) the swap takes no fee. A buy
+    /// the pool fills only in part (its price limit) is refused.
+    pub fn lending_buy_and_burn(
+        netuid: NetUid,
+        from: &T::AccountId,
+        tao: TaoBalance,
+        max_alpha: AlphaBalance,
+        fee_free: bool,
+    ) -> Result<AlphaBalance, DispatchError> {
+        if tao.is_zero() {
+            return Ok(AlphaBalance::ZERO);
+        }
+        let subnet_account =
+            Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
+        Self::transfer_tao(from, &subnet_account, tao)?;
+        Self::lending_buy_and_burn_deposited(netuid, tao, max_alpha, fee_free)
+    }
+
+    /// Buys alpha with `tao` of `from` and leaves the alpha in the subnet's outstanding
+    /// alpha. The buying long uses this: the bought alpha is locked collateral, not burned.
+    /// The swap pays its normal fee when `fee_free` is false. A buy the pool fills only in
+    /// part is refused.
+    pub fn lending_buy_outstanding(
+        netuid: NetUid,
+        from: &T::AccountId,
+        tao: TaoBalance,
+        fee_free: bool,
+    ) -> Result<AlphaBalance, DispatchError> {
+        if tao.is_zero() {
+            return Ok(AlphaBalance::ZERO);
+        }
+        let subnet_account =
+            Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
+        Self::transfer_tao(from, &subnet_account, tao)?;
+        let swap = Self::swap_tao_for_alpha(
+            netuid,
+            tao,
+            T::SwapInterface::max_price::<TaoBalance>(),
+            fee_free,
+        )?;
+        ensure!(
+            swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
+            Error::<T>::LendingSwapNotFilled
+        );
+        if !swap.fee_to_block_author.is_zero() {
+            Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
+        }
+        Ok(swap.amount_paid_out)
+    }
+
+    /// The swap and burn of [`Self::lending_buy_and_burn`] once `tao` is already on the
+    /// subnet account. A close uses it after emptying custody in one withdrawal, so no
+    /// remainder below the existential deposit is left in custody for a second transfer.
+    pub fn lending_buy_and_burn_deposited(
+        netuid: NetUid,
+        tao: TaoBalance,
+        max_alpha: AlphaBalance,
+        fee_free: bool,
+    ) -> Result<AlphaBalance, DispatchError> {
+        if tao.is_zero() {
+            return Ok(AlphaBalance::ZERO);
+        }
+        let swap = Self::swap_tao_for_alpha(
+            netuid,
+            tao,
+            T::SwapInterface::max_price::<TaoBalance>(),
+            fee_free,
+        )?;
+        ensure!(
+            swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
+            Error::<T>::LendingSwapNotFilled
+        );
+        let burned = swap.amount_paid_out.min(max_alpha);
+        let excess = swap.amount_paid_out.saturating_sub(burned);
+        if !excess.is_zero() {
+            SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_sub(excess));
+            Self::increase_provided_alpha_reserve(netuid, excess);
+        }
+        Self::recycle_subnet_alpha(netuid, burned);
+        if !swap.fee_to_block_author.is_zero() {
+            Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
+        }
+        Ok(burned)
+    }
+
+    /// Counts `tao` that is already on the subnet account as pool reserve, with no alpha
+    /// out: TAO a lending trade could not spend, which goes into the pool. The price rises.
+    /// It cannot fail.
+    pub fn lending_deposit_tao(netuid: NetUid, tao: TaoBalance) {
+        Self::increase_provided_tao_reserve(netuid, tao);
+        TotalStake::<T>::mutate(|total| *total = total.saturating_add(tao));
+    }
+
+    /// The TAO a sale of `alpha` into the pool would pay now with no swap fee, by the
+    /// swap's own simulation: after price impact, rounded down. This is `sale(A)` of a
+    /// long: the sale that pays its interest is a trade the chain makes for lending, which
+    /// pays no fee. Zero if the swap would refuse the sale. A sale the pool would fill only
+    /// in part (its price limit) is worth what that part pays, and an amount above the
+    /// largest input one sale accepts is priced as that largest input: both are what the
+    /// pool could really have paid.
+    pub fn lending_sim_sell(netuid: NetUid, alpha: AlphaBalance) -> TaoBalance {
+        let alpha = alpha.min(T::SwapInterface::max_swap_input::<GetTaoForAlpha<T>>(
+            netuid.into(),
+        ));
+        if alpha.is_zero() {
+            return TaoBalance::ZERO;
+        }
+        let order = GetTaoForAlpha::<T>::with_amount(alpha);
+        if SubnetMechanism::<T>::get(netuid) == 1 {
+            T::SwapInterface::swap(
+                netuid.into(),
+                order,
+                T::SwapInterface::min_price::<TaoBalance>(),
+                true,
+                true,
+            )
+        } else {
+            // A stable subnet trades one for one and takes no fee.
+            T::SwapInterface::sim_swap(netuid.into(), order)
+        }
+        .map_or(TaoBalance::ZERO, |swap| swap.amount_paid_out)
+    }
+
+    /// The interest sale of a long: sells `alpha` of the alpha the long holds into the pool
+    /// with the swap an unstake runs, with no swap fee and no price bound of the caller.
+    /// The alpha is already in the outstanding alpha; the sale moves it into the reserve,
+    /// as any sale does, and the price moves with it.
+    ///
+    /// Returns the alpha the pool took (all of it, or less if the pool's own price limit
+    /// stopped the sale) and the TAO the sale paid, which stays on the subnet account for
+    /// the caller to burn. A subnet that does not exist sells nothing.
+    pub fn lending_sell(
+        netuid: NetUid,
+        alpha: AlphaBalance,
+    ) -> Result<(AlphaBalance, TaoBalance), DispatchError> {
+        if alpha.is_zero() {
+            return Ok((AlphaBalance::ZERO, TaoBalance::ZERO));
+        }
+        ensure!(
+            Self::get_subnet_account_id(netuid).is_some(),
+            Error::<T>::SubnetNotExists
+        );
+        let swap = Self::swap_alpha_for_tao(
+            netuid,
+            alpha,
+            T::SwapInterface::min_price::<TaoBalance>(),
+            true,
+        )?;
+        Ok((
+            swap.amount_paid_in.saturating_add(swap.fee_paid),
+            swap.amount_paid_out,
+        ))
+    }
+
+    /// Takes `alpha` out of the stake `coldkey` holds on `hotkey` on `netuid`, for the
+    /// collateral of a long. Stake that a conviction lock or a miner collateral holds cannot
+    /// leave, as for an unstake. The alpha is not sold: it stays in the outstanding alpha
+    /// and in issuance, on the caller's books.
+    ///
+    /// The hotkey stays on the holder's list of staking hotkeys, also when no stake is
+    /// left on it: the long that takes this collateral uses the hotkey, and its
+    /// collateral goes back there ([`LendingInterface::uses_staking_hotkey`]). A coldkey
+    /// swap then sees the hotkey among those it moves. The caller releases the hotkey when
+    /// the long ends ([`Self::lending_release_staking_hotkey`]).
+    pub fn lending_take_stake(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+    ) -> DispatchResult {
+        Self::ensure_available_to_unstake(coldkey, netuid, alpha)?;
+        Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
+        let removed =
+            Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
+        ensure!(removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
+        Self::cleanup_lock_if_zero(coldkey, netuid);
+        Ok(())
+    }
+
+    /// Takes `hotkey` off the list of staking hotkeys of `coldkey` if nothing keeps it
+    /// there any more: no stake of the pair is left, and no open long of `coldkey` uses
+    /// the hotkey. Lending calls it when a long has ended and its record is removed.
+    pub fn lending_release_staking_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) {
+        Self::maybe_remove_staking_hotkey(hotkey, coldkey);
+    }
+
+    /// Puts `alpha` that [`Self::lending_take_stake`] took back on a stake of `coldkey`
+    /// that the holder can use: one it can unstake or move. Returns the hotkey that took
+    /// the stake. A return of nothing moves nothing and returns `hotkey`.
+    ///
+    /// A hotkey can take the stake if it is a hotkey account and the holder's list of
+    /// staking hotkeys admits it ([`Self::lending_can_stake_on`]). The hotkey of the open
+    /// is on that list for as long as the long is open, so it is always admitted.
+    ///
+    /// The stake goes back to `hotkey`, the hotkey it was taken from, if that hotkey can
+    /// take it. A hotkey that a hotkey swap retired is first made the holder's hotkey
+    /// again, when the chain's hotkey rules allow.
+    ///
+    /// If they do not allow it, the stake must not land on `hotkey`: stake on an address
+    /// that is no hotkey account cannot be unstaked or moved. The address can be reserved
+    /// as the destination of a coldkey swap, the holder can be at its limit of staking
+    /// hotkeys, or the hotkey owner policy can refuse it. The stake then goes to the
+    /// subnet's owner hotkey, for the same coldkey ([`Self::lending_owner_hotkey`]). The
+    /// stake does not follow the hotkey swap of the validator.
+    ///
+    /// If the owner hotkey of the subnet cannot take the stake either, nothing moves and
+    /// the call fails with `HotKeyAccountNotExists`: the caller refuses its operation and
+    /// the alpha stays on its books. No failure is ignored.
+    pub fn lending_return_stake(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+    ) -> Result<T::AccountId, DispatchError> {
+        if alpha.is_zero() {
+            return Ok(hotkey.clone());
+        }
+        // A retired hotkey becomes the holder's again, if the holder's list admits it and
+        // the hotkey rules allow. If they do not, it is no hotkey account and cannot take
+        // the stake.
+        let restored = Self::lending_list_admits(coldkey, hotkey)
+            && (Self::hotkey_account_exists(hotkey)
+                || Self::create_account_if_non_existent(coldkey, hotkey).is_ok());
+        let destination = if restored {
+            hotkey.clone()
+        } else {
+            Self::lending_owner_hotkey(netuid)
+                .filter(|owner_hotkey| Self::lending_can_stake_on(coldkey, owner_hotkey))
+                .ok_or(Error::<T>::HotKeyAccountNotExists)?
+        };
+        Self::increase_stake_for_hotkey_and_coldkey_on_subnet(&destination, coldkey, netuid, alpha);
+        Ok(destination)
+    }
+
+    /// Whether stake of `coldkey` on `hotkey` is a position the holder can use: `hotkey`
+    /// is a hotkey account, so the stake can be unstaked and moved, and the holder's list
+    /// of staking hotkeys admits it ([`Self::lending_list_admits`]).
+    pub fn lending_can_stake_on(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
+        Self::hotkey_account_exists(hotkey) && Self::lending_list_admits(coldkey, hotkey)
+    }
+
+    /// Whether the list of staking hotkeys of `coldkey` has `hotkey`, or may get it from a
+    /// return of collateral. A hotkey that is not on the list is one the holder did not
+    /// put there, so it is admitted by the rule of a deposit by a third party
+    /// ([`Self::ensure_third_party_staking_hotkeys_can_grow`]): never on the list of a
+    /// holder that has opted out of new staking hotkeys, and never past that rule's limit.
+    pub fn lending_list_admits(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
+        Self::ensure_third_party_staking_hotkeys_can_grow(coldkey, hotkey).is_ok()
+    }
+
+    /// The owner hotkey of `netuid`, if the subnet stores one and it is a hotkey account.
+    /// `SubnetOwnerHotkey` has a default value, a placeholder account, for a subnet that
+    /// stores none: the entry is read as it is stored, and a missing entry is `None`.
+    pub fn lending_owner_hotkey(netuid: NetUid) -> Option<T::AccountId> {
+        SubnetOwnerHotkey::<T>::try_get(netuid)
+            .ok()
+            .filter(Self::hotkey_account_exists)
+    }
+
+    /// The lift of a long: takes `tao` and `alpha` out of the pool's reserves and pays the
+    /// TAO to `to`. The caller chooses the two in the pool's ratio, so the price does not
+    /// move. The alpha leaves the reserve for the outstanding alpha, on the caller's books:
+    /// alpha issuance is unchanged.
+    pub fn lending_lift(
+        netuid: NetUid,
+        to: &T::AccountId,
+        tao: TaoBalance,
+        alpha: AlphaBalance,
+    ) -> DispatchResult {
+        Self::decrease_provided_tao_reserve(netuid, tao);
+        TotalStake::<T>::mutate(|total| *total = total.saturating_sub(tao));
+        Self::decrease_provided_alpha_reserve(netuid, alpha);
+        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_add(alpha));
+        Self::transfer_tao_from_subnet(netuid, to, tao)
+    }
+
+    /// The return of a lift at the close of a long: takes `tao` from `from`, which stays
+    /// alive, and puts it and `alpha` back into the pool's reserves. The amounts are the ones
+    /// lifted, not the pool's ratio now, so the price may move.
+    pub fn lending_return_lift(
+        netuid: NetUid,
+        from: &T::AccountId,
+        tao: TaoBalance,
+        alpha: AlphaBalance,
+    ) -> DispatchResult {
+        let subnet_account =
+            Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
+        <T as Config>::Currency::transfer(from, &subnet_account, tao, Preservation::Preserve)?;
+        Self::increase_provided_tao_reserve(netuid, tao);
+        TotalStake::<T>::mutate(|total| *total = total.saturating_add(tao));
+        Self::lending_deposit_alpha(netuid, alpha);
+        Ok(())
+    }
+
+    /// Moves `alpha` from the outstanding alpha into the pool's reserve: the lifted alpha
+    /// going back, the collateral the pool keeps at a default, and collateral of an
+    /// interest sale the pool did not take as a trade. No TAO moves, so the price falls. It
+    /// cannot fail, and alpha issuance is unchanged.
+    pub fn lending_deposit_alpha(netuid: NetUid, alpha: AlphaBalance) {
+        if alpha.is_zero() {
+            return;
+        }
+        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_sub(alpha));
+        Self::increase_provided_alpha_reserve(netuid, alpha);
+    }
+
+    /// Charges `weight` to `meter` whether or not the meter has room for it: work that runs
+    /// whole in one block is charged in full. If the weight does not fit, the meter comes
+    /// out full, with all of the weight counted, so nothing else is taken from it in this
+    /// block and its total is the weight the block really used.
+    pub fn charge_in_full(meter: &mut WeightMeter, weight: Weight) {
+        if meter.can_consume(weight) {
+            meter.consume(weight);
+            return;
+        }
+        let consumed = meter.consumed().saturating_add(weight);
+        let limit = meter.limit();
+        let mut charged = WeightMeter::with_limit(Weight::from_parts(
+            limit.ref_time().max(consumed.ref_time()),
+            limit.proof_size().max(consumed.proof_size()),
+        ));
+        charged.consume(consumed);
+        *meter = charged;
+    }
+}
+
+/// Why lending stops a coldkey swap that is being carried out: the new coldkey holds an
+/// open lending position.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DestinationHoldsLendingPositions;
+
+/// The lending hooks of this pallet.
+pub trait LendingInterface<AccountId> {
+    /// Whether a coldkey swap from `old` to `new` may be admitted: `false` if `new` holds
+    /// any open lending position. A swap of a coldkey to itself moves nothing and is
+    /// admitted. Read-only. The swap refuses such a destination when it is requested with
+    /// its destination in clear, and again when it is carried out.
+    fn coldkey_swap_destination_ok(old: &AccountId, new: &AccountId) -> bool;
+    /// The weight of [`Self::coldkey_swap_destination_ok`].
+    fn coldkey_swap_admission_weight() -> Weight;
+    /// Moves every position of `old` to `new`, each with its interest schedule, its expiry
+    /// entry and its custody. The swap calls it inside its transaction. If `new` holds any
+    /// open position, it moves nothing and returns `Err`, and the caller stops and reverts
+    /// the whole swap. Otherwise it cannot fail. Returns the weight used, at most
+    /// [`Self::coldkey_swap_weight`].
+    fn on_coldkey_swap(
+        old: &AccountId,
+        new: &AccountId,
+    ) -> Result<Weight, DestinationHoldsLendingPositions>;
+    /// Upper bound of the weight of [`Self::coldkey_swap_destination_ok`] and
+    /// [`Self::on_coldkey_swap`] together.
+    fn coldkey_swap_weight() -> Weight;
+    /// Settles every lending position of a dissolved subnet. The cleanup calls it once,
+    /// when it has counted the subnet's alpha and before it pays any of the subnet's pot.
+    /// `counted_alpha` is that count: the alpha value of the subnet's stakers and of the
+    /// protocol, which the cleanup splits the pot over.
+    ///
+    /// The hook does all of it in this one call and leaves no state for a later block. It
+    /// charges no interest. What the shorts owe goes into the pot (`SubnetTAO`), and the
+    /// cleanup's own staker walk pays it with the rest of the pot, by its own rules. The
+    /// collateral of a long gets the share the same alpha would get as stake, of the pot
+    /// with the lifted TAO of the longs counted in it, less the long's debt. The hook pays
+    /// that to the holder and lowers `SubnetTAO` by what it paid out.
+    ///
+    /// Returns the weight it used: a line in the positions of the subnet. The caller
+    /// charges it in full ([`Pallet::charge_in_full`]). A subnet with no position costs a
+    /// few reads and writes.
+    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> Weight;
+    /// Whether an open long of `coldkey`, of either kind, took its collateral from the
+    /// stake on `hotkey`: the collateral goes back to that hotkey when the long ends. Such
+    /// a hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
+    /// on it, so that a coldkey swap counts it among the hotkeys it moves. Read-only.
+    fn uses_staking_hotkey(coldkey: &AccountId, hotkey: &AccountId) -> bool;
+}
+
+impl<AccountId> LendingInterface<AccountId> for () {
+    fn coldkey_swap_destination_ok(_old: &AccountId, _new: &AccountId) -> bool {
+        true
+    }
+
+    fn coldkey_swap_admission_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn on_coldkey_swap(
+        _old: &AccountId,
+        _new: &AccountId,
+    ) -> Result<Weight, DestinationHoldsLendingPositions> {
+        Ok(Weight::zero())
+    }
+
+    fn coldkey_swap_weight() -> Weight {
+        Weight::zero()
+    }
+
+    fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> Weight {
+        Weight::zero()
+    }
+
+    fn uses_staking_hotkey(_coldkey: &AccountId, _hotkey: &AccountId) -> bool {
+        false
+    }
+}

@@ -1,0 +1,487 @@
+//! The checks of an open read the pool of the start of the block (`pool`), so a trade
+//! earlier in the same block does not move them.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing
+)]
+
+use frame_support::{assert_noop, assert_ok, traits::Hooks};
+use sp_core::U256;
+use subtensor_runtime_common::{AlphaBalance, NetUid};
+
+use super::{mock::*, setup::*};
+use crate::{
+    BlockStartPools, Error, ShortParamsStore, WeightInfo,
+    math::{short_cover, value_floor},
+    pool::Pool,
+};
+
+fn open(
+    who: U256,
+    netuid: NetUid,
+    q: u64,
+    collateral: u64,
+) -> frame_support::dispatch::DispatchResult {
+    Lending::open_short(RuntimeOrigin::signed(who), netuid, q, collateral, 0)
+}
+
+/// The pool the block hook recorded for this block.
+fn start(netuid: NetUid) -> Pool {
+    Lending::block_start_pool(netuid).expect("the hook recorded the pool")
+}
+
+/// A buy of alpha with `tao` by a fresh coldkey, in the current block: the pool TAO and the
+/// spot price rise. Returns the buyer and its hotkey.
+fn pump(netuid: NetUid, index: u64, tao: u64) -> (U256, U256) {
+    let cold = stake_external(netuid, index, tao);
+    (cold, U256::from(30_000 + index))
+}
+
+/// The buyer of a [`pump`] sells all the alpha it bought, in the current block.
+fn unpump(netuid: NetUid, (cold, hot): (U256, U256)) {
+    let alpha = stake_on(cold, hot, netuid);
+    assert_ok!(SubtensorModule::remove_stake(
+        RuntimeOrigin::signed(cold),
+        hot,
+        netuid,
+        AlphaBalance::from(alpha)
+    ));
+}
+
+/// A sale of `alpha` of the stake of `who` on the hotkey of the tests' longs, in the
+/// current block: the pool TAO and the spot price fall.
+fn dump(netuid: NetUid, who: U256, alpha: u64) {
+    assert_ok!(SubtensorModule::remove_stake(
+        RuntimeOrigin::signed(who),
+        long_hotkey(),
+        netuid,
+        AlphaBalance::from(alpha)
+    ));
+}
+
+#[test]
+fn the_hook_records_the_pool_of_every_live_subnet_at_the_start_of_the_block() {
+    new_test_ext().execute_with(|| {
+        let first = lending_subnet();
+        let second = another_subnet(1);
+        set_spot(second, 0.25);
+        step_lending(1);
+        let now = System::block_number();
+        for netuid in [first, second] {
+            let recorded = BlockStartPools::<Test>::get(netuid).unwrap();
+            assert_eq!(recorded.at, now);
+            assert_eq!(recorded.tao, pool_tao(netuid));
+            assert_eq!(recorded.alpha, pool_alpha(netuid));
+            assert_eq!(recorded.spot, spot(netuid));
+            assert_eq!(
+                start(netuid),
+                Pool {
+                    tao: pool_tao(netuid),
+                    alpha: pool_alpha(netuid),
+                    spot: spot(netuid),
+                }
+            );
+        }
+        // The root subnet has no pool and no record.
+        assert!(!BlockStartPools::<Test>::contains_key(NetUid::ROOT));
+        assert_eq!(BlockStartPools::<Test>::iter().count(), 2);
+
+        // A trade in the block moves the live pool and not the record.
+        let before = start(first);
+        pump(first, 1, 5_000 * RAO);
+        assert!(pool_tao(first) > before.tao && spot(first) > before.spot);
+        assert_eq!(start(first), before);
+        // The next block begins with the pool the trade left.
+        step_lending(1);
+        assert_eq!(start(first).tao, pool_tao(first));
+        assert_eq!(start(first).spot, spot(first));
+        assert!(start(first).tao > before.tao);
+
+        // A record of an earlier block is not read.
+        System::set_block_number(System::block_number() + 1);
+        assert_eq!(Lending::block_start_pool(first), None);
+
+        // The settlement of a dissolved subnet drops its record, and a subnet being
+        // dissolved gets no new one.
+        Lending::on_initialize(System::block_number());
+        flag(second);
+        step_lending(1);
+        assert_eq!(
+            BlockStartPools::<Test>::get(second).unwrap().at + 1,
+            System::block_number()
+        );
+        dissolve_rest(second);
+        assert!(!BlockStartPools::<Test>::contains_key(second));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_record() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        BlockStartPools::<Test>::remove(netuid);
+        // The idle hook, and the reads that find the schedule empty.
+        let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::schedule_reads_weight(3));
+
+        // Every switch is off: the hook reads the three switches and records nothing.
+        System::set_block_number(2);
+        assert_eq!(
+            Lending::on_initialize(2),
+            idle.saturating_add(Lending::block_start_weight(0))
+        );
+        assert_eq!(
+            Lending::block_start_weight(0),
+            <Test as frame_system::Config>::DbWeight::get().reads(3)
+        );
+        assert_eq!(BlockStartPools::<Test>::iter().count(), 0);
+
+        // Root turns shorting on in block 2. The block began with no record, so no short
+        // opens in it: the open is refused as if shorting were still off.
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert_noop!(
+            open(alice(), netuid, Q, COLLATERAL),
+            Error::<Test>::ShortingDisabled
+        );
+        // A quote is not a check: it reads the pool as it is.
+        assert_ok!(Lending::quote_open_short(netuid, Q));
+
+        // The next block has a record, and the same open goes through.
+        System::set_block_number(3);
+        assert_eq!(
+            Lending::on_initialize(3),
+            idle.saturating_add(Lending::block_start_weight(1))
+        );
+        assert_ok!(open(alice(), netuid, Q, COLLATERAL));
+
+        // Any one switch keeps the record going.
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        step_lending(1);
+        assert_eq!(
+            BlockStartPools::<Test>::get(netuid).unwrap().at,
+            System::block_number()
+        );
+        assert_invariants();
+    });
+}
+
+// The attack: buy alpha, open a short on the pumped pool in the same block, and sell the
+// alpha back. The pump raises the live pool TAO, which would raise the room under the
+// open-interest cap, and it raises the live spot price, which would let a short below the
+// minimum size open. The checks read the pool of the start of the block: the pump moves
+// none of them.
+#[test]
+fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        step_lending(1);
+        let calm = start(netuid);
+        let cover_bps = ShortParamsStore::<Test>::get().cover_bps;
+
+        // The largest short the cap admits on the calm pool, by the quote, and the
+        // smallest short the minimum size admits.
+        let largest = |netuid: NetUid| {
+            let (mut low, mut high) = (Q, 8_000 * RAO);
+            while high - low > 1 {
+                let mid = low + (high - low) / 2;
+                if Lending::quote_open_short(netuid, mid).is_ok() {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            low
+        };
+        let calm_largest = largest(netuid);
+        let calm_room = Lending::market_view(netuid).unwrap().cap_room;
+        let min_notional = crate::LendingParamsStore::<Test>::get().min_notional;
+        // One rao of notional under the minimum size at the calm price.
+        let too_small = (0..)
+            .map(|step| 100 * RAO - step * 1_000)
+            .find(|q| value_floor(*q, calm.spot) < min_notional)
+            .unwrap();
+        assert_noop!(
+            open(alice(), netuid, too_small, COLLATERAL),
+            Error::<Test>::BelowMinNotional
+        );
+        assert_noop!(
+            open(alice(), netuid, calm_largest + 1, 10_000 * RAO),
+            Error::<Test>::ShortInterestCapExceeded
+        );
+
+        // The pump, in the same block: 10,000 TAO into a pool of 50,000.
+        let pumper = pump(netuid, 1, 10_000 * RAO);
+        assert!(pool_tao(netuid) > calm.tao + 9_000 * RAO);
+        assert!(spot(netuid).to_num::<f64>() > calm.spot.to_num::<f64>() * 1.3);
+        assert_eq!(start(netuid), calm);
+
+        // The live pool would let both through: its quote says so.
+        let pumped = Lending::quote_open_short(netuid, too_small).unwrap();
+        assert!(pumped.notional >= min_notional);
+        // The largest short the cap admits on the pumped pool: its proceeds are above the
+        // room the calm pool has.
+        let stretched = largest(netuid);
+        let stretched_quote = Lending::quote_open_short(netuid, stretched).unwrap();
+        assert!(stretched_quote.proceeds > calm_room + 50 * RAO);
+
+        // The open does not: its minimum size and its cap are those of the calm pool.
+        assert_noop!(
+            open(alice(), netuid, too_small, COLLATERAL),
+            Error::<Test>::BelowMinNotional
+        );
+        assert_noop!(
+            open(alice(), netuid, stretched, 10_000 * RAO),
+            Error::<Test>::ShortInterestCapExceeded
+        );
+
+        // A short that does open in the pumped block is held to the calm price: its size
+        // is `q * spot` at the start of the block, and its cover is on that size or on its
+        // proceeds, whichever is larger. The pumped sale pays more than the calm size.
+        assert_ok!(open(alice(), netuid, Q, 10_000 * RAO));
+        let pos = position(alice(), netuid).unwrap();
+        let notional = value_floor(Q, calm.spot);
+        assert!(pos.proceeds > notional);
+        let cover = short_cover(Q, pos.proceeds, calm.spot, cover_bps).unwrap();
+        assert_eq!(
+            cover,
+            (u128::from(pos.proceeds) * u128::from(cover_bps)).div_ceil(10_000) as u64
+        );
+        // The cap counted it on the calm pool TAO less its own proceeds.
+        assert!(crate::math::within_share(
+            u128::from(books(netuid).2),
+            calm.tao - pos.proceeds,
+            100
+        ));
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            u64::MAX
+        ));
+
+        // The pumper sells the alpha back in the same block: the pump was never the pool
+        // of a block's start.
+        unpump(netuid, pumper);
+        assert_eq!(start(netuid), calm);
+        step_lending(1);
+        assert_eq!(start(netuid).tao, pool_tao(netuid));
+        assert!(start(netuid).tao < calm.tao + 100 * RAO);
+        assert_invariants();
+    });
+}
+
+// A pump that is left in the pool is the pool of the next block: the checks follow the
+// pool from block to block, and only a trade of the same block is left out.
+#[test]
+fn a_pump_counts_from_the_next_block() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        step_lending(1);
+        let calm = start(netuid);
+        pump(netuid, 1, 10_000 * RAO);
+        let quote = Lending::quote_open_short(netuid, Q).unwrap();
+        step_lending(1);
+        assert_eq!(start(netuid).tao, pool_tao(netuid));
+        assert!(start(netuid).spot > calm.spot);
+        // The quote of the block before is the open of this block.
+        assert_noop!(
+            open(alice(), netuid, Q, quote.min_collateral - 1),
+            Error::<Test>::CoverageNotMet
+        );
+        assert_ok!(open(alice(), netuid, Q, quote.min_collateral));
+        let pos = position(alice(), netuid).unwrap();
+        assert_eq!(pos.proceeds, quote.proceeds);
+        assert_invariants();
+    });
+}
+
+// The other direction: a sale of alpha in the same block lowers the live spot price, so
+// the live pool would ask a short for less cover. The cover is on the price of the start
+// of the block: the dump does not lower it.
+#[test]
+fn a_same_block_dump_does_not_lower_the_cover_of_a_short() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        step_lending(1);
+        let calm = start(netuid);
+        let cover_bps = ShortParamsStore::<Test>::get().cover_bps;
+        let calm_quote = Lending::quote_open_short(netuid, Q).unwrap();
+
+        dump(netuid, bob(), 50_000 * RAO);
+        assert!(spot(netuid).to_num::<f64>() < calm.spot.to_num::<f64>() * 0.9);
+        assert!(pool_tao(netuid) < calm.tao);
+        assert_eq!(start(netuid), calm);
+
+        // The live pool asks for less collateral.
+        let dumped = Lending::quote_open_short(netuid, Q).unwrap();
+        assert!(dumped.min_collateral < calm_quote.min_collateral);
+        assert_noop!(
+            open(alice(), netuid, Q, dumped.min_collateral),
+            Error::<Test>::CoverageNotMet
+        );
+        // The open needs the cover of the calm price, on the proceeds the dumped sale
+        // really pays.
+        let cover = short_cover(Q, dumped.proceeds, calm.spot, cover_bps).unwrap();
+        assert_eq!(
+            cover,
+            (u128::from(value_floor(Q, calm.spot)) * u128::from(cover_bps)).div_ceil(10_000) as u64
+        );
+        assert_noop!(
+            open(alice(), netuid, Q, cover - dumped.proceeds - 1),
+            Error::<Test>::CoverageNotMet
+        );
+        assert_ok!(open(alice(), netuid, Q, cover - dumped.proceeds));
+        assert_eq!(position(alice(), netuid).unwrap().proceeds, dumped.proceeds);
+        assert_invariants();
+    });
+}
+
+// The attack on a long: buy alpha, open a long on the pumped pool in the same block, and
+// sell the alpha back. The pump raises the live pool TAO: the lift is a smaller share of a
+// larger pool, so the live pool has more room under the lift cap and asks for less cover.
+// The open must pass on the pool of the start of the block too, so the pump stretches
+// neither. Both kinds of long run the same checks.
+#[test]
+fn a_same_block_pump_does_not_stretch_the_cap_or_the_cover_of_a_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        step_lending(1);
+        let calm = start(netuid);
+        let lift = 400 * RAO;
+        let calm_room = Lending::market_view(netuid).unwrap().long_cap_room;
+        let calm_least = least_collateral_for(netuid, lift);
+
+        let pumper = pump(netuid, 1, 10_000 * RAO);
+        assert_eq!(start(netuid), calm);
+        // The live pool: more room and less cover.
+        let pumped_room = Lending::market_view(netuid).unwrap().long_cap_room;
+        let pumped_least = least_collateral_for(netuid, lift);
+        assert!(pumped_room > calm_room + 50 * RAO);
+        assert!(pumped_least < calm_least / 10 * 9);
+
+        for open in [open_long, open_buy_long] {
+            // A lift the pumped pool has room for, and the calm pool has not.
+            assert_noop!(
+                open(alice(), netuid, pumped_room, START_STAKE),
+                Error::<Test>::LongInterestCapExceeded
+            );
+            // The collateral the pumped pool asks for, and one rao under what the calm
+            // pool asks for.
+            assert_noop!(
+                open(alice(), netuid, lift, pumped_least),
+                Error::<Test>::CoverageNotMet
+            );
+            assert_noop!(
+                open(alice(), netuid, lift, calm_least - 1),
+                Error::<Test>::CoverageNotMet
+            );
+        }
+        // The cover of the calm pool opens the long. The lift itself is taken from the
+        // live pool, in its own ratio, so the price does not move.
+        let (live_tao, live_alpha) = (pool_tao(netuid), pool_alpha(netuid));
+        let price = spot(netuid);
+        assert_ok!(open_long(alice(), netuid, lift, calm_least));
+        let pos = long(alice(), netuid).unwrap();
+        assert_eq!(
+            u128::from(pos.lifted_alpha),
+            u128::from(lift) * u128::from(live_alpha) / u128::from(live_tao)
+        );
+        let moved = (spot(netuid).to_num::<f64>() / price.to_num::<f64>() - 1.0).abs();
+        assert!(moved < 1e-9, "the lift moved the price by {moved}");
+        assert_ok!(open_buy_long(bob(), netuid, 50 * RAO, calm_least));
+
+        unpump(netuid, pumper);
+        assert_invariants();
+    });
+}
+
+// The other direction: a sale of alpha in the same block makes the live pool smaller, so
+// the lift is a larger share of it. The pool of the start of the block has more room and
+// asks for less cover than the live pool. The open must pass on the live pool too.
+#[test]
+fn a_same_block_dump_does_not_loosen_the_cap_or_the_cover_of_a_long() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        step_lending(1);
+        let calm = start(netuid);
+        let lift = 300 * RAO;
+        let calm_room = Lending::market_view(netuid).unwrap().long_cap_room;
+        let calm_least = least_collateral_for(netuid, lift);
+
+        dump(netuid, bob(), 80_000 * RAO);
+        assert_eq!(start(netuid), calm);
+        let dumped_room = Lending::market_view(netuid).unwrap().long_cap_room;
+        let dumped_least = least_collateral_for(netuid, lift);
+        assert!(dumped_room < calm_room - 50 * RAO);
+        assert!(dumped_least > calm_least / 10 * 11);
+
+        for open in [open_long, open_buy_long] {
+            assert_noop!(
+                open(alice(), netuid, calm_room, START_STAKE),
+                Error::<Test>::LongInterestCapExceeded
+            );
+            assert_noop!(
+                open(alice(), netuid, lift, calm_least),
+                Error::<Test>::CoverageNotMet
+            );
+            assert_noop!(
+                open(alice(), netuid, lift, dumped_least - 1),
+                Error::<Test>::CoverageNotMet
+            );
+        }
+        assert_ok!(open_long(alice(), netuid, lift, dumped_least));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn no_long_opens_in_the_block_that_turns_the_first_switch_on() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        assert_ok!(Lending::set_is_shorting_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        give_stake(alice(), long_hotkey(), netuid, START_STAKE);
+        BlockStartPools::<Test>::remove(netuid);
+        step_lending(1);
+        assert_eq!(BlockStartPools::<Test>::iter().count(), 0);
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        assert_ok!(Lending::set_is_buy_longing_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert_noop!(
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::LongingDisabled
+        );
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::BuyLongingDisabled
+        );
+        // The quotes read the pool as it is.
+        assert_ok!(Lending::quote_open_long(netuid, LIFT, LONG_COLLATERAL));
+        assert_ok!(Lending::quote_open_buy_long(netuid, LIFT, LONG_COLLATERAL));
+        step_lending(1);
+        assert_ok!(open_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert_invariants();
+    });
+}

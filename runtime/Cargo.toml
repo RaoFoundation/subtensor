@@ -33,6 +33,8 @@ pallet-balances = { workspace = true }
 pallet-subtensor = { workspace = true }
 pallet-subtensor-swap = { workspace = true }
 pallet-subtensor-swap-runtime-api = { workspace = true }
+pallet-lending.workspace = true
+pallet-lending-runtime-api.workspace = true
 substrate-fixed = { workspace = true }
 subtensor-swap-interface = { workspace = true }
 subtensor-transaction-fee = { workspace = true }
@@ -288,6 +290,8 @@ std = [
 	"substrate-fixed/std",
 	"pallet-subtensor-swap/std",
 	"pallet-subtensor-swap-runtime-api/std",
+	"pallet-lending/std",
+	"pallet-lending-runtime-api/std",
 	"subtensor-swap-interface/std",
 	"pallet-contracts/std",
 	"subtensor-chain-extensions/std",
@@ -317,6 +321,7 @@ runtime-benchmarks = [
 	"pallet-scheduler/runtime-benchmarks",
 	"pallet-sudo/runtime-benchmarks",
 	"pallet-crowdloan/runtime-benchmarks",
+	"pallet-lending/runtime-benchmarks",
 	"runtime-common/runtime-benchmarks",
 	"pallet-babe/runtime-benchmarks",
 	"pallet-staking/runtime-benchmarks",
@@ -371,6 +376,7 @@ try-runtime = [
 	"pallet-admin-utils/try-runtime",
 	"pallet-commitments/try-runtime",
 	"pallet-crowdloan/try-runtime",
+	"pallet-lending/try-runtime",
 	"pallet-babe/try-runtime",
 	"pallet-session/try-runtime",
 	"pallet-staking/try-runtime",
