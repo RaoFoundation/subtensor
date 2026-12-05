@@ -55,6 +55,11 @@ zeroize = "1"
 
 # Local RISC Zero migration proving. The guest remains an independent RISC-V
 # build; these host-only dependencies never enter the portable core.
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["client", "prove"], optional = true }
+risc0-binfmt = { version = "3.0.6", optional = true }
+risc0-zkos-v1compat = { version = "2.2.3", optional = true }
+borsh = { version = "1.5", optional = true }
+pq-statement = { path = "../../tools/pq-migration-prover/statement", optional = true }
 
 # timelock (absorbed from bittensor-drand). tle and w3f-bls inherit the
 # workspace pins (the ideal-lab5 rev and the vendored no-std fork in
@@ -133,11 +138,11 @@ host = [
     "subtensor-hashed/std",
 ]
 ledger = ["dep:ledger-apdu", "dep:hidapi"]
+pq-prover = ["host", "dep:risc0-zkvm", "dep:risc0-binfmt", "dep:risc0-zkos-v1compat", "dep:borsh", "dep:pq-statement", "risc0-zkvm/std", "borsh/std"]
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 bs58 = "0.5.1"
-pallet-pq-keys = { workspace = true, features = ["std", "derive", "risc0-verifier"] }
 subtensor-runtime-common = { workspace = true, features = ["std"] }

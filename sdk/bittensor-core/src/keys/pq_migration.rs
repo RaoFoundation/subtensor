@@ -260,13 +260,7 @@ mod tests {
         ));
         let encoded = codec::Encode::encode(&signed);
         assert_eq!(encoded.len(), 32 + PQ_SIGNATURE_LEN);
-        assert!(pallet_pq_keys::verify_pq_signature(
-            pallet_pq_keys::PqScheme::MlDsa65,
-            signer.public_key(),
-            &signed.sig,
-            &payload,
-        ));
-        let reference = pallet_pq_keys::sign_ml_dsa_65(
+        let reference = mldsa::sign_message(
             &derive_pq_seed(&[1; 32]),
             &payload,
             PQ_TRANSACTION_CONTEXT,

@@ -453,6 +453,28 @@ fn risc0_verifies_real_receipt_and_rejects_tampered_journal() {
     ));
 }
 
+#[cfg(all(feature = "risc0-verifier", feature = "std"))]
+#[test]
+fn risc0_verifies_fresh_core_receipt_and_rejects_wrong_genesis() {
+    let Ok(receipt_path) = std::env::var("PQ_RECEIPT_PATH") else {
+        return;
+    };
+    let journal_path = std::env::var("PQ_JOURNAL_PATH").expect("fresh journal path");
+    let receipt = std::fs::read(receipt_path).expect("fresh host receipt");
+    eprintln!("fresh_receipt_bytes={}", receipt.len());
+    let journal: [u8; MIGRATION_PROOF_JOURNAL_LEN] = std::fs::read(journal_path)
+        .expect("fresh host journal")
+        .try_into()
+        .expect("98-byte journal");
+    assert!(Risc0Verifier::verify(&journal, &receipt));
+    let mut tampered = journal;
+    tampered[0] ^= 1;
+    assert!(!Risc0Verifier::verify(&tampered, &receipt));
+    let mut wrong_genesis = journal;
+    wrong_genesis[66] ^= 1;
+    assert!(!Risc0Verifier::verify(&wrong_genesis, &receipt));
+}
+
 #[test]
 fn legacy_signature_indices_stay_unchanged() {
     assert_eq!(

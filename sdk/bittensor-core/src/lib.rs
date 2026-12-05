@@ -19,6 +19,8 @@ pub mod keys;
 pub mod mlkem;
 #[cfg(feature = "host")]
 pub mod pow;
+#[cfg(feature = "pq-prover")]
+pub mod pq_prover;
 pub mod runtime;
 pub mod signers;
 pub mod timelock;

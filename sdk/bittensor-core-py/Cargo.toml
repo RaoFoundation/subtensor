@@ -23,6 +23,7 @@ default = ["ledger"]
 # build uses hidapi's pure-Rust hidraw backend (no libudev, no C), so it is
 # manylinux-safe. Disable to build a wheel without HID support entirely.
 ledger = ["bittensor-core/ledger"]
+pq-prover = ["bittensor-core/pq-prover"]
 
 [lints]
 workspace = true

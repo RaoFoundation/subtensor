@@ -862,11 +862,10 @@ pub(crate) mod hashed_tests {
         let (encoded, _) = runtime
             .encode_pq_migration_extrinsic(&call, &signed, &params)
             .unwrap();
-        assert!(pallet_pq_keys::verify_pq_signature(
-            pallet_pq_keys::PqScheme::MlDsa65,
+        assert!(crate::keys::verify_pq_transaction(
             key.public_key(),
-            &signed.sig,
             &payload,
+            &signed.sig,
         ));
         let mut body = Cursor::new(&encoded);
         let _ = compact_u128(&mut body).unwrap();
