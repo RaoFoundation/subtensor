@@ -158,7 +158,7 @@ One exception: an **overdue** short (section 9) is at the cap, `rate = cap`, wha
 * **The windows.** The chain's blocks are cut into windows of `charge_interval_blocks`, the same for every position: window `n` is the blocks `n × interval` to `(n + 1) × interval − 1`. A short is charged once in each window after the one it was opened in. After a charge, its next charge is in the next window. There is no grid of each position any more.
 * **The block of a charge is random and is decided at that block.** At each block of the window, a short that has not been charged in the window is charged with probability one over the blocks the window has left, this block included. So it is charged exactly once in the window, every block of the window is equally likely, and it has been charged by the last block. The coin of a block reads the hash of the parent block, mixed with the id of the position and the window. Nothing about the block is stored, and nothing on chain can compute it before that block. Section "The schedule" below has the rule in full.
 * **The amount is everything owed since the charge before**, whatever the number of blocks between the two. Two charges of a short are between 1 and `2 × interval − 1` blocks apart, and `interval` blocks apart on average.
-* The charges of a block run in `on_initialize` with a bounded per-block budget (`max_charges_per_block`). A charge the budget did not reach runs first in the next block.
+* The charges of a block run in `on_initialize` with a bounded per-block budget (`max_charges_per_block`). A short the budget did not reach is not charged in that block. It stays in its window, and the coin of every later block applies to it as before (FILL-IN 31).
 * A charge that runs late is one charge, for all the blocks since the charge before. The next one is in the window after the block it ran in.
 * A close and an end by the chain also settle accrued interest. A deregistration settlement charges no interest (section 10).
 
@@ -177,7 +177,7 @@ One exception: an **overdue** short (section 9) is at the cap, `rate = cap`, wha
   * The author of the previous block sees its hash first and could grind it. That is not an issue.
   * A holder cannot know the exact block of its end, or of a charge.
   * Random firing can put several charges in one block. It evens out statistically and is better overall.
-* **What the rule does not hide** (FILL-INs 30 and 31). A position that a per-block budget made wait fires first in the next block: that block is known one block ahead. A window that has ended with positions left in it, because root cut a duration or the hook did not run, is taken oldest first within the budget: those blocks can be computed. Neither happens in normal running at the launch budgets.
+* **What the rule does not hide** (FILL-INs 30 and 31). A window that has ended with positions left in it is taken oldest first within the budget: the blocks of those positions can be computed. That happens when root cuts a duration, when the hook did not run, or when more positions than the budget were still waiting at the last block of their window. None of these happens in normal running at the launch budgets.
 
 **How accrual is computed.** No short is visited per block.
 
@@ -248,7 +248,7 @@ The maximum duration of a short is `max_short_duration_blocks`. The default is *
 * The ends of a block run in `on_initialize` as **one queue across shorts and longs** (update 21, as it stands with update 34): the positions whose end fires at the block, the oldest set of 600 opening blocks first, and of one set the shorts first. Neither side goes first.
   * Each side has its own duration. A position whose window has not started never holds up a position of the other side.
   * An overdue short has no end to come: its charges carry the retries.
-* There is a bounded per-block budget (`max_expiries_per_block`), shared by both sides. An end the budget did not reach runs first in the next block. A sudo cut that ends the windows of thousands of shorts is processed over many blocks and never overruns block weight. A close that fails counts as one end of the budget. A retry is part of a charge: the charge and its retry count as one charge of the charge budget.
+* There is a bounded per-block budget (`max_expiries_per_block`), shared by both sides. A position the budget did not reach is not ended in that block and stays under the rule (FILL-IN 31). A sudo cut that ends the windows of thousands of shorts is processed over many blocks and never overruns block weight. A close that fails counts as one end of the budget. A retry is part of a charge: the charge and its retry count as one charge of the charge budget.
 * Shorts on a subnet being dissolved are skipped. The dissolution settles them.
 
 Events:
@@ -366,8 +366,7 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 * `SyntheticOutstanding[netuid]`, `ResidualAlpha[netuid]`, `ShortProceedsTotal[netuid]`;
 * `DebtIndexes[netuid]`, the debt index that interest accrues on (section 7);
 * `BlockStartPools[netuid]`, the pool TAO, the pool alpha and the spot price at the start of a block, with that block's number (section 2). It is written every block while a switch is on, and removed at the subnet's dissolution settlement;
-* `Schedule`: the charge of every open position, in the window of its next charge, and its end, in the set of its opening block, each at the place of its ticket (section 7, "The schedule"). An overdue short has no end to come;
-* `Carried`: the part of an arc that the per-block budget did not reach (FILL-IN 31).
+* `Schedule`: the charge of every open position, in the window of its next charge, and its end, in the set of its opening block, each at the place of its ticket (section 7, "The schedule"). An overdue short has no end to come.
 
 No storage records a deregistration settlement: it is whole in one call.
 

@@ -1042,12 +1042,12 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         // The idle hook, and the record of the one subnet's pool at the start of the block.
         let idle =
             <() as WeightInfo>::on_initialize_idle().saturating_add(Lending::block_start_weight(1));
-        // The walks of the schedule read a few keys in every block: at least the carried
-        // arc and the first window of each of the three lanes, and never more than the
+        // The walks of the schedule read a few keys in every block: at least the
+        // first window of each of the three lanes, and never more than the
         // budgets allow.
         let walks = |weight: frame_support::weights::Weight,
                      work: frame_support::weights::Weight| {
-            let least = work.saturating_add(Lending::schedule_reads_weight(6));
+            let least = work.saturating_add(Lending::schedule_reads_weight(3));
             let most =
                 work.saturating_add(Lending::schedule_reads_weight(Lending::max_schedule_reads()));
             assert!(weight.all_gte(least), "{weight:?} below {least:?}");
@@ -1056,7 +1056,7 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         // No position: the idle hook, and the reads that find the schedule empty.
         assert_eq!(
             Lending::on_initialize(2),
-            idle.saturating_add(Lending::schedule_reads_weight(6))
+            idle.saturating_add(Lending::schedule_reads_weight(3))
         );
         // The test stays in block 1, where the shorts below open.
         begin_block_on(netuid);
@@ -1106,7 +1106,7 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
         assert_eq!(
             Lending::on_initialize(last + 1),
-            idle.saturating_add(Lending::schedule_reads_weight(6))
+            idle.saturating_add(Lending::schedule_reads_weight(3))
         );
         walks(
             weight,

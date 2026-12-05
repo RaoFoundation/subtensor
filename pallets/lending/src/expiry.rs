@@ -29,8 +29,8 @@
 //! An end defaults a long (`longs`): its accrued interest is charged first, and the chain
 //! does not take the lifted TAO from the holder.
 //!
-//! At most `max_expiries_per_block` ends run per block, of both sides together; the rest
-//! fire first in the next block. A position of a subnet being dissolved is skipped: its
+//! At most `max_expiries_per_block` ends run per block, of both sides together; a position
+//! the budget did not reach stays under the rule. A position of a subnet being dissolved is skipped: its
 //! entry is dropped and the dissolution settles it.
 
 use alloc::vec::Vec;
@@ -92,8 +92,9 @@ impl<T: Config> Pallet<T> {
 
     /// Ends the positions whose end fires at `now`, shorts and longs as one queue, oldest
     /// set of opening blocks first and of one set the shorts first, and returns what it
-    /// took: at most `max_expiries_per_block`. The positions of an arc that the budget
-    /// did not reach fire first in the next block. Nothing here can fail.
+    /// took: at most `max_expiries_per_block`. A position on an arc that the budget did
+    /// not reach is not ended in this block and stays under the rule. Nothing here can
+    /// fail.
     pub(crate) fn expire_due(now: BlockNumberFor<T>) -> Expired {
         let budget = Self::work_budgets().max_expiries_per_block;
         let most = usize::try_from(budget).unwrap_or(usize::MAX);
@@ -103,8 +104,8 @@ impl<T: Config> Pallet<T> {
             reads: shorts.reads.saturating_add(longs.reads),
             ..Default::default()
         };
-        // One queue. Each lane is in the order of its sets, so the stable sort keeps the
-        // order of each lane, and what is taken of a lane is its start.
+        // One queue. Each lane is in the order of its sets, and the stable sort keeps the
+        // order of each lane. A position the budget does not reach stays where it is.
         let mut queue: Vec<(Lane, FiredEntry<T::AccountId>)> = shorts
             .entries
             .into_iter()
@@ -117,23 +118,6 @@ impl<T: Config> Pallet<T> {
             )
             .collect();
         queue.sort_by_key(|(_, entry)| entry.window);
-        // The first position of each lane that the budget did not reach: the rest of its
-        // arc fires first in the next block.
-        let first_left = |lane: Lane| {
-            queue
-                .iter()
-                .skip(most)
-                .find(|(of, _)| *of == lane)
-                .map(|(_, entry)| entry.rest)
-        };
-        Self::carry(
-            Lane::ShortEnd,
-            first_left(Lane::ShortEnd).unwrap_or(shorts.cut),
-        );
-        Self::carry(
-            Lane::LongEnd,
-            first_left(Lane::LongEnd).unwrap_or(longs.cut),
-        );
         queue.truncate(most);
         if queue.is_empty() {
             return expired;

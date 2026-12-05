@@ -42,10 +42,12 @@
 //!   duration moves the windows of open positions, as it moved their expiry before.
 //!
 //! Budgets. A block runs at most `max_charges_per_block` charges and
-//! `max_expiries_per_block` ends. The positions of an arc that the budget did not reach
-//! fire first in the next block ([`CarriedArc`]). A window that has ended with positions
-//! left in it, because of the budget or because root changed a parameter, is taken whole,
-//! oldest first.
+//! `max_expiries_per_block` ends. A position on an arc that the budget did not reach does
+//! not fire in that block. It stays in its window, and the coin of every later block
+//! applies to it as before: it is not put first in the next block, because a position
+//! that is known to fire in the next block is a position someone can trade against. A
+//! window that has ended with positions left in it, because of the budget at its last
+//! block or because root changed a parameter, is taken whole, oldest first.
 
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
@@ -54,10 +56,9 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use scale_info::TypeInfo;
 use sp_core::hashing::blake2_256;
 use sp_runtime::SaturatedConversion;
-use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::NetUid;
 
-use crate::{Carried, Config, LendingParamsStore, Pallet, Schedule, types::Side};
+use crate::{Config, LendingParamsStore, Pallet, Schedule, types::Side};
 
 /// The length of the window in which the chain ends a position that has reached its
 /// maximum duration, in blocks: one day.
@@ -118,30 +119,6 @@ impl Lane {
             Side::Long | Side::BuyLong => Self::LongEnd,
         }
     }
-}
-
-/// The part of an arc that a block's budget did not reach: the positions on it fire first
-/// in the next block.
-#[freeze_struct("8a02c154f7f18de6")]
-#[derive(
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Debug,
-    Encode,
-    Decode,
-    DecodeWithMemTracking,
-    MaxEncodedLen,
-    TypeInfo,
-)]
-pub struct CarriedArc {
-    /// The window of the arc.
-    pub window: BlockKey,
-    /// The first place of the part that is left.
-    pub from: u64,
-    /// Its length, in places.
-    pub places: u64,
 }
 
 /// Where a window stands at a block.
@@ -228,8 +205,6 @@ pub struct FiredEntry<AccountId> {
     pub side: Side,
     pub netuid: NetUid,
     pub who: AccountId,
-    /// The part of its arc from its own place on, if the budget stops before it.
-    pub rest: Option<CarriedArc>,
 }
 
 /// The positions of one lane that fire at a block, in the order the hook takes them.
@@ -237,8 +212,6 @@ pub struct FiredEntry<AccountId> {
 pub struct Fired<AccountId> {
     /// At most the budget.
     pub entries: Vec<FiredEntry<AccountId>>,
-    /// The part of an arc that the budget did not reach.
-    pub cut: Option<CarriedArc>,
     /// `Schedule` keys read.
     pub reads: u32,
 }
@@ -441,7 +414,7 @@ impl<T: Config> Pallet<T> {
 
     /// Reads the entries of one window on the arc of `places` places from `from`, in the
     /// order of the arc, into `fired`, up to `most` entries in all. Returns `false` if it
-    /// stopped for the budget: `fired.cut` is then the part of the arc that is left.
+    /// stopped for the budget.
     fn read_arc(
         lane: Lane,
         window: u64,
@@ -470,13 +443,7 @@ impl<T: Config> Pallet<T> {
                     // The end of the arc.
                     return true;
                 }
-                let rest = places.map(|places| CarriedArc {
-                    window: window.to_be_bytes(),
-                    from: place,
-                    places: places.saturating_sub(place.wrapping_sub(from)),
-                });
                 if fired.entries.len() >= most {
-                    fired.cut = rest;
                     return false;
                 }
                 fired.reads = fired.reads.saturating_add(1);
@@ -486,7 +453,6 @@ impl<T: Config> Pallet<T> {
                     side,
                     netuid,
                     who,
-                    rest,
                 });
             }
         }
@@ -497,22 +463,19 @@ impl<T: Config> Pallet<T> {
     /// takes them: the windows oldest first; in a window, the arc from its start.
     ///
     /// * A window that has ended is taken whole.
-    /// * A window in play gives the positions on this block's arc of it. If the block
-    ///   before left a part of an arc of the window, that part is read and the window gets
-    ///   no new arc in this block.
-    /// * The walk stops at the first window that has not started: no later one has.
+    /// * A window in play gives the positions on this block's arc of it.
+    /// * The walk stops at the first window that has not started: no later one has, and
+    ///   at the budget.
     ///
-    /// It removes nothing. The caller takes the entries, or some of them, and keeps the
-    /// part of an arc it did not reach ([`Self::carry`]).
+    /// It removes nothing. The caller takes the entries, or some of them
+    /// ([`Self::take_fired`]); the others stay where they are.
     pub(crate) fn fired(lane: Lane, now: BlockNumberFor<T>, most: u32) -> Fired<T::AccountId> {
         let now: u64 = now.saturated_into();
         let most = usize::try_from(most).unwrap_or(usize::MAX);
         let mut fired = Fired {
             entries: Vec::new(),
-            cut: None,
-            reads: 1,
+            reads: 0,
         };
-        let carried = Carried::<T>::get(lane);
         let interval = LendingParamsStore::<T>::get().charge_interval_blocks;
         let mut from = 0u64;
         for _ in 0..MAX_WINDOWS_PER_BLOCK {
@@ -523,26 +486,14 @@ impl<T: Config> Pallet<T> {
             let whole = match Self::stage(lane, window, now, interval) {
                 Stage::NotYet => break,
                 Stage::Ended => Self::read_arc(lane, window, 0, None, most, &mut fired),
-                Stage::Left(blocks_left) => {
-                    match carried.filter(|arc| arc.window == window.to_be_bytes()) {
-                        Some(arc) => Self::read_arc(
-                            lane,
-                            window,
-                            arc.from,
-                            Some(arc.places),
-                            most,
-                            &mut fired,
-                        ),
-                        None => Self::read_arc(
-                            lane,
-                            window,
-                            Self::draw_of_block(),
-                            arc(blocks_left),
-                            most,
-                            &mut fired,
-                        ),
-                    }
-                }
+                Stage::Left(blocks_left) => Self::read_arc(
+                    lane,
+                    window,
+                    Self::draw_of_block(),
+                    arc(blocks_left),
+                    most,
+                    &mut fired,
+                ),
             };
             if !whole {
                 break;
@@ -553,14 +504,6 @@ impl<T: Config> Pallet<T> {
             from = next;
         }
         fired
-    }
-
-    /// Keeps the part of an arc of `lane` that this block did not reach, for the next
-    /// block, or forgets the one the block before left.
-    pub(crate) fn carry(lane: Lane, rest: Option<CarriedArc>) {
-        if Carried::<T>::get(lane) != rest {
-            Carried::<T>::set(lane, rest);
-        }
     }
 
     /// Takes a fired position out of `Schedule`.
@@ -597,15 +540,14 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The most `Schedule` reads the walks of one block can make with a budget of
-    /// `charges` charges and of `expiries` ends: for each lane the carried arc, one read
-    /// to find each window and two to start its arc, and one read for each position
-    /// taken and the one after the last. The two end lanes each read up to the budget of
-    /// the ends.
+    /// `charges` charges and of `expiries` ends: for each lane one read to find each
+    /// window and two to start its arc, and one read for each position taken and the one
+    /// after the last. The two end lanes each read up to the budget of the ends.
     #[must_use]
     pub fn max_schedule_reads_with(charges: u32, expiries: u32) -> u32 {
         let lane = |budget: u32| {
             budget
-                .saturating_add(2)
+                .saturating_add(1)
                 .saturating_add(MAX_WINDOWS_PER_BLOCK.saturating_mul(3))
         };
         lane(charges).saturating_add(lane(expiries).saturating_mul(2))

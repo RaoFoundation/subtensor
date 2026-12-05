@@ -117,7 +117,7 @@ pub mod pallet {
         migrations,
         params::{LendingParams, LongParams, ShortParams, WorkBudgets},
         positions::CloseBy,
-        schedule::{BlockKey, CarriedArc, Lane, TicketKey},
+        schedule::{BlockKey, Lane, TicketKey},
         types::{BlockStartPool, DebtIndex, LongPosition, Position, Side},
     };
 
@@ -315,11 +315,6 @@ pub mod pallet {
         (),
         OptionQuery,
     >;
-
-    /// The part of an arc of a lane that the per-block budget did not reach: the
-    /// positions on it fire first in the next block.
-    #[pallet::storage]
-    pub type Carried<T> = StorageMap<_, Identity, Lane, CarriedArc, OptionQuery>;
 
     #[pallet::event]
     #[pallet::generate_deposit(pub(crate) fn deposit_event)]
@@ -648,7 +643,8 @@ pub mod pallet {
         /// the positions whose end fires at this block (a short is closed in full or
         /// becomes overdue, a long defaults) and runs the interest charges that fire at
         /// this block (`schedule`). Ends and charges each run within their per-block
-        /// budget, which shorts and longs share; the rest fire first in the next block.
+        /// budget, which shorts and longs share; a position the budget did not reach
+        /// stays under the rule.
         ///
         /// The weight is the measured idle hook plus the measured parts that ran on top of
         /// it, each side by its own measurement. A part that had nothing to do adds nothing:

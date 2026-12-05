@@ -836,14 +836,14 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
             Lending::long_expiries_weight(3),
             <() as WeightInfo>::expire_longs(3).saturating_add(probes(32).saturating_mul(3))
         );
-        // On top, the reads of the walks of the schedule: at least the six that find
+        // On top, the reads of the walks of the schedule: at least the three that find
         // no entry, and no more than the budgets allow.
         let weight = Lending::on_initialize(3_599);
         let work = idle
             .saturating_add(<() as WeightInfo>::step_debt_indexes(1))
             .saturating_add(Lending::short_charges_weight(1))
             .saturating_add(long_charges);
-        assert!(weight.all_gte(work.saturating_add(Lending::schedule_reads_weight(6))));
+        assert!(weight.all_gte(work.saturating_add(Lending::schedule_reads_weight(3))));
         assert!(weight.all_lte(
             work.saturating_add(Lending::schedule_reads_weight(Lending::max_schedule_reads()))
         ));

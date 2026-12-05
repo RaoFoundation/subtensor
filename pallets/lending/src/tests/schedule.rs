@@ -17,11 +17,10 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Carried, Event, ShortParamsStore, WorkBudgetsStore,
+    Event, ShortParamsStore, WorkBudgetsStore,
     params::{ShortParams, WorkBudgets},
     schedule::{
-        CarriedArc, END_WINDOW_BLOCKS, MAX_WINDOWS_PER_BLOCK, arc, draw, fires, on_arc, ticket,
-        window_end,
+        END_WINDOW_BLOCKS, MAX_WINDOWS_PER_BLOCK, arc, draw, fires, on_arc, ticket, window_end,
     },
 };
 
@@ -470,10 +469,13 @@ fn a_position_does_not_end_before_its_own_maximum_duration() {
     });
 }
 
-// The positions of an arc that the budget of a block did not reach fire first in the
-// next block, whatever the hash of that block, and the window gets no new arc then.
+// A position on an arc that the budget of a block did not reach does not fire in that
+// block, and is not put first in the next: it stays in its window under the coin, so no
+// one learns its block one block ahead. At the last block of the window every position
+// that is left fires, and those the budget does not reach there are taken first in the
+// next blocks.
 #[test]
-fn the_rest_of_an_arc_fires_first_in_the_next_block() {
+fn a_position_the_budget_did_not_reach_stays_under_the_coin() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         uncap(netuid);
@@ -497,7 +499,7 @@ fn the_rest_of_an_arc_fires_first_in_the_next_block() {
             .filter(|(place, _)| on_arc(*place, 0, Some(places)))
             .collect();
         on_the_arc.sort();
-        // About ten of the thirty: more than two blocks of the budget.
+        // About ten of the thirty: more than the budget of a block.
         assert!(on_the_arc.len() > 5, "{}", on_the_arc.len());
         System::set_block_number(now);
         System::set_parent_hash(H256::zero());
@@ -505,50 +507,49 @@ fn the_rest_of_an_arc_fires_first_in_the_next_block() {
         System::reset_events();
         let collected = Lending::collect_due(now);
         assert_eq!(collected.taken(), 2);
-        // The first two of the arc, in its order.
+        // The first two of the arc, in its order. The others on the arc are not charged.
         assert_eq!(short_charges(), vec![on_the_arc[0].1, on_the_arc[1].1]);
-        // The rest of the arc is kept: from the place of the third.
-        assert_eq!(
-            Carried::<Test>::get(Lane::Charge),
-            Some(CarriedArc {
-                window: 3_599u64.to_be_bytes(),
-                from: on_the_arc[2].0,
-                places: places - on_the_arc[2].0,
-            })
-        );
+        assert_eq!(scheduled_in(Lane::Charge, 3_599), 28);
         assert_ok!(Lending::do_try_state());
-        // The next block points at the far side of the circle. The two next positions of
-        // the kept arc fire, and no other: the window gets no arc of this block.
+        // The next block points at the far side of the circle, just after the arc of
+        // before. None of the positions the budget did not reach is on its arc: none of
+        // them fires, although the budget has room.
         let mut far = H256::zero();
-        far.as_mut()[..8].copy_from_slice(&(u64::MAX / 2 + 7).to_be_bytes());
-        let mut taken = 2;
-        let mut block = now;
-        while taken < on_the_arc.len() {
+        far.as_mut()[..8].copy_from_slice(&places.to_be_bytes());
+        let next_places = arc(2).unwrap();
+        let left_behind: Vec<U256> = on_the_arc[2..].iter().map(|(_, who)| *who).collect();
+        assert!(on_the_arc[2..].iter().all(|(place, _)| !on_arc(
+            *place,
+            places,
+            Some(next_places)
+        )));
+        System::set_block_number(now + 1);
+        System::set_parent_hash(far);
+        Lending::step_debt_indexes(now + 1);
+        System::reset_events();
+        let collected = Lending::collect_due(now + 1);
+        assert!(collected.taken() <= 2);
+        assert!(short_charges().iter().all(|who| !left_behind.contains(who)));
+        // The last block of the window: every position that is left fires, two a block.
+        // After it the window has ended, and what is left of it is taken first.
+        let mut charged_in_all = 2 + collected.taken();
+        let mut block = now + 1;
+        while charged_in_all < 30 {
             block += 1;
+            assert!(block < 3_650, "the window was never finished");
             System::set_block_number(block);
             System::set_parent_hash(far);
             Lending::step_debt_indexes(block);
-            System::reset_events();
-            Lending::collect_due(block);
-            let charged = short_charges();
-            let expected: Vec<U256> = on_the_arc[taken..]
-                .iter()
-                .take(2)
-                .map(|(_, who)| *who)
-                .collect();
-            if block <= 3_598 {
-                assert_eq!(charged, expected, "block {block}");
-            } else {
-                // The last block of the window fires every position that is left, the
-                // kept ones first.
-                assert_eq!(charged.len(), 2);
-                assert_eq!(charged[..expected.len().min(2)], expected[..]);
-            }
-            taken += charged.len();
-            if block > 3_650 {
-                panic!("the kept arc was never finished");
-            }
+            let collected = Lending::collect_due(block);
+            assert_eq!(
+                collected.taken(),
+                2.min(30 - charged_in_all),
+                "block {block}"
+            );
+            charged_in_all += collected.taken();
         }
+        assert_eq!(scheduled_in(Lane::Charge, 3_599), 0);
+        assert_eq!(scheduled_charges(), 30);
         assert_invariants();
     });
 }
@@ -571,9 +572,9 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
         begin_block(900);
         Lending::step_debt_indexes(900);
         let collected = Lending::collect_due(900);
-        assert_eq!((collected.taken(), collected.reads), (0, 2));
+        assert_eq!((collected.taken(), collected.reads), (0, 1));
         let expired = Lending::expire_due(900);
-        assert_eq!((expired.taken(), expired.reads), (0, 4));
+        assert_eq!((expired.taken(), expired.reads), (0, 2));
         // In the second window the charges are in play. Over a hundred blocks, the reads
         // of a block are a few keys and the positions it charged.
         let mut charged = 0;
@@ -582,7 +583,7 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
             Lending::step_debt_indexes(block);
             let collected = Lending::collect_due(block);
             assert!(
-                collected.reads <= 6 + collected.taken(),
+                collected.reads <= 5 + collected.taken(),
                 "block {block}: {} reads for {} charges",
                 collected.reads,
                 collected.taken()
@@ -595,7 +596,7 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
         // of the open positions' entries.
         assert_eq!(
             Lending::max_schedule_reads(),
-            (32 + 2 + 3 * MAX_WINDOWS_PER_BLOCK) + 2 * (16 + 2 + 3 * MAX_WINDOWS_PER_BLOCK)
+            (32 + 1 + 3 * MAX_WINDOWS_PER_BLOCK) + 2 * (16 + 1 + 3 * MAX_WINDOWS_PER_BLOCK)
         );
         // The last block of the window fires all that are left: the budget bounds it.
         begin_block(3_599);

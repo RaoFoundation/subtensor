@@ -22,10 +22,10 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BlockStartPools, BuyLongPositions, Carried, Config, DebtIndexes, HolderPositions,
-    LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
-    Positions, Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions, WorkBudgetsStore,
+    BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
+    Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
+    WorkBudgetsStore,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::{Lane, ticket},
@@ -292,11 +292,6 @@ impl<T: Config> Pallet<T> {
                     == u64::from_be_bytes(place),
                 "10: schedule entry is not at the place of its ticket"
             );
-        }
-        // A carried arc can outlive the entries of its window for the rest of a block, if
-        // their holders close them: the next hook forgets it.
-        for (_, arc) in Carried::<T>::iter() {
-            ensure!(arc.places > 0, "carried arc with no place");
         }
         let shorts = Positions::<T>::iter().map(|(netuid, who, pos)| {
             (

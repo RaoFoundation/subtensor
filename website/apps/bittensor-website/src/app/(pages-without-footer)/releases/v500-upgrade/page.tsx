@@ -1721,8 +1721,8 @@ btcli lending show --netuid 64`}
                 <strong>The block of a check-up or of an end is random.</strong> The hash of the
                 block before decides it, so no one can work it out ahead of time. You cannot
                 know the exact block either. The producer of the block before sees that hash
-                first. A position that waits for the per-block work budget is due in the next
-                block, which can be seen one block ahead.
+                first. If more positions than the per-block work budget are still waiting at the
+                last block of their window, the rest follow in the next blocks.
               </li>
             </ul>
             <p className={layout.subhead}>For the network</p>

@@ -27,7 +27,7 @@
 //! the chain's blocks cut into runs of `charge_interval_blocks`, the same for every
 //! position. No one knows the block of a charge ahead of time. `on_initialize` runs the
 //! charges that fire at the block, at most `max_charges_per_block`, shorts and longs
-//! together; the rest fire first in the next block. A charge accrues the position to the
+//! together; a position the budget did not reach stays under the rule. A charge accrues the position to the
 //! current block (`types::Position::accrue_to`), so it takes everything owed since the
 //! charge before, whatever the number of blocks between them. It takes `min(due, C)`
 //! from the collateral and burns it.
@@ -241,16 +241,15 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Runs the charges that fire at `now`, shorts and longs as the walk finds them, at
-    /// most `max_charges_per_block`. The positions of an arc that the budget did not reach
-    /// fire first in the next block. A default is part of its charge, so the same budget
-    /// bounds the defaults of a block.
+    /// most `max_charges_per_block`. A position on an arc that the budget did not reach is
+    /// not charged in this block and stays under the rule. A default is part of its
+    /// charge, so the same budget bounds the defaults of a block.
     pub(crate) fn collect_due(now: BlockNumberFor<T>) -> Collected {
         let fired = Self::fired(
             Lane::Charge,
             now,
             Self::work_budgets().max_charges_per_block,
         );
-        Self::carry(Lane::Charge, fired.cut);
         let mut collected = Collected {
             reads: fired.reads,
             ..Default::default()

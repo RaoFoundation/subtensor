@@ -278,20 +278,6 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
         entry(Lane::ShortEnd, 0, 0, alice()),
         "10: schedule entry is not at the place of its ticket",
     );
-    // A carried arc holds at least one place.
-    fails_with(
-        |_| {
-            crate::Carried::<Test>::insert(
-                Lane::Charge,
-                crate::schedule::CarriedArc {
-                    window: 9_999u64.to_be_bytes(),
-                    from: 0,
-                    places: 0,
-                },
-            );
-        },
-        "carried arc with no place",
-    );
 }
 
 #[test]
