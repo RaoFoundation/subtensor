@@ -1,0 +1,17 @@
+"""Chain error descriptions declared by the `PqKeys` pallet."""
+
+from __future__ import annotations
+
+DESCRIPTIONS: dict[str, str] = {
+    "AlreadyBound": "This account already has a post-quantum key bound.",
+    "MigrationLimitReached": (
+        "The per-block limit on post-quantum migrations was reached; retry in a later block."
+    ),
+    "InvalidMigrationProof": "The migration proof did not verify for this address, key and chain.",
+    "InvalidPublicKey": "The post-quantum public key is malformed or has the wrong length.",
+    "InvalidPqSignature": "The post-quantum signature proving key possession is invalid.",
+    "EcFrozen": (
+        "Classical (sr25519/ed25519/ecdsa) signatures are frozen; bind a post-quantum key "
+        "via migrate_with_proof."
+    ),
+}

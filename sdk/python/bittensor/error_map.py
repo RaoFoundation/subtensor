@@ -539,6 +539,13 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidDerivedAuthority": _C.INVALID_ARGUMENT,
     "DerivedAuthorityTooComplex": _C.LIMIT_EXCEEDED,
     "RegistrationDepositTooHigh": _C.LIMIT_EXCEEDED,
+    # ── PqKeys ────────────────────────────────────────────────────────────
+    "AlreadyBound": _C.ALREADY_EXISTS,
+    "MigrationLimitReached": _C.LIMIT_EXCEEDED,
+    "InvalidMigrationProof": _C.INVALID_ARGUMENT,
+    "InvalidPublicKey": _C.INVALID_ARGUMENT,
+    "InvalidPqSignature": _C.INVALID_ARGUMENT,
+    "EcFrozen": _C.DISABLED,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────
