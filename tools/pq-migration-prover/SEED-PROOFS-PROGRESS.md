@@ -25,3 +25,6 @@ Fresh-receipt and committed-fixture pallet tests both pass, including tampering/
 
 Base `b7ddd9e7f`: mini-secret optimized native median11 15.012 ms; real Ledger `btcli wallet migrate --ledger` succeeded unsigned with zero fee in 314.459 s, with stored-key and encrypted-wallet byte equality.
 Ledger `pq-status` and duplicate refusal passed without reproving; EVM CLI E2E completed serially. Next: finish E2E documentation, then merge `pq-evm-enforcement` `e6f056165` and route seed migration through `do_bind_h160`.
+
+Checkpoint `caaa7ceee`: merged core (149 passed/1 ignored + 8 feature tests), real-receipt pallet (32 passed), Executive (4/4), Python (15/15), SDK/docs/format checks all pass. Enforcement E2E passed 383.32 s with mirrored binding, refusals 220/221 and PQ calls while frozen.
+Fresh-chain EVM seed migration is active with exact H160/native mirror and encrypted/stored key equality; wrong-address/duplicate refusals pass. Guest pins `533b087d`/`697decca`/`f897da54` verify and the obsolete ID is absent. Next: record this checkpoint and stop the disposable chain.
