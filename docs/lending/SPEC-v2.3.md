@@ -46,7 +46,8 @@ Lending adds no price average. It adds no price storage to pallet-subtensor.
   * the utilisation `u` and the debt value that interest is charged on (section 7), read once per block.
 * **The start of a block** (update 31). The checks of an open read the spot price and the pool TAO as they were at the start of the block: after the chain's own block step, before any extrinsic of the block and before lending's own trades of the block. A buy or a sale earlier in the same block does not move them. The chain records them once per block for every live subnet, while any switch of the pallet is on.
 * **`SubnetMovingPrice`** is the price for the deregistration settlement (section 10). It is the price that `get_network_to_prune` ranks on. Lending reads it and never writes it.
-* **Deregistration ranking and emission do not change.** `get_network_to_prune` and the emission code stay exactly as on mainnet `main`. The diff to them must be zero.
+* **The deregistration ranking and the emission code do not change.** `get_network_to_prune` and the emission code stay exactly as on mainnet `main`. The diff to them must be zero.
+* **A short can change the emission of its subnet, through the alpha supply** (update 33). The emission code reads the subnet's total alpha supply. Alpha minted by an open short counts toward that supply (section 11). So an open short can move the subnet across a halving line, and the subnet's alpha emission is then halved while the short is open.
 
 ## 3. Who can open, and how much
 
@@ -283,6 +284,9 @@ A short's profit from a deregistration it helped cause is `P − q × S_dereg` m
 ## 11. Issuance and accounting
 
 * Minted alpha is counted in alpha issuance, the halving schedule, `root_proportion` and the 21M cap, exactly like other alpha. Shorted alpha stays counted while the short is open.
+* **A short can trigger the halving** (update 33). Alpha minted by an open short counts toward the subnet's total alpha supply. The alpha emission of a subnet halves when that supply crosses a halving line: the first line is 10,500,000 alpha. A mint can therefore move the subnet across the line, and the subnet's alpha emission is halved while the short is open. That is allowed.
+  * The supply falls again by the alpha that a close, an expiry or a default buys back and burns. If that takes the supply back under the line, the emission is no longer halved.
+  * Residual alpha of a default is never burned. It stays counted in the supply.
 * Alpha is minted only by `open_short`. It is burned only by a close, an expiry, a default buy-back or an interest payment, and only the amount bought. `ResidualAlpha` is never burned.
 * **Swap fees** (update 19). The trades a holder makes pay the normal swap fee: the sale of `open_short` and the buy-back of `close_short`. The trades the chain makes for lending pay no swap fee: every interest buy (also the one inside a holder's close), the buy-back of a default, and the chain's close at an expiry or at a retry. The deregistration settlement makes no trade.
 * Every TAO movement goes through the custody account of its position, which is a sub-account derived from a hash of (side, holder, subnet, opening block).
@@ -394,7 +398,7 @@ These updates are applied in the sections above.
 3. **Deregistration settlement price.** `S_dereg` is the frozen `SubnetMovingPrice`, the price that the deregistration ranking reads (section 10).
 4. **Expiry.** Unchanged: an automatic full close with no slippage bound. Holders should close before expiry with their own limit (section 9). Update 12 changes what happens when the full close cannot be paid.
 5. **Cap.** No new rule. The cap is shared by every short on a subnet, and 1% is the size of the experiment at launch (section 5).
-6. **Deregistration ranking and emission.** Unchanged from `main`, with a diff of zero.
+6. **Deregistration ranking and emission.** The ranking code and the emission code are unchanged from `main`, with a diff of zero. The emission of a subnet can still change through its alpha supply: see update 33.
 7. **No top-ups (2026-12-02 14:14 UTC).** `add_collateral` and its event `CollateralAdded` are removed. Collateral is fixed at open. Interest is still charged from `C` (sections 4, 6 and 7); update 16 changes what the interest does.
 8. **Longs (2026-12-02 12:58 UTC).** Longs are added to the same pallet and the same runtime upgrade, behind their own sudo switch `IsLongingEnabled`, which starts off. `SPEC-longs.md` specifies them. Nothing in the rules of a short changes. Shorts and longs share the per-holder position limit, the work budgets, the interest and expiry indexes, the debt index of a subnet (it also carries the rate sums of the longs) and the deregistration settlement call. Invariant 12 is stated for a subnet with no open longs. The collateral of a long is ordinary alpha in the split of the pot: it gets the share staked alpha gets, and the long's debt is deducted from that share (`SPEC-longs.md` section 10; updates 11 and 13).
 9. **One settlement, in one block (2026-12-02).** Lending's part of a dissolution is atomic. One call settles every short and every long, in the block the cleanup reaches it. There is no batch (`settlement_batch_size` and its hard maximum are removed), no share that waits and no progress record. The full measured weight is charged. Mainnet's own cleanup loop is not rewritten (section 10).
@@ -458,3 +462,4 @@ These updates are applied in the sections above.
     * FILL-IN 11: the cap is on the pool TAO of the start of the block, less the proceeds of the open.
     * FILL-IN 12: a quote reads the pool as it is when the quote runs.
 32. **An amount that does not fit refuses, or takes the safe path (2026-12-04).** Decided by Jacob. A computation of interest, headroom or cover that overflows refuses the open, or takes the path that is safe for the pool. It never reads as zero. For a short this adds one case: the interest of a short far under water, at a spot price above about 2^52 TAO per alpha, is the rate cap and not the base rate. The setter of the rate cap is bounded at 10,000,000 bps (section 12). The list of what was checked and the reason for the bound are `SPEC-longs.md`, FILL-IN 20 and FILL-IN 21.
+33. **Shorts are allowed to trigger the halving (2026-12-05).** Decided by Jacob on audit finding M4. Alpha minted by an open short counts toward the subnet's total alpha supply. A mint can move the subnet across the halving line, at 10,500,000 alpha, and the subnet's alpha emission is then halved while the short is open. That is left as it is: no code changed with this update. Sections 2 and 11 say so plainly. They said before that emission does not change, which was true of the emission code and not of what it pays.
