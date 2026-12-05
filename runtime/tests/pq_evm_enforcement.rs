@@ -34,12 +34,16 @@ fn h160(pair: &ecdsa::Pair) -> H160 {
 
 fn new_test_ext(pair: &ecdsa::Pair) -> sp_io::TestExternalities {
     let address = h160(pair);
+    let unbound = h160(&ecdsa::Pair::from_seed(&[20; 32]));
+    let mut preimage = b"evm:".to_vec();
+    preimage.extend_from_slice(unbound.as_bytes());
+    let unbound_mapped = AccountId::from(sp_core::blake2_256(&preimage));
     let mut preimage = b"evm:".to_vec();
     preimage.extend_from_slice(address.as_bytes());
     let mapped = AccountId::from(sp_core::blake2_256(&preimage));
     let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig {
         balances: pallet_balances::GenesisConfig {
-            balances: vec![(mapped, BALANCE)],
+            balances: vec![(mapped, BALANCE), (unbound_mapped, BALANCE)],
             dev_accounts: None,
         },
         ..Default::default()
@@ -170,6 +174,10 @@ fn bind(pair: &ecdsa::Pair) -> UncheckedExtrinsic {
 }
 
 fn assert_ethereum_allowed(call: RuntimeCall, expected: Option<u8>) {
+    assert_ethereum_allowed_at(call, expected, None);
+}
+
+fn assert_ethereum_allowed_at(call: RuntimeCall, expected: Option<u8>, nonce: Option<u64>) {
     let RuntimeCall::Ethereum(ethereum) = &call else {
         panic!("expected an Ethereum transaction");
     };
@@ -179,20 +187,26 @@ fn assert_ethereum_allowed(call: RuntimeCall, expected: Option<u8>) {
     let info = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call);
     let len = call.encoded_size();
     let actual = call.validate_self_contained(&source, &info, len).unwrap();
-    let pre = call
-        .pre_dispatch_self_contained(&source, &info, len)
-        .unwrap();
     if let Some(code) = expected {
         assert_eq!(
             call.check_self_contained().unwrap(),
             Err(InvalidTransaction::Custom(code).into())
         );
         assert_eq!(actual, Err(InvalidTransaction::Custom(code).into()));
-        assert_eq!(pre, Err(InvalidTransaction::Custom(code).into()));
+        assert_eq!(
+            call.pre_dispatch_self_contained(&source, &info, len).unwrap(),
+            Err(InvalidTransaction::Custom(code).into())
+        );
     } else {
         assert_eq!(call.check_self_contained().unwrap(), Ok(source));
         assert!(actual.is_ok(), "Ethereum validation unexpectedly failed: {actual:?}");
-        assert!(pre.is_ok(), "Ethereum pre-dispatch unexpectedly failed");
+        // A direct pre-dispatch fixture uses the nonce expected after an earlier
+        // transaction; ordinary admission validates first and then pre-dispatches.
+        if let Some(nonce) = nonce {
+            pallet_evm::AccountNonces::<Runtime>::insert(&source, nonce);
+        }
+        let pre = call.pre_dispatch_self_contained(&source, &info, len).unwrap();
+        assert!(pre.is_ok(), "Ethereum pre-dispatch unexpectedly failed: {pre:?}");
     }
 }
 
@@ -227,7 +241,7 @@ fn bound_and_frozen_ethereum_transactions_are_rejected_in_both_phases() {
         );
 
         let unbound = ecdsa::Pair::from_seed(&[20; 32]);
-        assert_ethereum_allowed(ethereum_call(&unbound, 0), None);
+        assert_ethereum_allowed_at(ethereum_call(&unbound, 0), None, Some(1));
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
             true
@@ -260,7 +274,7 @@ fn pq_evm_call_transfers_to_h160_and_ss58_while_frozen_and_replays_fail() {
             node_subtensor_runtime::Balances::free_balance(&target_account),
             TaoBalance::new(1_000_000_000)
         );
-        assert_eq!(System::account_nonce(&mapped), 1);
+        assert_eq!(System::account_nonce(&mapped), 2);
         assert_eq!(
             Executive::validate_transaction(
                 TransactionSource::External,
@@ -281,7 +295,7 @@ fn pq_evm_call_transfers_to_h160_and_ss58_while_frozen_and_replays_fail() {
             node_subtensor_runtime::RuntimeOrigin::root(),
             true
         ));
-        let frozen = pq_signed(mapped.clone(), evm_call(source, target, value), 1);
+        let frozen = pq_signed(mapped.clone(), evm_call(source, target, value), 2);
         Executive::apply_extrinsic(frozen).unwrap().unwrap();
         assert_eq!(
             node_subtensor_runtime::Balances::free_balance(&target_account),
@@ -304,7 +318,7 @@ fn pq_evm_call_transfers_to_h160_and_ss58_while_frozen_and_replays_fail() {
                 max_priority_fee_per_gas: None,
                 access_list: vec![],
             }),
-            2,
+            4,
         );
         Executive::apply_extrinsic(native_transfer)
             .unwrap()

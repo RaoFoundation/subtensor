@@ -27,6 +27,7 @@ from . import (  # noqa: F401
     keys,
     money,
     precompiles_cmd,
+    pq,
     setup,
     stake,
 )
@@ -47,6 +48,7 @@ association.register(app)
 precompiles_cmd.register(app)
 contracts_cmd.register(app)
 setup.register(app)
+pq.register(app)
 
 app.command("claim-deposit", rich_help_panel=PANEL_MONEY)(intent_command("evm_withdraw"))
 

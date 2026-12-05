@@ -147,7 +147,18 @@ mod benchmarks {
         let address = sp_core::H160::repeat_byte(0x11);
         let target = sp_core::H160::repeat_byte(0x22);
         let account = T::EvmAddressMapping::into_account_id(address);
-        let funding = <T as pallet_evm::Config>::Currency::minimum_balance().max(1u32.into());
+        let max_fee = <T as pallet_evm::Config>::FeeCalculator::min_gas_price().0;
+        let native_value = <T as pallet_evm::Config>::Currency::minimum_balance();
+        let gas = <T as pallet_evm::Config>::BalanceConverter::into_substrate_balance(
+            pallet_evm::EvmBalance::new(max_fee.saturating_mul(25_000.into())),
+        )
+        .ok_or(BenchmarkError::Stop("gas balance conversion"))?
+        .0
+        .unique_saturated_into::<<T as pallet_evm::Config>::Currency as Currency<_>>::Balance>();
+        let funding = native_value
+            .saturating_add(gas)
+            .saturating_add(<T as pallet_evm::Config>::Currency::minimum_balance())
+            .max(1u32.into());
         <T as pallet_evm::Config>::Currency::make_free_balance_be(&account, funding);
         Pallet::<T>::do_bind_h160(
             address,
@@ -157,8 +168,6 @@ mod benchmarks {
                 .try_into()
                 .unwrap(),
         )?;
-        let max_fee = <T as pallet_evm::Config>::FeeCalculator::min_gas_price().0;
-        let native_value = <T as pallet_evm::Config>::Currency::minimum_balance();
         let value = <T as pallet_evm::Config>::BalanceConverter::into_evm_balance(native_value)
             .ok_or(BenchmarkError::Stop("EVM balance conversion"))?
             .into_u256();

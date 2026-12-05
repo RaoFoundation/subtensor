@@ -140,6 +140,15 @@ class PqMigrationSigner:
         # {signer, sig}; the codec adds variant 3 and the bounded-vec length.
         return bytes(self._unlock().sign(payload))
 
+    def sign_unsigned_extrinsic(self, unsigned) -> bytes:
+        """Sign the full payload; never apply the legacy 256-byte hash shortening."""
+        payload = (
+            unsigned.call_data
+            + unsigned.included_in_extrinsic
+            + unsigned.included_in_signed_data
+        )
+        return self.sign(payload)
+
 
 async def verify_binding(substrate, signer) -> None:
     bound = await substrate.query("PqKeys", "PqKeyOf", [signer.ss58_address])

@@ -172,6 +172,7 @@ precompile-utils = { workspace = true, features = ["testing"] }
 insta.workspace = true
 rstest.workspace = true
 pallet-pq-keys = { workspace = true, features = ["derive"] }
+bip32 = { version = "0.5.3", default-features = false, features = ["std", "secp256k1"] }
 
 [build-dependencies]
 substrate-wasm-builder = { workspace = true, optional = true }
