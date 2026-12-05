@@ -11,3 +11,7 @@ risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
 [[bin]]
 name = "pq-ledger-guest-r0"
 path = "main.rs"
+
+# The reviewed workspace lockfile covers the canonical independent guest build.
+[package.metadata.pq-reproducible]
+lockfile = "../Cargo.lock"

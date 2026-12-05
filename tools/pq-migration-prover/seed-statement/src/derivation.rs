@@ -309,18 +309,18 @@ mod tests {
     }
 
     #[test]
-    fn guest_statement_rejects_an_unrelated_pq_public_key() {
+    fn guest_statement_rejects_an_uncommitted_pq_public_hash() {
         let seed = seed(ABANDON, "");
         let path = ledger_path(354, 0, 0);
         let encoded_path = scale_path(&path)[1..].to_vec();
         let pq_seed = pq_seed_from_bip39(&seed, &path, crate::LEDGER_PQ_DOMAIN);
         let unrelated = pq_seed_from_bip39(&seed, &path, b"another-domain");
-        let public = crate::ml_dsa_65_public_from_seed(&unrelated);
+        let public = [7; crate::PQ_PUBLIC_LEN];
         let input = crate::PublicInputs {
             address: derive_ledger_ed25519_public(&seed, &path),
             scheme: crate::CLASSICAL_LEDGER_ED25519_BIP32,
             pq_scheme: crate::PQ_SCHEME_ML_DSA_65,
-            pq_public_hash: crate::pq_public_hash(&public),
+            pq_public_hash: crate::pq_public_hash(&unrelated),
             genesis_hash: [0x42; 32],
         };
         assert!(

@@ -20,24 +20,31 @@ mini-secret value until CI performs reference measurements.
 
 ## Results
 
-The PQ-binding guests derive the PQ seed from the BIP-39 seed, statement domain
-and SCALE-encoded private path, regenerate the complete ML-DSA-65 public key,
-and compare it in the guest. This demonstrates that the PQ key is recoverable
-from the phrase. The earlier address-only measurements are retained for comparison.
+The canonical seed guests derive the classical address from the private BIP-39
+seed and SCALE-encoded path, and bind the supplied PQ public key by hash. PQ
+seed derivation and ML-DSA key generation happen only on the host. The guests
+do **not** establish that the PQ key is recoverable from the phrase. The
+with-keygen measurements below are retained as a historical benchmark.
 
-| Statement | Address-only user cycles | Address-only segments | With-keygen user cycles | With-keygen paging cycles | With-keygen reserved cycles | With-keygen total cycles | With-keygen segments | Execution (s) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ledger Ed25519 BIP32 | 1,665,810 | 2 | 8,373,522 | 541,412 | 522,250 | 9,437,184 | 9 | 5.083040 |
-| EVM secp256k1 BIP32 | 2,961,476 | 4 | 9,669,543 | 583,015 | 298,738 | 10,551,296 | 11 | 5.938159 |
+Canonical stripped image IDs are `533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc`
+(mini-secret), `697decca6b933c3fa0b633c45af40bde6a8c20a64624e1c46dc54f5b86929ef2`
+(Ledger), and `f897da548b851541f88cbafc635980a4abcb5f1e5e51b5d3e2675940b4559d1d`
+(EVM).
 
-The earlier address-only executions took 1.484944 s (Ledger; 2,097,152 total
-cycles) and 3.359507 s (EVM; 3,276,800 total cycles). The with-keygen timings
-above are from the final serialized execution-only run on the loaded host.
+| Statement | Address-only user cycles | Address-only segments | With-keygen user cycles | With-keygen paging cycles | With-keygen reserved cycles | With-keygen total cycles | With-keygen segments |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ledger Ed25519 BIP32 | 1,665,810 | 2 | 8,373,522 | 541,412 | 522,250 | 9,437,184 | 9 |
+| EVM secp256k1 BIP32 | 2,961,476 | 4 | 9,669,543 | 583,015 | 298,738 | 10,551,296 | 11 |
+
+The address-only execution values above are preliminary measurements from the
+pre-strip guests; final stripped-guest results will replace them. The
+with-keygen timings are from the final serialized execution-only run on the
+loaded host.
 
 For both new statements, successful execution was followed by guest panics for a
-wrong target and for an unrelated PQ public key. These executions produce no
-receipt. Native prover entry points also reject these mismatches before loading
-the guest.
+wrong target and for an unrelated PQ public key hash. These executions produce no
+receipt. Native prover entry points also reject an address mismatch before
+loading the guest.
 
 Release proving, receipt size, native verification and new Wasm verification
 measurements will be filled from the serialized capped runs below.

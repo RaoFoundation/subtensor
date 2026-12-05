@@ -23,20 +23,13 @@ fn main() {
             continue;
         }
         if kind == "mini-secret" || image_ids_only && kind_selector == "both" {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-                "../../tools/pq-migration-prover/guest/target/riscv32im-risc0-zkvm-elf/release/pq-guest-r0",
-            );
-            let elf = risc0_binfmt::ProgramBinary::new(
-                &fs::read(path).unwrap(),
-                risc0_zkos_v1compat::V1COMPAT_ELF,
-            )
-            .encode();
+            let elf = bittensor_core::pq_guest::migration_program_binary().unwrap();
             let image_id = risc0_binfmt::compute_image_id(&elf).unwrap();
             println!("mini_secret_image_id={image_id}");
             assert_eq!(
                 image_id.to_string(),
                 bittensor_core::pq_prover::RISC0_MIGRATION_IMAGE_ID_HEX,
-                "original mini-secret guest changed"
+                "canonical mini-secret guest changed"
             );
             continue;
         }
@@ -46,14 +39,15 @@ fn main() {
         } else {
             "pq-evm-guest-r0"
         };
-        let elf_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../../tools/pq-migration-prover/guest/target/riscv32im-risc0-zkvm-elf/release/{binary}"
-        ));
-        let elf = risc0_binfmt::ProgramBinary::new(
-            &fs::read(elf_path).unwrap(),
-            risc0_zkos_v1compat::V1COMPAT_ELF,
+        let elf = bittensor_core::pq_guest::seed_program_binary(
+            binary,
+            if ledger {
+                bittensor_core::pq_guest::RISC0_LEDGER_SEED_IMAGE_ID_HEX
+            } else {
+                bittensor_core::pq_guest::RISC0_EVM_SEED_IMAGE_ID_HEX
+            },
         )
-        .encode();
+        .unwrap();
         let image_id = risc0_binfmt::compute_image_id(&elf).unwrap();
         println!("{kind}_image_id={image_id}");
         if image_ids_only {
@@ -154,6 +148,8 @@ fn main() {
         } else {
             keys::evm_pq_keypair(&seed, &keys::default_evm_path(1)).unwrap()
         };
+        let mut wrong_pq_hash = pq_public_hash(wrong_pq.public_key());
+        wrong_pq_hash[0] ^= 1;
         let mut wrong_pq_env = ExecutorEnv::builder();
         if ledger {
             wrong_pq_env
@@ -161,7 +157,7 @@ fn main() {
                     address: keys::derive_ledger_address(&seed, &path),
                     scheme: 2,
                     pq_scheme: 1,
-                    pq_public_hash: pq_public_hash(wrong_pq.public_key()),
+                    pq_public_hash: wrong_pq_hash,
                     genesis_hash: genesis,
                 })
                 .unwrap();
@@ -171,7 +167,7 @@ fn main() {
                     address: keys::derive_evm_address(&seed, &path),
                     scheme: 0x10,
                     pq_scheme: 1,
-                    pq_public_hash: pq_public_hash(wrong_pq.public_key()),
+                    pq_public_hash: wrong_pq_hash,
                     genesis_hash: genesis,
                 })
                 .unwrap();
@@ -190,7 +186,7 @@ fn main() {
                 .unwrap()
                 .run()
                 .is_err(),
-            "unrelated PQ public key must panic"
+            "uncommitted PQ public key hash must panic"
         );
         println!("{kind}_wrong_pq_execute_rejected=true");
         if execute_only {

@@ -13,6 +13,14 @@ pub const EVM_PQ_DOMAIN: &[u8] = pq_seed_statement::EVM_PQ_DOMAIN;
 pub const HARDENED: u32 = 0x8000_0000;
 pub const LEDGER_COIN_TYPE: u32 = 354;
 
+#[cfg(test)]
+fn pq_public_from_seed(seed: &[u8; 32]) -> [u8; pq_seed_statement::PQ_PUBLIC_LEN] {
+    use fips204::traits::{KeyGen, SerDes};
+    fips204::ml_dsa_65::KG::keygen_from_seed(seed)
+        .0
+        .into_bytes()
+}
+
 fn crypto_err(message: impl Into<String>) -> CoreError {
     CoreError::Crypto(message.into())
 }
@@ -155,7 +163,20 @@ mod tests {
             derive_ledger_pq_seed(&seed, &ledger_path(0, 0)),
             derive_evm_pq_seed(&seed, &ledger_path(0, 0))
         );
-        assert!(ledger_pq_keypair(&seed, &ledger_path(0, 0)).is_ok());
+        assert_eq!(
+            ledger_pq_keypair(&seed, &ledger_path(0, 0))
+                .unwrap()
+                .public_key()
+                .as_slice(),
+            pq_public_from_seed(&derive_ledger_pq_seed(&seed, &ledger_path(0, 0)))
+        );
+        assert_eq!(
+            evm_pq_keypair(&seed, &default_evm_path(0))
+                .unwrap()
+                .public_key()
+                .as_slice(),
+            pq_public_from_seed(&derive_evm_pq_seed(&seed, &default_evm_path(0)))
+        );
         assert!(evm_pq_keypair(&seed, &default_evm_path(0)).is_ok());
     }
 }

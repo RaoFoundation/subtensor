@@ -1,0 +1,30 @@
+# Canonical Docker-built guests. `reproducible-build.sh check` verifies every field.
+[[guest]]
+name = "pq-guest-r0"
+crate_dir = "guest"
+elf_filename = "pq-guest-r0"
+embedded_file = "sdk/bittensor-core/guests/pq-guest-r0.elf"
+program_binary = false
+sha256 = "f560bd32121c80850da0c0a36f5f56d67b5787f8827ea26e5a8721391e1de4ed"
+image_id = "533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc"
+runtime_constant = "RISC0_MIGRATION_IMAGE_ID"
+
+[[guest]]
+name = "pq-ledger-guest-r0"
+crate_dir = "guest/ledger"
+elf_filename = "pq-ledger-guest-r0"
+embedded_file = "sdk/bittensor-core/guests/pq-ledger-guest-r0.elf"
+program_binary = false
+sha256 = "88156217ffc2bb9a26d28b154672138ffcb059df1ec79141af3a321e4502ab9c"
+image_id = "697decca6b933c3fa0b633c45af40bde6a8c20a64624e1c46dc54f5b86929ef2"
+runtime_constant = "RISC0_LEDGER_SEED_IMAGE_ID"
+
+[[guest]]
+name = "pq-evm-guest-r0"
+crate_dir = "guest/evm"
+elf_filename = "pq-evm-guest-r0"
+embedded_file = "sdk/bittensor-core/guests/pq-evm-guest-r0.elf"
+program_binary = false
+sha256 = "dbe8a8026d5448fff4ff9a555702ac96847f9181416db4376bff7b6b44a9d206"
+image_id = "f897da548b851541f88cbafc635980a4abcb5f1e5e51b5d3e2675940b4559d1d"
+runtime_constant = "RISC0_EVM_SEED_IMAGE_ID"

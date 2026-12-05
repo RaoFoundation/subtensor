@@ -84,18 +84,8 @@ pub fn prove_ledger_statement(
         input.address,
         "derived Ledger public key != address"
     );
-    let pq_seed = derivation::pq_seed_from_bip39(&seed, &path, LEDGER_PQ_DOMAIN);
-    let expected_public = ml_dsa_65_public_from_seed(&pq_seed);
-    assert_eq!(pq_public, expected_public);
     assert_eq!(input.pq_public_hash, pq_public_hash(pq_public));
     input
-}
-
-fn ml_dsa_65_public_from_seed(seed: &[u8; 32]) -> [u8; PQ_PUBLIC_LEN] {
-    use fips204::traits::{KeyGen, SerDes};
-    fips204::ml_dsa_65::KG::keygen_from_seed(seed)
-        .0
-        .into_bytes()
 }
 
 pub fn prove_evm_statement(
@@ -117,14 +107,20 @@ pub fn prove_evm_statement(
         input.address,
         "derived EVM address != target"
     );
-    let pq_seed = derivation::pq_seed_from_bip39(&seed, &path, EVM_PQ_DOMAIN);
-    let expected_public = ml_dsa_65_public_from_seed(&pq_seed);
-    assert_eq!(pq_public, expected_public);
     assert_eq!(input.pq_public_hash, pq_public_hash(pq_public));
     input
 }
 
 /// Standard BIP-39 seed expansion; PBKDF2 never runs in the guest.
+/// Host-only ML-DSA generation is intentionally not a guest operation.
+#[cfg(feature = "host-pq")]
+pub fn ml_dsa_65_public_from_seed(seed: &[u8; 32]) -> [u8; PQ_PUBLIC_LEN] {
+    use fips204::traits::{KeyGen, SerDes};
+    fips204::ml_dsa_65::KG::keygen_from_seed(seed)
+        .0
+        .into_bytes()
+}
+
 #[cfg(feature = "host-mnemonic")]
 pub fn bip39_seed_from_mnemonic(mnemonic: &str, passphrase: &str) -> [u8; 64] {
     let parsed =

@@ -1786,6 +1786,7 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-zebra",
  "fernet",
+ "fips204",
  "frame-metadata 23.0.0",
  "getrandom 0.2.17",
  "hex",

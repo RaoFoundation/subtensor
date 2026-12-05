@@ -1,8 +1,6 @@
 //! Host-only local proving for the pinned RISC Zero migration statement.
 //! No prover network, RPC transport, or submission client is used here.
 
-use std::{fs, path::Path};
-
 use pq_seed_statement::{
     pq_public_hash, EvmPublicInputs, PublicInputs, CLASSICAL_EVM_SECP256K1_BIP32,
     CLASSICAL_LEDGER_ED25519_BIP32, CLASSICAL_SR25519, PQ_PUBLIC_LEN, PQ_SCHEME_ML_DSA_65,
@@ -11,43 +9,22 @@ use risc0_zkvm::{get_prover_server, ExecutorEnv, ProverOpts};
 use sp_core::Pair;
 
 use crate::error::CoreError;
-
-pub const RISC0_MIGRATION_IMAGE_ID: [u8; 32] = [
-    0x63, 0xf3, 0x6e, 0x60, 0x4d, 0x0d, 0x78, 0xd9, 0x79, 0xc0, 0x55, 0x4f, 0x66, 0xdc, 0x6c, 0xaa,
-    0x65, 0xf4, 0xc6, 0x9c, 0x58, 0xf7, 0xcb, 0xad, 0x15, 0x4e, 0xe5, 0x62, 0xe0, 0x51, 0x43, 0xa7,
-];
-pub const RISC0_MIGRATION_IMAGE_ID_HEX: &str =
-    "63f36e604d0d78d979c0554f66dc6caa65f4c69c58f7cbad154ee562e05143a7";
+pub use crate::pq_guest::{RISC0_MIGRATION_IMAGE_ID, RISC0_MIGRATION_IMAGE_ID_HEX};
 
 fn prover_err(error: impl std::fmt::Display) -> CoreError {
     CoreError::Crypto(format!("local PQ proof generation failed: {error}"))
 }
 
-/// Read and wrap the independently rebuilt C-only mini-secret guest. Its image
-/// ID must match the production verifier before any expensive proving begins.
+/// Wrap the checked-in, Docker-reproducible mini-secret guest. A clean SDK
+/// installation needs neither the guest toolchain nor a filesystem build tree.
 pub fn migration_guest() -> Result<Vec<u8>, CoreError> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-        "../../tools/pq-migration-prover/guest/target/riscv32im-risc0-zkvm-elf/release/pq-guest-r0",
-    );
-    let elf = fs::read(&path).map_err(|error| {
-        prover_err(format!(
-            "read pinned guest {}: {error}; run tools/pq-migration-prover/build-guest.sh",
-            path.display()
-        ))
-    })?;
-    let elf = risc0_binfmt::ProgramBinary::new(&elf, risc0_zkos_v1compat::V1COMPAT_ELF).encode();
-    let image_id = risc0_binfmt::compute_image_id(&elf).map_err(prover_err)?;
-    if image_id.to_string() != RISC0_MIGRATION_IMAGE_ID_HEX {
-        return Err(prover_err(format!(
-            "guest image ID {image_id} differs from pinned {RISC0_MIGRATION_IMAGE_ID_HEX}"
-        )));
-    }
-    Ok(elf)
+    crate::pq_guest::migration_program_binary().map_err(prover_err)
 }
 
 /// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
 /// The mini-secret statement binds the classical key and hashes the caller's PQ
-/// public key; seed statements additionally derive and compare that PQ key.
+/// public key; seed statements commit the caller's host-derived PQ key by hash.
+/// The proof does not establish that this PQ key is seed-recoverable.
 /// All proving and compression execute locally on the host CPU.
 pub fn migrate_proof(
     mini_secret: &[u8; 32],
@@ -87,29 +64,10 @@ pub fn migrate_proof(
     borsh::to_vec(&receipt).map_err(prover_err)
 }
 
-pub const RISC0_LEDGER_IMAGE_ID_HEX: &str =
-    "da0c14d2bf868396d7446959afb2009b4bb158033d0564885f380b3ba6af1866";
-pub const RISC0_EVM_IMAGE_ID_HEX: &str =
-    "fbf310f8cd94a133ab91cca6cbd3bdf46a9a65370b5612a01afae3b9d2bd2dc3";
+pub use crate::pq_guest::{RISC0_EVM_SEED_IMAGE_ID_HEX, RISC0_LEDGER_SEED_IMAGE_ID_HEX};
 
 fn seed_guest(binary: &str, expected_id: &str) -> Result<Vec<u8>, CoreError> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/pq-migration-prover/guest/target/riscv32im-risc0-zkvm-elf/release")
-        .join(binary);
-    let elf = fs::read(&path).map_err(|error| {
-        prover_err(format!(
-            "read guest {}: {error}; run tools/pq-migration-prover/build-guest.sh",
-            path.display()
-        ))
-    })?;
-    let elf = risc0_binfmt::ProgramBinary::new(&elf, risc0_zkos_v1compat::V1COMPAT_ELF).encode();
-    let image_id = risc0_binfmt::compute_image_id(&elf).map_err(prover_err)?;
-    if image_id.to_string() != expected_id {
-        return Err(prover_err(format!(
-            "guest image ID {image_id} differs from pinned {expected_id}"
-        )));
-    }
-    Ok(elf)
+    crate::pq_guest::seed_program_binary(binary, expected_id).map_err(prover_err)
 }
 
 fn encode_path(path: &[u32]) -> Result<Vec<u8>, CoreError> {
@@ -143,12 +101,7 @@ pub fn prove_ledger_migration(
     if pq_public.len() != PQ_PUBLIC_LEN {
         return Err(prover_err("PQ public key must be exactly 1952 bytes"));
     }
-    if pq_public != crate::keys::ledger_pq_keypair(seed, path)?.public_key() {
-        return Err(prover_err(
-            "PQ public key is not derived from the Ledger seed and path",
-        ));
-    }
-    let elf = seed_guest("pq-ledger-guest-r0", RISC0_LEDGER_IMAGE_ID_HEX)?;
+    let elf = seed_guest("pq-ledger-guest-r0", RISC0_LEDGER_SEED_IMAGE_ID_HEX)?;
     let input = PublicInputs {
         address,
         scheme: CLASSICAL_LEDGER_ED25519_BIP32,
@@ -184,12 +137,7 @@ pub fn prove_evm_migration(
     if pq_public.len() != PQ_PUBLIC_LEN {
         return Err(prover_err("PQ public key must be exactly 1952 bytes"));
     }
-    if pq_public != crate::keys::evm_pq_keypair(seed, path)?.public_key() {
-        return Err(prover_err(
-            "PQ public key is not derived from the EVM seed and path",
-        ));
-    }
-    let elf = seed_guest("pq-evm-guest-r0", RISC0_EVM_IMAGE_ID_HEX)?;
+    let elf = seed_guest("pq-evm-guest-r0", RISC0_EVM_SEED_IMAGE_ID_HEX)?;
     let input = EvmPublicInputs {
         address,
         scheme: CLASSICAL_EVM_SECP256K1_BIP32,
@@ -218,6 +166,7 @@ mod tests {
     use crate::keys::PqMigrationKeypair;
     use borsh::BorshDeserialize;
     use risc0_zkvm::Receipt;
+    use std::fs;
 
     /// Local CPU proving takes roughly two minutes on the original benchmark
     /// host. Run explicitly with `--ignored`; no remote prover is configured.

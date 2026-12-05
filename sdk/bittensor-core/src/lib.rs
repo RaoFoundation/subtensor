@@ -19,6 +19,7 @@ pub mod keys;
 pub mod mlkem;
 #[cfg(feature = "host")]
 pub mod pow;
+pub mod pq_guest;
 #[cfg(feature = "pq-prover")]
 pub mod pq_prover;
 pub mod runtime;
