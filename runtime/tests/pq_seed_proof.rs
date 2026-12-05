@@ -20,7 +20,7 @@ fn new_test_ext() -> sp_io::TestExternalities {
 }
 
 fn apply_unsigned(call: RuntimeCall) {
-    let xt = UncheckedExtrinsic::new_unsigned(call);
+    let xt = UncheckedExtrinsic::new_bare(call);
     let block_hash = System::parent_hash();
     Executive::validate_transaction(
         sp_runtime::transaction_validity::TransactionSource::External,
@@ -63,7 +63,7 @@ fn ledger_receipt_migrates_through_executive() {
         assert!(pallet_pq_keys::PqKeyOf::<Runtime>::contains_key(address));
         assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
         assert_eq!(
-            <Runtime as pallet_pq_keys::Config>::MaxMigrationProofLen::get() as usize,
+            <<Runtime as pallet_pq_keys::Config>::MaxMigrationProofLen as Get<_>>::get() as usize,
             256 * 1024
         );
     });

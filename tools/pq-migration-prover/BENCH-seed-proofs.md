@@ -33,13 +33,14 @@ Canonical stripped image IDs are `533b087dc6ce9343d211623eb9e0bc82a330791479f1fd
 
 | Statement | Address-only user cycles | Address-only segments | With-keygen user cycles | With-keygen paging cycles | With-keygen reserved cycles | With-keygen total cycles | With-keygen segments |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ledger Ed25519 BIP32 | 1,665,810 | 2 | 8,373,522 | 541,412 | 522,250 | 9,437,184 | 9 |
+| Ledger Ed25519 BIP32 | 2,286,882 | 3 | 8,373,522 | 541,412 | 522,250 | 9,437,184 | 9 |
 | EVM secp256k1 BIP32 | 2,961,476 | 4 | 9,669,543 | 583,015 | 298,738 | 10,551,296 | 11 |
 
-The address-only execution values above are preliminary measurements from the
-pre-strip guests; final stripped-guest results will replace them. The
-with-keygen timings are from the final serialized execution-only run on the
-loaded host.
+The Ledger address-only execution above used 116,712 paging cycles, 217,846
+reserved cycles, and 2,621,440 total cycles in 0.076937 s on the final stripped
+guest. EVM used 189,123 paging cycles, 126,201 reserved cycles, and 3,276,800
+total cycles in 0.106954 s. The with-keygen timings are from the serialized
+execution-only run on the loaded host.
 
 For both new statements, successful execution was followed by guest panics for a
 wrong target and for an unrelated PQ public key hash. These executions produce no
@@ -47,7 +48,17 @@ receipt. Native prover entry points also reject an address mismatch before
 loading the guest.
 
 Release proving, receipt size, native verification and new Wasm verification
-measurements will be filled from the serialized capped runs below.
+measurements from the serialized capped runs:
+
+| Statement | Composite (s) | Succinct (s) | Total (s) | Wall | Receipt (B) | Native median 11 (ms) | Wasmtime median 11 (ms) | Wasm module (B) | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ledger address-only | 253.011818 | 49.525081 | 302.536899 | 5:03.00 | 223,371 | 15.068 | 27.145 | 623,302 | 9,622,556 |
+| EVM address-only | 239.429768 | 52.690253 | 292.120021 | 4:52.67 | 223,347 | 15.061 | 27.095 | 623,302 | 9,621,484 |
+
+Both final proofs exited successfully. Wasmtime inputs are 223,482 bytes for
+Ledger and 223,446 bytes for EVM. The exact-production-source harness supplies
+only the WASI environment and a read-only C `memcmp`; verification uses the
+pallet's `risc0.rs` directly.
 
 Historical mini-secret baseline, for comparison rather than a contemporaneous
 remeasurement: 748,665 user cycles; 81.854 s composite plus succinct proving;

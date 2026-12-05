@@ -13,3 +13,9 @@ Jacob directed removal of in-guest ML-DSA keygen. Repro branch `9566c110d` merge
 Canonical address-only guests (superseded): mini-secret `f4961242…532b01bc`, Ledger `130c4339…cac2ed5e1`, EVM `e33be169…ef4abaa42`. A later independent `verify --all` exposed workspace-dependent symbol metadata: loaded code/data matched but mini-secret bytes and image ID changed. Deterministic RISC-V stripping is now part of the canonical builder; these earlier pins are retained only for diagnosis.
 
 Stripped canonical builds: mini-secret `533b087d…e8c41acc`, Ledger `697decca…5b86929ef2`, EVM `f897da54…b4559d1d`; all three Docker builds succeeded and SDK/runtime/manifest pins were synchronized. Next: independent `verify --all`, pin/core checks, then create the `9566c110d` merge commit before final proofs.
+
+Merge `371f30a99` has parents `69bcf3f00` and `9566c110d`; clean `verify --all` reproduces all three stripped ELFs byte-for-byte, pin checks pass, and core passes 145/146 (1 ignored). Final Ledger proving started serially under the 24,000,000,000-byte cap; EVM and mini-secret follow.
+
+Final stripped Ledger: 2,286,882 user cycles/3 segments; composite 253.011818 s + succinct 49.525081 s = 302.536899 s; wall 5:03.00; receipt 223,371 B; native median11 15.068 ms; peak RSS 9,622,556 KiB. Wrong target and wrong PQ hash rejected; final fixtures replaced the with-keygen copy. Next: Ledger Wasmtime check, then EVM proof serially.
+
+Final stripped EVM: 2,961,476 user cycles/4 segments; composite 239.429768 s + succinct 52.690253 s = 292.120021 s; wall 4:52.67; receipt 223,347 B; native median11 15.061 ms; peak RSS 9,621,484 KiB. Wrong target and wrong PQ hash rejected; Wasmtime median11 27.095 ms with the exact production verifier. Next: real-receipt pallet/runtime tests, then mini-secret proving and local-chain E2E.
