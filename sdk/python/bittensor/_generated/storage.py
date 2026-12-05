@@ -547,3 +547,8 @@ class HashedAccounts:
     EvmAliases = Item('HashedAccounts', 'EvmAliases', 'AccountId32')
     MlDsaAccounts = Item('HashedAccounts', 'MlDsaAccounts', 'MlDsaAccountRecord')
     DerivedAuthorities = Item('HashedAccounts', 'DerivedAuthorities', 'DerivedAuthorityRecord')
+
+class PqKeys:
+    PqKeyOf = Item('PqKeys', 'PqKeyOf', 'BoundPqKey')
+    EcFrozen = Item('PqKeys', 'EcFrozen', 'bool')
+    MigrationsThisBlock = Item('PqKeys', 'MigrationsThisBlock', 'u32')

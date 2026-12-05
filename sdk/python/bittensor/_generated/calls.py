@@ -42,6 +42,7 @@ PerU16 = Any
 Percent = Any
 Permill = Any
 PositionId = Any
+PqScheme = Any
 PrecompileEnum = Any
 ProxyType = Any
 PulsesPayload = Any
@@ -1993,3 +1994,21 @@ class HashedAccounts:
     def register_derived_sponsored(descriptor: 'DerivedDescriptor', deposit_payer: 'AccountId32') -> Call:
         "Register through the derived account's own authority while an explicitly consenting outer signer pays the permanent deposit."
         return Call('HashedAccounts', 'register_derived_sponsored', {'descriptor': descriptor, 'deposit_payer': deposit_payer})
+
+
+class PqKeys:
+    """Call builders for the PqKeys pallet."""
+
+    @staticmethod
+    def bind_with_ec_signature(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
+        'Legacy recovery path for custody and derived keys; unavailable after a freeze.'
+        return Call('PqKeys', 'bind_with_ec_signature', {'scheme': scheme, 'pq_public': pq_public, 'pq_signature': pq_signature})
+
+    @staticmethod
+    def migrate_with_proof(address: 'AccountId32', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
+        'Self-authorizing mini-secret ownership proof; intentionally available during a freeze. The mini secret may come from a mnemonic or be a raw 32-byte seed. This unsigned call pays no fee; `MaxMigrationsPerBlock` limits spam.'
+        return Call('PqKeys', 'migrate_with_proof', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
+
+    @staticmethod
+    def set_ec_frozen(frozen: 'bool') -> Call:
+        return Call('PqKeys', 'set_ec_frozen', {'frozen': frozen})
