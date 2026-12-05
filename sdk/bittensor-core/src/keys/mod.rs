@@ -40,6 +40,12 @@ pub use seed_migration::{
     derive_ledger_address, derive_ledger_pq_seed, evm_pq_keypair, ledger_path, ledger_pq_keypair,
     parse_bip32_path, EVM_PQ_DOMAIN, HARDENED, LEDGER_COIN_TYPE, LEDGER_PQ_DOMAIN,
 };
+mod pq_evm;
+pub use pq_evm::{
+    derive_h160_bind, derive_h160_bind_from_private_key, eth_path, h160_bind_message,
+    h160_bind_pq_payload, h160_from_ecdsa_public, h160_from_private_key, mapped_evm_account,
+    path_numbers, EvmPqDerivation, DEFAULT_ETH_PATH, H160_BIND_DOMAIN,
+};
 mod receiving;
 pub use receiving::{
     decode_hashed_receiving_address, decode_mldsa_receiving_address,

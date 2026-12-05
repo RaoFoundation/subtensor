@@ -1711,6 +1711,7 @@ dependencies = [
  "rand_core 0.6.4",
  "serde",
  "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]
@@ -1779,6 +1780,7 @@ dependencies = [
  "ansible-vault",
  "ark-serialize 0.4.2",
  "base64 0.22.1",
+ "bip32",
  "bip39",
  "blake2 0.10.6",
  "borsh",
@@ -1830,11 +1832,14 @@ dependencies = [
 name = "bittensor-core-py"
 version = "0.1.0"
 dependencies = [
+ "bip39",
  "bittensor-core",
  "hex",
  "parity-scale-codec",
  "pyo3",
  "scale-info",
+ "sp-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -9504,6 +9509,7 @@ name = "node-subtensor-runtime"
 version = "4.0.0-dev"
 dependencies = [
  "ark-serialize 0.4.2",
+ "bip32",
  "ethereum",
  "evm",
  "fp-account",
@@ -11554,14 +11560,20 @@ dependencies = [
 name = "pallet-pq-keys"
 version = "0.1.0"
 dependencies = [
+ "bip32",
  "blake2 0.10.6",
  "borsh",
  "environmental",
  "fips204",
+ "fp-evm",
  "frame-benchmarking",
  "frame-support",
  "frame-system",
+ "hex",
  "hex-literal",
+ "pallet-balances",
+ "pallet-evm",
+ "pallet-timestamp",
  "parity-bip39",
  "parity-scale-codec",
  "risc0-zkp",

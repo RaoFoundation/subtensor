@@ -44,6 +44,37 @@ The signature model is `0.326379171 ms + 0.000003399 ms/byte`. At the 7,864,320-
 
 The normal block ref-time allowance is 3 seconds. Four migrations plus four ordinary 125-microsecond extrinsic-base charges total approximately 233.712336 ms: 7.790% of normal ref-time and 77.904% of the 10% target. Five such migrations would be 292.140420 ms, still below 10%; six would exceed it. The 10%-target floor is therefore five migrations, while the configured cap remains **4**. Four real receipts occupy 893,484 bytes before call/extrinsic overhead, about 11.361% of the 7,864,320-byte normal length allowance. `MaxMigrationsPerBlock = 4` is supported as a conservative cap by these local measurements, not as a deployment certification.
 
+## EVM authorization and H160 binding
+
+`bind_h160_with_ec_signature(address, scheme, pq_public, eth_signature, pq_signature)` is an appended unsigned call (index 3). It binds an Ethereum H160 and mirrors the same `BoundPqKey` into `PqKeyOfH160[address]` and `PqKeyOf[AddressMapping::into_account_id(address)]`. The shared `do_bind_h160` helper enforces valid public keys, mapping compatibility and duplicate rejection; all H160 binding paths must use it. Bindings are permanent and an existing hashed-alias owner or later alias registration cannot remap a bound address. The unsigned validator and dispatch both enforce the freeze, duplicate, per-block cap and signature checks. Validation uses the ordinary migration priority/longevity, `MaxMigrationsPerBlock` and a distinct `("pq-h160", address)` tag.
+
+The EIP-191 statement is the exact UTF-8/ASCII text below, with lowercase hexadecimal, `0x` prefixes, newline separators and no trailing newline:
+
+```text
+bittensor/pq-bind-h160
+genesis: 0x<32-byte genesis hash>
+address: 0x<20-byte h160>
+scheme: ml-dsa-65
+pq_key: 0x<BLAKE2b-256(pq_public)>
+```
+
+Ethereum signs Keccak-256 of `"\x19Ethereum Signed Message:\n" || decimal_message_length || statement`. Recovery accepts IDs 0/1/27/28, rejects high-s and compares the Keccak-derived uncompressed secp256k1 address with `address`. The independent ML-DSA signature covers `(genesis_hash, address, b"bittensor/pq-bind-h160").encode()` using the normal PQ transaction context; the final domain is a fixed 22-byte array, not a length-prefixed vector.
+
+The production runtime uses `evm_origin::HashedAddressMapping`. An ordinary H160 maps to the legacy BlakeTwo256 hash of `b"evm:" || H160`; a registered alias instead maps to its complete alias-owner account. `CallOrigin` and `WithdrawOrigin` are both `EnsureAddressTruncatedNonZero`: native `evm.call/create/create2` and `withdraw` cannot use a PQ-bound H160, and freeze closes their ordinary legacy routes. A pre-existing protected hashed alias retains its native route, but cannot be rebound through H160 migration.
+
+`ethereum.transact` is self-contained. Ordinary signed extensions, including `CheckPqBinding`, do not normally execute for these transactions. The runtime therefore rejects them at self-contained signature checking, validation and pre-dispatch: custom invalid-transaction code **220** means the recovered H160 is PQ-bound; **221** means legacy EC authorization is frozen. A final apply-phase authorization check prevents a binding or freeze admitted later from bypassing those earlier checks. An unbound Ethereum transaction still works unfrozen. This closes ECDSA refusal independently of native origin checks. Frontier's Geth-style pool-error formatter would otherwise erase either custom code as `unknown error`, so its `eth_sendRawTransaction` response preserves both codes explicitly in the error message.
+
+The appended signed `evm_call` (index 4) carries source, target, input, value, gas limit, max fee/priority fee and access list. Its origin must be exactly the mapped native account and `PqKeyOfH160[source]` must exist. The configured Frontier runner executes with `msg.sender == source`, configured gas/fee behavior and `GasPaidExecution`; it remains available during freeze. Native outer nonces supply replay protection; the configured `NoncePreservingAccountProvider` advances the shared native/EVM account nonce on successful execution, so clients use the next outer nonce rather than an independent EVM nonce. EVM transfers to H160 use the value field; SS58 transfers use the existing balance-transfer precompile. `ColdkeySwapCalls` contains both new calls.
+
+The mnemonic client uses BIP39 plus BIP32, defaulting to `m/44'/60'/0'/0/0`, with `--index N` selecting the final component. Its PQ seed is:
+
+```text
+xi = BLAKE2b-256(bip39_seed(64) || "bittensor/ml-dsa-65/evm-secp256k1" || SCALE(path as Vec<u32>))
+```
+
+For a raw 32-byte secp256k1 key, the client generates a fresh PQ mnemonic and displays it once with a backup warning before storing the PQ wallet in the existing encrypted keyfile format and submitting the binding. Secret input is limited to hidden prompts or stdin. Rust `bittensor-core` owns derivation and signatures; PyO3 only forwards these operations. The `btcli evm bind`, `transfer`, raw `call --pq-wallet.name ... --target ...`, and `pq-status` commands check the on-chain binding before use; bind verifies both mirrored storage records after inclusion. A refused preflight or dry run does not create wallet files.
+
+
 ## Deterministic wallets
 
 For a BIP-39 mnemonic with entropy `E` and password `p`:
@@ -79,7 +110,7 @@ Expected real-circuit work is **roughly 6–12 engineer-months** with proof-syst
 ## Preconditions for any EC break or freeze
 
 1. Freeze and PQ transaction support must be deployed, understood by every wallet/explorer, and exercised on a non-production network before it is needed.
-2. Sudo, governance/triumvirate and recovery keys must migrate to usable PQ authorization, or be replaced by PQ-secured governance. Aura/GRANDPA session signing is independent of account transactions and must have a deployed PQ consensus design; this pallet does **not** make block production/finality PQ.
+2. Sudo, governance/triumvirate and recovery keys must migrate to usable PQ authorization, or be replaced by PQ-secured governance. Once `EcFrozen` is set, the ordinary `CheckPqBinding` extension rejects an EC-signed sudo envelope too: an operational freeze/unfreeze drill must first bind the sudo account to PQ and submit both `sudo(PqKeys::set_ec_frozen(true))` and `sudo(PqKeys::set_ec_frozen(false))` with that PQ key. Aura/GRANDPA session signing is independent of account transactions and must have a deployed PQ consensus design; this pallet does **not** make block production/finality PQ.
 3. Raw-seed keys can use the mini-secret proof path; custody and institutional keys must migrate through an available proof or the EC fallback before freeze. Hotkeys, proxies, multisigs, contracts, EVM-linked accounts and offchain signers need separate audited migration plans.
 4. Test block building, fee payment, nonce/era handling, staking, governance and recovery after binding and freeze. Ensure node operators and clients do not fall back to a native runtime without the PQ rules.
 5. The freeze should not be enabled until validator continuity and governance recovery are demonstrated. Root itself must not become irrecoverably dependent on an EC account.
@@ -98,7 +129,7 @@ Expected real-circuit work is **roughly 6–12 engineer-months** with proof-syst
 | `DisabledVerifier` | Fail-closed implementation retained for tests, but never selected by the production runtime |
 | RISC Zero C-only circuit, local prover and in-Wasm no_std succinct verifier | Implemented and unconditionally active in the runtime; unaudited |
 | Benchmarks, weights and block limits | FRAME benchmarks and local measured weights; not reference hardware, deployment requires reference measurements |
-| BTCLI command and proof generation | Documentation/pseudocode only |
+| BTCLI migration and EVM commands | Real client prototype; local-chain E2E coverage, no remote-network approval |
 | PQ consensus/session signatures, Ledger/explorer support | Not implemented |
 
 ## Owner decisions / open questions

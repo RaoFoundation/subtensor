@@ -14,4 +14,7 @@ DESCRIPTIONS: dict[str, str] = {
         "Classical (sr25519/ed25519/ecdsa) signatures are frozen; bind a post-quantum key "
         "via migrate_with_proof."
     ),
+    "InvalidEthereumSignature": "The ECDSA signature does not recover the claimed H160.",
+    "IncompatibleEvmMapping": "The H160's native account mapping is incompatible with PQ binding.",
+    "UnboundH160": "The source H160 has no post-quantum key binding.",
 }

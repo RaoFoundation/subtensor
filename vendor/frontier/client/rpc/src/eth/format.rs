@@ -37,6 +37,12 @@ impl Geth {
 				InvalidTransaction::Stale => "nonce too low".into(),
 				InvalidTransaction::Payment => "insufficient funds for gas * price + value".into(),
 				InvalidTransaction::ExhaustsResources => "exceeds block gas limit".into(),
+				InvalidTransaction::Custom(220) => {
+					"PQ-bound Ethereum address requires ML-DSA-65 (220)".into()
+				}
+				InvalidTransaction::Custom(221) => {
+					"Ethereum ECDSA transactions are frozen (221)".into()
+				}
 				InvalidTransaction::Custom(inner) => match inner.into() {
 					VError::UnknownError => "unknown error".into(),
 					VError::InvalidChainId => "invalid chain id".into(),

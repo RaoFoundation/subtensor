@@ -306,6 +306,18 @@ _SUBSTRING_FALLBACK: tuple[tuple[str, ErrorCode], ...] = (
 # Remediation overrides keyed by the exact chain error name; more specific
 # than the per-code defaults above.
 _NAME_HELP_OVERRIDES: dict[str, str] = {
+    "UnboundH160": (
+        "bind the H160 to its PQ key with `btcli evm bind`, or use a PQ wallet linked "
+        "to the bound H160"
+    ),
+    "InvalidEthereumSignature": (
+        "sign the exact genesis-bound EIP-191 binding message with the secp256k1 key "
+        "for this H160; `btcli evm bind` constructs it"
+    ),
+    "IncompatibleEvmMapping": (
+        "this H160 uses a protected native alias mapping; use its existing native "
+        "authorization or an ordinary unaliased H160"
+    ),
     "SlippageTooHigh": (
         "the price moved past the slippage-protection limit (stake trades and gamma "
         "mints are protected by default with a 5% tolerance); retry, raise the tolerance "

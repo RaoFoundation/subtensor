@@ -105,10 +105,15 @@ fn h160_binds_only_h160_map_and_duplicate_is_rejected() {
             proof(),
         ));
         assert_eq!(PqKeyOfH160::<Test>::get(address).unwrap().public, key(22));
-        assert!(!PqKeyOf::<Test>::contains_key(AccountId32::new([22; 32])));
+        let mapped = <Test as Config>::h160_binding_account(address).unwrap();
+        assert_eq!(
+            PqKeyOf::<Test>::get(mapped.clone()),
+            PqKeyOfH160::<Test>::get(address)
+        );
         assert_eq!(MigrationsThisBlock::<Test>::get(), 1);
-        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqKeyBoundH160 {
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqH160Bound {
             address,
+            account: mapped,
             scheme: PqScheme::MlDsa65,
         }));
         assert_eq!(

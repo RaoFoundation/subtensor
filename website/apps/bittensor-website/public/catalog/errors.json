@@ -2791,6 +2791,15 @@
         }
       ]
     },
+    "IncompatibleEvmMapping": {
+      "code": "policy_violation",
+      "description": "The H160's native account mapping is incompatible with PQ binding.",
+      "docs_url": "/docs/errors/chain/IncompatibleEvmMapping",
+      "markdown_url": "/llms.mdx/docs/errors/chain/IncompatibleEvmMapping/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "IncorrectCommitRevealVersion": {
       "code": "invalid_argument",
       "description": "The `commit_reveal_version` argument does not match the chain's current commit-reveal weights version. Query the `CommitRevealWeightsVersion` storage item and upgrade or configure the client to commit with that version.",
@@ -3211,6 +3220,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidEquivocationProof/content.md",
       "pallets": [
         "Grandpa"
+      ]
+    },
+    "InvalidEthereumSignature": {
+      "code": "invalid_argument",
+      "description": "The ECDSA signature does not recover the claimed H160.",
+      "docs_url": "/docs/errors/chain/InvalidEthereumSignature",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidEthereumSignature/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "InvalidFinalizationConfig": {
@@ -6973,6 +6991,15 @@
           "url": "/code/pallets/limit-orders/src/lib.rs#L493",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
+      ]
+    },
+    "UnboundH160": {
+      "code": "not_registered",
+      "description": "The source H160 has no post-quantum key binding.",
+      "docs_url": "/docs/errors/chain/UnboundH160",
+      "markdown_url": "/llms.mdx/docs/errors/chain/UnboundH160/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "Undefined": {

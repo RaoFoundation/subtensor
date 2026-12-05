@@ -36,7 +36,7 @@ use codec::{Compact, Decode, Encode};
 use ethereum::AuthorizationList;
 use frame_support::{
     PalletId,
-    dispatch::DispatchResult,
+    dispatch::{DispatchErrorWithPostInfo, DispatchResult, PostDispatchInfo},
     genesis_builder_helper::{build_state, get_preset},
     pallet_prelude::Get,
     traits::{Contains, InsideBoth, LinearStoragePrice, fungible::HoldConsideration},
@@ -1208,6 +1208,15 @@ use sp_runtime::BoundedVec;
 
 pub struct AuraPalletIntrf;
 impl pallet_pq_keys::Config for Runtime {
+    type EvmAddressMapping = evm_origin::HashedAddressMapping;
+    fn h160_binding_account(address: sp_core::H160) -> Option<AccountId> {
+        if evm_origin::hashed_owner(&address).is_some() {
+            return None;
+        }
+        Some(<evm_origin::HashedAddressMapping as pallet_evm::AddressMapping<
+            AccountId,
+        >>::into_account_id(address))
+    }
     type MigrationProofVerifier = pallet_pq_keys::Risc0Verifier;
     type FreezeOrigin = EnsureRoot<AccountId>;
     type MaxPqPublicKeyLen = ConstU32<1952>;
@@ -1472,7 +1481,11 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
 
     fn check_self_contained(&self) -> Option<Result<Self::SignedInfo, TransactionValidityError>> {
         match self {
-            RuntimeCall::Ethereum(call) => call.check_self_contained(),
+            RuntimeCall::Ethereum(call) => call.check_self_contained().map(|result| {
+                result.and_then(|info| {
+                    evm_origin::ensure_legacy_ethereum_allowed(&info).map(|()| info)
+                })
+            }),
             _ => None,
         }
     }
@@ -1484,7 +1497,13 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         len: usize,
     ) -> Option<TransactionValidity> {
         match self {
-            RuntimeCall::Ethereum(call) => call.validate_self_contained(info, dispatch_info, len),
+            RuntimeCall::Ethereum(call) => {
+                if let Err(error) = evm_origin::ensure_legacy_ethereum_allowed(info) {
+                    Some(Err(error))
+                } else {
+                    call.validate_self_contained(info, dispatch_info, len)
+                }
+            }
             _ => None,
         }
     }
@@ -1497,7 +1516,11 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
     ) -> Option<Result<(), TransactionValidityError>> {
         match self {
             RuntimeCall::Ethereum(call) => {
-                call.pre_dispatch_self_contained(info, dispatch_info, len)
+                if let Err(error) = evm_origin::ensure_legacy_ethereum_allowed(info) {
+                    Some(Err(error))
+                } else {
+                    call.pre_dispatch_self_contained(info, dispatch_info, len)
+                }
             }
             _ => None,
         }
@@ -1508,11 +1531,20 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         info: Self::SignedInfo,
     ) -> Option<sp_runtime::DispatchResultWithInfo<PostDispatchInfoOf<Self>>> {
         match self {
-            RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }) => Some(
-                RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }).dispatch(
-                    RuntimeOrigin::from(pallet_ethereum::RawOrigin::EthereumTransaction(info)),
-                ),
-            ),
+            RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }) => {
+                if evm_origin::ensure_legacy_ethereum_allowed(&info).is_err() {
+                    return Some(Err(DispatchErrorWithPostInfo {
+                        post_info: PostDispatchInfo::default(),
+                        error: sp_runtime::DispatchError::BadOrigin,
+                    }));
+                }
+                Some(
+                    RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction })
+                        .dispatch(RuntimeOrigin::from(
+                            pallet_ethereum::RawOrigin::EthereumTransaction(info),
+                        )),
+                )
+            }
             _ => None,
         }
     }

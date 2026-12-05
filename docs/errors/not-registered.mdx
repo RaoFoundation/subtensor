@@ -24,5 +24,6 @@ The exact chain error names (from the extrinsic receipt) that classify to `not_r
 | [`HotKeyNotRegisteredInSubNet`](/docs/errors/chain/HotKeyNotRegisteredInSubNet) | The hotkey holds no UID on the given netuid, so weight setting, commits, or UID lookups fail there. Check the `Uids` storage for the (netuid, hotkey) pair or `btcli query uid --netuid <n>`; confirm the netuid argument and register the hotkey if needed. |
 | [`NotRegistered`](/docs/errors/chain/NotRegistered) | The hashed account has no authorization record. A sponsor must register its public descriptor before funds or account roles are assigned to it. |
 | [`PalletHotkeyNotRegistered`](/docs/errors/chain/PalletHotkeyNotRegistered) | Root tried to enable the pallet via `set_pallet_status` before its hotkey was registered to the pallet's intermediary account. Check that the `PalletHotkey` constant is registered for the pallet account, which genesis or the `on_runtime_upgrade` migration performs. |
+| [`UnboundH160`](/docs/errors/chain/UnboundH160) | The source H160 has no post-quantum key binding. |
 
 The same explanation is available in the terminal: `btcli explain not_registered` (or `btcli explain <ChainErrorName>` for one exact chain error).

@@ -27,6 +27,7 @@ from . import (  # noqa: F401
     keys,
     migration,
     money,
+    pq,
     precompiles_cmd,
     setup,
     stake,
@@ -49,6 +50,7 @@ migration.register(app)
 precompiles_cmd.register(app)
 contracts_cmd.register(app)
 setup.register(app)
+pq.register(app)
 
 app.command("claim-deposit", rich_help_panel=PANEL_MONEY)(intent_command("evm_withdraw"))
 

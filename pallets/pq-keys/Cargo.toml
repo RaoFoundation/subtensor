@@ -12,7 +12,13 @@ scale-info = { workspace = true, features = ["derive"] }
 frame-support.workspace = true
 frame-system.workspace = true
 frame-benchmarking = { workspace = true, optional = true }
+bip32 = { version = "0.5.3", default-features = false, features = ["secp256k1"], optional = true }
 sp-core.workspace = true
+sp-io.workspace = true
+pallet-evm.workspace = true
+fp-evm.workspace = true
+hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
+hex-literal.workspace = true
 sp-runtime.workspace = true
 sp-std.workspace = true
 subtensor-macros.workspace = true
@@ -27,6 +33,10 @@ risc0-zkp = { version = "3.0.6", default-features = false, optional = true }
 borsh = { version = "1.5", default-features = false, features = ["hashbrown"], optional = true }
 
 [dev-dependencies]
+pallet-balances.workspace = true
+pallet-timestamp.workspace = true
+bip32 = { version = "0.5.3", default-features = false, features = ["std", "secp256k1"] }
+
 sp-io = { workspace = true, features = ["std"] }
 sp-keyring = { workspace = true, features = ["std"] }
 subtensor-runtime-common = { workspace = true, features = ["std"] }
@@ -45,7 +55,14 @@ std = [
     "frame-support/std",
     "frame-system/std",
     "frame-benchmarking?/std",
+    "bip32?/std",
     "sp-core/std",
+    "sp-io/std",
+    "pallet-evm/std",
+    "pallet-balances/std",
+    "pallet-timestamp/std",
+    "fp-evm/std",
+    "hex/std",
     "sp-runtime/std",
     "sp-std/std",
     "environmental/std",
@@ -58,11 +75,18 @@ runtime-benchmarks = [
     "frame-benchmarking/runtime-benchmarks",
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",
+    "pallet-balances/runtime-benchmarks",
+    "pallet-evm/runtime-benchmarks",
+    "pallet-timestamp/runtime-benchmarks",
     "sp-runtime/runtime-benchmarks",
     "subtensor-runtime-common/runtime-benchmarks",
+    "dep:bip32",
 ]
 try-runtime = [
     "frame-support/try-runtime",
     "frame-system/try-runtime",
+    "pallet-balances/try-runtime",
+    "pallet-evm/try-runtime",
+    "pallet-timestamp/try-runtime",
     "sp-runtime/try-runtime",
 ]

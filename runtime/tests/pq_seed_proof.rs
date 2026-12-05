@@ -93,6 +93,15 @@ fn evm_receipt_migrates_through_executive() {
         assert!(pallet_pq_keys::PqKeyOfH160::<Runtime>::contains_key(
             address
         ));
+        let mapped =
+            <node_subtensor_runtime::Runtime as pallet_pq_keys::Config>::h160_binding_account(
+                address,
+            )
+            .expect("fixture H160 maps to its native balance account");
+        assert_eq!(
+            pallet_pq_keys::PqKeyOf::<Runtime>::get(mapped),
+            pallet_pq_keys::PqKeyOfH160::<Runtime>::get(address)
+        );
         assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
         assert_eq!(
             PqKeys::migrate_h160_with_proof(

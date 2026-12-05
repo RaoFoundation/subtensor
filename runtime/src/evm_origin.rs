@@ -110,6 +110,10 @@ pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
         DispatchError::Other("HashedEvmZeroAlias")
     );
     let backing = legacy_backing_account(address);
+    ensure!(
+        !pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address),
+        DispatchError::Other("HashedEvmPqBound")
+    );
     let state = frame_system::Account::<crate::Runtime>::get(&backing);
     ensure!(
         state.nonce == 0
@@ -186,6 +190,15 @@ pub fn ensure_legacy_ethereum_allowed(address: &H160) -> Result<(), TransactionV
     if hashed_owner(address).is_some() {
         return Err(InvalidTransaction::BadSigner.into());
     }
+    // Custom codes are stable client-facing transaction validation errors.
+    // 220: this H160 now requires its bound ML-DSA-65 key.
+    // 221: all Ethereum ECDSA authorization is frozen by governance.
+    if pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address) {
+        return Err(InvalidTransaction::Custom(220).into());
+    }
+    if pallet_pq_keys::EcFrozen::<crate::Runtime>::get() {
+        return Err(InvalidTransaction::Custom(221).into());
+    }
     Ok(())
 }
 
@@ -200,7 +213,11 @@ where
     type Success = AccountId32;
 
     fn try_address_origin(address: &H160, origin: OuterOrigin) -> Result<AccountId32, OuterOrigin> {
-        if address.is_zero() {
+        if address.is_zero()
+            || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
+            || (pallet_pq_keys::EcFrozen::<crate::Runtime>::get()
+                && hashed_owner(address).is_none())
+        {
             return Err(origin);
         }
         let owner = hashed_owner(address);
@@ -226,7 +243,7 @@ impl crate::transaction_payment_wrapper::GasPaidExecution<crate::RuntimeCall> fo
                 pallet_evm::Call::call { .. }
                     | pallet_evm::Call::create { .. }
                     | pallet_evm::Call::create2 { .. }
-            )
+            ) | crate::RuntimeCall::PqKeys(pallet_pq_keys::Call::evm_call { .. })
         )
     }
 }

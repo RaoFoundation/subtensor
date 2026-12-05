@@ -21,7 +21,7 @@ fn address(bytes: &[u8]) -> PyResult<[u8; 32]> {
 
 #[pyclass(name = "PqMigrationKeypair")]
 pub struct PqMigrationKeypairPy {
-    inner: PqMigrationKeypair,
+    pub(crate) inner: PqMigrationKeypair,
 }
 
 #[pymethods]

@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use bittensor_core::keys;
 use borsh::BorshDeserialize;
-use pq_seed_statement::{EvmPublicInputs, PublicInputs, pq_public_hash};
-use risc0_zkvm::{ExecutorEnv, ExecutorImpl, ProverOpts, VerifierContext, get_prover_server};
+use pq_seed_statement::{pq_public_hash, EvmPublicInputs, PublicInputs};
+use risc0_zkvm::{get_prover_server, ExecutorEnv, ExecutorImpl, ProverOpts, VerifierContext};
 use std::{fs, path::Path, time::Instant};
 
 const MNEMONIC: &str =

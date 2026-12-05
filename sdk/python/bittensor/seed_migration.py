@@ -162,7 +162,7 @@ def migrate_seed(
 
             public_path = Path(destination.coldkeypub_file.path)
             metadata = json.loads(public_path.read_text())
-            metadata.update(evmAddress=target, evmEnforcement=False)
+            metadata.update(evmAddress=target, h160=target, evmEnforcement=True)
             public_path.write_text(json.dumps(metadata))
         fields = {
             "address": target,
@@ -172,7 +172,7 @@ def migrate_seed(
             "pq_wallet": pq_wallet_name,
         }
         if kind == "evm":
-            fields["evm_enforcement"] = False
+            fields["evm_enforcement"] = True
         app_ctx.output.detail("Derived PQ migration", fields)
         genesis_bytes = bytes.fromhex(genesis.removeprefix("0x"))
         app_ctx.output.detail(
@@ -237,10 +237,20 @@ def migrate_seed(
             raise ValueError(
                 "on-chain PQ binding did not match the derived public key byte-for-byte"
             )
+        if kind == "evm":
+            mirrored = await substrate.query("PqKeys", "PqKeyOf", [public_ss58])
+            if (
+                not isinstance(mirrored, dict)
+                or mirrored.get("scheme") != stored.get("scheme")
+                or pq.public_bytes(mirrored.get("public")) != bytes(key.public_key)
+            ):
+                raise ValueError("on-chain native PQ mirror did not match the H160 binding")
         return report
 
     try:
         report = app_ctx.run(submit)
+        if kind == "evm":
+            fields["mirrored_key_verified"] = True
     except (ValueError, TypeError, OSError) as error:
         app_ctx.output.error(
             f"seed migration failed: {error}",
@@ -266,24 +276,65 @@ def h160_status(app_ctx, address: str):
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
+    mapped_ss58 = ss58_encode(
+        hashlib.blake2b(b"evm:" + bytes.fromhex(address[2:]), digest_size=32).digest(), 42
+    )
 
     async def fetch(client):
-        return await client._substrate.raw.query("PqKeys", "PqKeyOfH160", [address])
+        substrate = client._substrate.raw
+        bound = await substrate.query("PqKeys", "PqKeyOfH160", [address])
+        mirrored = await substrate.query("PqKeys", "PqKeyOf", [mapped_ss58]) if bound else None
+        return bound, mirrored, await substrate.query("PqKeys", "EcFrozen", [])
 
-    bound = app_ctx.run(fetch)
+    bound, mirrored, frozen = app_ctx.run(fetch)
     public = (
         pq.public_bytes(bound["public"])
         if isinstance(bound, dict) and bound.get("public") is not None
+        else None
+    )
+    mirrored_matches = (
+        isinstance(bound, dict)
+        and isinstance(mirrored, dict)
+        and mirrored.get("scheme") == bound.get("scheme")
+        and pq.public_bytes(mirrored.get("public")) == public
+    )
+    active = public is not None and mirrored_matches
+    binding_fields = (
+        {
+            "scheme": bound.get("scheme"),
+            "pq_key": "0x" + public.hex(),
+        }
+        if public is not None
+        else None
+    )
+    mirrored_fields = (
+        {
+            "scheme": mirrored.get("scheme"),
+            "pq_key": "0x" + pq.public_bytes(mirrored.get("public")).hex(),
+        }
+        if isinstance(mirrored, dict) and mirrored.get("public") is not None
         else None
     )
     app_ctx.output.detail(
         "EVM PQ migration status",
         {
             "address": address,
+            "mapped_ss58": mapped_ss58,
             "bound": public is not None,
             "scheme": bound.get("scheme") if isinstance(bound, dict) else None,
             "pq_fingerprint": pq.fingerprint(public) if public is not None else None,
-            "evm_enforcement": False,
-            "note": "PQ binding does not yet replace ECDSA authorization for EVM transactions",
+            "evm_enforcement": active,
+            "frozen": frozen,
+            "mirrored": mirrored_fields,
+            "binding": binding_fields,
+            "mirror_matches": mirrored_matches,
+            "note": (
+                "Ordinary Ethereum ECDSA transactions are refused; use PQ-signed evm_call."
+                if active
+                else (
+                    "No active mirrored binding; ordinary Ethereum ECDSA transactions "
+                    "remain available."
+                )
+            ),
         },
     )

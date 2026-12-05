@@ -6,9 +6,11 @@ from typing import Any, Optional
 
 import typer
 
+from ....balance import Balance
 from ....evm import addresses as evm_addresses
 from ....evm import contracts as evm_contracts
 from ....evm import precompiles as evm_precompiles
+from ....evm import rpc as evm_rpc
 from ...context import ctx_of
 from ...globals import evm_key_signed, with_globals, with_tx_globals
 from ._shared import (
@@ -116,11 +118,10 @@ def _find_function(app_ctx, functions: "list[dict]", label: str, name: str) -> d
 
 
 @with_tx_globals
-@evm_key_signed
 def call(
     ctx: typer.Context,
-    name: str = typer.Argument(
-        ...,
+    name: Optional[str] = typer.Argument(
+        None,
         help="Precompile name (see `btcli evm precompiles`) or a 0x contract "
         "address (requires --abi).",
     ),
@@ -145,6 +146,19 @@ def call(
         None, "--evm-key", help=f"{EVM_KEY_HELP} Needed only for non-view functions."
     ),
     rpc_url: Optional[str] = RPC_URL_OPTION,
+    pq_wallet_name: Optional[str] = typer.Option(
+        None, "--pq-wallet.name", help="Use this PQ wallet instead of an EVM ECDSA key."
+    ),
+    target: Optional[str] = typer.Option(None, "--target", help="Raw-call H160 (PQ wallet only)."),
+    data: str = typer.Option("0x", "--data", help="Raw-call calldata (PQ wallet only)."),
+    value: str = typer.Option("0", "--value", help="Raw-call TAO value (PQ wallet only)."),
+    gas_limit: int = typer.Option(100_000, "--gas-limit", min=21_000),
+    max_fee: int = typer.Option(
+        10_000_000_000, "--max-fee-per-gas", help="Maximum fee in wei per gas."
+    ),
+    pq_password_stdin: bool = typer.Option(
+        False, "--pq-wallet-password-stdin", help="Read the PQ keyfile password from stdin."
+    ),
 ):
     """Call a precompile or contract function: views free via eth_call, writes signed.
 
@@ -154,6 +168,36 @@ def call(
     way: `btcli evm call 0xADDRESS fn args --abi ./artifact.json`.
     """
     app_ctx = ctx_of(ctx)
+    if pq_wallet_name is not None:
+        from . import pq
+
+        if name is not None or target is None:
+            raise typer.BadParameter(
+                "PQ raw calls require --target and no positional target", param_hint="--target"
+            )
+        try:
+            _, address = pq._h160(target)
+            result = app_ctx.run(
+                lambda client: pq._pq_evm_call(
+                    client,
+                    app_ctx,
+                    pq_wallet_name,
+                    address,
+                    pq._hex(data, "data"),
+                    evm_rpc.balance_to_wei(Balance.from_tao(value)),
+                    gas_limit,
+                    max_fee,
+                    pq_password_stdin,
+                )
+            )
+            app_ctx.output.detail("PQ EVM call", result)
+        except (ValueError, OSError) as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(1) from error
+        return
+    if name is None:
+        raise typer.BadParameter("a target is required", param_hint="NAME")
+    evm_key_signed(lambda context: None)(ctx)
     label, address, functions, precompile_name = _call_target(app_ctx, name, abi_path)
 
     if function is None:
