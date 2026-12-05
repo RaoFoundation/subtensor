@@ -354,6 +354,15 @@
         "Multisig"
       ]
     },
+    "AlreadyBound": {
+      "code": "already_exists",
+      "description": "This account already has a post-quantum key bound.",
+      "docs_url": "/docs/errors/chain/AlreadyBound",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AlreadyBound/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "AlreadyDeposited": {
       "code": "already_exists",
       "description": "The account calling safe-mode `enter` or `extend` already has a safe-mode deposit on hold, so another cannot be placed. Check the account's `Deposits` entries and its balance held under the `EnterOrExtend` hold reason.",
@@ -1930,8 +1939,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 264,
-          "url": "/code/pallets/drand/src/lib.rs#L264",
+          "line": 277,
+          "url": "/code/pallets/drand/src/lib.rs#L277",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -2042,6 +2051,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L329",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "EcFrozen": {
+      "code": "disabled",
+      "description": "Classical (sr25519/ed25519/ecdsa) signatures are frozen; bind a post-quantum key via migrate_with_proof.",
+      "docs_url": "/docs/errors/chain/EcFrozen",
+      "markdown_url": "/llms.mdx/docs/errors/chain/EcFrozen/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "EmissionSlotsNotAscending": {
@@ -3312,6 +3330,15 @@
         }
       ]
     },
+    "InvalidMigrationProof": {
+      "code": "invalid_argument",
+      "description": "The migration proof did not verify for this address, key and chain.",
+      "docs_url": "/docs/errors/chain/InvalidMigrationProof",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidMigrationProof/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidNextCommitment": {
       "code": "invalid_argument",
       "description": "Hashed accounts require a new nonzero commitment different from the current key. Restore the wallet with its original signing scheme and account mode.",
@@ -3373,6 +3400,24 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L17",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "InvalidPqSignature": {
+      "code": "invalid_argument",
+      "description": "The post-quantum signature proving key possession is invalid.",
+      "docs_url": "/docs/errors/chain/InvalidPqSignature",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPqSignature/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "InvalidPublicKey": {
+      "code": "invalid_argument",
+      "description": "The post-quantum public key is malformed or has the wrong length.",
+      "docs_url": "/docs/errors/chain/InvalidPublicKey",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPublicKey/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "InvalidRecoveredPublicKey": {
@@ -3459,8 +3504,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 268,
-          "url": "/code/pallets/drand/src/lib.rs#L268",
+          "line": 281,
+          "url": "/code/pallets/drand/src/lib.rs#L281",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -4138,6 +4183,15 @@
         "Contracts"
       ]
     },
+    "MigrationLimitReached": {
+      "code": "limit_exceeded",
+      "description": "The per-block limit on post-quantum migrations was reached; retry in a later block.",
+      "docs_url": "/docs/errors/chain/MigrationLimitReached",
+      "markdown_url": "/llms.mdx/docs/errors/chain/MigrationLimitReached/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "MinAllowedUidsGreaterThanCurrentUids": {
       "code": "invalid_argument",
       "description": "`sudo_set_min_allowed_uids` was given a value not strictly below the number of neurons currently registered on the subnet. Compare the `min_allowed_uids` argument against `SubnetworkN` for that netuid.",
@@ -4618,8 +4672,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 260,
-          "url": "/code/pallets/drand/src/lib.rs#L260",
+          "line": 273,
+          "url": "/code/pallets/drand/src/lib.rs#L273",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -5420,8 +5474,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 270,
-          "url": "/code/pallets/drand/src/lib.rs#L270",
+          "line": 283,
+          "url": "/code/pallets/drand/src/lib.rs#L283",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -6086,8 +6140,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 262,
-          "url": "/code/pallets/drand/src/lib.rs#L262",
+          "line": 275,
+          "url": "/code/pallets/drand/src/lib.rs#L275",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -7059,8 +7113,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 266,
-          "url": "/code/pallets/drand/src/lib.rs#L266",
+          "line": 279,
+          "url": "/code/pallets/drand/src/lib.rs#L279",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
