@@ -105,14 +105,10 @@ async def test_pq_evm_bind_transfer_call_and_pq_sudo_freeze(tmp_path):
     assert migrated["bound"] is True
 
     async with bt.Client(ENDPOINT, fallback_endpoints=[], archive_endpoints=[]) as client:
-        genesis = bytes.fromhex(
-            (await client._substrate.raw.genesis_hash()).removeprefix("0x")
-        )
+        genesis = bytes.fromhex((await client._substrate.raw.genesis_hash()).removeprefix("0x"))
         derived = bittensor_core.evm_bind_from_mnemonic(MNEMONIC, genesis)
         mapped = bt.Keypair.create_from_seed(derived["mapped_account"]).ss58_address
-        result = await client.execute(
-            bt.intents.Transfer(mapped, 20), dev_wallet(), shielded=False
-        )
+        result = await client.execute(bt.intents.Transfer(mapped, 20), dev_wallet(), shielded=False)
         assert result.success, result.to_dict()
 
     bound = await _cli(
