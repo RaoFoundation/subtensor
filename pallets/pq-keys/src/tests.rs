@@ -6,13 +6,13 @@ use codec::Encode;
 use frame_support::{assert_noop, assert_ok, dispatch::DispatchInfo};
 #[cfg(not(feature = "runtime-benchmarks"))]
 use frame_support::{pallet_prelude::ValidateUnsigned, traits::OnInitialize};
+#[cfg(not(feature = "runtime-benchmarks"))]
+use sp_runtime::traits::Dispatchable;
 use sp_runtime::{
     AccountId32,
     traits::{TransactionExtension, TxBaseImplication},
     transaction_validity::{InvalidTransaction, TransactionSource},
 };
-#[cfg(not(feature = "runtime-benchmarks"))]
-use sp_runtime::traits::Dispatchable;
 
 fn key(seed: u8) -> (Vec<u8>, [u8; 32]) {
     let seed = [seed; 32];
