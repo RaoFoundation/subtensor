@@ -150,8 +150,8 @@ export default function Page() {
               </tr>
               <tr>
                 <td>Longest life</td>
-                <td>7 days at launch. Then the chain closes it</td>
-                <td>7 days at launch. Then it defaults</td>
+                <td>7 days at launch. The chain closes it at a random block of day 8</td>
+                <td>7 days at launch. It defaults at a random block of day 8</td>
               </tr>
               <tr>
                 <td>Calls</td>
@@ -206,7 +206,8 @@ export default function Page() {
           <div className={layout.prose}>
             <p>
               A position is opened once, with a collateral that is fixed at that moment. It then
-              pays interest at regular check-ups until it ends. Each kind has a small number of
+              pays interest at check-ups, once in every 6 hours at a random block, until it ends.
+              Each kind has a small number of
               ways to end, and each way retires the position in full. There is no partial close, no
               increase, no top-up and no withdrawal of collateral.
             </p>
@@ -273,8 +274,10 @@ export default function Page() {
               <tr>
                 <td>Check-up</td>
                 <td>
-                  The scheduled interest charge of a position. Each position has its own fixed grid:
-                  every 1,800 blocks (6 hours) from the block of its open.
+                  The interest charge of a position. The chain&apos;s blocks are cut into windows of
+                  1,800 blocks (6 hours). A position has one check-up in each window, at a random
+                  block that the hash of the block before decides. No one knows the block ahead
+                  of time.
                 </td>
               </tr>
               <tr>
@@ -313,8 +316,9 @@ export default function Page() {
                 open fails if the sale would pay less than <code>min_tao_out</code>.
               </li>
               <li>
-                <strong>While it is open.</strong> Every 6 hours a check-up takes interest from{' '}
-                <code>C</code>. The interest buys alpha from the pool, and that alpha is burned.
+                <strong>While it is open.</strong> Once in every 6 hours, at a random block, a
+                check-up takes interest from <code>C</code>: all that is owed since the check-up
+                before. The interest buys alpha from the pool, and that alpha is burned.
                 This does not lower <code>q</code>: the short still owes all of it.{' '}
                 <code>C</code> only falls.
               </li>
@@ -327,10 +331,13 @@ export default function Page() {
                 changes nothing.
               </li>
               <li>
-                <strong>Expiry.</strong> After 50,400 blocks (7 days) the chain makes the same full
-                close, with no price limit. If <code>P + C</code> cannot pay for all of{' '}
-                <code>q</code>, the short stays open and is <strong>overdue</strong>: it pays the
-                highest rate, and the chain tries the full close again at every check-up.
+                <strong>The end by the chain.</strong> Nothing ends a short in its first 50,400
+                blocks (7 days). In the day after, at a random block that no one knows ahead of
+                time, the chain makes the same full close, with no price limit. The short is
+                always closed, or overdue, by the end of day 8. If <code>P + C</code> cannot pay
+                for all of <code>q</code>, the short stays open and is <strong>overdue</strong>:
+                it pays the highest rate, and the chain tries the full close again at every
+                check-up.
               </li>
               <li>
                 <strong>Default.</strong> A short defaults only when a check-up leaves{' '}
@@ -442,7 +449,8 @@ export default function Page() {
               </li>
               <li>
                 <strong>While it is open.</strong> The locked alpha is not stake and earns no
-                emission. Every 6 hours a check-up works out the interest on <code>L</code>, sells
+                emission. Once in every 6 hours, at a random block, a check-up works out the
+                interest on <code>L</code> since the check-up before, sells
                 the least collateral that pays it into the pool, and burns the TAO from that sale.
                 Interest is never taken from the free balance.
               </li>
@@ -465,7 +473,8 @@ export default function Page() {
               </li>
               <li>
                 <strong>Default.</strong> A long defaults when a check-up leaves it no collateral,
-                or when it reaches 50,400 blocks (7 days). The chain never takes <code>L</code>{' '}
+                or at a random block of the day after its 50,400 blocks (7 days). The chain never
+                takes <code>L</code>{' '}
                 from the wallet. The pool keeps the least collateral whose sale would pay{' '}
                 <code>L</code>, and gets the lifted alpha back. The rest of <code>A</code> returns
                 to the holder&apos;s stake. The holder keeps <code>L</code>.
@@ -669,8 +678,8 @@ so:             base = min(200%, max(20%, 2 × root proportion + 5 points))`}
                 <code>L</code>.
               </li>
               <li>
-                It is charged at the check-ups, every 1,800 blocks, and when a position is closed or
-                expires.
+                It is charged at the check-ups, once in every window of 1,800 blocks at a random
+                block, and when a position is closed or ended by the chain.
               </li>
               <li>
                 <strong>Short interest</strong> is taken from <code>C</code>. It buys alpha from
@@ -1003,7 +1012,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 <td>
                   <code>charge_interval_blocks</code>
                   <br />
-                  blocks between check-ups
+                  blocks of a check-up window
                 </td>
                 <td>1,800 (6 hours)</td>
                 <td>1 to 7,200</td>
@@ -1189,8 +1198,8 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>ShortExpired</code>, <code>ShortOverdue</code>
                 </td>
                 <td>
-                  The chain closed a short at its expiry or at a later retry, or could not close it
-                  at its expiry.
+                  The chain closed a short in its end window or at a later retry, or could not
+                  close it in its end window.
                 </td>
               </tr>
               <tr>
@@ -1223,7 +1232,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>LongDefaulted</code>, <code>LongExpired</code>
                 </td>
                 <td>
-                  A long defaulted at a check-up, or at its expiry. <code>alpha_kept</code> stayed
+                  A long defaulted at a check-up, or in its end window. <code>alpha_kept</code> stayed
                   in the pool and <code>alpha_refunded</code> went back to stake.
                 </td>
               </tr>
@@ -1241,7 +1250,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>CollateralReturnRefused</code>
                 </td>
                 <td>
-                  A long reached its expiry and no hotkey could take its collateral. The long
+                  The chain came to end a long and no hotkey could take its collateral. The long
                   stays open, and the chain tries again at each check-up.
                 </td>
               </tr>
@@ -1589,9 +1598,10 @@ btcli lending show --netuid 64`}
                 <td>
                   Lending works in <code>on_initialize</code>: a record of each subnet&apos;s pool at
                   the start of the block while a switch is on, one step for each subnet with open
-                  positions, and the check-ups and expiries of the block, within the two work
-                  budgets. With the budgets at their upper bounds this is at most 8.71% of a block
-                  by the measured weights.
+                  positions, and the check-ups and ends of the block, within the two work budgets.
+                  The hook reads the positions that are due in the block, and not the others. With
+                  the budgets at their upper bounds this is at most 8.89% of a block by the
+                  measured weights.
                 </td>
               </tr>
             </tbody>
@@ -1651,10 +1661,11 @@ btcli lending show --netuid 64`}
                 out.
               </li>
               <li>
-                <strong>The expiry has no price limit.</strong> At 7 days the chain buys the alpha
-                back at the price of that block. Close the short yourself, with your own limit,
-                before it expires. A short that cannot be closed at its expiry pays the highest rate
-                from then on.
+                <strong>The close by the chain has no price limit.</strong> After 7 days the chain
+                buys the alpha back at a random block of the next day, at the price of that block.
+                No one can know that block, so no one can move the price for it. Close the short
+                yourself, with your own limit, before the 7 days end. A short that the chain
+                cannot close pays the highest rate from then on.
               </li>
               <li>
                 <strong>The rate can rise.</strong> It follows the root proportion of the subnet and
@@ -1664,7 +1675,8 @@ btcli lending show --netuid 64`}
             <p className={layout.subhead}>For the holder of a long</p>
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
-                <strong>A long that is not repaid within 7 days defaults.</strong> The pool keeps
+                <strong>A long that is not repaid within 7 days defaults</strong>, at a random
+                block of the next day. The pool keeps
                 the collateral whose sale would pay the loan. At a lower price that is more alpha,
                 and it can be all of it.
               </li>
@@ -1706,9 +1718,11 @@ btcli lending show --netuid 64`}
                 the open. Alpha that is emitted later, or minted by shorts, is not covered.
               </li>
               <li>
-                <strong>Trades around known blocks.</strong> Check-ups, expiries and defaults run at
-                blocks that anyone can work out, at the price of that block. Other traders can
-                trade around them.
+                <strong>The block of a check-up or of an end is random.</strong> The hash of the
+                block before decides it, so no one can work it out ahead of time. You cannot
+                know the exact block either. The producer of the block before sees that hash
+                first. A position that waits for the per-block work budget is due in the next
+                block, which can be seen one block ahead.
               </li>
             </ul>
             <p className={layout.subhead}>For the network</p>

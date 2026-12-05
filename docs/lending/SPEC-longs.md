@@ -194,13 +194,15 @@ At open the dump cover puts `u` at about `1 / (2X/R − 1)` on a constant-produc
 
 **Charge.**
 
-* Interest is **charged** every `charge_interval_blocks`, default **1,800 (4 times a day)**.
-* Each position has its own grid of due blocks: `opened_at + n × charge_interval_blocks`. Charges are therefore spread over blocks and do not all fire on one boundary.
-* A per-block due index is drained in `on_initialize` with the **shared** shorts work budget (`MaxChargesPerBlock`). Anything left over is carried to the next block.
-* A charge that runs late rejoins its grid at the next grid block.
-* A close and an expiry also settle the accrued interest first, the same way. A deregistration settlement charges no interest (section 10).
+* Interest is **charged** once in every window of `charge_interval_blocks`, default **1,800 (4 times a day)**, at a random block of the window (decision 40).
+* The windows are the chain's blocks cut into runs of `charge_interval_blocks`, the same for every position, short or long: window `n` is the blocks `n × interval` to `(n + 1) × interval − 1`. A long is charged once in each window after the one it was opened in, and after a charge its next charge is in the next window. There is no grid of each position any more.
+* **The block of a charge is random and is decided at that block**, by the rule of `SPEC-v2.3.md` section 7, "The schedule": at each block of the window, a long that has not been charged in the window is charged with probability one over the blocks the window has left. The coin reads the hash of the parent block, mixed with the id of the position and the window. No one knows the block ahead of time.
+* The amount is everything owed since the charge before. Two charges of a long are between 1 and `2 × interval − 1` blocks apart.
+* The charges of a block run in `on_initialize` with the **shared** work budget (`max_charges_per_block`). A charge the budget did not reach runs first in the next block.
+* A charge that runs late is one charge, for all the blocks since the charge before.
+* A close and an end by the chain also settle the accrued interest first, the same way. A deregistration settlement charges no interest (section 10).
 
-**What a check-up does** (decision 29). A scheduled charge is the check-up of a long. It runs on the long's fixed grid, `opened_at + n × charge_interval_blocks`. It charges the interest of the blocks since the long's last accrual. If the charge leaves the long no collateral, the long defaults (section 8). A long that has reached its maximum duration is ended by the expiry queue (section 9), and when its expiry block is also a charge block, the expiry runs first.
+**What a check-up does** (decisions 29 and 40). A charge is the check-up of a long. It runs once in every charge window, at a random block. It charges the interest of the blocks since the long's last accrual. If the charge leaves the long no collateral, the long defaults (section 8). A long that has reached its maximum duration is ended in its end window (section 9).
 
 **Payment: a sale of collateral.** The interest of a long is paid from `A` (design change of 2026-12-02 14:14 UTC, corrected at 14:17 UTC). There is no TAO interest balance.
 
@@ -252,20 +254,21 @@ Event: `LongDefaulted { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha
 
 The dump cover of section 4 is sized for this default. If the holder never repays, the alpha the pool keeps and gets back makes the pool whole, even after all the alpha the subnet had at the open has been sold into it. Section 13 has the reasoning and its limits.
 
-## 9. Maximum duration and expiry
+## 9. Maximum duration and the end by the chain
 
-A long expires at `opened_at + max_long_duration_blocks`. The default duration is **50,400 (7 days)**, with bounds 7,200 to 2,628,000. This is a launch hyperparameter, sudo-settable, and is a separate store from the short duration.
+The maximum duration of a long, of either kind, is `max_long_duration_blocks`. The default is **50,400 (7 days)**, with bounds 7,200 to 2,628,000. This is a launch hyperparameter, sudo-settable, and is a separate store from the short duration.
 
-* Expiry uses the **current** parameter value. Raising it extends open longs, and lowering it makes older longs overdue at once.
-* At expiry the chain **defaults** the long (section 8). It does not try to pull `L` from the holder's free balance. Holders who want to repay must close themselves before expiry.
-* **There is no unpaid debt at expiry** (decision 25). The interest of the last blocks is settled by a sale of collateral that always counts as done. What the long owes at its expiry is `L` and nothing else.
-* If the refund of that default cannot go to a stake the holder can use (section 8), the expiry is refused and the long stays open (FILL-IN 23).
-* If the expiry block is also a charge block, the expiry runs first. It settles the accrued interest once, as in section 8, and ends the long, so that block's charge finds nothing to do.
-* Expiries run in `on_initialize` as **one queue across shorts and longs**, oldest `opened_at` first (decision 30; v2.3 section 9). Neither side goes first. Of a short and a long opened in the same block, the short is taken first. Each side has its own duration, and a position that is not due yet never holds up a due position of the other side.
-* The queue has one per-block expiry budget for both sides, and the rest carries over. A sudo cut that makes thousands of positions overdue is processed over many blocks and never overruns block weight.
+* **Nothing ends a long before its maximum duration** (decision 40). For the first 7 days the holder is in control: it can close the long itself.
+* **Day 8 is the end window.** From `opened_at + max_long_duration_blocks` the chain **defaults** the long (section 8) at a random block of the next day of blocks (7,200), decided at that block by the rule of `SPEC-v2.3.md` section 7, "The schedule". The long has always ended by the end of day 8. The chain does not try to pull `L` from the holder's free balance. Holders who want to repay close before day 7 ends.
+* **How the window is cut** (FILL-IN 29). Longs opened in the same 600 blocks, counted from block zero, share the last block of their window. The window of a long starts exactly at `opened_at + duration` and is shorter than a day by `opened_at mod 600` blocks: between 6,601 and 7,200 blocks.
+* The duration is read when the hook runs, as before. Raising it moves the windows of open longs later, and lowering it moves them earlier: a long whose window has ended is defaulted at once, within the budget.
+* **There is no unpaid debt at the end** (decision 25). The interest of the last blocks is settled by a sale of collateral that always counts as done. What the long owes at its end is `L` and nothing else.
+* If the refund of that default cannot go to a stake the holder can use (section 8), the end is refused and the long stays open (FILL-IN 23). The chain tries the default again at each charge of the long: a random block of every charge window.
+* The ends of a block run in `on_initialize` as **one queue across shorts and longs** (decision 30, as it stands with decision 40; v2.3 section 9): the positions whose end fires at the block, the oldest set of 600 opening blocks first, and of one set the shorts first. Neither side goes first. Each side has its own duration, and a position whose window has not started never holds up a position of the other side.
+* The queue has one per-block budget for both sides (`max_expiries_per_block`). An end the budget did not reach runs first in the next block. A sudo cut that ends the windows of thousands of positions is processed over many blocks and never overruns block weight.
 * Longs on a subnet being dissolved are skipped. The dissolution settles them.
 
-Event: `LongExpired { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded, tao_burned }`. People can time trades around a known expiry block. That is accepted.
+Event: `LongExpired { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded, tao_burned }`. No one can time a trade against the end: its block is one of about 7,200 and is decided by the hash of the block before it.
 
 ## 10. Deregistration settlement
 
@@ -420,10 +423,10 @@ Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`,
 
 * `IsLongingEnabled`;
 * `LongParamsStore`;
-* `LongPositions` (holder, netuid) → \{`L`, `α_lift`, `A`, `hotkey`, `opened_at`, accrual, `charge_at`\};
+* `LongPositions` (holder, netuid) → \{`L`, `α_lift`, `A`, `hotkey`, `opened_at`, accrual, `charge_by`\}. `charge_by` is the last block of the window of the next charge;
 * `LongLiftTotal[netuid]`;
 * `LongCollateralTotal[netuid]`, the running sum of `A` over the subnet's open longs. It rises by `A` at an open. It falls by the alpha an interest sale sold, and by the collateral a long still held when it ended (close, default, expiry, deregistration settlement). The entry is removed when it is zero. The deregistration settlement reads it for the split of the pot;
-* longs share `HolderPositions`, `TotalPositions`, the debt index `DebtIndexes` (which also carries the rate sums of the longs), the interest index `Due` / `NextDue` and the expiry index (ordered by `opened_at`). No storage records a dissolution settlement: it is whole in one call.
+* longs share `HolderPositions`, `TotalPositions`, the debt index `DebtIndexes` (which also carries the rate sums of the longs), and the schedule of charges and ends, `Schedule` and `Carried` (`SPEC-v2.3.md` section 15). A long whose end was refused has no end to come. No storage records a dissolution settlement: it is whole in one call.
 
 pallet-subtensor: `LendingInterface::uses_staking_hotkey(coldkey, hotkey)` tells the staking code whether an open long of the coldkey uses the hotkey; the code that drops an unused staking hotkey from a holder's list asks it (decision 39). One hook for lending in the dissolution cleanup, `on_dissolve`, called once, when the cleanup has counted the subnet's alpha and before its staker walk. It gets that count and settles the shorts and the longs (section 10). The staker walk is not changed.
 
@@ -437,9 +440,9 @@ Each of these is checked in try-state and in tests.
 4. Every open ends with `LongLiftTotal ≤ max_long_share_bps × T / 10,000`, with `T` the pool TAO after the lift, on the pool of the start of the block and on the live pool.
 5. A long never mints or burns alpha, and never mints TAO. Alpha issuance does not change at open, charge, close or default.
 6. Interest charged = TAO burned = the TAO the sale of collateral paid. The pool's TAO falls by it and the pool's alpha rises by the alpha sold: all of it, with no swap fee. No charged interest reaches any account, and none is taken from the holder's free balance.
-7. No long carries unpaid interest, at any time. After a scheduled charge, no open long has a collateral of zero; such a position has defaulted. `A` only falls, and only by the alpha sold for interest.
+7. No long carries unpaid interest, at any time. After a charge, no open long has a collateral of zero; such a position has defaulted. `A` only falls, and only by the alpha sold for interest.
 8. `apr ≤ base ≤ rate ≤ cap` at every accrual.
-9. No open long is older than `max_long_duration_blocks` plus the expiry backlog. The backlog is bounded by the shared per-block budget.
+9. No open long is older than `max_long_duration_blocks` plus the end window of one day plus the backlog, unless its end was refused (FILL-IN 23). The backlog is bounded by the shared per-block budget. No long is ended by the chain before `opened_at + max_long_duration_blocks`.
 10. A dissolution settles each of its longs exactly once, in the one settlement call of the subnet, on the share `⌊(P + ΣL) × A / N⌋` that the same alpha would get as stake of the pot with the lifted TAO of the longs in it, with `paid + refund = share` (the refund is lower only when the pot cannot pay every long: then every long is paid the same fraction of what it is owed), with no interest charged, and never fails. The debt `paid` is deducted and not moved. After the call the subnet has no position, no lending book and no record of the settlement. When the share of every long covers its debt, a staker gets at least the TAO per alpha that the collateral of a long got before its debt. The sum of everything paid out of the pot is at most the pot.
 11. Parameters are within bounds. A change applies in the block of its call; there is no pending change.
 12. Deregistration ranking is identical to mainnet's. Opening a long does not move the spot price or the moving price. An interest charge is a small sale of collateral, which moves the spot price as any sale does. Lending never writes the moving price that the ranking reads.
@@ -489,8 +492,8 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
     * `sale(A)` is the fee-free sale value everywhere it is read: the rate, the size of an interest sale, the default sizing and the views.
     * The interest headroom `h` of the dump cover has no fee term.
     * The interest sale inside a holder's `close_long` is a trade of the chain: no fee. A long has no other swap: the lift and its return are not swaps.
-29. **Check-ups (2026-12-03).** Check-ups stay on the fixed grid of each position, `opened_at + n × charge_interval_blocks`. At a check-up, a position that has not expired pays normal interest; an expired position is closed if that is possible, and pays the top rate if it is not; a position with no collateral left defaults (section 7). For a long, see open point 9.
-30. **One expiry queue (2026-12-03).** Expiries run in one queue across shorts and longs, oldest `opened_at` first. Shorts no longer go first (section 9; v2.3 section 9).
+29. **Check-ups (2026-12-03; the grid is replaced by decision 40).** Check-ups stay on the fixed grid of each position, `opened_at + n × charge_interval_blocks`. At a check-up, a position that has not expired pays normal interest; an expired position is closed if that is possible, and pays the top rate if it is not; a position with no collateral left defaults (section 7). For a long, see open point 9.
+30. **One expiry queue (2026-12-03; the order inside a block is restated by decision 40 and FILL-IN 32).** Expiries run in one queue across shorts and longs, oldest `opened_at` first. Shorts no longer go first (section 9; v2.3 section 9).
 31. **Dissolving subnet (2026-12-03).** Closes are refused on both sides, and the deregistration settlement charges no interest at all: the interest that accrued since the last charge is simply not paid. Shorts pay into the pot first. Then the collateral of the longs splits the pot like stake: a long gets its share minus its debt, in TAO, and the lifted alpha is not in the split. The interest charge is removed from the dissolution path (section 10).
 32. **Coldkey swap (2026-12-03).** A swap is refused at the request if the new coldkey has any open lending position. When the swap is carried out, a new coldkey with any open position stops the whole swap, which reverts. Otherwise all positions move from the old coldkey to the new one (section 11; v2.3 section 11).
 33. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the default stays 20,000 (200%). The other bounds are unchanged (sections 7 and 14).
@@ -513,6 +516,12 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 38. **The collateral of a long goes back to a stake the holder can use (2026-12-05).** Decided by Jacob on audit finding L1. When a long of either kind ends and its stored hotkey cannot take the alpha back as a usable stake position, the alpha goes to the owner hotkey of the subnet (`SubnetOwnerHotkey`), for the holder's coldkey. The cases the audit named: a hotkey swap retired the hotkey and its address was then reserved as the destination of a coldkey swap; the holder is at its limit of staking hotkeys; the hotkey owner policy refuses it. The long does not follow the hotkey swap of the validator. No failure is ignored. `SubnetOwnerHotkey` has a default value, a placeholder account: the entry is read as it is stored (`try_get`) and is used only if it is a hotkey account (its `Owner` row exists). If the owner hotkey cannot be used either, the chain refuses and does not strand the alpha; how it refuses is FILL-IN 23. On the dissolve path lending settles every long before the cleanup removes `SubnetOwnerHotkey` (the settlement runs in the phase that counts the subnet's alpha, and the removal is in a later phase), and a dissolution pays a long in TAO, so it returns no alpha to a hotkey. Section 8 has the rule. Before, a failure to make the hotkey the holder's again was ignored, and the alpha landed on an address where `remove_stake`, `move_stake` and `unstake_all` refuse it.
 
 39. **The hotkey of an open long stays on the holder's list of staking hotkeys (2026-12-05).** Decided by Jacob on audit finding L2, for both kinds of long. Before, a long that took all the stake on its hotkey removed the hotkey from the list. A coldkey swap into an account that has opted out of new staking hotkeys then passed that account's check, and the hotkey landed on its list when the long ended, for up to 32 longs. There is no separate check in the coldkey swap: the hotkey is on the list, so the swap's own check sees it. The list is cleaned up when the long ends and no stake remains, the limit of the list counts the hotkey like any other entry, and the fallback of decision 38 still works. The parts that were not stated are FILL-IN 25.
+
+40. **Charges and ends at a random block (2026-12-05).** Decided by Jacob, for shorts and for longs of both kinds, wherever they have interest charges and a 7-day end. Goal: no one can time a price pump against a trade the chain is forced to make, or time a default. One rule, with one shared helper: **once in a window, at a random block, decided at that block.** At each block inside a window, using the hash of the parent block, mixed with the position's id and the window, the position fires with probability one over the blocks left in the window, this block included. It fires exactly once in the window, every block is equally likely, and it has fired by the window's last block. Nothing about the chosen block is stored or computable ahead of time on chain.
+    * **Interest** (section 7). The fixed grid of each position is replaced by one charge in every window of `charge_interval_blocks` (1,800), at a random block. The amount charged is everything owed since the charge before. Defaults still happen only at a charge. The retries of a refused end (FILL-IN 23) still ride on charges.
+    * **The 7-day end** (section 9). Nothing during the first 7 days. Day 8 is the window: the chain defaults the long at a random block of it, and always by its end. Holders that want to repay close before day 7 ends: before that they are in control, after that they accept the risk.
+    * **Accepted by Jacob:** the author of the previous block sees its hash first and could grind it, and that is not an issue; holders cannot know their exact end; random firing can put several charges in one block, which evens out statistically and is better overall.
+    * The same decision for shorts is update 34 of `SPEC-v2.3.md`. Every rule that Jacob did not state is a fill-in: FILL-INs 26 to 36, in section 20.
 
 ## 19. Open points for Jacob
 
@@ -571,7 +580,7 @@ Fill-ins of the buying long:
 4. **Close (FILL-IN 4, changed by FILL-IN 14).** The chain sells locked alpha, with no swap fee, to put the lifted TAO back into the pool, and returns the remaining alpha to the holder's stake on the same hotkey. No TAO is taken from the wallet. The short buy-back's safety margin is not applied to this sale. When the close is refused is FILL-IN 14.
 5. **End date and default (FILL-IN 5).** Same duration as a borrow. A default keeps the alpha whose sale would pay the lifted TAO and returns the rest to the stake. The lifted TAO is not taken from the holder, because the holder never received it.
 6. **Price protection (FILL-IN 6).** `open_buy_long` takes `min_alpha_out`. The call is refused with `SlippageExceeded` if the buy returns less.
-7. **Same-block order and dissolution (FILL-IN 7).** Buying longs are after borrows in the expiry queue. At dissolution the share uses the same formula as a borrow, and the lifted TAO is deducted from the share even though the holder never received it. The event is `LongSettledOnDissolution`.
+7. **Same-block order and dissolution (FILL-IN 7; the order is restated by FILL-IN 32).** Buying longs were after borrows in the expiry queue. Since decision 40 the two kinds share one lane of end windows and end in the order of their sets and tickets. At dissolution the share uses the same formula as a borrow, and the lifted TAO is deducted from the share even though the holder never received it. The event is `LongSettledOnDissolution`.
 8. **Open fee (FILL-IN 8).** The alpha buy pays the normal swap fee, like a holder's own trade. It is not fee-free.
 
 Fill-ins of both sides of the pallet:
@@ -653,6 +662,47 @@ Fill-ins of both sides of the pallet:
     * A coldkey swap moves the long and the list together, as it moves every staking hotkey.
     * The cost is one read of the holder's list of positions, and one read for each long on it, wherever the staking code drops an unused hotkey. The measured weights of those calls and of the lending calls were not measured again.
     * Two events are new: `CollateralReturnedToOwnerHotkey` and `CollateralReturnRefused`. No error is new: a refused close reports `HotKeyAccountNotExists` of pallet-subtensor.
+
+Fill-ins of the random schedule (decision 40; `SPEC-v2.3.md` update 34). Words: a **window** is the run of blocks in which a position fires once. A position's **ticket** is its place on a circle of 2^64 places for one window. A block's **draw** is the place its parent hash points at. An **arc** is the part of the circle that fires at a block: one part in the blocks the window has left.
+
+26. **How the hash is mixed (FILL-IN 26).** Jacob said: the hash of the parent block, mixed with the position's id and the window.
+    * The ticket of a position is the first eight bytes of `blake2_256("lending/ticket", lane, window, side, netuid, holder)`. The lane says which window it is: a charge window, or an end window of a short or of a long.
+    * The draw of a block is the first eight bytes of the hash of its parent block.
+    * The position fires if `(ticket − draw) mod 2^64 < floor((2^64 − 1) / blocks left)`. At the last block of a window it fires whatever the hash.
+    * Why not one hash of all three for each position in each block: that is one storage read per open position per block, and the count of positions has no hard limit. With tickets, the positions of a window are stored in the order of their tickets, the positions that fire are on one arc, and the hook reads only those. Each position still fires with probability one in the blocks left, at a block no one knows before it.
+    * What it costs. The ticket of a position for a window is public: it says where the position stands and nothing about its block. Two positions whose tickets are close fire in the same block more often than chance. One draw serves every window of a block, so a charge and an end in the same block are not independent.
+    * The probability is exact to one part in 2^64 of the circle.
+27. **The charge windows are the same for every position (FILL-IN 27).** Window `n` is the blocks `n × charge_interval_blocks` to `(n + 1) × charge_interval_blocks − 1`, counted from block zero. Why: the positions of one arc must count the same blocks left, so they must share the last block of their window. A window of each position's own, from its opening block, would put every position in a window by itself, and the hook would read them all.
+28. **A position opened in the middle of a window (FILL-IN 28).** It is first charged in the next window, and after any charge the next one is in the next window. So one rule covers both, and no window has two charges of one position.
+    * The first charge is between 1 and `2 × interval − 1` blocks after the open, and two charges are that far apart at the most. On average they are one interval apart. The interest does not change: it accrues per block.
+    * The other choice is to let a new position take part in the rest of the window it is opened in. Then a position opened in the last blocks of a window is charged within those blocks, for a few rao.
+29. **How the end window is cut (FILL-IN 29).** Jacob said: day 8, the next day of blocks, is the window, and the position is always closed by the end of day 8.
+    * The window of a position starts exactly at `opened_at + duration`. Nothing ends it earlier.
+    * Positions opened in the same 600 blocks, counted from block zero, are one **set** and share the last block of their window: `set × 600 + duration + 7,199`. That is the last block of day 8 of a position opened in the first block of the set.
+    * So the window of a position is its day 8, cut short at its end by `opened_at mod 600` blocks: between 6,601 and 7,200 blocks. It never ends after day 8.
+    * Why: as for the charges, the positions of one arc must share the last block of their window. With a window of each position's own, the hook would read every position that is in its day 8, in every block.
+    * `7,200` (the length of the window) and `600` (the size of a set) are constants of the pallet, not parameters. A smaller set makes the windows more even and gives the hook more sets to visit: at most 13 of each end lane in a block with 600.
+    * A position of a set whose own window has not started is not ended when its ticket is on the arc: the hook reads it and leaves it.
+30. **A change of a duration or of the interval (FILL-IN 30).**
+    * The durations are read when the hook runs, as before this decision. Raising one moves the end windows of open positions later. Lowering one moves them earlier. A window that has ended with positions left in it is taken whole, the oldest set first, within the budget. Those positions end at blocks that can be computed: a cut of a duration is a root call that everyone sees.
+    * A charge keeps the last block of its window when the interval changes. It is in play from the first block of the window, on the windows in force now, that holds that last block, and fires at a random block from there to that last block. Its next charge is on the new windows.
+31. **The per-block budgets as the guard of a block (FILL-IN 31).** Jacob said: keep `max_charges_per_block` as the overflow guard; extra charges roll to the next block. `max_expiries_per_block` guards the ends in the same way.
+    * The positions on an arc are taken in the order of the arc. When the budget is used up, the rest of the arc is kept (`Carried`), and the positions on it fire first in the next block, whatever the hash of that block. A window with a kept arc gets no new arc in that block.
+    * At the last block of a window every position that is left fires. Those the budget did not reach are in a window that has ended: they are taken first in the next blocks.
+    * What it costs: a position that waits for the budget fires at a block known one block ahead. With the launch budgets that needs more than 32 charges or more than 16 ends on one arc. The expected count of charges in a block is the open positions divided by 1,800.
+32. **The order inside a block (FILL-IN 32).** The ends run before the charges, as before. The ends are one queue across shorts and longs (decision 30): the oldest set of opening blocks first, of one set the shorts first, and of one set and one side in the order of the tickets. Decision 30 said "oldest `opened_at` first": inside a set of 600 blocks that order is now the order of the tickets, which no one chooses. The charges run in the order of their windows, and of one window in the order of the tickets, shorts and longs together.
+33. **A retry and the random end (FILL-IN 33).** A short the chain could not close in its end window is overdue and has no end to come. A long whose end was refused (FILL-IN 23) has none either. Each is tried again at each of its charges, which are at random blocks. The first retry is at the next charge: it is no longer in the block of the failed end, as it was with the launch settings when both were on one grid.
+34. **How longs follow the rule (FILL-IN 34).** Jacob named the full close of a short. For a long of either kind the end by the chain is its default (section 8), at a random block of day 8, by the same helper. Borrows and buying longs have the same duration and share one lane of end windows; shorts have their own. The charges of shorts and of longs of both kinds share one lane of charge windows.
+35. **The names (FILL-IN 35).**
+    * Storage: `Schedule` and `Carried` replace `Due`, `NextDue` and `Expiries`. The stored field `charge_at` of a position is now `charge_by`: the last block of the window of its next charge. There is no migration: no live chain has the pallet.
+    * Views: a position view reports `ends_from` and `ends_by`, the first and the last block of its end window, in place of `expires_at`.
+    * SDK and `btcli`: the reads report `charge_by`, `ends_from` and `ends_by`. `btcli lending positions` and `show` say that a charge is at a random block by `charge_by`, and that the chain ends the position at a random block between `ends_from` and `ends_by`.
+36. **The weights (FILL-IN 36).**
+    * The measured weights of a charge and of an end are not measured again. A charge still removes one schedule entry and writes one; an end still removes one.
+    * The reads of the walk that finds the positions that fire are counted at the database weight, one for each key read. A block with nothing to do reads six keys. The most a block can read is `(budget + 2 + 96)` for the charges and twice `(budget + 2 + 96)` for the ends: 358 keys at the launch budgets. The hook visits at most 32 windows of a lane in a block.
+    * The benchmark of the old bucket scan, `collect_due_buckets`, is removed with the scan. The benchmarks of the charges and of the ends run at the last block of a window, where every position fires.
+    * With every budget at its hard maximum the hook weighs 355.6 ms, 8.89% of the block (it was 8.71%). At the launch budgets: 263.2 ms, 6.58%.
+    * A reference measurement should replace all of these.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

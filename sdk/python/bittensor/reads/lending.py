@@ -68,8 +68,9 @@ def _short_record(view, coldkey: str, info: dict) -> dict:
         "debt_value_tao": view.balance(int(info["notional"]), 0),
         "rate_bps": int(info["rate_bps"]),
         "opened_at": int(position["opened_at"]),
-        "next_charge_at": int(position["charge_at"]),
-        "expires_at": int(info["expires_at"]),
+        "charge_by": int(position["charge_by"]),
+        "ends_from": int(info["ends_from"]),
+        "ends_by": int(info["ends_by"]),
         "overdue": bool(position["overdue"]),
         "custody": str(info["custody"]),
     }
@@ -88,8 +89,9 @@ def _long_record(view, coldkey: str, info: dict) -> dict:
         "collateral_value_tao": view.balance(int(info["sale_value"]), 0),
         "rate_bps": int(info["rate_bps"]),
         "opened_at": int(position["opened_at"]),
-        "next_charge_at": int(position["charge_at"]),
-        "expires_at": int(info["expires_at"]),
+        "charge_by": int(position["charge_by"]),
+        "ends_from": int(info["ends_from"]),
+        "ends_by": int(info["ends_by"]),
     }
 
 
@@ -197,13 +199,15 @@ async def short_position(view, netuid: int, coldkey_ss58: str) -> Optional[dict]
     locked in the `custody` account; interest is taken from the collateral, so it
     falls. The interest buys alpha that is burned; it does not lower
     `amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
-    `rate_bps` is its yearly rate now, in bps. `opened_at`, `next_charge_at` (its
-    next interest charge) and `expires_at` are block numbers. At `expires_at` the
-    chain closes the short in full, if the locked TAO can pay for the whole
-    buy-back. If it cannot, the short stays open and `overdue` is true: the short
-    then pays the highest rate, and the chain tries the close again at each
-    `next_charge_at`,
-    until the close goes through or the short defaults.
+    `rate_bps` is its yearly rate now, in bps. `opened_at`, `charge_by`,
+    `ends_from` and `ends_by` are block numbers. The next interest charge is at
+    a random block, at the latest `charge_by`; no one knows the block ahead of
+    time. The chain does not end the short before `ends_from`. From that block
+    to `ends_by`, at a random block, the chain closes the short in full with no
+    price bound, if the locked TAO can pay for the whole buy-back. If it cannot,
+    the short stays open and `overdue` is true: the short then pays the highest
+    rate, and the chain tries the close again at each interest charge, until
+    the close goes through or the short defaults.
     """
     info = await lending_runtime(view, api.LendingRuntimeApi.position, [coldkey_ss58, netuid])
     return _short_record(view, coldkey_ss58, info) if info else None
@@ -236,8 +240,10 @@ async def long_position(view, netuid: int, coldkey_ss58: str) -> Optional[dict]:
     returns the rest to that stake. `collateral_value_tao` is what the pool would
     pay for the collateral now. `lifted_alpha` is the alpha taken out of the pool
     with the TAO, which the close puts back. `rate_bps` is its yearly rate now, in
-    bps. `opened_at`, `next_charge_at` and `expires_at` are block numbers; a long
-    that is not closed before `expires_at` defaults.
+    bps. `opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers.
+    The next interest charge is at a random block, at the latest `charge_by`. A
+    long that is not closed before `ends_from` defaults at a random block from
+    there to `ends_by`.
     """
     info = await lending_runtime(view, api.LendingRuntimeApi.long_position, [coldkey_ss58, netuid])
     return _long_record(view, coldkey_ss58, info) if info else None
@@ -274,8 +280,10 @@ async def buy_long_position(view, netuid: int, coldkey_ss58: str) -> Optional[di
     sold for interest. `collateral_value_tao` is what the pool would pay for it
     now. `lifted_alpha` is the alpha taken out of the pool with the TAO, which
     the close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`,
-    `next_charge_at` and `expires_at` are block numbers; a buying long that is
-    not closed before `expires_at` defaults.
+    `charge_by`, `ends_from` and `ends_by` are block numbers. The next interest
+    charge is at a random block, at the latest `charge_by`. A buying long that
+    is not closed before `ends_from` defaults at a random block from there to
+    `ends_by`.
     """
     info = await lending_runtime(
         view, api.LendingRuntimeApi.buy_long_position, [coldkey_ss58, netuid]

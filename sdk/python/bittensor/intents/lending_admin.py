@@ -238,7 +238,8 @@ class SetShortParams(_SetGroup):
     of shorts. Pass the parameters to change; the others keep the value in
     force. The change is live at once. The cover and the cap are checked only
     when a short opens, so they do not touch open shorts. The duration is read
-    at each expiry: a shorter one makes older shorts expire at once.
+    when the chain ends a short: a shorter one makes the chain close older
+    shorts at once.
 
     Verify the effect afterwards with the ``lending_params`` read (``short``).
     """
@@ -273,7 +274,8 @@ class SetShortParams(_SetGroup):
         default=None,
         metadata={
             "help": _range_help(
-                "Blocks after which a short expires and the chain closes it (50,400 = 7 days).",
+                "Blocks after which the chain closes a short, at a random block of the "
+                "next day (50,400 = 7 days).",
                 SHORT_PARAM_BOUNDS["max_short_duration_blocks"],
             )
         },
@@ -299,7 +301,8 @@ class SetLongParams(_SetGroup):
     duration of longs. Pass the parameters to change; the others keep the value
     in force. The change is live at once. The cover and the cap are checked
     only when a long opens, so they do not touch open longs. The duration is
-    read at each expiry: a shorter one makes older longs default at once.
+    read when the chain ends a long: a shorter one makes older longs default at
+    once.
 
     Verify the effect afterwards with the ``lending_params`` read (``long``).
     """
@@ -333,7 +336,8 @@ class SetLongParams(_SetGroup):
         default=None,
         metadata={
             "help": _range_help(
-                "Blocks after which a long expires and defaults (50,400 = 7 days).",
+                "Blocks after which a long defaults, at a random block of the next day "
+                "(50,400 = 7 days).",
                 LONG_PARAM_BOUNDS["max_long_duration_blocks"],
             )
         },
@@ -411,7 +415,8 @@ class SetLendingParams(_SetGroup):
         default=None,
         metadata={
             "help": _range_help(
-                "Blocks between two interest charges of a position (1,800 = 6 hours).",
+                "Blocks of a charge window: a position pays interest once in each, at a "
+                "random block (1,800 = 6 hours).",
                 LENDING_PARAM_BOUNDS["charge_interval_blocks"],
             )
         },

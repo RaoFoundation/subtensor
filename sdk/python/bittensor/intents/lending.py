@@ -299,11 +299,13 @@ class OpenShort(Intent):
     back with the proceeds, as far as they reach, and the position ends. A
     default refunds nothing: TAO the buy-back does not spend goes into the
     pool. Close a short that is in profit before its collateral runs out. A
-    short that is still open after the longest duration (7 days at launch) expires:
-    the chain closes it in full with no price bound. If the locked TAO cannot
+    short that is still open after the longest duration (7 days at launch) is
+    closed by the chain, in full and with no price bound, at a random block of
+    the next day: no one knows the block ahead of time. If the locked TAO cannot
     pay for the whole buy-back, the short stays open and pays the highest rate,
     and the chain tries the close again at each interest charge until the close
-    goes through or the short defaults. Close it yourself before the expiry.
+    goes through or the short defaults. Close it yourself before the 7 days end
+    if you want your own price limit.
 
     A coldkey holds at most one short on a subnet. The open fails rather than
     selling for less than the quote less ``rate_tolerance``. A plan's

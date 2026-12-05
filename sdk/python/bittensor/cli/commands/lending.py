@@ -87,11 +87,32 @@ def _at_block(block: int, now: int, seconds_per_block: float) -> str:
     return f"block {block:,} (in {_duration(block - now, seconds_per_block)})"
 
 
-def _short_expiry(short: dict, now: int, seconds_per_block: float) -> str:
-    """The expiry of a short, or that the chain could not close it at its expiry."""
+def _by_block(block: int, now: int, seconds_per_block: float) -> str:
+    """The last block of a window in which the chain acts at a random block."""
+    if block <= now:
+        return "a random block, any block now"
+    return (
+        f"a random block, at the latest block {block:,} "
+        f"(in {_duration(block - now, seconds_per_block)})"
+    )
+
+
+def _end_window(position: dict, now: int, seconds_per_block: float) -> str:
+    """The window in which the chain ends a position: a random block of it."""
+    start, last = position["ends_from"], position["ends_by"]
+    if now < start:
+        return (
+            f"a random block from {start:,} to {last:,} "
+            f"(the window starts in {_duration(start - now, seconds_per_block)})"
+        )
+    return _by_block(last, now, seconds_per_block)
+
+
+def _short_end(short: dict, now: int, seconds_per_block: float) -> str:
+    """The end window of a short, or that the chain could not close it in its window."""
     if short["overdue"]:
-        return f"overdue since block {short['expires_at']:,}"
-    return _at_block(short["expires_at"], now, seconds_per_block)
+        return "overdue: the chain could not close it and tries again at each charge"
+    return _end_window(short, now, seconds_per_block)
 
 
 def _switch(enabled: bool) -> str:
@@ -253,7 +274,7 @@ def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_op
             str(short["amount_alpha"]),
             str(short["collateral_tao"]),
             _yearly(short["rate_bps"]),
-            _short_expiry(short, now, seconds),
+            _short_end(short, now, seconds),
         ]
         for short in shorts
     ] + [
@@ -263,14 +284,14 @@ def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_op
             str(long["amount_tao"]),
             str(long["collateral_alpha"]),
             _yearly(long["rate_bps"]),
-            _at_block(long["expires_at"], now, seconds),
+            _end_window(long, now, seconds),
         ]
         for side, positions in (("borrow", borrows), ("long", longs))
         for long in positions
     ]
     app_ctx.output.columns(
         "lending positions",
-        ["side", "netuid", "borrowed", "collateral", "rate", "expires"],
+        ["side", "netuid", "borrowed", "collateral", "rate", "ended by the chain"],
         rows,
         [{"side": "short", **short} for short in shorts]
         + [{"side": "borrow", **borrow} for borrow in borrows]
@@ -309,8 +330,8 @@ def _short_fields(short: dict, close: Any, now: int, seconds: float) -> dict[str
             f"{short['collateral_tao']} of collateral and {short['proceeds_tao']} of proceeds"
         ),
         "rate": _yearly(short["rate_bps"]),
-        "next charge": _at_block(short["next_charge_at"], now, seconds),
-        "expires": _short_expiry(short, now, seconds),
+        "next charge": _by_block(short["charge_by"], now, seconds),
+        "ended by the chain": _short_end(short, now, seconds),
         "a close now": closing,
     }
 
@@ -331,8 +352,8 @@ def _buy_long_fields(long: dict, close: Any, now: int, seconds: float) -> dict[s
         ),
         "stake hotkey": long["hotkey"],
         "rate": _yearly(long["rate_bps"]),
-        "next charge": _at_block(long["next_charge_at"], now, seconds),
-        "expires": _at_block(long["expires_at"], now, seconds),
+        "next charge": _by_block(long["charge_by"], now, seconds),
+        "ended by the chain": _end_window(long, now, seconds),
         "a close now": closing,
     }
 
@@ -352,8 +373,8 @@ def _long_fields(long: dict, close: Any, now: int, seconds: float) -> dict[str, 
         ),
         "stake hotkey": long["hotkey"],
         "rate": _yearly(long["rate_bps"]),
-        "next charge": _at_block(long["next_charge_at"], now, seconds),
-        "expires": _at_block(long["expires_at"], now, seconds),
+        "next charge": _by_block(long["charge_by"], now, seconds),
+        "ended by the chain": _end_window(long, now, seconds),
         "a close now": closing,
     }
 
@@ -367,11 +388,14 @@ def show_position(
 ):
     """Show a coldkey's short, borrow and long on a subnet, and what a close would do now.
 
-    A short that is not closed before its expiry is closed by the chain with no
-    price bound, if its locked TAO can pay for the whole buy-back. If it cannot,
-    the short stays open, is shown as overdue and pays the highest rate, and the
-    chain tries the close again at each interest charge. A borrow or a long that
-    is not closed before its expiry defaults.
+    Interest is charged once in every charge window, at a random block that no
+    one knows ahead of time. A position that is still open after the longest
+    duration (7 days at launch) is ended by the chain at a random block of the
+    next day. Close it yourself before that if you want your own price limit.
+    The chain closes a short with no price bound, if its locked TAO can pay for
+    the whole buy-back. If it cannot, the short stays open, is shown as overdue
+    and pays the highest rate, and the chain tries the close again at each
+    interest charge. A borrow or a long that the chain ends defaults.
     """
     app_ctx: AppContext = ctx_of(ctx)
     coldkey = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)
