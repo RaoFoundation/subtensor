@@ -83,7 +83,7 @@ Otherwise the open is refused with `CoverageNotMet`.
 **The parts.**
 
 * `l = L / T`, with `T` the pool TAO **before** this open's lift.
-* **Two pools** (FILL-IN 13). The right side is computed twice: with `T`, `R` and `α_lift` of the pool at the start of the block, and with those of the live pool. The open must pass both. With no trade earlier in the block the two are the same pool.
+* **Two pools.** The right side is computed twice: with `T`, `R` and `α_lift` of the pool at the start of the block (decision 37), and with those of the live pool (FILL-IN 13). The open must pass both. With no trade earlier in the block the two are the same pool.
 * `w_α` is the alpha weight of the subnet's pool, read from the pool. On a constant-product pool `w_α = 0.5` and the factor is `2l − l²`. The chain computes the power with the pool's own fixed-point function.
 * `X` is the subnet's **current alpha supply**, read at the open only (decision 27):
 
@@ -106,7 +106,7 @@ Interest is paid by sales of collateral. After a dump the alpha is cheap, so the
 
 * Every part is rounded up, in the pool's favour.
 * The cover is checked only at open. `A` is fixed at open and is not rechecked. Later changes (alpha the chain emits, alpha that shorts mint, a longer maximum duration) do not close or recheck open longs.
-* The check reads no price and no sale value. The moving price does not change the count. A pump moves the pool TAO, and so the lifted share `l`: a pump of the same block as the open is left out by the pool of the start of the block (FILL-IN 13).
+* The check reads no price and no sale value. The moving price does not change the count. A pump moves the pool TAO, and so the lifted share `l`: a pump of the same block as the open is left out by the pool of the start of the block (decision 37).
 * The cover grows faster than the lift: two lifts need more alpha than one lift of their sum. A split of one long over many coldkeys gets no more lift for the same alpha.
 * There is no whole-book rule. Existing longs are not rechecked when a new long opens.
 * `quote_open_long` reports `α_lift` and the alpha the right side asks for. The open needs `A + α_lift` to reach it.
@@ -122,7 +122,7 @@ Each subnet keeps a running sum `LongLiftTotal[netuid]`, equal to Σ `L` over al
 `LongLiftTotal + L_new > max_long_share_bps / 10,000 × T_after`
 
 * `L_new` is this open's lifted TAO.
-* `T_after` is the pool TAO after this open's own lift. The open must be within the cap on **two** pools: the pool at the start of the block, and the live pool (FILL-IN 13).
+* `T_after` is the pool TAO after this open's own lift. The open must be within the cap on **two** pools: the pool at the start of the block (decision 37), and the live pool (FILL-IN 13).
 * The default for `max_long_share_bps` is **100 (1%)**. It is sudo-settable (section 14).
 
 The sum uses stored `L`, not current value, so it does not creep as the price moves. It changes by exactly the change in a position's stored `L`:
@@ -139,7 +139,7 @@ The entry is removed when the subnet's lending record is dropped.
 | 1% (default) | `T0 / 101` | `0.990 T0` | unchanged |
 | 50% | `T0 / 3` | `2/3 T0` | unchanged |
 
-The pool is thinner, so a later trade of a given size moves the price more. A same-block add of TAO to the pool does not enlarge a long: the cap is also on the pool of the start of the block (FILL-IN 13).
+The pool is thinner, so a later trade of a given size moves the price more. A same-block add of TAO to the pool does not enlarge a long: the cap is on the pool of the start of the block (decision 37).
 
 The cap is shared by every long on the subnet. One long can fill it and keep others out. There is no rule against this: at launch settings 1% is the size of the experiment, and the cap is raised by sudo as longs prove themselves. Lowering the cap below the live sum does not close open longs; it only refuses new opens.
 
@@ -152,7 +152,7 @@ The dump cover (section 4) does not depend on the cap. The tests run the exit at
   1. Settle accrued interest from `A` (section 7): the chain sells the alpha that pays it and burns the TAO. The interest sale always counts as done (decision 25). A close is never refused for its interest, and no interest is taken from the holder's free balance.
   2. Take exactly `L` TAO from the holder's free balance. The holder's account stays alive. Refuse with `InsufficientBalance` if they cannot pay it. A refused close changes nothing.
   3. Put **exactly** `L` TAO and **exactly** `α_lift` back into the pool. The price may move. The move is bounded by the lift cap (at the 1% launch cap, even a price that halves during the loan moves the close price by about half a percent). No alpha is burned or created.
-  4. Return what is left of `A` to the holder's stake on the original hotkey. Remove the position, its interest schedule and its expiry entry, and lower `LongLiftTotal` by `L`.
+  4. Return what is left of `A` to a stake of the holder that the holder can use (decision 38): the original hotkey, or the owner hotkey of the subnet if the original hotkey cannot take it. If neither can take it, the close is refused with `HotKeyAccountNotExists` and changes nothing (FILL-IN 23). Remove the position, its interest schedule and its expiry entry, and lower `LongLiftTotal` by `L`.
   Event: `LongClosed { who, netuid, lifted_tao, lifted_alpha, interest_burned, collateral_returned }`.
 * A close is refused with `DissolutionInProgress` while the subnet is being dissolved (section 10).
 
@@ -238,7 +238,15 @@ A long defaults in two cases: a scheduled charge that leaves it no collateral, o
 
 A default at a charge that took all of `A` has no collateral left: nothing is kept and nothing is refunded, and the stakers take the gap `L`.
 
-Nothing in a default can fail. If the original hotkey no longer exists when collateral is refunded, the chain creates it for the holder when its hotkey rules allow, so the stake stays within the holder's reach.
+**Where the refund goes** (decision 38). The refund of a default, and the collateral a close returns, go to a stake of the holder that the holder can use: one it can unstake or move.
+
+* The first choice is the original hotkey. If a hotkey swap retired it, the chain makes it the holder's hotkey again when its hotkey rules allow (decision 24).
+* If the original hotkey cannot take the stake, the stake goes to the **owner hotkey of the subnet**, for the same coldkey. The event `CollateralReturnedToOwnerHotkey { who, netuid, hotkey, owner_hotkey, alpha }` reports it. The original hotkey cannot take the stake when its address is reserved as the destination of a coldkey swap, when the holder is at its limit of staking hotkeys, or when the hotkey owner policy refuses it. The stake does not follow a hotkey swap of the validator.
+* The alpha never lands on an address that is no hotkey account. Stake there cannot be unstaked or moved.
+* The owner hotkey is read as it is stored. A subnet that stores none gives no placeholder account, and an owner hotkey that is no hotkey account is not used.
+* If the owner hotkey cannot take the stake either, the long is not ended (FILL-IN 23). This is the one way a default can fail. A default that refunds nothing cannot fail.
+
+**The hotkey stays on the holder's list** (decision 39). While a long is open, its hotkey stays on the holder's list of staking hotkeys (`StakingHotkeys`), also when the long took all the stake on it. It counts toward the limit of that list like any other entry. A coldkey swap sees it among the hotkeys it moves, so a swap into an account that has opted out of new staking hotkeys is refused. The hotkey leaves the list when the long has ended, no stake of the holder is left on it, and no other open long of the holder uses it (FILL-IN 25).
 
 Event: `LongDefaulted { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded, tao_burned }`. Defaults can be front-run. That is accepted: MEV shield covers it and defaults are rare.
 
@@ -251,6 +259,7 @@ A long expires at `opened_at + max_long_duration_blocks`. The default duration i
 * Expiry uses the **current** parameter value. Raising it extends open longs, and lowering it makes older longs overdue at once.
 * At expiry the chain **defaults** the long (section 8). It does not try to pull `L` from the holder's free balance. Holders who want to repay must close themselves before expiry.
 * **There is no unpaid debt at expiry** (decision 25). The interest of the last blocks is settled by a sale of collateral that always counts as done. What the long owes at its expiry is `L` and nothing else.
+* If the refund of that default cannot go to a stake the holder can use (section 8), the expiry is refused and the long stays open (FILL-IN 23).
 * If the expiry block is also a charge block, the expiry runs first. It settles the accrued interest once, as in section 8, and ends the long, so that block's charge finds nothing to do.
 * Expiries run in `on_initialize` as **one queue across shorts and longs**, oldest `opened_at` first (decision 30; v2.3 section 9). Neither side goes first. Of a short and a long opened in the same block, the short is taken first. Each side has its own duration, and a position that is not due yet never holds up a due position of the other side.
 * The queue has one per-block expiry budget for both sides, and the rest carries over. A sudo cut that makes thousands of positions overdue is processed over many blocks and never overruns block weight.
@@ -346,7 +355,7 @@ The main use of a long is a team taking TAO out of its pool without lowering the
 * **Interest cannot use up the cover.** After a dump the alpha is cheap and the interest sells more of it. The headroom `h` is the alpha the most interest can sell on the dumped pool. What is left still gives the factor back.
 * **A split gains nothing.** The cover grows faster than the lift. Ten longs of a tenth need more alpha than the one long.
 * **A pump gains nothing.** A holder can buy alpha first. The pool then holds more TAO and the cap allows a larger lift. But a pump is a trade: the invariant is as before. The cover is sized on the lifted share of the pumped pool and on all the alpha, the alpha the pump bought with it. The bound holds for the holder's TAO at the end less the TAO it pumped with.
-* **A trade of the same block does not count** (FILL-IN 13). An audit found that a pump in the block of the open stretches the lift cap and the cover: the holder buys alpha, opens on the larger pool and sells the alpha back. The cap and the cover are therefore also checked on the pool of the start of the block. The other order is a dump in the block of the open: the pool of the start of the block is then the larger one, and a lift sized on it comes out of a pool that holds less TAO. The cover is sized for a dump after the open, not before it. So the open must pass on the live pool as well. A test runs both orders.
+* **A trade of the same block does not count** (decision 37). An audit found that a pump in the block of the open stretches the lift cap and the cover: the holder buys alpha, opens on the larger pool and sells the alpha back. The cap and the cover are therefore read from the pool of the start of the block. The other order is a dump in the block of the open: the pool of the start of the block is then the larger one, and a lift sized on it comes out of a pool that holds less TAO. The cover is sized for a dump after the open, not before it. So the open must pass on the live pool as well (FILL-IN 13). A test runs both orders.
 * **The cap can be raised.** The bound does not depend on the cap. The tests run the attack at lift caps of 1%, 5%, 10% and 20%, on a constant-product pool and on pools of alpha weight 0.4 and 0.6, with each time of the dump. In every case the holder ends with no more than the plain exit, and the pool's invariant is not below its start. With the check off, the same holder takes TAO from the pool.
 
 **What the cover does not cover.** `X` is the alpha supply at the open and nothing more (decision 27). Alpha that comes later is not covered: the alpha the chain emits while the long is open, and the alpha that shorts mint. The headroom `h` reads the maximum duration and the rate cap of the open: a duration or a rate cap that sudo raises later is not covered either. With `dump_cover_bps` below 10,000 the pool is made whole only in part. With zero there is no cover.
@@ -396,14 +405,16 @@ Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`,
 **Events:**
 
 * switch and parameters: `IsLongingEnabledSet`, `LongParamsSet`;
-* positions: `LongOpened`, `LongClosed`, `LongInterestCharged`, `LongDefaulted`, `LongExpired`, `LongSettledOnDissolution`, `PositionRekeyed` (coldkey swap, shared).
+* positions: `LongOpened`, `LongClosed`, `LongInterestCharged`, `LongDefaulted`, `LongExpired`, `LongSettledOnDissolution`, `PositionRekeyed` (coldkey swap, shared);
+* the return of collateral, for both kinds of long (section 8): `CollateralReturnedToOwnerHotkey`, `CollateralReturnRefused`.
 
 **Errors:**
 
 * `LongingDisabled`, `DissolutionInProgress`, `SubnetNotInEmission`;
 * `PositionExists`, `TooManyPositions`, `NoPosition`;
 * `InvalidAmount`, `BelowMinNotional`, `LongInterestCapExceeded`, `CoverageNotMet`;
-* `InsufficientStake`, `InsufficientBalance`, `InvalidParams`, `Overflow`. A long has no `CloseInsolvent`: that error is of the shorts only.
+* `InsufficientStake`, `InsufficientBalance`, `InvalidParams`, `Overflow`. A long has no `CloseInsolvent`: that error is of the shorts only;
+* a close whose collateral no hotkey can take fails with `HotKeyAccountNotExists`, an error of pallet-subtensor (section 8).
 
 **Storage** (pallet-lending, in addition to v2.3):
 
@@ -414,7 +425,7 @@ Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`,
 * `LongCollateralTotal[netuid]`, the running sum of `A` over the subnet's open longs. It rises by `A` at an open. It falls by the alpha an interest sale sold, and by the collateral a long still held when it ended (close, default, expiry, deregistration settlement). The entry is removed when it is zero. The deregistration settlement reads it for the split of the pot;
 * longs share `HolderPositions`, `TotalPositions`, the debt index `DebtIndexes` (which also carries the rate sums of the longs), the interest index `Due` / `NextDue` and the expiry index (ordered by `opened_at`). No storage records a dissolution settlement: it is whole in one call.
 
-pallet-subtensor: one hook for lending in the dissolution cleanup, `on_dissolve`, called once, when the cleanup has counted the subnet's alpha and before its staker walk. It gets that count and settles the shorts and the longs (section 10). The staker walk is not changed.
+pallet-subtensor: `LendingInterface::uses_staking_hotkey(coldkey, hotkey)` tells the staking code whether an open long of the coldkey uses the hotkey; the code that drops an unused staking hotkey from a holder's list asks it (decision 39). One hook for lending in the dissolution cleanup, `on_dissolve`, called once, when the cleanup has counted the subnet's alpha and before its staker walk. It gets that count and settles the shorts and the longs (section 10). The staker walk is not changed.
 
 ## 16. Invariants
 
@@ -497,6 +508,12 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 
 36. **A pot that cannot pay every long is split in proportion (2026-12-04).** When a subnet dissolves and the pot cannot pay every long what it is owed (its share less its debt), the shortfall is spread evenly over the longs, in proportion to what each is owed. It is no longer paid in the order the settlement reads the longs until the pot runs out (section 10). The rounding and the other parts that were not stated are FILL-IN 19.
 
+37. **The lift cap and the dump cover read the pool of the start of the block (2026-12-05).** Decided by Jacob on audit finding L4. It is a rule for both kinds of long, the borrow (the walk-away long) and the buying long: the lift cap (the borrowing cap) and the dump cover of an open are computed on the pool that the chain recorded at the start of the block. A trade earlier in the same block does not move them. With no record for the block, the open is refused. Where the record comes from is FILL-IN 10. The second check, on the live pool, is not part of this decision: it is FILL-IN 13.
+
+38. **The collateral of a long goes back to a stake the holder can use (2026-12-05).** Decided by Jacob on audit finding L1. When a long of either kind ends and its stored hotkey cannot take the alpha back as a usable stake position, the alpha goes to the owner hotkey of the subnet (`SubnetOwnerHotkey`), for the holder's coldkey. The cases the audit named: a hotkey swap retired the hotkey and its address was then reserved as the destination of a coldkey swap; the holder is at its limit of staking hotkeys; the hotkey owner policy refuses it. The long does not follow the hotkey swap of the validator. No failure is ignored. `SubnetOwnerHotkey` has a default value, a placeholder account: the entry is read as it is stored (`try_get`) and is used only if it is a hotkey account (its `Owner` row exists). If the owner hotkey cannot be used either, the chain refuses and does not strand the alpha; how it refuses is FILL-IN 23. On the dissolve path lending settles every long before the cleanup removes `SubnetOwnerHotkey` (the settlement runs in the phase that counts the subnet's alpha, and the removal is in a later phase), and a dissolution pays a long in TAO, so it returns no alpha to a hotkey. Section 8 has the rule. Before, a failure to make the hotkey the holder's again was ignored, and the alpha landed on an address where `remove_stake`, `move_stake` and `unstake_all` refuse it.
+
+39. **The hotkey of an open long stays on the holder's list of staking hotkeys (2026-12-05).** Decided by Jacob on audit finding L2, for both kinds of long. Before, a long that took all the stake on its hotkey removed the hotkey from the list. A coldkey swap into an account that has opted out of new staking hotkeys then passed that account's check, and the hotkey landed on its list when the long ended, for up to 32 longs. There is no separate check in the coldkey swap: the hotkey is on the list, so the swap's own check sees it. The list is cleaned up when the long ends and no stake remains, the limit of the list counts the hotkey like any other entry, and the fallback of decision 38 still works. The parts that were not stated are FILL-IN 25.
+
 ## 19. Open points for Jacob
 
 These are the places the decisions left a gap. Each line is the simplest choice, already written into the sections above. Decision 35 (2026-12-04) settles the points that it names: points 1, 4, 9, 10, 14, 27 and 28. The other points are still the simplest choice, not a decision.
@@ -570,13 +587,13 @@ Fill-ins of both sides of the pallet:
 11. **The cap of the shorts on the start-of-block pool (FILL-IN 11).** The cap was `ShortProceedsTotal + P_new ≤ share × T_after`, with `T_after` the live pool TAO after the short's own sale. It is now the pool TAO of the start of the block less `P_new`. Why: it keeps "after its own sale" and reads nothing live. Two shorts of one block are both counted in `ShortProceedsTotal`, and each is held to the same start-of-block pool.
 12. **A quote reads the pool as it is (FILL-IN 12).** `quote_open_short`, `quote_open_long` and `quote_open_buy_long` read the pool as it is when the quote runs. Why: a quote runs on the state at the end of a block. The open runs in the next block, whose start is that state plus one emission step. The record of the block the quote runs in is one block older.
 
-13. **Longs: the cap and the cover on two pools (FILL-IN 13).** The lift cap and the dump cover of an open, of a borrow and of a buying long, are checked on the pool of the start of the block and on the live pool. The open must pass both.
-    * The request was to read the pool of the start of the block and not the live pool, because a pump of the same block stretches the cap and the cover. The pool of the start of the block does that.
-    * It is not enough alone. A dump of the same block makes the live pool smaller than the pool of the start of the block. A lift sized on the larger pool then comes out of the smaller one. The dump cover is sized for a dump after the open (section 13), not before it. Worked example on a constant-product pool of 50,000 TAO and 500,000 alpha, with 1,400,000 alpha outside it, at the 1% cap: a holder of that alpha sells 1,365,000 of it, lifts 495 TAO in the same block and never repays. By the pool formula, with no fees, it ends with about 250 TAO more than a plain sale of all its alpha pays, and the pool with as much less. With the live pool checked as well, the cap refuses that lift (it is 3.7% of the dumped pool).
-    * For a pump the pool of the start of the block is the stricter one, so the checks do not move. For a dump the live pool is the stricter one, as it was before this change.
+13. **Longs: the live pool is checked as well (FILL-IN 13).** Decision 37 is the rule: the lift cap and the dump cover of an open, of a borrow and of a buying long, read the pool of the start of the block. That part is decided and is not a fill-in. The fill-in is one more check: the open must also pass the same cap and the same cover on the live pool.
+    * Why: the pool of the start of the block stops a pump of the same block. It does not stop a dump of the same block. A dump makes the live pool smaller than the pool of the start of the block. A lift sized on the larger pool then comes out of the smaller one. The dump cover is sized for a dump after the open (section 13), not before it. Worked example on a constant-product pool of 50,000 TAO and 500,000 alpha, with 1,400,000 alpha outside it, at the 1% cap: a holder of that alpha sells 1,365,000 of it, lifts 495 TAO in the same block and never repays. By the pool formula, with no fees, it ends with about 250 TAO more than a plain sale of all its alpha pays, and the pool with as much less. With the live pool checked as well, the cap refuses that lift (it is 3.7% of the dumped pool).
+    * For a pump the pool of the start of the block is the stricter one, so the live check changes nothing. For a dump the live pool is the stricter one, as it was before the start-of-block read.
+    * The live check can only refuse an open that decision 37 alone would allow. It never allows one that decision 37 refuses.
     * The lift itself takes alpha in the ratio of the live pool, so the price does not move.
     * `X`, the alpha supply, and the pool's weights are read live. A trade does not change them.
-    * The other choice is the pool of the start of the block alone. It is a smaller change, and it leaves the dump order open.
+    * The other choice is to drop the live check and read the pool of the start of the block alone. It is a smaller rule, and it leaves the dump order open.
 14. **Buying long: when a close is refused (FILL-IN 14, changes FILL-IN 4).** FILL-IN 4 refused a close whose sale paid less than the lifted TAO, with no margin. A test of 1,384 sales on random pools found 50 sales that paid 1 rao less than the lifted TAO, by the rounding of the pool formula. Such a close was refused although the locked alpha was worth far more. Now:
     * the close is refused with `CloseInsolvent` when all the locked alpha would sell for less than the lifted TAO, by the swap's own simulation, or when the pool takes only a part of the sale;
     * otherwise the chain sells the alpha the pool formula gives for the lifted TAO, rounded up, in one sale, and the sale counts as paying the lifted TAO. A miss of a few rao still counts as paid. This is the rule Jacob approved for the interest sale and the default of a long (point 29);
@@ -616,6 +633,26 @@ Fill-ins of both sides of the pallet:
     * **`--collateral`** sets the amount to lock, on `short open`, `borrow open` and `long open`. The command then adds no cushion. On the two long commands it goes with `--tao` only: `--alpha` already names the alpha to lock. An amount below what the cover needs now is stopped before the signature.
     * The cushion is for the cover only. The lift cap and the cap of the shorts have none: an open sized at the room of the cap can still fail on a move against it.
     * Tests model the chain's checks of an open: a move of the pool inside the tolerance passes with the cushion and fails with the bare minimum, and a move outside the tolerance still fails.
+
+23. **No hotkey can take the collateral: the long is not ended (FILL-IN 23).** Decision 38 says to refuse rather than strand the alpha when the owner hotkey of the subnet cannot be used either. How the chain refuses:
+    * **A close** (`close_long`, `close_buy_long`) is refused with `HotKeyAccountNotExists`, and changes nothing. The long stays open.
+    * **An expiry** is refused: nothing of it is kept, not its interest sale either. The event `CollateralReturnRefused { who, netuid, hotkey }` reports it. The long stays open and leaves the expiry index. It keeps paying interest on its own grid, and the chain tries the default again at each of its scheduled charges. The holder can close it once a hotkey can take the collateral.
+    * **A default that refunds nothing** has nothing to return and is never refused: a scheduled charge that leaves the long no collateral ends it as before.
+    * **A dissolution** pays a long in TAO and returns no alpha, so it is not affected.
+    * Why: the alpha stays where it is, on the books of the position, and no new storage is needed. The other choices are a record of alpha that waits for a claim (new storage and a new call), or the alpha put into the pool (a loss for the holder).
+    * What it costs: such a long can live past its maximum duration. It still pays interest, and the pool gets the alpha of its default when the default goes through.
+24. **When a hotkey can take the collateral (FILL-IN 24).** Decision 38 says "a usable stake position". The code reads it as two conditions:
+    * the hotkey is a hotkey account (its `Owner` row exists), so the stake can be unstaked and moved;
+    * the holder's list of staking hotkeys has the hotkey, or may get it by the rule of a deposit by a third party (`ensure_third_party_staking_hotkeys_can_grow`): the holder has not opted out of new staking hotkeys, and the list is below that rule's limit.
+    * The hotkey of the open is on the list for as long as the long is open (decision 39), so the second condition matters for the owner hotkey only. A holder that has opted out of new staking hotkeys, and that has no stake on the owner hotkey, does not get the owner hotkey on its list: the long is not ended (FILL-IN 23) until the holder allows new staking hotkeys or stakes on the owner hotkey itself. Why: the opt-out is the holder's own rule, and audit finding L2 is about a hotkey that lands on such a list.
+    * The order: the hotkey of the open; the same hotkey made the holder's again if a hotkey swap retired it (decision 24, kept); the owner hotkey of the subnet.
+25. **How the hotkey stays on the list, and when it leaves (FILL-IN 25).** The parts of decision 39 that were not stated:
+    * Taking the collateral no longer removes the hotkey from the list. The staking code drops an unused hotkey from a list in one place, and that place now also asks lending whether an open long of the coldkey uses the hotkey (`LendingInterface::uses_staking_hotkey`). So an unstake of the holder's other stake on the hotkey does not remove it either.
+    * A hotkey swap of the validator moves the holder's stake to the new hotkey and puts the new hotkey on the holder's list, as before. The old hotkey stays on the list while a long of the holder uses it: the long does not follow the swap.
+    * When a long ends (a close, a default, an expiry or a dissolution settlement) the chain removes its record first and then drops the hotkey from the list, if no stake of the holder is left on it and no other open long of the holder uses it.
+    * A coldkey swap moves the long and the list together, as it moves every staking hotkey.
+    * The cost is one read of the holder's list of positions, and one read for each long on it, wherever the staking code drops an unused hotkey. The measured weights of those calls and of the lending calls were not measured again.
+    * Two events are new: `CollateralReturnedToOwnerHotkey` and `CollateralReturnRefused`. No error is new: a refused close reports `HotKeyAccountNotExists` of pallet-subtensor.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

@@ -457,6 +457,16 @@ export default function Page() {
                 balance the close fails with <code>InsufficientBalance</code>.
               </li>
               <li>
+                <strong>Where the collateral goes back.</strong> While a long is open, its hotkey
+                stays on the holder&apos;s list of staking hotkeys. Collateral always goes back to
+                a stake the holder can unstake. If the hotkey of the open cannot take it (for
+                example, a hotkey swap retired it and its address is reserved), the collateral
+                goes to the owner hotkey of the subnet, under the same coldkey. If that hotkey
+                cannot take it either, the long is not ended: a close fails with{' '}
+                <code>HotKeyAccountNotExists</code>, and an expiry is tried again at each
+                check-up.
+              </li>
+              <li>
                 <strong>Default.</strong> A long defaults when a check-up leaves it no collateral,
                 or when it reaches 50,400 blocks (7 days). The chain never takes <code>L</code>{' '}
                 from the wallet. The pool keeps the least collateral whose sale would pay{' '}
@@ -1218,6 +1228,24 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 <td>
                   A long defaulted at a check-up, or at its expiry. <code>alpha_kept</code> stayed
                   in the pool and <code>alpha_refunded</code> went back to stake.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <code>CollateralReturnedToOwnerHotkey</code>
+                </td>
+                <td>
+                  The collateral of a long went to the holder&apos;s stake on the owner hotkey of
+                  the subnet, because the hotkey of the open could not take it.
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <code>CollateralReturnRefused</code>
+                </td>
+                <td>
+                  A long reached its expiry and no hotkey could take its collateral. The long
+                  stays open, and the chain tries again at each check-up.
                 </td>
               </tr>
               <tr>
