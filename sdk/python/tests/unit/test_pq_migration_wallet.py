@@ -25,6 +25,24 @@ def test_migrate_rejects_zk_and_unsupported_type_offline():
         assert result.output
 
 
+def test_generated_key_and_freeze_cli_options():
+    key = bittensor_core.PqMigrationKeypair.generate()
+    assert len(bytes(key.public_key)) == 1952
+    for options in (
+        [
+            "wallet",
+            "migrate",
+            "--pq-wallet-name",
+            "generated",
+            "--generate-pq",
+            "--help",
+        ],
+        ["wallet", "set-ec-frozen", "--frozen", "true", "--help"],
+    ):
+        result = CliRunner().invoke(app, options)
+        assert result.exit_code == 0
+
+
 def test_mini_secret_supports_raw_seed_and_verifies_address(tmp_path, monkeypatch):
     wallet = Wallet("pq-test", path=str(tmp_path))
     wallet.regenerate_coldkey(

@@ -2089,6 +2089,11 @@ def migrate_wallet(
     seed_stdin: bool = typer.Option(
         False, "--seed-stdin", help="Read the 32-byte hex mini secret from stdin."
     ),
+    generate_pq: bool = typer.Option(
+        False,
+        "--generate-pq",
+        help="Generate an independent PQ key; permits EC-signing derived-key wallets.",
+    ),
     zk: bool = typer.Option(False, "--zk", help="Reserved for the future proof migration path."),
 ):
     """Bind a deterministic ML-DSA-65 key to this sr25519 coldkey before the EC freeze."""
@@ -2118,8 +2123,13 @@ def migrate_wallet(
         coldkey = source.get_coldkey(
             wallets.resolve_wallet_password(source, **_unlock_options(app_ctx))
         )
-        secret = pq.mini_secret(source, coldkey, seed_stdin=seed_stdin)
-        key = bittensor_core.PqMigrationKeypair.from_mini_secret(secret)
+        if generate_pq:
+            if coldkey.crypto_type != wallets.CRYPTO_SR25519:
+                raise ValueError("generated-key migration requires an sr25519 coldkey")
+            key = bittensor_core.PqMigrationKeypair.generate()
+        else:
+            secret = pq.mini_secret(source, coldkey, seed_stdin=seed_stdin)
+            key = bittensor_core.PqMigrationKeypair.from_mini_secret(secret)
         address = source.coldkeypub.ss58_address
     except (KeyfileError, ValueError, OSError) as error:
         _report_unlock_error(app_ctx, error)
@@ -2157,6 +2167,16 @@ def migrate_wallet(
         "pq_wallet": pq_wallet_name,
     }
     app_ctx.output.detail("PQ migration binding", fields)
+    if generate_pq:
+        warning = (
+            "This PQ secret is independent of the source mnemonic/seed; back it up separately. "
+            "Losing it after a freeze requires governance recovery."
+        )
+        if app_ctx.output.json_mode:
+            fields["warning"] = warning
+            app_ctx.output.detail("PQ migration binding", fields)
+        else:
+            app_ctx.output.alert(warning)
     app_ctx.confirm(f"Bind this PQ key to {address}?")
     try:
 
@@ -2178,7 +2198,7 @@ def migrate_wallet(
             if not isinstance(stored, dict) or pq.public_bytes(stored["public"]) != bytes(
                 key.public_key
             ):
-                raise ValueError("on-chain PQ binding did not match the derived public key")
+                raise ValueError("on-chain PQ binding did not match the local public key")
             return result
 
         result = app_ctx.run(bind)
@@ -2190,6 +2210,62 @@ def migrate_wallet(
         raise typer.Exit(1)
     app_ctx.output.detail(
         "PQ migration complete", {**fields, "bound": True, "block_hash": result.block_hash}
+    )
+
+
+@app.command("set-ec-frozen", rich_help_panel=PANEL_SECURITY)
+@with_tx_globals
+def set_ec_frozen(
+    ctx: typer.Context,
+    frozen: str = typer.Option(..., "--frozen", help="EC freeze state: true or false."),
+):
+    """Set EC freeze through sudo, using this wallet's EC or bound PQ signature."""
+    from ...signing import resolve_signer
+
+    if frozen not in ("true", "false"):
+        ctx_of(ctx).output.error("--frozen must be true or false")
+        raise typer.Exit(2)
+    frozen = frozen == "true"
+    app_ctx: AppContext = ctx_of(ctx)
+    confirm_wallet(app_ctx, help_text="Sudo wallet to sign the EC freeze change.")
+    wallet = app_ctx.wallet()
+    address = wallet.coldkeypub.ss58_address
+
+    async def check_sudo(client):
+        return await client.query(storage.Sudo.Key)
+
+    if app_ctx.run(check_sudo) != address:
+        app_ctx.output.error("this wallet is not the on-chain sudo key")
+        raise typer.Exit(1)
+    app_ctx.output.detail("EC freeze change", {"address": address, "ec_frozen": frozen})
+    app_ctx.confirm(f"Set EC frozen to {str(frozen).lower()} through sudo?")
+    try:
+
+        async def submit(client):
+            inner = await client.compose(calls.PqKeys.set_ec_frozen(frozen=frozen))
+            result = await client.submit_call(
+                calls.Sudo.sudo(call=inner),
+                resolve_signer(
+                    wallet,
+                    password=wallets.resolve_wallet_password(wallet, **_unlock_options(app_ctx)),
+                ),
+                shielded=False,
+                wait_for_inclusion=True,
+                wait_for_finalization=False,
+            )
+            result.raise_for_failure()
+            current = bool(await client.query(storage.PqKeys.EcFrozen))
+            if current != frozen:
+                raise ValueError("on-chain EC freeze state did not match the requested value")
+            return result
+
+        result = app_ctx.run(submit)
+    except (ValueError, OSError) as error:
+        app_ctx.output.error(f"EC freeze change failed: {error}")
+        raise typer.Exit(1)
+    app_ctx.output.detail(
+        "EC freeze updated",
+        {"address": address, "ec_frozen": frozen, "block_hash": result.block_hash},
     )
 
 
