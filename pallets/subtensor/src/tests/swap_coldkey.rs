@@ -5448,7 +5448,7 @@ fn test_swap_coldkey_announced_declared_weight_fits_block() {
 }
 
 // The subnet walk is paid out of the declared weight: the declaration does not move with the
-// subnet count, and a swap that no longer fits beside the walk is refused.
+// subnet count, and a swap is refused at the first count where its work and the walk outgrow it.
 #[test]
 fn test_swap_coldkey_subnet_walk_is_paid_from_the_declared_weight() {
     new_test_ext(1).execute_with(|| {
@@ -5469,9 +5469,12 @@ fn test_swap_coldkey_subnet_walk_is_paid_from_the_declared_weight() {
                 .reads_writes(8, 2)
                 .saturating_mul(u64::from(subnets))
         };
-        // The fewest subnets whose walk alone outweighs the declaration.
+        TotalNetworks::<Test>::put(0);
+        let work = SubtensorModule::swap_coldkey_actual_weight(SubtensorModule::coldkey_swap_work(
+            &old, &dest,
+        ));
         let too_many = (1..=u16::MAX)
-            .find(|subnets| walk(*subnets).any_gt(declared))
+            .find(|subnets| !work.saturating_add(walk(*subnets)).all_lte(declared))
             .expect("the walk outgrows the declaration");
 
         TotalNetworks::<Test>::put(too_many);
@@ -5479,13 +5482,17 @@ fn test_swap_coldkey_subnet_walk_is_paid_from_the_declared_weight() {
         let (done, error) =
             SubtensorModule::do_swap_coldkey_tracked(&old, &dest).expect_err("too heavy");
         assert_eq!(error, Error::<Test>::ColdkeySwapTooHeavy.into());
-        assert!(done.all_lt(declared));
+        assert!(
+            <Test as crate::Config>::WeightInfo::swap_coldkey()
+                .saturating_add(done)
+                .all_lt(declared)
+        );
 
-        TotalNetworks::<Test>::put(too_many / 2);
+        TotalNetworks::<Test>::put(too_many - 1);
         let work = SubtensorModule::do_swap_coldkey_tracked(&old, &dest).expect("fits");
         let actual = SubtensorModule::swap_coldkey_actual_weight(work);
         assert!(actual.all_lte(declared));
-        assert!(actual.all_gte(walk(too_many / 2)));
+        assert!(actual.all_gte(walk(too_many - 1)));
     });
 }
 
