@@ -194,12 +194,16 @@ fn assert_ethereum_allowed_at(call: RuntimeCall, expected: Option<u8>, nonce: Op
         );
         assert_eq!(actual, Err(InvalidTransaction::Custom(code).into()));
         assert_eq!(
-            call.pre_dispatch_self_contained(&source, &info, len).unwrap(),
+            call.pre_dispatch_self_contained(&source, &info, len)
+                .unwrap(),
             Err(InvalidTransaction::Custom(code).into())
         );
     } else {
         assert_eq!(call.check_self_contained().unwrap(), Ok(source));
-        assert!(actual.is_ok(), "Ethereum validation unexpectedly failed: {actual:?}");
+        assert!(
+            actual.is_ok(),
+            "Ethereum validation unexpectedly failed: {actual:?}"
+        );
         // A direct pre-dispatch fixture uses the nonce expected after an earlier
         // transaction; ordinary admission validates first and then pre-dispatches.
         if let Some(nonce) = nonce {
@@ -208,8 +212,13 @@ fn assert_ethereum_allowed_at(call: RuntimeCall, expected: Option<u8>, nonce: Op
                 nonce,
             );
         }
-        let pre = call.pre_dispatch_self_contained(&source, &info, len).unwrap();
-        assert!(pre.is_ok(), "Ethereum pre-dispatch unexpectedly failed: {pre:?}");
+        let pre = call
+            .pre_dispatch_self_contained(&source, &info, len)
+            .unwrap();
+        assert!(
+            pre.is_ok(),
+            "Ethereum pre-dispatch unexpectedly failed: {pre:?}"
+        );
     }
 }
 

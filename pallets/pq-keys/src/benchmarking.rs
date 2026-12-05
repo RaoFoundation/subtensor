@@ -153,10 +153,9 @@ mod benchmarks {
             pallet_evm::EvmBalance::new(max_fee.saturating_mul(25_000.into())),
         )
         .ok_or(BenchmarkError::Stop("gas balance conversion"))?
-        .0
-        .unique_saturated_into::<<T as pallet_evm::Config>::Currency as Currency<_>>::Balance>();
+        .0;
         let funding = native_value
-            .saturating_add(gas)
+            .saturating_add(gas.unique_saturated_into())
             .saturating_add(<T as pallet_evm::Config>::Currency::minimum_balance())
             .max(1u32.into());
         <T as pallet_evm::Config>::Currency::make_free_balance_be(&account, funding);
