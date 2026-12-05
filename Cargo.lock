@@ -1796,6 +1796,7 @@ dependencies = [
  "merkleized-metadata",
  "ml-kem",
  "openssl",
+ "pallet-pq-keys",
  "parity-scale-codec",
  "pbkdf2 0.12.2",
  "pq-statement",

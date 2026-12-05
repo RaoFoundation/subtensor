@@ -285,6 +285,16 @@ def resolve_signer(
     """
     wallet = as_wallet(wallet)
     if isinstance(wallet, Wallet):
+        from .pq_migration import PqMigrationSigner, is_pq_wallet
+
+        if is_pq_wallet(wallet, role):
+            return PqMigrationSigner(
+                wallet,
+                password=password,
+                password_file=password_file,
+                macos_prompt=macos_prompt,
+                keychain=keychain,
+            )
         return WalletSigner(
             wallet,
             role,
@@ -298,6 +308,8 @@ def resolve_signer(
     if getattr(wallet, "uses_extension_signing", False):
         return wallet
     if isinstance(wallet, KeyedWallet):
+        if role == "coldkey" and getattr(wallet.coldkey, "is_pq_migration", False):
+            return wallet.coldkey
         expected = _signer_identity(public_view(wallet, role))
         keypair = wallet.coldkey if role == "coldkey" else wallet.hotkey
         _check_signer_identity(keypair, expected)

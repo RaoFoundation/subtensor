@@ -28,12 +28,12 @@ mod mldsa;
 pub use mldsa::{verify_mldsa_authorization, MldsaKeypair, ROLE_TRANSACTION};
 mod pq_migration;
 pub use pq_migration::{
-    derive_pq_seed, mini_secret_from_mnemonic, verify_pq_transaction, PqMigrationKeypair,
-    PqMigrationSignature, CRYPTO_PQ_MIGRATION, PQ_MIGRATION_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN,
-    PQ_SIGNATURE_LEN, PQ_TRANSACTION_CONTEXT,
+    derive_pq_seed, mini_secret_from_mnemonic, sign_ec_binding_with_randomness,
+    verify_pq_transaction, PqMigrationKeypair, PqMigrationSignature, CRYPTO_PQ_MIGRATION,
+    PQ_MIGRATION_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN, PQ_SIGNATURE_LEN, PQ_TRANSACTION_CONTEXT,
 };
 #[cfg(feature = "host")]
-pub use pq_migration::{pq_keyfile_data, pq_keypair_from_keyfile_data};
+pub use pq_migration::{pq_keyfile_data, pq_keypair_from_keyfile_data, verify_ec_binding};
 mod receiving;
 pub use receiving::{
     decode_hashed_receiving_address, decode_mldsa_receiving_address,

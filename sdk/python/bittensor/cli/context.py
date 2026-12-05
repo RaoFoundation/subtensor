@@ -721,9 +721,17 @@ class AppContext:
 
     def signer(self, role: str = "coldkey"):
         """Signing handle with configured password sources (macOS dialog, Keychain, file)."""
+        from ..pq_migration import PqMigrationSigner, is_pq_wallet
         from ..signing import WalletSigner
 
         wallet = self.wallet()
+        if is_pq_wallet(wallet, role):
+            return PqMigrationSigner(
+                wallet,
+                password_file=self.wallet_password_file,
+                macos_prompt=self.macos_password,
+                keychain=self.keychain_password,
+            )
         if not (self.macos_password or self.keychain_password or self.wallet_password_file):
             return wallet
         return WalletSigner(
@@ -2388,6 +2396,18 @@ class AppContext:
         except ValueError as error:
             self.output.error(str(error))
             raise typer.Exit(1)
+        from ..pq_migration import PqMigrationSigner, is_pq_wallet
+
+        if is_pq_wallet(wallet):
+            signer = PqMigrationSigner(
+                wallet,
+                password=password,
+                password_file=self.wallet_password_file,
+                macos_prompt=self.macos_password,
+                keychain=self.keychain_password,
+            )
+            signer._unlock()
+            return signer
         prompted = password is None and sys.stdin.isatty()
         for attempts_left in (2, 1, 0):
             try:

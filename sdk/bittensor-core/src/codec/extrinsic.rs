@@ -375,11 +375,7 @@ impl Runtime {
             )
         } else {
             (
-                if signature_version == crate::keys::PQ_MIGRATION_SIGNATURE_VERSION {
-                    Value::record(vec![("Raw".into(), Value::Bytes(public_key.to_vec()))])
-                } else {
-                    Value::Bytes(public_key.to_vec())
-                },
+                Value::Bytes(public_key.to_vec()),
                 signature,
                 signature_version,
             )
@@ -870,8 +866,7 @@ pub(crate) mod hashed_tests {
         let mut body = Cursor::new(&encoded);
         let _ = compact_u128(&mut body).unwrap();
         assert_eq!(body.byte().unwrap(), 0x84);
-        assert_eq!(body.byte().unwrap(), 2); // MultiAddress::Raw
-        assert_eq!(compact_u128(&mut body).unwrap(), 32);
+        assert_eq!(body.byte().unwrap(), 0); // MultiAddress::Id
         assert_eq!(body.take(32).unwrap(), [9; 32]);
         assert_eq!(
             body.byte().unwrap(),

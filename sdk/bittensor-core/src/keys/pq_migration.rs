@@ -85,6 +85,18 @@ impl PqMigrationKeypair {
         &self.public
     }
 
+    pub fn sign_ec_binding(
+        &self,
+        genesis_hash: [u8; 32],
+        account: [u8; 32],
+    ) -> Result<mldsa::SignatureBytes, CoreError> {
+        let mut randomness = Zeroizing::new([0; 32]);
+        OsRng
+            .try_fill_bytes(randomness.as_mut())
+            .map_err(|_| crypto_err("PQ signing randomness unavailable"))?;
+        sign_ec_binding_with_randomness(self, genesis_hash, account, &randomness)
+    }
+
     /// Sign the complete `(call, extensions, implicit)` encoding without hashing
     /// payloads over 256 bytes. The caller provides the original bound address.
     pub fn sign_for_address(
@@ -130,6 +142,40 @@ pub fn verify_pq_transaction(
     mldsa::verify_message(public, payload, PQ_TRANSACTION_CONTEXT, signature)
 }
 
+/// Sign the pallet's exact pre-freeze EC binding payload.
+pub fn sign_ec_binding_with_randomness(
+    key: &PqMigrationKeypair,
+    genesis_hash: [u8; 32],
+    account: [u8; 32],
+    randomness: &[u8; 32],
+) -> Result<mldsa::SignatureBytes, CoreError> {
+    use codec::Encode;
+    let payload = (
+        sp_core::H256(genesis_hash),
+        sp_core::crypto::AccountId32::new(account),
+        b"bittensor/pq-bind",
+    )
+        .encode();
+    mldsa::sign_message(&key.seed, &payload, PQ_TRANSACTION_CONTEXT, randomness).map_err(crypto_err)
+}
+
+/// Verify the pallet's exact pre-freeze EC binding payload.
+pub fn verify_ec_binding(
+    public: &mldsa::PublicKeyBytes,
+    genesis_hash: [u8; 32],
+    account: [u8; 32],
+    signature: &mldsa::SignatureBytes,
+) -> bool {
+    use codec::Encode;
+    let payload = (
+        sp_core::H256(genesis_hash),
+        sp_core::crypto::AccountId32::new(account),
+        b"bittensor/pq-bind",
+    )
+        .encode();
+    mldsa::verify_message(public, &payload, PQ_TRANSACTION_CONTEXT, signature)
+}
+
 #[cfg(feature = "host")]
 pub fn pq_keyfile_data(
     key: &PqMigrationKeypair,
@@ -142,7 +188,7 @@ pub fn pq_keyfile_data(
         "ss58Address": super::ss58_from_public(address, ss58_format),
         "pqPublicKey": format!("0x{}", hex::encode(key.public)),
         "secretSeed": format!("0x{}", hex::encode(key.seed.as_slice())),
-        "cryptoType": CRYPTO_PQ_MIGRATION,
+        "cryptoType": super::CRYPTO_SR25519,
         "keyType": "pqMigrationMlDsa65",
         "version": 1,
     });
@@ -159,7 +205,8 @@ pub fn pq_keypair_from_keyfile_data(
     let invalid = || CoreError::Keyfile("invalid PQ migration keyfile".into());
     if value.get("keyType").and_then(|v| v.as_str()) != Some("pqMigrationMlDsa65")
         || value.get("version").and_then(|v| v.as_u64()) != Some(1)
-        || value.get("cryptoType").and_then(|v| v.as_u64()) != Some(u64::from(CRYPTO_PQ_MIGRATION))
+        || value.get("cryptoType").and_then(|v| v.as_u64())
+            != Some(u64::from(super::CRYPTO_SR25519))
     {
         return Err(invalid());
     }
@@ -282,9 +329,56 @@ mod tests {
     }
 
     #[test]
+    fn ec_binding_matches_pallet_verification() {
+        let key = PqMigrationKeypair::from_mini_secret(&[1; 32]).unwrap();
+        let signature = sign_ec_binding_with_randomness(&key, [8; 32], [9; 32], &[4; 32]).unwrap();
+        let payload = codec::Encode::encode(&(
+            sp_core::H256([8; 32]),
+            sp_core::crypto::AccountId32::new([9; 32]),
+            b"bittensor/pq-bind",
+        ));
+        assert_eq!(payload.len(), 81);
+        let mut expected = [8; 32].to_vec();
+        expected.extend_from_slice(&[9; 32]);
+        expected.extend_from_slice(b"bittensor/pq-bind");
+        assert_eq!(payload, expected);
+        assert!(pallet_pq_keys::verify_pq_signature(
+            pallet_pq_keys::PqScheme::MlDsa65,
+            key.public_key(),
+            &signature,
+            &payload
+        ));
+        assert!(!pallet_pq_keys::verify_pq_signature(
+            pallet_pq_keys::PqScheme::MlDsa65,
+            key.public_key(),
+            &signature,
+            b"bittensor/pq-bind".as_slice()
+        ));
+        assert!(verify_ec_binding(
+            key.public_key(),
+            [8; 32],
+            [9; 32],
+            &signature
+        ));
+        assert!(!verify_ec_binding(
+            key.public_key(),
+            [8; 32],
+            [10; 32],
+            &signature
+        ));
+        assert!(!verify_pq_transaction(
+            key.public_key(),
+            b"bittensor/pq-bind",
+            &signature
+        ));
+    }
+
+    #[test]
     fn encrypted_pq_keyfile_round_trip() {
         let key = PqMigrationKeypair::from_mini_secret(&[2; 32]).unwrap();
         let plain = pq_keyfile_data(&key, [3; 32], 42).unwrap();
+        let public: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(public["cryptoType"], crate::keys::CRYPTO_SR25519);
         let encrypted = encrypt_keyfile_data(&plain, "test password").unwrap();
         let decrypted = decrypt_keyfile_data(&encrypted, Some("test password")).unwrap();
         let (restored, address) = pq_keypair_from_keyfile_data(&decrypted, Some([3; 32])).unwrap();
