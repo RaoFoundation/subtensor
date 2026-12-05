@@ -22,3 +22,6 @@ Final stripped EVM: 2,961,476 user cycles/4 segments; composite 239.429768 s + s
 
 Base `4b7ae424b`: final mini-secret receipt generated through real `btcli wallet migrate --zk`; local prover 88.461160 s, CLI wall 99.099 s, outer peak RSS 9,695,364 KiB, receipt 223,371 B. Unsigned zero-fee local migration succeeded and stored key matched byte-for-byte; status and duplicate refusal pass without reproving.
 Fresh-receipt and committed-fixture pallet tests both pass, including tampering/wrong-genesis rejection; canonical image `533b087d…e8c41acc`, Wasmtime median11 30.653 ms. Wrong-address CLI refusal now verified for both seed kinds using an unlocked local wallet.
+
+Base `b7ddd9e7f`: mini-secret optimized native median11 15.012 ms; real Ledger `btcli wallet migrate --ledger` succeeded unsigned with zero fee in 314.459 s, with stored-key and encrypted-wallet byte equality.
+Ledger `pq-status` and duplicate refusal passed without reproving; EVM CLI E2E completed serially. Next: finish E2E documentation, then merge `pq-evm-enforcement` `e6f056165` and route seed migration through `do_bind_h160`.

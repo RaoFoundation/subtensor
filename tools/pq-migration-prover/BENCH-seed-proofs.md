@@ -52,11 +52,21 @@ measurements from the serialized capped runs:
 
 | Statement | Composite (s) | Succinct (s) | Total (s) | Wall | Receipt (B) | Native median 11 (ms) | Wasmtime median 11 (ms) | Wasm module (B) | Peak RSS (KiB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mini-secret CLI | — | — | — | 88.461160 | 223,371 | 15.012 | 30.653 | 623,302 | 9,695,364 |
 | Ledger address-only | 253.011818 | 49.525081 | 302.536899 | 5:03.00 | 223,371 | 15.068 | 27.145 | 623,302 | 9,622,556 |
 | EVM address-only | 239.429768 | 52.690253 | 292.120021 | 4:52.67 | 223,347 | 15.061 | 27.095 | 623,302 | 9,621,484 |
 
-Both final proofs exited successfully. Wasmtime inputs are 223,482 bytes for
-Ledger and 223,446 bytes for EVM. The exact-production-source harness supplies
+Both final seed proofs exited successfully. The final mini-secret proof was
+produced by the real `btcli wallet migrate --zk` path, not the standalone Rust
+fixture generator. Its 88.461160 s is the total local prover wall measured by
+the CLI instrumentation; composite and succinct subtimings were not collected.
+The CLI wall including local-chain interaction was 99.099 s, and the outer
+`/usr/bin/time -v` wall was 1:39.71. Load sampled during proving was
+11.95/8.03/10.99. Its receipt SHA-256 is
+`354b2d8c7cdfb86b442a60899ecf33d834f132508738df0cf79b0f8522ee90c7`.
+
+Wasmtime inputs are 223,482 bytes for mini-secret and Ledger, and 223,446 bytes
+for EVM. The exact-production-source harness supplies
 only the WASI environment and a read-only C `memcmp`; verification uses the
 pallet's `risc0.rs` directly.
 
@@ -70,7 +80,27 @@ The new exact-production-source harness verified that mini-secret receipt in
 26.675 ms (Wasmtime median of 11); its module is 623,479 bytes and its input is
 223,482 bytes. The small module size difference follows the dependency-minimal
 build; the verification routine, receipt and journal are identical to the
-pallet's production path.
+pallet's production path. The final CLI mini-secret receipt supersedes this
+historical fixture for the measurements in the table above.
+
+## Local CLI validation
+
+All commands used only the local dev chain at `ws://127.0.0.1:39944`, with no
+fallback or archive endpoints. The sanitized transcript is
+`/tmp/pq-seed-proofs-e2e-output.txt`.
+
+- Normal `btcli wallet migrate --zk`: unsigned, zero-fee inclusion; stored key
+  and encrypted local wallet matched byte-for-byte; status and duplicate
+  refusal passed without reproving.
+- Ledger `btcli wallet migrate --ledger`: unsigned, zero-fee inclusion in
+  314.459 s CLI wall; stored key and encrypted local wallet matched
+  byte-for-byte; status and duplicate refusal passed without reproving.
+- EVM `btcli evm migrate`: unsigned, zero-fee inclusion in 349.022 s CLI wall;
+  stored key and encrypted local wallet matched byte-for-byte; status and
+  duplicate refusal passed without reproving. Pre-enforcement status correctly
+  reported `evm_enforcement=false` on this chain.
+- Wrong Ledger and EVM target addresses were refused after derivation but
+  before wallet creation, network submission or proving.
 
 The runtime weight remains provisional: `58_028_084_000` ref-time, reused from
 `migrate_with_proof`. No local measurement is committed as reference weight.
