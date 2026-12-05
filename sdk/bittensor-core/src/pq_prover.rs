@@ -110,9 +110,9 @@ mod tests {
         println!("receipt_bytes={}", receipt.len());
         let receipt = Receipt::try_from_slice(&receipt).unwrap();
         assert_eq!(receipt.journal.bytes.len(), 98);
-        assert_eq!(&receipt.journal.bytes[66..], &genesis);
+        assert_eq!(receipt.journal.bytes.get(66..).unwrap(), &genesis);
         let mut wrong_journal = receipt.journal.bytes.clone();
-        wrong_journal[0] ^= 1;
+        *wrong_journal.first_mut().unwrap() ^= 1;
         assert_ne!(wrong_journal, receipt.journal.bytes);
         let path = std::env::var("PQ_RECEIPT_PATH").unwrap_or_else(|_| {
             std::env::temp_dir()
