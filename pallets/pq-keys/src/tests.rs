@@ -3,21 +3,23 @@
 use super::mock::*;
 use crate::*;
 use codec::Encode;
-use frame_support::{
-    assert_noop, assert_ok, dispatch::DispatchInfo, pallet_prelude::ValidateUnsigned,
-    traits::OnInitialize,
-};
+use frame_support::{assert_noop, assert_ok, dispatch::DispatchInfo};
+#[cfg(not(feature = "runtime-benchmarks"))]
+use frame_support::{pallet_prelude::ValidateUnsigned, traits::OnInitialize};
 use sp_runtime::{
     AccountId32,
-    traits::{Dispatchable, TransactionExtension, TxBaseImplication},
+    traits::{TransactionExtension, TxBaseImplication},
     transaction_validity::{InvalidTransaction, TransactionSource},
 };
+#[cfg(not(feature = "runtime-benchmarks"))]
+use sp_runtime::traits::Dispatchable;
 
 fn key(seed: u8) -> (Vec<u8>, [u8; 32]) {
     let seed = [seed; 32];
     (ml_dsa_65_public_from_seed(&seed).to_vec(), seed)
 }
 
+#[cfg(not(feature = "runtime-benchmarks"))]
 fn migration(account: AccountId32, public: Vec<u8>, proof: &[u8]) -> RuntimeCall {
     RuntimeCall::PqKeys(Call::migrate_with_proof {
         address: account,
@@ -44,6 +46,7 @@ fn extension_validate(
         .map(|_| ())
 }
 
+#[cfg(not(feature = "runtime-benchmarks"))]
 #[test]
 fn proof_binds_and_emits_event() {
     new_test_ext().execute_with(|| {
@@ -92,6 +95,7 @@ fn invalid_public_key_and_bad_proof_are_rejected() {
     });
 }
 
+#[cfg(not(feature = "runtime-benchmarks"))]
 #[test]
 fn migration_replay_is_rejected_at_dispatch_and_validation() {
     new_test_ext().execute_with(|| {
@@ -121,6 +125,7 @@ fn migration_replay_is_rejected_at_dispatch_and_validation() {
     });
 }
 
+#[cfg(not(feature = "runtime-benchmarks"))]
 #[test]
 fn migration_cap_rejects_fifth_and_resets_next_block() {
     new_test_ext().execute_with(|| {
