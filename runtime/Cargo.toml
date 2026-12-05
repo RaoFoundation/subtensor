@@ -353,6 +353,7 @@ runtime-benchmarks = [
 	"subtensor-swap-interface/runtime-benchmarks",
 ]
 try-runtime = [
+	"pallet-pq-keys/try-runtime",
 	"pallet-hashed-accounts/try-runtime",
 	"frame-try-runtime/try-runtime",
 	"frame-executive/try-runtime",

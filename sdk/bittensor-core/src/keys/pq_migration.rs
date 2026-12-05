@@ -3,7 +3,7 @@
 //! without using its rotating account descriptor or signature envelope.
 
 use bip39::Mnemonic;
-use blake2::{Blake2b, Digest, digest::consts::U32};
+use blake2::{digest::consts::U32, Blake2b, Digest};
 use rand_core::{OsRng, RngCore};
 use subtensor_hashed::mldsa;
 use zeroize::Zeroizing;

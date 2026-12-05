@@ -10,4 +10,5 @@ sdk/bittensor-core-py
 sdk/bittensor-core-wasm
 src
 support
+tools/pq-migration-prover
 vendor
