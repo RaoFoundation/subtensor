@@ -57,6 +57,16 @@ pub struct PqMigrationKeypair {
 }
 
 impl PqMigrationKeypair {
+    /// Generate an independent PQ secret for derived or hardware-backed EC keys.
+    /// This secret is not recoverable from the source account's mnemonic.
+    pub fn generate() -> Result<Self, CoreError> {
+        let mut seed = Zeroizing::new([0; 32]);
+        OsRng
+            .try_fill_bytes(seed.as_mut())
+            .map_err(|_| crypto_err("PQ key generation randomness unavailable"))?;
+        Self::from_pq_seed(*seed)
+    }
+
     pub fn from_mini_secret(mini_secret: &[u8; 32]) -> Result<Self, CoreError> {
         let seed = Zeroizing::new(derive_pq_seed(mini_secret));
         let public = mldsa::public_key_from_seed(&seed).map_err(crypto_err)?;
@@ -370,6 +380,24 @@ mod tests {
             key.public_key(),
             b"bittensor/pq-bind",
             &signature
+        ));
+    }
+
+    #[test]
+    fn generated_key_produces_pallet_verified_binding() {
+        let key = PqMigrationKeypair::generate().unwrap();
+        let signature = sign_ec_binding_with_randomness(&key, [8; 32], [9; 32], &[4; 32]).unwrap();
+        let payload = codec::Encode::encode(&(
+            sp_core::H256([8; 32]),
+            sp_core::crypto::AccountId32::new([9; 32]),
+            b"bittensor/pq-bind",
+        ));
+        assert_eq!(payload.len(), 81);
+        assert!(pallet_pq_keys::verify_pq_signature(
+            pallet_pq_keys::PqScheme::MlDsa65,
+            key.public_key(),
+            &signature,
+            &payload
         ));
     }
 

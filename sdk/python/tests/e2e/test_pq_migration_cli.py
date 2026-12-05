@@ -250,29 +250,43 @@ async def test_pq_migration_cli_ec_freeze_and_unfreeze(tmp_path):
     unbound = bt.Wallet("unbound", path=run.path).coldkeypub.ss58_address
 
     async def set_frozen(client, frozen):
-        inner = bt.calls.PqKeys.set_ec_frozen(frozen=frozen)
-        result = await client.submit_call(
-            bt.calls.Sudo.sudo(call=await client.compose(inner)),
-            dev_wallet(),
-        )
-        assert result.success, result.to_dict()
-        run.evidence.append(
-            {
-                "wallet": "//Alice (local sudo)",
-                "args": ("<local sudo>", "PqKeys.set_ec_frozen", str(frozen).lower()),
-                "code": 0,
-                "stdout": json.dumps({"success": True, "ec_frozen": frozen}) + "\n",
-                "stderr": "",
-            }
-        )
-        run.save_evidence()
+        return await run.cli("alice-pq", "wallet", "set-ec-frozen", "--frozen", str(frozen).lower())
+
+    alice = bt.Wallet("alice", path=run.path)
+    alice._set_coldkey(
+        Keypair.create_from_uri("//Alice"),
+        encrypt=False,
+        overwrite=True,
+        save_coldkey_to_env=False,
+        coldkey_password=None,
+    )
+    run.evidence.append(
+        {
+            "wallet": "alice",
+            "args": ("<local Alice derived-key wallet setup>",),
+            "code": 0,
+            "stdout": "Local Alice wallet prepared (secret not displayed).\n",
+            "stderr": "",
+        }
+    )
 
     async with bt.Client(ENDPOINT, fallback_endpoints=[], archive_endpoints=[]) as client:
+        assert await client.query(bt.storage.Sudo.Key) == alice.coldkeypub.ss58_address
         for address in (source.ss58_address, unbound):
             result = await client.execute(
                 bt.intents.Transfer(address, 20), dev_wallet(), shielded=False
             )
             assert result.success, result.to_dict()
+        migrated = await run.cli(
+            "alice",
+            "wallet",
+            "migrate",
+            "--pq-wallet-name",
+            "alice-pq",
+            "--generate-pq",
+            "--no-prompt",
+        )
+        assert migrated["bound"] is True and "independent" in migrated["warning"]
         migrated = await run.cli(
             "pq", "wallet", "migrate", "--pq-wallet-name", "pq-linked", "--no-prompt"
         )

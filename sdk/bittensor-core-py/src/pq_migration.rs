@@ -27,6 +27,13 @@ pub struct PqMigrationKeypairPy {
 #[pymethods]
 impl PqMigrationKeypairPy {
     #[staticmethod]
+    fn generate() -> PyResult<Self> {
+        Ok(Self {
+            inner: PqMigrationKeypair::generate().map_err(to_py_err)?,
+        })
+    }
+
+    #[staticmethod]
     fn from_mini_secret(mini_secret: &[u8]) -> PyResult<Self> {
         let mini_secret: &[u8; 32] = mini_secret.try_into().map_err(|_| {
             pyo3::exceptions::PyValueError::new_err("mini secret must be exactly 32 bytes")
