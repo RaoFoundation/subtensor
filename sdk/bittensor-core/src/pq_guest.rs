@@ -32,6 +32,8 @@ pub fn migration_program_binary() -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use std::{fs, path::Path};
 
     use sha2::{Digest, Sha256};
