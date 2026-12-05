@@ -186,6 +186,7 @@ fast-runtime = [
 	"subtensor-runtime-common/fast-runtime",
 ]
 std = [
+	"bip32/std",
 	"pallet-hashed-accounts/std",
 	"subtensor-hashed/std",
 	"serde/std",
