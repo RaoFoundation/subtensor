@@ -34,6 +34,12 @@ pub use pq_migration::{
 };
 #[cfg(feature = "host")]
 pub use pq_migration::{pq_keyfile_data, pq_keypair_from_keyfile_data};
+mod seed_migration;
+pub use seed_migration::{
+    bip39_seed_from_mnemonic, default_evm_path, derive_evm_address, derive_evm_pq_seed,
+    derive_ledger_address, derive_ledger_pq_seed, evm_pq_keypair, ledger_path, ledger_pq_keypair,
+    parse_bip32_path, EVM_PQ_DOMAIN, HARDENED, LEDGER_COIN_TYPE, LEDGER_PQ_DOMAIN,
+};
 mod receiving;
 pub use receiving::{
     decode_hashed_receiving_address, decode_mldsa_receiving_address,

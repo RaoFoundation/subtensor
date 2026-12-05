@@ -14538,12 +14538,16 @@ name = "pq-statement"
 version = "0.1.0"
 dependencies = [
  "blake2 0.10.6",
+ "ed25519-dalek",
  "hmac 0.12.1",
+ "k256",
  "parity-bip39",
  "pbkdf2 0.12.2",
  "schnorrkel 0.11.5",
  "serde",
  "sha2 0.10.9",
+ "tiny-keccak",
+ "zeroize",
 ]
 
 [[package]]

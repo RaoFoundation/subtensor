@@ -3,7 +3,7 @@
 
 use std::{fs, path::Path};
 
-use pq_statement::{classical_public, pq_public_hash, PublicInputs};
+use pq_statement::{classical_public, pq_public_hash, EvmPublicInputs, PublicInputs};
 use risc0_zkvm::{get_prover_server, ExecutorEnv, ProverOpts};
 
 use crate::error::CoreError;
@@ -79,6 +79,120 @@ pub fn migrate_proof(
     borsh::to_vec(&receipt).map_err(prover_err)
 }
 
+pub const RISC0_LEDGER_IMAGE_ID_HEX: &str =
+    "1ea5ae5b311a94d05bebf2242ebc08d03ce03796e0d9513e4cf94e3e1cced6fa";
+pub const RISC0_EVM_IMAGE_ID_HEX: &str =
+    "5e9598e23c26e575ddd3b516a13dafef2071d6c9c0428edb54aa26989567b127";
+
+fn seed_guest(binary: &str, expected_id: &str) -> Result<Vec<u8>, CoreError> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/pq-migration-prover/guest/target/riscv32im-risc0-zkvm-elf/release")
+        .join(binary);
+    let elf = fs::read(&path).map_err(|error| {
+        prover_err(format!(
+            "read guest {}: {error}; run tools/pq-migration-prover/build-guest.sh",
+            path.display()
+        ))
+    })?;
+    let elf = risc0_binfmt::ProgramBinary::new(&elf, risc0_zkos_v1compat::V1COMPAT_ELF).encode();
+    let image_id = risc0_binfmt::compute_image_id(&elf).map_err(prover_err)?;
+    if image_id.to_string() != expected_id {
+        return Err(prover_err(format!(
+            "guest image ID {image_id} differs from pinned {expected_id}"
+        )));
+    }
+    Ok(elf)
+}
+
+fn encode_path(path: &[u32]) -> Result<Vec<u8>, CoreError> {
+    pq_statement::derivation::validate_path(path);
+    Ok(path.iter().flat_map(|index| index.to_le_bytes()).collect())
+}
+
+fn prove_seed(elf: &[u8], env: ExecutorEnv<'static>) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
+    let prover = get_prover_server(&ProverOpts::composite()).map_err(prover_err)?;
+    let info = prover.prove(env, elf).map_err(prover_err)?;
+    let receipt = prover
+        .compress(&ProverOpts::succinct(), &info.receipt)
+        .map_err(prover_err)?;
+    let image_id = risc0_binfmt::compute_image_id(elf).map_err(prover_err)?;
+    receipt.verify(image_id).map_err(prover_err)?;
+    let journal = receipt.journal.bytes.clone();
+    Ok((borsh::to_vec(&receipt).map_err(prover_err)?, journal))
+}
+
+pub fn prove_ledger_migration(
+    seed: &[u8; 64],
+    path: &[u32],
+    address: [u8; 32],
+    pq_public: &[u8],
+    genesis_hash: [u8; 32],
+) -> Result<Vec<u8>, CoreError> {
+    let derived = crate::keys::derive_ledger_address(seed, path);
+    if derived != address {
+        return Err(prover_err("derived Ledger address does not match target"));
+    }
+    if pq_public.len() != pq_statement::PQ_PUBLIC_LEN {
+        return Err(prover_err("PQ public key must be exactly 1952 bytes"));
+    }
+    let elf = seed_guest("pq-ledger-guest-r0", RISC0_LEDGER_IMAGE_ID_HEX)?;
+    let input = PublicInputs {
+        address,
+        scheme: pq_statement::CLASSICAL_LEDGER_ED25519_BIP32,
+        pq_scheme: pq_statement::PQ_SCHEME_ML_DSA_65,
+        pq_public_hash: pq_public_hash(pq_public),
+        genesis_hash,
+    };
+    let env = ExecutorEnv::builder()
+        .write(&input)
+        .map_err(prover_err)?
+        .write(&seed.as_slice())
+        .map_err(prover_err)?
+        .write(&encode_path(path)?)
+        .map_err(prover_err)?
+        .write(&pq_public)
+        .map_err(prover_err)?
+        .build()
+        .map_err(prover_err)?;
+    prove_seed(&elf, env).map(|(receipt, _)| receipt)
+}
+
+pub fn prove_evm_migration(
+    seed: &[u8; 64],
+    path: &[u32],
+    address: [u8; 20],
+    pq_public: &[u8],
+    genesis_hash: [u8; 32],
+) -> Result<Vec<u8>, CoreError> {
+    let derived = crate::keys::derive_evm_address(seed, path);
+    if derived != address {
+        return Err(prover_err("derived EVM address does not match target"));
+    }
+    if pq_public.len() != pq_statement::PQ_PUBLIC_LEN {
+        return Err(prover_err("PQ public key must be exactly 1952 bytes"));
+    }
+    let elf = seed_guest("pq-evm-guest-r0", RISC0_EVM_IMAGE_ID_HEX)?;
+    let input = EvmPublicInputs {
+        address,
+        scheme: pq_statement::CLASSICAL_EVM_SECP256K1_BIP32,
+        pq_scheme: pq_statement::PQ_SCHEME_ML_DSA_65,
+        pq_public_hash: pq_public_hash(pq_public),
+        genesis_hash,
+    };
+    let env = ExecutorEnv::builder()
+        .write(&input)
+        .map_err(prover_err)?
+        .write(&seed.as_slice())
+        .map_err(prover_err)?
+        .write(&encode_path(path)?)
+        .map_err(prover_err)?
+        .write(&pq_public)
+        .map_err(prover_err)?
+        .build()
+        .map_err(prover_err)?;
+    prove_seed(&elf, env).map(|(receipt, _)| receipt)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -126,5 +240,30 @@ mod tests {
         if let Ok(journal_path) = std::env::var("PQ_JOURNAL_PATH") {
             fs::write(journal_path, &receipt.journal.bytes).unwrap();
         }
+    }
+
+    #[test]
+    fn seed_provers_refuse_wrong_addresses_before_guest_loading() {
+        let seed = crate::keys::bip39_seed_from_mnemonic(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            "",
+        ).unwrap();
+        let public = [7; 1952];
+        assert!(prove_ledger_migration(
+            &seed,
+            &crate::keys::ledger_path(0, 0),
+            [0; 32],
+            &public,
+            [0x42; 32]
+        )
+        .is_err());
+        assert!(prove_evm_migration(
+            &seed,
+            &crate::keys::default_evm_path(0),
+            [0; 20],
+            &public,
+            [0x42; 32]
+        )
+        .is_err());
     }
 }

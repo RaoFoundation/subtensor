@@ -6,3 +6,5 @@
 /statement/target/
 /logs/
 /r0-mini-secret-succinct.borsh
+/verify-wasm/target/
+/verify-wasm/Cargo.lock

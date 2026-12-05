@@ -76,6 +76,92 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn migrate_with_seed_proof() -> Result<(), BenchmarkError> {
+        let journal = include_bytes!("fixtures/r0-ledger-journal.bin");
+        let address = T::AccountId::decode(&mut &journal[..32])
+            .map_err(|_| BenchmarkError::Stop("fixture address"))?;
+        let genesis: T::Hash = sp_core::H256::from_slice(
+            journal
+                .get(66..)
+                .ok_or(BenchmarkError::Stop("fixture genesis"))?,
+        )
+        .into();
+        frame_system::BlockHash::<T>::insert(BlockNumberFor::<T>::zero(), genesis);
+        let pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen> =
+            include_bytes!("fixtures/r0-ledger-pq-public.bin")
+                .to_vec()
+                .try_into()
+                .map_err(|_| BenchmarkError::Stop("fixture public key"))?;
+        let proof: BoundedVec<u8, T::MaxMigrationProofLen> =
+            include_bytes!("fixtures/r0-ledger-succinct.borsh")
+                .to_vec()
+                .try_into()
+                .map_err(|_| BenchmarkError::Stop("fixture proof"))?;
+        let call = Call::<T>::migrate_with_seed_proof {
+            address: address.clone(),
+            statement: SeedStatement::LedgerEd25519Bip32,
+            scheme: PqScheme::MlDsa65,
+            pq_public,
+            proof,
+        };
+
+        #[block]
+        {
+            Pallet::<T>::pre_dispatch(&call).expect("fixture receipt must pass pre-dispatch");
+            call.dispatch_bypass_filter(frame_system::RawOrigin::None.into())
+                .expect("fixture receipt must dispatch");
+        }
+
+        assert!(PqKeyOf::<T>::contains_key(address));
+        assert_eq!(MigrationsThisBlock::<T>::get(), 1);
+        Ok(())
+    }
+
+    #[benchmark]
+    fn migrate_h160_with_proof() -> Result<(), BenchmarkError> {
+        let journal = include_bytes!("fixtures/r0-evm-journal.bin");
+        let address = sp_core::H160::from_slice(
+            journal
+                .get(..20)
+                .ok_or(BenchmarkError::Stop("fixture address"))?,
+        );
+        let genesis: T::Hash = sp_core::H256::from_slice(
+            journal
+                .get(54..)
+                .ok_or(BenchmarkError::Stop("fixture genesis"))?,
+        )
+        .into();
+        frame_system::BlockHash::<T>::insert(BlockNumberFor::<T>::zero(), genesis);
+        let pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen> =
+            include_bytes!("fixtures/r0-evm-pq-public.bin")
+                .to_vec()
+                .try_into()
+                .map_err(|_| BenchmarkError::Stop("fixture public key"))?;
+        let proof: BoundedVec<u8, T::MaxMigrationProofLen> =
+            include_bytes!("fixtures/r0-evm-succinct.borsh")
+                .to_vec()
+                .try_into()
+                .map_err(|_| BenchmarkError::Stop("fixture proof"))?;
+        let call = Call::<T>::migrate_h160_with_proof {
+            address,
+            scheme: PqScheme::MlDsa65,
+            pq_public,
+            proof,
+        };
+
+        #[block]
+        {
+            Pallet::<T>::pre_dispatch(&call).expect("fixture receipt must pass pre-dispatch");
+            call.dispatch_bypass_filter(frame_system::RawOrigin::None.into())
+                .expect("fixture receipt must dispatch");
+        }
+
+        assert!(PqKeyOfH160::<T>::contains_key(address));
+        assert_eq!(MigrationsThisBlock::<T>::get(), 1);
+        Ok(())
+    }
+
+    #[benchmark]
     fn bind_with_ec_signature() -> Result<(), BenchmarkError> {
         let account: T::AccountId = whitelisted_caller();
         let seed = [1; 32];

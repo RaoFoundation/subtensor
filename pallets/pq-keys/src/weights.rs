@@ -37,6 +37,8 @@ use core::marker::PhantomData;
 /// Weight functions needed for `pallet_pq_keys`.
 pub trait WeightInfo {
 	fn migrate_with_proof() -> Weight;
+	fn migrate_with_seed_proof() -> Weight;
+	fn migrate_h160_with_proof() -> Weight;
 	fn bind_with_ec_signature() -> Weight;
 	fn set_ec_frozen() -> Weight;
 	fn pq_signature_verify(n: u32, ) -> Weight;
@@ -57,6 +59,18 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `36`
 		//  Estimated: `5468`
 		// Minimum execution time: 57_960_203_000 picoseconds.
+		Weight::from_parts(58_028_084_000, 5468)
+			.saturating_add(T::DbWeight::get().reads(3_u64))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+	}
+	// LOCAL PROVISIONAL: reuses migrate_with_proof until reference-hardware measurement.
+	fn migrate_with_seed_proof() -> Weight {
+		Weight::from_parts(58_028_084_000, 5468)
+			.saturating_add(T::DbWeight::get().reads(3_u64))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+	}
+	// LOCAL PROVISIONAL: reuses migrate_with_proof until reference-hardware measurement.
+	fn migrate_h160_with_proof() -> Weight {
 		Weight::from_parts(58_028_084_000, 5468)
 			.saturating_add(T::DbWeight::get().reads(3_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
@@ -126,6 +140,18 @@ impl WeightInfo for () {
 		//  Measured:  `36`
 		//  Estimated: `5468`
 		// Minimum execution time: 57_960_203_000 picoseconds.
+		Weight::from_parts(58_028_084_000, 5468)
+			.saturating_add(RocksDbWeight::get().reads(3_u64))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
+	}
+	// LOCAL PROVISIONAL: reuses migrate_with_proof until reference-hardware measurement.
+	fn migrate_with_seed_proof() -> Weight {
+		Weight::from_parts(58_028_084_000, 5468)
+			.saturating_add(RocksDbWeight::get().reads(3_u64))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
+	}
+	// LOCAL PROVISIONAL: reuses migrate_with_proof until reference-hardware measurement.
+	fn migrate_h160_with_proof() -> Weight {
 		Weight::from_parts(58_028_084_000, 5468)
 			.saturating_add(RocksDbWeight::get().reads(3_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))

@@ -14,6 +14,8 @@ mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
+mod seed_tests;
+#[cfg(test)]
 mod tests;
 
 mod crypto;
@@ -98,6 +100,16 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// A PQ key bound to an EVM address, independent of AccountId32 mappings.
+    #[pallet::storage]
+    pub type PqKeyOfH160<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        sp_core::H160,
+        BoundPqKey<T::MaxPqPublicKeyLen>,
+        OptionQuery,
+    >;
+
     /// Freezes all sr25519, ed25519 and ECDSA account authentication.
     #[pallet::storage]
     pub type EcFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
@@ -119,6 +131,10 @@ pub mod pallet {
     pub enum Event<T: Config> {
         PqKeyBound {
             account: T::AccountId,
+            scheme: PqScheme,
+        },
+        PqKeyBoundH160 {
+            address: sp_core::H160,
             scheme: PqScheme,
         },
         EcFreezeChanged {
@@ -191,6 +207,58 @@ pub mod pallet {
             Self::bind(account, scheme, pq_public)
         }
 
+        /// Self-authorizing Ledger seed proof; intentionally available during either freeze state.
+        #[pallet::call_index(3)]
+        #[pallet::weight(T::WeightInfo::migrate_with_seed_proof())]
+        pub fn migrate_with_seed_proof(
+            origin: OriginFor<T>,
+            address: T::AccountId,
+            statement: SeedStatement,
+            scheme: PqScheme,
+            pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+            proof: BoundedVec<u8, T::MaxMigrationProofLen>,
+        ) -> DispatchResult {
+            ensure_none(origin)?;
+            Self::ensure_migration_capacity()?;
+            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+            ensure!(
+                Self::valid_seed_proof(
+                    address.as_ref(),
+                    statement,
+                    scheme,
+                    &pq_public,
+                    genesis.as_ref(),
+                    &proof
+                ),
+                Error::<T>::InvalidMigrationProof
+            );
+            Self::bind(address, scheme, pq_public)?;
+            Self::note_migration();
+            Ok(())
+        }
+
+        /// Self-authorizing EVM seed proof; intentionally available during either freeze state.
+        #[pallet::call_index(4)]
+        #[pallet::weight(T::WeightInfo::migrate_h160_with_proof())]
+        pub fn migrate_h160_with_proof(
+            origin: OriginFor<T>,
+            address: sp_core::H160,
+            scheme: PqScheme,
+            pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+            proof: BoundedVec<u8, T::MaxMigrationProofLen>,
+        ) -> DispatchResult {
+            ensure_none(origin)?;
+            Self::ensure_migration_capacity()?;
+            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+            ensure!(
+                Self::valid_evm_proof(address, scheme, &pq_public, genesis.as_ref(), &proof),
+                Error::<T>::InvalidMigrationProof
+            );
+            Self::bind_h160(address, scheme, pq_public)?;
+            Self::note_migration();
+            Ok(())
+        }
+
         #[pallet::call_index(2)]
         #[pallet::weight(T::WeightInfo::set_ec_frozen())]
         pub fn set_ec_frozen(origin: OriginFor<T>, frozen: bool) -> DispatchResult {
@@ -240,6 +308,62 @@ pub mod pallet {
             )
         }
 
+        fn valid_seed_proof(
+            address: &[u8],
+            statement: SeedStatement,
+            scheme: PqScheme,
+            public: &[u8],
+            genesis: &[u8],
+            proof: &[u8],
+        ) -> bool {
+            if !valid_public_key(scheme, public) {
+                return false;
+            }
+            let (Ok(address), Ok(genesis)) =
+                (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
+            else {
+                return false;
+            };
+            T::MigrationProofVerifier::verify_statement(
+                MigrationProofStatement::Seed(statement),
+                &MigrationProofJournal::for_seed(address, statement, scheme, public, genesis)
+                    .to_bytes(),
+                proof,
+            )
+        }
+
+        fn valid_evm_proof(
+            address: sp_core::H160,
+            scheme: PqScheme,
+            public: &[u8],
+            genesis: &[u8],
+            proof: &[u8],
+        ) -> bool {
+            if !valid_public_key(scheme, public) {
+                return false;
+            }
+            let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
+                return false;
+            };
+            T::MigrationProofVerifier::verify_statement(
+                MigrationProofStatement::Evm,
+                &EvmMigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
+                proof,
+            )
+        }
+
+        fn ensure_migration_capacity() -> Result<(), Error<T>> {
+            ensure!(
+                MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
+                Error::<T>::MigrationLimitReached
+            );
+            Ok(())
+        }
+
+        fn note_migration() {
+            MigrationsThisBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+        }
+
         fn bind(
             account: T::AccountId,
             scheme: PqScheme,
@@ -257,6 +381,26 @@ pub mod pallet {
             Self::deposit_event(Event::PqKeyBound { account, scheme });
             Ok(())
         }
+
+        fn bind_h160(
+            address: sp_core::H160,
+            scheme: PqScheme,
+            public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+        ) -> DispatchResult {
+            ensure!(
+                valid_public_key(scheme, &public),
+                Error::<T>::InvalidPublicKey
+            );
+            ensure!(
+                !PqKeyOfH160::<T>::contains_key(address),
+                Error::<T>::AlreadyBound
+            );
+            PqKeyOfH160::<T>::insert(address, BoundPqKey { scheme, public });
+            // TODO(pq-evm): replace this write with the enforcement worker's
+            // Pallet::do_bind_h160; reject ECDSA authorization and require PQ-signed evm.call.
+            Self::deposit_event(Event::PqKeyBoundH160 { address, scheme });
+            Ok(())
+        }
     }
 
     #[pallet::validate_unsigned]
@@ -264,41 +408,97 @@ pub mod pallet {
         type Call = Call<T>;
 
         fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
-            let Call::migrate_with_proof {
-                address,
-                scheme,
-                pq_public,
-                proof,
-            } = call
-            else {
-                return InvalidTransaction::Call.into();
-            };
-            ensure!(
-                !PqKeyOf::<T>::contains_key(address),
-                InvalidTransaction::Stale
-            );
-            ensure!(
-                MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
-                InvalidTransaction::ExhaustsResources
-            );
-            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
-            ensure!(
-                Self::valid_proof(
-                    address.as_ref(),
-                    *scheme,
+            let (provides, valid) = match call {
+                Call::migrate_with_proof {
+                    address,
+                    scheme,
                     pq_public,
-                    genesis.as_ref(),
-                    proof
-                ),
-                InvalidTransaction::BadProof
-            );
+                    proof,
+                } => {
+                    ensure!(
+                        !PqKeyOf::<T>::contains_key(address),
+                        InvalidTransaction::Stale
+                    );
+                    ensure!(
+                        MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
+                        InvalidTransaction::ExhaustsResources
+                    );
+                    let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+                    (
+                        (b"address", address).encode(),
+                        Self::valid_proof(
+                            address.as_ref(),
+                            *scheme,
+                            pq_public,
+                            genesis.as_ref(),
+                            proof,
+                        ),
+                    )
+                }
+                Call::migrate_with_seed_proof {
+                    address,
+                    statement,
+                    scheme,
+                    pq_public,
+                    proof,
+                } => {
+                    ensure!(
+                        !PqKeyOf::<T>::contains_key(address),
+                        InvalidTransaction::Stale
+                    );
+                    ensure!(
+                        MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
+                        InvalidTransaction::ExhaustsResources
+                    );
+                    let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+                    (
+                        (b"address", address).encode(),
+                        Self::valid_seed_proof(
+                            address.as_ref(),
+                            *statement,
+                            *scheme,
+                            pq_public,
+                            genesis.as_ref(),
+                            proof,
+                        ),
+                    )
+                }
+                Call::migrate_h160_with_proof {
+                    address,
+                    scheme,
+                    pq_public,
+                    proof,
+                } => {
+                    ensure!(
+                        !PqKeyOfH160::<T>::contains_key(address),
+                        InvalidTransaction::Stale
+                    );
+                    ensure!(
+                        MigrationsThisBlock::<T>::get() < T::MaxMigrationsPerBlock::get(),
+                        InvalidTransaction::ExhaustsResources
+                    );
+                    let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+                    (
+                        (b"h160".encode(), address).encode(),
+                        Self::valid_evm_proof(
+                            *address,
+                            *scheme,
+                            pq_public,
+                            genesis.as_ref(),
+                            proof,
+                        ),
+                    )
+                }
+                _ => return InvalidTransaction::Call.into(),
+            };
+            ensure!(valid, InvalidTransaction::BadProof);
             // Each ready migration has a unique tag: a full block must not leave distinct
             // addresses in the future queue. After the reset, previously capped clients
             // resubmit; a non-zero cap alone cannot guarantee liveness under sustained spam.
             ValidTransaction::with_tag_prefix("PqKeyMigration")
                 .priority(T::MigrationPriority::get())
                 .longevity(T::MigrationLongevity::get())
-                .and_provides((b"address", address))
+                .and_provides(provides)
                 .propagate(true)
                 .build()
         }

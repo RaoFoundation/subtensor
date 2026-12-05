@@ -5,13 +5,17 @@ edition = "2024"
 
 [features]
 default = []
-host-mnemonic = ["dep:parity-bip39", "dep:pbkdf2", "dep:hmac", "dep:sha2"]
+host-mnemonic = ["dep:parity-bip39", "dep:pbkdf2"]
 
 [dependencies]
 blake2 = { version = "0.10.6", default-features = false }
-sha2 = { version = "0.10.9", default-features = false, optional = true }
+sha2 = { version = "0.10.9", default-features = false }
 pbkdf2 = { version = "0.12.2", default-features = false, optional = true }
-hmac = { version = "0.12.1", default-features = false, optional = true }
+hmac = { version = "0.12.1", default-features = false }
+ed25519-dalek = { version = "2.1.1", default-features = false, features = ["zeroize"] }
+k256 = { version = "0.13.4", default-features = false, features = ["arithmetic"] }
+tiny-keccak = { version = "2.0.2", default-features = false, features = ["keccak"] }
+zeroize = { version = "1", default-features = false }
 schnorrkel = { version = "0.11.5", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 parity-bip39 = { version = "2.0.1", default-features = false, optional = true, features = ["std"] }

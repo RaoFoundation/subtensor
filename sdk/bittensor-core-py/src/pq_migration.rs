@@ -125,6 +125,157 @@ impl PqMigrationSignerPy {
     }
 }
 
+#[pyfunction]
+#[pyo3(signature = (phrase, passphrase=""))]
+fn bip39_seed_from_mnemonic<'py>(
+    py: Python<'py>,
+    phrase: &str,
+    passphrase: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed = keys::bip39_seed_from_mnemonic(phrase, passphrase).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, seed.as_ref()))
+}
+
+#[pyfunction]
+fn parse_bip32_path(path: &str) -> PyResult<Vec<u32>> {
+    keys::parse_bip32_path(path).map_err(to_py_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (account=0, index=0))]
+fn ledger_path(account: u32, index: u32) -> Vec<u32> {
+    keys::ledger_path(account, index).to_vec()
+}
+
+#[pyfunction]
+#[pyo3(signature = (index=0))]
+fn evm_path(index: u32) -> Vec<u32> {
+    keys::default_evm_path(index).to_vec()
+}
+
+#[pyfunction]
+fn derive_ledger_address<'py>(
+    py: Python<'py>,
+    seed: &[u8],
+    path: Vec<u32>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed: &[u8; 64] = seed
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
+    Ok(PyBytes::new(py, &keys::derive_ledger_address(seed, &path)))
+}
+
+#[pyfunction]
+fn derive_evm_address<'py>(
+    py: Python<'py>,
+    seed: &[u8],
+    path: Vec<u32>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed: &[u8; 64] = seed
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
+    Ok(PyBytes::new(py, &keys::derive_evm_address(seed, &path)))
+}
+
+#[pyfunction]
+fn derive_ledger_pq_seed<'py>(
+    py: Python<'py>,
+    seed: &[u8],
+    path: Vec<u32>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed: &[u8; 64] = seed
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
+    Ok(PyBytes::new(
+        py,
+        keys::derive_ledger_pq_seed(seed, &path).as_ref(),
+    ))
+}
+
+#[pyfunction]
+fn derive_evm_pq_seed<'py>(
+    py: Python<'py>,
+    seed: &[u8],
+    path: Vec<u32>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed: &[u8; 64] = seed
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
+    Ok(PyBytes::new(
+        py,
+        keys::derive_evm_pq_seed(seed, &path).as_ref(),
+    ))
+}
+
+#[pymethods]
+impl PqMigrationKeypairPy {
+    #[staticmethod]
+    fn from_pq_seed(seed: &[u8]) -> PyResult<Self> {
+        let seed: [u8; 32] = seed
+            .try_into()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("PQ seed must be 32 bytes"))?;
+        Ok(Self {
+            inner: PqMigrationKeypair::from_pq_seed(seed).map_err(to_py_err)?,
+        })
+    }
+}
+
+#[cfg(feature = "pq-prover")]
+#[pyfunction]
+fn prove_ledger_migration<'py>(
+    py: Python<'py>,
+    seed: &[u8],
+    path: Vec<u32>,
+    address: &[u8],
+    pq_public: &[u8],
+    genesis_hash: &[u8],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed: &[u8; 64] = seed
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
+    let address = address(address)?;
+    let genesis_hash = address(genesis_hash)?;
+    let receipt = py.allow_threads(|| {
+        bittensor_core::pq_prover::prove_ledger_migration(
+            seed,
+            &path,
+            address,
+            pq_public,
+            genesis_hash,
+        )
+    });
+    Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
+}
+
+#[cfg(feature = "pq-prover")]
+#[pyfunction]
+fn prove_evm_migration<'py>(
+    py: Python<'py>,
+    seed: &[u8],
+    path: Vec<u32>,
+    address: &[u8],
+    pq_public: &[u8],
+    genesis_hash: &[u8],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed: &[u8; 64] = seed
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
+    let address: [u8; 20] = address
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("H160 address must be 20 bytes"))?;
+    let genesis_hash = address(genesis_hash)?;
+    let receipt = py.allow_threads(|| {
+        bittensor_core::pq_prover::prove_evm_migration(
+            seed,
+            &path,
+            address,
+            pq_public,
+            genesis_hash,
+        )
+    });
+    Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
+}
+
 #[cfg(feature = "pq-prover")]
 #[pyfunction]
 fn migrate_proof<'py>(
@@ -152,5 +303,17 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     #[cfg(feature = "pq-prover")]
     module.add_function(wrap_pyfunction!(migrate_proof, module)?)?;
+    module.add_function(wrap_pyfunction!(bip39_seed_from_mnemonic, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_bip32_path, module)?)?;
+    module.add_function(wrap_pyfunction!(ledger_path, module)?)?;
+    module.add_function(wrap_pyfunction!(evm_path, module)?)?;
+    module.add_function(wrap_pyfunction!(derive_ledger_address, module)?)?;
+    module.add_function(wrap_pyfunction!(derive_evm_address, module)?)?;
+    module.add_function(wrap_pyfunction!(derive_ledger_pq_seed, module)?)?;
+    module.add_function(wrap_pyfunction!(derive_evm_pq_seed, module)?)?;
+    #[cfg(feature = "pq-prover")]
+    module.add_function(wrap_pyfunction!(prove_ledger_migration, module)?)?;
+    #[cfg(feature = "pq-prover")]
+    module.add_function(wrap_pyfunction!(prove_evm_migration, module)?)?;
     Ok(())
 }

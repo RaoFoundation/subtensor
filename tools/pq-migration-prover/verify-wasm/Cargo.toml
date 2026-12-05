@@ -1,0 +1,34 @@
+[workspace]
+members = [".", "bench"]
+exclude = ["../../../pallets/pq-keys"]
+
+[package]
+name = "pq-verify-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pallet-pq-keys = { path = "../../../pallets/pq-keys", default-features = false, features = ["risc0-verifier"] }
+# Keep derive-macro inputs identical to the root lockfile for frozen runtime types.
+frame-metadata = { version = "=23.0.0", default-features = false }
+syn = { version = "=2.0.106" }
+proc-macro2 = "=1.0.101"
+quote = "=1.0.41"
+serde = { version = "=1.0.228", default-features = false, features = ["derive"] }
+derive_more = { version = "=2.0.1", default-features = false }
+dlmalloc = { version = "0.2", features = ["global"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[patch.crates-io]
+risc0-zkvm = { path = "../../../vendor/risc0-zkvm" }
+risc0-circuit-rv32im = { path = "../../../vendor/risc0-circuit-rv32im" }
