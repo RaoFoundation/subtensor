@@ -1,5 +1,13 @@
 //! Test helpers: the standard lending subnet, block stepping, balances and the invariant check
 //! every scenario ends with.
+//!
+//! The block hashes. The chain charges and ends a position at a block that the hash of
+//! the parent block decides (`schedule`). A test must know that block to read the state
+//! before it. So unless a test sets `OrdinaryHashes`, [`begin_block`] gives each block the
+//! parent hash that makes every position fire at a block the test can name: a charge at
+//! `opened_at + n * interval`, an end at `opened_at + duration`. That is one of the
+//! histories the rule allows. The tests of the rule itself, in `schedule`, and half of the
+//! random sequences of `fuzz`, run on ordinary hashes.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -8,6 +16,7 @@
     clippy::indexing_slicing
 )]
 
+use codec::Encode;
 use frame_support::{
     assert_ok,
     storage::{TransactionOutcome, with_transaction},
@@ -22,20 +31,22 @@ use pallet_subtensor::{
     subnets::dissolution::DissolveCleanupStatus,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
-use sp_core::U256;
+use sp_core::{H256, U256};
 use sp_runtime::{BuildStorage, DispatchError, Perquintill};
 use substrate_fixed::types::{I96F32, U64F64};
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use super::mock::*;
+pub use crate::schedule::{END_SET_BLOCKS, Lane};
 pub use crate::types::Side;
 use crate::{
-    BuyLongPositions, DebtIndexes, Event, LongCollateralTotal, LongLiftTotal, LongPositions,
-    Positions, ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding,
+    BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
+    LongPositions, Positions, ResidualAlpha, Schedule, ShortProceedsTotal, SyntheticOutstanding,
     dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
     positions::{CloseBy, Closed},
+    schedule::{Stage, arc, on_arc, window_end},
     types::{LongPosition, Position},
 };
 
@@ -78,6 +89,8 @@ pub fn dave() -> U256 {
 pub fn new_test_ext() -> sp_io::TestExternalities {
     sp_tracing::try_init_simple();
     AuthorKnown::set(true);
+    OrdinaryHashes::set(false);
+    HashSalt::set(0);
     let storage = RuntimeGenesisConfig::default().build_storage().unwrap();
     let mut ext = sp_io::TestExternalities::new(storage);
     ext.execute_with(|| {
@@ -704,13 +717,190 @@ pub fn uncap(netuid: NetUid) {
     ));
 }
 
+/// The hash of an ordinary chain for the parent of block `block`: a fixed pseudo-random
+/// hash of its number, so every block points at its own place on the circle of the
+/// schedule and a test run is the same every time.
+pub fn parent_hash_of(block: u64) -> H256 {
+    H256::from(sp_io::hashing::blake2_256(
+        &(b"lending/test/parent", HashSalt::get(), block).encode(),
+    ))
+}
+
+/// The place the parent hash of block `block` must point at for every position to fire
+/// at the block the tests name, with the schedule as it is before the hook of the block:
+///
+/// * a charge fires at the block `opened_at + n * interval` of its window;
+/// * an end fires at `opened_at + duration`, the first block of its window;
+/// * nothing fires at any other block before the last block of its window.
+///
+/// The rule lets a position fire at any block of its window, so this is one of the
+/// histories the chain can have: the one in which each hash happens to point there. If
+/// two positions are to fire at one block and no place is on the arcs of both, one fires
+/// and the other fires at the next block. `None` if no entry is in play.
+fn scripted_draw(block: u64) -> Option<u64> {
+    let interval = LendingParamsStore::<Test>::get().charge_interval_blocks;
+    let step = u64::from(interval.max(1));
+    // The entries in play whose coin is not certain: the place, the arc and whether the
+    // tests want the entry to fire now.
+    let mut pending: Vec<(u64, u64, bool)> = Vec::new();
+    for (lane, window, place, (side, netuid, who)) in Schedule::<Test>::iter_keys() {
+        let Stage::Left(blocks_left) =
+            Lending::stage(lane, u64::from_be_bytes(window), block, interval)
+        else {
+            continue;
+        };
+        let Some(places) = arc(blocks_left) else {
+            continue;
+        };
+        let Some((_, opened_at)) = schedule_of(side, who, netuid) else {
+            continue;
+        };
+        let due = match lane {
+            Lane::Charge => {
+                // The first block of the charge window of this block that is on the
+                // grid of the position.
+                let start = window_end(block, interval) + 1 - step;
+                let grid = start + (opened_at % step + step - start % step) % step;
+                block >= grid
+            }
+            Lane::ShortEnd | Lane::LongEnd => block >= Lending::ends_from(side, opened_at),
+        };
+        pending.push((u64::from_be_bytes(place), places, due));
+    }
+    // The ends first: the hook runs them first.
+    pending.reverse();
+    let fired = |draw: u64, wanted: bool| {
+        pending
+            .iter()
+            .filter(|(place, places, due)| *due == wanted && on_arc(*place, draw, Some(*places)))
+            .count()
+    };
+    let due: Vec<u64> = pending
+        .iter()
+        .filter(|(_, _, due)| *due)
+        .flat_map(|(place, places, _)| [*place, place.wrapping_sub(places - 1)])
+        .collect();
+    if due.is_empty() {
+        // No entry is to fire: a place that is on no arc, just after a ticket.
+        return pending
+            .iter()
+            .map(|(place, _, _)| place.wrapping_add(1))
+            .min_by_key(|draw| fired(*draw, false));
+    }
+    // The place that fires none of the others and the most of the due.
+    due.into_iter()
+        .min_by_key(|draw| (fired(*draw, false), usize::MAX - fired(*draw, true)))
+}
+
+/// Starts block `n`: its number and the hash of its parent, as the chain sets them
+/// before the hooks of a block. The hash is the one that makes every position fire at
+/// the block the tests name ([`scripted_draw`]), or with `OrdinaryHashes` the hash of an
+/// ordinary chain ([`parent_hash_of`]).
+pub fn begin_block(n: u64) {
+    System::set_block_number(n);
+    let mut hash = parent_hash_of(n);
+    if !OrdinaryHashes::get()
+        && let Some(draw) = scripted_draw(n)
+    {
+        hash.as_mut()[..8].copy_from_slice(&draw.to_be_bytes());
+    }
+    System::set_parent_hash(hash);
+}
+
 /// Runs the lending hook of every block up to `n`, and nothing else: the pool and the spot
 /// price stay as the test left them.
 pub fn run_lending_to(n: u64) {
     while System::block_number() < n {
-        System::set_block_number(System::block_number() + 1);
+        begin_block(System::block_number() + 1);
         Lending::on_initialize(System::block_number());
     }
+}
+
+/// Runs `read` and undoes everything it wrote: a look at what the chain would do.
+fn peek<R>(read: impl FnOnce() -> R) -> R {
+    with_transaction(|| TransactionOutcome::Rollback(Ok::<R, DispatchError>(read())))
+        .unwrap_or_else(|_| unreachable!("the closure returns `Ok`"))
+}
+
+/// The last block of the charge window of the next charge of an open position, and its
+/// opening block.
+fn schedule_of(side: Side, who: U256, netuid: NetUid) -> Option<(u64, u64)> {
+    match side {
+        Side::Short => position(who, netuid).map(|pos| (pos.charge_by, pos.opened_at)),
+        Side::Long => long(who, netuid).map(|pos| (pos.charge_by, pos.opened_at)),
+        Side::BuyLong => buy_long(who, netuid).map(|pos| (pos.charge_by, pos.opened_at)),
+    }
+}
+
+/// The block at which the hook runs the next charge of an open position, if the test runs
+/// the hook of every block from here on and does nothing else: found by running those
+/// blocks and undoing them.
+pub fn charge_block(side: Side, who: U256, netuid: NetUid) -> u64 {
+    let (charge_by, _) = schedule_of(side, who, netuid).expect("the position is open");
+    peek(|| {
+        while Lending::charge_is_scheduled(side, netuid, &who, charge_by) {
+            run_lending_to(System::block_number() + 1);
+        }
+        System::block_number()
+    })
+}
+
+/// Whether the hook of this block, which the test has started and not yet run, charges
+/// the position: found by running the hook and undoing it.
+pub fn charged_in_this_block(side: Side, who: U256, netuid: NetUid) -> bool {
+    let Some((charge_by, _)) = schedule_of(side, who, netuid) else {
+        return false;
+    };
+    peek(|| {
+        Lending::on_initialize(System::block_number());
+        !Lending::charge_is_scheduled(side, netuid, &who, charge_by)
+    })
+}
+
+/// [`charge_block`] of a short.
+pub fn short_charge_block(who: U256, netuid: NetUid) -> u64 {
+    charge_block(Side::Short, who, netuid)
+}
+
+/// The block at which the hook ends an open position, or tries to, if the test runs the
+/// hook of every block from here on and does nothing else: found by running those blocks
+/// and undoing them.
+pub fn end_block(side: Side, who: U256, netuid: NetUid) -> u64 {
+    let (_, opened_at) = schedule_of(side, who, netuid).expect("the position is open");
+    peek(|| {
+        while Lending::end_is_scheduled(side, netuid, &who, opened_at) {
+            run_lending_to(System::block_number() + 1);
+        }
+        System::block_number()
+    })
+}
+
+/// The last block of the charge window that holds `block`, under the interval in force.
+pub fn charge_window_end(block: u64) -> u64 {
+    window_end(
+        block,
+        LendingParamsStore::<Test>::get().charge_interval_blocks,
+    )
+}
+
+/// The entries of one window of one lane of the schedule.
+pub fn scheduled_in(lane: Lane, window: u64) -> usize {
+    Schedule::<Test>::iter_key_prefix((lane, window.to_be_bytes())).count()
+}
+
+/// The entries of one lane of the schedule.
+pub fn scheduled(lane: Lane) -> usize {
+    Schedule::<Test>::iter_key_prefix((lane,)).count()
+}
+
+/// The charges that are scheduled: one for each open position of a live subnet.
+pub fn scheduled_charges() -> usize {
+    scheduled(Lane::Charge)
+}
+
+/// The ends that are scheduled, of both sides.
+pub fn scheduled_ends() -> usize {
+    scheduled(Lane::ShortEnd) + scheduled(Lane::LongEnd)
 }
 
 /// [`run_lending_to`] for `n` more blocks.
@@ -721,7 +911,7 @@ pub fn step_lending(n: u64) {
 /// Moves the clock to block `n` without running any hook, then runs the lending hook of
 /// block `n`: what a long backlog looks like to the hook.
 pub fn jump_lending_to(n: u64) {
-    System::set_block_number(n);
+    begin_block(n);
     Lending::on_initialize(n);
 }
 

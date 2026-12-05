@@ -27,7 +27,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, Expiries, LongParamsStore, LongPositions,
+    Event, LongParamsStore, LongPositions,
     params::LongParams,
     types::{LongPosition, Side},
 };
@@ -363,11 +363,12 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                 assert!(returned_to_owner_hotkey().is_empty());
                 let open = kind.position(hank(), netuid).expect("the long stays open");
                 assert!(open.collateral > 0);
-                assert!(
-                    !Expiries::<Test>::iter_keys().any(|(side, _, on, who)| side == kind.side()
-                        && on == netuid
-                        && who == hank())
-                );
+                assert!(!Lending::end_is_scheduled(
+                    kind.side(),
+                    netuid,
+                    &hank(),
+                    open.opened_at
+                ));
                 // No alpha is on an address the holder cannot unstake from.
                 for address in [validator(), owner, placeholder] {
                     assert_eq!(stake_on(hank(), address, netuid), 0);
@@ -383,7 +384,7 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                     SubnetOwnerHotkey::<Test>::insert(netuid, owner);
                 }
                 System::reset_events();
-                run_lending_to(open.charge_at);
+                run_lending_to(charge_block(kind.side(), hank(), netuid));
 
                 assert!(kind.position(hank(), netuid).is_none());
                 let returned = stake_on(hank(), owner, netuid);
@@ -610,8 +611,6 @@ fn the_hotkey_stays_on_the_list_while_another_long_uses_it() {
         run_lending_to(11);
         Kind::Borrow.open(hank(), netuid, validator());
         assert_eq!(stake_on(hank(), validator(), netuid), 0);
-        let buying = Kind::Buying.position(hank(), netuid).unwrap();
-        let borrow = Kind::Borrow.position(hank(), netuid).unwrap();
         // The price falls so far that the alpha of each long sells for less than what the
         // long owes: each long defaults at its next scheduled charge, and returns nothing.
         set_spot(netuid, 0.000_01);
@@ -619,13 +618,13 @@ fn the_hotkey_stays_on_the_list_while_another_long_uses_it() {
 
         // The long that was opened first ends first. The other is still open and uses
         // the hotkey: the hotkey stays on the list, with no stake on it.
-        run_lending_to(buying.charge_at);
+        run_lending_to(charge_block(Side::BuyLong, hank(), netuid));
         assert!(!open(Kind::Buying) && open(Kind::Borrow));
         assert_eq!(stake_on(hank(), validator(), netuid), 0);
         assert!(listed(hank(), validator()));
 
         // The other long ends too: nothing uses the hotkey, and it leaves the list.
-        run_lending_to(borrow.charge_at);
+        run_lending_to(charge_block(Side::Long, hank(), netuid));
         assert!(!open(Kind::Borrow));
         assert_eq!(stake_on(hank(), validator(), netuid), 0);
         assert!(!listed(hank(), validator()));

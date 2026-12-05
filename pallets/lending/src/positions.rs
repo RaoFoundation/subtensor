@@ -28,18 +28,18 @@ use frame_support::{
 };
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
-use sp_runtime::{DispatchError, SaturatedConversion};
+use sp_runtime::DispatchError;
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use crate::{
-    Config, Due, Error, Event, Expiries, HolderPositions, IsShortingEnabled, LendingParamsStore,
-    Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, Pallet,
+    Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions,
     math::{
-        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, next_charge_block, short_cover,
-        value_floor, within_share,
+        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, value_floor,
+        within_share,
     },
     params::{LendingParams, ShortParams},
     pool::Pool,
@@ -258,7 +258,7 @@ impl<T: Config> Pallet<T> {
         residual: u64,
     ) {
         Positions::<T>::remove(netuid, who);
-        Self::drop_position_records(Side::Short, netuid, who, pos.charge_at, pos.opened_at);
+        Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
         Self::drop_idle_debt_index(netuid);
@@ -274,11 +274,11 @@ impl<T: Config> Pallet<T> {
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
-        charge_at: BlockNumberFor<T>,
+        charge_by: BlockNumberFor<T>,
         opened_at: BlockNumberFor<T>,
     ) {
-        Due::<T>::remove(charge_at, (side, netuid, who.clone()));
-        Expiries::<T>::remove((side, Self::block_key(opened_at), netuid, who.clone()));
+        Self::unschedule_charge(side, netuid, who, charge_by);
+        Self::unschedule_end(side, netuid, who, opened_at);
         HolderPositions::<T>::mutate_exists(who, |held| {
             if let Some(list) = held {
                 list.retain(|entry| *entry != (side, netuid));
@@ -297,11 +297,11 @@ impl<T: Config> Pallet<T> {
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
-        charge_at: BlockNumberFor<T>,
+        charge_by: BlockNumberFor<T>,
         opened_at: BlockNumberFor<T>,
     ) -> DispatchResult {
-        Self::schedule_charge(side, netuid, who, charge_at);
-        Expiries::<T>::insert((side, Self::block_key(opened_at), netuid, who.clone()), ());
+        Self::schedule_charge(side, netuid, who, charge_by);
+        Self::schedule_end(side, netuid, who, opened_at);
         HolderPositions::<T>::try_append(who, (side, netuid))
             .map_err(|()| Error::<T>::TooManyPositions)?;
         TotalPositions::<T>::mutate(|count| *count = count.saturating_add(1));
@@ -565,11 +565,11 @@ impl<T: Config> Pallet<T> {
             fund_collateral()?;
         }
 
-        let charge_at = Self::grid_block(now, now, lending.charge_interval_blocks);
+        let charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         let seen = Self::open_debt_index(netuid, now, &lending).sums;
-        let pos = Position::open(q, sale.proceeds, collateral, now, charge_at, seen);
+        let pos = Position::open(q, sale.proceeds, collateral, now, charge_by, seen);
         Positions::<T>::insert(netuid, who, pos);
-        Self::add_position_records(Side::Short, netuid, who, charge_at, now)?;
+        Self::add_position_records(Side::Short, netuid, who, charge_by, now)?;
         SyntheticOutstanding::<T>::insert(
             netuid,
             SyntheticOutstanding::<T>::get(netuid)
@@ -674,16 +674,5 @@ impl<T: Config> Pallet<T> {
             cost,
             refund,
         })
-    }
-
-    /// The first block after `now` on the charge grid of a position opened at `opened_at`.
-    pub(crate) fn grid_block(
-        opened_at: BlockNumberFor<T>,
-        now: BlockNumberFor<T>,
-        interval: u32,
-    ) -> BlockNumberFor<T> {
-        let opened: u64 = opened_at.saturated_into();
-        let now: u64 = now.saturated_into();
-        next_charge_block(opened, now, interval).saturated_into()
     }
 }

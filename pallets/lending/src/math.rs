@@ -1,6 +1,6 @@
 //! The numeric core: named rounding helpers, the cover of a short and of a long, the caps, the
-//! interest rate, the sums that interest accrues on, and the charge grid. Every function is
-//! pure and total; every amount is in rao.
+//! interest rate and the sums that interest accrues on. Every function is pure and total;
+//! every amount is in rao.
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
@@ -478,20 +478,6 @@ pub fn accrue_long(lifted: u64, sale: u64, window: &RateSums, remainder: u128) -
     }
 }
 
-/// The first charge block after `now` on the grid of a position opened at `opened_at` with
-/// `interval` blocks: the smallest `opened_at + k * interval`, `k >= 1`, that is strictly
-/// after `now`.
-///
-/// A charge that ran late therefore rejoins the grid at its next block instead of drifting by
-/// its lateness, and a change of interval applies from the position's next charge. An
-/// `interval` of zero is read as one block; the setter refuses such a value.
-#[must_use]
-pub fn next_charge_block(opened_at: u64, now: u64, interval: u32) -> u64 {
-    let step = u64::from(interval.max(1));
-    let periods = now.saturating_sub(opened_at).checked_div(step).unwrap_or(0);
-    opened_at.saturating_add(periods.saturating_add(1).saturating_mul(step))
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -894,36 +880,6 @@ mod tests {
         let owed = accrue(100 * RAO, 0, &sums, 0).owed;
         assert!(owed.abs_diff(10_000 * RAO) <= 1_000, "{owed}");
         assert_eq!(accrue(u64::MAX, 0, &sums, 0).owed, u64::MAX);
-    }
-
-    #[test]
-    fn next_charge_is_on_the_grid_and_within_one_interval() {
-        // Opened at 100, 360 blocks: the grid is 460, 820, 1180, ...
-        assert_eq!(next_charge_block(100, 100, 360), 460);
-        assert_eq!(next_charge_block(100, 460, 360), 820);
-        // One block late, and several intervals late: back on the grid.
-        assert_eq!(next_charge_block(100, 461, 360), 820);
-        assert_eq!(next_charge_block(100, 819, 360), 820);
-        assert_eq!(next_charge_block(100, 1_205, 360), 1_540);
-        // A `now` before the open gives the first grid block.
-        assert_eq!(next_charge_block(100, 50, 360), 460);
-        for interval in [1u32, 7, 360, 1_800, 7_200] {
-            for now in 100..100 + 3 * u64::from(interval) + 5 {
-                let next = next_charge_block(100, now, interval);
-                assert!(next > now && next <= now + u64::from(interval));
-                assert_eq!((next - 100) % u64::from(interval), 0);
-            }
-        }
-    }
-
-    #[test]
-    fn next_charge_follows_a_changed_interval_and_never_overflows() {
-        // Charged at 1,181 under a new interval of 7: the grid is 100 + k * 7.
-        let next = next_charge_block(100, 1_181, 7);
-        assert_eq!(next, 1_185);
-        assert_eq!(next_charge_block(100, 150, 0), 151);
-        assert_eq!(next_charge_block(u64::MAX - 5, u64::MAX - 1, 360), u64::MAX);
-        assert_eq!(next_charge_block(0, u64::MAX, u32::MAX), u64::MAX);
     }
 
     #[test]

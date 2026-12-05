@@ -53,7 +53,6 @@ pub trait WeightInfo {
 	fn charge_due_longs(n: u32, ) -> Weight;
 	fn default_due_longs(n: u32, ) -> Weight;
 	fn sale_probes(p: u32, ) -> Weight;
-	fn collect_due_buckets(b: u32, ) -> Weight;
 	fn expire_shorts(n: u32, ) -> Weight;
 	fn expire_shorts_underwater(n: u32, ) -> Weight;
 	fn expire_longs(n: u32, ) -> Weight;
@@ -810,30 +809,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			// Standard Error: 25_255
 			.saturating_add(Weight::from_parts(59_724_114, 0).saturating_mul(p.into()))
 			.saturating_add(T::DbWeight::get().reads(5_u64))
-	}
-	/// Storage: `Lending::NextDue` (r:1 w:1)
-	/// Proof: `Lending::NextDue` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
-	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(24), added: 519, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::Due` (r:64 w:0)
-	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::TotalPositions` (r:1 w:0)
-	/// Proof: `Lending::TotalPositions` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
-	/// The range of component `b` is `[1, 64]`.
-	fn collect_due_buckets(b: u32, ) -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `537`
-		//  Estimated: `1509 + b * (2538 ±0)`
-		// Minimum execution time: 22_471_000 picoseconds.
-		Weight::from_parts(22_858_750, 1509)
-			// Standard Error: 3_257
-			.saturating_add(Weight::from_parts(3_170_336, 0).saturating_mul(b.into()))
-			.saturating_add(T::DbWeight::get().reads(4_u64))
-			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(b.into())))
-			.saturating_add(T::DbWeight::get().writes(1_u64))
-			.saturating_add(Weight::from_parts(0, 2538).saturating_mul(b.into()))
 	}
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
 	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
@@ -1964,30 +1939,6 @@ impl WeightInfo for () {
 			// Standard Error: 25_255
 			.saturating_add(Weight::from_parts(59_724_114, 0).saturating_mul(p.into()))
 			.saturating_add(RocksDbWeight::get().reads(5_u64))
-	}
-	/// Storage: `Lending::NextDue` (r:1 w:1)
-	/// Proof: `Lending::NextDue` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
-	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(24), added: 519, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::Due` (r:64 w:0)
-	/// Proof: `Lending::Due` (`max_values`: None, `max_size`: Some(63), added: 2538, mode: `MaxEncodedLen`)
-	/// Storage: `Lending::TotalPositions` (r:1 w:0)
-	/// Proof: `Lending::TotalPositions` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
-	/// The range of component `b` is `[1, 64]`.
-	fn collect_due_buckets(b: u32, ) -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `537`
-		//  Estimated: `1509 + b * (2538 ±0)`
-		// Minimum execution time: 22_471_000 picoseconds.
-		Weight::from_parts(22_858_750, 1509)
-			// Standard Error: 3_257
-			.saturating_add(Weight::from_parts(3_170_336, 0).saturating_mul(b.into()))
-			.saturating_add(RocksDbWeight::get().reads(4_u64))
-			.saturating_add(RocksDbWeight::get().reads((1_u64).saturating_mul(b.into())))
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
-			.saturating_add(Weight::from_parts(0, 2538).saturating_mul(b.into()))
 	}
 	/// Storage: `Lending::WorkBudgetsStore` (r:1 w:0)
 	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)

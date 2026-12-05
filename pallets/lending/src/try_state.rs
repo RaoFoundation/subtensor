@@ -12,21 +12,23 @@
 //! accrued past its subnet's sums.
 
 use alloc::collections::BTreeMap;
+use codec::Encode;
 use frame_support::ensure;
 use frame_system::pallet_prelude::BlockNumberFor;
-use sp_runtime::TryRuntimeError;
+use sp_runtime::{SaturatedConversion, TryRuntimeError};
 use subtensor_runtime_common::NetUid;
 
 use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BlockStartPools, BuyLongPositions, Config, DebtIndexes, Due, Expiries, HolderPositions,
-    LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions,
-    NextDue, Pallet, Positions, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    BlockStartPools, BuyLongPositions, Carried, Config, DebtIndexes, HolderPositions,
+    LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
+    Positions, Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions, WorkBudgetsStore,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
+    schedule::{Lane, ticket},
     types::Side,
 };
 
@@ -248,73 +250,80 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Invariant 10 of the shorts and 9 of the longs, the part storage can show, and the
-    /// schedule: every open position of a live subnet is in the expiry index of its side at
-    /// its opening block, so the walk reaches every position that has reached its maximum
-    /// duration, and has exactly one scheduled charge, at its `charge_at`, not before
-    /// `NextDue`. An overdue short is the exception: the walk has taken its entry, and its
-    /// scheduled charge retries its close. A position of a subnet being dissolved may have
-    /// lost either entry: the dissolution settles it. No entry of either index is stale,
-    /// and `HolderPositions` and `TotalPositions` list exactly the open positions.
+    /// schedule: every open position of a live subnet has its end scheduled in the set of
+    /// its opening block, so the hook ends every position that has reached its maximum
+    /// duration, and has exactly one charge scheduled, in the window that ends at its
+    /// `charge_by`. An overdue short is the exception: the hook has taken its end, and its
+    /// charges retry its close. A position of a subnet being dissolved may have lost
+    /// either entry: the dissolution settles it. No entry of the schedule is stale, each
+    /// is at the place of its position's ticket, and `HolderPositions` and
+    /// `TotalPositions` list exactly the open positions.
     fn check_indexes() -> Result<(), TryRuntimeError> {
-        // The charge block and the opening block of an open position.
+        // The last block of the charge window and the opening block of an open position.
         let blocks = |side: Side, netuid: NetUid, who: &T::AccountId| match side {
             Side::Short => {
-                Positions::<T>::get(netuid, who).map(|pos| (pos.charge_at, pos.opened_at))
+                Positions::<T>::get(netuid, who).map(|pos| (pos.charge_by, pos.opened_at))
             }
             Side::Long => {
-                LongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_at, pos.opened_at))
+                LongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_by, pos.opened_at))
             }
             Side::BuyLong => {
-                BuyLongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_at, pos.opened_at))
+                BuyLongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_by, pos.opened_at))
             }
         };
-        let next = NextDue::<T>::get();
-        for (at, (side, netuid, who), ()) in Due::<T>::iter() {
-            let (charge_at, _) =
-                blocks(side, netuid, &who).ok_or("Due entry without a position")?;
+        for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
+            let (charge_by, opened_at) =
+                blocks(side, netuid, &who).ok_or("10: schedule entry without a position")?;
+            let window = u64::from_be_bytes(window);
+            let expected: u64 = match lane {
+                Lane::Charge => charge_by.saturated_into(),
+                Lane::ShortEnd | Lane::LongEnd => Self::end_set(opened_at),
+            };
             ensure!(
-                charge_at == at,
-                "Due entry is not at the position's charge block"
+                lane == Lane::Charge || lane == Lane::end_of(side),
+                "10: schedule entry in the lane of another side"
             );
             ensure!(
-                next.is_some_and(|next| next <= at),
-                "Due entry before NextDue"
+                window == expected,
+                "10: schedule entry is not in the window of its position"
+            );
+            ensure!(
+                who.using_encoded(|who| ticket(lane, window, side, netuid, who))
+                    == u64::from_be_bytes(place),
+                "10: schedule entry is not at the place of its ticket"
             );
         }
-        for (side, opened, netuid, who) in Expiries::<T>::iter_keys() {
-            let (_, opened_at) =
-                blocks(side, netuid, &who).ok_or("10: expiry entry without a position")?;
-            ensure!(
-                Self::block_key(opened_at) == opened,
-                "10: expiry entry is not at the position's opening block"
-            );
+        // A carried arc can outlive the entries of its window for the rest of a block, if
+        // their holders close them: the next hook forgets it.
+        for (_, arc) in Carried::<T>::iter() {
+            ensure!(arc.places > 0, "carried arc with no place");
         }
         let shorts = Positions::<T>::iter().map(|(netuid, who, pos)| {
             (
                 Side::Short,
                 netuid,
                 who,
-                pos.charge_at,
+                pos.charge_by,
                 pos.opened_at,
                 pos.overdue,
             )
         });
         let longs = LongPositions::<T>::iter().map(|(netuid, who, pos)| {
-            (Side::Long, netuid, who, pos.charge_at, pos.opened_at, false)
+            (Side::Long, netuid, who, pos.charge_by, pos.opened_at, false)
         });
         let buy_longs = BuyLongPositions::<T>::iter().map(|(netuid, who, pos)| {
             (
                 Side::BuyLong,
                 netuid,
                 who,
-                pos.charge_at,
+                pos.charge_by,
                 pos.opened_at,
                 false,
             )
         });
         let now = frame_system::Pallet::<T>::block_number();
         let mut open = 0u32;
-        for (side, netuid, who, charge_at, opened_at, overdue) in
+        for (side, netuid, who, charge_by, opened_at, overdue) in
             shorts.chain(longs).chain(buy_longs)
         {
             open = open.saturating_add(1);
@@ -326,21 +335,20 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             ensure!(
-                Due::<T>::contains_key(charge_at, (side, netuid, who.clone())),
+                Self::charge_is_scheduled(side, netuid, &who, charge_by),
                 "position without a scheduled charge"
             );
-            let indexed =
-                Expiries::<T>::contains_key((side, Self::block_key(opened_at), netuid, who));
-            // A long whose expiry was refused has left the index and is past its
-            // maximum duration: its scheduled charges try its default again.
+            let indexed = Self::end_is_scheduled(side, netuid, &who, opened_at);
+            // A long whose end was refused has left the schedule and is past its maximum
+            // duration: its charges try its default again.
             let refused = side != Side::Short && Self::long_is_due(opened_at, now);
             ensure!(
                 overdue || indexed || refused,
-                "10: position missing from the expiry index"
+                "10: position with no scheduled end"
             );
             ensure!(
                 !(overdue && indexed),
-                "10: an overdue short is in the expiry index"
+                "10: an overdue short has a scheduled end"
             );
         }
         let mut listed = 0u32;

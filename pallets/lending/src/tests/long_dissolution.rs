@@ -19,7 +19,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Due, Event, Expiries, HolderPositions, TotalPositions, WeightInfo,
+    Event, HolderPositions, TotalPositions, WeightInfo,
     dissolution::{Dissolved, PotSplit},
     math::{pot_price, pro_rata_floor, value_floor},
 };
@@ -200,8 +200,8 @@ fn the_collateral_of_a_long_gets_the_pot_share_of_staked_alpha_less_its_debt() {
         // Every record of the long is gone, and nothing records the settlement.
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
-        assert_eq!(Due::<Test>::iter().count(), 0);
-        assert_eq!(Expiries::<Test>::iter().count(), 0);
+        assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         assert!(HolderPositions::<Test>::get(who).is_empty());
         assert_invariants();
 
@@ -679,8 +679,8 @@ fn a_dissolution_settles_every_position_in_one_step_and_the_totals_are_the_pot()
         assert_eq!((shorts.len(), seen.len()), (30, 20));
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
-        assert_eq!(Due::<Test>::iter().count(), 0);
-        assert_eq!(Expiries::<Test>::iter().count(), 0);
+        assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         for who in longs.iter().map(|long| &long.0).chain(&shorters) {
             assert!(HolderPositions::<Test>::get(who).is_empty());
         }

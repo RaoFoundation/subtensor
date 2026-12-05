@@ -112,9 +112,7 @@ fn opening_and_holding_longs_does_not_move_the_ranking() {
         // A default at the expiry deposits alpha with no TAO: the spot price falls
         // further, and the ranking still does not move.
         let after_charge = spot(n3);
-        let expires_at = Lending::long_position_view(&alice(), n3)
-            .unwrap()
-            .expires_at;
+        let expires_at = Lending::long_position_view(&alice(), n3).unwrap().ends_from;
         jump_lending_to(expires_at);
         assert!(long(alice(), n3).is_none());
         assert!(spot(n3) < after_charge);

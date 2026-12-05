@@ -19,8 +19,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Error, Event, Expiries, HolderPositions, IsLongingEnabled, IsShortingEnabled,
-    LendingParamsStore, LongParamsStore, NextDue, TotalPositions,
+    DebtIndexes, Error, Event, HolderPositions, IsLongingEnabled, IsShortingEnabled,
+    LendingParamsStore, LongParamsStore, TotalPositions,
     math::{RateSums, lifted_alpha, within_share},
     params::{LendingParams, LongParams},
     types::{DebtIndex, LongAccrual, LongPosition},
@@ -66,7 +66,7 @@ fn an_open_lifts_the_pool_pays_the_holder_and_records_the_long() {
                     seen: RateSums::default(),
                     remainder: 0,
                 },
-                charge_at: 7 + 1_800,
+                charge_by: 3_599,
             })
         );
         // The pool is thinner by the lift, in its own ratio: the price did not move.
@@ -90,17 +90,18 @@ fn an_open_lifts_the_pool_pays_the_holder_and_records_the_long() {
             DebtIndexes::<Test>::get(netuid),
             Some(DebtIndex::starting_at(7))
         );
-        assert!(Due::<Test>::contains_key(
-            7 + 1_800,
-            (Side::Long, netuid, alice())
-        ));
-        assert_eq!(NextDue::<Test>::get(), Some(7 + 1_800));
-        assert!(Expiries::<Test>::contains_key((
+        assert!(Lending::charge_is_scheduled(
             Side::Long,
-            7u64.to_be_bytes(),
             netuid,
-            alice()
-        )));
+            &alice(),
+            3_599
+        ));
+        assert!(Lending::end_is_scheduled(
+            Side::Long,
+            netuid,
+            &alice(),
+            7u64
+        ));
         assert_eq!(
             HolderPositions::<Test>::get(alice()).to_vec(),
             vec![(Side::Long, netuid)]

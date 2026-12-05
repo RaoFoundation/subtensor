@@ -159,7 +159,7 @@ impl<T: Config> Pallet<T> {
         ensure!(bought >= min_alpha_out, Error::<T>::SlippageExceeded);
         let locked = collateral.checked_add(bought).ok_or(Error::<T>::Overflow)?;
 
-        let charge_at = Self::grid_block(now, now, lending.charge_interval_blocks);
+        let charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         let seen = Self::open_debt_index(netuid, now, &lending).rates;
         let pos = LongOf::<T> {
             lifted_tao,
@@ -168,10 +168,10 @@ impl<T: Config> Pallet<T> {
             hotkey: hotkey.clone(),
             opened_at: now,
             accrual: LongAccrual { seen, remainder: 0 },
-            charge_at,
+            charge_by,
         };
         BuyLongPositions::<T>::insert(netuid, who, pos);
-        Self::add_position_records(Side::BuyLong, netuid, who, charge_at, now)?;
+        Self::add_position_records(Side::BuyLong, netuid, who, charge_by, now)?;
         LongLiftTotal::<T>::insert(
             netuid,
             LongLiftTotal::<T>::get(netuid)
@@ -261,7 +261,7 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// Charges one buying long whose `Due` entry was just taken, and schedules its next
+    /// Charges one buying long whose charge was just taken, and schedules its next
     /// charge or defaults it, as for a borrow. Returns whether it defaulted.
     pub(crate) fn charge_buy_long_due(
         netuid: NetUid,
@@ -293,8 +293,8 @@ impl<T: Config> Pallet<T> {
         {
             return true;
         }
-        pos.charge_at = Self::grid_block(pos.opened_at, now, lending.charge_interval_blocks);
-        Self::schedule_charge(Side::BuyLong, netuid, who, pos.charge_at);
+        pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
+        Self::schedule_charge(Side::BuyLong, netuid, who, pos.charge_by);
         BuyLongPositions::<T>::insert(netuid, who, pos);
         false
     }
@@ -380,7 +380,7 @@ impl<T: Config> Pallet<T> {
     /// funds and no alpha.
     pub(crate) fn retire_buy_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         BuyLongPositions::<T>::remove(netuid, who);
-        Self::drop_position_records(Side::BuyLong, netuid, who, pos.charge_at, pos.opened_at);
+        Self::drop_position_records(Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at);
         // As for a borrow: the hotkey leaves the holder's list of staking hotkeys if no
         // stake and no other open long keep it there.
         pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);

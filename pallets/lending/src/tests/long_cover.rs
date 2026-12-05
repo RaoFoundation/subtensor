@@ -211,8 +211,13 @@ fn run(exit: Exit) -> Outcome {
                 }
                 Dump::AfterDefault => (),
             }
-            // The longs are never repaid: the chain ends each of them.
+            // The longs are never repaid: the chain ends each of them, in the first blocks
+            // of their end window.
             run_lending_to(expiry);
+            while holders.iter().any(|who| long(*who, netuid).is_some()) {
+                assert!(System::block_number() < expiry + 100);
+                step_lending(1);
+            }
             for who in &holders {
                 assert!(long(*who, netuid).is_none());
             }
@@ -596,9 +601,10 @@ fn the_collateral_total_follows_every_long_from_its_open_to_its_end() {
         );
         assert_eq!(total(), 24_000 * RAO);
 
-        // An interest sale takes the collateral it sold out of the total.
+        // An interest sale takes the collateral it sold out of the total. The hook first
+        // runs at the last block of the charge window: every long is charged there.
         System::reset_events();
-        run_lending_to(1_801);
+        jump_lending_to(3_599);
         let sold: u64 = lending_events()
             .iter()
             .filter_map(|event| match event {
@@ -635,9 +641,10 @@ fn the_collateral_total_follows_every_long_from_its_open_to_its_end() {
         assert_eq!(total(), bobs);
         assert_invariants();
 
-        // A default at the expiry: the collateral the pool keeps and the collateral it
-        // refunds both leave the total, and the entry of an empty book is removed.
-        run_lending_to(7_201);
+        // A default at the end of a long: the collateral the pool keeps and the collateral
+        // it refunds both leave the total, and the entry of an empty book is removed. The
+        // two longs that are left end in the first two blocks of their end window.
+        run_lending_to(7_202);
         assert!(long(bob(), netuid).is_none());
         assert_eq!(total(), 0);
         assert!(!LongCollateralTotal::<Test>::contains_key(netuid));

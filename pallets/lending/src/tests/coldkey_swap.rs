@@ -15,7 +15,7 @@ use pallet_subtensor::{
 use sp_core::U256;
 
 use super::{mock::*, setup::*};
-use crate::{Due, Error, Event, Expiries, HolderPositions, TotalPositions, WeightInfo};
+use crate::{Error, Event, HolderPositions, TotalPositions, WeightInfo};
 
 fn fresh() -> U256 {
     U256::from(77_001)
@@ -93,27 +93,31 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
             assert_eq!(balance(&old_custody[index]), 0);
             // So did its scheduled charge and its expiry entry.
             let pos = before[index];
-            assert!(Due::<Test>::contains_key(
-                pos.charge_at,
-                (Side::Short, netuid, fresh())
-            ));
-            assert!(!Due::<Test>::contains_key(
-                pos.charge_at,
-                (Side::Short, netuid, alice())
-            ));
-            let opened = pos.opened_at.to_be_bytes();
-            assert!(Expiries::<Test>::contains_key((
+            assert!(Lending::charge_is_scheduled(
                 Side::Short,
-                opened,
                 netuid,
-                fresh()
-            )));
-            assert!(!Expiries::<Test>::contains_key((
+                &fresh(),
+                pos.charge_by
+            ));
+            assert!(!Lending::charge_is_scheduled(
                 Side::Short,
-                opened,
                 netuid,
-                alice()
-            )));
+                &alice(),
+                pos.charge_by
+            ));
+            let opened = pos.opened_at;
+            assert!(Lending::end_is_scheduled(
+                Side::Short,
+                netuid,
+                &fresh(),
+                opened
+            ));
+            assert!(!Lending::end_is_scheduled(
+                Side::Short,
+                netuid,
+                &alice(),
+                opened
+            ));
         }
         assert_eq!(
             HolderPositions::<Test>::get(fresh()).to_vec(),
@@ -136,7 +140,7 @@ fn the_new_key_is_charged_and_closes_the_moved_short() {
         let opened = position(alice(), netuid).unwrap();
         swap(&alice(), &fresh());
         fund(&fresh(), 10 * RAO);
-        // The charge runs on the grid of the opening block, under the new key.
+        // The charge runs under the new key, at the block the tests name for it.
         let interest = flat_interest(&opened, netuid, 2_000, 1_800).owed;
         System::reset_events();
         run_lending_to(1_801);
@@ -540,27 +544,31 @@ fn a_swap_moves_every_long_with_its_schedule_and_expiry() {
         assert!(long(alice(), netuid).is_none());
         assert_eq!(long(fresh(), netuid), Some(before.clone()));
         // Its scheduled charge and its expiry entry moved with it.
-        assert!(Due::<Test>::contains_key(
-            before.charge_at,
-            (Side::Long, netuid, fresh())
-        ));
-        assert!(!Due::<Test>::contains_key(
-            before.charge_at,
-            (Side::Long, netuid, alice())
-        ));
-        let opened = before.opened_at.to_be_bytes();
-        assert!(Expiries::<Test>::contains_key((
+        assert!(Lending::charge_is_scheduled(
             Side::Long,
-            opened,
             netuid,
-            fresh()
-        )));
-        assert!(!Expiries::<Test>::contains_key((
+            &fresh(),
+            before.charge_by
+        ));
+        assert!(!Lending::charge_is_scheduled(
             Side::Long,
-            opened,
             netuid,
-            alice()
-        )));
+            &alice(),
+            before.charge_by
+        ));
+        let opened = before.opened_at;
+        assert!(Lending::end_is_scheduled(
+            Side::Long,
+            netuid,
+            &fresh(),
+            opened
+        ));
+        assert!(!Lending::end_is_scheduled(
+            Side::Long,
+            netuid,
+            &alice(),
+            opened
+        ));
         assert_eq!(
             HolderPositions::<Test>::get(fresh()).to_vec(),
             vec![(Side::Short, netuid), (Side::Long, netuid)]

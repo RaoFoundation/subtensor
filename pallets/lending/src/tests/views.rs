@@ -134,14 +134,14 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         assert!(view.notional.abs_diff(1_000 * RAO) < RAO / 1_000);
         assert_eq!(view.rate_bps, pos.rate_bps(spot(second), 2_000, 20_000));
         assert!(view.rate_bps > 4_000);
-        assert_eq!(view.expires_at, 12 + 50_400);
+        assert_eq!(view.ends_from, 12 + 50_400);
 
         let all = Lending::positions_of(&alice());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], Lending::position_view(&alice(), first).unwrap());
         assert_eq!(all[1], view);
         assert_eq!(all[0].rate_bps, 2_000);
-        assert_eq!(all[0].expires_at, 1 + 50_400);
+        assert_eq!(all[0].ends_from, 1 + 50_400);
         assert!(Lending::positions_of(&bob()).is_empty());
     });
 }
@@ -353,7 +353,7 @@ fn long_position_and_longs_of_show_each_long_as_its_next_charge_will_read_it() {
         assert_eq!(view.position, long(alice(), netuid).unwrap());
         assert_eq!(view.sale_value, sale(netuid, LONG_COLLATERAL));
         assert_eq!(view.rate_bps, 2_000);
-        assert_eq!(view.expires_at, 1 + 50_400);
+        assert_eq!(view.ends_from, 1 + 50_400);
         let all = Lending::longs_of(&alice());
         assert_eq!(
             all.iter().map(|view| view.netuid).collect::<Vec<_>>(),

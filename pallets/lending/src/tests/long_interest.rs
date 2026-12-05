@@ -1,7 +1,11 @@
 //! The interest of a long (`SPEC-longs.md` section 7; invariants 5 to 8): the base rate on
 //! the lifted TAO, the utilisation read from the sale value of the collateral, the sale of
-//! collateral that pays it, the burn of the TAO that sale pays, the charge grid and the
-//! budget longs share with shorts.
+//! collateral that pays it, the burn of the TAO that sale pays, and the budget longs share
+//! with shorts.
+//!
+//! Most of these tests run on the block hashes that make a position fire at the blocks
+//! the tests name (`setup`): a charge at `opened_at + n * 1,800`. The charges on a chain
+//! with ordinary hashes are in `schedule`.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -18,7 +22,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Event, LendingParamsStore, NextDue, TotalPositions, WeightInfo,
+    DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
     longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{RATE_DEN, RateSums, accrue_long, rate_bps},
     params::{LendingParams, WorkBudgets},
@@ -50,7 +54,7 @@ fn a_charge_sells_collateral_into_the_pool_and_burns_the_tao_the_sale_paid() {
         let opened = long(alice(), netuid).unwrap();
         System::reset_events();
 
-        // Nothing is charged before the first grid block.
+        // Nothing is charged before the block of the first charge.
         run_lending_to(1_800);
         assert!(lending_events().is_empty());
         assert_eq!(long(alice(), netuid), Some(opened.clone()));
@@ -95,11 +99,13 @@ fn a_charge_sells_collateral_into_the_pool_and_burns_the_tao_the_sale_paid() {
         // trade the chain makes: it pays no swap fee, and the block author gets nothing.
         assert_eq!(pool - pool_tao(netuid), proceeds);
         assert_eq!(balance(&author()), author_held);
-        // The next charge is one interval on.
-        assert_eq!(pos.charge_at, 3_601);
-        assert!(Due::<Test>::contains_key(
-            3_601,
-            (Side::Long, netuid, alice())
+        // The next charge is in the next charge window: the blocks 3,600 to 5,399.
+        assert_eq!(pos.charge_by, 5_399);
+        assert!(Lending::charge_is_scheduled(
+            Side::Long,
+            netuid,
+            &alice(),
+            5_399
         ));
         assert_invariants();
     });
@@ -443,7 +449,7 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(lift_total(netuid), 0);
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
-        assert_eq!(Due::<Test>::iter().count(), 0);
+        assert_eq!(scheduled_charges(), 0);
         // The holder keeps the lifted TAO and gets no collateral back.
         assert_eq!(balance(&alice()), held);
         assert_eq!(stake(alice(), netuid), staked);
@@ -684,7 +690,7 @@ fn an_interest_sale_whose_fee_the_author_cannot_receive_still_pays() {
         assert_eq!(tao_issuance(), issued - burned);
         let pos = long(alice(), netuid).unwrap();
         assert_eq!(pos.collateral, LONG_COLLATERAL - alpha_sold);
-        assert_eq!(pos.charge_at, 3_601);
+        assert_eq!(pos.charge_by, 5_399);
         // The close works in this state too.
         step_lending(1);
         assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
@@ -704,15 +710,16 @@ fn charges_of_longs_and_shorts_share_one_budget() {
                 ..Lending::work_budgets()
             }
         ));
-        // Two shorts and three longs, all due in the same block.
+        // Two shorts and three longs, all in the charge window that ends at 3,599.
         open_standard(alice(), netuid);
         open_standard(bob(), netuid);
         open_standard_long(alice(), netuid);
         open_standard_long(bob(), netuid);
         open_standard_long(carol(), netuid);
-        assert_eq!(Due::<Test>::iter_key_prefix(1_801).count(), 5);
+        assert_eq!(scheduled_in(Lane::Charge, 3_599), 5);
         System::reset_events();
-        run_lending_to(1_801);
+        // The hook first runs at the last block of the window: all five fire there.
+        jump_lending_to(3_599);
         // Three charges ran, whatever their side; two wait for the next block.
         let charged = |events: &[Event<Test>]| {
             events
@@ -726,16 +733,17 @@ fn charges_of_longs_and_shorts_share_one_budget() {
                 .count()
         };
         assert_eq!(charged(&lending_events()), 3);
-        assert_eq!(Due::<Test>::iter_key_prefix(1_801).count(), 2);
-        assert_eq!(NextDue::<Test>::get(), Some(1_801));
-        run_lending_to(1_802);
+        assert_eq!(scheduled_in(Lane::Charge, 3_599), 2);
+        jump_lending_to(3_600);
         assert_eq!(charged(&lending_events()), 5);
-        assert_eq!(Due::<Test>::iter_key_prefix(1_801).count(), 0);
-        // A charge that ran late rejoins its grid: every position is due at 3,601 again.
-        assert_eq!(Due::<Test>::iter_key_prefix(3_601).count(), 5);
+        assert_eq!(scheduled_in(Lane::Charge, 3_599), 0);
+        // Each has its next charge in the window after the one of the block it ran in:
+        // three in the window that ends at 5,399 and the two late ones in the next.
+        assert_eq!(scheduled_in(Lane::Charge, 5_399), 3);
+        assert_eq!(scheduled_in(Lane::Charge, 7_199), 2);
         // A long that was charged late paid for the block it waited.
-        let on_time = interest_at(LIFT, 2_000, 1_800);
-        let late = interest_at(LIFT, 2_000, 1_801);
+        let on_time = interest_at(LIFT, 2_000, 3_598);
+        let late = interest_at(LIFT, 2_000, 3_599);
         let longs = long_charges();
         assert_eq!(longs.len(), 3);
         for (_, burned, _, _) in longs {
@@ -806,8 +814,9 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
             open_standard_long(who, netuid);
         }
         open_standard(alice(), netuid);
-        System::set_block_number(1_801);
-        // One debt index, four long charges and one short charge out of one bucket. A long
+        // The last block of the charge window of the five: every one of them fires.
+        begin_block(3_599);
+        // One debt index, four long charges and one short charge. A long
         // charge is weighed as the heavier of a charge that sells collateral and one that
         // sells all of it and defaults. On top, the one search of each at its limit: the
         // execution time of that many swap simulations.
@@ -827,13 +836,17 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
             Lending::long_expiries_weight(3),
             <() as WeightInfo>::expire_longs(3).saturating_add(probes(32).saturating_mul(3))
         );
-        assert_eq!(
-            Lending::on_initialize(1_801),
-            idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
-                .saturating_add(Lending::short_charges_weight(1))
-                .saturating_add(long_charges)
-                .saturating_add(<() as WeightInfo>::collect_due_buckets(1))
-        );
+        // On top, the reads of the walks of the schedule: at least the six that find
+        // no entry, and no more than the budgets allow.
+        let weight = Lending::on_initialize(3_599);
+        let work = idle
+            .saturating_add(<() as WeightInfo>::step_debt_indexes(1))
+            .saturating_add(Lending::short_charges_weight(1))
+            .saturating_add(long_charges);
+        assert!(weight.all_gte(work.saturating_add(Lending::schedule_reads_weight(6))));
+        assert!(weight.all_lte(
+            work.saturating_add(Lending::schedule_reads_weight(Lending::max_schedule_reads()))
+        ));
         assert_eq!(TotalPositions::<Test>::get(), 5);
         assert_invariants();
     });
@@ -855,12 +868,12 @@ fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it() {
             uncap_longs();
             let mut model = RateSums::default();
             let mut holders = Vec::new();
-            // One long a block, so no two are ever due in the same block: each charge
-            // reads the pool the test read before it.
+            // One long a block: under the hashes of the tests no two are charged in the
+            // same block, so each charge reads the pool the test read before it.
             for index in 0..4 {
                 if index > 0 {
                     let block = System::block_number() + 1;
-                    System::set_block_number(block);
+                    begin_block(block);
                     model.step(2_000, 20_000, 1);
                     Lending::on_initialize(block);
                 }
@@ -881,14 +894,19 @@ fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it() {
                 let blocks = rng.range(1, 700);
                 for _ in 0..blocks {
                     let block = System::block_number() + 1;
-                    System::set_block_number(block);
+                    begin_block(block);
                     model.step(2_000, 20_000, 1);
-                    // What the long that is due now owes and sells, by the model.
-                    let expected: Vec<_> = holders
+                    // The long that is charged in this block, if one is.
+                    let charged_now = holders
+                        .iter()
+                        .copied()
+                        .find(|who| charged_in_this_block(Side::Long, *who, netuid));
+                    // What it owes and sells, by the model.
+                    let expected: Vec<_> = charged_now
                         .iter()
                         .filter_map(|who| {
                             let pos = long(*who, netuid)?;
-                            (pos.charge_at == block).then(|| {
+                            Some({
                                 let window = model.since(&pos.accrual.seen);
                                 let worth = sale(netuid, pos.collateral);
                                 let due = accrue_long(

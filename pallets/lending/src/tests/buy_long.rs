@@ -336,7 +336,7 @@ fn a_buying_long_pays_interest_by_sales_of_its_locked_alpha() {
         let pos = buy_long(alice(), netuid).unwrap();
         assert_eq!(pos.collateral, opened.collateral - alpha_sold);
         assert_eq!(collateral_total(netuid), pos.collateral);
-        assert_eq!(pos.charge_at, 3_601);
+        assert_eq!(pos.charge_by, 5_399);
         // The TAO the sale paid is burned, and nothing is taken from the holder.
         assert_eq!(tao_issuance(), issued - burned);
         assert_eq!(balance(&alice()), held);

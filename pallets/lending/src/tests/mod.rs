@@ -24,5 +24,6 @@ mod long_overflow;
 mod open;
 mod params;
 mod ranking;
+mod schedule;
 mod try_state;
 mod views;

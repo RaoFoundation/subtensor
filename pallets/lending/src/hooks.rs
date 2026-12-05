@@ -6,8 +6,8 @@ use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    BuyLongPositions, Config, Due, Event, Expiries, HolderPositions, LongPositions, Pallet,
-    Positions, WeightInfo, types::Side,
+    BuyLongPositions, Config, Event, HolderPositions, LongPositions, Pallet, Positions, WeightInfo,
+    types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -43,7 +43,7 @@ impl<T: Config> Pallet<T> {
         }
         let moved = u32::try_from(held.len()).unwrap_or(u32::MAX);
         for (side, netuid) in held.iter().copied() {
-            let (charge_at, opened_at) = match side {
+            let (charge_by, opened_at) = match side {
                 Side::Short => {
                     let Some(mut pos) = Positions::<T>::take(netuid, old) else {
                         continue;
@@ -54,13 +54,13 @@ impl<T: Config> Pallet<T> {
                     let written_off = Self::follow_custody(&mut pos, &to);
                     Self::lower_proceeds_total(netuid, written_off);
                     Positions::<T>::insert(netuid, new, pos);
-                    (pos.charge_at, pos.opened_at)
+                    (pos.charge_by, pos.opened_at)
                 }
                 Side::Long => {
                     let Some(pos) = LongPositions::<T>::take(netuid, old) else {
                         continue;
                     };
-                    let moved = (pos.charge_at, pos.opened_at);
+                    let moved = (pos.charge_by, pos.opened_at);
                     LongPositions::<T>::insert(netuid, new, pos);
                     moved
                 }
@@ -68,17 +68,20 @@ impl<T: Config> Pallet<T> {
                     let Some(pos) = BuyLongPositions::<T>::take(netuid, old) else {
                         continue;
                     };
-                    let moved = (pos.charge_at, pos.opened_at);
+                    let moved = (pos.charge_by, pos.opened_at);
                     BuyLongPositions::<T>::insert(netuid, new, pos);
                     moved
                 }
             };
-            if Due::<T>::take(charge_at, (side, netuid, old.clone())).is_some() {
-                Due::<T>::insert(charge_at, (side, netuid, new.clone()), ());
+            // The ticket of a position is a hash of its holder: each entry moves to the
+            // place of the new holder in the same window.
+            if Self::charge_is_scheduled(side, netuid, old, charge_by) {
+                Self::unschedule_charge(side, netuid, old, charge_by);
+                Self::schedule_charge(side, netuid, new, charge_by);
             }
-            let opened = Self::block_key(opened_at);
-            if Expiries::<T>::take((side, opened, netuid, old.clone())).is_some() {
-                Expiries::<T>::insert((side, opened, netuid, new.clone()), ());
+            if Self::end_is_scheduled(side, netuid, old, opened_at) {
+                Self::unschedule_end(side, netuid, old, opened_at);
+                Self::schedule_end(side, netuid, new, opened_at);
             }
             Self::deposit_event(Event::PositionRekeyed {
                 old: old.clone(),

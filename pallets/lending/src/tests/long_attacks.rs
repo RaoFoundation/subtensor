@@ -18,7 +18,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Error, Event, HolderPositions, LongParamsStore, TotalPositions,
+    DebtIndexes, Error, Event, HolderPositions, LongParamsStore, TotalPositions,
     math::within_share, params::LongParams,
 };
 
@@ -268,12 +268,14 @@ fn a_long_and_a_short_on_one_subnet_keep_their_own_books_and_caps() {
         assert_eq!(alpha_issuance(netuid), alpha_issued + 2 * Q);
         assert_invariants();
 
-        // Both sides pay interest at the same block, each from its own source: a short
+        // Both sides pay interest, each from its own source: a short
         // from its TAO collateral, a long by a sale of its alpha collateral. The interest
         // of a short buys alpha, which is burned; the interest of a long is burned as TAO.
         let issued = tao_issuance();
         System::reset_events();
-        run_lending_to(1_801);
+        // The hook first runs at the last block of the charge window of the four: all of
+        // them are charged there.
+        jump_lending_to(3_599);
         let events = lending_events();
         let (short_interest, short_alpha_burned) = events
             .iter()
@@ -288,7 +290,7 @@ fn a_long_and_a_short_on_one_subnet_keep_their_own_books_and_caps() {
             });
         let long_interest: u64 = long_charges().iter().map(|charge| charge.1).sum();
         assert_eq!(events.len(), 4);
-        let due = 2 * interest_at(LIFT, 2_000, 1_800);
+        let due = 2 * interest_at(LIFT, 2_000, 3_598);
         assert!(long_interest >= due && long_interest <= due + 4);
         assert!(short_interest > 0 && short_alpha_burned > 0);
         assert_eq!(tao_issuance(), issued - long_interest);
@@ -296,7 +298,7 @@ fn a_long_and_a_short_on_one_subnet_keep_their_own_books_and_caps() {
             alpha_issuance(netuid),
             alpha_issued + 2 * Q - short_alpha_burned
         );
-        assert_eq!(Due::<Test>::iter_key_prefix(3_601).count(), 4);
+        assert_eq!(scheduled_charges(), 4);
         assert_invariants();
 
         // Alice closes both. Each close touches its own position only.

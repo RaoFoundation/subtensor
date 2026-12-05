@@ -16,7 +16,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Error, Event, Expiries, HolderPositions, Positions, TotalPositions,
+    DebtIndexes, Error, Event, HolderPositions, Positions, TotalPositions,
     math::buy_back_with_margin, positions::Fee,
 };
 
@@ -82,16 +82,18 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
 
         // Every record of the position is gone and custody is empty.
         assert!(position(alice(), netuid).is_none());
-        assert!(!Due::<Test>::contains_key(
-            opened.charge_at,
-            (Side::Short, netuid, alice())
-        ));
-        assert!(!Expiries::<Test>::contains_key((
+        assert!(!Lending::charge_is_scheduled(
             Side::Short,
-            opened.opened_at.to_be_bytes(),
             netuid,
-            alice()
-        )));
+            &alice(),
+            opened.charge_by
+        ));
+        assert!(!Lending::end_is_scheduled(
+            Side::Short,
+            netuid,
+            &alice(),
+            opened.opened_at
+        ));
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid), (0, 0, 0));

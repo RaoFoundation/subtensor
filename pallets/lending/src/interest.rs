@@ -22,17 +22,19 @@
 //! `math::accrue_long` says how a long's interest follows from them, and `longs` how the
 //! long pays it from its collateral.
 //!
-//! Charges. Every open position of a live subnet has one entry in `Due`, at its `charge_at`,
-//! keyed by its side. `on_initialize` drains the buckets up to the current block in order, at
-//! most `max_charges_per_block` charges per block, shorts and longs together; `NextDue` is
-//! the first bucket not yet drained, so a backlog carries over. A charge accrues the position
-//! to the current block (`types::Position::accrue_to`), takes `min(due, C)` from the
-//! collateral and burns it.
+//! Charges. Every open position of a live subnet is charged once in every charge window,
+//! at a random block of the window, decided at that block (`schedule`): the windows are
+//! the chain's blocks cut into runs of `charge_interval_blocks`, the same for every
+//! position. No one knows the block of a charge ahead of time. `on_initialize` runs the
+//! charges that fire at the block, at most `max_charges_per_block`, shorts and longs
+//! together; the rest fire first in the next block. A charge accrues the position to the
+//! current block (`types::Position::accrue_to`), so it takes everything owed since the
+//! charge before, whatever the number of blocks between them. It takes `min(due, C)`
+//! from the collateral and burns it.
 //!
-//! The grid. A position is charged at `opened_at + n * charge_interval_blocks`, with the
-//! interval live at the charge. After a charge at `now` the next one is the first grid block
-//! after `now`, so a charge that ran late rejoins the grid instead of drifting, and a change
-//! of the interval applies from each position's next charge.
+//! A position is first charged in the window after the one it was opened in, and after a
+//! charge its next one is in the next window. A change of the interval applies from each
+//! position's next charge.
 //!
 //! An overdue short (`expiry`) accrues at the rate cap. Each of its scheduled charges that
 //! it can pay is followed by the chain's full close of it, tried again. If that close goes
@@ -46,54 +48,48 @@
 //! of `q`, what one buy could not take, or all of it when the pool did not take the buy.
 //! Nothing goes back to the holder at a default. A close never defaults a position.
 //!
-//! A position of a subnet being dissolved has no scheduled charge and no default: its entry
-//! is dropped when it comes due and the dissolution settles the position. That settlement
+//! A position of a subnet being dissolved has no charge and no default: its entry is
+//! dropped when it fires and the dissolution settles the position. That settlement
 //! charges no interest: what accrued since the position's last charge is not paid. The
 //! settlement drops the subnet's index.
 
 use alloc::vec::Vec;
 use frame_support::weights::Weight;
 use frame_system::pallet_prelude::BlockNumberFor;
-use sp_runtime::{
-    SaturatedConversion,
-    traits::{One, Saturating},
-};
+use sp_runtime::{SaturatedConversion, traits::Saturating};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, DebtIndexes, Due, Event, LendingParamsStore, LongLiftTotal, NextDue, Pallet, Positions,
-    SyntheticOutstanding, TotalPositions, WeightInfo,
+    Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, Pallet, Positions,
+    SyntheticOutstanding, WeightInfo,
     longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{DebtSums, RateSums},
     params::LendingParams,
+    schedule::Lane,
     types::{DebtIndex, Side},
 };
 
 /// What one `collect_due` did, for the weight of `on_initialize`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Collected {
-    /// `Due` entries of shorts taken: the charges run, the defaulting ones and the dropped
+    /// Charges of shorts taken: the charges run, the defaulting ones and the dropped
     /// entries of dissolving subnets included.
     pub charges: u32,
-    /// `Due` entries of longs taken, counted the same way.
+    /// Charges of longs taken, counted the same way.
     pub long_charges: u32,
-    /// `Due` buckets read.
-    pub buckets: u32,
+    /// `Schedule` keys the walk read.
+    pub reads: u32,
     /// Charges that ended in a default, of either side.
     pub defaults: u32,
 }
 
 impl Collected {
-    /// `Due` entries taken, of both sides: what the per-block budget counts.
+    /// Charges taken, of both sides: what the per-block budget counts.
     #[must_use]
     pub fn taken(&self) -> u32 {
         self.charges.saturating_add(self.long_charges)
     }
 }
-
-/// `Due` buckets `on_initialize` visits per block. The cursor moves at most this far per
-/// block, so catching up after a backlog costs a bounded number of bucket reads.
-pub const MAX_DUE_BUCKETS_PER_BLOCK: u32 = 64;
 
 impl<T: Config> Pallet<T> {
     /// Adds the blocks since its last step to the debt index of every subnet with open
@@ -244,78 +240,50 @@ impl<T: Config> Pallet<T> {
             .saturating_sub(<T as Config>::WeightInfo::sale_probes(0))
     }
 
-    /// Adds the `Due` entry of a position at `at` and keeps `NextDue` at or before it.
-    pub(crate) fn schedule_charge(
-        side: Side,
-        netuid: NetUid,
-        who: &T::AccountId,
-        at: BlockNumberFor<T>,
-    ) {
-        Due::<T>::insert(at, (side, netuid, who.clone()), ());
-        NextDue::<T>::mutate(|next| {
-            if next.is_none_or(|block| at < block) {
-                *next = Some(at);
-            }
-        });
-    }
-
-    /// Runs the scheduled charges due at or before `now`, oldest bucket first, shorts and
-    /// longs as the buckets hold them. It stops at `max_charges_per_block` entries or
-    /// [`MAX_DUE_BUCKETS_PER_BLOCK`] buckets; `NextDue` keeps the place for the next block. A
-    /// default is part of its charge, so the same budget bounds the defaults of a block.
+    /// Runs the charges that fire at `now`, shorts and longs as the walk finds them, at
+    /// most `max_charges_per_block`. The positions of an arc that the budget did not reach
+    /// fire first in the next block. A default is part of its charge, so the same budget
+    /// bounds the defaults of a block.
     pub(crate) fn collect_due(now: BlockNumberFor<T>) -> Collected {
-        let Some(mut cursor) = NextDue::<T>::get() else {
-            return Collected::default();
+        let fired = Self::fired(
+            Lane::Charge,
+            now,
+            Self::work_budgets().max_charges_per_block,
+        );
+        Self::carry(Lane::Charge, fired.cut);
+        let mut collected = Collected {
+            reads: fired.reads,
+            ..Default::default()
         };
-        if cursor > now {
-            return Collected::default();
+        if fired.entries.is_empty() {
+            return collected;
         }
         let lending = LendingParamsStore::<T>::get();
-        let budget = Self::work_budgets().max_charges_per_block;
-        let mut collected = Collected::default();
-        for _ in 0..MAX_DUE_BUCKETS_PER_BLOCK {
-            if cursor > now {
-                break;
-            }
-            collected.buckets = collected.buckets.saturating_add(1);
-            let room =
-                usize::try_from(budget.saturating_sub(collected.taken())).unwrap_or(usize::MAX);
-            let entries: Vec<_> = Due::<T>::iter_key_prefix(cursor).take(room).collect();
-            for (side, netuid, who) in entries {
-                Due::<T>::remove(cursor, (side, netuid, who.clone()));
-                let defaulted = match side {
-                    Side::Short => {
-                        collected.charges = collected.charges.saturating_add(1);
-                        Self::charge_due(netuid, &who, now, &lending)
-                    }
-                    Side::Long => {
-                        collected.long_charges = collected.long_charges.saturating_add(1);
-                        Self::charge_long_due(netuid, &who, now, &lending)
-                    }
-                    Side::BuyLong => {
-                        collected.long_charges = collected.long_charges.saturating_add(1);
-                        Self::charge_buy_long_due(netuid, &who, now, &lending)
-                    }
-                };
-                if defaulted {
-                    collected.defaults = collected.defaults.saturating_add(1);
+        for entry in fired.entries {
+            Self::take_fired(Lane::Charge, &entry);
+            let (netuid, who) = (entry.netuid, &entry.who);
+            let defaulted = match entry.side {
+                Side::Short => {
+                    collected.charges = collected.charges.saturating_add(1);
+                    Self::charge_due(netuid, who, now, &lending)
                 }
+                Side::Long => {
+                    collected.long_charges = collected.long_charges.saturating_add(1);
+                    Self::charge_long_due(netuid, who, now, &lending)
+                }
+                Side::BuyLong => {
+                    collected.long_charges = collected.long_charges.saturating_add(1);
+                    Self::charge_buy_long_due(netuid, who, now, &lending)
+                }
+            };
+            if defaulted {
+                collected.defaults = collected.defaults.saturating_add(1);
             }
-            if collected.taken() >= budget {
-                // The bucket may hold more: the next block resumes here.
-                break;
-            }
-            cursor = cursor.saturating_add(One::one());
-        }
-        if TotalPositions::<T>::get() == 0 {
-            NextDue::<T>::kill();
-        } else {
-            NextDue::<T>::put(cursor);
         }
         collected
     }
 
-    /// Charges one short whose `Due` entry was just taken, and schedules its next charge or
+    /// Charges one short whose charge was just taken, and schedules its next charge or
     /// defaults it. An overdue short that paid its charge is then closed in full, if the
     /// chain's close of it goes through now. Returns whether it defaulted. Nothing here can
     /// fail.
@@ -339,9 +307,9 @@ impl<T: Config> Pallet<T> {
             Self::default_short(netuid, who, &pos, &custody);
             return true;
         }
-        pos.charge_at = Self::grid_block(pos.opened_at, now, lending.charge_interval_blocks);
+        pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         Positions::<T>::insert(netuid, who, pos);
-        Self::schedule_charge(Side::Short, netuid, who, pos.charge_at);
+        Self::schedule_charge(Side::Short, netuid, who, pos.charge_by);
         if pos.overdue {
             // The short is stored with its charge paid and its next one scheduled. A close
             // that goes through removes both; one that fails leaves them.

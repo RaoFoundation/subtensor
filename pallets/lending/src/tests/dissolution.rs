@@ -24,9 +24,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Event, Expiries, HolderPositions, LendingParamsStore, Positions,
-    ResidualAlpha, ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WeightInfo,
-    dissolution::Dissolved, math::value_floor, types::Position,
+    DebtIndexes, Event, HolderPositions, LendingParamsStore, Positions, ResidualAlpha,
+    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WeightInfo, dissolution::Dissolved,
+    math::value_floor, types::Position,
 };
 
 /// The `ShortSettledOnDissolution` events in `events`, as `(who, price, paid, refund)`.
@@ -172,8 +172,8 @@ fn a_dissolution_settles_each_short_at_the_frozen_moving_price() {
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
         assert!(!has_lending_records(netuid));
-        assert_eq!(Due::<Test>::iter().count(), 0);
-        assert_eq!(Expiries::<Test>::iter().count(), 0);
+        assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
 
         // What the shorts paid went into the pot. The cleanup split the pot, with that in
@@ -352,8 +352,8 @@ fn one_call_settles_150_shorts_into_the_pot_and_leaves_nothing() {
         // Nothing is left for a later block.
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
-        assert_eq!(Due::<Test>::iter().count(), 0);
-        assert_eq!(Expiries::<Test>::iter().count(), 0);
+        assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         assert_invariants();
         // A second call finds nothing, pays nothing and costs the empty settlement.
         System::reset_events();
@@ -810,8 +810,7 @@ fn dissolve_twin(legacy: bool, forget_lending: bool) -> Payout {
                 Positions::<Test>::remove(netuid, who);
                 HolderPositions::<Test>::remove(who);
             }
-            let _ = Due::<Test>::clear(u32::MAX, None);
-            let _ = Expiries::<Test>::clear(u32::MAX, None);
+            let _ = crate::Schedule::<Test>::clear(u32::MAX, None);
             TotalPositions::<Test>::kill();
             SyntheticOutstanding::<Test>::remove(netuid);
             ShortProceedsTotal::<Test>::remove(netuid);

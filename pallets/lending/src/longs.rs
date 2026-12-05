@@ -64,7 +64,7 @@ use sp_runtime::DispatchError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
-    Config, Error, Event, Expiries, HolderPositions, IsLongingEnabled, LendingParamsStore,
+    Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
     math::{RateSums, dump_cover_alpha, interest_at_cap, lifted_alpha, value_floor, within_share},
     params::{LendingParams, LongParams},
@@ -509,9 +509,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Whether a long of either kind opened at `opened_at` has reached its maximum
-    /// duration at `now`.
+    /// duration at `now`: its end window has started.
     pub(crate) fn long_is_due(opened_at: BlockNumberFor<T>, now: BlockNumberFor<T>) -> bool {
-        Self::long_expires_at(opened_at) <= now
+        Self::ends_from(Side::Long, opened_at) <= now
     }
 
     /// Removes every record of a long that ended (a close, a default, an expiry or a
@@ -521,7 +521,7 @@ impl<T: Config> Pallet<T> {
     /// alpha.
     pub(crate) fn retire_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         LongPositions::<T>::remove(netuid, who);
-        Self::drop_position_records(Side::Long, netuid, who, pos.charge_at, pos.opened_at);
+        Self::drop_position_records(Side::Long, netuid, who, pos.charge_by, pos.opened_at);
         // The long no longer uses its hotkey: the hotkey leaves the holder's list of
         // staking hotkeys if no stake and no other open long keep it there.
         pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);
@@ -584,7 +584,7 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Charges one long whose `Due` entry was just taken, and schedules its next charge or
+    /// Charges one long whose charge was just taken, and schedules its next charge or
     /// defaults it: a long with no collateral left after its charge defaults. Returns
     /// whether the long defaulted. Nothing here can fail.
     pub(crate) fn charge_long_due(
@@ -618,15 +618,15 @@ impl<T: Config> Pallet<T> {
         {
             return true;
         }
-        pos.charge_at = Self::grid_block(pos.opened_at, now, lending.charge_interval_blocks);
-        Self::schedule_charge(Side::Long, netuid, who, pos.charge_at);
+        pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
+        Self::schedule_charge(Side::Long, netuid, who, pos.charge_by);
         LongPositions::<T>::insert(netuid, who, pos);
         false
     }
 
-    /// Whether the expiry of a long of `side` was refused: the long has reached its
-    /// maximum duration and has left the expiry index. The expiry queue takes a long out
-    /// of the index when it tries to end it.
+    /// Whether the end of a long of `side` was refused: the long has reached its maximum
+    /// duration and its end is no longer scheduled. The hook takes the end of a long out
+    /// of the schedule when it tries to end it.
     pub(crate) fn expiry_was_refused(
         side: Side,
         netuid: NetUid,
@@ -635,22 +635,17 @@ impl<T: Config> Pallet<T> {
         now: BlockNumberFor<T>,
     ) -> bool {
         Self::long_is_due(pos.opened_at, now)
-            && !Expiries::<T>::contains_key((
-                side,
-                Self::block_key(pos.opened_at),
-                netuid,
-                who.clone(),
-            ))
+            && !Self::end_is_scheduled(side, netuid, who, pos.opened_at)
     }
 
-    /// Ends one expired long: settles its accrued interest from its collateral, then
-    /// defaults it. What the long owes at its expiry is its lifted TAO and no interest. The
-    /// chain does not take the lifted TAO from the holder.
+    /// Ends one long whose end has fired: settles its accrued interest from its collateral,
+    /// then defaults it. What the long owes at its end is its lifted TAO and no interest.
+    /// The chain does not take the lifted TAO from the holder.
     ///
     /// If the collateral that goes back cannot be returned to a stake the holder can use,
-    /// the expiry is refused: nothing of it is kept, and the long stays open, out of the
-    /// expiry index. It keeps paying interest, the chain tries the default again at each
-    /// of its scheduled charges ([`Self::charge_long_due`]), and the holder can close it.
+    /// the end is refused: nothing of it is kept, and the long stays open, with no end
+    /// scheduled. It keeps paying interest, the chain tries the default again at each of
+    /// its charges ([`Self::charge_long_due`]), and the holder can close it.
     pub(crate) fn expire_long(
         netuid: NetUid,
         who: &T::AccountId,
@@ -733,7 +728,7 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(lifted_alpha),
         )?;
 
-        let charge_at = Self::grid_block(now, now, lending.charge_interval_blocks);
+        let charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         let seen = Self::open_debt_index(netuid, now, &lending).rates;
         let pos = LongOf::<T> {
             lifted_tao,
@@ -742,10 +737,10 @@ impl<T: Config> Pallet<T> {
             hotkey: hotkey.clone(),
             opened_at: now,
             accrual: LongAccrual { seen, remainder: 0 },
-            charge_at,
+            charge_by,
         };
         LongPositions::<T>::insert(netuid, who, pos);
-        Self::add_position_records(Side::Long, netuid, who, charge_at, now)?;
+        Self::add_position_records(Side::Long, netuid, who, charge_by, now)?;
         LongLiftTotal::<T>::insert(
             netuid,
             LongLiftTotal::<T>::get(netuid)

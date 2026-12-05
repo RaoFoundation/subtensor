@@ -87,6 +87,12 @@ pub const BLOCK_AUTHOR: u64 = 12_345;
 parameter_types! {
     /// Whether the mock reports a block author. Off, swap fees are burned.
     pub static AuthorKnown: bool = true;
+    /// Whether the tests give each block the hash of an ordinary chain: a fixed
+    /// pseudo-random hash of the block number. Off, the hash of each parent block is
+    /// the one that makes every position fire at the blocks the tests name (`setup`).
+    pub static OrdinaryHashes: bool = false;
+    /// Mixed into the hashes of an ordinary chain: another value is another chain.
+    pub static HashSalt: u64 = 0;
 }
 
 pub struct MockAuthorshipProvider;

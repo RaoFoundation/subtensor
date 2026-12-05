@@ -22,8 +22,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Error, Event, Expiries, HolderPositions, LendingParamsStore, NextDue,
-    ShortParamsStore, TotalPositions,
+    DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, ShortParamsStore,
+    TotalPositions,
     math::{ALPHA_SUPPLY_CAP, DebtSums, short_cover, value_floor, within_share},
     params::{LendingParams, ShortParams},
     types::DebtIndex,
@@ -71,19 +71,21 @@ fn an_open_mints_sells_locks_and_records() {
             Some(DebtIndex::starting_at(7))
         );
         assert_eq!((pos.accrual.due, pos.accrual.remainder), (0, 0));
-        // The first interest charge is one interval after the open.
-        assert_eq!(pos.charge_at, 7 + 1_800);
-        assert!(Due::<Test>::contains_key(
-            pos.charge_at,
-            (Side::Short, netuid, alice())
-        ));
-        assert_eq!(NextDue::<Test>::get(), Some(pos.charge_at));
-        assert!(Expiries::<Test>::contains_key((
+        // The first interest charge is in the charge window after the one of the open:
+        // the blocks 1,800 to 3,599.
+        assert_eq!(pos.charge_by, 3_599);
+        assert!(Lending::charge_is_scheduled(
             Side::Short,
-            7u64.to_be_bytes(),
             netuid,
-            alice()
-        )));
+            &alice(),
+            pos.charge_by
+        ));
+        assert!(Lending::end_is_scheduled(
+            Side::Short,
+            netuid,
+            &alice(),
+            7u64
+        ));
         assert_eq!(
             HolderPositions::<Test>::get(alice()).to_vec(),
             vec![(Side::Short, netuid)]

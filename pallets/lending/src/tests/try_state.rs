@@ -15,9 +15,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Expiries, HolderPositions, LendingParamsStore, LongCollateralTotal,
-    LongLiftTotal, LongParamsStore, LongPositions, NextDue, Positions, ShortParamsStore,
-    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    DebtIndexes, HolderPositions, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
+    LongParamsStore, LongPositions, Positions, ShortParamsStore, ShortProceedsTotal,
+    SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
     math::{ACCRUAL_DEN, RATE_DEN},
     params::{LendingParams, ShortParams, WorkBudgets},
     types::DebtIndex,
@@ -134,7 +134,7 @@ fn invariant_8_no_collateral_with_interest_due() {
     assert_eq!(
         broken(|netuid| {
             let pos = position(alice(), netuid).unwrap();
-            Expiries::<Test>::remove((Side::Short, pos.opened_at.to_be_bytes(), netuid, alice()));
+            Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
             Positions::<Test>::mutate(netuid, alice(), |pos| {
                 let pos = pos.as_mut().unwrap();
                 pos.overdue = true;
@@ -207,53 +207,90 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
     fails_with(
         |netuid| {
             let pos = position(alice(), netuid).unwrap();
-            Due::<Test>::remove(pos.charge_at, (Side::Short, netuid, alice()));
+            Lending::unschedule_charge(Side::Short, netuid, &alice(), pos.charge_by);
         },
         "position without a scheduled charge",
     );
     fails_with(
         |netuid| {
             let pos = position(alice(), netuid).unwrap();
-            Expiries::<Test>::remove((Side::Short, pos.opened_at.to_be_bytes(), netuid, alice()));
+            Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
         },
-        "10: position missing from the expiry index",
+        "10: position with no scheduled end",
     );
-    // An overdue short is out of the expiry index: the walk took its entry.
+    // An overdue short has no scheduled end: the hook took it.
     fails_with(
         |netuid| {
             Positions::<Test>::mutate(netuid, alice(), |pos| {
                 pos.as_mut().unwrap().overdue = true;
             });
         },
-        "10: an overdue short is in the expiry index",
+        "10: an overdue short has a scheduled end",
     );
     assert_eq!(
         broken(|netuid| {
             let pos = position(alice(), netuid).unwrap();
-            Expiries::<Test>::remove((Side::Short, pos.opened_at.to_be_bytes(), netuid, alice()));
+            Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
             Positions::<Test>::mutate(netuid, alice(), |pos| {
                 pos.as_mut().unwrap().overdue = true;
             });
         }),
         Ok(())
     );
+    // An entry of the schedule is of an open position, in the window of that position
+    // and at the place of its ticket for that window.
+    let entry = |lane: Lane, window: u64, place: u64, who: U256| {
+        move |netuid: NetUid| {
+            crate::Schedule::<Test>::insert(
+                (
+                    lane,
+                    window.to_be_bytes(),
+                    place.to_be_bytes(),
+                    (Side::Short, netuid, who),
+                ),
+                (),
+            );
+        }
+    };
     fails_with(
-        |netuid| Due::<Test>::insert(9_999, (Side::Short, netuid, carol()), ()),
-        "Due entry without a position",
+        entry(Lane::Charge, 9_999, 0, carol()),
+        "10: schedule entry without a position",
     );
     fails_with(
-        |netuid| Due::<Test>::insert(9_999, (Side::Short, netuid, alice()), ()),
-        "Due entry is not at the position's charge block",
-    );
-    fails_with(|_| NextDue::<Test>::put(5_000), "Due entry before NextDue");
-    fails_with(|_| NextDue::<Test>::kill(), "Due entry before NextDue");
-    fails_with(
-        |netuid| Expiries::<Test>::insert((Side::Short, 7u64.to_be_bytes(), netuid, carol()), ()),
-        "10: expiry entry without a position",
+        entry(Lane::Charge, 9_999, 0, alice()),
+        "10: schedule entry is not in the window of its position",
     );
     fails_with(
-        |netuid| Expiries::<Test>::insert((Side::Short, 7u64.to_be_bytes(), netuid, alice()), ()),
-        "10: expiry entry is not at the position's opening block",
+        entry(Lane::ShortEnd, 7, 0, carol()),
+        "10: schedule entry without a position",
+    );
+    fails_with(
+        entry(Lane::ShortEnd, 7, 0, alice()),
+        "10: schedule entry is not in the window of its position",
+    );
+    fails_with(
+        entry(Lane::LongEnd, 0, 0, alice()),
+        "10: schedule entry in the lane of another side",
+    );
+    // The short of Alice was opened in the first set: an entry of that set at another
+    // place than her ticket is not hers.
+    fails_with(
+        entry(Lane::ShortEnd, 0, 0, alice()),
+        "10: schedule entry is not at the place of its ticket",
+    );
+    // A carried arc holds at least one place.
+    fails_with(
+        |_| {
+            crate::Carried::<Test>::insert(
+                Lane::Charge,
+                crate::schedule::CarriedArc {
+                    window: 9_999u64.to_be_bytes(),
+                    from: 0,
+                    places: 0,
+                },
+            );
+        },
+        "carried arc with no place",
     );
 }
 
@@ -503,28 +540,46 @@ fn long_invariant_9_the_schedule_and_the_expiry_index_by_side() {
     long_fails_with(
         |netuid| {
             let pos = long(alice(), netuid).unwrap();
-            Due::<Test>::remove(pos.charge_at, (Side::Long, netuid, alice()));
+            Lending::unschedule_charge(Side::Long, netuid, &alice(), pos.charge_by);
         },
         "position without a scheduled charge",
     );
     long_fails_with(
         |netuid| {
             let pos = long(alice(), netuid).unwrap();
-            Expiries::<Test>::remove((Side::Long, pos.opened_at.to_be_bytes(), netuid, alice()));
+            Lending::unschedule_end(Side::Long, netuid, &alice(), pos.opened_at);
         },
-        "10: position missing from the expiry index",
+        "10: position with no scheduled end",
     );
     // An entry of the other side does not stand in for it: Carol holds a short, not a
     // long, and Alice a long, not a short.
     long_fails_with(
-        |netuid| Due::<Test>::insert(9_999, (Side::Long, netuid, carol()), ()),
-        "Due entry without a position",
+        |netuid| {
+            crate::Schedule::<Test>::insert(
+                (
+                    Lane::Charge,
+                    9_999u64.to_be_bytes(),
+                    0u64.to_be_bytes(),
+                    (Side::Long, netuid, carol()),
+                ),
+                (),
+            );
+        },
+        "10: schedule entry without a position",
     );
     long_fails_with(
         |netuid| {
-            Expiries::<Test>::insert((Side::Short, 1u64.to_be_bytes(), netuid, alice()), ());
+            crate::Schedule::<Test>::insert(
+                (
+                    Lane::ShortEnd,
+                    0u64.to_be_bytes(),
+                    0u64.to_be_bytes(),
+                    (Side::Short, netuid, alice()),
+                ),
+                (),
+            );
         },
-        "10: expiry entry without a position",
+        "10: schedule entry without a position",
     );
     long_fails_with(
         |netuid| {

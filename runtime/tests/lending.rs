@@ -22,7 +22,6 @@ use pallet_lending::{
     IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore, ShortParamsStore,
     WorkBudgetsStore,
     dissolution::Dissolved,
-    interest::MAX_DUE_BUCKETS_PER_BLOCK,
     params::{LendingParams, LongParams, ShortParams, WorkBudgets},
     weights::{SubstrateWeight, WeightInfo},
 };
@@ -453,13 +452,17 @@ fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
         assert_eq!(market.pool_tao, POOL_TAO - LIFT);
         assert_eq!(Api::longs_of(alice()).len(), 1);
 
-        // The first scheduled charge sells collateral into the pool, with no swap fee, and
-        // burns the TAO the sale paid.
+        // The first charge sells collateral into the pool, with no swap fee, and burns the
+        // TAO the sale paid. It is at a random block of the charge window after the one
+        // of the open, and at the last block of that window whatever the block hashes.
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
+        let charge_by = Lending::next_charge_by(1, interval);
+        assert_eq!(view.position.charge_by, charge_by);
+        let blocks = charge_by - 1;
         let tao_issued = pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
         let pool_alpha = SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
-        System::set_block_number(1 + interval);
-        <Lending as Hooks<u32>>::on_initialize(1 + interval);
+        System::set_block_number(charge_by);
+        <Lending as Hooks<u32>>::on_initialize(charge_by);
         let left = Api::long_position(alice(), netuid)
             .unwrap()
             .position
@@ -472,8 +475,8 @@ fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
             pool_alpha + sold
         );
         let burned = tao_issued - pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
-        // 100 TAO at 20% a year for 1,800 blocks.
-        let due = (u128::from(LIFT) * 2_000 * u128::from(interval) / (10_000 * 2_628_000)) as u64;
+        // 100 TAO at 20% a year for the blocks since the open.
+        let due = (u128::from(LIFT) * 2_000 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
         assert!(burned >= due && burned <= due + 2);
         assert_eq!(alpha_issuance(netuid), issued);
 
@@ -527,21 +530,26 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         assert_eq!(market.short_proceeds_total, view.position.proceeds);
         assert_eq!(Api::positions_of(alice()).len(), 1);
 
-        // The first scheduled charge takes interest from the collateral. The interest buys
-        // alpha from the pool, with no swap fee, and that alpha is burned: no TAO is burned
-        // and the short still owes all of `q`.
+        // The first charge takes interest from the collateral. The interest buys alpha
+        // from the pool, with no swap fee, and that alpha is burned: no TAO is burned and
+        // the short still owes all of `q`. The charge is at a random block of the charge
+        // window after the one of the open, and at the last block of that window whatever
+        // the block hashes.
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
+        let charge_by = Lending::next_charge_by(1, interval);
+        assert_eq!(view.position.charge_by, charge_by);
+        let blocks = charge_by - 1;
         let tao_issued = pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
         let pool_tao = SubnetTAO::<Runtime>::get(netuid).to_u64();
         let pool_alpha = SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
-        System::set_block_number(1 + interval);
-        <Lending as Hooks<u32>>::on_initialize(1 + interval);
+        System::set_block_number(charge_by);
+        <Lending as Hooks<u32>>::on_initialize(charge_by);
         let after = Api::position(alice(), netuid).unwrap().position;
         let charged = COLLATERAL - after.collateral;
-        // 20% a year for 1,800 blocks on the alpha owed, at a price a little under the
-        // 0.1 TAO of the pool before the open sold into it.
+        // 20% a year for the blocks since the open on the alpha owed, at a price a little
+        // under the 0.1 TAO of the pool before the open sold into it.
         let at_open_price =
-            (u128::from(Q) / 10 * 2_000 * u128::from(interval) / (10_000 * 2_628_000)) as u64;
+            (u128::from(Q) / 10 * 2_000 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
         assert!(charged > at_open_price * 95 / 100 && charged < at_open_price);
         assert_eq!(after.q, Q);
         assert_eq!(
@@ -793,18 +801,19 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
         Lending::short_charges_weight,
         Lending::long_charges_weight,
     );
-    // The one expiry queue reads the due entries of each side, up to the budget, before it
-    // puts them in order: at most a budget of entries that it reads and leaves.
-    let left_in_queue = Lending::left_in_queue_weight;
+    // The walks of the schedule read the keys of the positions that fire and a few more
+    // to find them: at most this many with the budgets at their hard maxima.
+    let walks = |charges: u32, expiries: u32| {
+        Lending::schedule_reads_weight(Lending::max_schedule_reads_with(charges, expiries))
+    };
     // The record of the pool of every subnet at the start of the block.
     let block_start = Lending::block_start_weight(u32::from(subnets));
     let worst_on_initialize = Weights::on_initialize_idle()
         + block_start
         + Weights::step_debt_indexes(u32::from(subnets))
         + worst_expiries
-        + left_in_queue(expiries)
         + worst_charges
-        + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);
+        + walks(charges, expiries);
     println!(
         "on_initialize at the hard maxima: {worst_on_initialize:?} (expiries \
          {worst_expiries:?}, charges {worst_charges:?}, block-start pools {block_start:?})"
@@ -818,13 +827,12 @@ fn the_hard_maxima_keep_the_hooks_within_the_block() {
             Lending::short_expiries_weight,
             Lending::long_expiries_weight,
         )
-        + left_in_queue(launch.max_expiries_per_block)
         + worst_split(
             launch.max_charges_per_block,
             Lending::short_charges_weight,
             Lending::long_charges_weight,
         )
-        + Weights::collect_due_buckets(MAX_DUE_BUCKETS_PER_BLOCK);
+        + walks(launch.max_charges_per_block, launch.max_expiries_per_block);
     println!("on_initialize at the launch budgets: {launch_on_initialize:?}");
     assert!(launch_on_initialize.ref_time() <= worst_on_initialize.ref_time());
     assert!(

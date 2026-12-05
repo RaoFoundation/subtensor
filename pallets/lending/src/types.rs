@@ -64,7 +64,7 @@ pub struct Accrual {
 
 /// A short position. Its custody account is derived from its holder, its subnet and
 /// `opened_at` (`Pallet::custody_of`) and holds exactly `collateral + proceeds`.
-#[freeze_struct("bec464b3b329eb70")]
+#[freeze_struct("68029b49d7cc4a10")]
 #[derive(
     Clone,
     Copy,
@@ -84,12 +84,13 @@ pub struct Position<BlockNumber> {
     pub proceeds: u64,
     /// `C`: the collateral locked in custody, in rao TAO.
     pub collateral: u64,
-    /// Block the position was opened. It fixes the charge grid and the expiry.
+    /// Block the position was opened. It fixes the window of its end.
     pub opened_at: BlockNumber,
     /// Interest accrual.
     pub accrual: Accrual,
-    /// Block of the position's one scheduled interest charge (its `Due` entry).
-    pub charge_at: BlockNumber,
+    /// The last block of the charge window of the position's next interest charge: the
+    /// charge is at a random block of that window (`schedule`).
+    pub charge_by: BlockNumber,
     /// Whether the short reached its maximum duration and the chain could not close it in
     /// full. An overdue short accrues at the rate cap, and the chain tries the full close
     /// again after each of its scheduled charges. It stays overdue until it ends.
@@ -97,7 +98,7 @@ pub struct Position<BlockNumber> {
 }
 
 impl<BlockNumber: Copy> Position<BlockNumber> {
-    /// A position opened at `now` with its first charge at `charge_at`, on a subnet whose
+    /// A position opened at `now` with its first charge by `charge_by`, on a subnet whose
     /// debt sums are `seen`: interest accrues from the next block.
     #[must_use]
     pub fn open(
@@ -105,7 +106,7 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         proceeds: u64,
         collateral: u64,
         now: BlockNumber,
-        charge_at: BlockNumber,
+        charge_by: BlockNumber,
         seen: DebtSums,
     ) -> Self {
         Self {
@@ -118,7 +119,7 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
                 remainder: 0,
                 due: 0,
             },
-            charge_at,
+            charge_by,
             overdue: false,
         }
     }
@@ -205,7 +206,7 @@ pub struct LongAccrual {
 /// A long position. Its collateral and its lifted alpha are alpha on no stake and in no
 /// reserve: they are these books, counted in the subnet's alpha outside the pool. A long
 /// locks no TAO.
-#[freeze_struct("902875aa9f46472a")]
+#[freeze_struct("8bbe3cd0bc4fb91a")]
 #[derive(
     Clone, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo,
 )]
@@ -220,12 +221,13 @@ pub struct LongPosition<AccountId, BlockNumber> {
     /// The hotkey the collateral was staked on. Collateral that goes back to the holder
     /// goes back to their stake on this hotkey.
     pub hotkey: AccountId,
-    /// Block the position was opened. It fixes the charge grid and the expiry.
+    /// Block the position was opened. It fixes the window of its end.
     pub opened_at: BlockNumber,
     /// Interest accrual.
     pub accrual: LongAccrual,
-    /// Block of the position's one scheduled interest charge (its `Due` entry).
-    pub charge_at: BlockNumber,
+    /// The last block of the charge window of the position's next interest charge: the
+    /// charge is at a random block of that window (`schedule`).
+    pub charge_by: BlockNumber,
 }
 
 impl<AccountId, BlockNumber: Copy> LongPosition<AccountId, BlockNumber> {

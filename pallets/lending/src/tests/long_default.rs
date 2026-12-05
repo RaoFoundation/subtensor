@@ -17,8 +17,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Due, Event, Expiries, HolderPositions, LongParamsStore, ShortParamsStore,
-    TotalPositions,
+    DebtIndexes, Event, HolderPositions, LongParamsStore, ShortParamsStore, TotalPositions,
     params::{LongParams, ShortParams, WorkBudgets},
 };
 
@@ -62,8 +61,8 @@ fn snapshot(who: U256, netuid: NetUid) -> Snapshot {
 
 fn assert_no_long_left(who: U256, netuid: NetUid) {
     assert!(long(who, netuid).is_none());
-    assert_eq!(Due::<Test>::iter().count(), 0);
-    assert_eq!(Expiries::<Test>::iter().count(), 0);
+    assert_eq!(scheduled_charges(), 0);
+    assert_eq!(scheduled_ends(), 0);
     assert!(HolderPositions::<Test>::get(who).is_empty());
     assert_eq!(TotalPositions::<Test>::get(), 0);
     assert_eq!(lift_total(netuid), 0);
@@ -92,7 +91,7 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
         set_long_params(|params| params.max_long_duration_blocks = 7_200);
         open_standard_long(alice(), netuid);
         let opened = long(alice(), netuid).unwrap();
-        assert_eq!(Lending::long_expires_at(opened.opened_at), 7_201);
+        assert_eq!(Lending::ends_from(Side::Long, opened.opened_at), 7_201);
         // Three charges are paid on the way; the fourth falls on the expiry block.
         run_lending_to(7_200);
         let pos = long(alice(), netuid).unwrap();
@@ -296,7 +295,7 @@ fn an_expiry_on_a_pool_that_cannot_be_sold_into_puts_all_the_alpha_into_the_pool
 }
 
 #[test]
-fn longs_expire_by_their_own_duration_and_share_the_budget_with_shorts() {
+fn longs_end_by_their_own_duration_and_share_the_budget_with_shorts() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
@@ -339,50 +338,44 @@ fn longs_expire_by_their_own_duration_and_share_the_budget_with_shorts() {
                 .filter(|who| position(**who, netuid).is_some())
                 .count()
         };
-        // The longs are due after a day; the shorts, opened in the same block, are not.
-        run_lending_to(7_200);
-        assert_eq!((longs(), shorts()), (3, 2));
-        run_lending_to(7_201);
-        // Two expiries a block: the third long waits one block (invariant 9: the backlog is
-        // bounded by the budget).
+        // The end window of the longs is the day after their one day: it ends at block
+        // 14,399. The window of the shorts, opened in the same block, starts later.
+        assert_eq!(Lending::ends_from(Side::Long, 1), 7_201);
+        assert_eq!(Lending::ends_by(Side::Long, 1), 14_399);
+        assert_eq!(Lending::ends_from(Side::Short, 1), 14_401);
+        // The hook first runs at the last block of the window of the longs: all three
+        // fire there. Two ends a block: the third long waits one block (invariant 9: the
+        // backlog is bounded by the budget).
+        jump_lending_to(14_399);
         assert_eq!((longs(), shorts()), (1, 2));
-        run_lending_to(7_202);
+        jump_lending_to(14_400);
         assert_eq!((longs(), shorts()), (0, 2));
         assert_invariants();
 
-        // New longs, opened at block 7,202, and a short duration of one block more: the
-        // shorts and, after a cut of the long duration, the longs are all due at block
-        // 14,402. Both sides draw on the one budget, as one queue: the shorts were opened
-        // first, at block 1, so they go first.
-        set_long_params(|params| params.max_long_duration_blocks = 50_400);
-        assert_ok!(Lending::set_short_params(
-            RuntimeOrigin::root(),
-            ShortParams {
-                max_short_duration_blocks: 14_401,
-                ..ShortParamsStore::<Test>::get()
-            }
-        ));
+        // New longs, opened at block 14,400. Their window ends at block 28,799, and the
+        // window of the shorts has ended by then. Both sides draw on the one budget, as
+        // one queue: the shorts were opened first, at block 1, so they go first.
         for who in [alice(), bob(), carol()] {
             open_standard_long(who, netuid);
         }
-        run_lending_to(14_401);
-        assert_eq!((longs(), shorts()), (3, 2));
-        set_long_params(|params| params.max_long_duration_blocks = 7_200);
-        run_lending_to(14_402);
+        assert_eq!(Lending::ends_by(Side::Short, 1), 21_599);
+        assert_eq!(Lending::ends_by(Side::Long, 14_400), 28_799);
+        jump_lending_to(28_799);
         assert_eq!((longs(), shorts()), (3, 0));
-        run_lending_to(14_403);
+        jump_lending_to(28_800);
         assert_eq!((longs(), shorts()), (1, 0));
-        run_lending_to(14_404);
+        jump_lending_to(28_801);
         assert_eq!((longs(), shorts()), (0, 0));
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
 }
 
-// Decision of 2026-12-03: the expiries are one queue across shorts and longs, oldest
-// opening block first. Neither side goes first.
+// Decision of 2026-12-03, as it stands with the end windows of 2026-12-05: the ends of a
+// block are one queue across shorts and longs, the oldest set of opening blocks first, and
+// of one set the shorts first. Neither side goes first.
 #[test]
-fn expiries_are_one_queue_across_shorts_and_longs_oldest_first() {
+fn ends_are_one_queue_across_shorts_and_longs_oldest_set_first() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
@@ -394,14 +387,15 @@ fn expiries_are_one_queue_across_shorts_and_longs_oldest_first() {
                 ..Lending::work_budgets()
             }
         ));
-        // Longs and shorts opened in turn, one a block: a long first.
+        // Longs and shorts opened in turn, each in a set of its own: a long first. The
+        // last two are in one set, the long opened before the short.
         let opens = [
             (10u64, Side::Long, alice()),
-            (11, Side::Short, alice()),
-            (12, Side::Long, bob()),
-            (13, Side::Short, bob()),
-            (14, Side::Short, carol()),
-            (15, Side::Long, carol()),
+            (700, Side::Short, alice()),
+            (1_300, Side::Long, bob()),
+            (1_900, Side::Short, bob()),
+            (2_500, Side::Long, carol()),
+            (2_501, Side::Short, carol()),
         ];
         for (block, side, who) in opens {
             System::set_block_number(block);
@@ -420,9 +414,9 @@ fn expiries_are_one_queue_across_shorts_and_longs_oldest_first() {
                 }
             }
         }
-        // A day later all six are due at once, after a cut of both durations. The queue
-        // the hook takes them from is in the order of the opens.
-        System::set_block_number(8_000);
+        // After a cut of both durations to one day, the window of every one of the six
+        // has ended by block 20,000.
+        System::set_block_number(19_999);
         set_long_params(|params| params.max_long_duration_blocks = 7_200);
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
@@ -431,27 +425,12 @@ fn expiries_are_one_queue_across_shorts_and_longs_oldest_first() {
                 ..ShortParamsStore::<Test>::get()
             }
         ));
-        let (due, left) = Lending::due_expiries(8_000, 16);
-        let queue: Vec<(u64, Side, U256)> = due
-            .into_iter()
-            .map(|(opened, side, _, who)| (u64::from_be_bytes(opened), side, who))
-            .collect();
-        assert_eq!(queue, opens.to_vec());
-        assert_eq!(left, 0);
-        // A budget below the queue takes its oldest entries. It read three due entries of
-        // each side to find them, and left the other three for later blocks.
-        let (due, left) = Lending::due_expiries(8_000, 3);
-        assert_eq!(
-            due.into_iter()
-                .map(|(opened, _, _, _)| u64::from_be_bytes(opened))
-                .collect::<Vec<_>>(),
-            vec![10, 11, 12]
-        );
-        assert_eq!(left, 3);
-        // One expiry a block: the positions end in the order they were opened, the long
-        // of block 10 before the short of block 11.
+        assert_eq!(Lending::ends_by(Side::Short, 2_501), 16_799);
+        // One end a block: the positions end in the order of their sets, the long of
+        // block 10 before the short of block 700. Of the one set of two, the short ends
+        // before the long.
         let mut ended = Vec::new();
-        for block in 8_001..=8_006u64 {
+        for block in 20_000..=20_005u64 {
             System::reset_events();
             jump_lending_to(block);
             for event in lending_events() {
@@ -461,14 +440,18 @@ fn expiries_are_one_queue_across_shorts_and_longs_oldest_first() {
                     _ => {}
                 }
             }
-            assert_eq!(ended.len() as u64, block - 8_000);
+            assert_eq!(ended.len() as u64, block - 19_999);
         }
         assert_eq!(
             ended,
-            opens
-                .iter()
-                .map(|(_, side, who)| (*side, *who))
-                .collect::<Vec<_>>()
+            vec![
+                (Side::Long, alice()),
+                (Side::Short, alice()),
+                (Side::Long, bob()),
+                (Side::Short, bob()),
+                (Side::Short, carol()),
+                (Side::Long, carol()),
+            ]
         );
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
@@ -494,7 +477,7 @@ fn a_side_that_is_not_due_does_not_hold_up_the_other() {
             }
         ));
         run_lending_to(7_249);
-        assert!(Lending::due_expiries(7_249, 16).0.is_empty());
+        assert!(position(bob(), netuid).is_some());
         run_lending_to(7_250);
         // The short is gone. The long, which is older, is not due and is still open.
         assert!(position(bob(), netuid).is_none());
@@ -511,7 +494,7 @@ fn raising_the_duration_extends_open_longs() {
         open_standard_long(alice(), netuid);
         run_lending_to(7_000);
         set_long_params(|params| params.max_long_duration_blocks = 10_000);
-        assert_eq!(Lending::long_expires_at(1), 10_001);
+        assert_eq!(Lending::ends_from(Side::Long, 1), 10_001);
         run_lending_to(10_000);
         assert!(long(alice(), netuid).is_some());
         run_lending_to(10_001);
@@ -550,8 +533,8 @@ fn a_long_of_a_dissolving_subnet_is_not_charged_and_does_not_expire() {
         );
         assert!(long(bob(), other).is_none());
         assert_eq!(long(alice(), netuid), Some(opened));
-        assert_eq!(Due::<Test>::iter().count(), 0);
-        assert_eq!(Expiries::<Test>::iter().count(), 0);
+        assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         assert_invariants();
     });
 }

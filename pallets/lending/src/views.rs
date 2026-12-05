@@ -94,7 +94,7 @@ pub struct MarketView {
 }
 
 /// One open short with what its holder needs to read it.
-#[freeze_struct("703a8b43fdd446a5")]
+#[freeze_struct("54d2e0486466380b")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct PositionView<AccountId, BlockNumber> {
     /// The subnet.
@@ -107,12 +107,15 @@ pub struct PositionView<AccountId, BlockNumber> {
     pub notional: u64,
     /// Its yearly rate at the spot price now, in bps.
     pub rate_bps: u32,
-    /// The block at which it expires under the duration in force now.
-    pub expires_at: BlockNumber,
+    /// The first block of its end window under the duration in force now: the chain
+    /// closes it at a random block from this one on.
+    pub ends_from: BlockNumber,
+    /// The last block of its end window: the chain has closed it by this block.
+    pub ends_by: BlockNumber,
 }
 
 /// One open long with what its holder needs to read it.
-#[freeze_struct("2a612e498dc4f0b8")]
+#[freeze_struct("4937ac85f7645590")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct LongPositionView<AccountId, BlockNumber> {
     /// The subnet.
@@ -123,8 +126,11 @@ pub struct LongPositionView<AccountId, BlockNumber> {
     pub sale_value: u64,
     /// Its yearly rate now, in bps.
     pub rate_bps: u32,
-    /// The block at which it expires under the duration in force now.
-    pub expires_at: BlockNumber,
+    /// The first block of its end window under the duration in force now: the chain
+    /// defaults it at a random block from this one on.
+    pub ends_from: BlockNumber,
+    /// The last block of its end window: the chain has defaulted it by this block.
+    pub ends_by: BlockNumber,
 }
 
 /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now.
@@ -305,7 +311,8 @@ impl<T: Config> Pallet<T> {
                 Self::base_rate_bps(netuid, &lending),
                 lending.rate_cap_bps,
             ),
-            expires_at: Self::expires_at(position.opened_at),
+            ends_from: Self::ends_from(Side::Short, position.opened_at),
+            ends_by: Self::ends_by(Side::Short, position.opened_at),
         })
     }
 
@@ -371,7 +378,8 @@ impl<T: Config> Pallet<T> {
                 Self::base_rate_bps(netuid, &lending),
                 lending.rate_cap_bps,
             ),
-            expires_at: Self::long_expires_at(position.opened_at),
+            ends_from: Self::ends_from(Side::Long, position.opened_at),
+            ends_by: Self::ends_by(Side::Long, position.opened_at),
             position,
         }
     }

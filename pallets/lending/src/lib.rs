@@ -25,8 +25,14 @@
 //!
 //! A position is opened and then ends: there is no top-up and no withdrawal on either side.
 //! Shorts, longs and buying longs each have their own switch, off until root turns it on.
-//! A short has its own cover, cap and duration; the two kinds of long share theirs. The interest parameters, the minimum size, the per-holder limit, the work
-//! budgets and the indexes of charges and expiries are shared.
+//! A short has its own cover, cap and duration; the two kinds of long share theirs. The
+//! interest parameters, the minimum size, the per-holder limit, the work budgets and the
+//! schedule of charges and ends are shared.
+//!
+//! The chain charges the interest of a position once in every charge window, and ends a
+//! position that has reached its maximum duration in the day after it, each at a random
+//! block that the hash of the parent block decides at that block ([`schedule`]). No one
+//! knows the block ahead of time.
 //!
 //! The pallet keeps no price average and no pool of its own. Inside lending the price is the
 //! pool's spot price and the swap's own simulation; a dissolution settles at the subnet's
@@ -38,10 +44,12 @@
 //!   below;
 //! - [`longs`]: `open_long`, `close_long`, the interest of a long and its default;
 //! - [`buy_longs`]: `open_buy_long`, `close_buy_long` and the default of a buying long;
-//! - [`interest`]: the debt index interest accrues on, the due index, the scheduled charge
-//!   and the default of a short;
-//! - [`expiry`]: the expiry index, the chain's full close of a short, the overdue short
-//!   it could not close, and the expiry of a long;
+//! - [`interest`]: the debt index interest accrues on, the charges of a block and the
+//!   default of a short;
+//! - [`expiry`]: the ends of a block, the chain's full close of a short, the overdue short
+//!   it could not close, and the end of a long;
+//! - [`schedule`]: the windows of the charges and of the ends, the coin that decides the
+//!   block a position fires at, and the walk that finds the positions that fire;
 //! - [`dissolution`]: the settlement of a dissolved subnet's positions;
 //! - [`hooks`]: what `pallet_subtensor` calls (`LendingInterface`);
 //! - [`pool`]: the pool of a subnet at the start of a block, which the checks of an open
@@ -68,6 +76,7 @@ pub mod migrations;
 pub mod params;
 pub mod pool;
 pub mod positions;
+pub mod schedule;
 pub mod types;
 pub mod views;
 pub mod weights;
@@ -104,11 +113,11 @@ pub mod pallet {
 
     use crate::{
         WeightInfo,
-        expiry::BlockKey,
         math::Price,
         migrations,
         params::{LendingParams, LongParams, ShortParams, WorkBudgets},
         positions::CloseBy,
+        schedule::{BlockKey, CarriedArc, Lane, TicketKey},
         types::{BlockStartPool, DebtIndex, LongPosition, Position, Side},
     };
 
@@ -284,41 +293,33 @@ pub mod pallet {
     pub type BlockStartPools<T: Config> =
         StorageMap<_, Identity, NetUid, BlockStartPool<BlockNumberFor<T>>, OptionQuery>;
 
-    /// Scheduled interest charges by block. Every open position of a live subnet has exactly
-    /// one entry, at its `charge_at`.
+    /// When the chain acts on a position by itself (`schedule`): the window of its next
+    /// interest charge and the window of its end. Every open position of a live subnet
+    /// has one entry of the charge lane, in the window that ends at its `charge_by`, and
+    /// one entry of the end lane of its side, in the set of its opening block, until the
+    /// chain has tried to end it: an overdue short and a long whose end was refused have
+    /// none, and their charges try again.
+    ///
+    /// The keys are stored as they are, so the map iterates a lane by window and a window
+    /// by ticket: the place of the position on the circle for that window. The hook reads
+    /// the positions that fire at a block with one walk of an arc of each window in play.
     #[pallet::storage]
-    pub type Due<T: Config> = StorageDoubleMap<
-        _,
-        Twox64Concat,
-        BlockNumberFor<T>,
-        Blake2_128Concat,
-        (Side, NetUid, <T as frame_system::Config>::AccountId),
-        (),
-        OptionQuery,
-    >;
-
-    /// Earliest `Due` bucket not yet drained; no `Due` entry is scheduled before it.
-    #[pallet::storage]
-    pub type NextDue<T> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
-
-    /// The expiry index: every open position of a live subnet that has not reached its
-    /// expiry walk, by its side and then ordered by its opening block (the block number in
-    /// big-endian bytes, stored as it is). Every position of one side has the same maximum
-    /// duration, so within a side this is also the order of expiry. The walk takes the due
-    /// entries of both sides as one queue, oldest opening block first. An overdue short
-    /// has no entry: its scheduled charges retry its close.
-    #[pallet::storage]
-    pub type Expiries<T: Config> = StorageNMap<
+    pub type Schedule<T: Config> = StorageNMap<
         _,
         (
-            NMapKey<Identity, Side>,
+            NMapKey<Identity, Lane>,
             NMapKey<Identity, BlockKey>,
-            NMapKey<Identity, NetUid>,
-            NMapKey<Blake2_128Concat, <T as frame_system::Config>::AccountId>,
+            NMapKey<Identity, TicketKey>,
+            NMapKey<Blake2_128Concat, (Side, NetUid, <T as frame_system::Config>::AccountId)>,
         ),
         (),
         OptionQuery,
     >;
+
+    /// The part of an arc of a lane that the per-block budget did not reach: the
+    /// positions on it fire first in the next block.
+    #[pallet::storage]
+    pub type Carried<T> = StorageMap<_, Identity, Lane, CarriedArc, OptionQuery>;
 
     #[pallet::event]
     #[pallet::generate_deposit(pub(crate) fn deposit_event)]
@@ -643,11 +644,11 @@ pub mod pallet {
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         /// Records the pool of every subnet as it is at the start of this block, if any
         /// switch is on (`pool`): the checks of an open in this block read that record.
-        /// Then adds this block to the debt index of every subnet with open positions, takes the
-        /// positions that have expired (a short is closed in full or becomes overdue, a
-        /// long defaults) and runs the interest charges that are due. Expiries and charges
-        /// each run within their per-block budget, which shorts and longs share; the rest
-        /// carries over.
+        /// Then adds this block to the debt index of every subnet with open positions, ends
+        /// the positions whose end fires at this block (a short is closed in full or
+        /// becomes overdue, a long defaults) and runs the interest charges that fire at
+        /// this block (`schedule`). Ends and charges each run within their per-block
+        /// budget, which shorts and longs share; the rest fire first in the next block.
         ///
         /// The weight is the measured idle hook plus the measured parts that ran on top of
         /// it, each side by its own measurement. A part that had nothing to do adds nothing:
@@ -675,12 +676,10 @@ pub mod pallet {
                 .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
                 .saturating_add(part(expired.shorts, Self::short_expiries_weight))
                 .saturating_add(part(expired.longs, Self::long_expiries_weight))
-                .saturating_add(Self::left_in_queue_weight(expired.left))
                 .saturating_add(part(collected.charges, Self::short_charges_weight))
                 .saturating_add(part(collected.long_charges, Self::long_charges_weight))
-                .saturating_add(part(
-                    collected.buckets,
-                    <T as Config>::WeightInfo::collect_due_buckets,
+                .saturating_add(Self::schedule_reads_weight(
+                    expired.reads.saturating_add(collected.reads),
                 ))
         }
 

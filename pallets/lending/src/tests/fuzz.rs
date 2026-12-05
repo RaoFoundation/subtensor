@@ -56,6 +56,9 @@ struct Seen {
 fn run(seed: u64, steps: u32) -> Seen {
     let mut seen = Seen::default();
     new_test_ext().execute_with(|| {
+        // Every other sequence runs on a chain with ordinary block hashes: its charges
+        // and its ends fire at blocks the sequence does not choose.
+        OrdinaryHashes::set(seed % 2 == 1);
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let subnets = [lending_subnet(), another_subnet(1), another_subnet(2)];
         assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));

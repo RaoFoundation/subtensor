@@ -41,11 +41,10 @@ use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
-    BenchmarkHelper, BuyLongPositions, Call, Config, DebtIndexes, Due, Expiries, HolderPositions,
+    BenchmarkHelper, BuyLongPositions, Call, Config, DebtIndexes, HolderPositions,
     IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongLiftTotal,
-    LongParamsStore, LongPositions, NextDue, Pallet, Positions, ShortParamsStore,
+    LongParamsStore, LongPositions, Pallet, Positions, Schedule, ShortParamsStore,
     ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
-    interest::MAX_DUE_BUCKETS_PER_BLOCK,
     longs::{LongOf, MAX_EXPIRY_PROBES},
     math::RAO,
     migrations,
@@ -264,7 +263,8 @@ fn drain_long_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
 /// re-key of a coldkey swap moves.
 fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
     let now = frame_system::Pallet::<T>::block_number();
-    let charge_at = now.saturating_add(1_800u32.into());
+    let charge_by =
+        Pallet::<T>::next_charge_by(now, LendingParamsStore::<T>::get().charge_interval_blocks);
     let seen = Pallet::<T>::open_debt_index(netuid, now, &LendingParamsStore::<T>::get()).rates;
     let pos = LongOf::<T> {
         lifted_tao: LONG_LIFT,
@@ -273,10 +273,10 @@ fn insert_long_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         hotkey: long_hotkey::<T>(),
         opened_at: now,
         accrual: LongAccrual { seen, remainder: 0 },
-        charge_at,
+        charge_by,
     };
     LongPositions::<T>::insert(netuid, who, pos);
-    Pallet::<T>::add_position_records(Side::Long, netuid, who, charge_at, now)
+    Pallet::<T>::add_position_records(Side::Long, netuid, who, charge_by, now)
         .expect("the holder has room");
     LongLiftTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(LONG_LIFT));
 }
@@ -308,32 +308,28 @@ fn sink_short<T: Config>(netuid: NetUid) {
 }
 
 /// Makes the short of `who` on `netuid` overdue, as an expiry the chain could not close
-/// leaves it: flagged, and out of the expiry index.
+/// leaves it: flagged, and with no scheduled end.
 fn make_overdue<T: Config>(netuid: NetUid, who: &T::AccountId) {
     let mut pos = Positions::<T>::get(netuid, who).expect("the short is open");
     pos.overdue = true;
     Positions::<T>::insert(netuid, who, pos);
-    Expiries::<T>::remove((
-        Side::Short,
-        Pallet::<T>::block_key(pos.opened_at),
-        netuid,
-        who.clone(),
-    ));
+    Pallet::<T>::unschedule_end(Side::Short, netuid, who, pos.opened_at);
 }
 
 /// Stores a short of `who` on `netuid` with its custody funded and its index entries, without
 /// a pool: what the re-key of a coldkey swap moves.
 fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
     let now = frame_system::Pallet::<T>::block_number();
-    let charge_at = now.saturating_add(1_800u32.into());
+    let charge_by =
+        Pallet::<T>::next_charge_by(now, LendingParamsStore::<T>::get().charge_interval_blocks);
     let seen = Pallet::<T>::open_debt_index(netuid, now, &LendingParamsStore::<T>::get()).sums;
-    let pos = Position::open(SHORT_Q, 10 * RAO, SHORT_COLLATERAL, now, charge_at, seen);
+    let pos = Position::open(SHORT_Q, 10 * RAO, SHORT_COLLATERAL, now, charge_by, seen);
     fund::<T>(
         &Pallet::<T>::custody_of(who, netuid, now),
         pos.proceeds.saturating_add(pos.collateral),
     );
     Positions::<T>::insert(netuid, who, pos);
-    Pallet::<T>::add_position_records(Side::Short, netuid, who, charge_at, now)
+    Pallet::<T>::add_position_records(Side::Short, netuid, who, charge_by, now)
         .expect("the holder has room");
     SyntheticOutstanding::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.q));
     ShortProceedsTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.proceeds));
@@ -346,10 +342,29 @@ fn set_block<T: Config>(block: BlockNumberFor<T>) {
 /// Moves the chain `blocks` blocks on and steps the debt indexes, as the hook of the new
 /// block has done before any call or any other hook work reads them. Returns the new block.
 fn advance<T: Config>(blocks: u32) -> BlockNumberFor<T> {
-    let now = frame_system::Pallet::<T>::block_number().saturating_add(blocks.into());
+    advance_to::<T>(frame_system::Pallet::<T>::block_number().saturating_add(blocks.into()))
+}
+
+fn advance_to<T: Config>(now: BlockNumberFor<T>) -> BlockNumberFor<T> {
     set_block::<T>(now);
     Pallet::<T>::step_debt_indexes(now);
     now
+}
+
+/// Moves the chain to the last block of the charge window of the positions opened in this
+/// block: the block at which every one of them that is still to be charged fires,
+/// whatever the hash of the block before.
+fn advance_to_charges<T: Config>() -> BlockNumberFor<T> {
+    let opened = frame_system::Pallet::<T>::block_number();
+    let interval = LendingParamsStore::<T>::get().charge_interval_blocks;
+    advance_to::<T>(Pallet::<T>::next_charge_by(opened, interval))
+}
+
+/// Moves the chain to the last block of the end window of the positions of `side` opened
+/// in this block: the block at which every one of them that is still open ends.
+fn advance_to_ends<T: Config>(side: Side) -> BlockNumberFor<T> {
+    let opened = frame_system::Pallet::<T>::block_number();
+    advance_to::<T>(Pallet::<T>::ends_by(side, opened))
 }
 
 #[benchmarks]
@@ -609,7 +624,7 @@ mod benchmarks {
         for (index, who) in (0u32..).zip(&holders) {
             drain_collateral::<T>(subnet_of(index), who);
         }
-        let now = advance::<T>(LendingParamsStore::<T>::get().charge_interval_blocks);
+        let now = advance_to_charges::<T>();
         let collected;
 
         #[block]
@@ -632,7 +647,7 @@ mod benchmarks {
         for (index, who) in (0u32..).zip(&holders) {
             make_overdue::<T>(subnet_of(index), who);
         }
-        let now = advance::<T>(LendingParamsStore::<T>::get().charge_interval_blocks);
+        let now = advance_to_charges::<T>();
         let collected;
 
         #[block]
@@ -650,7 +665,7 @@ mod benchmarks {
     #[benchmark]
     fn charge_due_longs(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
         open_longs_on_own_subnets::<T>(n);
-        let now = advance::<T>(LendingParamsStore::<T>::get().charge_interval_blocks);
+        let now = advance_to_charges::<T>();
         let collected;
 
         #[block]
@@ -671,7 +686,7 @@ mod benchmarks {
         for (index, who) in (0u32..).zip(&holders) {
             drain_long_collateral::<T>(subnet_of(index), who);
         }
-        let now = advance::<T>(LendingParamsStore::<T>::get().charge_interval_blocks);
+        let now = advance_to_charges::<T>();
         let collected;
 
         #[block]
@@ -705,32 +720,12 @@ mod benchmarks {
         assert!(paid > 0);
     }
 
-    /// `b` empty due buckets read while the cursor catches up.
-    #[benchmark]
-    fn collect_due_buckets(b: Linear<1, MAX_DUE_BUCKETS_PER_BLOCK>) {
-        let netuid = NetUid::from(1);
-        setup_market::<T>(netuid);
-        open_shorts::<T>(netuid, 1);
-        let now = frame_system::Pallet::<T>::block_number().saturating_add(b.into());
-        // The cursor is `b` buckets behind and every one of them is empty.
-        NextDue::<T>::put(now.saturating_sub(b.saturating_sub(1).into()));
-        set_block::<T>(now);
-        let collected;
-
-        #[block]
-        {
-            collected = Pallet::<T>::collect_due(now);
-        }
-
-        assert_eq!((collected.charges, collected.buckets), (0, b));
-    }
-
     /// `n` expiries in one block, each a full close: interest burned, all of `q` bought back
     /// and burned, the rest of custody refunded. Each short is on a subnet of its own.
     #[benchmark]
     fn expire_shorts(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
         open_shorts_on_own_subnets::<T>(n);
-        let now = advance::<T>(ShortParamsStore::<T>::get().max_short_duration_blocks);
+        let now = advance_to_ends::<T>(Side::Short);
         let taken;
 
         #[block]
@@ -751,7 +746,7 @@ mod benchmarks {
         for index in 0..n {
             sink_short::<T>(subnet_of(index));
         }
-        let now = advance::<T>(ShortParamsStore::<T>::get().max_short_duration_blocks);
+        let now = advance_to_ends::<T>(Side::Short);
         let taken;
 
         #[block]
@@ -774,7 +769,7 @@ mod benchmarks {
     #[benchmark]
     fn expire_longs(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
         open_longs_on_own_subnets::<T>(n);
-        let now = advance::<T>(LongParamsStore::<T>::get().max_long_duration_blocks);
+        let now = advance_to_ends::<T>(Side::Long);
         let taken;
 
         #[block]
@@ -856,7 +851,7 @@ mod benchmarks {
         assert!(moved.is_ok());
         assert_eq!(HolderPositions::<T>::get(&new).len(), n as usize);
         assert!(HolderPositions::<T>::get(&old).is_empty());
-        assert!(!Due::<T>::iter().any(|(_, (_, _, who), ())| who == old));
+        assert!(!Schedule::<T>::iter_keys().any(|(_, _, _, (_, _, who))| who == old));
     }
 
     /// The re-key of a coldkey swap that moves `n` longs, each with its scheduled charge
@@ -879,7 +874,7 @@ mod benchmarks {
         assert!(moved.is_ok());
         assert_eq!(HolderPositions::<T>::get(&new).len(), n as usize);
         assert!(HolderPositions::<T>::get(&old).is_empty());
-        assert!(!Due::<T>::iter().any(|(_, (_, _, who), ())| who == old));
+        assert!(!Schedule::<T>::iter_keys().any(|(_, _, _, (_, _, who))| who == old));
     }
 
     /// The admission check of a coldkey swap, with both holders' lists full.

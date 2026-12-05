@@ -16,10 +16,7 @@ use sp_runtime::DispatchError;
 use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
-use crate::{
-    DebtIndexes, Due, Error, Event, Expiries, HolderPositions, TotalPositions,
-    views::LongCloseQuote,
-};
+use crate::{DebtIndexes, Error, Event, HolderPositions, TotalPositions, views::LongCloseQuote};
 
 fn close(who: U256, netuid: NetUid) -> frame_support::dispatch::DispatchResult {
     Lending::close_long(RuntimeOrigin::signed(who), netuid)
@@ -100,8 +97,8 @@ fn a_close_settles_the_interest_and_puts_back_exactly_what_was_lifted() {
         assert_eq!(tao_issuance(), tao_issued - proceeds);
         // Every record of the position is gone.
         assert!(long(alice(), netuid).is_none());
-        assert_eq!(Due::<Test>::iter().count(), 0);
-        assert_eq!(Expiries::<Test>::iter().count(), 0);
+        assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(lift_total(netuid), 0);
@@ -335,9 +332,10 @@ fn switching_longing_off_stops_new_opens_and_nothing_else() {
             open_long(dave(), netuid, LIFT, LONG_COLLATERAL),
             Error::<Test>::LongingDisabled
         );
-        // Interest is charged from every open long.
+        // Interest is charged from every open long: here at the last block of their
+        // charge window.
         System::reset_events();
-        run_lending_to(1_801);
+        jump_lending_to(3_599);
         assert_eq!(long_charges().len(), 3);
         // A close works.
         assert_ok!(close(alice(), netuid));
@@ -350,7 +348,8 @@ fn switching_longing_off_stops_new_opens_and_nothing_else() {
             }
         ));
         System::reset_events();
-        run_lending_to(7_201);
+        // The two longs that are left end in the first two blocks of their end window.
+        run_lending_to(7_202);
         assert_eq!(
             lending_events()
                 .iter()
