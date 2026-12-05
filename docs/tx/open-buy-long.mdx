@@ -12,13 +12,18 @@ bought alpha is locked with your alpha. You never receive the TAO. The buy
 pays the normal swap fee.
 
 `--alpha` locks that alpha and borrows the most TAO the cover allows, and
-no more than the lift cap. `--tao` borrows that TAO and locks the least
-alpha `quote_open_buy_long` says the cover needs. Pass one of the two, not
+no more than the lift cap. `--tao` borrows that TAO and locks the alpha
+`quote_open_buy_long` says the cover needs. Pass one of the two, not
 both. The cover counts the alpha you lock and the alpha the chain takes out
 of the pool with the TAO. The bought alpha does not count towards it.
 
-The open fails rather than buying less alpha than the quote less
-`rate_tolerance`.
+`rate_tolerance` says how far the pool may move between the quote and the
+open. The open fails with `SlippageExceeded` rather than buying less alpha
+than the quote less `rate_tolerance`. The command keeps the same cushion
+on the collateral, as a borrow does: with `--tao` it locks
+`ceil(least * (1 + rate_tolerance))`, and with `--alpha` it borrows the
+most TAO that `alpha / (1 + rate_tolerance)` covers. Pass `--collateral`
+with `--tao` to lock your own amount; the command then adds no cushion.
 
 Interest accrues in every block on the borrowed TAO and is charged on a
 fixed interval. The chain pays it by selling a part of the locked alpha,
@@ -45,9 +50,10 @@ decimal strings.
 | --- | --- | --- | --- |
 | `netuid` | integer | yes | Subnet whose alpha the long buys. |
 | `hotkey_ss58` | string | yes | Hotkey whose stake the alpha is taken from and returned to. |
-| `tao` | number | no | TAO to borrow. The chain spends it on alpha and locks that alpha. The command locks the least alpha the cover needs. Pass this or --alpha, not both. |
-| `alpha` | number | no | Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha can, within the lift cap, and buys alpha with it. Pass this or --tao, not both. |
-| `rate_tolerance` | number | no | Most the buy may return below the quote, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of buying less alpha. |
+| `tao` | number | no | TAO to borrow. The chain spends it on alpha and locks that alpha. The command locks the least alpha the cover needs now, plus the cushion of --rate-tolerance. Pass this or --alpha, not both. |
+| `alpha` | number | no | Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha covers with the cushion of --rate-tolerance to spare, within the lift cap, and buys alpha with it. Pass this or --tao, not both. |
+| `rate_tolerance` | number | no | How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of buying more than this below the quote. It is also the cushion on the collateral: with --tao the command locks this much more alpha than the cover needs now, and with --alpha it borrows the most TAO that the alpha covers with this much to spare. |
+| `collateral` | number | no | Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit it and the command locks the least alpha the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. Not with --alpha, which already names the alpha to lock. |
 
 Address parameters (`--hotkey`, `--coldkey`, `--dest`, ...) accept a raw ss58
 address, an address-book or proxy-book name, or a local wallet/hotkey name.

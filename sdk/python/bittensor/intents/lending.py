@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import dataclass, field
+from fractions import Fraction
 from functools import partial
 from typing import Any, ClassVar, Optional
 
@@ -31,12 +32,35 @@ from .staking import DEFAULT_RATE_TOLERANCE, _check_rate_tolerance
 SHORT_NETUID_HELP = "Subnet whose alpha the short borrows and sells."
 LONG_NETUID_HELP = "Subnet whose pool the long borrows TAO from."
 BUY_TOLERANCE_HELP = (
-    "Most the buy may return below the quote, as a fraction (0.05 = 5%). "
-    "The open fails with `SlippageExceeded` instead of buying less alpha."
+    "How far the pool may move between the quote and the open, as a fraction "
+    "(0.05 = 5%). The open fails with `SlippageExceeded` instead of buying more "
+    "than this below the quote. It is also the cushion on the collateral: with "
+    "--tao the command locks this much more alpha than the cover needs now, and "
+    "with --alpha it borrows the most TAO that the alpha covers with this much to "
+    "spare."
 )
 SHORT_TOLERANCE_HELP = (
-    "Most the sale may pay below the quote, as a fraction (0.05 = 5%). "
-    "The open fails with `SlippageExceeded` instead of selling for less."
+    "How far the pool may move between the quote and the open, as a fraction "
+    "(0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for "
+    "more than this below the quote. The command also locks a cushion of "
+    "collateral for it: enough to meet the cover at the worst price this allows."
+)
+SHORT_COLLATERAL_HELP = (
+    "TAO collateral to lock. Omit it and the command locks what the cover needs "
+    "now plus the cushion of --rate-tolerance. With it, the command locks exactly "
+    "this amount and adds no cushion."
+)
+LONG_TOLERANCE_HELP = (
+    "Cushion on the collateral, as a fraction (0.05 = 5%). With --tao the command "
+    "locks this much more alpha than the cover needs now. With --alpha it borrows "
+    "the most TAO that the alpha covers with this much to spare. A move of the pool "
+    "that raises the cover by no more than this does not fail the open."
+)
+LONG_COLLATERAL_HELP = (
+    "Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit "
+    "it and the command locks the least alpha the cover needs now plus the cushion "
+    "of --rate-tolerance. With it, the command locks exactly this amount and adds "
+    "no cushion. Not with --alpha, which already names the alpha to lock."
 )
 CLOSE_TOLERANCE_HELP = (
     "Most the buy-back may cost above the quote, as a fraction (0.05 = 5%). "
@@ -204,6 +228,37 @@ async def least_long_collateral(
     return best
 
 
+def _one_plus(tolerance: float) -> Fraction:
+    """`1 + tolerance` as an exact fraction of the decimal the user typed."""
+    return 1 + Fraction(str(tolerance))
+
+
+def cushioned_short_collateral(cover: int, min_tao_out: int, tolerance: float) -> int:
+    """The TAO collateral, in rao, that still meets the cover of a short at the
+    worst price `tolerance` allows: `ceil(cover * (1 + tolerance)) - min_tao_out`.
+
+    `cover` is the cover the quote reports. The chain asks for
+    `collateral + proceeds >= cover`, with the cover on the price at the start of
+    the block of the open. If that price is up to `tolerance` above the quote,
+    the cover is at most `cover * (1 + tolerance)`. The sale pays at least
+    `min_tao_out`, or the open fails for its price bound. So this collateral
+    meets the cover for every move the price bound lets through.
+    """
+    return max(math.ceil(cover * _one_plus(tolerance)) - min_tao_out, 0)
+
+
+def cushioned_long_collateral(least: int, tolerance: float) -> int:
+    """`ceil(least * (1 + tolerance))`: the alpha to lock, in rao, for a loan whose
+    cover needs `least` now."""
+    return math.ceil(least * _one_plus(tolerance))
+
+
+def collateral_less_cushion(collateral: int, tolerance: float) -> int:
+    """`floor(collateral / (1 + tolerance))`: the alpha, in rao, a loan may need now
+    so that `collateral` still covers it with the cushion to spare."""
+    return math.floor(collateral / _one_plus(tolerance))
+
+
 def show_facts(preview: IntentPreflight, title: str, facts: list[tuple[str, str]]) -> None:
     """Put ``facts`` into a preview: as the review card's stage, and as effect lines
     for the renderings that show no card (a dry run, quiet and JSON sessions)."""
@@ -217,17 +272,25 @@ def show_facts(preview: IntentPreflight, title: str, facts: list[tuple[str, str]
 class OpenShort(Intent):
     """Open a short on a subnet's alpha: name the alpha to sell.
 
-    The chain mints ``alpha`` and sells it into the subnet pool. The command
-    reads ``quote_open_short`` and locks the least TAO collateral that quote
-    says the cover needs, to the rao. It does not ask for a collateral amount.
-    The TAO the sale pays (the proceeds) is locked with that collateral. The
-    short owes the alpha back: ``close_short`` buys it back with the locked TAO
-    and refunds the rest. The short gains when the alpha price falls and loses
-    when it rises.
+    The chain mints ``alpha`` and sells it into the subnet pool. The TAO the
+    sale pays (the proceeds) is locked with your TAO collateral. The short owes
+    the alpha back: ``close_short`` buys it back with the locked TAO and refunds
+    the rest. The short gains when the alpha price falls and loses when it
+    rises.
 
     The collateral and the proceeds together must reach the cover, a multiple
-    of the short's size at the price before the sale (4 times at launch). The
-    collateral is fixed at the open: there is no top-up.
+    of the short's size at the price at the start of the block of the open (4
+    times at launch). The collateral is fixed at the open: there is no top-up.
+
+    The command reads ``quote_open_short`` and fills in the collateral. The
+    pool can move between the quote and the open, so it does not lock the bare
+    minimum of the quote. It locks ``ceil(cover * (1 + rate_tolerance)) -
+    min_tao_out``: enough to meet the cover when the price is up to
+    ``rate_tolerance`` above the quote and the sale pays as little as the price
+    bound allows. A move inside the tolerance does not fail the open. A larger
+    move does: with ``SlippageExceeded`` when the sale pays too little, and
+    with ``CoverageNotMet`` when the price rose too far. Pass ``collateral`` to
+    lock your own amount; the command then adds no cushion.
 
     Interest accrues in every block and is charged on a fixed interval. It is
     taken from the collateral: the chain buys alpha from the pool with it and
@@ -244,8 +307,9 @@ class OpenShort(Intent):
 
     A coldkey holds at most one short on a subnet. The open fails rather than
     selling for less than the quote less ``rate_tolerance``. A plan's
-    ``preview`` holds ``proceeds_tao``, ``min_tao_out``, ``cover_tao`` and
-    ``min_collateral_tao`` as exact decimal strings.
+    ``preview`` holds ``proceeds_tao``, ``min_tao_out``, ``cover_tao``,
+    ``min_collateral_tao`` (the least collateral on the pool as it is now) and
+    ``collateral_tao`` (what the open locks) as exact decimal strings.
     """
 
     op = "open_short"
@@ -259,16 +323,20 @@ class OpenShort(Intent):
         metadata={
             "help": (
                 "Alpha to sell. The chain mints it and sells it into the pool. "
-                "The command locks the least TAO collateral the cover needs."
+                "The command locks the TAO collateral the cover needs, with a "
+                "cushion for a move of the pool within --rate-tolerance."
             ),
         }
     )
     rate_tolerance: float = field(
         default=DEFAULT_RATE_TOLERANCE, metadata={"help": SHORT_TOLERANCE_HELP}
     )
+    collateral: Optional[Money] = field(default=None, metadata={"help": SHORT_COLLATERAL_HELP})
 
     def __post_init__(self):
         self.alpha = alpha_amount(self.alpha, self.netuid)
+        if self.collateral is not None:
+            self.collateral = tao_amount(self.collateral)
         self._collateral_rao: Optional[int] = None
         _check_rate_tolerance(self.rate_tolerance, can_disable=False)
 
@@ -276,10 +344,18 @@ class OpenShort(Intent):
         return _quote(substrate, LendingRuntimeApi.quote_open_short, [self.netuid, self.alpha.rao])
 
     async def _collateral(self, substrate) -> int:
-        """The least TAO collateral, in rao, from the chain's open quote."""
+        """The TAO collateral the open locks, in rao: the caller's own amount, or
+        what the quote's cover needs at the worst price the tolerance allows."""
         if self._collateral_rao is None:
-            quote = await self._quote(substrate)
-            self._collateral_rao = int(quote["min_collateral"])
+            if self.collateral is not None:
+                self._collateral_rao = self.collateral.rao
+            else:
+                quote = await self._quote(substrate)
+                self._collateral_rao = cushioned_short_collateral(
+                    int(quote["cover"]),
+                    self._min_tao_out(int(quote["proceeds"])),
+                    self.rate_tolerance,
+                )
         return self._collateral_rao
 
     def _min_tao_out(self, proceeds: int) -> int:
@@ -309,19 +385,32 @@ class OpenShort(Intent):
         )
         proceeds = substrate.balance(int(quote["proceeds"]), 0)
         cover = substrate.balance(int(quote["cover"]), 0)
+        least = substrate.balance(int(quote["min_collateral"]), 0)
         collateral = substrate.balance(await self._collateral(substrate), 0)
         min_out = substrate.balance(self._min_tao_out(proceeds.rao), 0)
+        if collateral.rao < least.rao:
+            preview.blocks.append(
+                f"the collateral {collateral} is below the {least} the cover needs now"
+            )
         if free < collateral.rao:
             preview.blocks.append(
                 f"the free balance {substrate.balance(free, 0)} cannot pay the "
-                f"{collateral} of collateral this short needs"
+                f"{collateral} of collateral this short locks"
             )
+        if self.collateral is None:
+            locked = f"{collateral} of collateral, with the cushion"
+            cushion = f"a move of the pool of up to {self.rate_tolerance:.2%}"
+        else:
+            locked = f"{collateral} of collateral, the amount you set"
+            cushion = "none: you set the collateral"
         show_facts(
             preview,
             "Quote",
             [
                 ("you sell", str(self.alpha)),
-                ("least collateral", f"{collateral} (cover {cover})"),
+                ("you lock", locked),
+                ("least collateral", f"{least} on the pool now (cover {cover})"),
+                ("the cushion covers", cushion),
                 ("sale pays", f"~{proceeds}"),
                 ("least accepted", str(min_out)),
                 *_rate_fact(base_bps, "taken from the collateral"),
@@ -331,7 +420,8 @@ class OpenShort(Intent):
             "proceeds_tao": _decimal(proceeds),
             "min_tao_out": _decimal(min_out),
             "cover_tao": _decimal(cover),
-            "min_collateral_tao": _decimal(collateral),
+            "min_collateral_tao": _decimal(least),
+            "collateral_tao": _decimal(collateral),
         }
         return preview
 
@@ -450,11 +540,21 @@ class OpenLong(Intent):
     ``--alpha`` locks that alpha from the stake on ``hotkey`` and borrows the
     most TAO the cover allows, and no more than the lift cap (the borrowed TAO
     of the subnet's longs may be at most the configured share of the pool TAO
-    after the lift). ``--tao`` borrows that TAO and locks the least alpha
+    after the lift). ``--tao`` borrows that TAO and locks the alpha
     ``quote_open_long`` says the cover needs. Pass one of the two, not both.
     The chain takes alpha out of the pool with the TAO, in the pool's own
     ratio, so the price does not move. The long owes the TAO back:
     ``close_long`` repays it and returns the collateral to the same stake.
+
+    The pool can move between the quote and the open, and the cover moves with
+    it. So the command keeps a cushion of ``rate_tolerance`` on the collateral.
+    With ``--tao`` it locks ``ceil(least * (1 + rate_tolerance))``, where
+    ``least`` is the least alpha the cover needs now. With ``--alpha`` it
+    borrows the most TAO that ``alpha / (1 + rate_tolerance)`` covers, and
+    locks all of the alpha. A move that raises the cover by no more than the
+    tolerance does not fail the open; a larger move fails it with
+    ``CoverageNotMet``. Pass ``--collateral`` with ``--tao`` to lock your own
+    amount; the command then adds no cushion.
 
     The collateral is fixed at the open: there is no top-up. While it is locked
     it is not stake and earns no emission.
@@ -492,7 +592,8 @@ class OpenLong(Intent):
         metadata={
             "help": (
                 "TAO to borrow. The pool pays it to the free balance. The command "
-                "locks the least alpha the cover needs. Pass this or --alpha, not both."
+                "locks the least alpha the cover needs now, plus the cushion of "
+                "--rate-tolerance. Pass this or --alpha, not both."
             ),
         },
     )
@@ -501,21 +602,34 @@ class OpenLong(Intent):
         metadata={
             "help": (
                 "Alpha to lock, from the stake on the hotkey. The command borrows "
-                "the most TAO this alpha can, within the lift cap. Pass this or --tao, "
-                "not both."
+                "the most TAO this alpha covers with the cushion of --rate-tolerance "
+                "to spare, within the lift cap. Pass this or --tao, not both."
             ),
         },
     )
+    rate_tolerance: float = field(
+        default=DEFAULT_RATE_TOLERANCE, metadata={"help": LONG_TOLERANCE_HELP}
+    )
+    collateral: Optional[Money] = field(default=None, metadata={"help": LONG_COLLATERAL_HELP})
 
     def __post_init__(self):
         if (self.tao is None) == (self.alpha is None):
             raise ValueError("pass --tao or --alpha, not both")
+        if self.collateral is not None and self.alpha is not None:
+            raise ValueError(
+                "pass --alpha or --collateral, not both: --alpha already names the alpha to lock"
+            )
         if self.tao is not None:
             self.tao = tao_amount(self.tao)
         if self.alpha is not None:
             self.alpha = alpha_amount(self.alpha, self.netuid)
+        if self.collateral is not None:
+            self.collateral = alpha_amount(self.collateral, self.netuid)
+        _check_rate_tolerance(self.rate_tolerance, can_disable=False)
         self._lifted_tao: Optional[int] = None
         self._collateral_rao: Optional[int] = None
+        # The least alpha the cover needs now, when the command sized the collateral.
+        self._least_rao: Optional[int] = None
 
     async def _resolve(self, substrate) -> None:
         """Fill the borrowed TAO and the locked alpha from the chain's quote."""
@@ -523,17 +637,26 @@ class OpenLong(Intent):
             return
         if self.tao is not None:
             lifted = self.tao.rao
-            collateral = await least_long_collateral(
-                substrate, self.netuid, lifted, self.quote_method
-            )
-            if collateral is None:
+            least = await least_long_collateral(substrate, self.netuid, lifted, self.quote_method)
+            if least is None:
                 raise BittensorError(
                     f"no collateral covers a loan of {self.tao} on netuid {self.netuid}"
                 )
+            self._least_rao = least
+            # The caller's own amount, or the least with the cushion on top.
+            collateral = (
+                self.collateral.rao
+                if self.collateral is not None
+                else cushioned_long_collateral(least, self.rate_tolerance)
+            )
         else:
             collateral = self.alpha.rao
+            # The loan that the alpha covers with the cushion to spare.
             lifted = await most_borrowable_tao(
-                substrate, self.netuid, collateral, self.quote_method
+                substrate,
+                self.netuid,
+                collateral_less_cushion(collateral, self.rate_tolerance),
+                self.quote_method,
             )
             if lifted <= 0:
                 raise BittensorError(
@@ -542,6 +665,40 @@ class OpenLong(Intent):
                 )
         self._lifted_tao = lifted
         self._collateral_rao = collateral
+
+    def _size_facts(self, substrate, verb: str, most: str) -> list[tuple[str, str]]:
+        """The size of the open as the review shows it: the TAO, the alpha locked,
+        and the cushion. `verb` and `most` name the TAO for this kind of long."""
+        borrowed = substrate.balance(self._lifted_tao, 0)
+        collateral = substrate.balance(self._collateral_rao, self.netuid)
+        cushion = f"a rise of the cover of up to {self.rate_tolerance:.2%}"
+        if self.tao is None:
+            return [
+                ("you lock", str(collateral)),
+                (most, str(borrowed)),
+                ("the cushion covers", cushion),
+            ]
+        least = substrate.balance(self._least_rao, self.netuid)
+        if self.collateral is not None:
+            return [
+                (verb, str(borrowed)),
+                ("you lock", f"{collateral}, the amount you set"),
+                ("least collateral", f"{least} on the pool now"),
+                ("the cushion covers", "none: you set the collateral"),
+            ]
+        return [
+            (verb, str(borrowed)),
+            ("you lock", f"{collateral}, with the cushion"),
+            ("least collateral", f"{least} on the pool now"),
+            ("the cushion covers", cushion),
+        ]
+
+    def _cover_block(self, substrate, quote: dict) -> Optional[str]:
+        """Why the collateral does not meet the cover of the quote, or None."""
+        if _long_covered(quote, self._collateral_rao):
+            return None
+        collateral = substrate.balance(self._collateral_rao, self.netuid)
+        return f"the collateral {collateral} does not meet the cover of this loan now"
 
     async def build(self, substrate, wallet: Any):
         await self._resolve(substrate)
@@ -580,15 +737,14 @@ class OpenLong(Intent):
                 f"the stake on {self.hotkey_ss58} on netuid {self.netuid} is "
                 f"{substrate.balance(stake, self.netuid)}; it cannot lock {collateral}"
             )
-        if self.tao is not None:
-            headline = [("you borrow", str(borrowed)), ("least collateral", str(collateral))]
-        else:
-            headline = [("you lock", str(collateral)), ("most you can borrow", str(borrowed))]
+        covered = self._cover_block(substrate, quote)
+        if covered is not None:
+            preview.blocks.append(covered)
         show_facts(
             preview,
             "Quote",
             [
-                *headline,
+                *self._size_facts(substrate, "you borrow", "most you can borrow"),
                 ("from the stake on", self.hotkey_ss58),
                 ("leaves the pool", f"~{lifted} with the TAO"),
                 *_rate_fact(base_bps, "paid by sales of the collateral"),
@@ -699,13 +855,18 @@ class OpenBuyLong(OpenLong):
     pays the normal swap fee.
 
     ``--alpha`` locks that alpha and borrows the most TAO the cover allows, and
-    no more than the lift cap. ``--tao`` borrows that TAO and locks the least
-    alpha ``quote_open_buy_long`` says the cover needs. Pass one of the two, not
+    no more than the lift cap. ``--tao`` borrows that TAO and locks the alpha
+    ``quote_open_buy_long`` says the cover needs. Pass one of the two, not
     both. The cover counts the alpha you lock and the alpha the chain takes out
     of the pool with the TAO. The bought alpha does not count towards it.
 
-    The open fails rather than buying less alpha than the quote less
-    ``rate_tolerance``.
+    ``rate_tolerance`` says how far the pool may move between the quote and the
+    open. The open fails with ``SlippageExceeded`` rather than buying less alpha
+    than the quote less ``rate_tolerance``. The command keeps the same cushion
+    on the collateral, as a borrow does: with ``--tao`` it locks
+    ``ceil(least * (1 + rate_tolerance))``, and with ``--alpha`` it borrows the
+    most TAO that ``alpha / (1 + rate_tolerance)`` covers. Pass ``--collateral``
+    with ``--tao`` to lock your own amount; the command then adds no cushion.
 
     Interest accrues in every block on the borrowed TAO and is charged on a
     fixed interval. The chain pays it by selling a part of the locked alpha,
@@ -739,8 +900,8 @@ class OpenBuyLong(OpenLong):
         metadata={
             "help": (
                 "TAO to borrow. The chain spends it on alpha and locks that alpha. "
-                "The command locks the least alpha the cover needs. Pass this or "
-                "--alpha, not both."
+                "The command locks the least alpha the cover needs now, plus the "
+                "cushion of --rate-tolerance. Pass this or --alpha, not both."
             ),
         },
     )
@@ -749,18 +910,16 @@ class OpenBuyLong(OpenLong):
         metadata={
             "help": (
                 "Alpha to lock, from the stake on the hotkey. The command borrows "
-                "the most TAO this alpha can, within the lift cap, and buys alpha "
-                "with it. Pass this or --tao, not both."
+                "the most TAO this alpha covers with the cushion of --rate-tolerance "
+                "to spare, within the lift cap, and buys alpha with it. Pass this or "
+                "--tao, not both."
             ),
         },
     )
     rate_tolerance: float = field(
         default=DEFAULT_RATE_TOLERANCE, metadata={"help": BUY_TOLERANCE_HELP}
     )
-
-    def __post_init__(self):
-        super().__post_init__()
-        _check_rate_tolerance(self.rate_tolerance, can_disable=False)
+    collateral: Optional[Money] = field(default=None, metadata={"help": LONG_COLLATERAL_HELP})
 
     async def _open_quote(self, substrate) -> dict:
         await self._resolve(substrate)
@@ -812,15 +971,14 @@ class OpenBuyLong(OpenLong):
                 f"the stake on {self.hotkey_ss58} on netuid {self.netuid} is "
                 f"{substrate.balance(stake, self.netuid)}; it cannot lock {collateral}"
             )
-        if self.tao is not None:
-            headline = [("the pool lends", str(borrowed)), ("least alpha to lock", str(collateral))]
-        else:
-            headline = [("you lock", str(collateral)), ("most the pool lends", str(borrowed))]
+        covered = self._cover_block(substrate, quote)
+        if covered is not None:
+            preview.blocks.append(covered)
         show_facts(
             preview,
             "Quote",
             [
-                *headline,
+                *self._size_facts(substrate, "the pool lends", "most the pool lends"),
                 ("from the stake on", self.hotkey_ss58),
                 ("the TAO buys", f"~{bought}, locked with your alpha"),
                 ("least accepted", str(min_out)),

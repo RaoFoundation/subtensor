@@ -8,11 +8,21 @@ description: "Open a long on a subnet. Pass the alpha to lock, or the TAO to bor
 `--alpha` locks that alpha from the stake on `hotkey` and borrows the
 most TAO the cover allows, and no more than the lift cap (the borrowed TAO
 of the subnet's longs may be at most the configured share of the pool TAO
-after the lift). `--tao` borrows that TAO and locks the least alpha
+after the lift). `--tao` borrows that TAO and locks the alpha
 `quote_open_long` says the cover needs. Pass one of the two, not both.
 The chain takes alpha out of the pool with the TAO, in the pool's own
 ratio, so the price does not move. The long owes the TAO back:
 `close_long` repays it and returns the collateral to the same stake.
+
+The pool can move between the quote and the open, and the cover moves with
+it. So the command keeps a cushion of `rate_tolerance` on the collateral.
+With `--tao` it locks `ceil(least * (1 + rate_tolerance))`, where
+`least` is the least alpha the cover needs now. With `--alpha` it
+borrows the most TAO that `alpha / (1 + rate_tolerance)` covers, and
+locks all of the alpha. A move that raises the cover by no more than the
+tolerance does not fail the open; a larger move fails it with
+`CoverageNotMet`. Pass `--collateral` with `--tao` to lock your own
+amount; the command then adds no cushion.
 
 The collateral is fixed at the open: there is no top-up. While it is locked
 it is not stake and earns no emission.
@@ -39,8 +49,10 @@ A coldkey holds at most one long on a subnet. A plan's `preview` holds
 | --- | --- | --- | --- |
 | `netuid` | integer | yes | Subnet whose pool the long borrows TAO from. |
 | `hotkey_ss58` | string | yes | Hotkey whose stake the collateral is taken from and returned to. |
-| `tao` | number | no | TAO to borrow. The pool pays it to the free balance. The command locks the least alpha the cover needs. Pass this or --alpha, not both. |
-| `alpha` | number | no | Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha can, within the lift cap. Pass this or --tao, not both. |
+| `tao` | number | no | TAO to borrow. The pool pays it to the free balance. The command locks the least alpha the cover needs now, plus the cushion of --rate-tolerance. Pass this or --alpha, not both. |
+| `alpha` | number | no | Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha covers with the cushion of --rate-tolerance to spare, within the lift cap. Pass this or --tao, not both. |
+| `rate_tolerance` | number | no | Cushion on the collateral, as a fraction (0.05 = 5%). With --tao the command locks this much more alpha than the cover needs now. With --alpha it borrows the most TAO that the alpha covers with this much to spare. A move of the pool that raises the cover by no more than this does not fail the open. |
+| `collateral` | number | no | Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit it and the command locks the least alpha the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. Not with --alpha, which already names the alpha to lock. |
 
 Address parameters (`--hotkey`, `--coldkey`, `--dest`, ...) accept a raw ss58
 address, an address-book or proxy-book name, or a local wallet/hotkey name.
@@ -100,6 +112,6 @@ pub fn open_long(
 }
 ```
 
-Delegates to [`do_open_long`](/code/pallets/lending/src/longs.rs#L591).
+Delegates to [`do_open_long`](/code/pallets/lending/src/longs.rs#L594).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

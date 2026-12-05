@@ -586,6 +586,7 @@ Fill-ins of both sides of the pallet:
 16. **Buying long: `btcli` (FILL-IN 16).** `btcli lending borrow` is the walk-away long and `btcli lending long` is the buying long.
     * `btcli lending long open --netuid N --hotkey HK` takes `--alpha` (the alpha to lock; the command borrows the most TAO the cover and the cap allow) or `--tao` (the TAO to borrow; the command locks the least alpha the cover needs), as `borrow open` does.
     * It sets `min_alpha_out` to the alpha the quote says the buy returns, less `--rate-tolerance` (5% unless set), the tolerance the staking and short commands use.
+    * It keeps the cushion of FILL-IN 22 on the collateral, and takes `--collateral`.
     * `btcli lending long close --netuid N` takes no price bound: the chain call has none.
     * Both commands go through the MEV shield unless told not to, as the short commands do.
     * `btcli lending set-buy-longing-enabled` is the sudo switch. `btcli lending positions`, `show`, `market` and `params` name the two kinds `borrow` and `long`.
@@ -605,6 +606,16 @@ Fill-ins of both sides of the pallet:
     * **The price of a buy-back.** The power of the pool formula reports an overflow as "no value": a holder's close is refused with `SlippageExceeded`, and a default buys what its proceeds can, as when the pool cannot sell the alpha.
     * **The interest of a short far under water.** The sum the `base × u` branch reads carries the square of the price, and it stops at its top at a spot price above about 2^52 TAO per alpha. A window read from a sum at its top was too low, down to zero, and the short then paid the base rate. Such a window is now read as "above every cap": the short pays the rate cap.
     * **Everything else was already safe**: the most interest at the cap, the cover of a short, the lifted alpha and the margin of a buy-back refuse; the accruals stop at the largest amount, which takes all the collateral; the rate that does not fit is the cap; the staker yield that does not fit is the largest, so the base rate is the cap.
+
+22. **`btcli`: a cushion on the collateral of an open (FILL-IN 22).** Jacob decided on 2026-12-05, on audit finding M5, to fix this in the SDK and `btcli` only, with no change of a chain rule. The commands locked exactly the least collateral of the quote, so a small move of the pool between the quote and the open failed the open with `CoverageNotMet`.
+    * **Shorts** (as decided): the command locks `ceil(cover × (1 + tol)) − min_tao_out`, with `tol` the `--rate-tolerance` and `min_tao_out` the price bound it already sends. The open then meets the cover when the price is up to `tol` above the quote and the sale pays as little as the price bound allows.
+    * **Longs, both kinds. The choice: the cushion is on the alpha that is locked.** The alpha locked is at least `(1 + tol)` times the least alpha the cover needs now. Of the two ways the decision named, each fits one way of naming the size, so the command uses both:
+        * with `--tao` the loan is given: the command locks `ceil(least × (1 + tol))`;
+        * with `--alpha` the alpha is given: the command borrows the largest amount that `alpha / (1 + tol)` covers, and locks all of the alpha.
+    * A borrow had no tolerance option. It gets `--rate-tolerance` (5% unless set), the name the other commands use. For a buying long the same option is also the price bound of its buy.
+    * **`--collateral`** sets the amount to lock, on `short open`, `borrow open` and `long open`. The command then adds no cushion. On the two long commands it goes with `--tao` only: `--alpha` already names the alpha to lock. An amount below what the cover needs now is stopped before the signature.
+    * The cushion is for the cover only. The lift cap and the cap of the shorts have none: an open sized at the room of the cap can still fail on a move against it.
+    * Tests model the chain's checks of an open: a move of the pool inside the tolerance passes with the cushion and fails with the bare minimum, and a move outside the tolerance still fails.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

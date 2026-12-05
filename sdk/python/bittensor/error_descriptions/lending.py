@@ -124,11 +124,13 @@ DESCRIPTIONS: dict[str, str] = {
         "needs the same cover; the alpha its buy adds does not count. The "
         "`quote_open_long` and `quote_open_buy_long` runtime APIs give the "
         "two sides as `lifted_alpha` and `required_alpha`: the open needs "
-        "`collateral_alpha + lifted_alpha >= required_alpha`. `btcli lending short open` "
-        "locks the least TAO the short quote needs, and `btcli lending borrow open --tao` "
-        "locks the least alpha the long quote needs. The cover moves with the pool "
-        "between the quote and the block of the open, so a move in that gap can still "
-        "reject the open."
+        "`collateral_alpha + lifted_alpha >= required_alpha`. The cover moves with the pool "
+        "between the quote and the block of the open. `btcli lending short open`, "
+        "`borrow open` and `long open` therefore lock a cushion on top of what the quote "
+        "needs: enough for a move of up to `--rate-tolerance` (5% unless set). A larger "
+        "move still rejects the open. Retry, pass a larger `--rate-tolerance`, or set "
+        "your own amount with `--collateral`. A call that passes the bare minimum of "
+        "the quote as its collateral fails on any move against it."
     ),
     "InsufficientStake": (
         "`open_long` or `open_buy_long` names a hotkey on which the caller has less free "

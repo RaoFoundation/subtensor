@@ -2860,7 +2860,7 @@
   {
     "name": "open_buy_long",
     "summary": "Open a buying long on a subnet. Pass the alpha to lock, or the TAO to borrow.",
-    "description": "Open a buying long on a subnet. Pass the alpha to lock, or the TAO to borrow.\n\nA buying long is a long on the alpha price with borrowed TAO. The chain\nlocks alpha from the stake on `hotkey`, takes TAO out of the pool as a\nborrow does, and spends that TAO at once on alpha from the same pool. The\nbought alpha is locked with your alpha. You never receive the TAO. The buy\npays the normal swap fee.\n\n`--alpha` locks that alpha and borrows the most TAO the cover allows, and\nno more than the lift cap. `--tao` borrows that TAO and locks the least\nalpha `quote_open_buy_long` says the cover needs. Pass one of the two, not\nboth. The cover counts the alpha you lock and the alpha the chain takes out\nof the pool with the TAO. The bought alpha does not count towards it.\n\nThe open fails rather than buying less alpha than the quote less\n`rate_tolerance`.\n\nInterest accrues in every block on the borrowed TAO and is charged on a\nfixed interval. The chain pays it by selling a part of the locked alpha,\nwith no swap fee, and burns the TAO. `close_buy_long` sells locked alpha\nto put the borrowed TAO back into the pool and returns the rest of the\nalpha to your stake. A buying long gains alpha when the price rises and\nloses alpha when it falls. A buying long whose locked alpha a charge uses\nup defaults, and a buying long that is still open after the longest\nduration (7 days at launch) defaults too: the pool keeps the alpha that pays\nthe borrowed TAO and the rest goes back to your stake.\n\nA coldkey holds at most one buying long on a subnet, next to at most one\nborrow and one short. A plan's `preview` holds `borrowed_tao`,\n`collateral_alpha`, `bought_alpha` and `min_alpha_out` as exact\ndecimal strings.",
+    "description": "Open a buying long on a subnet. Pass the alpha to lock, or the TAO to borrow.\n\nA buying long is a long on the alpha price with borrowed TAO. The chain\nlocks alpha from the stake on `hotkey`, takes TAO out of the pool as a\nborrow does, and spends that TAO at once on alpha from the same pool. The\nbought alpha is locked with your alpha. You never receive the TAO. The buy\npays the normal swap fee.\n\n`--alpha` locks that alpha and borrows the most TAO the cover allows, and\nno more than the lift cap. `--tao` borrows that TAO and locks the alpha\n`quote_open_buy_long` says the cover needs. Pass one of the two, not\nboth. The cover counts the alpha you lock and the alpha the chain takes out\nof the pool with the TAO. The bought alpha does not count towards it.\n\n`rate_tolerance` says how far the pool may move between the quote and the\nopen. The open fails with `SlippageExceeded` rather than buying less alpha\nthan the quote less `rate_tolerance`. The command keeps the same cushion\non the collateral, as a borrow does: with `--tao` it locks\n`ceil(least * (1 + rate_tolerance))`, and with `--alpha` it borrows the\nmost TAO that `alpha / (1 + rate_tolerance)` covers. Pass `--collateral`\nwith `--tao` to lock your own amount; the command then adds no cushion.\n\nInterest accrues in every block on the borrowed TAO and is charged on a\nfixed interval. The chain pays it by selling a part of the locked alpha,\nwith no swap fee, and burns the TAO. `close_buy_long` sells locked alpha\nto put the borrowed TAO back into the pool and returns the rest of the\nalpha to your stake. A buying long gains alpha when the price rises and\nloses alpha when it falls. A buying long whose locked alpha a charge uses\nup defaults, and a buying long that is still open after the longest\nduration (7 days at launch) defaults too: the pool keeps the alpha that pays\nthe borrowed TAO and the rest goes back to your stake.\n\nA coldkey holds at most one buying long on a subnet, next to at most one\nborrow and one short. A plan's `preview` holds `borrowed_tao`,\n`collateral_alpha`, `bought_alpha` and `min_alpha_out` as exact\ndecimal strings.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -2893,7 +2893,7 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "TAO to borrow. The chain spends it on alpha and locks that alpha. The command locks the least alpha the cover needs. Pass this or --alpha, not both."
+          "description": "TAO to borrow. The chain spends it on alpha and locks that alpha. The command locks the least alpha the cover needs now, plus the cushion of --rate-tolerance. Pass this or --alpha, not both."
         },
         "alpha": {
           "anyOf": [
@@ -2906,11 +2906,24 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha can, within the lift cap, and buys alpha with it. Pass this or --tao, not both."
+          "description": "Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha covers with the cushion of --rate-tolerance to spare, within the lift cap, and buys alpha with it. Pass this or --tao, not both."
         },
         "rate_tolerance": {
           "type": "number",
-          "description": "Most the buy may return below the quote, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of buying less alpha."
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of buying more than this below the quote. It is also the cushion on the collateral: with --tao the command locks this much more alpha than the cover needs now, and with --alpha it borrows the most TAO that the alpha covers with this much to spare."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit it and the command locks the least alpha the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. Not with --alpha, which already names the alpha to lock."
         }
       },
       "required": [
@@ -2937,7 +2950,7 @@
   {
     "name": "open_long",
     "summary": "Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow.",
-    "description": "Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow.\n\n`--alpha` locks that alpha from the stake on `hotkey` and borrows the\nmost TAO the cover allows, and no more than the lift cap (the borrowed TAO\nof the subnet's longs may be at most the configured share of the pool TAO\nafter the lift). `--tao` borrows that TAO and locks the least alpha\n`quote_open_long` says the cover needs. Pass one of the two, not both.\nThe chain takes alpha out of the pool with the TAO, in the pool's own\nratio, so the price does not move. The long owes the TAO back:\n`close_long` repays it and returns the collateral to the same stake.\n\nThe collateral is fixed at the open: there is no top-up. While it is locked\nit is not stake and earns no emission.\n\nInterest accrues in every block and is charged on a fixed interval. The\nchain pays it by selling a part of the collateral, with no swap fee, and\nburns the TAO. Interest is never taken from the free balance. A long\nwhose collateral a charge uses up defaults, and a long that is still\nopen after the longest duration (7 days at launch) defaults too: the pool\nkeeps the collateral that pays what the long owes, you keep the borrowed\nTAO, and the rest of the collateral goes back to your stake. Close it\nyourself before that if you want the collateral back.\n\nA coldkey holds at most one long on a subnet. A plan's `preview` holds\n`borrowed_tao` and `collateral_alpha` as exact decimal strings.",
+    "description": "Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow.\n\n`--alpha` locks that alpha from the stake on `hotkey` and borrows the\nmost TAO the cover allows, and no more than the lift cap (the borrowed TAO\nof the subnet's longs may be at most the configured share of the pool TAO\nafter the lift). `--tao` borrows that TAO and locks the alpha\n`quote_open_long` says the cover needs. Pass one of the two, not both.\nThe chain takes alpha out of the pool with the TAO, in the pool's own\nratio, so the price does not move. The long owes the TAO back:\n`close_long` repays it and returns the collateral to the same stake.\n\nThe pool can move between the quote and the open, and the cover moves with\nit. So the command keeps a cushion of `rate_tolerance` on the collateral.\nWith `--tao` it locks `ceil(least * (1 + rate_tolerance))`, where\n`least` is the least alpha the cover needs now. With `--alpha` it\nborrows the most TAO that `alpha / (1 + rate_tolerance)` covers, and\nlocks all of the alpha. A move that raises the cover by no more than the\ntolerance does not fail the open; a larger move fails it with\n`CoverageNotMet`. Pass `--collateral` with `--tao` to lock your own\namount; the command then adds no cushion.\n\nThe collateral is fixed at the open: there is no top-up. While it is locked\nit is not stake and earns no emission.\n\nInterest accrues in every block and is charged on a fixed interval. The\nchain pays it by selling a part of the collateral, with no swap fee, and\nburns the TAO. Interest is never taken from the free balance. A long\nwhose collateral a charge uses up defaults, and a long that is still\nopen after the longest duration (7 days at launch) defaults too: the pool\nkeeps the collateral that pays what the long owes, you keep the borrowed\nTAO, and the rest of the collateral goes back to your stake. Close it\nyourself before that if you want the collateral back.\n\nA coldkey holds at most one long on a subnet. A plan's `preview` holds\n`borrowed_tao` and `collateral_alpha` as exact decimal strings.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -2970,7 +2983,7 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "TAO to borrow. The pool pays it to the free balance. The command locks the least alpha the cover needs. Pass this or --alpha, not both."
+          "description": "TAO to borrow. The pool pays it to the free balance. The command locks the least alpha the cover needs now, plus the cushion of --rate-tolerance. Pass this or --alpha, not both."
         },
         "alpha": {
           "anyOf": [
@@ -2983,7 +2996,24 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha can, within the lift cap. Pass this or --tao, not both."
+          "description": "Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha covers with the cushion of --rate-tolerance to spare, within the lift cap. Pass this or --tao, not both."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Cushion on the collateral, as a fraction (0.05 = 5%). With --tao the command locks this much more alpha than the cover needs now. With --alpha it borrows the most TAO that the alpha covers with this much to spare. A move of the pool that raises the cover by no more than this does not fail the open."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit it and the command locks the least alpha the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. Not with --alpha, which already names the alpha to lock."
         }
       },
       "required": [
@@ -3010,7 +3040,7 @@
   {
     "name": "open_short",
     "summary": "Open a short on a subnet's alpha: name the alpha to sell.",
-    "description": "Open a short on a subnet's alpha: name the alpha to sell.\n\nThe chain mints `alpha` and sells it into the subnet pool. The command\nreads `quote_open_short` and locks the least TAO collateral that quote\nsays the cover needs, to the rao. It does not ask for a collateral amount.\nThe TAO the sale pays (the proceeds) is locked with that collateral. The\nshort owes the alpha back: `close_short` buys it back with the locked TAO\nand refunds the rest. The short gains when the alpha price falls and loses\nwhen it rises.\n\nThe collateral and the proceeds together must reach the cover, a multiple\nof the short's size at the price before the sale (4 times at launch). The\ncollateral is fixed at the open: there is no top-up.\n\nInterest accrues in every block and is charged on a fixed interval. It is\ntaken from the collateral: the chain buys alpha from the pool with it and\nburns that alpha. This does not lower the alpha the short owes. A short\nwhose collateral cannot pay a charge defaults: the chain buys the alpha\nback with the proceeds, as far as they reach, and the position ends. A\ndefault refunds nothing: TAO the buy-back does not spend goes into the\npool. Close a short that is in profit before its collateral runs out. A\nshort that is still open after the longest duration (7 days at launch) expires:\nthe chain closes it in full with no price bound. If the locked TAO cannot\npay for the whole buy-back, the short stays open and pays the highest rate,\nand the chain tries the close again at each interest charge until the close\ngoes through or the short defaults. Close it yourself before the expiry.\n\nA coldkey holds at most one short on a subnet. The open fails rather than\nselling for less than the quote less `rate_tolerance`. A plan's\n`preview` holds `proceeds_tao`, `min_tao_out`, `cover_tao` and\n`min_collateral_tao` as exact decimal strings.",
+    "description": "Open a short on a subnet's alpha: name the alpha to sell.\n\nThe chain mints `alpha` and sells it into the subnet pool. The TAO the\nsale pays (the proceeds) is locked with your TAO collateral. The short owes\nthe alpha back: `close_short` buys it back with the locked TAO and refunds\nthe rest. The short gains when the alpha price falls and loses when it\nrises.\n\nThe collateral and the proceeds together must reach the cover, a multiple\nof the short's size at the price at the start of the block of the open (4\ntimes at launch). The collateral is fixed at the open: there is no top-up.\n\nThe command reads `quote_open_short` and fills in the collateral. The\npool can move between the quote and the open, so it does not lock the bare\nminimum of the quote. It locks `ceil(cover * (1 + rate_tolerance)) -\nmin_tao_out`: enough to meet the cover when the price is up to\n`rate_tolerance` above the quote and the sale pays as little as the price\nbound allows. A move inside the tolerance does not fail the open. A larger\nmove does: with `SlippageExceeded` when the sale pays too little, and\nwith `CoverageNotMet` when the price rose too far. Pass `collateral` to\nlock your own amount; the command then adds no cushion.\n\nInterest accrues in every block and is charged on a fixed interval. It is\ntaken from the collateral: the chain buys alpha from the pool with it and\nburns that alpha. This does not lower the alpha the short owes. A short\nwhose collateral cannot pay a charge defaults: the chain buys the alpha\nback with the proceeds, as far as they reach, and the position ends. A\ndefault refunds nothing: TAO the buy-back does not spend goes into the\npool. Close a short that is in profit before its collateral runs out. A\nshort that is still open after the longest duration (7 days at launch) expires:\nthe chain closes it in full with no price bound. If the locked TAO cannot\npay for the whole buy-back, the short stays open and pays the highest rate,\nand the chain tries the close again at each interest charge until the close\ngoes through or the short defaults. Close it yourself before the expiry.\n\nA coldkey holds at most one short on a subnet. The open fails rather than\nselling for less than the quote less `rate_tolerance`. A plan's\n`preview` holds `proceeds_tao`, `min_tao_out`, `cover_tao`,\n`min_collateral_tao` (the least collateral on the pool as it is now) and\n`collateral_tao` (what the open locks) as exact decimal strings.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -3039,11 +3069,24 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "Alpha to sell. The chain mints it and sells it into the pool. The command locks the least TAO collateral the cover needs."
+          "description": "Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance."
         },
         "rate_tolerance": {
           "type": "number",
-          "description": "Most the sale may pay below the quote, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for less."
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion."
         }
       },
       "required": [
