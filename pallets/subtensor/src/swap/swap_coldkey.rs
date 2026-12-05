@@ -89,7 +89,7 @@ impl<T: Config> Pallet<T> {
     /// Weight of a coldkey swap over `base` (the benchmarked fixed part): one `transfer_stake`
     /// per position moved plus the per-hotkey bookkeeping reads (watermark, unlock age,
     /// root stake) for every admitted hotkey in the combined source∪destination set.
-    fn coldkey_swap_weight(base: Weight, work: ColdkeySwapWork) -> Weight {
+    fn coldkey_swap_weight(base: Weight, work: ColdkeySwapWork, subnets: u16) -> Weight {
         base.saturating_add(Self::hotkey_owner_policy_weight())
             // Successor checks, reversal preferences, and lock consent (including pre-v492 swaps).
             .saturating_add(T::DbWeight::get().reads(18))
@@ -129,11 +129,12 @@ impl<T: Config> Pallet<T> {
             .saturating_add(
                 T::DbWeight::get()
                     .reads_writes(8, 2)
-                    .saturating_mul(u64::from(TotalNetworks::<T>::get())),
+                    .saturating_mul(u64::from(subnets)),
             )
     }
 
-    /// The largest swap one call admits, used as the pre-dispatch envelope.
+    /// The largest swap one call admits, used as the pre-dispatch envelope. The subnet walk
+    /// is paid out of it, so the declaration does not grow with the subnet count.
     fn coldkey_swap_max_work() -> ColdkeySwapWork {
         ColdkeySwapWork {
             hotkeys: crate::MAX_COLDKEY_SWAP_HOTKEYS,
@@ -334,6 +335,7 @@ impl<T: Config> Pallet<T> {
         Self::coldkey_swap_weight(
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
             Self::coldkey_swap_max_work(),
+            0,
         )
         .saturating_add(T::DbWeight::get().writes(2))
     }
@@ -343,6 +345,7 @@ impl<T: Config> Pallet<T> {
         Self::coldkey_swap_weight(
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
             work,
+            TotalNetworks::<T>::get(),
         )
         .saturating_add(T::DbWeight::get().writes(2))
     }
@@ -352,9 +355,11 @@ impl<T: Config> Pallet<T> {
         Self::coldkey_swap_weight(
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey_announced(),
             Self::coldkey_swap_max_work(),
+            0,
         )
-        // V2 commitment recovery reads the announcement-time policy and lock terms.
-        .saturating_add(T::DbWeight::get().reads(2))
+        // V2 commitment recovery reads the announcement-time policy, lock terms and live
+        // reservation.
+        .saturating_add(T::DbWeight::get().reads(5))
         // Successful execution removes the announcement and both V2 snapshot rows.
         .saturating_add(T::DbWeight::get().writes(3))
     }
@@ -364,6 +369,7 @@ impl<T: Config> Pallet<T> {
         Self::coldkey_swap_weight(
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey_announced(),
             work,
+            TotalNetworks::<T>::get(),
         )
         .saturating_add(T::DbWeight::get().writes(3))
     }
@@ -819,6 +825,7 @@ impl<T: Config> Pallet<T> {
         work.registration_queue_scan = queue_scan;
         if work.pending_registrations > crate::MAX_COLDKEY_SWAP_PENDING_REGISTRATIONS
             || work.registration_queue_scan > crate::MAX_COLDKEY_SWAP_REGISTRATION_QUEUE_SCAN
+            || !Self::swap_coldkey_actual_weight(work).all_lte(Self::swap_coldkey_declared_weight())
         {
             return Err((
                 Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(5)),
@@ -884,7 +891,11 @@ impl<T: Config> Pallet<T> {
                         .saturating_add(2),
                 ),
             ),
-            Some(work) => precheck.saturating_add(Self::coldkey_swap_weight(Weight::zero(), work)),
+            Some(work) => precheck.saturating_add(Self::coldkey_swap_weight(
+                Weight::zero(),
+                work,
+                TotalNetworks::<T>::get(),
+            )),
         }
     }
 

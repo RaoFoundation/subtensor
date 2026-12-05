@@ -5447,6 +5447,55 @@ fn test_swap_coldkey_announced_declared_weight_fits_block() {
     });
 }
 
+// The subnet walk is paid out of the declared weight: the declaration does not move with the
+// subnet count, and a swap is refused at the first count where its work and the walk outgrow it.
+#[test]
+fn test_swap_coldkey_subnet_walk_is_paid_from_the_declared_weight() {
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(1);
+        let dest = U256::from(2);
+        let hotkey = U256::from(3);
+        let netuid = add_dynamic_network(&hotkey, &old);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &old,
+            netuid,
+            AlphaBalance::from(1_000_000_u64),
+        );
+
+        let declared = SubtensorModule::swap_coldkey_declared_weight();
+        let walk = |subnets: u16| {
+            <Test as frame_system::Config>::DbWeight::get()
+                .reads_writes(8, 2)
+                .saturating_mul(u64::from(subnets))
+        };
+        TotalNetworks::<Test>::put(0);
+        let work = SubtensorModule::swap_coldkey_actual_weight(SubtensorModule::coldkey_swap_work(
+            &old, &dest,
+        ));
+        let too_many = (1..=u16::MAX)
+            .find(|subnets| !work.saturating_add(walk(*subnets)).all_lte(declared))
+            .expect("the walk outgrows the declaration");
+
+        TotalNetworks::<Test>::put(too_many);
+        assert_eq!(SubtensorModule::swap_coldkey_declared_weight(), declared);
+        let (done, error) =
+            SubtensorModule::do_swap_coldkey_tracked(&old, &dest).expect_err("too heavy");
+        assert_eq!(error, Error::<Test>::ColdkeySwapTooHeavy.into());
+        assert!(
+            <Test as crate::Config>::WeightInfo::swap_coldkey()
+                .saturating_add(done)
+                .all_lt(declared)
+        );
+
+        TotalNetworks::<Test>::put(too_many - 1);
+        let work = SubtensorModule::do_swap_coldkey_tracked(&old, &dest).expect("fits");
+        let actual = SubtensorModule::swap_coldkey_actual_weight(work);
+        assert!(actual.all_lte(declared));
+        assert!(actual.all_gte(walk(too_many - 1)));
+    });
+}
+
 #[test]
 fn test_e2e_happy_path_subnet_owner_swap_to_fresh_destination() {
     new_test_ext(1).execute_with(|| {

@@ -8,9 +8,14 @@ use crate::{
     ColdkeySwapAnnouncements, ColdkeySwapDisputes, ColdkeySwapV2PolicySnapshots, Error,
     FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, MechanismCountCurrent,
     PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubnetEpochIndex, SubnetLimit,
-    SubnetMechanism, SubtokenEnabled, WeightCommits, Weights,
+    SubnetMechanism, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
+    subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
-use frame_support::{assert_noop, assert_ok, traits::ExtendedDispatchable};
+use frame_support::{
+    assert_noop, assert_ok,
+    dispatch::{DispatchClass, GetDispatchInfo},
+    traits::ExtendedDispatchable,
+};
 use pallet_subtensor_proxy::{Announcements, Call as ProxyCall, Proxies};
 use sp_core::U256;
 use sp_runtime::traits::Hash;
@@ -1805,4 +1810,73 @@ fn test_swap_weight_commits_allows_fresh_commit_and_reveal() {
             }
         });
     }
+}
+
+// A coldkey swap must fit a block at the theoretical maximum of subnets.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+#[allow(clippy::expect_used)]
+fn coldkey_swap_fits_a_block_at_the_largest_subnet_count() {
+    new_test_ext(1).execute_with(|| {
+        let source = U256::from(4_301);
+        let destination = U256::from(4_302);
+        let hotkey = U256::from(4_303);
+        let netuid = add_dynamic_network(&hotkey, &source);
+        let staked = AlphaBalance::from(2_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &source, netuid, staked,
+        );
+        TotalNetworks::<Test>::put(GLOBAL_MAX_SUBNET_COUNT);
+
+        let max_extrinsic = BlockWeights::get()
+            .get(DispatchClass::Normal)
+            .max_extrinsic
+            .expect("normal extrinsics have a configured maximum");
+        let assert_fits = |call: crate::Call<Test>| {
+            let declared = RuntimeCall::SubtensorModule(call)
+                .get_dispatch_info()
+                .call_weight;
+            assert!(
+                declared.all_lte(max_extrinsic),
+                "declared {declared:?} exceeds max extrinsic {max_extrinsic:?}"
+            );
+            declared
+        };
+        assert_fits(crate::Call::announce_coldkey_swap_v2 {
+            new_coldkey: destination,
+        });
+        assert_fits(crate::Call::swap_coldkey {
+            old_coldkey: source,
+            new_coldkey: destination,
+            swap_cost: TaoBalance::ZERO,
+        });
+        let declared = assert_fits(crate::Call::swap_coldkey_announced {
+            new_coldkey: destination,
+        });
+
+        add_balance_to_coldkey_account(
+            &source,
+            ExistentialDeposit::get() + SubtensorModule::get_key_swap_cost(),
+        );
+        assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
+            RuntimeOrigin::signed(source),
+            destination,
+        ));
+        let (when, _) = ColdkeySwapAnnouncements::<Test>::get(source).expect("announced");
+        System::set_block_number(when);
+        let actual =
+            SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(source), destination)
+                .expect("swap succeeds")
+                .actual_weight
+                .expect("actual weight reported");
+        assert!(actual.all_lte(declared));
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &hotkey,
+                &destination,
+                netuid
+            ),
+            staked
+        );
+    });
 }
