@@ -738,6 +738,10 @@ class SubstrateConnection:
                 signature=signature,
                 expected_spec_version=expected_spec_version,
             )
+        if signature is None and getattr(keypair, "is_pq_migration", False):
+            from ..pq_migration import verify_binding
+
+            await verify_binding(self, keypair)
         codec = await self._runtimes.codec_at(None)
         _require_spec_version(codec, expected_spec_version)
         era, era_block_hash = await self._normalize_era(era)
@@ -1348,8 +1352,13 @@ class SubstrateConnection:
             )
         else:
             block_hash = None
+            placeholder = (
+                b"\x00" * (32 + 3309)
+                if getattr(keypair, "is_pq_migration", False)
+                else b"\x00" * 64
+            )
             extrinsic = await self.sign_without_nonce_tracking(
-                call, keypair, nonce=nonce, era=era, signature=b"\x00" * 64
+                call, keypair, nonce=nonce, era=era, signature=placeholder
             )
         codec = await self._runtimes.codec_at(block_hash)
         length = len(extrinsic.data)
