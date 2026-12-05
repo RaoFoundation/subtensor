@@ -124,16 +124,18 @@ impl<T: Config> Pallet<T> {
                     .reads_writes(2, 3)
                     .saturating_mul(u64::from(work.gamma_deposits)),
             )
-            // Per subnet: the admission's gamma scan, then the balance merge and the source's
-            // deposit index.
-            .saturating_add(
-                T::DbWeight::get()
-                    .reads_writes(8, 2)
-                    .saturating_mul(u64::from(TotalNetworks::<T>::get())),
-            )
     }
 
-    /// The largest swap one call admits, used as the pre-dispatch envelope.
+    /// Weight of the walk over every subnet, where the swap reads the coldkey's state and
+    /// merges its gamma balance.
+    fn coldkey_swap_subnets_weight() -> Weight {
+        T::DbWeight::get()
+            .reads_writes(8, 2)
+            .saturating_mul(u64::from(TotalNetworks::<T>::get()))
+    }
+
+    /// The pre-dispatch envelope. A swap is admitted when its work and the subnet walk fit
+    /// the weight of this work, so the declaration does not grow with the subnet count.
     fn coldkey_swap_max_work() -> ColdkeySwapWork {
         ColdkeySwapWork {
             hotkeys: crate::MAX_COLDKEY_SWAP_HOTKEYS,
@@ -344,6 +346,7 @@ impl<T: Config> Pallet<T> {
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey(),
             work,
         )
+        .saturating_add(Self::coldkey_swap_subnets_weight())
         .saturating_add(T::DbWeight::get().writes(2))
     }
 
@@ -365,6 +368,7 @@ impl<T: Config> Pallet<T> {
             <T as crate::pallet::Config>::WeightInfo::swap_coldkey_announced(),
             work,
         )
+        .saturating_add(Self::coldkey_swap_subnets_weight())
         .saturating_add(T::DbWeight::get().writes(3))
     }
 
@@ -819,6 +823,12 @@ impl<T: Config> Pallet<T> {
         work.registration_queue_scan = queue_scan;
         if work.pending_registrations > crate::MAX_COLDKEY_SWAP_PENDING_REGISTRATIONS
             || work.registration_queue_scan > crate::MAX_COLDKEY_SWAP_REGISTRATION_QUEUE_SCAN
+            || Self::coldkey_swap_weight(Weight::zero(), work)
+                .saturating_add(Self::coldkey_swap_subnets_weight())
+                .any_gt(Self::coldkey_swap_weight(
+                    Weight::zero(),
+                    Self::coldkey_swap_max_work(),
+                ))
         {
             return Err((
                 Self::coldkey_swap_failed_weight(Some(work), false).saturating_add(gamma_reads(5)),
@@ -884,7 +894,9 @@ impl<T: Config> Pallet<T> {
                         .saturating_add(2),
                 ),
             ),
-            Some(work) => precheck.saturating_add(Self::coldkey_swap_weight(Weight::zero(), work)),
+            Some(work) => precheck
+                .saturating_add(Self::coldkey_swap_weight(Weight::zero(), work))
+                .saturating_add(Self::coldkey_swap_subnets_weight()),
         }
     }
 
