@@ -20,7 +20,15 @@ fn address(bytes: &[u8]) -> PyResult<[u8; 32]> {
 
 #[pyclass(name = "PqMigrationKeypair")]
 pub struct PqMigrationKeypairPy {
-    inner: PqMigrationKeypair,
+    pub(crate) inner: PqMigrationKeypair,
+}
+
+impl PqMigrationKeypairPy {
+    pub(crate) fn from_pq_seed(pq_seed: [u8; 32]) -> PyResult<Self> {
+        Ok(Self {
+            inner: PqMigrationKeypair::from_pq_seed(pq_seed).map_err(to_py_err)?,
+        })
+    }
 }
 
 #[pymethods]

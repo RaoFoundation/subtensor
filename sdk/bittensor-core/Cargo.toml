@@ -23,7 +23,8 @@ test = false
 # of which break the wasm32 seam.
 ansible-vault = { version = "0.2.1", optional = true }
 base64 = "0.22.1"
-bip39 = { version = "2.0", default-features = false, features = ["std", "rand"] }
+bip32 = { version = "0.5.3", default-features = false, features = ["alloc", "secp256k1"] }
+bip39 = { version = "2.0", default-features = false, features = ["std", "rand", "zeroize"] }
 blake2 = { version = "0.10.6", default-features = false }
 ed25519-zebra = { version = "4.0", default-features = false }
 fernet = { version = "=0.2.1", optional = true }

@@ -34,6 +34,13 @@ pub use pq_migration::{
 };
 #[cfg(feature = "host")]
 pub use pq_migration::{pq_keyfile_data, pq_keypair_from_keyfile_data};
+mod pq_evm;
+pub use pq_evm::{
+    derive_evm_pq_seed, derive_h160_bind, derive_h160_bind_from_private_key, eth_path,
+    h160_bind_message, h160_bind_pq_payload, h160_from_ecdsa_public, h160_from_private_key,
+    mapped_evm_account, path_numbers, EvmPqDerivation, DEFAULT_ETH_PATH, EVM_PQ_DERIVATION_DOMAIN,
+    H160_BIND_DOMAIN,
+};
 mod receiving;
 pub use receiving::{
     decode_hashed_receiving_address, decode_mldsa_receiving_address,
