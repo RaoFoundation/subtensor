@@ -38,10 +38,10 @@ mod tests {
 
     use super::*;
 
-    fn manifest() -> String {
+    fn manifest() -> Option<String> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tools/pq-migration-prover/guests.toml");
-        fs::read_to_string(path).expect("read guest manifest")
+        fs::read_to_string(path).ok()
     }
 
     fn entry<'a>(manifest: &'a str, name: &str, field: &str) -> &'a str {
@@ -60,8 +60,20 @@ mod tests {
     }
 
     #[test]
+    fn embedded_guest_has_pinned_image_id() {
+        assert_eq!(
+            hex::encode(RISC0_MIGRATION_IMAGE_ID),
+            RISC0_MIGRATION_IMAGE_ID_HEX
+        );
+        assert!(migration_program_binary().is_ok());
+    }
+
+    #[test]
     fn embedded_guest_matches_manifest_and_runtime_pin() {
-        let manifest = manifest();
+        let Some(manifest) = manifest() else {
+            // Standalone packages intentionally exclude repository-only pin sources.
+            return;
+        };
         let sha256 = hex::encode(Sha256::digest(MIGRATION_ELF));
         assert_eq!(sha256, entry(&manifest, "pq-guest-r0", "sha256"));
         assert_eq!(

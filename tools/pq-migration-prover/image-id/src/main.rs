@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
-use risc0_binfmt::{compute_image_id, ProgramBinary};
+use risc0_binfmt::{ProgramBinary, compute_image_id};
 use sha2::{Digest, Sha256};
 
 fn main() -> ExitCode {

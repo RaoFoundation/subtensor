@@ -22,7 +22,7 @@ jobs:
     name: rebuild PQ guests and compare canonical bytes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/rust-setup
       - name: Rebuild every guest in the pinned Docker builder
         run: tools/pq-migration-prover/reproducible-build.sh verify --all

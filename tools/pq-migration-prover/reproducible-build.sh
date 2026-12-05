@@ -117,7 +117,7 @@ build_one() {
   if [[ $MODE != check ]]; then
     staging=$(mktemp -d "${TMPDIR:-/tmp}/pq-guest-build.XXXXXX")
     work="$staging/work"
-    mkdir -p "$work/src/tools/pq-migration-prover/$crate" "$work/src/tools/pq-migration-prover/statement" "$work/cargo-home" "$work/target"
+    mkdir -p "$work/src/tools/pq-migration-prover/$crate" "$work/src/tools/pq-migration-prover/statement" "$work/cargo-home" "$work/target" "$work/output"
     chmod 0777 "$work/cargo-home" "$work/target"
     cp -a "$TOOLS/$crate/." "$work/src/tools/pq-migration-prover/$crate/"
     cp -a "$TOOLS/statement/." "$work/src/tools/pq-migration-prover/statement/"
@@ -131,14 +131,17 @@ export RISC0_FEATURE_bigint2=1
 export CARGO_ENCODED_RUSTFLAGS=\$'-C\x1fpasses=lower-atomic\x1f-C\x1flink-arg=-Ttext=0x00200800\x1f-C\x1flink-arg=--fatal-warnings\x1f-C\x1fpanic=abort\x1f--cfg\x1fgetrandom_backend="custom"'
 cargo +risc0 fetch --locked --target riscv32im-risc0-zkvm-elf --manifest-path /src/tools/pq-migration-prover/$crate/Cargo.toml
 cargo +risc0 build --locked --release --target riscv32im-risc0-zkvm-elf --manifest-path /src/tools/pq-migration-prover/$crate/Cargo.toml
+cp /target/riscv32im-risc0-zkvm-elf/release/$filename /output/guest.elf
+rm -rf /cargo-home/{*,.[!.]*,..?*} /target/{*,.[!.]*,..?*}
 EOF
     docker run --rm --platform linux/amd64 \
       --mount "type=bind,src=$work/src,dst=/src,readonly" \
       --mount "type=bind,src=$work/cargo-home,dst=/cargo-home" \
       --mount "type=bind,src=$work/target,dst=/target" \
+      --mount "type=bind,src=$work/output,dst=/output" \
       --mount "type=bind,src=$work/build.sh,dst=/build.sh,readonly" \
       --workdir /src --entrypoint /bin/bash "$IMAGE" /build.sh
-    output="$work/target/riscv32im-risc0-zkvm-elf/release/$filename"
+    output="$work/output/guest.elf"
     output_dir=${PQ_GUEST_OUTPUT_DIR:-$ROOT/target/pq-guests}
     mkdir -p "$output_dir"
     install -m 0644 "$output" "$output_dir/$filename"
