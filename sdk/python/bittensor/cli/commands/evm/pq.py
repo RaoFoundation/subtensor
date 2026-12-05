@@ -65,15 +65,9 @@ def _password(app_ctx: Any, *, stdin: bool = False, confirm: bool = False) -> st
                 raise ValueError("PQ keyfile passwords do not match")
             return first
         return _secret(True, "PQ keyfile password")
-    wallet = wallets.open_wallet(name="password", path=app_ctx.wallet_path)
-    password = wallets.resolve_wallet_password(
-        wallet,
-        password_file=app_ctx.wallet_password_file,
-        macos_prompt=app_ctx.macos_password,
-        keychain=app_ctx.keychain_password,
-    )
-    if password is not None:
-        return password
+    # EVM PQ secrets never come from argv, environment variables, password
+    # files, or keychain helpers; reuse the shared signer with this explicit
+    # password rather than its general-purpose environment lookup.
     if not interactive(app_ctx):
         raise ValueError("PQ keyfile password requires --pq-wallet-password-stdin or a terminal")
     return typer.prompt("PQ keyfile password", hide_input=True, confirmation_prompt=confirm)

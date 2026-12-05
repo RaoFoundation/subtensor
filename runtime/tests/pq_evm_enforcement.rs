@@ -177,7 +177,7 @@ fn assert_ethereum_allowed(call: RuntimeCall, expected: Option<u8>) {
     assert_ethereum_allowed_at(call, expected, None);
 }
 
-fn assert_ethereum_allowed_at(call: RuntimeCall, expected: Option<u8>, nonce: Option<u64>) {
+fn assert_ethereum_allowed_at(call: RuntimeCall, expected: Option<u8>, nonce: Option<u32>) {
     let RuntimeCall::Ethereum(ethereum) = &call else {
         panic!("expected an Ethereum transaction");
     };
@@ -203,7 +203,10 @@ fn assert_ethereum_allowed_at(call: RuntimeCall, expected: Option<u8>, nonce: Op
         // A direct pre-dispatch fixture uses the nonce expected after an earlier
         // transaction; ordinary admission validates first and then pre-dispatches.
         if let Some(nonce) = nonce {
-            pallet_evm::AccountNonces::<Runtime>::insert(&source, nonce);
+            pallet_evm::AccountNonces::<Runtime>::insert(
+                evm_origin::HashedAddressMapping::into_account_id(source),
+                nonce,
+            );
         }
         let pre = call.pre_dispatch_self_contained(&source, &info, len).unwrap();
         assert!(pre.is_ok(), "Ethereum pre-dispatch unexpectedly failed: {pre:?}");

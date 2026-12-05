@@ -63,6 +63,24 @@ def test_pq_adapter_uses_unshortened_payload():
     assert payloads == [Unsigned.call_data + b"extensionsimplicit"]
 
 
+def test_evm_password_never_reads_environment(monkeypatch):
+    monkeypatch.setenv("BT_WALLET_PASSWORD", "must-not-be-read")
+    monkeypatch.setattr(
+        pq.wallets,
+        "resolve_wallet_password",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("environment password resolution is forbidden for EVM PQ keys")
+        ),
+    )
+    monkeypatch.setattr(pq, "interactive", lambda _: False)
+    try:
+        pq._password(type("Context", (), {"wallet_path": "/tmp"})())
+    except ValueError as error:
+        assert "--pq-wallet-password-stdin" in str(error)
+    else:
+        raise AssertionError("EVM PQ passwords require stdin or a hidden terminal prompt")
+
+
 def test_evm_result_requires_successful_execution_event():
     for event_id, expected in [("Executed", True), ("ExecutedFailed", False), ("Other", False)]:
         event = {"event": {"module_id": "EVM", "event_id": event_id}}
