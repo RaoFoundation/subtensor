@@ -80,8 +80,11 @@ if [[ $MODE != check ]]; then
   [[ $actual_digest == "$BUILDER_DIGEST" ]] || { echo "builder digest drift: $actual_digest != $BUILDER_DIGEST" >&2; exit 1; }
   actual_rust=$(docker run --rm --platform linux/amd64 --entrypoint rustc "$IMAGE" +risc0 --version)
   [[ $actual_rust == "rustc $EXPECTED_RUST" ]] || { echo "Rust toolchain drift: $actual_rust" >&2; exit 1; }
-  actual_risc0=$(docker run --rm --platform linux/amd64 --entrypoint cargo "$IMAGE" +risc0 tree --manifest-path /dev/null 2>/dev/null || true)
   local_cargo_risczero=$(cargo risczero --version 2>/dev/null || true)
+  if [[ -z $local_cargo_risczero && -n ${CI:-} ]]; then
+    cargo install --locked cargo-risczero --version "$(value cargo_risczero "$TOOLS/guest-build.toml")"
+    local_cargo_risczero=$(cargo risczero --version)
+  fi
   [[ $local_cargo_risczero == "cargo-risczero $(value cargo_risczero "$TOOLS/guest-build.toml")" ]] || {
     echo "cargo-risczero version differs from guest-build.toml: ${local_cargo_risczero:-not installed}" >&2
     exit 1
@@ -97,14 +100,14 @@ for guest in guests:
     manifest = tomllib.loads((root / guest["crate_dir"] / "Cargo.toml").read_text())
     if manifest["dependencies"]["risc0-zkvm"]["version"] != pins["risc0_zkvm"]:
         raise SystemExit(f"{guest['name']}: risc0-zkvm version differs from guest-build.toml")
-lock = (root / guest["crate_dir"] / "Cargo.lock").read_text()
-for name in ("sha2", "curve25519_dalek", "crypto_bigint"):
-    key = name.replace("_", "-")
-    expected_rev = pins[name + "_rev"]
-    if expected_rev not in lock:
-        raise SystemExit(f"{key}: lockfile does not contain its exact immutable revision")
-    if (root / "guest/Cargo.toml").read_text().count(f'rev = "{expected_rev}"') != 1:
-        raise SystemExit(f"{key}: Cargo.toml does not contain its exact immutable revision")
+    lock = (root / guest["crate_dir"] / "Cargo.lock").read_text()
+    for name in ("sha2", "curve25519_dalek", "crypto_bigint"):
+        key = name.replace("_", "-")
+        expected_rev = pins[name + "_rev"]
+        if expected_rev not in lock:
+            raise SystemExit(f"{guest['name']}: {key}: lockfile does not contain its exact immutable revision")
+        if (root / guest["crate_dir"] / "Cargo.toml").read_text().count(f'rev = "{expected_rev}"') != 1:
+            raise SystemExit(f"{guest['name']}: {key}: Cargo.toml does not contain its exact immutable revision")
 PY
 
 build_one() {
@@ -114,19 +117,20 @@ build_one() {
   if [[ $MODE != check ]]; then
     staging=$(mktemp -d "${TMPDIR:-/tmp}/pq-guest-build.XXXXXX")
     work="$staging/work"
-    mkdir -p "$work/src/tools/pq-migration-prover" "$work/cargo-home" "$work/target"
-    cp -a "$TOOLS/$crate" "$work/src/tools/pq-migration-prover/guest"
-    cp -a "$TOOLS/statement" "$work/src/tools/pq-migration-prover/statement"
-    rm -rf "$work/src/tools/pq-migration-prover/guest/target" "$work/src/tools/pq-migration-prover/statement/target"
-    cat >"$work/build.sh" <<'EOF'
+    mkdir -p "$work/src/tools/pq-migration-prover/$crate" "$work/src/tools/pq-migration-prover/statement" "$work/cargo-home" "$work/target"
+    chmod 0777 "$work/cargo-home" "$work/target"
+    cp -a "$TOOLS/$crate/." "$work/src/tools/pq-migration-prover/$crate/"
+    cp -a "$TOOLS/statement/." "$work/src/tools/pq-migration-prover/statement/"
+    rm -rf "$work/src/tools/pq-migration-prover/$crate/target" "$work/src/tools/pq-migration-prover/statement/target"
+    cat >"$work/build.sh" <<EOF
 #!/bin/bash
 set -euo pipefail
 export CARGO_HOME=/cargo-home
 export CARGO_TARGET_DIR=/target
 export RISC0_FEATURE_bigint2=1
-export CARGO_ENCODED_RUSTFLAGS=$'-C\x1fpasses=lower-atomic\x1f-C\x1flink-arg=-Ttext=0x00200800\x1f-C\x1flink-arg=--fatal-warnings\x1f-C\x1fpanic=abort\x1f--cfg\x1fgetrandom_backend="custom"'
-cargo +risc0 fetch --locked --target riscv32im-risc0-zkvm-elf --manifest-path /src/tools/pq-migration-prover/guest/Cargo.toml
-cargo +risc0 build --locked --release --target riscv32im-risc0-zkvm-elf --manifest-path /src/tools/pq-migration-prover/guest/Cargo.toml
+export CARGO_ENCODED_RUSTFLAGS=\$'-C\x1fpasses=lower-atomic\x1f-C\x1flink-arg=-Ttext=0x00200800\x1f-C\x1flink-arg=--fatal-warnings\x1f-C\x1fpanic=abort\x1f--cfg\x1fgetrandom_backend="custom"'
+cargo +risc0 fetch --locked --target riscv32im-risc0-zkvm-elf --manifest-path /src/tools/pq-migration-prover/$crate/Cargo.toml
+cargo +risc0 build --locked --release --target riscv32im-risc0-zkvm-elf --manifest-path /src/tools/pq-migration-prover/$crate/Cargo.toml
 EOF
     docker run --rm --platform linux/amd64 \
       --mount "type=bind,src=$work/src,dst=/src,readonly" \
@@ -135,6 +139,10 @@ EOF
       --mount "type=bind,src=$work/build.sh,dst=/build.sh,readonly" \
       --workdir /src --entrypoint /bin/bash "$IMAGE" /build.sh
     output="$work/target/riscv32im-risc0-zkvm-elf/release/$filename"
+    output_dir=${PQ_GUEST_OUTPUT_DIR:-$ROOT/target/pq-guests}
+    mkdir -p "$output_dir"
+    install -m 0644 "$output" "$output_dir/$filename"
+    output="$output_dir/$filename"
   fi
   actual=$(sha256sum "$output" | cut -d' ' -f1)
   actual_id=$(image_id "$output" "$wrapped" | sed -n 's/^image_id=//p')
@@ -172,7 +180,7 @@ PY
 
 image_id() {
   local elf=$1 wrap=$2 args=()
-  [[ $wrap == true ]] && args+=(--wrap)
+  [[ $wrap == false ]] && args+=(--wrap)
   if [[ -n ${PQ_GUEST_IMAGE_ID_BIN:-} ]]; then
     "$PQ_GUEST_IMAGE_ID_BIN" "${args[@]}" "$elf"
   elif command -v cargo >/dev/null; then

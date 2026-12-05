@@ -4,8 +4,8 @@ use risc0_binfmt::{compute_image_id, ProgramBinary};
 use sha2::{Digest, Sha256};
 
 fn main() -> ExitCode {
-    let mut args = env::args_os().skip(1);
-    let wrap = args.next().is_some_and(|arg| arg == "--wrap");
+    let mut args = env::args_os().skip(1).peekable();
+    let wrap = args.next_if_eq("--wrap").is_some();
     let result = (|| -> Result<(), String> {
         let input = PathBuf::from(
             args.next()
