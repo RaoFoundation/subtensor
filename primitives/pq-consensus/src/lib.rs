@@ -184,7 +184,8 @@ impl ConsensusSchemeId {
     }
 }
 
-/// Legacy Sr25519/Ed25519 bytes remain exactly 32 bytes on the wire.
+/// Legacy Sr25519/Ed25519 keys whose first byte collides with a wire tag are
+/// escaped with `0x80`; all other legacy keys retain their raw 32-byte encoding.
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, TypeInfo)]
 pub enum PqAuthorityId {
     Legacy([u8; 32]),
@@ -215,6 +216,47 @@ impl PqAuthorityId {
 
     pub fn as_slice(&self) -> &[u8] {
         self.as_ref()
+    }
+
+    /// Decode authorities returned by a runtime predating `PqConsensusApi`.
+    /// Such responses are always an exact list of untagged 32-byte keys.
+    pub fn decode_legacy_authorities(bytes: &[u8]) -> Option<Vec<Self>> {
+        let mut input = bytes;
+        let count = codec::Compact::<u32>::decode(&mut input).ok()?;
+        let count = usize::try_from(count.0).ok()?;
+        (input.len() == count.checked_mul(32)?).then_some(())?;
+        let mut authorities = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut key = [0; 32];
+            codec::Input::read(&mut input, &mut key).ok()?;
+            authorities.push(Self::Legacy(key));
+        }
+        Some(authorities)
+    }
+
+    /// Decode weighted authorities returned by a runtime predating
+    /// `PqGrandpaConsensusApi` without interpreting key bytes as scheme tags.
+    pub fn decode_legacy_weighted_authorities(bytes: &[u8]) -> Option<Vec<(Self, u64)>> {
+        let mut input = bytes;
+        let result = Self::decode_legacy_weighted_authorities_from(&mut input)?;
+        input.is_empty().then_some(result)
+    }
+
+    /// Consume an exact legacy weighted list from a larger digest payload,
+    /// leaving subsequent digest fields in `input`.
+    pub fn decode_legacy_weighted_authorities_from(input: &mut &[u8]) -> Option<Vec<(Self, u64)>> {
+        let count = codec::Compact::<u32>::decode(input).ok()?;
+        let count = usize::try_from(count.0).ok()?;
+        (input.len() >= count.checked_mul(40)?).then_some(())?;
+        let mut authorities = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut key = [0; 32];
+            let mut weight = [0; 8];
+            codec::Input::read(input, &mut key).ok()?;
+            codec::Input::read(input, &mut weight).ok()?;
+            authorities.push((Self::Legacy(key), u64::from_le_bytes(weight)));
+        }
+        Some(authorities)
     }
 
     pub fn to_raw_vec(&self) -> Vec<u8> {
@@ -317,14 +359,19 @@ impl TryFrom<&[u8]> for PqAuthorityId {
 impl Encode for PqAuthorityId {
     fn size_hint(&self) -> usize {
         match self {
-            Self::Legacy(_) => 32,
+            Self::Legacy(bytes) => 32 + usize::from((0x80..=0x84).contains(&bytes[0])),
             Self::Pq { public, .. } => 1 + public.len(),
         }
     }
 
     fn encode_to<T: codec::Output + ?Sized>(&self, dest: &mut T) {
         match self {
-            Self::Legacy(bytes) => dest.write(bytes),
+            Self::Legacy(bytes) => {
+                if (0x80..=0x84).contains(&bytes[0]) {
+                    dest.push_byte(0x80);
+                }
+                dest.write(bytes);
+            }
             Self::Pq { scheme, public } => {
                 dest.push_byte((*scheme as u8).saturating_add(0x80));
                 dest.write(public);
@@ -336,15 +383,11 @@ impl Encode for PqAuthorityId {
 impl Decode for PqAuthorityId {
     fn decode<I: codec::Input>(input: &mut I) -> Result<Self, codec::Error> {
         let tag = input.read_byte()?;
-        // A raw legacy authority is exactly 32 bytes, regardless of its first
-        // byte. Without this check a legacy key beginning 0x81..0x84 could be
-        // mistaken for a truncated PQ authority.
-        if input
-            .remaining_len()?
-            .is_some_and(|remaining| remaining + 1 == 32)
-        {
-            let mut bytes = [tag; 32];
-            input.read(&mut bytes[1..])?;
+        // 0x80 escapes legacy keys whose first byte is in the tag range. All
+        // other legacy keys retain their original raw 32-byte representation.
+        if tag == 0x80 {
+            let mut bytes = [0; 32];
+            input.read(&mut bytes)?;
             return Ok(Self::Legacy(bytes));
         }
         let Some(scheme) = (match tag {

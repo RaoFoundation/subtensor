@@ -809,26 +809,24 @@ pub fn convert_type_string(name: &str) -> String {
 }
 
 /// `PqAuthorityId` has a deliberately compact custom wire encoding: legacy
-/// authorities are exactly 32 bytes; PQ authorities are 0x80||scheme||public.
+/// authorities beginning with a tag byte are escaped as 0x80||key32; other
+/// legacy authorities are raw. PQ authorities are tag||public.
 /// Its derived TypeInfo remains the public Rust enum shape and therefore cannot
 /// describe those bytes. Keep that shape in the returned value while decoding
 /// the actual consensus representation.
 fn decode_pq_authority(cursor: &mut Cursor) -> Result<Value, CoreError> {
-    let remaining = cursor.remaining();
     let mut public = None;
-    if remaining != 32 {
-        let tag = cursor.byte()?;
-        if tag & 0x80 == 0 {
-            return Err(CoreError::Codec(format!(
-                "invalid PQ authority tag {tag:#x}"
-            )));
-        }
+    let tag = cursor.byte()?;
+    if tag == 0x80 {
+        let escaped = cursor.take(32)?;
+        return Ok(Value::record(vec![("Legacy".into(), Value::hex(escaped))]));
+    } else if (0x81..=0x84).contains(&tag) {
         let scheme = match tag & 0x7f {
             1 => "SlhDsaShake128s",
             2 => "MlDsa44",
             3 => "MlDsa65",
             4 => "MlDsa87",
-            _ => return Err(CoreError::Codec(format!("invalid PQ scheme {tag:#x}"))),
+            _ => unreachable!(),
         };
         let public_len = match scheme {
             "SlhDsaShake128s" => 32,
@@ -841,6 +839,8 @@ fn decode_pq_authority(cursor: &mut Cursor) -> Result<Value, CoreError> {
             ("scheme".into(), Value::str(scheme)),
             ("public".into(), Value::hex(cursor.take(public_len)?)),
         ]));
+    } else {
+        cursor.offset = cursor.offset.checked_sub(1).ok_or_else(overrun)?;
     }
     match public {
         Some(value) => Ok(Value::record(vec![("Pq".into(), value)])),

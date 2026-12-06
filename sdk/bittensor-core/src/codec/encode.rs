@@ -645,6 +645,9 @@ fn coerce_int(value: &Value) -> Result<i128, CoreError> {
 fn encode_pq_authority(value: &Value, out: &mut Vec<u8>) -> Result<(), CoreError> {
     if let Value::Bytes(raw) = value {
         if raw.len() == 32 {
+            if (0x80..=0x84).contains(&raw[0]) {
+                out.push(0x80);
+            }
             out.extend_from_slice(raw);
             return Ok(());
         }
@@ -652,6 +655,10 @@ fn encode_pq_authority(value: &Value, out: &mut Vec<u8>) -> Result<(), CoreError
             return Err(CoreError::Codec("empty PQ authority".into()));
         };
         let public_len = match tag {
+            0x80 if public.len() == 32 => {
+                out.extend_from_slice(raw);
+                return Ok(());
+            }
             0x81 => 32,
             0x82 => 1_312,
             0x83 => 1_952,
@@ -673,7 +680,11 @@ fn encode_pq_authority(value: &Value, out: &mut Vec<u8>) -> Result<(), CoreError
     }
     let (variant, payload) = coerce_variant(value)?;
     if variant == "Legacy" {
-        out.extend_from_slice(&coerce_bytes(&payload, Some(32))?);
+        let public = coerce_bytes(&payload, Some(32))?;
+        if (0x80..=0x84).contains(&public[0]) {
+            out.push(0x80);
+        }
+        out.extend_from_slice(&public);
         return Ok(());
     }
     if variant != "Pq" {
