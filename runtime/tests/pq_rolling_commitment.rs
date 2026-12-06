@@ -5,14 +5,14 @@ use codec::Encode;
 use fp_self_contained::SelfContainedCall;
 use frame_support::{dispatch::GetDispatchInfo, traits::Currency};
 use node_subtensor_runtime::{
-    check_mortality, check_nonce, check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
     Address, Balances, BuildStorage, Executive, PqKeys, Runtime, RuntimeCall, RuntimeGenesisConfig,
-    RuntimeOrigin, SignedPayload, System, TxExtension, UncheckedExtrinsic,
+    RuntimeOrigin, SignedPayload, System, TxExtension, UncheckedExtrinsic, check_mortality,
+    check_nonce, check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
 };
 use pallet_pq_keys::{
-    derive_p384_scalar, key_commitment, ml_dsa_65_public_from_seed, p384_public_from_scalar,
-    sign_ml_dsa_65, sign_p384_rolling, KeyAlg, PqCommitmentOf, PqCommitmentOfH160,
-    PQ_TRANSACTION_CONTEXT,
+    KeyAlg, PQ_TRANSACTION_CONTEXT, PqCommitmentOf, PqCommitmentOfH160, derive_p384_scalar,
+    key_commitment, ml_dsa_65_public_from_seed, p384_public_from_scalar, sign_ml_dsa_65,
+    sign_p384_rolling,
 };
 macro_rules! assert_ok {
     ($expression:expr) => {
@@ -21,12 +21,12 @@ macro_rules! assert_ok {
 }
 
 use pallet_evm::EnsureAddressOrigin;
-use sp_core::{ecdsa, ed25519, sr25519, Pair, H160, H256, U256};
+use sp_core::{H160, H256, Pair, U256, ecdsa, ed25519, sr25519};
 use sp_runtime::{
+    DispatchError,
     generic::Era,
     traits::TransactionExtension,
     transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
-    DispatchError,
 };
 use subtensor_runtime_common::{AccountId, Signature, TaoBalance};
 
@@ -276,13 +276,17 @@ fn executive_rotates_three_transfers_chains_pool_tags_and_rejects_old_keys() {
                     )
                     .hash,
                 );
-                assert!(third_valid
-                    .provides
-                    .contains(&("PqKeys:P384Rolling", &third_provides).encode()));
-                assert!(!third_valid
-                    .requires
-                    .iter()
-                    .any(|tag| tag.starts_with(b"PqKeys:P384Rolling")));
+                assert!(
+                    third_valid
+                        .provides
+                        .contains(&("PqKeys:P384Rolling", &third_provides).encode())
+                );
+                assert!(
+                    !third_valid
+                        .requires
+                        .iter()
+                        .any(|tag| tag.starts_with(b"PqKeys:P384Rolling"))
+                );
             }
         }
         assert_eq!(
@@ -316,9 +320,11 @@ fn failed_dispatch_still_consumes_the_rolling_commitment() {
             transfer(&destination, INITIAL_BALANCE * TaoBalance::new(2)),
             0,
         );
-        assert!(Executive::apply_extrinsic(failed)
-            .expect("rolling extrinsic applies")
-            .is_err());
+        assert!(
+            Executive::apply_extrinsic(failed)
+                .expect("rolling extrinsic applies")
+                .is_err()
+        );
         let after = PqCommitmentOf::<Runtime>::get(&who).expect("rotated commitment");
         assert_ne!(before.hash, after.hash);
         assert_eq!(System::account_nonce(&who), 1);
@@ -488,9 +494,11 @@ fn rolling_pq_evm_call_validates_applies_and_rotates_both_mirrors() {
             )
             .hash,
         );
-        assert!(validity
-            .provides
-            .contains(&("PqKeys:P384Rolling", &raw_provides).encode()));
+        assert!(
+            validity
+                .provides
+                .contains(&("PqKeys:P384Rolling", &raw_provides).encode())
+        );
         Executive::apply_extrinsic(first)
             .expect("rolling PQ EVM call applies")
             .expect("EVM execution succeeds");

@@ -4,11 +4,11 @@
 use super::*;
 use frame_benchmarking::v2::*;
 use frame_support::{
+    BoundedVec,
     dispatch::{DispatchInfo, UnfilteredDispatchable},
     pallet_prelude::{ValidateUnsigned, Zero},
-    BoundedVec,
 };
-use frame_system::{pallet_prelude::BlockNumberFor, RawOrigin};
+use frame_system::{RawOrigin, pallet_prelude::BlockNumberFor};
 use sp_runtime::{
     traits::{TransactionExtension, TxBaseImplication},
     transaction_validity::TransactionSource,
@@ -188,7 +188,7 @@ mod benchmarks {
     #[benchmark]
     fn bind_h160_with_ec_signature() -> Result<(), BenchmarkError> {
         use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
-        use sp_core::{ecdsa, Pair, H160};
+        use sp_core::{H160, Pair, ecdsa};
         let pair = ecdsa::Pair::from_seed(&[7; 32]);
         let public_key = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0)
             .map_err(|_| BenchmarkError::Stop("secp256k1 public key"))?;
@@ -353,7 +353,7 @@ mod benchmarks {
     #[benchmark]
     fn bind_h160_with_commitment() -> Result<(), BenchmarkError> {
         use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
-        use sp_core::{ecdsa, Pair, H160};
+        use sp_core::{H160, Pair, ecdsa};
         let pair = ecdsa::Pair::from_seed(&[7; 32]);
         let public_key = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0)
             .map_err(|_| BenchmarkError::Stop("secp256k1 public key"))?;
@@ -394,7 +394,7 @@ mod benchmarks {
     fn evm_call() -> Result<(), BenchmarkError> {
         use frame_support::traits::Currency;
         use pallet_evm::{AddressMapping, BalanceConverter, FeeCalculator};
-        use sp_runtime::{traits::UniqueSaturatedInto, Saturating};
+        use sp_runtime::{Saturating, traits::UniqueSaturatedInto};
 
         let address = sp_core::H160::repeat_byte(0x11);
         let target = sp_core::H160::repeat_byte(0x22);
@@ -591,7 +591,7 @@ mod benchmarks {
     fn evm_call() -> Result<(), BenchmarkError> {
         use frame_support::traits::Currency;
         use pallet_evm::{AddressMapping, BalanceConverter, FeeCalculator};
-        use sp_runtime::{traits::UniqueSaturatedInto, Saturating};
+        use sp_runtime::{Saturating, traits::UniqueSaturatedInto};
 
         let address = sp_core::H160::repeat_byte(0x11);
         let target = sp_core::H160::repeat_byte(0x22);

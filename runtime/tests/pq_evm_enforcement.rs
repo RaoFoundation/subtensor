@@ -5,17 +5,17 @@ use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
 use codec::Encode;
 use fp_self_contained::SelfContainedCall;
 use node_subtensor_runtime::{
-    check_mortality, check_nonce, check_nonzero_sender, evm_origin,
-    evm_origin::EnsureAddressTruncatedNonZero, sudo_wrapper, transaction_payment_wrapper, Address,
-    BuildStorage, Executive, Runtime, RuntimeCall, RuntimeGenesisConfig, System, TxExtension,
-    UncheckedExtrinsic,
+    Address, BuildStorage, Executive, Runtime, RuntimeCall, RuntimeGenesisConfig, System,
+    TxExtension, UncheckedExtrinsic, check_mortality, check_nonce, check_nonzero_sender,
+    evm_origin, evm_origin::EnsureAddressTruncatedNonZero, sudo_wrapper,
+    transaction_payment_wrapper,
 };
 use pallet_evm::{AddressMapping, EnsureAddressOrigin, FeeCalculator};
 use pallet_pq_keys::{
-    h160_bind_message, h160_bind_pq_payload, ml_dsa_65_public_from_seed, sign_ml_dsa_65, PqScheme,
-    PQ_TRANSACTION_CONTEXT,
+    PQ_TRANSACTION_CONTEXT, PqScheme, h160_bind_message, h160_bind_pq_payload,
+    ml_dsa_65_public_from_seed, sign_ml_dsa_65,
 };
-use sp_core::{ecdsa, Pair, H160, H256, U256};
+use sp_core::{H160, H256, Pair, U256, ecdsa};
 use sp_runtime::{
     generic::Era,
     traits::{Get, TransactionExtension},
@@ -269,11 +269,13 @@ fn bound_and_frozen_ethereum_transactions_are_rejected_in_both_phases() {
             ml_dsa_65_public_from_seed(&PQ_SEED).to_vec()
         );
         assert_ethereum_allowed(ethereum_call(&pair, 0), Some(220));
-        assert!(EnsureAddressTruncatedNonZero::try_address_origin(
-            &address,
-            node_subtensor_runtime::RuntimeOrigin::signed(mapped)
-        )
-        .is_err());
+        assert!(
+            EnsureAddressTruncatedNonZero::try_address_origin(
+                &address,
+                node_subtensor_runtime::RuntimeOrigin::signed(mapped)
+            )
+            .is_err()
+        );
 
         let unbound = ecdsa::Pair::from_seed(&[20; 32]);
         assert_ethereum_allowed_at(ethereum_call(&unbound, 0), None, None);
@@ -318,11 +320,13 @@ fn pq_evm_call_transfers_to_h160_and_ss58_while_frozen_and_replays_fail() {
             ),
             Err(InvalidTransaction::Stale.into())
         );
-        assert!(EnsureAddressTruncatedNonZero::try_address_origin(
-            &source,
-            node_subtensor_runtime::RuntimeOrigin::signed(mapped.clone())
-        )
-        .is_err());
+        assert!(
+            EnsureAddressTruncatedNonZero::try_address_origin(
+                &source,
+                node_subtensor_runtime::RuntimeOrigin::signed(mapped.clone())
+            )
+            .is_err()
+        );
 
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
