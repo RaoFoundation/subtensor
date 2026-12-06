@@ -2,9 +2,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use codec::Encode;
+use frame_support::traits::Currency;
 use node_subtensor_runtime::{
-    Address, Balances, Executive, Runtime, RuntimeCall, Signature, System, UncheckedExtrinsic,
-    check_mortality, check_nonce, check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
+    Address, Balances, BuildStorage, Executive, RuntimeCall, RuntimeGenesisConfig, System,
+    UncheckedExtrinsic, check_mortality, check_nonce, check_nonzero_sender, sudo_wrapper,
+    transaction_payment_wrapper,
 };
 use sp_core::{Pair, sr25519};
 use sp_runtime::{generic::Era, traits::TransactionExtension};
@@ -21,6 +23,24 @@ fn pq_signed(call: RuntimeCall, address: Vec<u8>) -> UncheckedExtrinsic {
     )
 }
 
+fn register_hashed(descriptor: impl Into<pallet_hashed_accounts::RegistrationDescriptor>) {
+    pallet_admin_utils::HashedAccountsEnabled::<node_subtensor_runtime::Runtime>::put(true);
+    let pair = sr25519::Pair::from_seed(&[90; 32]);
+    let sponsor = AccountId::from(pair.public());
+    let _ = Balances::make_free_balance_be(&sponsor, TaoBalance::new(1_000_000_000_000));
+    let call = RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::register {
+        descriptor: descriptor.into(),
+    });
+    let extension = extra(System::account_nonce(&sponsor));
+    let signature = Signature::Sr25519(
+        pair.sign(&(&call, &extension, extension.implicit().expect("implicit")).encode()),
+    );
+    let xt = UncheckedExtrinsic::new_signed(call, Address::Id(sponsor), signature, extension);
+    Executive::apply_extrinsic(xt)
+        .expect("sponsored registration")
+        .expect("registration dispatches");
+}
+
 fn remark_call() -> RuntimeCall {
     RuntimeCall::System(frame_system::Call::remark { remark: vec![1] })
 }
@@ -28,13 +48,26 @@ fn remark_call() -> RuntimeCall {
 // PROTECTED_REGRESSION: hashed ML-DSA authorization remains available during EC freeze; changes require explicit human approval.
 #[test]
 fn hashed_pq_authorizations_remain_valid_during_freeze() {
-    let seed = [17; 32];
-    let public = subtensor_hashed::mldsa::public_key_from_seed(&seed).expect("ML-DSA public");
-    let descriptor = subtensor_hashed::mldsa::Descriptor {
-        version: 2,
-        algorithm: subtensor_hashed::mldsa::FIXED_ALGORITHM,
-        initial_commitment: subtensor_hashed::mldsa::commitment(&public),
-    };
+    let seed = (0u32..256)
+        .map(|attempt| {
+            let mut seed = [17; 32];
+            seed[..4].copy_from_slice(&attempt.to_le_bytes());
+            let public =
+                subtensor_hashed::mldsa::public_key_from_seed(&seed).expect("ML-DSA public");
+            let descriptor = subtensor_hashed::mldsa::Descriptor {
+                version: 2,
+                algorithm: subtensor_hashed::mldsa::FIXED_ALGORITHM,
+                initial_commitment: subtensor_hashed::mldsa::commitment(&public),
+            };
+            (seed, public, descriptor)
+        })
+        .find(|(_, _, descriptor)| {
+            subtensor_hashed::mldsa::rejects_legacy_public_keys(
+                &subtensor_hashed::mldsa::account_id(descriptor),
+            )
+        })
+        .expect("admissible ML-DSA account");
+    let (seed, public, descriptor) = seed;
     let who = AccountId::new(subtensor_hashed::mldsa::account_id(&descriptor));
     let header = subtensor_hashed::mldsa::Header {
         account: *who.as_ref(),
@@ -44,9 +77,13 @@ fn hashed_pq_authorizations_remain_valid_during_freeze() {
         public_key: public,
         next_commitment: descriptor.initial_commitment,
     };
-    let mut ext: sp_io::TestExternalities = Default::default();
+    let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig::default()
+        .build_storage()
+        .expect("genesis")
+        .into();
     ext.execute_with(|| {
         System::set_block_number(1);
+        pallet_admin_utils::HashedAccountsEnabled::<node_subtensor_runtime::Runtime>::put(true);
         let _ = Balances::make_free_balance_be(&who, TaoBalance::new(1_000_000_000_000));
         let call = remark_call();
         let extension = extra(0);
@@ -54,6 +91,7 @@ fn hashed_pq_authorizations_remain_valid_during_freeze() {
         let signed = header
             .sign(&seed, &payload, &[3; 32])
             .expect("ML-DSA signature");
+        assert!(signed.verify(&payload));
         let xt = pq_signed(call, signed.encode());
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
@@ -98,9 +136,13 @@ fn falcon_authorization_remains_valid_during_freeze() {
         public_key: public,
         next_commitment: descriptor.initial_commitment,
     };
-    let mut ext: sp_io::TestExternalities = Default::default();
+    let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig::default()
+        .build_storage()
+        .expect("genesis")
+        .into();
     ext.execute_with(|| {
         System::set_block_number(1);
+        pallet_admin_utils::HashedAccountsEnabled::<node_subtensor_runtime::Runtime>::put(true);
         let _ = Balances::make_free_balance_be(&who, TaoBalance::new(1_000_000_000_000));
         let call = remark_call();
         let extension = extra(0);
@@ -117,7 +159,7 @@ fn falcon_authorization_remains_valid_during_freeze() {
             .expect("Falcon call dispatches");
     });
 }
-use subtensor_runtime_common::{AccountId, TaoBalance};
+use subtensor_runtime_common::{AccountId, Signature, TaoBalance};
 
 fn extra(nonce: u32) -> node_subtensor_runtime::TxExtension {
     (
@@ -170,7 +212,10 @@ fn legacy_hashed_transfer(who: &AccountId) -> UncheckedExtrinsic {
 
 #[test]
 fn legacy_hashed_authorization_is_rejected_during_freeze() {
-    let mut ext: sp_io::TestExternalities = Default::default();
+    let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig::default()
+        .build_storage()
+        .expect("genesis")
+        .into();
     ext.execute_with(|| {
         System::set_block_number(1);
         let descriptor = Descriptor {
@@ -182,10 +227,7 @@ fn legacy_hashed_authorization_is_rejected_during_freeze() {
             ),
         };
         let who = AccountId::new(account_id(&descriptor));
-        frame_support::assert_ok!(node_subtensor_runtime::HashedAccounts::register(
-            node_subtensor_runtime::RuntimeOrigin::root(),
-            descriptor.into()
-        ));
+        register_hashed(descriptor);
         let _ = Balances::make_free_balance_be(&who, TaoBalance::new(1_000_000_000_000));
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
