@@ -334,5 +334,8 @@
   },
   {
     "test": "test_auto_stake_destination"
+  },
+  {
+    "test": "test_pq_migration_binds_and_authorizes_transfer"
   }
 ]

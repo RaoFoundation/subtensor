@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use bittensor_core::CoreError;
 use bittensor_core::client::{as_str, as_u128, field, value_bytes};
 use bittensor_core::codec::Value;
-use bittensor_core::keys::PqMigrationKeypair;
+use bittensor_core::keys::{CRYPTO_SR25519, Keypair, PqMigrationKeypair};
 use bittensor_core::transaction::{Executor, IntentCall, Policy, SignerRole, Spend, Wallet};
 use codec::Encode;
 use e2e_support::*;
@@ -465,46 +465,54 @@ fn test_compose_nested_sudo_call() {
 #[test]
 fn test_pq_migration_binds_and_authorizes_transfer() {
     let ctx = TestContext::new();
-    let address = ctx.alice.coldkey.public_key_bytes();
-    let pq = PqMigrationKeypair::from_mini_secret(&[19; 32]).expect("PQ migration key");
+    const MNEMONIC: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+    let account = Keypair::from_mnemonic(MNEMONIC, CRYPTO_SR25519, None).expect("mnemonic account");
+    let address = account.public_key_bytes();
+    let pq = PqMigrationKeypair::from_mnemonic(MNEMONIC, "").expect("PQ migration key");
     let runtime = ctx.client.runtime().expect("local runtime metadata");
-    assert!(
-        runtime
-            .compose_call(
-                "PqKeys",
-                "bind_with_ec_signature",
-                &record([
-                    ("scheme", s("MlDsa65")),
-                    ("pq_public", bytes(pq.public_key().to_vec())),
-                    ("pq_signature", bytes(vec![0; 3309])),
-                ]),
-            )
-            .is_ok(),
-        "local chain must include the PQ migration runtime"
-    );
-
-    let bind = runtime
+    let fund = runtime
         .compose_call(
-            "PqKeys",
-            "bind_with_ec_signature",
+            "Balances",
+            "transfer_keep_alive",
             &record([
-                ("scheme", s("MlDsa65")),
-                ("pq_public", bytes(pq.public_key().to_vec())),
-                (
-                    "pq_signature",
-                    bytes(
-                        pq.sign_ec_binding(ctx.client.genesis_hash(), address)
-                            .expect("sign PQ binding")
-                            .to_vec(),
-                    ),
-                ),
+                ("dest", s(account.ss58_address())),
+                ("value", u128v(amount_tao(10))),
             ]),
         )
-        .expect("compose binding");
+        .expect("compose funding transfer");
+    let funded = ctx
+        .client
+        .submit(&fund, &ctx.alice.coldkey, None, None, true)
+        .expect("fund migration account");
+    assert_success(&funded);
+
+    let proof = bittensor_core::pq_prover::migrate_proof(
+        &bittensor_core::keys::mini_secret_from_mnemonic(MNEMONIC, "").expect("mini secret"),
+        1,
+        pq.public_key(),
+        ctx.client.genesis_hash(),
+    )
+    .expect("local mnemonic migration proof");
+    let migrate = runtime
+        .compose_call(
+            "PqKeys",
+            "migrate_with_proof",
+            &record([
+                ("address", s(account.ss58_address())),
+                ("scheme", s("MlDsa65")),
+                ("pq_public", bytes(pq.public_key().to_vec())),
+                ("proof", bytes(proof)),
+            ]),
+        )
+        .expect("compose mnemonic migration");
+    let mut unsigned = vec![4u8];
+    codec::Compact(u32::try_from(migrate.len()).expect("call length")).encode_to(&mut unsigned);
+    unsigned.extend_from_slice(&migrate);
+    let hash = format!("0x{}", hex::encode(sp_core::hashing::blake2_256(&unsigned)));
     let result = ctx
         .client
-        .submit(&bind, &ctx.alice.coldkey, None, None, true)
-        .expect("submit binding");
+        .submit_encoded(&unsigned, hash, true)
+        .expect("submit mnemonic migration");
     assert_success(&result);
 
     let transfer = runtime
@@ -519,7 +527,7 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
         .expect("compose transfer");
     let nonce = ctx
         .client
-        .account_next_index(&ctx.alice.coldkey.ss58_address())
+        .account_next_index(&account.ss58_address())
         .expect("migration account nonce");
     let params = bittensor_core::codec::extrinsic::TxParams {
         era: s("00"),
@@ -531,7 +539,7 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
         metadata_hash: None,
     };
     let payload = runtime
-        .pq_signature_payload(&transfer, &params)
+        .pq_signature_payload(&transfer, address, &params)
         .expect("PQ transfer payload");
     let signature = pq
         .sign_for_address(address, &payload)
@@ -547,12 +555,7 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
 
     let bound = ctx
         .client
-        .query(
-            "PqKeys",
-            "PqKeyOf",
-            &[s(ctx.alice.coldkey.ss58_address())],
-            None,
-        )
+        .query("PqKeys", "PqKeyOf", &[s(account.ss58_address())], None)
         .expect("query PQ binding");
     assert_eq!(field(&bound, "scheme").and_then(as_str), Some("MlDsa65"));
     assert_eq!(

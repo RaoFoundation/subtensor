@@ -14,10 +14,12 @@ crate-type = ["rlib"]
 
 # External localnet suite. It is selected explicitly by the dedicated E2E
 # workflow; `test = false` keeps ordinary workspace/nextest runs unit-only.
+# The mnemonic migration coverage generates a real local succinct proof.
 [[test]]
 name = "e2e"
 path = "tests/e2e.rs"
 test = false
+required-features = ["pq-prover"]
 
 [dependencies]
 # keys / keyfiles (absorbed from py-sp-core). The optional crates below are
