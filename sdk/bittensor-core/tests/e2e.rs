@@ -506,8 +506,12 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
         )
         .expect("compose mnemonic migration");
     let mut unsigned = vec![4u8];
-    codec::Compact(u32::try_from(migrate.len()).expect("call length")).encode_to(&mut unsigned);
     unsigned.extend_from_slice(&migrate);
+    let mut encoded = Vec::new();
+    codec::Compact(u32::try_from(unsigned.len()).expect("extrinsic length"))
+        .encode_to(&mut encoded);
+    encoded.extend_from_slice(&unsigned);
+    let unsigned = encoded;
     let hash = format!("0x{}", hex::encode(sp_core::hashing::blake2_256(&unsigned)));
     let result = ctx
         .client
