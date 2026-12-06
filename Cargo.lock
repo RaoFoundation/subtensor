@@ -20856,6 +20856,7 @@ dependencies = [
  "sp-runtime",
  "sp-std",
  "substrate-fixed",
+ "subtensor-pq-consensus",
  "subtensor-runtime-common",
  "subtensor-swap-interface",
 ]

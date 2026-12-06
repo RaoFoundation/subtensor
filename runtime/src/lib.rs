@@ -1335,7 +1335,9 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
                 .and_then(|authority_id| {
                     let account =
                         aura_authority_account(authority_id, Aura::current_slot_from_digests())?;
-                    Some(H160::from_slice(&AsRef::<[u8]>::as_ref(&account)[4..24]))
+                    AsRef::<[u8]>::as_ref(&account)
+                        .get(4..24)
+                        .map(H160::from_slice)
                 })
         } else {
             None

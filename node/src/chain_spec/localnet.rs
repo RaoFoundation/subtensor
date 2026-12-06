@@ -189,8 +189,8 @@ fn localnet_genesis(
         "adminUtils": {
             "pqAuraFromSlot": slh_from_genesis.then_some(0u64),
             "pqGrandpaFromSetId": slh_from_genesis.then_some(0u64),
-            "authorityAccount": initial_authorities.iter().enumerate().map(|(index, authority)| {
-                (authority.0.clone(), get_account_id_from_seed::<sr25519::Public>(["One", "Two", "Three", "Four"][index]))
+            "authorityAccount": initial_authorities.iter().zip(["One", "Two", "Three", "Four"]).map(|(authority, seed)| {
+                (authority.0.clone(), get_account_id_from_seed::<sr25519::Public>(seed))
             }).collect::<Vec<_>>()
         },
         "aura": {

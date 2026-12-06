@@ -15,6 +15,7 @@ pub(crate) struct AuraDataProvider<B, C> {
 }
 
 impl<B, C> AuraDataProvider<B, C> {
+    #[allow(clippy::expect_used)]
     fn slot_digest(&self, data: &InherentData) -> Result<Digest, sp_inherents::Error> {
         let timestamp = data
             .timestamp_inherent_data()?
@@ -34,6 +35,7 @@ where
     C: AuxStore + ProvideRuntimeApi<B> + UsageProvider<B>,
     C::Api: AuraApi<B, PqAuthorityId>,
 {
+    #[allow(clippy::expect_used)]
     pub fn new(client: Arc<C>) -> Self {
         Self {
             slot_duration: sc_consensus_aura::slot_duration(&*client)

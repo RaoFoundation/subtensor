@@ -138,8 +138,12 @@ mod tests {
             let parsed = serde_json::from_str::<serde_json::Value>(&raw).unwrap();
             let code_key = format!("0x{}", hex::encode(sp_core::storage::well_known_keys::CODE));
             assert!(
-                parsed["genesis"]["raw"]["top"][&code_key]
-                    .as_str()
+                parsed
+                    .get("genesis")
+                    .and_then(|genesis| genesis.get("raw"))
+                    .and_then(|raw| raw.get("top"))
+                    .and_then(|top| top.get(&code_key))
+                    .and_then(serde_json::Value::as_str)
                     .unwrap()
                     .starts_with("0x")
             );

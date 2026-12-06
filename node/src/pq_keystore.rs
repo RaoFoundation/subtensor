@@ -626,6 +626,7 @@ impl Keystore for PqKeystore {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use sc_consensus_aura::{AuraConsensusPair, AuraScheme, PqAuraPair};
