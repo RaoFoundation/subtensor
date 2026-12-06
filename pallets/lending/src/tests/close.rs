@@ -381,11 +381,15 @@ fn there_is_no_top_up_and_no_withdrawal_for_either_side() {
             "set_lending_params",
             "set_long_params",
             "set_short_params",
-            "set_work_budgets",
         ]
     );
-    // The top-up calls of the earlier design are gone, by name.
-    for gone in ["add_collateral", "add_long_collateral", "add_long_interest"] {
+    // The top-up calls and the work-budget setter of earlier designs are gone, by name.
+    for gone in [
+        "add_collateral",
+        "add_long_collateral",
+        "add_long_interest",
+        "set_work_budgets",
+    ] {
         assert!(!calls.contains(&gone), "{gone}");
     }
     // The user calls are 0 to 3 and the root calls 10 to 15: no index is left for another.

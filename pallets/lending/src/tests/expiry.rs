@@ -19,9 +19,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, ShortParamsStore, TotalPositions, WorkBudgetsStore,
+    Error, Event, ShortParamsStore, TotalPositions,
     math::{DebtSums, RATE_DEN, accrue_at_cap},
-    params::{ShortParams, WorkBudgets},
+    params::ShortParams,
     positions::Fee,
 };
 
@@ -31,16 +31,6 @@ fn set_duration(blocks: u32) {
         ShortParams {
             max_short_duration_blocks: blocks,
             ..ShortParamsStore::<Test>::get()
-        }
-    ));
-}
-
-fn set_expiry_budget(budget: u32) {
-    assert_ok!(Lending::set_work_budgets(
-        RuntimeOrigin::root(),
-        WorkBudgets {
-            max_expiries_per_block: budget,
-            ..WorkBudgetsStore::<Test>::get()
         }
     ));
 }
@@ -252,7 +242,7 @@ fn lowering_the_duration_makes_older_shorts_overdue_at_once() {
 }
 
 #[test]
-fn expiries_run_oldest_first_within_the_block_budget() {
+fn expiries_whose_window_ended_run_in_one_block_oldest_first() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         let holders: Vec<U256> = (0..10).map(trader).collect();
@@ -262,22 +252,16 @@ fn expiries_run_oldest_first_within_the_block_budget() {
             System::set_block_number(100 + index as u64 * END_SET_BLOCKS);
             open_small(*who, netuid);
         }
-        set_expiry_budget(3);
         run_lending_to(20_000);
         assert_eq!(TotalPositions::<Test>::get(), 10);
-        // After a cut, the end window of all ten has ended. They are closed three a block,
-        // oldest set of opening blocks first, and the rest carries over.
+        // After a cut, the end window of all ten has ended. There is no per-block budget:
+        // the next block closes all ten, oldest set of opening blocks first.
         set_duration(7_200);
-        let mut order = Vec::new();
-        for (block, expected) in [(20_001u64, 3usize), (20_002, 3), (20_003, 3), (20_004, 1)] {
-            System::reset_events();
-            run_lending_to(block);
-            let now = expiries();
-            assert_eq!(now.len(), expected, "block {block}");
-            order.extend(now.into_iter().map(|expired| expired.0));
-            assert_eq!(TotalPositions::<Test>::get() as usize, 10 - order.len());
-            assert_invariants();
-        }
+        System::reset_events();
+        run_lending_to(20_001);
+        let order: Vec<U256> = expiries().into_iter().map(|expired| expired.0).collect();
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert_invariants();
         let oldest_first: Vec<U256> = holders.iter().rev().copied().collect();
         assert_eq!(order, oldest_first);
         System::reset_events();
@@ -287,7 +271,7 @@ fn expiries_run_oldest_first_within_the_block_budget() {
 }
 
 #[test]
-fn a_cut_that_makes_many_shorts_overdue_is_spread_over_blocks() {
+fn a_cut_that_makes_many_shorts_overdue_ends_them_all_in_the_next_block() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         uncap(netuid);
@@ -299,19 +283,11 @@ fn a_cut_that_makes_many_shorts_overdue_is_spread_over_blocks() {
         System::set_block_number(15_000);
         set_duration(7_200);
         assert!(Lending::ends_by(Side::Short, 1) < 15_000);
-        // The default budget is 16 a block: 150 shorts take ten blocks, never more than 16.
-        let mut left = 150u32;
-        let mut blocks = 0;
-        while left > 0 {
-            System::reset_events();
-            step_lending(1);
-            blocks += 1;
-            let taken = expiries().len() as u32;
-            assert_eq!(taken, left.min(16));
-            left -= taken;
-            assert_eq!(TotalPositions::<Test>::get(), left);
-        }
-        assert_eq!(blocks, 10);
+        // There is no per-block budget: the next block ends all 150.
+        System::reset_events();
+        step_lending(1);
+        assert_eq!(expiries().len(), 150);
+        assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid).0, 0);
         assert_invariants();
     });
@@ -921,26 +897,21 @@ fn the_schedule_iterates_sets_in_number_order_past_byte_boundaries() {
             .collect();
         assert_eq!(stored, sets.to_vec());
         set_duration(7_200);
-        set_expiry_budget(1);
-        // Every window has ended: one end a block, the oldest set first.
-        let mut order = Vec::new();
+        // Every window has ended: one block ends all six, the oldest set first.
         System::set_block_number(70_000 * END_SET_BLOCKS + 20_000);
-        for _ in 0..6 {
-            System::reset_events();
-            step_lending(1);
-            order.push(expiries()[0].0);
-        }
+        System::reset_events();
+        step_lending(1);
+        let order: Vec<U256> = expiries().into_iter().map(|expired| expired.0).collect();
         let expected: Vec<U256> = (0..6).map(trader).collect();
         assert_eq!(order, expected);
         assert_invariants();
     });
 }
 
-/// A property test of the ends: random opens over time, random changes of the duration and
-/// of the budget, on a chain with ordinary block hashes. Every end is of a short whose end
-/// window has started; a block takes never more than the budget, the oldest sets first;
-/// every short whose window has ended is taken, up to the budget; and a block that ends
-/// under its budget leaves no short behind whose window has ended (invariant 10).
+/// A property test of the ends: random opens over time and random changes of the duration,
+/// on a chain with ordinary block hashes. Every end is of a short whose end window has
+/// started, the oldest sets first; there is no per-block budget, so every short whose window
+/// has ended is taken in that block and none is left behind (invariant 10).
 #[test]
 fn property_ends_are_in_their_window_ordered_and_bounded() {
     for seed in 1..=10u64 {
@@ -950,7 +921,6 @@ fn property_ends_are_in_their_window_ordered_and_bounded() {
             let netuid = lending_subnet();
             uncap(netuid);
             let mut next_trader = 0u64;
-            let mut budget = 16u32;
             let mut burned_alpha = 0u64;
             let issued = alpha_issuance(netuid);
             let mut minted = 0u64;
@@ -965,10 +935,6 @@ fn property_ends_are_in_their_window_ordered_and_bounded() {
                 }
                 if rng.chance(15) {
                     set_duration(rng.range(7_200, 60_000) as u32);
-                }
-                if rng.chance(15) {
-                    budget = rng.range(1, 20) as u32;
-                    set_expiry_budget(budget);
                 }
                 let now = System::block_number() + rng.range(1, 3_000);
                 // The shorts whose end window has started at `now`, with their set, and
@@ -987,8 +953,7 @@ fn property_ends_are_in_their_window_ordered_and_bounded() {
                 System::reset_events();
                 jump_lending_to(now);
                 let expired = expiries();
-                assert!(expired.len() <= budget as usize, "seed {seed}");
-                assert!(expired.len() >= past.min(budget as usize), "seed {seed}");
+                assert!(expired.len() >= past, "seed {seed}");
                 ended_in_all += expired.len();
                 // The oldest set first; shorts of one set in the order of their tickets.
                 let mut last_set = 0;
@@ -1012,14 +977,12 @@ fn property_ends_are_in_their_window_ordered_and_bounded() {
                         _ => None,
                     })
                     .sum::<u64>();
-                // Invariant 10: under the budget, no short is left whose window ended.
-                if expired.len() < budget as usize {
-                    assert!(
-                        crate::Positions::<Test>::iter_prefix(netuid)
-                            .all(|(_, pos)| Lending::ends_by(Side::Short, pos.opened_at) >= now),
-                        "seed {seed}"
-                    );
-                }
+                // Invariant 10: no short is left whose window ended.
+                assert!(
+                    crate::Positions::<Test>::iter_prefix(netuid)
+                        .all(|(_, pos)| Lending::ends_by(Side::Short, pos.opened_at) >= now),
+                    "seed {seed}"
+                );
                 // Invariant 6.
                 assert_eq!(
                     alpha_issuance(netuid),

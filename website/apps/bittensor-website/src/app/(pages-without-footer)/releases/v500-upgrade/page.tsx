@@ -1020,35 +1020,14 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>set_lending_params</code>
                 </td>
               </tr>
-              <tr>
-                <td>
-                  <code>max_charges_per_block</code>
-                </td>
-                <td>32</td>
-                <td>1 to 64</td>
-                <td>
-                  <code>set_work_budgets</code>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <code>max_expiries_per_block</code>
-                </td>
-                <td>16</td>
-                <td>1 to 16</td>
-                <td>
-                  <code>set_work_budgets</code>
-                </td>
-              </tr>
             </tbody>
           </Table>
           <div className={layout.prose}>
             <p>
               Rates and shares are in basis points: 10,000 basis points are 100%. The interest
-              parameters, the smallest position and the two work budgets are shared by shorts and
-              longs. The work budgets say how many check-ups and expiries the chain runs in one
-              block. Work above a budget waits for the next block. A budget above its upper bound
-              is stored as that bound.
+              parameters and the smallest position are shared by shorts and longs. There is no
+              per-block limit on the work: every check-up and every end the draw picks in a block
+              runs in that block.
             </p>
           </div>
         </section>
@@ -1140,14 +1119,6 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 <td>12</td>
                 <td>root</td>
                 <td>Sets the smallest position, the rates and the check-up interval.</td>
-              </tr>
-              <tr>
-                <td>
-                  <code>set_work_budgets(budgets)</code>
-                </td>
-                <td>13</td>
-                <td>root</td>
-                <td>Sets the check-ups and the expiries the chain runs in one block.</td>
               </tr>
               <tr>
                 <td>
@@ -1390,7 +1361,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 <td>
                   <code>params()</code>, <code>long_params()</code>
                 </td>
-                <td>The two switches, every parameter in force and the work budgets.</td>
+                <td>The two switches and every parameter in force.</td>
               </tr>
               <tr>
                 <td>
@@ -1448,8 +1419,8 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
               subnet are <code>SyntheticOutstanding</code> (alpha that shorts owe),{' '}
               <code>ShortProceedsTotal</code>, <code>ResidualAlpha</code>,{' '}
               <code>LongLiftTotal</code> and <code>LongCollateralTotal</code>. The parameters are in{' '}
-              <code>ShortParamsStore</code>, <code>LongParamsStore</code>,{' '}
-              <code>LendingParamsStore</code> and <code>WorkBudgetsStore</code>.
+              <code>ShortParamsStore</code>, <code>LongParamsStore</code> and{' '}
+              <code>LendingParamsStore</code>.
             </p>
           </div>
         </section>
@@ -1517,8 +1488,7 @@ btcli lending show --netuid 64`}
               <li>
                 The root calls have commands too: <code>set-shorting-enabled</code>,{' '}
                 <code>set-longing-enabled</code>, <code>set-short-params</code>,{' '}
-                <code>set-long-params</code>, <code>set-lending-params</code> and{' '}
-                <code>set-work-budgets</code>.
+                <code>set-long-params</code> and <code>set-lending-params</code>.
               </li>
               <li>
                 <code>bittensor-core</code> 0.1.17 has no code change. It is the paired release of
@@ -1598,10 +1568,10 @@ btcli lending show --netuid 64`}
                 <td>
                   Lending works in <code>on_initialize</code>: a record of each subnet&apos;s pool at
                   the start of the block while a switch is on, one step for each subnet with open
-                  positions, and the check-ups and ends of the block, within the two work budgets.
-                  The hook reads the positions that are due in the block, and not the others. With
-                  the budgets at their upper bounds this is at most 8.89% of a block by the
-                  measured weights.
+                  positions, and every check-up and end the draw picks in the block. The hook reads
+                  the positions that are due in the block, and not the others, and counts the
+                  measured weight of each one it ran. There is no per-block limit on that work, so
+                  no upper bound for the hook is fixed in advance.
                 </td>
               </tr>
             </tbody>
@@ -1721,8 +1691,8 @@ btcli lending show --netuid 64`}
                 <strong>The block of a check-up or of an end is random.</strong> The hash of the
                 block before decides it, so no one can work it out ahead of time. You cannot
                 know the exact block either. The producer of the block before sees that hash
-                first. If more positions than the per-block work budget are still waiting at the
-                last block of their window, the rest follow in the next blocks.
+                first. Every position the draw picks is handled in that block, however many others
+                are picked with it, so other positions cannot push yours to a later block.
               </li>
             </ul>
             <p className={layout.subhead}>For the network</p>

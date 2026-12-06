@@ -29,7 +29,7 @@ use super::{mock::*, setup::*};
 use crate::{
     Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     math::{short_cover, value_floor, within_share},
-    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    params::{LendingParams, LongParams, ShortParams},
     positions::Fee,
 };
 
@@ -290,13 +290,6 @@ fn run(seed: u64, steps: u32) -> Seen {
                             cover_bps: rng.range(10_000, 60_000) as u32,
                             max_short_share_bps: rng.range(50, 3_000) as u32,
                             max_short_duration_blocks: rng.range(7_200, 40_000) as u32,
-                        }
-                    ));
-                    assert_ok!(Lending::set_work_budgets(
-                        RuntimeOrigin::root(),
-                        WorkBudgets {
-                            max_charges_per_block: rng.range(1, 8) as u32,
-                            max_expiries_per_block: rng.range(1, 4) as u32,
                         }
                     ));
                     let mut lending = LendingParamsStore::<Test>::get();

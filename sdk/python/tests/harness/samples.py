@@ -221,7 +221,6 @@ INTENT_SAMPLES: dict[str, dict] = {
     "set_short_params": {"cover_bps": 50_000},
     "set_long_params": {"dump_cover_bps": 20_000},
     "set_lending_params": {"apr_bps": 1_000},
-    "set_lending_work_budgets": {"max_charges_per_block": 16},
     "mint_gamma": {"netuid": 1, "hotkey_ss58": BOB_HOT, "amount_tao": 1.0},
     "mint_gamma_with_stake": {
         "netuid": 1,

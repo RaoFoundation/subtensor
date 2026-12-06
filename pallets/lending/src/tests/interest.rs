@@ -1,5 +1,5 @@
 //! Interest: the rate, the accrual per block at the spot price, the charge once in every
-//! window and its per-block budget, and the default (spec sections 7 and 8; invariants 6
+//! window, all in the block the draw picks, and the default (spec sections 7 and 8; invariants 6
 //! to 9).
 
 #![allow(
@@ -17,9 +17,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo, WorkBudgetsStore,
+    DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
     math::{DebtSums, accrue, rate_bps, value_floor},
-    params::{LendingParams, WorkBudgets},
+    params::LendingParams,
     positions::Fee,
 };
 
@@ -358,8 +358,9 @@ fn an_interval_change_applies_from_each_position_s_next_charge() {
     });
 }
 
+// There is no per-block budget: every charge that fires in a block runs in that block.
 #[test]
-fn charges_beyond_the_block_budget_carry_over() {
+fn every_charge_that_fires_runs_in_its_block() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         let holders: Vec<U256> = (0..10).map(trader).collect();
@@ -372,47 +373,26 @@ fn charges_beyond_the_block_budget_carry_over() {
                 0
             ));
         }
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            WorkBudgets {
-                max_charges_per_block: 3,
-                ..WorkBudgetsStore::<Test>::get()
-            }
-        ));
         let opened = position(holders[0], netuid).unwrap();
         assert_eq!(opened.charge_by, 3_599);
-        // The hook first runs at the last block of the window: all ten fire there. Three
-        // a block, the last one three blocks late.
+        // The hook first runs at the last block of the window: all ten fire there and all
+        // ten are charged there.
+        System::reset_events();
+        jump_lending_to(3_599);
+        let now = charges();
+        assert_eq!(now.len(), 10);
         let mut charged = Vec::new();
-        for (block, expected) in [(3_599u64, 3usize), (3_600, 3), (3_601, 3), (3_602, 1)] {
-            System::reset_events();
-            jump_lending_to(block);
-            // The first charges of this block: a short that was charged in an earlier
-            // block can have its next charge already.
-            let now: Vec<_> = charges()
-                .into_iter()
-                .filter(|(who, _, _)| !charged.contains(who))
-                .collect();
-            assert_eq!(now.len(), expected, "block {block}");
-            for (who, paid, _) in now {
-                // A late charge covers the blocks up to the block it ran in. The buys of
-                // the charges before it moved the price of the last blocks by a hair.
-                let flat = flat_interest(&opened, netuid, 2_000, block - 1).owed;
-                assert!(paid.abs_diff(flat) <= 8, "{paid} against {flat}");
-                assert!(!charged.contains(&who));
-                charged.push(who);
-                // Its next charge is in the window after the one of the block it ran in.
-                assert!(
-                    position(who, netuid).unwrap().charge_by >= charge_window_end(block) + 1_800
-                );
-            }
-            // The ones the budget did not reach stay in their window.
-            let left = 10 - charged.len();
-            assert_eq!(scheduled_in(Lane::Charge, 3_599), left);
-            assert_invariants();
+        for (who, paid, _) in now {
+            // The buys of the charges before it moved the price of the block by a hair.
+            let flat = flat_interest(&opened, netuid, 2_000, 3_598).owed;
+            assert!(paid.abs_diff(flat) <= 8, "{paid} against {flat}");
+            assert!(!charged.contains(&who));
+            charged.push(who);
+            assert_eq!(position(who, netuid).unwrap().charge_by, 3_599 + 1_800);
         }
-        assert_eq!(charged.len(), 10);
+        assert_eq!(scheduled_in(Lane::Charge, 3_599), 0);
         assert_eq!(scheduled_charges(), 10);
+        assert_invariants();
     });
 }
 
@@ -1043,13 +1023,13 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         let idle =
             <() as WeightInfo>::on_initialize_idle().saturating_add(Lending::block_start_weight(1));
         // The walks of the schedule read a few keys in every block: at least the
-        // first window of each of the three lanes, and never more than the
-        // budgets allow.
+        // first window of each of the three lanes. A lane reads at most one key for
+        // each window it visits and one past them, two to start each arc, and one for
+        // each entry: here one window of at most five entries in each lane.
         let walks = |weight: frame_support::weights::Weight,
                      work: frame_support::weights::Weight| {
             let least = work.saturating_add(Lending::schedule_reads_weight(3));
-            let most =
-                work.saturating_add(Lending::schedule_reads_weight(Lending::max_schedule_reads()));
+            let most = work.saturating_add(Lending::schedule_reads_weight(3 * (2 + 2 + 5)));
             assert!(weight.all_gte(least), "{weight:?} below {least:?}");
             assert!(weight.all_lte(most), "{weight:?} above {most:?}");
         };

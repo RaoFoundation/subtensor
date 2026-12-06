@@ -243,7 +243,6 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::set_is_shorting_enabled),
         RuntimeCall::Lending(LendingCall::set_short_params),
         RuntimeCall::Lending(LendingCall::set_lending_params),
-        RuntimeCall::Lending(LendingCall::set_work_budgets),
         RuntimeCall::Lending(LendingCall::set_is_longing_enabled),
         RuntimeCall::Lending(LendingCall::set_long_params),
         RuntimeCall::Lending(LendingCall::set_is_buy_longing_enabled),

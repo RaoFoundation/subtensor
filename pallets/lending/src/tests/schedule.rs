@@ -1,7 +1,8 @@
 //! When the chain acts on a position by itself (`schedule`; decision of 2026-12-05): once
 //! in a window, at a random block, decided at that block. The coin of the rule, the
-//! charges and the ends on a chain with ordinary block hashes, the per-block budget and
-//! the work of a block.
+//! charges and the ends on a chain with ordinary block hashes, the block that takes every
+//! position the draw picks (decision of 2026-12-05: no per-block budget) and the work of a
+//! block.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -17,11 +18,9 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, ShortParamsStore, WorkBudgetsStore,
-    params::{ShortParams, WorkBudgets},
-    schedule::{
-        END_WINDOW_BLOCKS, MAX_WINDOWS_PER_BLOCK, arc, draw, fires, on_arc, ticket, window_end,
-    },
+    Event, ShortParamsStore,
+    params::ShortParams,
+    schedule::{END_WINDOW_BLOCKS, arc, draw, fires, on_arc, ticket, window_end},
 };
 
 /// A place on the circle from a hash of `seed`: what a ticket or a draw looks like.
@@ -224,16 +223,6 @@ fn set_short_duration(blocks: u32) {
         ShortParams {
             max_short_duration_blocks: blocks,
             ..ShortParamsStore::<Test>::get()
-        }
-    ));
-}
-
-fn set_budgets(charges: u32, ends: u32) {
-    assert_ok!(Lending::set_work_budgets(
-        RuntimeOrigin::root(),
-        WorkBudgets {
-            max_charges_per_block: charges,
-            max_expiries_per_block: ends,
         }
     ));
 }
@@ -469,13 +458,12 @@ fn a_position_does_not_end_before_its_own_maximum_duration() {
     });
 }
 
-// A position on an arc that the budget of a block did not reach does not fire in that
-// block, and is not put first in the next: it stays in its window under the coin, so no
-// one learns its block one block ahead. At the last block of the window every position
-// that is left fires, and those the budget does not reach there are taken first in the
-// next blocks.
+// Every position on the arc of a block fires in that block, however many there are: there
+// is no per-block budget. A position off the arc does not fire and stays in its window
+// under the coin, so no one learns its block one block ahead. At the last block of the
+// window every position that is left fires.
 #[test]
-fn a_position_the_budget_did_not_reach_stays_under_the_coin() {
+fn every_position_on_the_arc_fires_and_the_others_stay_under_the_coin() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         uncap(netuid);
@@ -483,7 +471,6 @@ fn a_position_the_budget_did_not_reach_stays_under_the_coin() {
         for who in &holders {
             open_small(*who, netuid);
         }
-        set_budgets(2, 16);
         // Three blocks before the end of the window: the arc of a block is a third of the
         // circle. The hash of the parent block points at place zero.
         let now = 3_597u64;
@@ -499,59 +486,107 @@ fn a_position_the_budget_did_not_reach_stays_under_the_coin() {
             .filter(|(place, _)| on_arc(*place, 0, Some(places)))
             .collect();
         on_the_arc.sort();
-        // About ten of the thirty: more than the budget of a block.
+        // About ten of the thirty.
         assert!(on_the_arc.len() > 5, "{}", on_the_arc.len());
         System::set_block_number(now);
         System::set_parent_hash(H256::zero());
         Lending::step_debt_indexes(now);
         System::reset_events();
         let collected = Lending::collect_due(now);
-        assert_eq!(collected.taken(), 2);
-        // The first two of the arc, in its order. The others on the arc are not charged.
-        assert_eq!(short_charges(), vec![on_the_arc[0].1, on_the_arc[1].1]);
-        assert_eq!(scheduled_in(Lane::Charge, 3_599), 28);
+        // Every one on the arc, in its order. The others are not charged.
+        let expected: Vec<U256> = on_the_arc.iter().map(|(_, who)| *who).collect();
+        assert_eq!(collected.taken() as usize, expected.len());
+        assert_eq!(short_charges(), expected);
+        let left = 30 - expected.len();
+        assert_eq!(scheduled_in(Lane::Charge, 3_599), left);
         assert_ok!(Lending::do_try_state());
         // The next block points at the far side of the circle, just after the arc of
-        // before. None of the positions the budget did not reach is on its arc: none of
-        // them fires, although the budget has room.
+        // before: it charges the ones on its own arc.
         let mut far = H256::zero();
         far.as_mut()[..8].copy_from_slice(&places.to_be_bytes());
-        let next_places = arc(2).unwrap();
-        let left_behind: Vec<U256> = on_the_arc[2..].iter().map(|(_, who)| *who).collect();
-        assert!(on_the_arc[2..].iter().all(|(place, _)| !on_arc(
-            *place,
-            places,
-            Some(next_places)
-        )));
         System::set_block_number(now + 1);
         System::set_parent_hash(far);
         Lending::step_debt_indexes(now + 1);
-        System::reset_events();
         let collected = Lending::collect_due(now + 1);
-        assert!(collected.taken() <= 2);
-        assert!(short_charges().iter().all(|who| !left_behind.contains(who)));
-        // The last block of the window: every position that is left fires, two a block.
-        // After it the window has ended, and what is left of it is taken first.
-        let mut charged_in_all = 2 + collected.taken();
-        let mut block = now + 1;
-        while charged_in_all < 30 {
-            block += 1;
-            assert!(block < 3_650, "the window was never finished");
-            System::set_block_number(block);
-            System::set_parent_hash(far);
-            Lending::step_debt_indexes(block);
-            let collected = Lending::collect_due(block);
-            assert_eq!(
-                collected.taken(),
-                2.min(30 - charged_in_all),
-                "block {block}"
-            );
-            charged_in_all += collected.taken();
-        }
+        let left = left - collected.taken() as usize;
+        assert_eq!(scheduled_in(Lane::Charge, 3_599), left);
+        // The last block of the window: every position that is left fires there.
+        System::set_block_number(3_599);
+        System::set_parent_hash(far);
+        Lending::step_debt_indexes(3_599);
+        let collected = Lending::collect_due(3_599);
+        assert_eq!(collected.taken() as usize, left);
         assert_eq!(scheduled_in(Lane::Charge, 3_599), 0);
         assert_eq!(scheduled_charges(), 30);
         assert_invariants();
     });
+}
+
+// Decision of 2026-12-05 (no per-block budget). Mallory picks accounts whose end tickets
+// sit just before Sam's on the circle and opens many small shorts with them in Sam's set.
+// With a per-block budget those positions filled every block that reached Sam and pushed
+// Sam past his window, to a block anyone could compute. Now a block takes every position
+// on its arc: Sam ends at the very block he ends at without them.
+#[test]
+fn a_cluster_of_positions_next_to_sam_does_not_delay_sam() {
+    for salt in 0..3u64 {
+        new_test_ext().execute_with(|| {
+            OrdinaryHashes::set(true);
+            HashSalt::set(salt);
+            set_short_duration(7_200);
+            let netuid = lending_subnet();
+            let others: Vec<NetUid> = (0..4).map(another_subnet).collect();
+            for other in &others {
+                uncap(*other);
+            }
+            let sam = alice();
+            open_standard(sam, netuid);
+            // Sam's block without the cluster.
+            let alone = end_block(Side::Short, sam, netuid);
+            // Forty positions, more than the old budget of sixteen ends a block, with
+            // tickets in the part of the circle just before Sam's.
+            let sams = ticket(Lane::ShortEnd, 0, Side::Short, netuid, &sam.encode());
+            let near = u64::MAX / 7_200;
+            let mut cluster = Vec::new();
+            let mut index = 1_000u64;
+            while cluster.len() < 40 {
+                let who = U256::from(5_000 + index);
+                index += 1;
+                for other in &others {
+                    let gap = sams.wrapping_sub(ticket(
+                        Lane::ShortEnd,
+                        0,
+                        Side::Short,
+                        *other,
+                        &who.encode(),
+                    ));
+                    if (1..=near).contains(&gap) {
+                        open_small(trader(index - 1), *other);
+                        cluster.push(who);
+                        break;
+                    }
+                }
+            }
+            let last = Lending::ends_by(Side::Short, 1);
+            System::reset_events();
+            let mut sam_ended = None;
+            let mut ended = 0;
+            for block in 2..=last {
+                run_lending_to(block);
+                for (_, who) in ends() {
+                    ended += 1;
+                    if who == sam {
+                        sam_ended = Some(block);
+                    }
+                }
+                System::reset_events();
+            }
+            assert_eq!(sam_ended, Some(alone), "salt {salt}");
+            assert_eq!(ended, 41, "salt {salt}");
+            assert_eq!(scheduled_ends(), 0);
+            assert_invariants();
+        });
+    }
 }
 
 // The work of a block does not grow with the open positions: a walk reads the positions
@@ -592,21 +627,13 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
         }
         // About one in eighteen of the 150 in a hundred of 1,800 blocks.
         assert!((1..=30).contains(&charged), "{charged}");
-        // The most a block can read, with the budgets in force, is far below the count
-        // of the open positions' entries.
-        assert_eq!(
-            Lending::max_schedule_reads(),
-            (32 + 1 + 3 * MAX_WINDOWS_PER_BLOCK) + 2 * (16 + 1 + 3 * MAX_WINDOWS_PER_BLOCK)
-        );
-        // The last block of the window fires all that are left: the budget bounds it.
+        // The last block of the window fires all that are left, and reads a few keys and
+        // those positions.
         begin_block(3_599);
         Lending::step_debt_indexes(3_599);
         let collected = Lending::collect_due(3_599);
-        assert_eq!(
-            collected.taken(),
-            WorkBudgetsStore::<Test>::get().max_charges_per_block
-        );
-        assert!(collected.reads <= Lending::max_schedule_reads());
+        assert_eq!(collected.taken(), 150 - charged);
+        assert!(collected.reads <= 5 + collected.taken());
         assert_invariants();
     });
 }

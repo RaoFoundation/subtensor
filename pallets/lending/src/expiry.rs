@@ -22,16 +22,16 @@
 //! to that block is charged at its own rate, and from the next block it accrues at the
 //! rate cap. Its entry of the end lane is gone: the chain tries the full close again at
 //! each of its interest charges (`interest`), once in every charge window, at a random
-//! block, and within `max_charges_per_block`, after the charge. The short ends when a
+//! block, after the charge. The short ends when a
 //! close goes through, when its holder closes it, or when a charge leaves its collateral
 //! at zero with interest still due: then it defaults as any short does.
 //!
 //! An end defaults a long (`longs`): its accrued interest is charged first, and the chain
 //! does not take the lifted TAO from the holder.
 //!
-//! At most `max_expiries_per_block` ends run per block, of both sides together; a position
-//! the budget did not reach stays under the rule. A position of a subnet being dissolved is skipped: its
-//! entry is dropped and the dissolution settles it.
+//! There is no per-block budget: every end that fires at a block runs in that block, of
+//! both sides. A position of a subnet being dissolved is skipped: its entry is dropped and
+//! the dissolution settles it.
 
 use alloc::vec::Vec;
 use frame_system::pallet_prelude::BlockNumberFor;
@@ -58,7 +58,7 @@ pub struct Expired {
 }
 
 impl Expired {
-    /// Ends taken, of both sides: what the per-block budget counts.
+    /// Ends taken, of both sides.
     #[must_use]
     pub fn taken(&self) -> u32 {
         self.shorts.saturating_add(self.longs)
@@ -92,20 +92,16 @@ impl<T: Config> Pallet<T> {
 
     /// Ends the positions whose end fires at `now`, shorts and longs as one queue, oldest
     /// set of opening blocks first and of one set the shorts first, and returns what it
-    /// took: at most `max_expiries_per_block`. A position on an arc that the budget did
-    /// not reach is not ended in this block and stays under the rule. Nothing here can
-    /// fail.
+    /// took: every end that fires, with no budget. Nothing here can fail.
     pub(crate) fn expire_due(now: BlockNumberFor<T>) -> Expired {
-        let budget = Self::work_budgets().max_expiries_per_block;
-        let most = usize::try_from(budget).unwrap_or(usize::MAX);
-        let shorts = Self::fired(Lane::ShortEnd, now, budget);
-        let longs = Self::fired(Lane::LongEnd, now, budget);
+        let shorts = Self::fired(Lane::ShortEnd, now);
+        let longs = Self::fired(Lane::LongEnd, now);
         let mut expired = Expired {
             reads: shorts.reads.saturating_add(longs.reads),
             ..Default::default()
         };
         // One queue. Each lane is in the order of its sets, and the stable sort keeps the
-        // order of each lane. A position the budget does not reach stays where it is.
+        // order of each lane.
         let mut queue: Vec<(Lane, FiredEntry<T::AccountId>)> = shorts
             .entries
             .into_iter()
@@ -118,7 +114,6 @@ impl<T: Config> Pallet<T> {
             )
             .collect();
         queue.sort_by_key(|(_, entry)| entry.window);
-        queue.truncate(most);
         if queue.is_empty() {
             return expired;
         }

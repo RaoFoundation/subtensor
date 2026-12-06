@@ -26,7 +26,7 @@
 //! A position is opened and then ends: there is no top-up and no withdrawal on either side.
 //! Shorts, longs and buying longs each have their own switch, off until root turns it on.
 //! A short has its own cover, cap and duration; the two kinds of long share theirs. The
-//! interest parameters, the minimum size, the per-holder limit, the work budgets and the
+//! interest parameters, the minimum size, the per-holder limit and the
 //! schedule of charges and ends are shared.
 //!
 //! The chain charges the interest of a position once in every charge window, and ends a
@@ -115,7 +115,7 @@ pub mod pallet {
         WeightInfo,
         math::Price,
         migrations,
-        params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+        params::{LendingParams, LongParams, ShortParams},
         positions::CloseBy,
         schedule::{BlockKey, Lane, TicketKey},
         types::{BlockStartPool, DebtIndex, LongPosition, Position, Side},
@@ -144,15 +144,6 @@ pub mod pallet {
         /// swap.
         #[pallet::constant]
         type MaxPositionsPerHolder: Get<u32>;
-
-        /// Hard maximum of `WorkBudgets::max_charges_per_block`: the most scheduled interest
-        /// charges a block runs, whatever root sets. Set from the benchmarks.
-        #[pallet::constant]
-        type MaxChargesPerBlockLimit: Get<u32>;
-
-        /// Hard maximum of `WorkBudgets::max_expiries_per_block`. Set from the benchmarks.
-        #[pallet::constant]
-        type MaxExpiriesPerBlockLimit: Get<u32>;
 
         /// Builds the state the benchmarks need and that only the runtime can reach.
         #[cfg(feature = "runtime-benchmarks")]
@@ -188,11 +179,6 @@ pub mod pallet {
     /// `set_lending_params`.
     #[pallet::storage]
     pub type LendingParamsStore<T> = StorageValue<_, LendingParams, ValueQuery>;
-
-    /// The per-block work budgets root set, each at most its hard maximum
-    /// (`Pallet::work_budgets`).
-    #[pallet::storage]
-    pub type WorkBudgetsStore<T> = StorageValue<_, WorkBudgets, ValueQuery>;
 
     /// Every open short, by subnet and holder: one per coldkey per subnet. Keyed by the
     /// subnet first, so the settlement of a dissolved subnet reads that subnet's shorts and
@@ -642,18 +628,21 @@ pub mod pallet {
         /// Then adds this block to the debt index of every subnet with open positions, ends
         /// the positions whose end fires at this block (a short is closed in full or
         /// becomes overdue, a long defaults) and runs the interest charges that fire at
-        /// this block (`schedule`). Ends and charges each run within their per-block
-        /// budget, which shorts and longs share; a position the budget did not reach
-        /// stays under the rule.
+        /// this block (`schedule`). There is no per-block budget: every position the draw
+        /// picks, and every position left in a window that has ended, is processed here.
         ///
-        /// The weight is the measured idle hook plus the measured parts that ran on top of
-        /// it, each side by its own measurement. A part that had nothing to do adds nothing:
-        /// the idle hook's measurement has its fixed cost. A skipped index entry (a position
-        /// of a subnet being dissolved) is charged as the work it replaces. A charge and an
-        /// expiry are charged at the heaviest way each can end (`Self::short_charges_weight`,
-        /// `Self::short_expiries_weight`), and those of a long with their searches at their
-        /// limits (`Self::long_charges_weight`, `Self::long_expiries_weight`). The records
-        /// of the pools are charged by their storage access (`Self::block_start_weight`).
+        /// The weight is counted after the work, from what ran: the measured idle hook
+        /// plus the measured parts that ran on top of it, each side by its own measurement
+        /// times the number of items it processed. A part that had nothing to do adds
+        /// nothing: the idle hook's measurement has its fixed cost. A skipped index entry
+        /// (a position of a subnet being dissolved) is charged as the work it replaces. A
+        /// charge and an expiry are charged at the heaviest way each can end
+        /// (`Self::short_charges_weight`, `Self::short_expiries_weight`), and those of a
+        /// long with their searches at their limits (`Self::long_charges_weight`,
+        /// `Self::long_expiries_weight`). The keys the walks read are charged at the
+        /// database weight (`Self::schedule_reads_weight`), and the records of the pools by
+        /// their storage access (`Self::block_start_weight`). The hook has no upper bound
+        /// fixed in advance: its weight follows the positions that fire.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             let recorded = Self::record_block_start_pools(now);
             let indexed = Self::step_debt_indexes(now);
@@ -787,15 +776,6 @@ pub mod pallet {
         pub fn set_lending_params(origin: OriginFor<T>, params: LendingParams) -> DispatchResult {
             ensure_root(origin)?;
             Self::do_set_lending_params(params)
-        }
-
-        /// Replaces the per-block work budgets at once. A budget above its hard maximum is
-        /// stored as that maximum.
-        #[pallet::call_index(13)]
-        #[pallet::weight(<T as Config>::WeightInfo::set_work_budgets())]
-        pub fn set_work_budgets(origin: OriginFor<T>, budgets: WorkBudgets) -> DispatchResult {
-            ensure_root(origin)?;
-            Self::do_set_work_budgets(budgets)
         }
 
         /// Turns longing on or off: the one switch of `open_long`. Open longs keep closing,

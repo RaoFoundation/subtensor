@@ -24,13 +24,13 @@ use crate::{
     IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
     Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     math::{BPS, Price},
-    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    params::{LendingParams, LongParams, ShortParams},
     positions::CloseBy,
     types::{LongPosition, Position, Side},
 };
 
 /// The switch and every parameter group.
-#[freeze_struct("26f76cf52a5cda58")]
+#[freeze_struct("5618f1e761d8d50f")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct ParamsView {
     /// Whether shorts may open.
@@ -39,8 +39,6 @@ pub struct ParamsView {
     pub short: ShortParams,
     /// The live interest and size parameters.
     pub lending: LendingParams,
-    /// The work budgets in force (the stored ones, clamped to their hard maxima).
-    pub budgets: WorkBudgets,
 }
 
 /// The switches of the two kinds of long and the long parameters.
@@ -233,7 +231,6 @@ impl<T: Config> Pallet<T> {
             is_shorting_enabled: IsShortingEnabled::<T>::get(),
             short: ShortParamsStore::<T>::get(),
             lending: LendingParamsStore::<T>::get(),
-            budgets: Self::work_budgets(),
         }
     }
 

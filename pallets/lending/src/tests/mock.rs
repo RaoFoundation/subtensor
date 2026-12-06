@@ -458,16 +458,11 @@ parameter_types! {
 
 /// The most shorts one coldkey holds in the mock.
 pub const MAX_POSITIONS_PER_HOLDER: u32 = 4;
-/// The hard maxima of the work budgets in the mock.
-pub const MAX_CHARGES_LIMIT: u32 = 256;
-pub const MAX_EXPIRIES_LIMIT: u32 = 64;
 
 impl pallet_lending::Config for Test {
     type WeightInfo = ();
     type PalletId = LendingPalletId;
     type MaxPositionsPerHolder = ConstU32<MAX_POSITIONS_PER_HOLDER>;
-    type MaxChargesPerBlockLimit = ConstU32<MAX_CHARGES_LIMIT>;
-    type MaxExpiriesPerBlockLimit = ConstU32<MAX_EXPIRIES_LIMIT>;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = ();
 }

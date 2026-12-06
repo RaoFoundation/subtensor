@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Optional
 
-from .._generated import calls, constants
+from .._generated import calls
 from .._generated.runtime_apis import LendingRuntimeApi
 from ..balance import Balance
 from ..result import BittensorError
@@ -41,10 +41,6 @@ LENDING_PARAM_BOUNDS = {
     "yield_margin_bps": (0, 10_000),
     "rate_cap_bps": (1, 10_000_000),
     "charge_interval_blocks": (1, 7_200),
-}
-WORK_BUDGET_BOUNDS = {
-    "max_charges_per_block": (1, 2**32 - 1),
-    "max_expiries_per_block": (1, 2**32 - 1),
 }
 
 
@@ -469,58 +465,3 @@ class SetLendingParams(_SetGroup):
             f"this change raises {', '.join(raised)}: it is live at once, and open "
             "positions pay the higher rate from the next block"
         ]
-
-
-@register
-@dataclass
-class SetLendingWorkBudgets(_SetGroup):
-    """Set how much lending work the chain does in one block (root only).
-
-    Changes the most interest charges and the most expiries the chain runs in
-    one block, for shorts and longs together. Work above a budget waits for the
-    next block. Pass the budgets to change; the others keep the value in force.
-    The chain stores a budget above its hard maximum (the
-    ``MaxChargesPerBlockLimit`` and ``MaxExpiriesPerBlockLimit`` constants) as
-    that maximum.
-
-    Verify the effect afterwards with the ``lending_params`` read (``budgets``).
-    """
-
-    op = "set_lending_work_budgets"
-    wraps = (("Lending", "set_work_budgets"), ("Sudo", "sudo"))
-    group = "lending work budgets"
-    bounds = WORK_BUDGET_BOUNDS
-    cli_example = "btcli lending set-work-budgets"
-
-    max_charges_per_block: Optional[int] = field(
-        default=None,
-        metadata={"help": f"Most interest charges in one block. At least 1. {UNCHANGED_HELP}"},
-    )
-    max_expiries_per_block: Optional[int] = field(
-        default=None,
-        metadata={"help": f"Most expiries in one block. At least 1. {UNCHANGED_HELP}"},
-    )
-
-    def __post_init__(self):
-        self._require_a_change()
-
-    async def _in_force(self, substrate) -> dict[str, int]:
-        params = await lending_runtime_call(substrate, LendingRuntimeApi.params, [])
-        return {name: int(params["budgets"][name]) for name in self.bounds}
-
-    def _call(self, values: dict[str, int]):
-        return calls.Lending.set_work_budgets(budgets=values)
-
-    async def warnings(self, substrate, signer_address: str) -> list[str]:
-        out = []
-        for name, limit_item in (
-            ("max_charges_per_block", constants.Lending.MaxChargesPerBlockLimit),
-            ("max_expiries_per_block", constants.Lending.MaxExpiriesPerBlockLimit),
-        ):
-            value = self._given().get(name)
-            limit = await substrate.constant(*limit_item)
-            if value is not None and limit is not None and value > int(limit):
-                out.append(
-                    f"{name} {value:,} is above its hard maximum: the chain stores {int(limit):,}"
-                )
-        return out

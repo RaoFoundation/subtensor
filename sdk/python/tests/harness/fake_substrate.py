@@ -98,7 +98,6 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
             "rate_cap_bps": 20_000,
             "charge_interval_blocks": 1_800,
         },
-        "budgets": {"max_charges_per_block": 32, "max_expiries_per_block": 16},
     },
     ("LendingRuntimeApi", "long_params"): {
         "is_longing_enabled": True,

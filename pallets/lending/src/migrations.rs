@@ -12,21 +12,29 @@
 
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
-use frame_support::{traits::Get, weights::Weight};
+use frame_support::{
+    storage::{storage_prefix, unhashed},
+    traits::{Get, PalletInfoAccess},
+    weights::Weight,
+};
 
 use crate::{
     Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, ShortParamsStore, WorkBudgetsStore,
-    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    LongParamsStore, Pallet, ShortParamsStore,
+    params::{LendingParams, LongParams, ShortParams},
 };
 
+/// The storage item of the per-block work budgets, removed with the budgets. A chain that
+/// ran an earlier build of the pallet may still hold it.
+const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
+
 /// Writes the launch values that are not stored yet: `ShortParams`, `LongParams`,
-/// `LendingParams`, the work budgets (each at most its hard maximum) and the three
-/// switches (shorting, longing and buying longs), all off.
+/// `LendingParams` and the three switches (shorting, longing and buying longs), all off.
 ///
-/// Each of the seven values has its own check: it is written only if its storage key is
+/// Each of the six values has its own check: it is written only if its storage key is
 /// missing. A value that is stored is never read back and never replaced, whatever it
-/// holds. The function touches no other storage.
+/// holds. The function also removes the stored work budgets of an earlier build, if a
+/// chain has them: the budgets are gone. It touches no other storage.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
     if !ShortParamsStore::<T>::exists() {
@@ -41,10 +49,6 @@ pub fn initialize<T: Config>() -> Weight {
         LendingParamsStore::<T>::put(LendingParams::default());
         writes = writes.saturating_add(1);
     }
-    if !WorkBudgetsStore::<T>::exists() {
-        WorkBudgetsStore::<T>::put(WorkBudgets::default().clamped::<T>());
-        writes = writes.saturating_add(1);
-    }
     if !IsShortingEnabled::<T>::exists() {
         IsShortingEnabled::<T>::put(false);
         writes = writes.saturating_add(1);
@@ -57,8 +61,13 @@ pub fn initialize<T: Config>() -> Weight {
         IsBuyLongingEnabled::<T>::put(false);
         writes = writes.saturating_add(1);
     }
-    // The seven existence checks, and one write for each value that was missing.
-    T::DbWeight::get().reads_writes(7, writes)
+    unhashed::kill(&storage_prefix(
+        Pallet::<T>::name().as_bytes(),
+        REMOVED_WORK_BUDGETS,
+    ));
+    // The six existence checks, one write for each value that was missing, and the removal
+    // of the old budgets.
+    T::DbWeight::get().reads_writes(6, writes.saturating_add(1))
 }
 
 /// The two switches as stored: shorting, then longing. `None` is a switch that is not
@@ -92,8 +101,11 @@ pub fn ensure_initialized<T: Config>(
         "lending: LendingParams missing or out of bounds after the upgrade"
     );
     ensure!(
-        WorkBudgetsStore::<T>::exists() && WorkBudgetsStore::<T>::get().validate().is_ok(),
-        "lending: WorkBudgets missing or out of bounds after the upgrade"
+        !unhashed::exists(&storage_prefix(
+            Pallet::<T>::name().as_bytes(),
+            REMOVED_WORK_BUDGETS,
+        )),
+        "lending: the removed work budgets are still stored after the upgrade"
     );
     let (shorting, longing) = switches::<T>();
     ensure!(

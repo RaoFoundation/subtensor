@@ -119,8 +119,6 @@ async def lending_params(view) -> dict:
       least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
       and `charge_interval_blocks` (the blocks between two interest charges).
       A change of a parameter is live at once.
-    - `budgets`: the most interest charges and the most expiries the chain runs
-      in one block.
     """
     view = await view.at()
     params, long_params = await asyncio.gather(
@@ -134,7 +132,6 @@ async def lending_params(view) -> dict:
         "short": _ints(params["short"]),
         "long": _ints(long_params["long"]),
         "lending": _lending_group(view, params["lending"]),
-        "budgets": _ints(params["budgets"]),
     }
 
 

@@ -158,8 +158,8 @@ One exception: an **overdue** short (section 9) is at the cap, `rate = cap`, wha
 * **The windows.** The chain's blocks are cut into windows of `charge_interval_blocks`, the same for every position: window `n` is the blocks `n × interval` to `(n + 1) × interval − 1`. A short is charged once in each window after the one it was opened in. After a charge, its next charge is in the next window. There is no grid of each position any more.
 * **The block of a charge is random and is decided at that block.** At each block of the window, a short that has not been charged in the window is charged with probability one over the blocks the window has left, this block included. So it is charged exactly once in the window, every block of the window is equally likely, and it has been charged by the last block. The coin of a block reads the hash of the parent block, mixed with the id of the position and the window. Nothing about the block is stored, and nothing on chain can compute it before that block. Section "The schedule" below has the rule in full.
 * **The amount is everything owed since the charge before**, whatever the number of blocks between the two. Two charges of a short are between 1 and `2 × interval − 1` blocks apart, and `interval` blocks apart on average.
-* The charges of a block run in `on_initialize` with a bounded per-block budget (`max_charges_per_block`). A short the budget did not reach is not charged in that block. It stays in its window, and the coin of every later block applies to it as before (FILL-IN 31).
-* A charge that runs late is one charge, for all the blocks since the charge before. The next one is in the window after the block it ran in.
+* The charges of a block run in `on_initialize`. There is no per-block budget (update 35): every short the draw picks in a block is charged in that block, however many others are picked with it.
+* A charge that runs after the window it was due in (the hook did not run, or the interval changed) is one charge, for all the blocks since the charge before. The next one is in the window after the block it ran in.
 * A close and an end by the chain also settle accrued interest. A deregistration settlement charges no interest (section 10).
 
 **What a check-up does** (updates 20 and 34). A charge is the check-up of a position. It runs once in every charge window, at a random block:
@@ -177,7 +177,7 @@ One exception: an **overdue** short (section 9) is at the cap, `rate = cap`, wha
   * The author of the previous block sees its hash first and could grind it. That is not an issue.
   * A holder cannot know the exact block of its end, or of a charge.
   * Random firing can put several charges in one block. It evens out statistically and is better overall.
-* **What the rule does not hide** (FILL-INs 30 and 31). A window that has ended with positions left in it is taken oldest first within the budget: the blocks of those positions can be computed. That happens when root cuts a duration, when the hook did not run, or when more positions than the budget were still waiting at the last block of their window. None of these happens in normal running at the launch budgets.
+* **What the rule does not hide** (FILL-IN 30, update 35). A window that has ended with positions left in it is taken whole in the next block, the oldest window first: the block of those positions can be computed. That happens only when root cuts a duration or when the hook did not run. Since update 35 it no longer happens because a block was full: there is no per-block budget, so no position is pushed past its window by others.
 
 **How accrual is computed.** No short is visited per block.
 
@@ -232,14 +232,14 @@ The maximum duration of a short is `max_short_duration_blocks`. The default is *
 * **Nothing ends a short before its maximum duration** (update 34). For the first 7 days the holder is in control: it can close with its own price limit (`close_short` with `max_tao_in`).
 * **Day 8 is the end window.** From `opened_at + max_short_duration_blocks` the chain closes the short at a random block of the next day of blocks (7,200), decided at that block by the rule of section 7 ("The schedule"). The short is always closed, or overdue, by the end of day 8. A holder that wants its own price limit closes before day 7 ends. After that it accepts the risk.
 * **How the window is cut** (FILL-IN 29). Shorts opened in the same 600 blocks, counted from block zero, share the last block of their window: the last block of day 8 of the first block of those 600. So the window of a short starts exactly at `opened_at + duration`, and is shorter than a day by `opened_at mod 600` blocks: between 6,601 and 7,200 blocks. It never starts before the maximum duration and never ends after day 8.
-* The duration is read when the hook runs, as before. Raising it moves the windows of open shorts later. Lowering it moves them earlier: a short whose window has ended is closed at once, within the budget.
+* The duration is read when the hook runs, as before. Raising it moves the windows of open shorts later. Lowering it moves them earlier: every short whose window has ended is closed in the next block (update 35).
 * **The chain closes the short exactly like a full close by its holder** (section 6), with no slippage bound: settle interest, buy all of `q` back paying from `P` then `C`, burn it, refund the rest. One thing differs: the chain's close is a trade of the chain, so its buy-back pays no swap fee (update 19).
 * **The close is all or nothing** (update 12 of section 17). The chain never buys a part of `q` at an end, and it writes off no alpha at an end.
 * **If the chain cannot close the short in full, the short stays open and is overdue:**
   * nothing is bought, nothing is burned, and no part of `q` moves to `ResidualAlpha`;
   * the interest up to that block is charged at the short's own rate;
   * from the next block the rate of the short is the rate cap `cap` (launch value 200%), whatever its utilisation;
-  * the chain tries the same full close again at each interest charge of the short: once in every charge window (launch value 1,800 blocks, 4 times a day), at a random block, within the per-block charge budget. The charge runs first, at the rate cap. If it leaves `C = 0` with interest still due, the short defaults (section 8). If not, the chain tries the full close. If the close goes through, the short has ended. If it does not, nothing of it is left and the short waits for its next charge;
+  * the chain tries the same full close again at each interest charge of the short: once in every charge window (launch value 1,800 blocks, 4 times a day), at a random block. The charge runs first, at the rate cap. If it leaves `C = 0` with interest still due, the short defaults (section 8). If not, the chain tries the full close. If the close goes through, the short has ended. If it does not, nothing of it is left and the short waits for its next charge;
   * the holder can still close the short with `close_short`;
   * the short ends when a retry or the holder's close goes through, when a charge leaves `C = 0` with interest still due (the normal default of section 8: `P` buys back what it can, and only then does the rest of `q` become residual), or at deregistration;
   * the short stays overdue until it ends, also if sudo raises the duration.
@@ -248,7 +248,7 @@ The maximum duration of a short is `max_short_duration_blocks`. The default is *
 * The ends of a block run in `on_initialize` as **one queue across shorts and longs** (update 21, as it stands with update 34): the positions whose end fires at the block, the oldest set of 600 opening blocks first, and of one set the shorts first. Neither side goes first.
   * Each side has its own duration. A position whose window has not started never holds up a position of the other side.
   * An overdue short has no end to come: its charges carry the retries.
-* There is a bounded per-block budget (`max_expiries_per_block`), shared by both sides. A position the budget did not reach is not ended in that block and stays under the rule (FILL-IN 31). A sudo cut that ends the windows of thousands of shorts is processed over many blocks and never overruns block weight. A close that fails counts as one end of the budget. A retry is part of a charge: the charge and its retry count as one charge of the charge budget.
+* There is no per-block budget (update 35). Every position whose end fires at the block is ended in that block, and so is every position left in a window that has ended. A sudo cut that ends the windows of thousands of shorts ends them all in the next block; nothing bounds the weight of that block in advance (`SPEC-longs.md`, FILL-IN 37). A close that fails is one end. A retry is part of a charge.
 * Shorts on a subnet being dissolved are skipped. The dissolution settles them.
 
 Events:
@@ -324,12 +324,7 @@ All parameters are sudo-settable. Every change applies in the block of the call 
 | `yield_margin_bps` (m) | 500 (5 pts) | 0 – 10,000 | `set_lending_params` |
 | `rate_cap_bps` | 20,000 (200%) | `apr_bps` – 10,000,000 (100,000% a year; `SPEC-longs.md`, FILL-IN 20) | `set_lending_params` |
 | `charge_interval_blocks` | 1,800 | 1 – 7,200 | `set_lending_params` |
-| `max_charges_per_block` | set from benchmarks | 1 – hard max | `set_work_budgets` |
-| `max_expiries_per_block` | set from benchmarks | 1 – hard max | `set_work_budgets` |
-
-The per-block work budgets are sudo-settable, but each is clamped to a hard maximum (a runtime constant) that the benchmarks show keeps the block within its weight limit.
-
-The runtime sets these values from the benchmarks: `max_charges_per_block` 32 (hard maximum 64), `max_expiries_per_block` 16 (hard maximum 16). Shorts and longs share the budgets, so each hard maximum is set by the side that costs more: an expiry of a long costs more than an expiry of a short. The per-block step of the debt indexes (section 7) is not a budget: it does one fixed step for each subnet that has open positions, so the subnet limit bounds it. The deregistration settlement has no budget: it is one call (section 10).
+There is no per-block work budget (update 35). `max_charges_per_block`, `max_expiries_per_block`, their hard maxima and the call `set_work_budgets` are removed. The block hook runs every charge and every end the draw picks and counts the measured weight of each one it ran (`SPEC-longs.md`, FILL-INs 37 and 40). The per-block step of the debt indexes (section 7) does one fixed step for each subnet that has open positions, so the subnet limit bounds it. The deregistration settlement is one call (section 10).
 
 Changing a default never rewrites a live chain's stored parameters. A fresh initialisation (mainnet's first upgrade) writes these defaults.
 
@@ -340,7 +335,7 @@ Changing a default never rewrites a live chain's stored parameters. A fresh init
 **Calls** (pallet-lending):
 
 * user calls: `open_short`, `close_short`;
-* root calls: `set_is_shorting_enabled`, `set_short_params`, `set_lending_params`, `set_work_budgets`.
+* root calls: `set_is_shorting_enabled`, `set_short_params`, `set_lending_params`. Call index 13, which was `set_work_budgets`, is unused (update 35).
 
 Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProceedsTotal`, cap room, `y`, base rate), `position`, `positions_of`, `quote_open_short`, `quote_close_short`.
 
@@ -385,7 +380,7 @@ Each of these is checked in try-state and in tests.
 7. Interest charged = TAO that leaves `C` and goes into the pool's reserve (`SubnetTAO`). No TAO is burned for interest, and no account is credited. A close is paid from custody only: it takes nothing from the holder's free balance.
 8. After a charge, no position has `C = 0` with interest due; such a position has defaulted. Only an overdue short can be stored in that state, from the failed close to its next charge.
 9. `apr ≤ base ≤ rate ≤ cap` at every accrual.
-10. No open short that is not overdue is older than `max_short_duration_blocks` plus the end window of one day plus the backlog. The backlog is bounded by the per-block budget. No short is ended by the chain before `opened_at + max_short_duration_blocks`. An overdue short is one the chain could not close in full in its end window: it has no end to come, it accrues at the rate cap, and each of its charges retries the close.
+10. No open short that is not overdue is older than `max_short_duration_blocks` plus the end window of one day, in a block where the hook ran and that follows no cut of the duration: such a cut is made good in the next block. There is no backlog of a per-block budget (update 35). No short is ended by the chain before `opened_at + max_short_duration_blocks`. An overdue short is one the chain could not close in full in its end window: it has no end to come, it accrues at the rate cap, and each of its charges retries the close.
 11. A dissolution settles each of its shorts exactly once, in the one settlement call of the subnet, at `S_dereg`, with `paid + refund = custody`, and never fails. After the call the subnet has no position, no lending book and no record of the settlement.
 12. What the shorts pay goes into the subnet's pot, and the cleanup splits the pot by its own rules, which lending does not change. Every staker gets what it gets with no lending, plus its share of the shorts' payments by its alpha over all the alpha the cleanup counts.
 13. Parameters are within bounds. A change applies in the block of its call; there is no pending change.
@@ -399,7 +394,7 @@ Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-bl
 
 1. **Default when `P` buys more than `q`:** buy exactly `q`, burn it, refund the leftover TAO to the holder. Replaced on 2026-12-04 by update 28: the leftover TAO goes into the pool.
 2. **Expiry slippage:** no slippage bound. Holders who want one close themselves before expiry.
-3. **Work budgets:** sudo-settable, each clamped to a benchmarked hard maximum.
+3. **Work budgets:** sudo-settable, each clamped to a benchmarked hard maximum. Replaced on 2026-12-05 by update 35: there is no work budget.
 4. **`IsShortingEnabled` at launch:** false. Sudo switches it on.
 
 ## 17. Updates (Jacob, 2026-12-02 to 2026-12-04 UTC)
@@ -413,12 +408,12 @@ These updates are applied in the sections above.
 5. **Cap.** No new rule. The cap is shared by every short on a subnet, and 1% is the size of the experiment at launch (section 5).
 6. **Deregistration ranking and emission.** The ranking code and the emission code are unchanged from `main`, with a diff of zero. The emission of a subnet can still change through its alpha supply: see update 33.
 7. **No top-ups (2026-12-02 14:14 UTC).** `add_collateral` and its event `CollateralAdded` are removed. Collateral is fixed at open. Interest is still charged from `C` (sections 4, 6 and 7); update 16 changes what the interest does.
-8. **Longs (2026-12-02 12:58 UTC).** Longs are added to the same pallet and the same runtime upgrade, behind their own sudo switch `IsLongingEnabled`, which starts off. `SPEC-longs.md` specifies them. Nothing in the rules of a short changes. Shorts and longs share the per-holder position limit, the work budgets, the interest and expiry indexes, the debt index of a subnet (it also carries the rate sums of the longs) and the deregistration settlement call. Invariant 12 is stated for a subnet with no open longs. The collateral of a long is ordinary alpha in the split of the pot: it gets the share staked alpha gets, and the long's debt is deducted from that share (`SPEC-longs.md` section 10; updates 11 and 13).
+8. **Longs (2026-12-02 12:58 UTC).** Longs are added to the same pallet and the same runtime upgrade, behind their own sudo switch `IsLongingEnabled`, which starts off. `SPEC-longs.md` specifies them. Nothing in the rules of a short changes. Shorts and longs share the per-holder position limit, the work budgets (removed by update 35), the interest and expiry indexes, the debt index of a subnet (it also carries the rate sums of the longs) and the deregistration settlement call. Invariant 12 is stated for a subnet with no open longs. The collateral of a long is ordinary alpha in the split of the pot: it gets the share staked alpha gets, and the long's debt is deducted from that share (`SPEC-longs.md` section 10; updates 11 and 13).
 9. **One settlement, in one block (2026-12-02).** Lending's part of a dissolution is atomic. One call settles every short and every long, in the block the cleanup reaches it. There is no batch (`settlement_batch_size` and its hard maximum are removed), no share that waits and no progress record. The full measured weight is charged. Mainnet's own cleanup loop is not rewritten (section 10).
 10. **Dust interest of a long (2026-12-02).** The fee alpha of an interest sale that cannot be settled for the block author goes into the pool, and the sale stands. Shorts are not affected. Replaced by update 19: an interest sale pays no swap fee, so the rule has no use.
 11. **What the positions owe goes into the pot (2026-12-02).** The settlement call walks no staker and pays no staker. What the shorts pay goes into the subnet's pot, and mainnet's existing staker walk pays the pot as it does today; the alpha that is no stake takes its usual share. This replaces the rule that the shorts' payments go to the stakers alone, and the rule that the owner refund equals that of the same subnet with no lending (section 10, invariant 12). The reason is weight: to find the stakers of one subnet the chain reads about 300,000 stake rows on mainnet, which is more than a block.
 12. **Expiry is all or nothing (2026-12-03).** The 7-day maximum duration stays. At expiry the chain does a normal full close, exactly like a close by the holder: it buys back all of the shorted alpha, or nothing. It writes off no residual alpha at an expiry; the partial buy-back with a write-off is removed. If the full close cannot be paid, the short stays open, its rate goes to the rate cap, and the chain retries the full close until it goes through or the short defaults by the normal default of section 8 (section 9). Jacob did not state these parts; each is the simplest choice and is written into section 9:
-    * The retries run at the short's scheduled interest charges: every `charge_interval_blocks` on its own grid, within `max_charges_per_block`. There is no new schedule and no new parameter. The charge runs first; a charge that defaults the short has no retry.
+    * The retries run at the short's scheduled interest charges: every `charge_interval_blocks` on its own grid, within `max_charges_per_block` (the grid is replaced by update 34 and the budget is removed by update 35). There is no new schedule and no new parameter. The charge runs first; a charge that defaults the short has no retry.
     * The interest up to the expiry block is charged at the short's own rate, at the failed expiry. The rate cap applies from the next block.
     * A failed expiry never defaults the short by itself. Only a scheduled charge does.
     * A close that fails for any reason makes the short overdue, not only a short under water.
@@ -453,14 +448,14 @@ These updates are applied in the sections above.
     * **An interest buy that cannot be spent** (update 16; section 7). When the pool does not take the interest buy, the TAO goes into the pool's reserve with no alpha out.
     * **A default that buys a part of `q`** (update 17; section 8). TAO that the buy-back could not spend goes into the pool, with no refund.
     * **The overdue short** (update 12; section 9). Every rule stays as coded:
-        * the retries run at the short's scheduled charges, on its own grid, within `max_charges_per_block`;
+        * the retries run at the short's scheduled charges, on its own grid, within `max_charges_per_block` (the grid is replaced by update 34 and the budget is removed by update 35);
         * the interest up to the block of the failed expiry is charged at the short's own rate, and the rate cap applies from the next block;
         * a failed expiry never defaults the short by itself;
         * a close that fails for any reason makes the short overdue;
         * the short stays overdue until it ends, also if sudo raises the duration, and the holder can still close it;
         * with the launch settings the first retry is in the expiry block (no longer so: update 34 and FILL-IN 33);
         * the stored field `overdue`, the event `ShortOverdue` and `ShortExpired` without `residual_alpha`, with no migration;
-        * the work budgets are not changed: a failed expiry counts as one expiry, and a retry is part of its scheduled charge.
+        * the work budgets are not changed: a failed expiry counts as one expiry, and a retry is part of its scheduled charge (the budgets are removed by update 35);
     * **The expiry queue** (update 21; section 9). Of a short and a long opened in the same block, the short is taken first.
     * **The deregistration settlement** (updates 9 and 11; section 10). It has no hard weight limit. It stays one call, and its measured weight is charged in full.
     * The decisions of the same day on longs are in `SPEC-longs.md`, decision 35.
@@ -483,4 +478,12 @@ These updates are applied in the sections above.
     * **Accepted by Jacob:** the author of the previous block sees its hash first and could grind it, and that is not an issue; holders cannot know their exact end; random firing can put several charges in one block, which evens out statistically and is better overall.
     * This update replaces update 20 where it says that check-ups stay on the fixed grid of each position, the order "oldest `opened_at` first" of update 21 inside one block, the sentence of section 9 that people can time trades around a known expiry block, and the rule kept on 2026-12-04 that the first retry of an overdue short is in its expiry block. It answers the review finding that the chain's forced buy-back has no price bound: the buy-back still has no bound, and no one can know its block.
     * No emission code changed. `spec_version` stays 500: the branch is not released.
-    * **Every rule that Jacob did not state is a fill-in.** They are FILL-INs 26 to 36 in `SPEC-longs.md`, section 20: how the hash is mixed (26); how the charge windows are laid out (27); a position opened in the middle of a window (28); how the end window is cut (29); a change of a duration or of the interval (30); the per-block budgets as the guard of a block (31); the order inside a block (32); a retry and the random end (33); how longs follow the rule (34); the names in storage, in the views and in `btcli` (35); the weights (36).
+    * **Every rule that Jacob did not state is a fill-in.** They are FILL-INs 26 to 36 in `SPEC-longs.md`, section 20: how the hash is mixed (26); how the charge windows are laid out (27); a position opened in the middle of a window (28); how the end window is cut (29); a change of a duration or of the interval (30); the per-block budgets as the guard of a block (31; its budget parts are replaced by update 35); the order inside a block (32); a retry and the random end (33); how longs follow the rule (34); the names in storage, in the views and in `btcli` (35); the weights (36).
+35. **No per-block budget (2026-12-05).** Decided by Jacob on 2026-12-05 UTC: "no per-block budget: every position the draw picks in a block is processed in that block; this removes the ticket-grinding crowd-out attack." It applies to charges and ends, of shorts, of borrows and of buying longs.
+    * **The rule.** Every position whose ticket is on the arc of a block is processed in that block. So is every position left at the last block of its window, and every position in a window that has ended. Nothing waits for a later block because a block is full.
+    * **The attack it removes.** The ticket of a position can be worked out before it is opened. With a budget, a trader could open more positions than the budget with tickets just before a victim's. When the victim's coin fired, those positions used up the budget, and the victim was pushed to the end of its window and then to a block anyone could compute, where its forced buy-back could be sandwiched. Without a budget the victim's block depends only on its own ticket and the block hashes: the positions next to it fire with it and change nothing.
+    * **Removed.** `max_charges_per_block`, `max_expiries_per_block`, the stored `WorkBudgetsStore`, the call `set_work_budgets` (call index 13 is left unused), its benchmark and its weight, the runtime constants of the hard maxima, the `budgets` field of the `params` view, and `btcli lending set-work-budgets`. The upgrade removes the stored value (FILL-IN 38).
+    * **Kept as it is.** The random block of each window, the shared windows, the random end in day 8, the ends before the charges, the order inside a block, the retries, and longs following the same rule.
+    * **The cost.** Nothing bounds the work of a block in advance. The hook declares, after the work, the measured weight of every charge and end it ran (FILL-IN 40). A block where many positions fire together, or the block after a root cut of a duration, can be heavy (FILL-IN 37).
+    * This update supersedes section 16, point 3, the budget parts of FILL-INs 30, 31 and 36 in `SPEC-longs.md`, and invariant 10's backlog. Every rule that Jacob did not state is a fill-in, awaiting Jacob: FILL-INs 37 to 42 in `SPEC-longs.md`, section 20.
+    * `spec_version` is not changed by this update.

@@ -1,7 +1,7 @@
 //! The interest of a long (`SPEC-longs.md` section 7; invariants 5 to 8): the base rate on
 //! the lifted TAO, the utilisation read from the sale value of the collateral, the sale of
-//! collateral that pays it, the burn of the TAO that sale pays, and the budget longs share
-//! with shorts.
+//! collateral that pays it, the burn of the TAO that sale pays, and the charge window longs
+//! share with shorts.
 //!
 //! Most of these tests run on the block hashes that make a position fire at the blocks
 //! the tests name (`setup`): a charge at `opened_at + n * 1,800`. The charges on a chain
@@ -25,7 +25,7 @@ use crate::{
     DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
     longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{RATE_DEN, RateSums, accrue_long, rate_bps},
-    params::{LendingParams, WorkBudgets},
+    params::LendingParams,
 };
 
 fn author() -> U256 {
@@ -699,17 +699,10 @@ fn an_interest_sale_whose_fee_the_author_cannot_receive_still_pays() {
 }
 
 #[test]
-fn charges_of_longs_and_shorts_share_one_budget() {
+fn charges_of_longs_and_shorts_that_fire_together_all_run() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            WorkBudgets {
-                max_charges_per_block: 3,
-                ..Lending::work_budgets()
-            }
-        ));
         // Two shorts and three longs, all in the charge window that ends at 3,599.
         open_standard(alice(), netuid);
         open_standard(bob(), netuid);
@@ -720,7 +713,7 @@ fn charges_of_longs_and_shorts_share_one_budget() {
         System::reset_events();
         // The hook first runs at the last block of the window: all five fire there.
         jump_lending_to(3_599);
-        // Three charges ran, whatever their side; two wait for the next block.
+        // All five charges ran, whatever their side: there is no per-block budget.
         let charged = |events: &[Event<Test>]| {
             events
                 .iter()
@@ -732,22 +725,15 @@ fn charges_of_longs_and_shorts_share_one_budget() {
                 })
                 .count()
         };
-        assert_eq!(charged(&lending_events()), 3);
-        assert_eq!(scheduled_in(Lane::Charge, 3_599), 2);
-        jump_lending_to(3_600);
         assert_eq!(charged(&lending_events()), 5);
         assert_eq!(scheduled_in(Lane::Charge, 3_599), 0);
-        // Each has its next charge in the window after the one of the block it ran in:
-        // three in the window that ends at 5,399 and the two late ones in the next.
-        assert_eq!(scheduled_in(Lane::Charge, 5_399), 3);
-        assert_eq!(scheduled_in(Lane::Charge, 7_199), 2);
-        // A long that was charged late paid for the block it waited.
+        // Each has its next charge in the next window.
+        assert_eq!(scheduled_in(Lane::Charge, 5_399), 5);
         let on_time = interest_at(LIFT, 2_000, 3_598);
-        let late = interest_at(LIFT, 2_000, 3_599);
         let longs = long_charges();
         assert_eq!(longs.len(), 3);
         for (_, burned, _, _) in longs {
-            assert!(pays(burned, on_time) || pays(burned, late), "{burned}");
+            assert!(pays(burned, on_time), "{burned}");
         }
         assert_invariants();
     });
@@ -837,16 +823,18 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
             <() as WeightInfo>::expire_longs(3).saturating_add(probes(32).saturating_mul(3))
         );
         // On top, the reads of the walks of the schedule: at least the three that find
-        // no entry, and no more than the budgets allow.
+        // no entry. A lane reads at most one key for each window it visits and one past
+        // them, two to start each arc, and one for each entry: here one window of at most
+        // five entries in each lane.
         let weight = Lending::on_initialize(3_599);
         let work = idle
             .saturating_add(<() as WeightInfo>::step_debt_indexes(1))
             .saturating_add(Lending::short_charges_weight(1))
             .saturating_add(long_charges);
         assert!(weight.all_gte(work.saturating_add(Lending::schedule_reads_weight(3))));
-        assert!(weight.all_lte(
-            work.saturating_add(Lending::schedule_reads_weight(Lending::max_schedule_reads()))
-        ));
+        assert!(
+            weight.all_lte(work.saturating_add(Lending::schedule_reads_weight(3 * (2 + 2 + 5))))
+        );
         assert_eq!(TotalPositions::<Test>::get(), 5);
         assert_invariants();
     });

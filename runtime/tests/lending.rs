@@ -1,7 +1,7 @@
 //! `pallet_lending` in the real runtime: its place in the runtime, the initialisation at
 //! genesis and at the upgrade, a short and a long end to end, the coldkey swap, the runtime
-//! API, the weight of the block hook at the hard maxima of the work budgets and the weight
-//! of the settlement of a dissolved subnet.
+//! API, the weight of the block hook for the work it runs and the weight of the settlement
+//! of a dissolved subnet.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -20,9 +20,8 @@ use node_subtensor_runtime::{
 };
 use pallet_lending::{
     IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongParamsStore, ShortParamsStore,
-    WorkBudgetsStore,
     dissolution::Dissolved,
-    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    params::{LendingParams, LongParams, ShortParams},
     weights::{SubstrateWeight, WeightInfo},
 };
 use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV1;
@@ -158,23 +157,11 @@ fn open(who: &AccountId, netuid: NetUid) {
     ));
 }
 
-/// The launch budgets, as the runtime's hard maxima leave them.
-fn launch_budgets() -> WorkBudgets {
-    let launch = WorkBudgets::default();
-    WorkBudgets {
-        max_charges_per_block: launch
-            .max_charges_per_block
-            .min(<Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get()),
-        max_expiries_per_block: launch
-            .max_expiries_per_block
-            .min(<Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get()),
-    }
-}
-
 #[test]
 fn the_pallet_keeps_its_index_and_its_call_indices() {
     let netuid = NetUid::from(1);
-    let calls: [(RuntimeCall, u8); 10] = [
+    // Index 13 was `set_work_budgets`, removed with the per-block budgets: it stays unused.
+    let calls: [(RuntimeCall, u8); 9] = [
         (
             pallet_lending::Call::open_short {
                 netuid,
@@ -223,13 +210,6 @@ fn the_pallet_keeps_its_index_and_its_call_indices() {
             12,
         ),
         (
-            pallet_lending::Call::set_work_budgets {
-                budgets: WorkBudgets::default(),
-            }
-            .into(),
-            13,
-        ),
-        (
             pallet_lending::Call::set_is_longing_enabled { enabled: true }.into(),
             14,
         ),
@@ -263,7 +243,6 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
         );
         assert_eq!(params.short, ShortParams::default());
         assert_eq!(params.lending, LendingParams::default());
-        assert_eq!(params.budgets, launch_budgets());
         // The launch values of the spec.
         assert_eq!(
             params.short,
@@ -297,7 +276,6 @@ fn the_upgrade_initialises_a_chain_without_lending_and_never_rewrites_it() {
         );
         assert!(!ShortParamsStore::<Runtime>::exists());
         assert!(!LendingParamsStore::<Runtime>::exists());
-        assert!(!WorkBudgetsStore::<Runtime>::exists());
         assert!(!IsShortingEnabled::<Runtime>::exists());
         assert!(!IsLongingEnabled::<Runtime>::exists());
         assert!(!LongParamsStore::<Runtime>::exists());
@@ -315,7 +293,6 @@ fn the_upgrade_initialises_a_chain_without_lending_and_never_rewrites_it() {
             LendingParamsStore::<Runtime>::get(),
             LendingParams::default()
         );
-        assert_eq!(WorkBudgetsStore::<Runtime>::get(), launch_budgets());
 
         // A later upgrade keeps what root has set since.
         let short = ShortParams {
@@ -765,98 +742,66 @@ fn a_coldkey_swap_is_refused_at_the_request_and_reverts_when_it_is_carried_out()
     });
 }
 
-/// The heaviest way a budget of `budget` items can be split between shorts and longs: each
-/// side is weighed by its own measurement, and a side with no item adds nothing.
-fn worst_split(budget: u32, shorts: fn(u32) -> Weight, longs: fn(u32) -> Weight) -> Weight {
-    let part = |count: u32, weight: fn(u32) -> Weight| {
-        if count == 0 {
-            Weight::zero()
-        } else {
-            weight(count)
-        }
-    };
-    (0..=budget)
-        .map(|short_items| part(short_items, shorts) + part(budget - short_items, longs))
-        .max_by_key(Weight::ref_time)
-        .expect("a budget has a split")
-}
-
-// The hard maxima of the work budgets are runtime constants. With every budget at its hard
-// maximum, spent on any mix of shorts and longs, and open positions on every subnet the
-// chain allows, the block hook stays within a tenth of the block, by the measured weights.
+// There is no per-block budget (decision of 2026-12-05): the hook runs every position the
+// draw picks and declares, after the work, the measured weight of what it ran. Its fixed
+// part, with open positions on every subnet the chain allows, is a small part of the
+// block; on top of it, each item adds its own measured weight. Nothing bounds the count
+// of items in a block: this prints how many of each kind fill a block alone.
 #[test]
-fn the_hard_maxima_keep_the_hooks_within_the_block() {
-    let charges = <Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get();
-    let expiries = <Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get();
+fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
     // One debt index per subnet with open positions: at most the subnet limit.
     let subnets = new_test_ext().execute_with(SubtensorModule::get_max_subnets);
     assert_eq!(subnets, 128);
-    let worst_expiries = worst_split(
-        expiries,
-        Lending::short_expiries_weight,
-        Lending::long_expiries_weight,
-    );
-    let worst_charges = worst_split(
-        charges,
-        Lending::short_charges_weight,
-        Lending::long_charges_weight,
-    );
-    // The walks of the schedule read the keys of the positions that fire and a few more
-    // to find them: at most this many with the budgets at their hard maxima.
-    let walks = |charges: u32, expiries: u32| {
-        Lending::schedule_reads_weight(Lending::max_schedule_reads_with(charges, expiries))
+    let fixed = Weights::on_initialize_idle()
+        + Lending::block_start_weight(u32::from(subnets))
+        + Weights::step_debt_indexes(u32::from(subnets))
+        + Lending::schedule_reads_weight(3);
+    let block = MAXIMUM_BLOCK_WEIGHT.ref_time();
+    println!("on_initialize with no item: {fixed:?}");
+    assert!(fixed.ref_time() <= block / 10, "{fixed:?}");
+    // The weight of each further item, with the read of its key in the schedule.
+    let item = |weigh: fn(u32) -> Weight| {
+        weigh(101).ref_time() - weigh(100).ref_time() + Lending::schedule_reads_weight(1).ref_time()
     };
-    // The record of the pool of every subnet at the start of the block.
-    let block_start = Lending::block_start_weight(u32::from(subnets));
-    let worst_on_initialize = Weights::on_initialize_idle()
-        + block_start
-        + Weights::step_debt_indexes(u32::from(subnets))
-        + worst_expiries
-        + worst_charges
-        + walks(charges, expiries);
-    println!(
-        "on_initialize at the hard maxima: {worst_on_initialize:?} (expiries \
-         {worst_expiries:?}, charges {worst_charges:?}, block-start pools {block_start:?})"
-    );
-    let launch = WorkBudgets::default();
-    let launch_on_initialize = Weights::on_initialize_idle()
-        + block_start
-        + Weights::step_debt_indexes(u32::from(subnets))
-        + worst_split(
-            launch.max_expiries_per_block,
-            Lending::short_expiries_weight,
-            Lending::long_expiries_weight,
-        )
-        + worst_split(
-            launch.max_charges_per_block,
-            Lending::short_charges_weight,
-            Lending::long_charges_weight,
-        )
-        + walks(launch.max_charges_per_block, launch.max_expiries_per_block);
-    println!("on_initialize at the launch budgets: {launch_on_initialize:?}");
-    assert!(launch_on_initialize.ref_time() <= worst_on_initialize.ref_time());
-    assert!(
-        worst_on_initialize.ref_time() <= MAXIMUM_BLOCK_WEIGHT.ref_time() / 10,
-        "on_initialize at the hard maxima: {worst_on_initialize:?}"
-    );
+    for (label, weigh) in [
+        (
+            "charge of a short",
+            Lending::short_charges_weight as fn(u32) -> Weight,
+        ),
+        ("charge of a long", Lending::long_charges_weight),
+        ("end of a short", Lending::short_expiries_weight),
+        ("end of a long", Lending::long_expiries_weight),
+    ] {
+        let one = item(weigh);
+        assert!(one > 0, "{label}");
+        // The weight is a line in the items: twice the items, twice the part above one.
+        assert_eq!(
+            weigh(200).ref_time() - weigh(100).ref_time(),
+            weigh(300).ref_time() - weigh(200).ref_time(),
+            "{label}"
+        );
+        println!(
+            "{label}: {:.2} ms of ref time an item; {} items fill a block alone",
+            one as f64 / 1e9,
+            (block - fixed.ref_time()) / one
+        );
+    }
     // A side is weighed at the heaviest way its items can end: no single measurement of a
     // short is above the weight the hook charges for that many shorts.
-    assert!(
-        Lending::short_charges_weight(charges).ref_time()
-            >= Weights::charge_due(charges)
-                .ref_time()
-                .max(Weights::charge_due_overdue(charges).ref_time())
-    );
-    assert!(
-        Lending::short_expiries_weight(expiries).ref_time()
-            >= Weights::expire_shorts(expiries)
-                .ref_time()
-                .max(Weights::expire_shorts_underwater(expiries).ref_time())
-    );
-    // The launch budgets are within the hard maxima.
-    assert!(launch.max_charges_per_block <= charges);
-    assert!(launch.max_expiries_per_block <= expiries);
-    assert_ne!(worst_on_initialize, Weight::zero());
+    for n in [1u32, 16, 64, 1_000] {
+        assert!(
+            Lending::short_charges_weight(n).ref_time()
+                >= Weights::charge_due(n)
+                    .ref_time()
+                    .max(Weights::charge_due_overdue(n).ref_time())
+        );
+        assert!(
+            Lending::short_expiries_weight(n).ref_time()
+                >= Weights::expire_shorts(n)
+                    .ref_time()
+                    .max(Weights::expire_shorts_underwater(n).ref_time())
+        );
+    }
 }
 
 /// The weight the settlement of a dissolved subnet is charged for `shorts` shorts and
@@ -921,37 +866,4 @@ fn the_settlement_of_a_dissolved_subnet_is_a_line_in_its_positions_and_fits_a_bl
     }
     assert!(fifty.ref_time() < block / 50, "{fifty:?}");
     assert!(launch.ref_time() < block / 10, "{launch:?}");
-}
-
-// A budget above its hard maximum is stored as the maximum, and zero is refused.
-#[test]
-fn the_work_budgets_are_clamped_to_the_runtime_maxima() {
-    new_test_ext().execute_with(|| {
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            WorkBudgets {
-                max_charges_per_block: u32::MAX,
-                max_expiries_per_block: u32::MAX,
-            }
-        ));
-        assert_eq!(
-            Api::params().budgets,
-            WorkBudgets {
-                max_charges_per_block:
-                    <Runtime as pallet_lending::Config>::MaxChargesPerBlockLimit::get(),
-                max_expiries_per_block:
-                    <Runtime as pallet_lending::Config>::MaxExpiriesPerBlockLimit::get(),
-            }
-        );
-        assert_noop!(
-            Lending::set_work_budgets(
-                RuntimeOrigin::root(),
-                WorkBudgets {
-                    max_charges_per_block: 0,
-                    max_expiries_per_block: 1,
-                }
-            ),
-            pallet_lending::Error::<Runtime>::InvalidParams
-        );
-    });
 }

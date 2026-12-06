@@ -2,20 +2,19 @@
 //!
 //! Each setter replaces a whole group, so validation is all-or-nothing: `validate` passes only
 //! if every bound holds. Every setter applies at once: no change waits. The interest and
-//! size parameters and the work budgets are one store for both sides.
+//! size parameters are one store for both sides.
 //!
 //! The live groups are written once, when the pallet is initialised
 //! (`migrations::initialize`), and after that only by their setters: a change of a launch
 //! value in this file never moves a live chain.
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
-use frame_support::{dispatch::DispatchResult, ensure, traits::Get};
+use frame_support::{dispatch::DispatchResult, ensure};
 use scale_info::TypeInfo;
 use subtensor_macros::freeze_struct;
 
 use crate::{
     Config, Error, Event, LendingParamsStore, LongParamsStore, Pallet, ShortParamsStore,
-    WorkBudgetsStore,
     math::{RAO, base_rate_bps},
 };
 
@@ -182,74 +181,7 @@ impl LendingParams {
     }
 }
 
-/// Per-block work budgets (`set_work_budgets`). Each is at least one and at most its hard
-/// maximum, a runtime constant set from the benchmarks.
-#[freeze_struct("909ec37c5b70be3e")]
-#[derive(
-    Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
-)]
-pub struct WorkBudgets {
-    /// Scheduled interest charges `on_initialize` runs per block, of shorts and longs
-    /// together.
-    pub max_charges_per_block: u32,
-    /// Expiries `on_initialize` runs per block, of shorts and longs together.
-    pub max_expiries_per_block: u32,
-}
-
-impl Default for WorkBudgets {
-    /// The launch budgets, from the benchmarks, each at its worst. 32 charges take about
-    /// 93 ms: each one on a subnet of its own, a short that defaults, an overdue short
-    /// that is charged and then closed, or a long with its search at its limit. 16 expiries
-    /// take about 84 ms: each one a long on a subnet of its own (16 shorts take about
-    /// 45 ms). The settlement of a dissolved subnet has no
-    /// budget: it runs whole in one block.
-    fn default() -> Self {
-        Self {
-            max_charges_per_block: 32,
-            max_expiries_per_block: 16,
-        }
-    }
-}
-
-impl WorkBudgets {
-    /// Checks the lower bound of every budget. The upper bound is not a refusal: a budget
-    /// above its hard maximum is clamped to it ([`Self::clamped`]).
-    pub fn validate(&self) -> Result<(), OutOfRange> {
-        ensure_range(
-            "max_charges_per_block",
-            self.max_charges_per_block,
-            1,
-            u32::MAX,
-        )?;
-        ensure_range(
-            "max_expiries_per_block",
-            self.max_expiries_per_block,
-            1,
-            u32::MAX,
-        )
-    }
-
-    /// These budgets with each one clamped to its hard maximum.
-    #[must_use]
-    pub fn clamped<T: Config>(&self) -> Self {
-        Self {
-            max_charges_per_block: self
-                .max_charges_per_block
-                .min(T::MaxChargesPerBlockLimit::get()),
-            max_expiries_per_block: self
-                .max_expiries_per_block
-                .min(T::MaxExpiriesPerBlockLimit::get()),
-        }
-    }
-}
-
 impl<T: Config> Pallet<T> {
-    /// The work budgets in force: the stored ones, clamped to the hard maxima of this runtime.
-    #[must_use]
-    pub fn work_budgets() -> WorkBudgets {
-        WorkBudgetsStore::<T>::get().clamped::<T>()
-    }
-
     /// `set_short_params`: validates and replaces the live group at once.
     pub(crate) fn do_set_short_params(new: ShortParams) -> DispatchResult {
         ensure!(new.validate().is_ok(), Error::<T>::InvalidParams);
@@ -265,13 +197,6 @@ impl<T: Config> Pallet<T> {
         let old = LongParamsStore::<T>::get();
         LongParamsStore::<T>::put(new.clone());
         Self::deposit_event(Event::LongParamsSet { old, new });
-        Ok(())
-    }
-
-    /// `set_work_budgets`: validates, clamps each budget to its hard maximum and stores them.
-    pub(crate) fn do_set_work_budgets(new: WorkBudgets) -> DispatchResult {
-        ensure!(new.validate().is_ok(), Error::<T>::InvalidParams);
-        WorkBudgetsStore::<T>::put(new.clamped::<T>());
         Ok(())
     }
 

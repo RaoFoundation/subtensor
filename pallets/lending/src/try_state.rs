@@ -25,7 +25,6 @@ use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
     Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
-    WorkBudgetsStore,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::{Lane, ticket},
@@ -55,15 +54,6 @@ impl<T: Config> Pallet<T> {
         ensure!(
             LendingParamsStore::<T>::get().validate().is_ok(),
             "13: LendingParams out of bounds"
-        );
-        ensure!(
-            WorkBudgetsStore::<T>::get().validate().is_ok(),
-            "13: WorkBudgets out of bounds"
-        );
-        let budgets = Self::work_budgets();
-        ensure!(
-            budgets.max_charges_per_block >= 1 && budgets.max_expiries_per_block >= 1,
-            "13: a work budget in force is zero"
         );
         Ok(())
     }

@@ -11,7 +11,9 @@
 //! the rest to a hotkey it has to create again and deposits into the pool), a settlement
 //! that deducts its debt and pays the holder out of the pot. Every charge and every expiry
 //! of a block is on a subnet of its own, so each one reads and writes its own pool: the
-//! most storage a block's budget can touch.
+//! most storage one item can touch. The hook charges each item it ran at the slope of its
+//! measurement, so a block with more items than the measured range is charged by the same
+//! line.
 //!
 //! The searches of a long (`Pallet::alpha_to_raise`) run as the pool's own answer leads
 //! them here: a few swap simulations. `sale_probes` measures the simulation alone; the
@@ -44,11 +46,11 @@ use crate::{
     BenchmarkHelper, BuyLongPositions, Call, Config, DebtIndexes, HolderPositions,
     IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongLiftTotal,
     LongParamsStore, LongPositions, Pallet, Positions, Schedule, ShortParamsStore,
-    ShortProceedsTotal, SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     longs::{LongOf, MAX_EXPIRY_PROBES},
     math::RAO,
     migrations,
-    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    params::{LendingParams, LongParams, ShortParams},
     types::{LongAccrual, Position, Side},
 };
 
@@ -73,6 +75,12 @@ const MAX_BENCHED_POSITIONS: u32 = 128;
 const COUNTED_ALPHA: u128 = 1_000_000 * RAO as u128;
 /// The most subnets the debt-index benchmark steps: the default subnet limit of the chain.
 const MAX_INDEXED_SUBNETS: u32 = 128;
+/// The most charges the charge benchmarks run in one block. It is the range of the linear
+/// measurement, not a limit of the hook: the hook runs every charge that fires.
+const MAX_BENCHED_CHARGES: u32 = 64;
+/// The most ends the end benchmarks run in one block: the range of the measurement, as for
+/// the charges.
+const MAX_BENCHED_EXPIRIES: u32 = 16;
 
 fn fund<T: Config>(who: &T::AccountId, tao: u64) {
     let credit = pallet_subtensor::Pallet::<T>::mint_tao(TaoBalance::from(tao));
@@ -106,8 +114,8 @@ fn long_holder<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
 }
 
 /// The chain the benchmarks run on: the parameters stored, a known block author, shorting
-/// and longing on, room under the open-interest caps for every position a benchmark opens,
-/// and every work budget at its hard maximum.
+/// and longing on, and room under the open-interest caps for every position a benchmark
+/// opens.
 fn setup_chain<T: Config>() {
     migrations::initialize::<T>();
     <T as Config>::BenchmarkHelper::setup_block_author();
@@ -124,10 +132,6 @@ fn setup_chain<T: Config>() {
     LendingParamsStore::<T>::put(LendingParams {
         min_notional: RAO,
         ..LendingParams::default()
-    });
-    WorkBudgetsStore::<T>::put(WorkBudgets {
-        max_charges_per_block: T::MaxChargesPerBlockLimit::get(),
-        max_expiries_per_block: T::MaxExpiriesPerBlockLimit::get(),
     });
     // TAO on the root subnet: every subnet has a root proportion above zero, and so a
     // staker yield that puts its base rate above the APR.
@@ -563,19 +567,6 @@ mod benchmarks {
         assert_eq!(LendingParamsStore::<T>::get(), params);
     }
 
-    #[benchmark]
-    fn set_work_budgets() {
-        let budgets = WorkBudgets {
-            max_charges_per_block: 1,
-            max_expiries_per_block: 1,
-        };
-
-        #[extrinsic_call]
-        _(RawOrigin::Root, budgets.clone());
-
-        assert_eq!(WorkBudgetsStore::<T>::get(), budgets);
-    }
-
     /// The hook of a block with a short open and nothing else to do: no expiry due and no
     /// charge due. It steps the one debt index.
     #[benchmark]
@@ -619,7 +610,7 @@ mod benchmarks {
     /// the pool it has just traded on: it touches no other storage. Each short is on a
     /// subnet of its own.
     #[benchmark]
-    fn charge_due(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
+    fn charge_due(n: Linear<1, MAX_BENCHED_CHARGES>) {
         let holders = open_shorts_on_own_subnets::<T>(n);
         for (index, who) in (0u32..).zip(&holders) {
             drain_collateral::<T>(subnet_of(index), who);
@@ -642,7 +633,7 @@ mod benchmarks {
     /// all of `q` bought back and burned, the rest of custody refunded. A charge that
     /// defaults is [`charge_due`]. Each short is on a subnet of its own.
     #[benchmark]
-    fn charge_due_overdue(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
+    fn charge_due_overdue(n: Linear<1, MAX_BENCHED_CHARGES>) {
         let holders = open_shorts_on_own_subnets::<T>(n);
         for (index, who) in (0u32..).zip(&holders) {
             make_overdue::<T>(subnet_of(index), who);
@@ -663,7 +654,7 @@ mod benchmarks {
     /// pool for its interest, burns the TAO the sale paid and is scheduled again. Each long
     /// is on a subnet of its own.
     #[benchmark]
-    fn charge_due_longs(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
+    fn charge_due_longs(n: Linear<1, MAX_BENCHED_CHARGES>) {
         open_longs_on_own_subnets::<T>(n);
         let now = advance_to_charges::<T>();
         let collected;
@@ -681,7 +672,7 @@ mod benchmarks {
     /// collateral, burns the TAO the sale paid and defaults: the lifted alpha goes back
     /// into the pool and the position is removed. Each long is on a subnet of its own.
     #[benchmark]
-    fn default_due_longs(n: Linear<1, { T::MaxChargesPerBlockLimit::get() }>) {
+    fn default_due_longs(n: Linear<1, MAX_BENCHED_CHARGES>) {
         let holders = open_longs_on_own_subnets::<T>(n);
         for (index, who) in (0u32..).zip(&holders) {
             drain_long_collateral::<T>(subnet_of(index), who);
@@ -723,7 +714,7 @@ mod benchmarks {
     /// `n` expiries in one block, each a full close: interest burned, all of `q` bought back
     /// and burned, the rest of custody refunded. Each short is on a subnet of its own.
     #[benchmark]
-    fn expire_shorts(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
+    fn expire_shorts(n: Linear<1, MAX_BENCHED_EXPIRIES>) {
         open_shorts_on_own_subnets::<T>(n);
         let now = advance_to_ends::<T>(Side::Short);
         let taken;
@@ -741,7 +732,7 @@ mod benchmarks {
     /// is tried and rolled back, the interest is burned and the short becomes overdue.
     /// Each short is on a subnet of its own.
     #[benchmark]
-    fn expire_shorts_underwater(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
+    fn expire_shorts_underwater(n: Linear<1, MAX_BENCHED_EXPIRIES>) {
         let holders = open_shorts_on_own_subnets::<T>(n);
         for index in 0..n {
             sink_short::<T>(subnet_of(index));
@@ -767,7 +758,7 @@ mod benchmarks {
     /// rest to a hotkey it has to create again and puts the lifted alpha and the kept
     /// collateral into the pool. Each long is on a subnet of its own.
     #[benchmark]
-    fn expire_longs(n: Linear<1, { T::MaxExpiriesPerBlockLimit::get() }>) {
+    fn expire_longs(n: Linear<1, MAX_BENCHED_EXPIRIES>) {
         open_longs_on_own_subnets::<T>(n);
         let now = advance_to_ends::<T>(Side::Long);
         let taken;

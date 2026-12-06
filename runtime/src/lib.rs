@@ -1542,26 +1542,12 @@ parameter_types! {
     /// The most positions one coldkey holds, shorts and longs together, at most one of each
     /// side per subnet. It bounds the re-key of a coldkey swap.
     pub const LendingMaxPositionsPerHolder: u32 = 32;
-    /// Hard maximum of scheduled interest charges per block, whatever root sets. Shorts and
-    /// longs share it. By the measured weights, 64 charges take about 185 ms at the worst:
-    /// each one on a subnet of its own, a short that defaults, an overdue short that is
-    /// charged and then closed, or a long with its search at its limit.
-    pub const LendingMaxChargesPerBlockLimit: u32 = 64;
-    /// Hard maximum of expiries per block, whatever root sets. Shorts and longs share it. By
-    /// the measured weights, 16 expiries take about 84 ms at the worst: each one a long on a
-    /// subnet of its own, with both of its searches at their limits (16 shorts take about
-    /// 45 ms). With the charges above and the step of the debt indexes (about 38 ms when
-    /// each of 128 subnets has open positions), the block hook of lending stays below a
-    /// tenth of the block (`runtime/tests/lending.rs`).
-    pub const LendingMaxExpiriesPerBlockLimit: u32 = 16;
 }
 
 impl pallet_lending::Config for Runtime {
     type WeightInfo = pallet_lending::weights::SubstrateWeight<Runtime>;
     type PalletId = LendingPalletId;
     type MaxPositionsPerHolder = LendingMaxPositionsPerHolder;
-    type MaxChargesPerBlockLimit = LendingMaxChargesPerBlockLimit;
-    type MaxExpiriesPerBlockLimit = LendingMaxExpiriesPerBlockLimit;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = LendingBenchmarkHelper;
 }

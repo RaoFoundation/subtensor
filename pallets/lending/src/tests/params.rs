@@ -1,5 +1,5 @@
 //! The root setters: the bounds of every parameter, the events, that every change applies at
-//! once, and the clamp of the work budgets (spec section 12, invariant 13).
+//! once, and the removal of the old work budgets (spec section 12, invariant 13).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -18,8 +18,8 @@ use sp_runtime::{BuildStorage, DispatchError};
 use super::{mock::*, setup::*};
 use crate::{
     Error, Event, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, ShortParamsStore, WorkBudgetsStore, migrations,
-    params::{LendingParams, LongParams, ShortParams, WorkBudgets},
+    LongParamsStore, ShortParamsStore, migrations,
+    params::{LendingParams, LongParams, ShortParams},
 };
 
 fn lending() -> LendingParams {
@@ -58,13 +58,6 @@ fn the_launch_parameters_are_the_spec_defaults() {
                 charge_interval_blocks: 1_800,
             }
         );
-        assert_eq!(
-            Lending::work_budgets(),
-            WorkBudgets {
-                max_charges_per_block: 32,
-                max_expiries_per_block: 16,
-            }
-        );
         assert_invariants();
     });
 }
@@ -76,7 +69,6 @@ fn the_genesis_build_and_the_first_upgrade_store_every_group() {
         assert!(ShortParamsStore::<Test>::exists());
         assert!(LongParamsStore::<Test>::exists());
         assert!(LendingParamsStore::<Test>::exists());
-        assert!(WorkBudgetsStore::<Test>::exists());
         assert!(IsShortingEnabled::<Test>::exists());
         assert!(IsLongingEnabled::<Test>::exists());
         assert!(IsBuyLongingEnabled::<Test>::exists() && !IsBuyLongingEnabled::<Test>::get());
@@ -89,14 +81,12 @@ fn the_genesis_build_and_the_first_upgrade_store_every_group() {
         assert!(!ShortParamsStore::<Test>::exists());
         assert!(!LongParamsStore::<Test>::exists());
         assert!(!LendingParamsStore::<Test>::exists());
-        assert!(!WorkBudgetsStore::<Test>::exists());
         assert!(!IsShortingEnabled::<Test>::exists());
         assert!(!IsLongingEnabled::<Test>::exists());
         Lending::on_runtime_upgrade();
         assert_eq!(ShortParamsStore::<Test>::get(), ShortParams::default());
         assert_eq!(LongParamsStore::<Test>::get(), LongParams::default());
         assert_eq!(LendingParamsStore::<Test>::get(), LendingParams::default());
-        assert_eq!(WorkBudgetsStore::<Test>::get(), WorkBudgets::default());
         // The first upgrade writes the dump cover at its launch value.
         assert_eq!(LongParamsStore::<Test>::get().dump_cover_bps, 10_000);
         // Both switches are stored, and off, after the upgrade.
@@ -155,10 +145,6 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
             rate_cap_bps: 100,
             charge_interval_blocks: 1,
         };
-        let budgets = WorkBudgets {
-            max_charges_per_block: 3,
-            max_expiries_per_block: 2,
-        };
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
             short.clone()
@@ -166,10 +152,6 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
         assert_ok!(Lending::set_lending_params(
             RuntimeOrigin::root(),
             params.clone()
-        ));
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            budgets.clone()
         ));
         assert_ok!(Lending::set_is_shorting_enabled(
             RuntimeOrigin::root(),
@@ -191,7 +173,6 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
         assert_eq!(ShortParamsStore::<Test>::get(), short);
         assert_eq!(LongParamsStore::<Test>::get(), long);
         assert_eq!(LendingParamsStore::<Test>::get(), params);
-        assert_eq!(WorkBudgetsStore::<Test>::get(), budgets);
         // A switch root turned on stays on.
         assert!(IsShortingEnabled::<Test>::get());
         assert!(IsLongingEnabled::<Test>::get());
@@ -228,8 +209,8 @@ fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
         assert!(lending_storage().is_empty());
         Lending::on_runtime_upgrade();
         let first = lending_storage();
-        // The three switches and the four parameter groups, and nothing else.
-        assert_eq!(first.len(), 7);
+        // The three switches and the three parameter groups, and nothing else.
+        assert_eq!(first.len(), 6);
         Lending::on_runtime_upgrade();
         assert_eq!(lending_storage(), first);
     });
@@ -266,13 +247,6 @@ fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
                 yield_margin_bps: 400,
                 rate_cap_bps: 30_000,
                 charge_interval_blocks: 900,
-            }
-        ));
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            WorkBudgets {
-                max_charges_per_block: 5,
-                max_expiries_per_block: 3,
             }
         ));
         open_standard(alice(), netuid);
@@ -322,7 +296,6 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
         assert_eq!(ShortParamsStore::<Test>::get(), ShortParams::default());
         assert_eq!(LongParamsStore::<Test>::get(), LongParams::default());
         assert_eq!(LendingParamsStore::<Test>::get(), LendingParams::default());
-        assert_eq!(WorkBudgetsStore::<Test>::get(), WorkBudgets::default());
         for stored in [
             IsShortingEnabled::<Test>::exists(),
             IsLongingEnabled::<Test>::exists(),
@@ -352,10 +325,6 @@ fn every_setter_is_root_only() {
         );
         assert_noop!(
             Lending::set_lending_params(signed(), LendingParams::default()),
-            DispatchError::BadOrigin
-        );
-        assert_noop!(
-            Lending::set_work_budgets(signed(), WorkBudgets::default()),
             DispatchError::BadOrigin
         );
         assert_noop!(
@@ -771,75 +740,21 @@ fn an_invalid_group_changes_nothing() {
     });
 }
 
+// The per-block work budgets are gone: no position waits for a later block because a block
+// is full. A chain that ran an earlier build may still store them; the start-up step of the
+// next upgrade removes them and touches nothing else.
 #[test]
-fn work_budgets_are_clamped_to_their_hard_maxima() {
+fn an_upgrade_removes_the_work_budgets_of_an_earlier_build() {
     new_test_ext().execute_with(|| {
-        let within = WorkBudgets {
-            max_charges_per_block: 7,
-            max_expiries_per_block: 5,
-        };
-        System::reset_events();
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            within.clone()
-        ));
-        assert_eq!(WorkBudgetsStore::<Test>::get(), within);
-        assert_eq!(Lending::work_budgets(), within);
-        // The spec lists no event for the budgets.
-        assert!(lending_events().is_empty());
-
-        // The hard maxima themselves are accepted as they are.
-        let at_max = WorkBudgets {
-            max_charges_per_block: MAX_CHARGES_LIMIT,
-            max_expiries_per_block: MAX_EXPIRIES_LIMIT,
-        };
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            at_max.clone()
-        ));
-        assert_eq!(WorkBudgetsStore::<Test>::get(), at_max);
-
-        // Above them, each budget is stored as its maximum.
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            WorkBudgets {
-                max_charges_per_block: MAX_CHARGES_LIMIT + 1,
-                max_expiries_per_block: u32::MAX,
-            }
-        ));
-        assert_eq!(WorkBudgetsStore::<Test>::get(), at_max);
-        assert_eq!(Lending::work_budgets(), at_max);
-
-        // A stored budget above the maximum (a runtime that lowered its constant) is clamped
-        // when it is read.
-        WorkBudgetsStore::<Test>::put(WorkBudgets {
-            max_charges_per_block: u32::MAX,
-            max_expiries_per_block: u32::MAX,
-        });
-        assert_eq!(Lending::work_budgets(), at_max);
+        let key = frame_support::storage::storage_prefix(
+            <Lending as frame_support::traits::PalletInfoAccess>::name().as_bytes(),
+            b"WorkBudgetsStore",
+        );
+        frame_support::storage::unhashed::put(&key, &(32u32, 16u32));
+        let short = ShortParamsStore::<Test>::get();
+        Lending::on_runtime_upgrade();
+        assert!(!frame_support::storage::unhashed::exists(&key));
+        assert_eq!(ShortParamsStore::<Test>::get(), short);
         assert_invariants();
-    });
-}
-
-#[test]
-fn a_work_budget_of_zero_is_refused() {
-    new_test_ext().execute_with(|| {
-        let base = WorkBudgets::default();
-        for budgets in [
-            WorkBudgets {
-                max_charges_per_block: 0,
-                ..base.clone()
-            },
-            WorkBudgets {
-                max_expiries_per_block: 0,
-                ..base.clone()
-            },
-        ] {
-            assert_noop!(
-                Lending::set_work_budgets(RuntimeOrigin::root(), budgets),
-                Error::<Test>::InvalidParams
-            );
-        }
-        assert_eq!(WorkBudgetsStore::<Test>::get(), base);
     });
 }

@@ -21,8 +21,8 @@
 //! that is one storage read per position per block. `Schedule` keeps the positions of a
 //! window in the order of their tickets. The positions that fire at a block are those on
 //! one arc, so the hook reads them with one walk of that arc and reads no position that
-//! does not fire. The work of a block is bounded by the windows in play and the per-block
-//! budgets, whatever the number of open positions.
+//! does not fire. The work of a block follows the positions that fire in it and the
+//! windows in play, whatever the number of open positions.
 //!
 //! Positions of one window must count the same blocks left, so they share the window's
 //! last block. That fixes how the windows are laid out:
@@ -41,13 +41,12 @@
 //!   keyed by its set, and the duration is read when the hook runs: a change of the
 //!   duration moves the windows of open positions, as it moved their expiry before.
 //!
-//! Budgets. A block runs at most `max_charges_per_block` charges and
-//! `max_expiries_per_block` ends. A position on an arc that the budget did not reach does
-//! not fire in that block. It stays in its window, and the coin of every later block
-//! applies to it as before: it is not put first in the next block, because a position
-//! that is known to fire in the next block is a position someone can trade against. A
-//! window that has ended with positions left in it, because of the budget at its last
-//! block or because root changed a parameter, is taken whole, oldest first.
+//! No budget. Every position on the arc of a block fires in that block, however many there
+//! are: nothing waits for a later block because a block is full. So a position's block
+//! depends only on its ticket and the draws, and positions placed next to it on the
+//! circle cannot delay it. A window that has ended with positions left in it, because root
+//! changed a parameter or the hook did not run, is taken whole in the next block, oldest
+//! window first.
 
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
@@ -70,9 +69,6 @@ pub const END_WINDOW_BLOCKS: u64 = 7_200;
 /// than this. A smaller value makes the windows more even and gives the hook more sets to
 /// visit in a block: at most `END_WINDOW_BLOCKS / END_SET_BLOCKS + 1` of each end lane.
 pub const END_SET_BLOCKS: u64 = 600;
-
-/// The most windows of one lane the hook visits in a block.
-pub const MAX_WINDOWS_PER_BLOCK: u32 = 32;
 
 /// The proof size of one read of `Schedule`, in bytes: its largest key, 68 bytes, and the
 /// trie path to it.
@@ -210,7 +206,7 @@ pub struct FiredEntry<AccountId> {
 /// The positions of one lane that fire at a block, in the order the hook takes them.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Fired<AccountId> {
-    /// At most the budget.
+    /// Every one, in order.
     pub entries: Vec<FiredEntry<AccountId>>,
     /// `Schedule` keys read.
     pub reads: u32,
@@ -307,8 +303,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The last block of the end window of a position of `side` opened at `opened_at`,
-    /// under the duration in force now: the chain has ended the position by this block,
-    /// unless the per-block budget made it wait.
+    /// under the duration in force now: the chain has ended the position by this block.
     #[must_use]
     pub fn ends_by(side: Side, opened_at: BlockNumberFor<T>) -> BlockNumberFor<T> {
         Self::end_set_last_block(Lane::end_of(side), Self::end_set(opened_at)).saturated_into()
@@ -412,17 +407,15 @@ impl<T: Config> Pallet<T> {
             .map(|(_, window, _, _)| u64::from_be_bytes(window))
     }
 
-    /// Reads the entries of one window on the arc of `places` places from `from`, in the
-    /// order of the arc, into `fired`, up to `most` entries in all. Returns `false` if it
-    /// stopped for the budget.
+    /// Reads every entry of one window on the arc of `places` places from `from`, in the
+    /// order of the arc, into `fired`.
     fn read_arc(
         lane: Lane,
         window: u64,
         from: u64,
         places: Option<u64>,
-        most: usize,
         fired: &mut Fired<T::AccountId>,
-    ) -> bool {
+    ) {
         // The arc goes around the end of the circle: its second part starts at place zero
         // and stops before `from`.
         let wraps = from != 0 && places.is_none_or(|places| from.checked_add(places).is_none());
@@ -441,10 +434,7 @@ impl<T: Config> Pallet<T> {
                 }
                 if (second_part && place >= from) || !on_arc(place, from, places) {
                     // The end of the arc.
-                    return true;
-                }
-                if fired.entries.len() >= most {
-                    return false;
+                    return;
                 }
                 fired.reads = fired.reads.saturating_add(1);
                 fired.entries.push(FiredEntry {
@@ -456,47 +446,41 @@ impl<T: Config> Pallet<T> {
                 });
             }
         }
-        true
     }
 
-    /// The positions of `lane` that fire at `now`, at most `most`, in the order the hook
+    /// The positions of `lane` that fire at `now`, all of them, in the order the hook
     /// takes them: the windows oldest first; in a window, the arc from its start.
     ///
     /// * A window that has ended is taken whole.
     /// * A window in play gives the positions on this block's arc of it.
-    /// * The walk stops at the first window that has not started: no later one has, and
-    ///   at the budget.
+    /// * The walk stops at the first window that has not started: no later one has.
     ///
-    /// It removes nothing. The caller takes the entries, or some of them
-    /// ([`Self::take_fired`]); the others stay where they are.
-    pub(crate) fn fired(lane: Lane, now: BlockNumberFor<T>, most: u32) -> Fired<T::AccountId> {
+    /// The walk visits only windows that hold an entry, so the windows it visits are at
+    /// most the windows in play and one for each position taken from an ended window.
+    /// It removes nothing: the caller takes the entries ([`Self::take_fired`]).
+    pub(crate) fn fired(lane: Lane, now: BlockNumberFor<T>) -> Fired<T::AccountId> {
         let now: u64 = now.saturated_into();
-        let most = usize::try_from(most).unwrap_or(usize::MAX);
         let mut fired = Fired {
             entries: Vec::new(),
             reads: 0,
         };
         let interval = LendingParamsStore::<T>::get().charge_interval_blocks;
         let mut from = 0u64;
-        for _ in 0..MAX_WINDOWS_PER_BLOCK {
+        loop {
             fired.reads = fired.reads.saturating_add(1);
             let Some(window) = Self::next_window(lane, from) else {
                 break;
             };
-            let whole = match Self::stage(lane, window, now, interval) {
+            match Self::stage(lane, window, now, interval) {
                 Stage::NotYet => break,
-                Stage::Ended => Self::read_arc(lane, window, 0, None, most, &mut fired),
+                Stage::Ended => Self::read_arc(lane, window, 0, None, &mut fired),
                 Stage::Left(blocks_left) => Self::read_arc(
                     lane,
                     window,
                     Self::draw_of_block(),
                     arc(blocks_left),
-                    most,
                     &mut fired,
                 ),
-            };
-            if !whole {
-                break;
             }
             let Some(next) = window.checked_add(1) else {
                 break;
@@ -526,30 +510,5 @@ impl<T: Config> Pallet<T> {
                 0,
                 SCHEDULE_READ_PROOF_SIZE.saturating_mul(reads.into()),
             ))
-    }
-
-    /// The most `Schedule` reads the walks of one block can make with the budgets in
-    /// force ([`Self::max_schedule_reads_with`]).
-    #[must_use]
-    pub fn max_schedule_reads() -> u32 {
-        let budgets = Self::work_budgets();
-        Self::max_schedule_reads_with(
-            budgets.max_charges_per_block,
-            budgets.max_expiries_per_block,
-        )
-    }
-
-    /// The most `Schedule` reads the walks of one block can make with a budget of
-    /// `charges` charges and of `expiries` ends: for each lane one read to find each
-    /// window and two to start its arc, and one read for each position taken and the one
-    /// after the last. The two end lanes each read up to the budget of the ends.
-    #[must_use]
-    pub fn max_schedule_reads_with(charges: u32, expiries: u32) -> u32 {
-        let lane = |budget: u32| {
-            budget
-                .saturating_add(1)
-                .saturating_add(MAX_WINDOWS_PER_BLOCK.saturating_mul(3))
-        };
-        lane(charges).saturating_add(lane(expiries).saturating_mul(2))
     }
 }

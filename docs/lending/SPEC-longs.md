@@ -198,7 +198,7 @@ At open the dump cover puts `u` at about `1 / (2X/R − 1)` on a constant-produc
 * The windows are the chain's blocks cut into runs of `charge_interval_blocks`, the same for every position, short or long: window `n` is the blocks `n × interval` to `(n + 1) × interval − 1`. A long is charged once in each window after the one it was opened in, and after a charge its next charge is in the next window. There is no grid of each position any more.
 * **The block of a charge is random and is decided at that block**, by the rule of `SPEC-v2.3.md` section 7, "The schedule": at each block of the window, a long that has not been charged in the window is charged with probability one over the blocks the window has left. The coin reads the hash of the parent block, mixed with the id of the position and the window. No one knows the block ahead of time.
 * The amount is everything owed since the charge before. Two charges of a long are between 1 and `2 × interval − 1` blocks apart.
-* The charges of a block run in `on_initialize` with the **shared** work budget (`max_charges_per_block`). A long the budget did not reach is not charged in that block and stays under the rule (FILL-IN 31).
+* The charges of a block run in `on_initialize`. There is no per-block budget (decision 41): every long the draw picks in a block is charged in that block.
 * A charge that runs late is one charge, for all the blocks since the charge before.
 * A close and an end by the chain also settle the accrued interest first, the same way. A deregistration settlement charges no interest (section 10).
 
@@ -261,11 +261,11 @@ The maximum duration of a long, of either kind, is `max_long_duration_blocks`. T
 * **Nothing ends a long before its maximum duration** (decision 40). For the first 7 days the holder is in control: it can close the long itself.
 * **Day 8 is the end window.** From `opened_at + max_long_duration_blocks` the chain **defaults** the long (section 8) at a random block of the next day of blocks (7,200), decided at that block by the rule of `SPEC-v2.3.md` section 7, "The schedule". The long has always ended by the end of day 8. The chain does not try to pull `L` from the holder's free balance. Holders who want to repay close before day 7 ends.
 * **How the window is cut** (FILL-IN 29). Longs opened in the same 600 blocks, counted from block zero, share the last block of their window. The window of a long starts exactly at `opened_at + duration` and is shorter than a day by `opened_at mod 600` blocks: between 6,601 and 7,200 blocks.
-* The duration is read when the hook runs, as before. Raising it moves the windows of open longs later, and lowering it moves them earlier: a long whose window has ended is defaulted at once, within the budget.
+* The duration is read when the hook runs, as before. Raising it moves the windows of open longs later, and lowering it moves them earlier: every long whose window has ended is defaulted in the next block (decision 41).
 * **There is no unpaid debt at the end** (decision 25). The interest of the last blocks is settled by a sale of collateral that always counts as done. What the long owes at its end is `L` and nothing else.
 * If the refund of that default cannot go to a stake the holder can use (section 8), the end is refused and the long stays open (FILL-IN 23). The chain tries the default again at each charge of the long: a random block of every charge window.
 * The ends of a block run in `on_initialize` as **one queue across shorts and longs** (decision 30, as it stands with decision 40; v2.3 section 9): the positions whose end fires at the block, the oldest set of 600 opening blocks first, and of one set the shorts first. Neither side goes first. Each side has its own duration, and a position whose window has not started never holds up a position of the other side.
-* The queue has one per-block budget for both sides (`max_expiries_per_block`). A position the budget did not reach is not ended in that block and stays under the rule (FILL-IN 31). A sudo cut that ends the windows of thousands of positions is processed over many blocks and never overruns block weight.
+* There is no per-block budget (decision 41). Every position whose end fires at the block is ended in that block, and so is every position left in a window that has ended. A sudo cut that ends the windows of thousands of positions ends them all in the next block, and nothing bounds the weight of that block in advance (FILL-IN 37).
 * Longs on a subnet being dissolved are skipped. The dissolution settles them.
 
 Event: `LongExpired { who, netuid, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded, tao_burned }`. No one can time a trade against the end: its block is one of about 7,200 and is decided by the hash of the block before it.
@@ -342,7 +342,7 @@ A long and a short may both be open on the same subnet, including by the same co
 
 A matched long and short can thin a pool: the long lifts TAO and alpha, and the short sells minted alpha into the thinner pool. Both sides pay interest, so the pair is not free. That is accepted. The lift cap and the short open-interest cap each still apply on their own side.
 
-Work budgets (`max_charges_per_block`, `max_expiries_per_block`) are shared. Charges and expiries for longs drain the same per-block budgets as shorts. The expiries of both sides are one queue, oldest `opened_at` first (section 9). The dissolution settlement has no budget: it is one call for both sides (section 10).
+There are no work budgets (decision 41). Charges and expiries of longs and shorts that the draw picks in a block all run in that block. The expiries of both sides are one queue, oldest `opened_at` first (section 9). The dissolution settlement has no budget: it is one call for both sides (section 10).
 
 The short rate is not scaled by how full either cap is (v2.3 decision, 2026-12-02 UTC). The long rate is not scaled that way either.
 
@@ -371,7 +371,7 @@ The main use of a long is a team taking TAO out of its pool without lowering the
 
 ## 14. Parameters
 
-All parameters are sudo-settable, and every change applies in the block of the call (decision 33). Interest-rate parameters, `min_notional` and the work budgets are the v2.3 stores, shared with shorts. The enable flag, the dump cover, the cap and the duration are long-specific. All numbers are launch hyperparameters.
+All parameters are sudo-settable, and every change applies in the block of the call (decision 33). Interest-rate parameters, and `min_notional` are the v2.3 stores, shared with shorts. The enable flag, the dump cover, the cap and the duration are long-specific. All numbers are launch hyperparameters.
 
 | Parameter | Default | Bounds | Setter |
 |---|---|---|---|
@@ -385,10 +385,8 @@ All parameters are sudo-settable, and every change applies in the block of the c
 | `yield_margin_bps` (m) | 500 (5 pts), shared | 0 – 10,000 | `set_lending_params` |
 | `rate_cap_bps` | 20,000 (200%), shared | `apr_bps` – 10,000,000 (100,000% a year; FILL-IN 20) | `set_lending_params` |
 | `charge_interval_blocks` | 1,800, shared | 1 – 7,200 | `set_lending_params` |
-| `max_charges_per_block` | shared with shorts | 1 – hard max | `set_work_budgets` |
-| `max_expiries_per_block` | shared with shorts | 1 – hard max | `set_work_budgets` |
 
-The per-block work budgets are sudo-settable, but each is clamped to a hard maximum (a runtime constant) that the benchmarks show keeps the block within its weight limit.
+There are no per-block work budgets (decision 41): `max_charges_per_block`, `max_expiries_per_block`, their hard maxima and `set_work_budgets` are removed.
 
 Changing a default never rewrites a live chain's stored parameters. A fresh initialisation (the longs upgrade) writes these defaults. `IsLongingEnabled` starts false. Sudo switches it on. The start-up step runs at every runtime upgrade and writes only what is missing (`SPEC-v2.3.md`, update 30; FILL-IN 9).
 
@@ -401,7 +399,7 @@ Changing a default never rewrites a live chain's stored parameters. A fresh init
 * user calls: `open_long`, `close_long`;
 * root calls: `set_is_longing_enabled`, `set_long_params`.
 
-`set_lending_params` and `set_work_budgets` already exist for shorts and also apply here. There is no top-up call for either side.
+`set_lending_params` already exists for shorts and also applies here. Call index 13, which was `set_work_budgets`, is unused (FILL-IN 38). There is no top-up call for either side.
 
 Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`, long cap room and the long base rate, `long_position`, `longs_of`, `quote_open_long` (the lifted alpha and the alpha the cover asks for), `quote_close_long`.
 
@@ -442,7 +440,7 @@ Each of these is checked in try-state and in tests.
 6. Interest charged = TAO burned = the TAO the sale of collateral paid. The pool's TAO falls by it and the pool's alpha rises by the alpha sold: all of it, with no swap fee. No charged interest reaches any account, and none is taken from the holder's free balance.
 7. No long carries unpaid interest, at any time. After a charge, no open long has a collateral of zero; such a position has defaulted. `A` only falls, and only by the alpha sold for interest.
 8. `apr ≤ base ≤ rate ≤ cap` at every accrual.
-9. No open long is older than `max_long_duration_blocks` plus the end window of one day plus the backlog, unless its end was refused (FILL-IN 23). The backlog is bounded by the shared per-block budget. No long is ended by the chain before `opened_at + max_long_duration_blocks`.
+9. No open long is older than `max_long_duration_blocks` plus the end window of one day, unless its end was refused (FILL-IN 23), in a block where the hook ran and that follows no cut of the duration: such a cut is made good in the next block. There is no backlog of a per-block budget (decision 41). No long is ended by the chain before `opened_at + max_long_duration_blocks`.
 10. A dissolution settles each of its longs exactly once, in the one settlement call of the subnet, on the share `⌊(P + ΣL) × A / N⌋` that the same alpha would get as stake of the pot with the lifted TAO of the longs in it, with `paid + refund = share` (the refund is lower only when the pot cannot pay every long: then every long is paid the same fraction of what it is owed), with no interest charged, and never fails. The debt `paid` is deducted and not moved. After the call the subnet has no position, no lending book and no record of the settlement. When the share of every long covers its debt, a staker gets at least the TAO per alpha that the collateral of a long got before its debt. The sum of everything paid out of the pot is at most the pot.
 11. Parameters are within bounds. A change applies in the block of its call; there is no pending change.
 12. Deregistration ranking is identical to mainnet's. Opening a long does not move the spot price or the moving price. An interest charge is a small sale of collateral, which moves the spot price as any sale does. Lending never writes the moving price that the ranking reads.
@@ -453,7 +451,7 @@ Each of these is checked in try-state and in tests.
 
 Not included: forced close or liquidation, partial close, increase, top-up of either side, withdrawal of `A` mid-life, a TAO interest balance, interest credited to the pool or to any account, interest burned as alpha, valuing collateral at spot, a sale-value cover multiple for longs, valuing collateral at the lower of the spot price and the moving price, valuing collateral behind the collateral already locked, paying collateral at the moving price at deregistration, a batched or resumable deregistration settlement, interest at the deregistration settlement, unpaid or carried interest of a long, interest taken from the holder's free balance, a swap fee on the trades the chain makes for lending, emission or short-mint terms in the dump cover, a rate tightening delay, a recheck of open longs when another long opens, putting the lift back at today's price (no burning or creating alpha on close), scaling the long or short rate with cap fill, minting TAO, a new price average, mint floors, mint gates, a deposit, a minimum pool size, an EMA or other extra threshold, and any other change to v2.3 shorts.
 
-## 18. Decisions (Jacob, 2026-12-02 to 2026-12-04 UTC)
+## 18. Decisions (Jacob, 2026-12-02 to 2026-12-05 UTC)
 
 1. **Purpose.** A long is a team raising TAO from its own pool without lowering the price. Anyone may open.
 2. **Mechanism.** Lift `L` TAO and matching alpha out of the pool; the holder receives `L`; price is unchanged and the pool is thinner.
@@ -522,6 +520,12 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
     * **The 7-day end** (section 9). Nothing during the first 7 days. Day 8 is the window: the chain defaults the long at a random block of it, and always by its end. Holders that want to repay close before day 7 ends: before that they are in control, after that they accept the risk.
     * **Accepted by Jacob:** the author of the previous block sees its hash first and could grind it, and that is not an issue; holders cannot know their exact end; random firing can put several charges in one block, which evens out statistically and is better overall.
     * The same decision for shorts is update 34 of `SPEC-v2.3.md`. Every rule that Jacob did not state is a fill-in: FILL-INs 26 to 36, in section 20.
+41. **No per-block budget (2026-12-05).** Decided by Jacob on 2026-12-05 UTC: "no per-block budget: every position the draw picks in a block is processed in that block; this removes the ticket-grinding crowd-out attack." For shorts and for longs of both kinds, for charges and for ends.
+    * Every position whose ticket is on the arc of a block is processed in that block, and so is every position left at the last block of its window or in a window that has ended. Nothing waits for a later block because a block is full.
+    * It removes the attack of FILL-IN 31: positions opened with tickets just before a victim's no longer use up a budget and push the victim to a block anyone can compute. They fire with the victim and change nothing about its block.
+    * Removed: `max_charges_per_block`, `max_expiries_per_block`, `WorkBudgetsStore`, `set_work_budgets` with its benchmark and weight, the runtime hard maxima, the `budgets` field of the `params` view, and `btcli lending set-work-budgets`.
+    * Kept: the random block of each window, the shared windows, the random end in day 8, the ends before the charges, the order inside a block, the retries, and longs following the same rule.
+    * It supersedes the budget parts of FILL-INs 26, 29, 30, 31, 32 and 36. Every rule that Jacob did not state is a fill-in: FILL-INs 37 to 42, in section 20. The same decision for shorts is update 35 of `SPEC-v2.3.md`.
 
 ## 19. Open points for Jacob
 
@@ -681,30 +685,39 @@ Fill-ins of the random schedule (decision 40; `SPEC-v2.3.md` update 34). Words: 
     * Positions opened in the same 600 blocks, counted from block zero, are one **set** and share the last block of their window: `set × 600 + duration + 7,199`. That is the last block of day 8 of a position opened in the first block of the set.
     * So the window of a position is its day 8, cut short at its end by `opened_at mod 600` blocks: between 6,601 and 7,200 blocks. It never ends after day 8.
     * Why: as for the charges, the positions of one arc must share the last block of their window. With a window of each position's own, the hook would read every position that is in its day 8, in every block.
-    * `7,200` (the length of the window) and `600` (the size of a set) are constants of the pallet, not parameters. A smaller set makes the windows more even and gives the hook more sets to visit: at most 13 of each end lane in a block with 600.
+    * `7,200` (the length of the window) and `600` (the size of a set) are constants of the pallet, not parameters. A smaller set makes the windows more even and gives the hook more sets to visit: at most 13 of each end lane in a block with 600. (Since decision 41 the hook visits every set whose positions fire; the 13 is the count of sets open in day 8, not a limit.)
     * A position of a set whose own window has not started is not ended when its ticket is on the arc: the hook reads it and leaves it.
 30. **A change of a duration or of the interval (FILL-IN 30).**
-    * The durations are read when the hook runs, as before this decision. Raising one moves the end windows of open positions later. Lowering one moves them earlier. A window that has ended with positions left in it is taken whole, the oldest set first, within the budget. Those positions end at blocks that can be computed: a cut of a duration is a root call that everyone sees.
+    * The durations are read when the hook runs, as before this decision. Raising one moves the end windows of open positions later. Lowering one moves them earlier. A window that has ended with positions left in it is taken whole in the next block, the oldest set first (decision 41; it was "within the budget"). Those positions end at blocks that can be computed: a cut of a duration is a root call that everyone sees.
     * A charge keeps the last block of its window when the interval changes. It is in play from the first block of the window, on the windows in force now, that holds that last block, and fires at a random block from there to that last block. Its next charge is on the new windows.
-31. **The per-block budgets as the guard of a block (FILL-IN 31).** Jacob said: keep `max_charges_per_block` as the overflow guard; extra charges roll to the next block. `max_expiries_per_block` guards the ends in the same way.
+31. **The per-block budgets as the guard of a block (FILL-IN 31). Superseded by decision 41 (2026-12-05): there is no per-block budget, and every position on an arc fires in its block. The text below is kept as the record of the earlier rule and of the attack that led to the decision.** Jacob said: keep `max_charges_per_block` as the overflow guard; extra charges roll to the next block. `max_expiries_per_block` guards the ends in the same way.
     * The positions on an arc are taken in the order of the arc, up to the budget.
     * **A position on an arc that the budget did not reach does not fire in that block. It stays in its window, and the coin of every later block applies to it as before.** It is not put first in the next block.
     * Why not "first in the next block": that block would be known one block ahead, which is what the decision is against. It could also be arranged. The ticket of a position can be worked out before it is opened, so a trader can open as many positions as the budget, with tickets that stand just before the ticket of a victim. When the victim's coin fires, those positions are on the arc before it and use up the budget, and the victim would be known to fire in the next block. With the rule above the victim is only made to wait for a later random block, and the trader learns nothing.
     * At the last block of a window every position that is left fires. Those the budget does not reach there are in a window that has ended: they are taken first in the next blocks, within the budget. This is where extra charges roll to the next block. It needs more positions than the budget still waiting at the last block of their window: each one waits that long with a chance of one in the length of the window.
     * The expected count of charges in a block is the open positions divided by 1,800. The launch budgets are 32 charges and 16 ends a block.
-32. **The order inside a block (FILL-IN 32).** The ends run before the charges, as before. The ends are one queue across shorts and longs (decision 30): the oldest set of opening blocks first, of one set the shorts first, and of one set and one side in the order of the tickets. Decision 30 said "oldest `opened_at` first": inside a set of 600 blocks that order is now the order of the tickets, which no one chooses. The charges run in the order of their windows, and of one window in the order of the tickets, shorts and longs together.
+32. **The order inside a block (FILL-IN 32).** The order is kept by decision 41; with no budget it decides only which runs first, not which runs. The ends run before the charges, as before. The ends are one queue across shorts and longs (decision 30): the oldest set of opening blocks first, of one set the shorts first, and of one set and one side in the order of the tickets. Decision 30 said "oldest `opened_at` first": inside a set of 600 blocks that order is now the order of the tickets, which no one chooses. The charges run in the order of their windows, and of one window in the order of the tickets, shorts and longs together.
 33. **A retry and the random end (FILL-IN 33).** A short the chain could not close in its end window is overdue and has no end to come. A long whose end was refused (FILL-IN 23) has none either. Each is tried again at each of its charges, which are at random blocks. The first retry is at the next charge: it is no longer in the block of the failed end, as it was with the launch settings when both were on one grid.
 34. **How longs follow the rule (FILL-IN 34).** Jacob named the full close of a short. For a long of either kind the end by the chain is its default (section 8), at a random block of day 8, by the same helper. Borrows and buying longs have the same duration and share one lane of end windows; shorts have their own. The charges of shorts and of longs of both kinds share one lane of charge windows.
 35. **The names (FILL-IN 35).**
     * Storage: `Schedule` replaces `Due`, `NextDue` and `Expiries`. The stored field `charge_at` of a position is now `charge_by`: the last block of the window of its next charge. There is no migration: no live chain has the pallet.
     * Views: a position view reports `ends_from` and `ends_by`, the first and the last block of its end window, in place of `expires_at`.
     * SDK and `btcli`: the reads report `charge_by`, `ends_from` and `ends_by`. `btcli lending positions` and `show` say that a charge is at a random block by `charge_by`, and that the chain ends the position at a random block between `ends_from` and `ends_by`.
-36. **The weights (FILL-IN 36).**
+36. **The weights (FILL-IN 36). Its budget parts are superseded by decision 41: the bound of `(budget + 1 + 96)` reads, the limit of 32 windows and the 8.89% and 6.58% figures no longer hold. The weight is counted after the work (FILL-IN 40).**
     * The measured weights of a charge and of an end are not measured again. A charge still removes one schedule entry and writes one; an end still removes one.
     * The reads of the walk that finds the positions that fire are counted at the database weight, one for each key read. A block with nothing to do reads three keys. The most a block can read is `(budget + 1 + 96)` for the charges and twice `(budget + 1 + 96)` for the ends: 355 keys at the launch budgets. The hook visits at most 32 windows of a lane in a block.
     * The benchmark of the old bucket scan, `collect_due_buckets`, is removed with the scan. The benchmarks of the charges and of the ends run at the last block of a window, where every position fires.
     * With every budget at its hard maximum the hook weighs 355.6 ms, 8.89% of the block (it was 8.71%). At the launch budgets: 263.2 ms, 6.58%.
     * A reference measurement should replace all of these.
+37. **No bound on the work of a block (FILL-IN 37), awaiting Jacob.** With no budget nothing limits in advance how many charges and ends run in one block. Expected work is the open positions divided by 1,800 charges and the positions in day 8 divided by about 7,200 ends a block. Two cases are heavy:
+    * Tickets that are close fire together. A trader who works out tickets can put K positions on one arc, and they all run in one block. Each costs the trader a full position (at least `min_notional` and its fees and interest), so a block of K items costs K positions.
+    * A root cut of a duration or of the interval puts every position whose window has ended into the next block.
+    * The hook declares the weight it used, so the block producer sees it, but `on_initialize` is mandatory work and can go past the block's weight limit. No limit and no spreading is added; Jacob's decision is taken as accepting this. The choice open to Jacob: a hard cap on the whole hook that only a block far above any honest load would reach, or a rule that root cuts take effect gradually.
+38. **Removing the stored budget and the call (FILL-IN 38), awaiting Jacob.** The simplest safe migration: the start-up step of every runtime upgrade deletes the raw key of `WorkBudgetsStore` (one write; deleting a missing key changes nothing, so it can run twice). The try-runtime check asserts the key is gone. Call index 13 is left unused rather than given to another call, so an old transaction that names it fails to decode instead of doing something else. The `params` view loses its `budgets` field, which changes the runtime API type; the SDK is regenerated.
+39. **The walk has no window limit (FILL-IN 39), awaiting Jacob.** `MAX_WINDOWS_PER_BLOCK` (32) is removed: with no budget it would have been a budget by another name. The walk visits windows oldest first and stops at the first that is not yet in play, so the windows it visits are those in play plus those that have ended with positions left. It reads at most 1 key plus 3 for each window visited plus one for each entry it takes.
+40. **The weight is counted from what ran (FILL-IN 40), awaiting Jacob.** The hook returns, after the work, the fixed part (the idle step, the start of the block, the step of the debt indexes) plus the measured weight of each kind of charge and end times the count that ran, plus the reads of the walk at the database weight. The benchmarks keep measuring up to 64 charges and 16 ends; beyond that the weight is extrapolated as a line. No node benchmark was run: the generated weights still count one read of the removed `WorkBudgetsStore`, which over-counts by one read until the weights are measured again.
+41. **The order and the last block (FILL-IN 41), awaiting Jacob.** Kept as before: at the last block of a window every position left fires; a window that has ended is taken whole in the next block, the oldest first; the ends run before the charges in the order of FILL-IN 32.
+42. **The SDK and `btcli` (FILL-IN 42), awaiting Jacob.** The intent `SetLendingWorkBudgets`, the command `btcli lending set-work-budgets` and the work-budget lines of `btcli lending params` are removed, with the generated bindings and docs.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

@@ -237,10 +237,6 @@ def show_params(ctx: typer.Context):
         },
         "interest and size": _interest_fields(params["lending"], seconds),
     }
-    fields["work in one block"] = {
-        "interest charges": f"{params['budgets']['max_charges_per_block']:,}",
-        "expiries": f"{params['budgets']['max_expiries_per_block']:,}",
-    }
     app_ctx.output.detail("lending parameters", fields, params)
 
 
@@ -485,6 +481,5 @@ for _alias, _op in (
     ("set-short-params", "set_short_params"),
     ("set-long-params", "set_long_params"),
     ("set-lending-params", "set_lending_params"),
-    ("set-work-budgets", "set_lending_work_budgets"),
 ):
     app.command(_alias, rich_help_panel=PANEL_ROOT)(intent_command(_op))

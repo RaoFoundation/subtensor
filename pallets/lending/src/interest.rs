@@ -25,12 +25,11 @@
 //! Charges. Every open position of a live subnet is charged once in every charge window,
 //! at a random block of the window, decided at that block (`schedule`): the windows are
 //! the chain's blocks cut into runs of `charge_interval_blocks`, the same for every
-//! position. No one knows the block of a charge ahead of time. `on_initialize` runs the
-//! charges that fire at the block, at most `max_charges_per_block`, shorts and longs
-//! together; a position the budget did not reach stays under the rule. A charge accrues the position to the
-//! current block (`types::Position::accrue_to`), so it takes everything owed since the
-//! charge before, whatever the number of blocks between them. It takes `min(due, C)`
-//! from the collateral and burns it.
+//! position. No one knows the block of a charge ahead of time. `on_initialize` runs every
+//! charge that fires at the block, shorts and longs together, with no per-block budget. A
+//! charge accrues the position to the current block (`types::Position::accrue_to`), so it
+//! takes everything owed since the charge before, whatever the number of blocks between
+//! them. It takes `min(due, C)` from the collateral and burns it.
 //!
 //! A position is first charged in the window after the one it was opened in, and after a
 //! charge its next one is in the next window. A change of the interval applies from each
@@ -84,7 +83,7 @@ pub struct Collected {
 }
 
 impl Collected {
-    /// Charges taken, of both sides: what the per-block budget counts.
+    /// Charges taken, of both sides.
     #[must_use]
     pub fn taken(&self) -> u32 {
         self.charges.saturating_add(self.long_charges)
@@ -240,16 +239,10 @@ impl<T: Config> Pallet<T> {
             .saturating_sub(<T as Config>::WeightInfo::sale_probes(0))
     }
 
-    /// Runs the charges that fire at `now`, shorts and longs as the walk finds them, at
-    /// most `max_charges_per_block`. A position on an arc that the budget did not reach is
-    /// not charged in this block and stays under the rule. A default is part of its
-    /// charge, so the same budget bounds the defaults of a block.
+    /// Runs every charge that fires at `now`, shorts and longs as the walk finds them, with
+    /// no per-block budget. A default is part of its charge.
     pub(crate) fn collect_due(now: BlockNumberFor<T>) -> Collected {
-        let fired = Self::fired(
-            Lane::Charge,
-            now,
-            Self::work_budgets().max_charges_per_block,
-        );
+        let fired = Self::fired(Lane::Charge, now);
         let mut collected = Collected {
             reads: fired.reads,
             ..Default::default()

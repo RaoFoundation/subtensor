@@ -17,7 +17,7 @@ use crate::{
     Error, Event, LendingParamsStore, ShortParamsStore,
     longs::LiftedPool,
     math::{value_floor, within_share},
-    params::{LendingParams, LongParams, WorkBudgets},
+    params::{LendingParams, LongParams},
 };
 
 #[test]
@@ -27,7 +27,6 @@ fn params_shows_the_switch_and_every_group_in_force() {
         assert!(!view.is_shorting_enabled);
         assert_eq!(view.short, ShortParamsStore::<Test>::get());
         assert_eq!(view.lending, LendingParamsStore::<Test>::get());
-        assert_eq!(view.budgets, Lending::work_budgets());
 
         assert_ok!(Lending::set_is_shorting_enabled(
             RuntimeOrigin::root(),
@@ -41,22 +40,10 @@ fn params_shows_the_switch_and_every_group_in_force() {
             RuntimeOrigin::root(),
             raise.clone()
         ));
-        // The budgets shown are the ones in force: clamped to the hard maxima.
-        crate::WorkBudgetsStore::<Test>::put(WorkBudgets {
-            max_charges_per_block: u32::MAX,
-            max_expiries_per_block: 2,
-        });
         // A raise is in force at once: nothing is pending.
         let view = Lending::params_view();
         assert!(view.is_shorting_enabled);
         assert_eq!(view.lending, raise);
-        assert_eq!(
-            view.budgets,
-            WorkBudgets {
-                max_charges_per_block: MAX_CHARGES_LIMIT,
-                max_expiries_per_block: 2,
-            }
-        );
     });
 }
 

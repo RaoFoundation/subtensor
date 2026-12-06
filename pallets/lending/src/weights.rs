@@ -45,7 +45,6 @@ pub trait WeightInfo {
 	fn set_is_shorting_enabled() -> Weight;
 	fn set_short_params() -> Weight;
 	fn set_lending_params() -> Weight;
-	fn set_work_budgets() -> Weight;
 	fn on_initialize_idle() -> Weight;
 	fn step_debt_indexes(n: u32, ) -> Weight;
 	fn charge_due(n: u32, ) -> Weight;
@@ -438,16 +437,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Minimum execution time: 11_030_000 picoseconds.
 		Weight::from_parts(11_600_000, 1509)
 			.saturating_add(T::DbWeight::get().reads(1_u64))
-			.saturating_add(T::DbWeight::get().writes(1_u64))
-	}
-	/// Storage: `Lending::WorkBudgetsStore` (r:0 w:1)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	fn set_work_budgets() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 2_733_000 picoseconds.
-		Weight::from_parts(3_039_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Lending::DebtIndexes` (r:2 w:1)
@@ -1568,16 +1557,6 @@ impl WeightInfo for () {
 		// Minimum execution time: 11_030_000 picoseconds.
 		Weight::from_parts(11_600_000, 1509)
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
-	}
-	/// Storage: `Lending::WorkBudgetsStore` (r:0 w:1)
-	/// Proof: `Lending::WorkBudgetsStore` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
-	fn set_work_budgets() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 2_733_000 picoseconds.
-		Weight::from_parts(3_039_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	/// Storage: `Lending::DebtIndexes` (r:2 w:1)

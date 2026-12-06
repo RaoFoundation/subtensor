@@ -1,6 +1,6 @@
 //! The default of a long and its expiry (`SPEC-longs.md` sections 8 and 9; invariants 5, 7
 //! and 9): the interest that is settled first, the collateral the pool keeps, the refund,
-//! the stakers' gap, and the expiry queue and budget longs share with shorts. A default at
+//! the stakers' gap, and the expiry queue longs share with shorts. A default at
 //! a charge that leaves no collateral is in `long_interest`.
 
 #![allow(
@@ -18,7 +18,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Event, HolderPositions, LongParamsStore, ShortParamsStore, TotalPositions,
-    params::{LongParams, ShortParams, WorkBudgets},
+    params::{LongParams, ShortParams},
 };
 
 fn set_long_params(change: impl FnOnce(&mut LongParams)) {
@@ -295,7 +295,7 @@ fn an_expiry_on_a_pool_that_cannot_be_sold_into_puts_all_the_alpha_into_the_pool
 }
 
 #[test]
-fn longs_end_by_their_own_duration_and_share_the_budget_with_shorts() {
+fn longs_end_by_their_own_duration_in_one_queue_with_shorts() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
@@ -305,13 +305,6 @@ fn longs_end_by_their_own_duration_and_share_the_budget_with_shorts() {
             ShortParams {
                 max_short_duration_blocks: 14_400,
                 ..ShortParamsStore::<Test>::get()
-            }
-        ));
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            WorkBudgets {
-                max_expiries_per_block: 2,
-                ..Lending::work_budgets()
             }
         ));
         for who in [alice(), bob()] {
@@ -344,28 +337,35 @@ fn longs_end_by_their_own_duration_and_share_the_budget_with_shorts() {
         assert_eq!(Lending::ends_by(Side::Long, 1), 14_399);
         assert_eq!(Lending::ends_from(Side::Short, 1), 14_401);
         // The hook first runs at the last block of the window of the longs: all three
-        // fire there. Two ends a block: the third long waits one block (invariant 9: the
-        // backlog is bounded by the budget).
+        // fire there and all three end there. There is no per-block budget.
         jump_lending_to(14_399);
-        assert_eq!((longs(), shorts()), (1, 2));
-        jump_lending_to(14_400);
         assert_eq!((longs(), shorts()), (0, 2));
         assert_invariants();
 
         // New longs, opened at block 14,400. Their window ends at block 28,799, and the
-        // window of the shorts has ended by then. Both sides draw on the one budget, as
-        // one queue: the shorts were opened first, at block 1, so they go first.
+        // window of the shorts has ended by then. Both sides end in one block, as one
+        // queue: the shorts were opened first, at block 1, so they go first.
         for who in [alice(), bob(), carol()] {
             open_standard_long(who, netuid);
         }
         assert_eq!(Lending::ends_by(Side::Short, 1), 21_599);
         assert_eq!(Lending::ends_by(Side::Long, 14_400), 28_799);
+        System::set_block_number(28_798);
+        System::reset_events();
         jump_lending_to(28_799);
-        assert_eq!((longs(), shorts()), (3, 0));
-        jump_lending_to(28_800);
-        assert_eq!((longs(), shorts()), (1, 0));
-        jump_lending_to(28_801);
         assert_eq!((longs(), shorts()), (0, 0));
+        let order: Vec<Side> = lending_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::LongExpired { .. } => Some(Side::Long),
+                Event::ShortExpired { .. } => Some(Side::Short),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            vec![Side::Short, Side::Short, Side::Long, Side::Long, Side::Long]
+        );
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
@@ -380,13 +380,6 @@ fn ends_are_one_queue_across_shorts_and_longs_oldest_set_first() {
         let netuid = long_subnet();
         uncap_longs();
         uncap(netuid);
-        assert_ok!(Lending::set_work_budgets(
-            RuntimeOrigin::root(),
-            WorkBudgets {
-                max_expiries_per_block: 1,
-                ..Lending::work_budgets()
-            }
-        ));
         // Longs and shorts opened in turn, each in a set of its own: a long first. The
         // last two are in one set, the long opened before the short.
         let opens = [
@@ -426,21 +419,18 @@ fn ends_are_one_queue_across_shorts_and_longs_oldest_set_first() {
             }
         ));
         assert_eq!(Lending::ends_by(Side::Short, 2_501), 16_799);
-        // One end a block: the positions end in the order of their sets, the long of
-        // block 10 before the short of block 700. Of the one set of two, the short ends
-        // before the long.
+        // All six end in block 20,000, in the order of their sets: the long of block 10
+        // before the short of block 700. Of the one set of two, the short ends before the
+        // long.
         let mut ended = Vec::new();
-        for block in 20_000..=20_005u64 {
-            System::reset_events();
-            jump_lending_to(block);
-            for event in lending_events() {
-                match event {
-                    Event::LongExpired { who, .. } => ended.push((Side::Long, who)),
-                    Event::ShortExpired { who, .. } => ended.push((Side::Short, who)),
-                    _ => {}
-                }
+        System::reset_events();
+        jump_lending_to(20_000);
+        for event in lending_events() {
+            match event {
+                Event::LongExpired { who, .. } => ended.push((Side::Long, who)),
+                Event::ShortExpired { who, .. } => ended.push((Side::Short, who)),
+                _ => {}
             }
-            assert_eq!(ended.len() as u64, block - 19_999);
         }
         assert_eq!(
             ended,

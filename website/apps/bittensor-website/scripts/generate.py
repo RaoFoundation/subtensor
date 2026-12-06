@@ -662,7 +662,6 @@ def intent_page(op: str, cls) -> str:
         "set_short_params": {"cover_bps": "40_000"},
         "set_long_params": {"dump_cover_bps": "10_000"},
         "set_lending_params": {"apr_bps": "2_000"},
-        "set_lending_work_budgets": {"max_charges_per_block": "32"},
     }.get(op, {})
     shown = required + [n for n in examples if n not in required]
 

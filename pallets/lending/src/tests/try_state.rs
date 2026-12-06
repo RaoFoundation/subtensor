@@ -17,9 +17,9 @@ use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, HolderPositions, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
     LongParamsStore, LongPositions, Positions, ShortParamsStore, ShortProceedsTotal,
-    SyntheticOutstanding, TotalPositions, WorkBudgetsStore,
+    SyntheticOutstanding, TotalPositions,
     math::{ACCRUAL_DEN, RATE_DEN},
-    params::{LendingParams, ShortParams, WorkBudgets},
+    params::{LendingParams, ShortParams},
     types::DebtIndex,
 };
 
@@ -370,15 +370,6 @@ fn invariant_13_the_parameters() {
             });
         },
         "13: LendingParams out of bounds",
-    );
-    fails_with(
-        |_| {
-            WorkBudgetsStore::<Test>::put(WorkBudgets {
-                max_expiries_per_block: 0,
-                ..WorkBudgets::default()
-            });
-        },
-        "13: WorkBudgets out of bounds",
     );
     // The cap of the rate may be as high as 10,000,000 bps.
     assert_eq!(
