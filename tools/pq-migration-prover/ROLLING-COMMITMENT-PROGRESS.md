@@ -4,7 +4,7 @@
 - Branch: `pq-rolling-commitment`.
 - Authorized destination after a green matrix and local E2E was previously `origin/pq-key-migration`; the final 2026-12-06 instruction is **do not push**. Parent will push. No push has been made.
 - No `pq-full` SHA was supplied: `spec_version` remains 498 and new calls/errors are appended.
-- Existing protected runtime/regression tests remain unchanged. New tests are in `runtime/tests/pq_rolling_commitment.rs` and `sdk/python/tests/unit/test_rolling_commitment_wallet.py`.
+- Existing protected runtime/regression tests remain unchanged. New tests are in `runtime/tests/pq_rolling_commitment.rs` and `sdk/python/tests/unit/test_rolling_commitment_wallet.py`. The new `runtime/tests/pq_evm_enforcement.rs` is absent from base and has no protected marker; its later changes are limited to checked lint repairs and formatting.
 
 ## Status
 
@@ -119,4 +119,21 @@ The broader non-proving fresh-chain E2E first ran against genesis `0x2192978e352
 ## CI-flag Clippy
 
 - `SKIP_WASM_BUILD=1 cargo clippy --workspace --all-targets -- -D warnings`: exit 101. Four test-only lints in the new `pq_rolling_commitment.rs` were fixed and committed as `28f983101cc47dfeac34dcc0f7b90ab75bb35a1b`; `SKIP_WASM_BUILD=1 cargo clippy -p node-subtensor-runtime --test pq_rolling_commitment -- -D warnings` then passed and all five rolling Executive tests passed.
-- The remaining default-Clippy failure is two test-only lints in the existing protected `runtime/tests/pq_evm_enforcement.rs`: unchecked H160 slicing at line 32 and unchecked recovery-ID/chain-ID arithmetic at lines 126–128. That file remains byte-identical to base and was not edited. Full preflight was stopped at the parent’s final instruction; it was not completed and is not reported green. No lint suppression or protected-test change was used.
+- The remaining default-Clippy failure is two test-only lints in `runtime/tests/pq_evm_enforcement.rs`: unchecked H160 slicing at line 32 and unchecked recovery-ID/chain-ID arithmetic at lines 126–128. This file is new in this PR, absent from `origin/pq-key-migration`, and has no protected marker. The parent explicitly authorized checked/non-panicking repairs without changing its assertions, inputs, or expected values. Full preflight was stopped at the parent’s final instruction; it was not completed and is not reported green. No lint suppression was used.
+
+## Final serial gate results, 2026-12-06 UTC
+
+These commands ran serially from the repository root on top of `608edab0e`, with no other build or test started by this thread. Each repair has its own new commit; no history was rewritten.
+
+- `SKIP_WASM_BUILD=1 cargo clippy --workspace --all-targets -- -D warnings`: initially failed only on the two lint sites in the new `pq_evm_enforcement.rs`. Commit `18e62a85f7595d136781e0606209ab32a9498f2a` uses checked slicing/arithmetic without changing assertions, inputs, or expected values; the exact gate then passed. The previously reported `sdk/bittensor-core/src/keys/pq_evm.rs` `expect_used` lints were not present in this tree.
+- `SKIP_WASM_BUILD=1 cargo clippy --workspace --all-targets --all-features -- -D warnings`: initially failed on unchecked benchmark public-key slicing. Commit `4a4e455296896b6fc6fe65de2ee0793773ebe7c0` propagates `BenchmarkError::Stop`; the exact gate then passed.
+- `cargo test -p pallet-pq-keys --all-features`: **55 passed, zero failed**, zero doc tests.
+- `cargo test --workspace --all-features -p pallet-pq-keys`: the first attempt failed while compiling the runtime Wasm because the native ECDSA benchmark setup used APIs unavailable under `no_std`. Commit `94553fbf00ab8a30eff9551883e6aa64812d0afb` routes real-receipt/ECDSA benchmarks through module-level `risc0-verifier,std` gating and retains a receipt-independent fallback without the duplicate H160 benchmark. This is necessary because FRAME discards per-function `cfg` when generating benchmark self-tests. No production verification was changed. The exact workspace-form gate then passed: pallet **55 passed**, core **155 passed, three ignored**, runtime lib **259 passed**, rolling Executive **six passed**, PQ EVM enforcement **two passed**, fee baseline **331 passed**, and all other selected targets passed.
+- `cargo fmt --check --all`: initially reported formatting in the newly edited nested benchmark/test modules. `cargo fmt --all` was limited to the three task-owned Rust files, its formatting-only diff was inspected, and commit `c2ac9100d31a5330d2670d68b36301520c8161da` records it. The exact format gate then passed. Direct-file rustfmt had skipped nested modules because the workspace `skip_children` default remains true.
+- Ruff was not rerun for these Rust/Markdown-only repairs; its earlier check and format-check results remain recorded above. No Python file changed in this gate sequence.
+
+The earlier five seed-test failures under workspace feature unification came from the base mock selecting `Risc0Verifier` when `runtime-benchmarks` unified, causing tests with mock proof strings to return `BadProof`/`InvalidMigrationProof`. This branch already separates ordinary `MockVerifier` tests from the production-verifier benchmark mock, and production continues to use `Risc0Verifier`. The additional unified-workspace issue was host-only ECDSA benchmark setup entering the Wasm build; the native module gating above resolves it without weakening bad-proof rejection. No origin-owned or protected runtime test body was edited.
+
+At final gate-fix tip `c2ac9100d31a5330d2670d68b36301520c8161da`, the final all-feature workspace Clippy rerun passed in 18.14 seconds.
+
+- `cargo test --workspace --all-features`: **passed with exit code 0**. All 107 reported test-result lines were `ok`, totaling **4,650 passed, zero failed, 49 ignored**, including zero-test targets and doc tests. The complete output is retained at `/tmp/pq-workspace-all-features.log`. This run completed the required serial gate sequence; no failures were waived and no snapshot baseline changed.
