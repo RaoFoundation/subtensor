@@ -1,0 +1,128 @@
+//! The production SDK codec produces PQ transactions accepted by Executive.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use bittensor_core::{
+    codec::{Value, extrinsic::TxParams},
+    keys::{P384RollingKeypair, PqMigrationKeypair},
+    runtime::Runtime as CoreRuntime,
+};
+use codec::{Decode, Encode};
+use node_subtensor_runtime::{
+    Address, BuildStorage, Executive, Runtime, RuntimeCall, RuntimeGenesisConfig, System,
+    UncheckedExtrinsic, VERSION,
+};
+use pallet_pq_keys::derive_pq_seed_from_mnemonic;
+use sp_core::{Pair, sr25519};
+use sp_runtime::generic::Preamble;
+use subtensor_runtime_common::{AccountId, Signature, TaoBalance};
+
+const MNEMONIC: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+
+fn setup() -> (sp_io::TestExternalities, AccountId) {
+    let pair = sr25519::Pair::from_string_with_seed(MNEMONIC, None)
+        .expect("mnemonic")
+        .0;
+    let who = AccountId::from(pair.public());
+    let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig {
+        balances: pallet_balances::GenesisConfig {
+            balances: vec![(who.clone(), TaoBalance::new(1_000_000_000_000))],
+            dev_accounts: None,
+        },
+        ..Default::default()
+    }
+    .build_storage()
+    .expect("genesis")
+    .into();
+    ext.execute_with(|| System::set_block_number(1));
+    (ext, who)
+}
+
+fn core(call: &RuntimeCall) -> (CoreRuntime, TxParams, Vec<u8>) {
+    let metadata = Runtime::metadata_at_version(15).expect("metadata");
+    let core = CoreRuntime::parse(
+        metadata.as_ref(),
+        VERSION.spec_version,
+        VERSION.transaction_version,
+        42,
+    )
+    .expect("core metadata");
+    let params = TxParams {
+        era: Value::str("00"),
+        nonce: 0,
+        tip: 0,
+        tip_asset_id: None,
+        genesis_hash: System::block_hash(0).into(),
+        era_block_hash: System::block_hash(0).into(),
+        metadata_hash: None,
+    };
+    let payload = core
+        .pq_signature_payload(&call.encode(), &params)
+        .expect("payload");
+    (core, params, payload)
+}
+
+// PROTECTED_REGRESSION: production SDK encoding preserves ML-DSA transaction authorization through Executive; changes require explicit human approval.
+#[test]
+fn sdk_pq_extrinsic_applies_through_executive() {
+    let (mut ext, who) = setup();
+    ext.execute_with(|| {
+        let seed = derive_pq_seed_from_mnemonic(MNEMONIC, "").expect("PQ seed");
+        let pair = PqMigrationKeypair::from_pq_seed(seed).expect("PQ keypair");
+        pallet_pq_keys::PqKeyOf::<Runtime>::insert(
+            &who,
+            pallet_pq_keys::BoundPqKey {
+                scheme: pallet_pq_keys::PqScheme::MlDsa65,
+                public: pair.public_key().to_vec().try_into().unwrap(),
+            },
+        );
+        let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![42] });
+        let (core, params, payload) = core(&call);
+        let signature = pair
+            .sign_for_address_with_randomness(*who.as_ref(), &payload, &[0; 32])
+            .expect("PQ signature");
+        assert_eq!(signature.sig.len(), 3309);
+        let (encoded, _) = core
+            .encode_pq_migration_extrinsic(&call.encode(), &signature, &params)
+            .expect("SDK encoding");
+        let xt = UncheckedExtrinsic::decode(&mut &encoded[..]).expect("runtime decoding");
+        let UncheckedExtrinsic::Legacy(inner) = &xt;
+        let Preamble::Signed(Address::Id(address), Signature::PqMlDsa65 { signer, .. }, _) =
+            &inner.0.preamble
+        else {
+            panic!("SDK must use MultiAddress::Id and the single PQ signature variant")
+        };
+        assert_eq!(address, &who);
+        assert_eq!(signer, &who);
+        Executive::apply_extrinsic(xt)
+            .expect("SDK transaction applies")
+            .expect("SDK transaction dispatches");
+    });
+}
+
+// PROTECTED_REGRESSION: production SDK encoding preserves P-384 rolling transaction authorization through Executive; changes require explicit human approval.
+#[test]
+fn sdk_p384_extrinsic_applies_through_executive() {
+    let (mut ext, who) = setup();
+    ext.execute_with(|| {
+        let seed = [19; 32];
+        let pair = P384RollingKeypair::from_seed(&seed, 0);
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(&who, pair.commitment());
+        let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![43] });
+        let (core, params, payload) = core(&call);
+        let signature = pair.sign_next(&seed, &payload).expect("P-384 signature");
+        let (encoded, _) = core
+            .encode_p384_rolling_extrinsic(&call.encode(), *who.as_ref(), &signature, &params)
+            .expect("SDK encoding");
+        let xt = UncheckedExtrinsic::decode(&mut &encoded[..]).expect("runtime decoding");
+        let UncheckedExtrinsic::Legacy(inner) = &xt;
+        let Preamble::Signed(Address::Id(address), Signature::P384Rolling { .. }, _) =
+            &inner.0.preamble
+        else {
+            panic!("SDK must use MultiAddress::Id and the rolling P-384 signature variant")
+        };
+        assert_eq!(address, &who);
+        Executive::apply_extrinsic(xt)
+            .expect("SDK transaction applies")
+            .expect("SDK transaction dispatches");
+    });
+}

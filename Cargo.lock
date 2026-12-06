@@ -9648,6 +9648,7 @@ version = "4.0.0-dev"
 dependencies = [
  "ark-serialize 0.4.2",
  "bip32",
+ "bittensor-core",
  "ethereum",
  "evm",
  "fp-account",
