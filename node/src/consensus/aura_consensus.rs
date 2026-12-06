@@ -9,6 +9,7 @@ use jsonrpsee::tokio;
 use node_subtensor_runtime::opaque::Block;
 use sc_client_api::{AuxStore, BlockOf, UsageProvider};
 use sc_consensus::{BlockImport, BoxBlockImport};
+use sc_consensus_aura::{PqAuraPair, PqConsensusApi};
 use sc_consensus_grandpa::BlockNumberOps;
 use sc_consensus_slots::{BackoffAuthoringBlocksStrategy, InherentDataProviderExt};
 use sc_network_sync::SyncingService;
@@ -16,11 +17,10 @@ use sc_service::{Configuration, TaskManager};
 use sc_telemetry::TelemetryHandle;
 use sc_transaction_pool::TransactionPoolHandle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
-use sp_api::ProvideRuntimeApi;
+use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_blockchain::{HeaderBackend, HeaderMetadata};
 use sp_consensus::{Environment, Proposer, SelectChain, SyncOracle};
-use sp_consensus_aura::sr25519::AuthorityId as AuraAuthorityId;
-use sp_consensus_aura::{AuraApi, sr25519::AuthorityPair as AuraPair};
+use sp_consensus_aura::AuraApi;
 use sp_consensus_babe::AuthorityId as BabeAuthorityId;
 use sp_consensus_babe::BabeConfiguration;
 use sp_consensus_slots::SlotDuration;
@@ -31,6 +31,7 @@ use sp_runtime::traits::NumberFor;
 use stc_shield::InherentDataProvider as ShieldInherentDataProvider;
 use std::{error::Error, sync::Arc};
 use stp_shield::ShieldKeystorePtr;
+use subtensor_pq_consensus::PqAuthorityId as AuraAuthorityId;
 
 pub struct AuraConsensus;
 
@@ -55,7 +56,7 @@ impl ConsensusMechanism for AuraConsensus {
             + Send
             + Sync
             + 'static,
-        C::Api: AuraApi<Block, AuraAuthorityId>,
+        C::Api: AuraApi<Block, AuraAuthorityId> + ApiExt<Block> + PqConsensusApi<Block>,
         SC: SelectChain<Block> + 'static,
         I: BlockImport<Block, Error = sp_consensus::Error> + Send + Sync + 'static,
         PF: Environment<Block, Error = Error> + Send + Sync + 'static,
@@ -67,7 +68,7 @@ impl ConsensusMechanism for AuraConsensus {
         BS: BackoffAuthoringBlocksStrategy<NumberFor<Block>> + Send + Sync + 'static,
         Error: std::error::Error + Send + From<sp_consensus::Error> + From<I::Error> + 'static,
     {
-        let aura = sc_consensus_aura::start_aura::<AuraPair, Block, _, _, _, _, _, _, _, _, _>(
+        let aura = sc_consensus_aura::start_aura::<PqAuraPair, Block, _, _, _, _, _, _, _, _, _>(
             sc_consensus_aura::StartAuraParams {
                 slot_duration: params.slot_duration,
                 client: params.client,
@@ -99,7 +100,9 @@ impl ConsensusMechanism for AuraConsensus {
     fn frontier_consensus_data_provider(
         client: Arc<FullClient>,
     ) -> Result<Box<dyn fc_rpc::pending::ConsensusDataProvider<Block>>, sp_blockchain::Error> {
-        Ok(Box::new(fc_aura::AuraConsensusDataProvider::new(client)))
+        Ok(Box::new(super::aura_data_provider::AuraDataProvider::new(
+            client,
+        )))
     }
 
     fn create_inherent_data_providers(
@@ -288,8 +291,18 @@ where
     let authorities = runtime_api
         .authorities(at_hash)?
         .into_iter()
-        .map(|a| (BabeAuthorityId::from(a.into_inner()), 1))
-        .collect();
+        .map(|a| {
+            a.legacy_bytes().copied().map(|bytes| {
+                (
+                    BabeAuthorityId::from(sp_core::sr25519::Public::from_raw(bytes)),
+                    1,
+                )
+            })
+        })
+        .collect::<Option<_>>()
+        // The unused Babe bridge cannot represent PQ authorities. An empty configuration
+        // lets Aura operate; any actual Babe transition remains unsupported and fails closed.
+        .unwrap_or_default();
 
     let slot_duration = runtime_api.slot_duration(at_hash)?.as_millis();
     let epoch_config = node_subtensor_runtime::BABE_GENESIS_EPOCH_CONFIG;

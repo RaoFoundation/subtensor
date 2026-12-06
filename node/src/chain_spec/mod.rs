@@ -9,10 +9,11 @@ pub mod testnet;
 use node_subtensor_runtime::{Block, WASM_BINARY};
 use sc_chain_spec_derive::ChainSpecExtension;
 use sc_service::ChainType;
-use sp_consensus_aura::sr25519::AuthorityId as AuraId;
+use sp_consensus_aura::sr25519::AuthorityId as LegacyAuraId;
 use sp_consensus_grandpa::AuthorityId as GrandpaId;
+pub type AuraId = subtensor_pq_consensus::PqAuthorityId;
 use sp_core::crypto::Ss58Codec;
-use sp_core::{H256, Pair, Public, sr25519};
+use sp_core::{ByteArray, H256, Pair, Public, sr25519};
 use sp_runtime::AccountId32;
 use sp_runtime::traits::{IdentifyAccount, Verify};
 use std::collections::HashSet;
@@ -67,7 +68,86 @@ where
 
 /// Generate an Aura authority key.
 pub fn authority_keys_from_seed(s: &str) -> (AuraId, GrandpaId) {
-    (get_from_seed::<AuraId>(s), get_from_seed::<GrandpaId>(s))
+    let aura = get_from_seed::<LegacyAuraId>(s).to_raw_vec();
+    let grandpa = sp_core::ed25519::Pair::from_string(&format!("//{s}"), None)
+        .expect("static values are valid; qed")
+        .public()
+        .to_raw();
+    (
+        AuraId::Legacy(aura.try_into().unwrap()),
+        GrandpaId::Legacy(grandpa),
+    )
+}
+
+/// Disposable development SURIs matching the ML-DSA-44 authority IDs below.
+pub fn pq_authority_suris(s: &str) -> (String, String) {
+    (
+        format!("//{s}//ml-dsa-44//aura"),
+        format!("//{s}//ml-dsa-44//grandpa"),
+    )
+}
+
+pub fn pq_authority_keys_from_seed(
+    s: &str,
+    scheme: subtensor_pq_consensus::ConsensusSchemeId,
+) -> (AuraId, GrandpaId) {
+    use sp_core::Pair as _;
+    let (aura_suri, grandpa_suri) = pq_authority_suris(s);
+    let seed = |suri: String| {
+        let (pair, seed) = sp_core::sr25519::Pair::from_string_with_seed(&suri, None).unwrap();
+        seed.map_or_else(|| pair.to_raw_vec(), |seed| seed.to_vec())
+    };
+    let aura = scheme.public_from_seed(&seed(aura_suri)).unwrap();
+    let grandpa = scheme.public_from_seed(&seed(grandpa_suri)).unwrap();
+    (
+        AuraId::new(scheme, aura).expect("ML public key matches scheme"),
+        GrandpaId::new(scheme, grandpa).expect("ML public key matches scheme"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ml_development_keys_are_distinct_and_scheme_tagged() {
+        let (aura, grandpa) = super::pq_authority_keys_from_seed(
+            "One",
+            subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+        );
+        assert_eq!(aura.to_raw_vec().len(), 1_313);
+        assert_eq!(grandpa.as_ref().len(), 1_312);
+        assert_ne!(aura.as_ref(), grandpa.as_ref());
+        assert_eq!(aura.scheme(), grandpa.scheme());
+        assert_ne!(aura, super::authority_keys_from_seed("One").0);
+        assert_ne!(grandpa, super::authority_keys_from_seed("One").1);
+    }
+
+    #[test]
+    fn local_presets_roundtrip_raw_genesis_json() {
+        // Lint and test jobs build with SKIP_WASM_BUILD, so no runtime blob is embedded.
+        if super::WASM_BINARY.is_none() {
+            return;
+        }
+        // `build-spec --chain {local,slh-local,ml-local} --raw` calls this runtime API
+        // path; decoding the resulting JSON exercises the same raw-spec loader.
+        for spec in [
+            super::localnet::localnet_config(false).unwrap(),
+            super::localnet::slh_localnet_config(false).unwrap(),
+            super::localnet::slh_localnet_config(true).unwrap(),
+        ] {
+            let raw = spec.as_json(true).unwrap();
+            let parsed = serde_json::from_str::<serde_json::Value>(&raw).unwrap();
+            let code_key = format!("0x{}", hex::encode(sp_core::storage::well_known_keys::CODE));
+            assert!(
+                parsed["genesis"]["raw"]["top"][&code_key]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("0x")
+            );
+            let raw_bytes = raw.as_bytes().to_vec();
+            let reloaded = super::ChainSpec::from_json_bytes(raw_bytes.clone()).unwrap();
+            assert_eq!(reloaded.as_json(true).unwrap(), raw);
+        }
+    }
 }
 
 pub fn authority_keys_from_ss58(s_aura: &str, s_grandpa: &str) -> (AuraId, GrandpaId) {
@@ -78,11 +158,19 @@ pub fn authority_keys_from_ss58(s_aura: &str, s_grandpa: &str) -> (AuraId, Grand
 }
 
 pub fn get_aura_from_ss58_addr(s: &str) -> AuraId {
-    Ss58Codec::from_ss58check(s).unwrap()
+    AuraId::Legacy(
+        <sp_core::sr25519::Public as Ss58Codec>::from_ss58check(s)
+            .unwrap()
+            .into(),
+    )
 }
 
 pub fn get_grandpa_from_ss58_addr(s: &str) -> GrandpaId {
-    Ss58Codec::from_ss58check(s).unwrap()
+    GrandpaId::Legacy(
+        <sp_core::ed25519::Public as Ss58Codec>::from_ss58check(s)
+            .unwrap()
+            .into(),
+    )
 }
 
 // Includes for nakamoto genesis

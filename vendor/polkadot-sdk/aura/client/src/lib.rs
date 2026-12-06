@@ -399,17 +399,27 @@ where
 		authorities: &Self::AuxData,
 	) -> Option<Self::Claim> {
 		let public = authorities.get((*slot % authorities.len() as u64) as usize)?;
-		let scheme = aura_scheme_at(self.client.as_ref(), _header.hash(), slot)
-			.ok()
-			.flatten()
-			.map_or(AuraScheme::Legacy, |from_slot| P::scheme(public, Some(from_slot), slot));
+		let from_slot = match aura_scheme_at(self.client.as_ref(), _header.hash(), slot) {
+			Ok(from_slot) => from_slot,
+			Err(error) => {
+				log::warn!(target: LOG_TARGET, "Could not read PQ Aura activation for slot {slot:?}: {error}");
+				return None
+			},
+		};
+		let scheme = P::scheme(public, from_slot, slot);
 		let authorities = authorities.to_vec();
 		let keystore = self.keystore.clone();
-		tokio::task::spawn_blocking(move || P::claim_slot(slot, scheme, &authorities, &keystore))
+		let authority_count = authorities.len();
+		let claimed = tokio::task::spawn_blocking(move || {
+			P::claim_slot(slot, scheme, &authorities, &keystore)
+		})
 			.await
 			.ok()
-			.flatten()
-			.map(|public| (public, slot))
+			.flatten();
+		if claimed.is_none() && matches!(scheme, AuraScheme::Pq(_)) {
+			log::warn!(target: LOG_TARGET, "Could not claim expected PQ Aura slot {slot:?}: scheme={scheme:?}, authorities={authority_count}");
+		}
+		claimed.map(|public| (public, slot))
 	}
 
 	fn pre_digest_data(&self, slot: Slot, _claim: &Self::Claim) -> Vec<sp_runtime::DigestItem> {

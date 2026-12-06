@@ -289,10 +289,7 @@ mod tests {
 
     #[test]
     fn decodes_trusted_checkpoint_authorities() {
-        let authorities = vec![(
-            sp_consensus_grandpa::AuthorityId::from(sp_core::ed25519::Public::from_raw([7; 32])),
-            1,
-        )];
+        let authorities = vec![(sp_consensus_grandpa::AuthorityId::Legacy([7; 32]), 1)];
         let state = GrandpaWarpSyncCheckpoint {
             finalized_block_header: "0x".into(),
             grandpa_authority_set: format!(
@@ -401,10 +398,7 @@ mod tests {
     fn rejects_invalid_authority_lists() {
         assert!(validate_authorities(&AuthorityList::new()).is_err());
 
-        let authorities = vec![(
-            sp_consensus_grandpa::AuthorityId::from(sp_core::ed25519::Public::from_raw([7; 32])),
-            0,
-        )];
+        let authorities = vec![(sp_consensus_grandpa::AuthorityId::Legacy([7; 32]), 0)];
         assert!(validate_authorities(&authorities).is_err());
     }
 }

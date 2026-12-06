@@ -50,7 +50,10 @@ pub trait AuraConsensusPair: Send + Sync + Sized + 'static {
 		keystore: &KeystorePtr,
 	) -> Result<Self::Signature, String>;
 
-	/// Select the seal scheme for an authority at the given activation slot.
+	/// Select the seal scheme for the authority installed by the parent state.
+	///
+	/// The historical activation boundary distinguishes legacy seals from PQ seals;
+	/// it does not delay an already-installed PQ authority set.
 	fn scheme(public: &Self::Public, from_slot: Option<Slot>, slot: Slot) -> AuraScheme;
 
 	/// Verify a seal using the selected scheme and expected authority.
@@ -337,11 +340,8 @@ impl AuraConsensusPair for PqAuraPair {
 			.ok_or_else(|| "Aura keystore returned a non-canonical seal length".into())
 	}
 
-	fn scheme(public: &Self::Public, from_slot: Option<Slot>, slot: Slot) -> AuraScheme {
-		match public.scheme() {
-			Some(scheme) if matches!(from_slot, Some(from) if slot >= from) => AuraScheme::Pq(scheme),
-			_ => AuraScheme::Legacy,
-		}
+	fn scheme(public: &Self::Public, _from_slot: Option<Slot>, _slot: Slot) -> AuraScheme {
+		public.scheme().map_or(AuraScheme::Legacy, AuraScheme::Pq)
 	}
 
 	fn verify_scheme(

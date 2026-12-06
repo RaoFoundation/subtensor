@@ -1,4 +1,5 @@
 mod aura_consensus;
+pub(crate) mod aura_data_provider;
 mod babe_consensus;
 mod consensus_mechanism;
 mod hybrid_import_queue;

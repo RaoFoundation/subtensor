@@ -26,6 +26,19 @@ fn localnet_runtime_wasm() -> Result<std::borrow::Cow<'static, [u8]>, String> {
 }
 
 pub fn localnet_config(single_authority: bool) -> Result<ChainSpec, String> {
+    localnet_config_with_consensus(single_authority, false)
+}
+
+/// Loopback-only chain preset with SLH-DSA-SHAKE-128s consensus from genesis.
+/// The fixed seeds are exclusively for disposable local development chains.
+pub fn slh_localnet_config(single_authority: bool) -> Result<ChainSpec, String> {
+    localnet_config_with_consensus(single_authority, true)
+}
+
+fn localnet_config_with_consensus(
+    single_authority: bool,
+    slh_from_genesis: bool,
+) -> Result<ChainSpec, String> {
     let wasm_binary = localnet_runtime_wasm()?;
 
     // Give front-ends necessary data to present to users
@@ -56,16 +69,44 @@ pub fn localnet_config(single_authority: bool) -> Result<ChainSpec, String> {
         // aura | grandpa
         if single_authority {
             // single authority allows you to run the network using a single node
-            vec![authority_keys_from_seed("One")]
+            vec![if slh_from_genesis {
+                pq_authority_keys_from_seed(
+                    "One",
+                    subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+                )
+            } else {
+                authority_keys_from_seed("One")
+            }]
+        } else if slh_from_genesis {
+            vec![
+                pq_authority_keys_from_seed(
+                    "One",
+                    subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+                ),
+                pq_authority_keys_from_seed(
+                    "Two",
+                    subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+                ),
+                pq_authority_keys_from_seed(
+                    "Three",
+                    subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+                ),
+                pq_authority_keys_from_seed(
+                    "Four",
+                    subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+                ),
+            ]
         } else {
             vec![
                 authority_keys_from_seed("One"),
                 authority_keys_from_seed("Two"),
                 authority_keys_from_seed("Three"),
+                authority_keys_from_seed("Four"),
             ]
         },
         // Pre-funded accounts
         true,
+        slh_from_genesis,
     ))
     .with_properties(properties)
     .build())
@@ -74,6 +115,7 @@ pub fn localnet_config(single_authority: bool) -> Result<ChainSpec, String> {
 fn localnet_genesis(
     initial_authorities: Vec<(AuraId, GrandpaId)>,
     _enable_println: bool,
+    slh_from_genesis: bool,
 ) -> serde_json::Value {
     let mut balances = vec![
         (
@@ -112,6 +154,10 @@ fn localnet_genesis(
             get_account_id_from_seed::<sr25519::Public>("Three"),
             2000000000000u128,
         ),
+        (
+            get_account_id_from_seed::<sr25519::Public>("Four"),
+            2000000000000u128,
+        ),
         // ETH
         (
             // Alith - 0xf24FF3a9CF04c71Dbc94D0b566f7A27B94566cac
@@ -140,8 +186,15 @@ fn localnet_genesis(
 
     serde_json::json!({
         "balances": { "balances": balances },
+        "adminUtils": {
+            "pqAuraFromSlot": slh_from_genesis.then_some(0u64),
+            "pqGrandpaFromSetId": slh_from_genesis.then_some(0u64),
+            "authorityAccount": initial_authorities.iter().enumerate().map(|(index, authority)| {
+                (authority.0.clone(), get_account_id_from_seed::<sr25519::Public>(["One", "Two", "Three", "Four"][index]))
+            }).collect::<Vec<_>>()
+        },
         "aura": {
-            "authorities": initial_authorities.iter().map(|x| (x.0.clone())).collect::<Vec<_>>()
+            "authorities": initial_authorities.iter().map(|x| x.0.clone()).collect::<Vec<_>>()
         },
         "grandpa": {
             "authorities": initial_authorities

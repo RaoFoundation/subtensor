@@ -41,6 +41,8 @@ sc-consensus-epochs.workspace = true
 sp-consensus.workspace = true
 sp-consensus-slots.workspace = true
 sp-core.workspace = true
+codec.workspace = true
+sp-application-crypto.workspace = true
 sc-executor.workspace = true
 sc-service.workspace = true
 sc-telemetry.workspace = true
@@ -79,6 +81,7 @@ sp-crypto-ec-utils = { workspace = true, default-features = true, features = [
 	"bls12-381",
 ] }
 sp-keystore.workspace = true
+subtensor-pq-consensus = { workspace = true, features = ["std"] }
 polkadot-sdk = { workspace = true, features = [
 	"cumulus-primitives-proof-size-hostfunction",
 ] }
@@ -147,6 +150,9 @@ tikv-jemallocator = { version = "0.5", optional = true, default-features = false
 # `tikv-jemallocator` (see Cargo.lock), so enabling it adds no second copy of
 # jemalloc - only this small ctl FFI shim.
 tikv-jemalloc-ctl = { version = "0.5", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [build-dependencies]
 substrate-build-script-utils.workspace = true

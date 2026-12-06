@@ -15,6 +15,7 @@ use sc_consensus_slots::SlotProportion;
 use sc_keystore::LocalKeystore;
 use sc_network::config::SyncMode;
 use sc_network_sync::strategy::warp::{WarpSyncConfig, WarpSyncProvider};
+use sc_rpc::SubscriptionTaskExecutor;
 use sc_service::{Configuration, PartialComponents, TaskManager, error::Error as ServiceError};
 use sc_telemetry::{Telemetry, TelemetryHandle, TelemetryWorker, log};
 use sc_transaction_pool::TransactionPoolHandle;
@@ -126,12 +127,16 @@ pub fn new_partial(
         .transpose()?;
 
     let executor = sc_service::new_wasm_executor::<HostFunctions>(&config.executor);
+
     let (client, backend, keystore_container, task_manager) =
         sc_service::new_full_parts::<Block, RuntimeApi, RuntimeExecutor>(
             config,
             telemetry.as_ref().map(|(_, telemetry)| telemetry.handle()),
             executor,
         )?;
+    let _pq_keystore = Arc::new(crate::pq_keystore::PqKeystore::new(
+        keystore_container.local_keystore(),
+    ));
 
     // Prepare keystore for authoring Babe blocks.
     copy_keys(
@@ -320,6 +325,10 @@ where
         transaction_pool,
         other: (mut telemetry, block_import, grandpa_link, frontier_backend, storage_override),
     } = new_partial(&config, &eth_config, build_import_queue)?;
+    let pq_keystore = Arc::new(crate::pq_keystore::PqKeystore::new(
+        keystore_container.local_keystore(),
+    ));
+    let keystore_ptr: sp_keystore::KeystorePtr = pq_keystore.clone();
 
     let FrontierPartialComponents {
         filter_pool,
@@ -398,7 +407,7 @@ where
 
         if public_keys.is_empty() {
             match sp_keystore::Keystore::sr25519_generate_new(
-                &*keystore_container.keystore(),
+                &*keystore_ptr.clone(),
                 pallet_drand::KEY_TYPE,
                 None,
             ) {
@@ -419,7 +428,7 @@ where
             sc_offchain::OffchainWorkers::new(sc_offchain::OffchainWorkerOptions {
                 runtime_api_provider: client.clone(),
                 is_validator: config.role.is_authority(),
-                keystore: Some(keystore_container.keystore()),
+                keystore: Some(keystore_ptr.clone()),
                 offchain_db: backend.offchain_storage(),
                 transaction_pool: Some(OffchainTransactionPoolFactory::new(
                     transaction_pool.clone(),
@@ -460,6 +469,15 @@ where
     // for ethereum-compatibility rpc.
     config.rpc.id_provider = Some(Box::new(fc_rpc::EthereumSubIdProvider));
 
+    let grandpa_justification_stream = grandpa_link.justification_stream();
+    let grandpa_authority_set = grandpa_link.shared_authority_set().clone();
+    let grandpa_voter_state = sc_consensus_grandpa::SharedVoterState::empty();
+    let finality_proof_provider =
+        sc_consensus_grandpa::FinalityProofProvider::<_, Block>::new_for_service(
+            backend.clone(),
+            Some(grandpa_authority_set.clone()),
+        );
+
     let rpc_builder = {
         let client = client.clone();
         let pool = transaction_pool.clone();
@@ -467,6 +485,10 @@ where
         let sync_service = sync_service.clone();
 
         let is_authority = role.is_authority();
+        let grandpa_justification_stream = grandpa_justification_stream.clone();
+        let grandpa_authority_set = grandpa_authority_set.clone();
+        let grandpa_voter_state = grandpa_voter_state.clone();
+        let finality_proof_provider = finality_proof_provider.clone();
         let enable_dev_signer = eth_config.enable_dev_signer;
         let max_past_logs = eth_config.max_past_logs;
         let execute_gas_limit_multiplier = eth_config.execute_gas_limit_multiplier;
@@ -490,9 +512,10 @@ where
             async move { CM::pending_create_inherent_data_providers(slot_duration, keystore) }
         };
 
+        let pq_keystore = pq_keystore.clone();
         let mut rpc_methods = consensus_mechanism.rpc_methods(
             client.clone(),
-            keystore_container.keystore(),
+            keystore_ptr.clone(),
             select_chain.clone(),
         )?;
         if enable_warp_sync_checkpoint_rpc {
@@ -502,50 +525,71 @@ where
                 grandpa_link.shared_authority_set().clone(),
             )?);
         }
-        Box::new(move |subscription_task_executor| {
-            let eth_deps = crate::rpc::EthDeps {
-                client: client.clone(),
-                pool: pool.clone(),
-                graph: pool.clone(),
-                converter: Some(TransactionConverter::<Block>::default()),
-                is_authority,
-                enable_dev_signer,
-                network: network.clone(),
-                sync: sync_service.clone(),
-                frontier_backend: match &*frontier_backend {
-                    fc_db::Backend::KeyValue(b) => b.clone(),
-                    fc_db::Backend::Sql(b) => b.clone(),
-                },
-                storage_override: storage_override.clone(),
-                block_data_cache: block_data_cache.clone(),
-                filter_pool: filter_pool.clone(),
-                max_past_logs,
-                fee_history_cache: fee_history_cache.clone(),
-                fee_history_cache_limit,
-                execute_gas_limit_multiplier,
-                forced_parent_hashes: None,
-                pending_create_inherent_data_providers: pending_create_inherent_data_providers
-                    .clone(),
-            };
-            let deps = crate::rpc::FullDeps {
-                client: client.clone(),
-                pool: pool.clone(),
-                command_sink: if sealing.is_some() {
-                    Some(command_sink.clone())
-                } else {
-                    None
-                },
-                eth: eth_deps,
-            };
-            crate::rpc::create_full(
-                deps,
-                subscription_task_executor,
-                pubsub_notification_sinks.clone(),
-                CM::frontier_consensus_data_provider(client.clone())?,
-                rpc_methods.as_slice(),
-            )
-            .map_err(Into::into)
-        })
+        Box::new(
+            move |subscription_task_executor: SubscriptionTaskExecutor| {
+                let eth_deps = crate::rpc::EthDeps {
+                    client: client.clone(),
+                    pool: pool.clone(),
+                    graph: pool.clone(),
+                    converter: Some(TransactionConverter::<Block>::default()),
+                    is_authority,
+                    enable_dev_signer,
+                    network: network.clone(),
+                    sync: sync_service.clone(),
+                    frontier_backend: match &*frontier_backend {
+                        fc_db::Backend::KeyValue(b) => b.clone(),
+                        fc_db::Backend::Sql(b) => b.clone(),
+                    },
+                    storage_override: storage_override.clone(),
+                    block_data_cache: block_data_cache.clone(),
+                    filter_pool: filter_pool.clone(),
+                    max_past_logs,
+                    fee_history_cache: fee_history_cache.clone(),
+                    fee_history_cache_limit,
+                    execute_gas_limit_multiplier,
+                    forced_parent_hashes: None,
+                    pending_create_inherent_data_providers: pending_create_inherent_data_providers
+                        .clone(),
+                };
+                let mut rpc_methods = rpc_methods.clone();
+                use crate::pq_author_rpc::PqAuthorApiServer as _;
+                use sc_consensus_grandpa_rpc::{Grandpa, GrandpaApiServer as _};
+                rpc_methods.push(
+                    Grandpa::new(
+                        subscription_task_executor.clone(),
+                        grandpa_authority_set.clone(),
+                        grandpa_voter_state.clone(),
+                        grandpa_justification_stream.clone(),
+                        finality_proof_provider.clone(),
+                    )
+                    .into_rpc()
+                    .into(),
+                );
+                rpc_methods.push(
+                    crate::pq_author_rpc::PqAuthor::new(pq_keystore.clone())
+                        .into_rpc()
+                        .into(),
+                );
+                let deps = crate::rpc::FullDeps {
+                    client: client.clone(),
+                    pool: pool.clone(),
+                    command_sink: if sealing.is_some() {
+                        Some(command_sink.clone())
+                    } else {
+                        None
+                    },
+                    eth: eth_deps,
+                };
+                crate::rpc::create_full(
+                    deps,
+                    subscription_task_executor,
+                    pubsub_notification_sinks.clone(),
+                    CM::frontier_consensus_data_provider(client.clone())?,
+                    rpc_methods.clone(),
+                )
+                .map_err(Into::into)
+            },
+        )
     };
 
     let _rpc_handlers = sc_service::spawn_tasks(sc_service::SpawnTasksParams {
@@ -553,7 +597,7 @@ where
         client: client.clone(),
         backend: backend.clone(),
         task_manager: &mut task_manager,
-        keystore: keystore_container.keystore(),
+        keystore: keystore_ptr.clone(),
         transaction_pool: transaction_pool.clone(),
         rpc_builder,
         network: network.clone(),
@@ -639,7 +683,7 @@ where
                 create_inherent_data_providers,
                 force_authoring,
                 backoff_authoring_blocks,
-                keystore: keystore_container.keystore(),
+                keystore: keystore_ptr.clone(),
                 block_proposal_slot_portion: SlotProportion::new(2f32 / 3f32),
                 max_block_proposal_slot_portion: None,
                 telemetry: telemetry.as_ref().map(|x| x.handle()),
@@ -651,7 +695,7 @@ where
         // if the node isn't actively participating in consensus then it doesn't
         // need a keystore, regardless of which protocol we use below.
         let keystore = if role.is_authority() {
-            Some(keystore_container.keystore())
+            Some(keystore_ptr.clone())
         } else {
             None
         };
@@ -683,7 +727,7 @@ where
                 notification_service: grandpa_notification_service,
                 voting_rule: sc_consensus_grandpa::VotingRulesBuilder::default().build(),
                 prometheus_registry,
-                shared_voter_state: sc_consensus_grandpa::SharedVoterState::empty(),
+                shared_voter_state: grandpa_voter_state.clone(),
                 telemetry: telemetry.as_ref().map(|x| x.handle()),
                 offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(transaction_pool),
             })?;
@@ -849,7 +893,7 @@ fn run_manual_seal_authorship(
     };
 
     let aura_data_provider =
-        sc_consensus_manual_seal::consensus::aura::AuraConsensusDataProvider::new(client.clone());
+        crate::consensus::aura_data_provider::AuraDataProvider::new(client.clone());
 
     let seal_stream: SealStream = match sealing {
         Sealing::Manual => Box::pin(commands_stream),
