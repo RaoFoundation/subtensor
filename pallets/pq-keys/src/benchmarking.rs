@@ -27,7 +27,7 @@ use sp_std::vec::Vec;
         <<T as frame_system::Config>::RuntimeCall as sp_runtime::traits::Dispatchable>::RuntimeOrigin:
             sp_runtime::traits::AsSystemOriginSigner<T::AccountId>,
 )]
-#[cfg(feature = "risc0-verifier")]
+#[cfg(all(feature = "risc0-verifier", feature = "std"))]
 mod benchmarks {
     use super::*;
 
@@ -551,7 +551,7 @@ mod benchmarks {
         Ok(())
     }
 
-    #[cfg(feature = "risc0-verifier")]
+    #[cfg(all(feature = "risc0-verifier", feature = "std"))]
     impl_benchmark_test_suite!(
         Pallet,
         crate::benchmark_mock::new_test_ext(),
@@ -561,7 +561,19 @@ mod benchmarks {
     impl_benchmark_test_suite!(Pallet, crate::mock::new_test_ext(), crate::mock::Test);
 }
 
-#[cfg(not(feature = "risc0-verifier"))]
+#[cfg(any(not(feature = "risc0-verifier"), not(feature = "std")))]
+#[benchmarks(
+    where
+        T::Hash: From<sp_core::H256>,
+        T: Send + Sync + TypeInfo,
+        <T as frame_system::Config>::RuntimeCall: codec::Decode
+            + sp_runtime::traits::Dispatchable<
+                Info = DispatchInfo,
+                PostInfo = frame_support::dispatch::PostDispatchInfo,
+            > + frame_support::traits::IsSubType<crate::Call<T>>,
+        <<T as frame_system::Config>::RuntimeCall as sp_runtime::traits::Dispatchable>::RuntimeOrigin:
+            sp_runtime::traits::AsSystemOriginSigner<T::AccountId>,
+)]
 mod benchmarks {
     use super::*;
 
@@ -572,46 +584,6 @@ mod benchmarks {
         #[extrinsic_call]
         _(RawOrigin::Signed(account.clone()), commitment);
         assert!(PqCommitmentOf::<T>::contains_key(account));
-        Ok(())
-    }
-
-    #[benchmark]
-    fn bind_h160_with_commitment() -> Result<(), BenchmarkError> {
-        use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
-        use sp_core::{ecdsa, Pair, H160};
-        let pair = ecdsa::Pair::from_seed(&[7; 32]);
-        let public_key = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0)
-            .map_err(|_| BenchmarkError::Stop("secp256k1 public key"))?;
-        let uncompressed = public_key.to_encoded_point(false);
-        let hash = sp_io::hashing::keccak_256(
-            uncompressed
-                .as_bytes()
-                .get(1..)
-                .ok_or(BenchmarkError::Stop("uncompressed public key"))?,
-        );
-        let address = H160::from_slice(
-            hash.get(12..)
-                .ok_or(BenchmarkError::Stop("public key hash"))?,
-        );
-        let commitment = key_commitment(KeyAlg::MlDsa65, &ml_dsa_65_public_from_seed(&[8; 32]));
-        let genesis: [u8; 32] = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero())
-            .as_ref()
-            .try_into()
-            .map_err(|_| BenchmarkError::Stop("32-byte genesis"))?;
-        let message = Pallet::<T>::commitment_bind_message(&genesis, &address, commitment);
-        let signature = pair.sign_prehashed(&sp_io::hashing::keccak_256(&message));
-        let call = Call::<T>::bind_h160_with_commitment {
-            address,
-            commitment,
-            eth_signature: signature.0,
-        };
-        #[block]
-        {
-            Pallet::<T>::pre_dispatch(&call).expect("bind pre-dispatch");
-            call.dispatch_bypass_filter(RawOrigin::None.into())
-                .expect("bind dispatch");
-        }
-        assert!(PqCommitmentOfH160::<T>::contains_key(address));
         Ok(())
     }
 
