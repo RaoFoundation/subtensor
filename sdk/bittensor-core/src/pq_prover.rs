@@ -5,7 +5,7 @@ use pq_seed_statement::{
     key_commitment_hash, EvmPublicInputs, PublicInputs, CLASSICAL_EVM_SECP256K1_BIP32,
     CLASSICAL_LEDGER_ED25519_BIP32, CLASSICAL_SR25519, KEY_ALG_ML_DSA_65, KEY_ALG_P384_ROLLING,
 };
-use risc0_zkvm::{get_prover_server, ExecutorEnv, ProverOpts};
+use risc0_zkvm::{get_prover_server, ExecutorEnv, InnerReceipt, ProverOpts, Receipt};
 use sp_core::Pair;
 
 use crate::error::CoreError;
@@ -21,6 +21,23 @@ pub fn migration_guest() -> Result<Vec<u8>, CoreError> {
     crate::pq_guest::migration_program_binary().map_err(prover_err)
 }
 
+fn require_production_proving() -> Result<(), CoreError> {
+    match std::env::var_os("RISC0_DEV_MODE") {
+        None => Ok(()),
+        Some(value) if value.is_empty() || value == "0" => Ok(()),
+        Some(_) => Err(prover_err("RISC0_DEV_MODE must be unset, empty, or 0")),
+    }
+}
+
+fn succinct_receipt_bytes(receipt: Receipt) -> Result<Vec<u8>, CoreError> {
+    if !matches!(receipt.inner, InnerReceipt::Succinct(_)) {
+        return Err(prover_err(
+            "local proving did not return a succinct receipt",
+        ));
+    }
+    borsh::to_vec(&receipt).map_err(prover_err)
+}
+
 /// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
 /// The mini-secret statement binds the classical key and the domain-separated,
 /// algorithm-tagged commitment of the caller's public key. The proof does not
@@ -32,6 +49,7 @@ pub fn migrate_proof(
     pq_public: &[u8],
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
+    require_production_proving()?;
     if (alg == KEY_ALG_ML_DSA_65 && pq_public.len() != 1952)
         || (alg == KEY_ALG_P384_ROLLING && pq_public.len() != 49)
         || alg > KEY_ALG_ML_DSA_65
@@ -67,7 +85,7 @@ pub fn migrate_proof(
         .map_err(prover_err)?;
     let image_id = risc0_binfmt::compute_image_id(&elf).map_err(prover_err)?;
     receipt.verify(image_id).map_err(prover_err)?;
-    borsh::to_vec(&receipt).map_err(prover_err)
+    succinct_receipt_bytes(receipt)
 }
 
 pub use crate::pq_guest::{RISC0_EVM_SEED_IMAGE_ID_HEX, RISC0_LEDGER_SEED_IMAGE_ID_HEX};
@@ -82,6 +100,7 @@ fn encode_path(path: &[u32]) -> Result<Vec<u8>, CoreError> {
 }
 
 fn prove_seed(elf: &[u8], env: ExecutorEnv<'static>) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
+    require_production_proving()?;
     let prover = get_prover_server(&ProverOpts::composite()).map_err(prover_err)?;
     let info = prover.prove(env, elf).map_err(prover_err)?;
     let receipt = prover
@@ -90,7 +109,7 @@ fn prove_seed(elf: &[u8], env: ExecutorEnv<'static>) -> Result<(Vec<u8>, Vec<u8>
     let image_id = risc0_binfmt::compute_image_id(elf).map_err(prover_err)?;
     receipt.verify(image_id).map_err(prover_err)?;
     let journal = receipt.journal.bytes.clone();
-    Ok((borsh::to_vec(&receipt).map_err(prover_err)?, journal))
+    Ok((succinct_receipt_bytes(receipt)?, journal))
 }
 
 pub fn prove_ledger_migration(
@@ -101,6 +120,7 @@ pub fn prove_ledger_migration(
     pq_public: &[u8],
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
+    require_production_proving()?;
     let derived = crate::keys::derive_ledger_address(seed, path);
     if derived != address {
         return Err(prover_err("derived Ledger address does not match target"));
@@ -143,6 +163,7 @@ pub fn prove_evm_migration(
     pq_public: &[u8],
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
+    require_production_proving()?;
     let derived = crate::keys::derive_evm_address(seed, path);
     if derived != address {
         return Err(prover_err("derived EVM address does not match target"));
@@ -183,8 +204,49 @@ mod tests {
     use super::*;
     use crate::keys::PqMigrationKeypair;
     use borsh::BorshDeserialize;
-    use risc0_zkvm::Receipt;
+    use risc0_zkvm::{FakeReceipt, Receipt};
     use std::fs;
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENVIRONMENT: Mutex<()> = Mutex::new(());
+
+    fn production_environment() -> MutexGuard<'static, ()> {
+        ENVIRONMENT
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    // PROTECTED_REGRESSION: development-mode proving is not accepted by migration APIs; changes require explicit human approval.
+    #[test]
+    fn dev_mode_is_rejected_before_any_proving() {
+        let _guard = production_environment();
+        unsafe { std::env::set_var("RISC0_DEV_MODE", "1") };
+        let error = migrate_proof(&[1; 32], KEY_ALG_ML_DSA_65, &[2; 1952], [3; 32]).unwrap_err();
+        assert!(error.to_string().contains("RISC0_DEV_MODE"));
+        unsafe { std::env::set_var("RISC0_DEV_MODE", "true") };
+        assert!(migrate_proof(&[1; 32], KEY_ALG_ML_DSA_65, &[2; 1952], [3; 32]).is_err());
+        for allowed in [Some("0"), Some(""), None] {
+            match allowed {
+                Some(value) => unsafe { std::env::set_var("RISC0_DEV_MODE", value) },
+                None => unsafe { std::env::remove_var("RISC0_DEV_MODE") },
+            }
+            assert!(require_production_proving().is_ok());
+        }
+    }
+
+    // PROTECTED_REGRESSION: only succinct receipts may cross the host-to-runtime interface; changes require explicit human approval.
+    #[test]
+    fn non_succinct_receipt_is_not_serialized() {
+        let _guard = production_environment();
+        let receipt = Receipt::new(
+            InnerReceipt::Fake(FakeReceipt::new(risc0_zkvm::ReceiptClaim::ok(
+                RISC0_MIGRATION_IMAGE_ID,
+                risc0_zkvm::MaybePruned::Value(vec![]),
+            ))),
+            vec![],
+        );
+        assert!(succinct_receipt_bytes(receipt).is_err());
+    }
 
     /// Local CPU proving takes roughly two minutes on the original benchmark
     /// host. Run explicitly with `--ignored`; no remote prover is configured.
