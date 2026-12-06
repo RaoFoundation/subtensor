@@ -7,7 +7,6 @@ use fips205::slh_dsa_sha2_128f;
 use fips205::traits::{KeyGen, Signer, Verifier};
 use rand_chacha::rand_core::SeedableRng;
 
-
 // HashSLH-DSA takes the digest, not the message. For a `pre_hash` OID the digest must have that
 // function's output length, so a message passed in its place is an error rather than a signature
 // no other implementation verifies. Other OIDs must be DER-encoded, which fixes where the OID ends

@@ -2,7 +2,6 @@ use crate::hashers::Hashers;
 use crate::types::{Adrs, HtSig, WotsSig, XmssSig};
 use crate::xmss;
 
-
 /// Algorithm 12: `ht_sign(M, SK.seed, PK.seed, idx_tree, idx_leaf)` on page 27.
 /// Generates a hypertree signature.
 ///
@@ -92,7 +91,6 @@ pub(crate) fn ht_sign<
     // 17: return SIGHT
     Ok(sig_ht)
 }
-
 
 /// Algorithm 13: `ht_verify(M, SIG_HT, PK.seed, idx_tree, idx_leaf, PK.root)` on page 28.
 /// Verifies a hypertree signature.

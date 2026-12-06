@@ -1,6 +1,5 @@
 use crate::types::{Adrs, Auth, ForsSig, HtSig, SlhDsaSig, WotsSig, XmssSig};
 
-
 /// # Macro ensure!()
 /// If the condition is not met, return an error Result. Borrowed from the `anyhow` crate.
 macro_rules! ensure {
@@ -12,7 +11,6 @@ macro_rules! ensure {
 }
 
 pub(crate) use ensure; // make available throughout crate
-
 
 /// Algorithm 2: `toInt(X, n)` on page 15.
 /// Converts a byte string to an integer.
@@ -38,7 +36,6 @@ pub(crate) fn to_int(x: &[u8], n: u32) -> u64 {
     // 5: return total
     total
 }
-
 
 /// Algorithm 3: `toByte(x, n)` on page 15.
 /// Converts an integer to a byte string.
@@ -68,7 +65,6 @@ pub(crate) fn to_byte(x: u32, n: u32) -> [u8; (crate::LEN2 * crate::LGW).div_cei
     // 6: return S
     s
 }
-
 
 /// Algorithm 4: `base_2^b(X, b, out_len)` on page 16.
 /// Computes the base 2^b representation of X.
@@ -118,7 +114,6 @@ pub(crate) fn base_2b(x: &[u8], b: u32, out_len: u32, baseb: &mut [u32]) {
 
     // 13: return baseb  (mutable parameter)
 }
-
 
 impl<
         const A: usize,
@@ -208,15 +203,22 @@ impl<
     }
 }
 
-
 impl Adrs {
-    pub(crate) fn set_layer_address(&mut self, la: u32) { self.f0 = la.to_be_bytes() }
+    pub(crate) fn set_layer_address(&mut self, la: u32) {
+        self.f0 = la.to_be_bytes()
+    }
 
-    pub(crate) fn get_key_pair_address(&self) -> u32 { u32::from_be_bytes(self.f5) }
+    pub(crate) fn get_key_pair_address(&self) -> u32 {
+        u32::from_be_bytes(self.f5)
+    }
 
-    pub(crate) fn set_key_pair_address(&mut self, kp_addr: u32) { self.f5 = kp_addr.to_be_bytes(); }
+    pub(crate) fn set_key_pair_address(&mut self, kp_addr: u32) {
+        self.f5 = kp_addr.to_be_bytes();
+    }
 
-    pub(crate) fn set_chain_address(&mut self, i: u32) { self.f6 = i.to_be_bytes(); }
+    pub(crate) fn set_chain_address(&mut self, i: u32) {
+        self.f6 = i.to_be_bytes();
+    }
 
     pub(crate) fn set_type_and_clear(&mut self, type_t: u32) {
         self.f4 = type_t.to_be_bytes();
@@ -231,13 +233,21 @@ impl Adrs {
         self.f3.copy_from_slice(&bytes[4..]); // = (t as u32).to_be_bytes();
     }
 
-    pub(crate) fn set_hash_address(&mut self, addr: u32) { self.f7 = addr.to_be_bytes() }
+    pub(crate) fn set_hash_address(&mut self, addr: u32) {
+        self.f7 = addr.to_be_bytes()
+    }
 
-    pub(crate) fn set_tree_height(&mut self, z: u32) { self.f6 = z.to_be_bytes() }
+    pub(crate) fn set_tree_height(&mut self, z: u32) {
+        self.f6 = z.to_be_bytes()
+    }
 
-    pub(crate) fn get_tree_index(&self) -> u32 { u32::from_be_bytes(self.f7) }
+    pub(crate) fn get_tree_index(&self) -> u32 {
+        u32::from_be_bytes(self.f7)
+    }
 
-    pub(crate) fn set_tree_index(&mut self, i: u32) { self.f7 = i.to_be_bytes() }
+    pub(crate) fn set_tree_index(&mut self, i: u32) {
+        self.f7 = i.to_be_bytes()
+    }
 
     #[cfg(any(
         feature = "slh-dsa-shake-128f",

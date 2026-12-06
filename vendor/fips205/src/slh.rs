@@ -5,7 +5,6 @@ use crate::{fors, helpers, hypertree, xmss};
 use rand_core::CryptoRngCore;
 use zeroize::Zeroizing;
 
-
 /// Algorithm 21: `slh_keygen()` on page 37.
 /// Generates an SLH-DSA key pair.
 ///
@@ -46,7 +45,6 @@ pub(crate) fn slh_keygen_with_rng<
     ))
 }
 
-
 /// Algorithm 18: `slh_keygen_internal(SK.seed, SK.prf, PK.seed)` on page 34.
 /// Generates an SLH-DSA key pair. Note: this function **is not** exported.
 ///
@@ -85,7 +83,6 @@ pub(crate) fn slh_keygen_internal<
     };
     (sk, pk)
 }
-
 
 /// Algorithm 22: `slh_sign(M, ctx, SK)` on page 39.
 /// Generates a pure SLH-DSA signature. Note that the collection of M' elements is done in the
@@ -136,7 +133,6 @@ pub(crate) fn slh_sign_with_rng<
     // 9: SIG ← slh_sign_internal(𝑀′, SK, 𝑎𝑑𝑑𝑟𝑛𝑑)    ▷ omit 𝑎𝑑𝑑𝑟𝑛𝑑 for the deterministic variant
     slh_sign_internal::<A, D, H, HP, K, LEN, M, N>(hashers, mp, sk, &opt_rand)
 }
-
 
 /// Algorithm 19: `slh_sign_internal(M, SK, addrnd)` on page 35.
 /// Generate an SLH-DSA signature.
@@ -234,7 +230,6 @@ pub(crate) fn slh_sign_internal<
     Ok(sig)
 }
 
-
 /// Algorithm 24: `slh_verify(M, SIG, ctx, PK)` on page 41.
 /// Verifies a pure SLH-DSA signature. Note that the collection of M' elements is done in the
 /// calling function, and this collection proceeds down into the hasher (to help avoid memory
@@ -262,7 +257,6 @@ pub(crate) fn slh_verify<
     // The ctx length is checked in both calling functions (where it is a bit more
     // visible and immediate): `verify()` and `hash_verify()`
 
-
     // 4: 𝑀 ′ ← toByte(0, 1) ∥ toByte(|𝑐𝑡𝑥|, 1) ∥ 𝑐𝑡𝑥 ∥ 𝑀
     // The collection of M' elements is done in the calling function, and this collection proceeds
     // down into the hasher as `mp` (to help avoid memory allocation, buffer copies, etc).
@@ -270,7 +264,6 @@ pub(crate) fn slh_verify<
     // 5: return slh_verify_internal(𝑀′, SIG, PK)
     slh_verify_internal::<A, D, H, HP, K, LEN, M, N>(hashers, mp, sig, pk)
 }
-
 
 /// Algorithm 20: `slh_verify_internal(M, SIG, PK)` on page 36.
 /// Verifies an SLH-DSA signature.

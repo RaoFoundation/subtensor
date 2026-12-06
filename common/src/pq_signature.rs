@@ -1,7 +1,7 @@
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sp_core::H256;
-use sp_runtime::{traits::Verify, AccountId32, MultiSignature, MultiSigner};
+use sp_runtime::{AccountId32, MultiSignature, MultiSigner, traits::Verify};
 
 /// New PQ variant index 3. Legacy variants retain MultiSignature's indices 0, 1 and 2.
 #[derive(

@@ -1,5 +1,5 @@
 //! Ownership must preserve a protected hotkey's signature scheme.
-use crate::{hashed_auth::compatible_authority, AccountId, Runtime};
+use crate::{AccountId, Runtime, hashed_auth::compatible_authority};
 use frame_support::weights::Weight;
 
 pub struct HashedHotkeyOwnerPolicy;

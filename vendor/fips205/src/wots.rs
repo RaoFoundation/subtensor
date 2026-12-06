@@ -2,7 +2,6 @@ use crate::hashers::Hashers;
 use crate::helpers::{base_2b, to_byte};
 use crate::types::{Adrs, WotsPk, WotsSig, WOTS_PK, WOTS_PRF};
 
-
 /// Algorithm 5: `chain(X, i, s, PK.seed, ADRS)` on page 18.
 /// Chaining function used in WOTS+. The chain function takes as input an n-byte string `X` and integers `s` and `i`
 /// and returns the result of iterating the hash function `F` on the input `s` times, starting from an index of `i`.
@@ -41,7 +40,6 @@ pub(crate) fn chain<const K: usize, const LEN: usize, const M: usize, const N: u
     // 6: return tmp
     tmp
 }
-
 
 /// Algorithm 6: `wots_pkGen(SK.seed, PK.seed, ADRS)` on page 18.
 /// Generates a WOTS+ public key. The `wots_pkGen` function generates WOTS+ public keys. It takes as input `SK.seed`
@@ -101,7 +99,6 @@ pub(crate) fn wots_pkgen<const K: usize, const LEN: usize, const M: usize, const
     // 14: return pk
     WotsPk(pk)
 }
-
 
 /// Algorithm 7: `wots_sign(M, SK.seed, PK.seed, ADRS)` on page 20.
 /// Generates a WOTS+ signature on an n-byte message.
@@ -173,7 +170,6 @@ pub(crate) fn wots_sign<const K: usize, const LEN: usize, const M: usize, const 
     // 17: return sig
     sig
 }
-
 
 /// Algorithm 8: `wots_pkFromSig(sig, M, PK.seed, ADRS)` on page 21.
 /// Computes a WOTS+ public key from a message and its signature.

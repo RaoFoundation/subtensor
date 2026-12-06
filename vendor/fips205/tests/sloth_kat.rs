@@ -21,7 +21,9 @@ use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-fn smoke() -> bool { std::env::var_os("FIPS205_NIST_SMOKE").is_some_and(|v| v == "1") }
+fn smoke() -> bool {
+    std::env::var_os("FIPS205_NIST_SMOKE").is_some_and(|v| v == "1")
+}
 
 // NIST's AES-256 CTR DRBG from the PQC KAT generator (rng.c), without personalization
 struct Drbg {
@@ -75,11 +77,17 @@ impl Drbg {
 struct FixedRng(Vec<u8>);
 
 impl RngCore for FixedRng {
-    fn next_u32(&mut self) -> u32 { unimplemented!() }
+    fn next_u32(&mut self) -> u32 {
+        unimplemented!()
+    }
 
-    fn next_u64(&mut self) -> u64 { unimplemented!() }
+    fn next_u64(&mut self) -> u64 {
+        unimplemented!()
+    }
 
-    fn fill_bytes(&mut self, out: &mut [u8]) { out.copy_from_slice(&self.0) }
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        out.copy_from_slice(&self.0)
+    }
 
     fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), rand_core::Error> {
         self.fill_bytes(out);

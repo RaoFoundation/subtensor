@@ -27,7 +27,7 @@ fn check_authorization_list_size(len: usize) -> Result<(), RunnerError<Error>> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use sp_core::{ecdsa, Pair};
+    use sp_core::{Pair, ecdsa};
 
     fn authorization() -> ethereum::AuthorizationListItem {
         let mut item = ethereum::AuthorizationListItem {

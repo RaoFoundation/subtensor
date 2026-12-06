@@ -1,6 +1,5 @@
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-
 /// DER-encoded OIDs for pre-hash functions used with HashSLH-DSA.
 /// See RFC 6234 (for SHA2), RFC 9688 (for SHA3), and RFC 8702 (for SHAKE).
 /// These are all within the OID space prefixed by 2.16.840.1.101.3.4.2, a.k.a.
@@ -79,7 +78,6 @@ pub mod pre_hash {
     }
 }
 
-
 /// Fig 17 on page 34
 #[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct SlhDsaSig<
@@ -95,14 +93,12 @@ pub(crate) struct SlhDsaSig<
     pub(crate) ht_sig: HtSig<D, HP, LEN, N>,
 }
 
-
 /// Fig 16 on page 33
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct SlhPublicKey<const N: usize> {
     pub(crate) pk_seed: [u8; N],
     pub(crate) pk_root: [u8; N],
 }
-
 
 /// Fig 15 on page 33
 #[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
@@ -113,7 +109,6 @@ pub(crate) struct SlhPrivateKey<const N: usize> {
     pub(crate) pk_root: [u8; N],
 }
 
-
 /// Fig 14 on page 29
 #[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct ForsSig<const A: usize, const K: usize, const N: usize> {
@@ -121,18 +116,15 @@ pub(crate) struct ForsSig<const A: usize, const K: usize, const N: usize> {
     pub(crate) auth: [Auth<A, N>; K],
 }
 
-
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct ForsPk<const N: usize> {
     pub(crate) key: [u8; N],
 }
 
-
 #[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct Auth<const A: usize, const N: usize> {
     pub(crate) tree: [[u8; N]; A],
 }
-
 
 /// Fig 13 on page 26
 #[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
@@ -140,17 +132,14 @@ pub(crate) struct HtSig<const D: usize, const HP: usize, const LEN: usize, const
     pub(crate) xmss_sigs: [XmssSig<HP, LEN, N>; D],
 }
 
-
 /// Fig 10 on page 19
 #[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct WotsSig<const LEN: usize, const N: usize> {
     pub(crate) data: [[u8; N]; LEN],
 }
 
-
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct WotsPk<const N: usize>(pub(crate) [u8; N]);
-
 
 /// Fig 11 on page 22
 #[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
@@ -159,13 +148,15 @@ pub(crate) struct XmssSig<const HP: usize, const LEN: usize, const N: usize> {
     pub(crate) auth: [[u8; N]; HP],
 }
 
-
 impl<const HP: usize, const LEN: usize, const N: usize> XmssSig<HP, LEN, N> {
-    pub(crate) fn get_wots_sig(&self) -> &WotsSig<LEN, N> { &self.sig_wots }
+    pub(crate) fn get_wots_sig(&self) -> &WotsSig<LEN, N> {
+        &self.sig_wots
+    }
 
-    pub(crate) fn get_xmss_auth(&self) -> &[[u8; N]; HP] { &self.auth }
+    pub(crate) fn get_xmss_auth(&self) -> &[[u8; N]; HP] {
+        &self.auth
+    }
 }
-
 
 pub(crate) const WOTS_HASH: u32 = 0;
 pub(crate) const WOTS_PK: u32 = 1;
@@ -174,7 +165,6 @@ pub(crate) const FORS_TREE: u32 = 3;
 pub(crate) const FORS_ROOTS: u32 = 4;
 pub(crate) const WOTS_PRF: u32 = 5;
 pub(crate) const FORS_PRF: u32 = 6;
-
 
 /// Straddling the line between struct, enum and union...
 #[derive(Clone, Default, Zeroize, ZeroizeOnDrop)]

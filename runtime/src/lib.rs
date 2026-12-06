@@ -731,8 +731,8 @@ pub struct CommitmentsI;
 fn lease_recovery_rolls_back_real_proxy_storage_on_a_late_failure() {
     use frame_support::{assert_noop, assert_ok};
     use pallet_subtensor::{
-        staking::lock::LockState, subnets::leasing::SubnetLease, Lock, SubnetLeaseShares,
-        SubnetLeases, SubnetUidToLeaseId,
+        Lock, SubnetLeaseShares, SubnetLeases, SubnetUidToLeaseId, staking::lock::LockState,
+        subnets::leasing::SubnetLease,
     };
     use sp_runtime::{BuildStorage, Percent};
     use substrate_fixed::types::U64F64;
@@ -782,18 +782,22 @@ fn lease_recovery_rolls_back_real_proxy_storage_on_a_late_failure() {
             SubtensorModule::do_swap_coldkey(&old, &new),
             pallet_subtensor::Error::<Runtime>::ActiveLockExists
         );
-        assert!(Proxy::find_proxy(
-            &lease_coldkey,
-            &old,
-            Some(ProxyType::SubnetLeaseBeneficiary)
-        )
-        .is_ok());
-        assert!(Proxy::find_proxy(
-            &lease_coldkey,
-            &new,
-            Some(ProxyType::SubnetLeaseBeneficiary)
-        )
-        .is_err());
+        assert!(
+            Proxy::find_proxy(
+                &lease_coldkey,
+                &old,
+                Some(ProxyType::SubnetLeaseBeneficiary)
+            )
+            .is_ok()
+        );
+        assert!(
+            Proxy::find_proxy(
+                &lease_coldkey,
+                &new,
+                Some(ProxyType::SubnetLeaseBeneficiary)
+            )
+            .is_err()
+        );
         assert_eq!(
             SubnetLeaseShares::<Runtime>::get(0, &old),
             U64F64::from_num(1)
@@ -803,18 +807,22 @@ fn lease_recovery_rolls_back_real_proxy_storage_on_a_late_failure() {
 
         Lock::<Runtime>::remove((&new, netuid, &lease_hotkey));
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &new));
-        assert!(Proxy::find_proxy(
-            &lease_coldkey,
-            &old,
-            Some(ProxyType::SubnetLeaseBeneficiary)
-        )
-        .is_err());
-        assert!(Proxy::find_proxy(
-            &lease_coldkey,
-            &new,
-            Some(ProxyType::SubnetLeaseBeneficiary)
-        )
-        .is_ok());
+        assert!(
+            Proxy::find_proxy(
+                &lease_coldkey,
+                &old,
+                Some(ProxyType::SubnetLeaseBeneficiary)
+            )
+            .is_err()
+        );
+        assert!(
+            Proxy::find_proxy(
+                &lease_coldkey,
+                &new,
+                Some(ProxyType::SubnetLeaseBeneficiary)
+            )
+            .is_ok()
+        );
         assert_eq!(SubnetLeases::<Runtime>::get(0).unwrap().beneficiary, new);
     });
 }

@@ -2,7 +2,6 @@ use crate::hashers::Hashers;
 use crate::types::{Adrs, WotsSig, XmssSig, TREE, WOTS_HASH};
 use crate::wots;
 
-
 /// Algorithm 9: `xmss_node(SK.seed, i, z, PK.seed, ADRS)` on page 23.
 /// Computes the root of a Merkle subtree of WOTS+ public keys.
 ///
@@ -68,7 +67,6 @@ pub(crate) fn xmss_node<
     node
 }
 
-
 /// Algorithm 10: `xmss_sign(M, SK.seed, idx, PK.seed, ADRS)` on page 24.
 /// Generates an XMSS signature.
 ///
@@ -121,7 +119,6 @@ pub(crate) fn xmss_sign<
     // 9: return SIG_XMSS
     sig_xmss
 }
-
 
 /// Algorithm 11: `xmss_pkFromSig(idx, SIG_XMSS, M, PK.seed, ADRS)` on page 25.
 /// Computes an XMSS public key from an XMSS signature.

@@ -12,9 +12,13 @@ struct TestRng {
 }
 
 impl RngCore for TestRng {
-    fn next_u32(&mut self) -> u32 { unimplemented!() }
+    fn next_u32(&mut self) -> u32 {
+        unimplemented!()
+    }
 
-    fn next_u64(&mut self) -> u64 { unimplemented!() }
+    fn next_u64(&mut self) -> u64 {
+        unimplemented!()
+    }
 
     fn fill_bytes(&mut self, out: &mut [u8]) {
         let x = self.data.pop().expect("TestRng problem");

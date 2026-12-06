@@ -1,4 +1,4 @@
-use crate::{Weight, NORMAL_DISPATCH_BASE_PRIORITY, OPERATIONAL_DISPATCH_PRIORITY};
+use crate::{NORMAL_DISPATCH_BASE_PRIORITY, OPERATIONAL_DISPATCH_PRIORITY, Weight};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_election_provider_support::private::sp_arithmetic::traits::SaturatedConversion;
 use frame_support::dispatch::{DispatchClass, DispatchInfo, Pays, PostDispatchInfo};
@@ -8,6 +8,7 @@ use pallet_subtensor_proxy as pallet_proxy;
 use pallet_subtensor_utility as pallet_utility;
 use pallet_transaction_payment::OnChargeTransaction;
 use pallet_transaction_payment::{ChargeTransactionPayment, Config, Pre, Val};
+use sp_runtime::DispatchResult;
 use sp_runtime::traits::{
     AsSystemOriginSigner, DispatchInfoOf, DispatchOriginOf, Dispatchable, Implication,
     PostDispatchInfoOf, StaticLookup, TransactionExtension, TransactionExtensionMetadata,
@@ -16,7 +17,6 @@ use sp_runtime::traits::{
 use sp_runtime::transaction_validity::{
     TransactionPriority, TransactionSource, TransactionValidity, TransactionValidityError,
 };
-use sp_runtime::DispatchResult;
 use sp_std::vec::Vec;
 use subtensor_macros::freeze_struct;
 
@@ -99,13 +99,13 @@ where
 }
 
 impl<
-        T: Config
-            + pallet_proxy::Config
-            + pallet_utility::Config
-            + pallet_subtensor::Config
-            + pallet_sudo::Config,
-        const AUTHORIZED: bool,
-    > ChargeTransactionPaymentWrapper<T, AUTHORIZED>
+    T: Config
+        + pallet_proxy::Config
+        + pallet_utility::Config
+        + pallet_subtensor::Config
+        + pallet_sudo::Config,
+    const AUTHORIZED: bool,
+> ChargeTransactionPaymentWrapper<T, AUTHORIZED>
 where
     RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
     T: ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
@@ -231,13 +231,13 @@ where
 }
 
 impl<
-        T: Config
-            + pallet_proxy::Config
-            + pallet_utility::Config
-            + pallet_subtensor::Config
-            + pallet_sudo::Config,
-        const AUTHORIZED: bool,
-    > TransactionExtension<RuntimeCallOf<T>> for ChargeTransactionPaymentWrapper<T, AUTHORIZED>
+    T: Config
+        + pallet_proxy::Config
+        + pallet_utility::Config
+        + pallet_subtensor::Config
+        + pallet_sudo::Config,
+    const AUTHORIZED: bool,
+> TransactionExtension<RuntimeCallOf<T>> for ChargeTransactionPaymentWrapper<T, AUTHORIZED>
 where
     RuntimeCallOf<T>: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
         + IsSubType<pallet_proxy::Call<T>>
@@ -426,8 +426,8 @@ where
 mod tests {
     use super::ChargeTransactionPaymentWrapper;
     use crate::{
-        BuildStorage, Proxy, Runtime, RuntimeCall, RuntimeGenesisConfig, RuntimeOrigin, System,
-        SystemCall, NORMAL_DISPATCH_BASE_PRIORITY, OPERATIONAL_DISPATCH_PRIORITY,
+        BuildStorage, NORMAL_DISPATCH_BASE_PRIORITY, OPERATIONAL_DISPATCH_PRIORITY, Proxy, Runtime,
+        RuntimeCall, RuntimeGenesisConfig, RuntimeOrigin, System, SystemCall,
     };
     use frame_support::{
         assert_ok,
@@ -436,6 +436,7 @@ mod tests {
     use pallet_subtensor_proxy as pallet_proxy;
     use pallet_subtensor_utility as pallet_utility;
     use pallet_transaction_payment::Val;
+    use sp_runtime::Saturating;
     use sp_runtime::traits::{
         AsSystemOriginSigner, DispatchTransaction, Dispatchable, TransactionExtension,
         TxBaseImplication,
@@ -443,7 +444,6 @@ mod tests {
     use sp_runtime::transaction_validity::{
         InvalidTransaction, TransactionSource, TransactionValidityError, ValidTransaction,
     };
-    use sp_runtime::Saturating;
     use subtensor_runtime_common::{AccountId, NetUid, ProxyType, TaoBalance};
 
     const SIGNER: [u8; 32] = [1_u8; 32];

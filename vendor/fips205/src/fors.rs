@@ -3,7 +3,6 @@ use crate::helpers::base_2b;
 use crate::types::{Adrs, Auth, ForsPk, ForsSig, FORS_PRF, FORS_ROOTS};
 use zeroize::Zeroizing;
 
-
 /// Algorithm 14: `fors_skGen(SK.seed, PK.seed, ADRS, idx)` on page 29.
 /// Generates a FORS private-key value.
 ///
@@ -28,7 +27,6 @@ pub(crate) fn fors_sk_gen<const K: usize, const LEN: usize, const M: usize, cons
     // 5: return PRF(PK.seed, SK.seed, skADRS)
     (hashers.prf)(pk_seed, sk_seed, &sk_adrs)
 }
-
 
 /// Algorithm 15: `fors_node(SK.seed, i, z, PK.seed, ADRS)` on page 30.
 /// Computes the root of a Merkle subtree of FORS public values.
@@ -94,7 +92,6 @@ pub(crate) fn fors_node<
     // 13: return node
     Ok(node)
 }
-
 
 /// Algorithm 16: `fors_sign(md, SK.seed, PK.seed, ADRS)` on page 31.
 /// Generates a FORS signature.
@@ -164,7 +161,6 @@ pub(crate) fn fors_sign<
     // 11: return SIG_FORS
     Ok(sig_fors)
 }
-
 
 /// Algorithm 17: `fors_pkFromSig(SIG_FORS, md, PK.seed, ADRS)` on page 32.
 /// Computes a FORS public key from a FORS signature.

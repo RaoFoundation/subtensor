@@ -6,7 +6,6 @@ use fips205::{
     slh_dsa_shake_192s, slh_dsa_shake_256f, slh_dsa_shake_256s,
 };
 
-
 #[allow(clippy::redundant_closure)]
 pub fn criterion_benchmark(c: &mut Criterion) {
     let message = [0u8, 1, 2, 3, 4, 5, 6, 7];

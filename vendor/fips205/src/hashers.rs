@@ -1,7 +1,6 @@
 use crate::types::Adrs;
 use zeroize::Zeroize;
 
-
 /// Overwrites the stack area that a hash call just used. sha2 0.10 cannot zeroize its state and
 /// sha3 0.10 permutes on stack copies, so their frames can still hold secret-derived bytes
 /// (FIPS 205 §3.1). It is called from the same frame as the hash call, so this frame overlays the
@@ -14,7 +13,6 @@ pub(crate) fn scrub_hash_stack() {
     let _ = core::hint::black_box(&area);
 }
 
-
 // Holds hasher function references; constructed by each security parameter set wrapper
 #[allow(clippy::type_complexity)]
 pub(crate) struct Hashers<const K: usize, const LEN: usize, const M: usize, const N: usize> {
@@ -26,7 +24,6 @@ pub(crate) struct Hashers<const K: usize, const LEN: usize, const M: usize, cons
     pub(crate) t_l: fn(&[u8], &Adrs, &[[u8; N]; LEN]) -> [u8; N],
     pub(crate) t_len: fn(&[u8], &Adrs, &[[u8; N]; K]) -> [u8; N],
 }
-
 
 #[cfg(any(
     feature = "slh-dsa-shake-128f",
@@ -41,7 +38,6 @@ pub(crate) mod shake {
     use sha3::digest::{ExtendableOutput, Update, XofReader};
     use sha3::Shake256;
 
-
     fn shake256(input: &[&[u8]], out: &mut [u8]) {
         let mut hasher = Shake256::default();
         for item in input {
@@ -50,7 +46,6 @@ pub(crate) mod shake {
         let mut reader = hasher.finalize_xof();
         reader.read(out);
     }
-
 
     pub(crate) fn h_msg<const M: usize>(
         r: &[u8], pk_seed: &[u8], pk_root: &[u8], m: &[&[u8]],
@@ -62,14 +57,12 @@ pub(crate) mod shake {
         digest
     }
 
-
     #[allow(clippy::similar_names)] // pk_seed and sk_seed
     pub(crate) fn prf<const N: usize>(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> [u8; N] {
         let mut digest = [0u8; N];
         shake256(&[pk_seed, &adrs.to_32_bytes(), sk_seed], &mut digest); // Spec swaps order of last two params 557/997/1005
         digest
     }
-
 
     pub(crate) fn prf_msg<const N: usize>(sk_prf: &[u8], opt_rand: &[u8], m: &[&[u8]]) -> [u8; N] {
         let mut digest = [0u8; N];
@@ -79,20 +72,17 @@ pub(crate) mod shake {
         digest
     }
 
-
     pub(crate) fn f<const N: usize>(pk_seed: &[u8], adrs: &Adrs, m1: &[u8]) -> [u8; N] {
         let mut digest = [0u8; N];
         shake256(&[pk_seed, &adrs.to_32_bytes(), m1], &mut digest);
         digest
     }
 
-
     pub(crate) fn h<const N: usize>(pk_seed: &[u8], adrs: &Adrs, m1: &[u8], m2: &[u8]) -> [u8; N] {
         let mut digest = [0u8; N];
         shake256(&[pk_seed, &adrs.to_32_bytes(), m1, m2], &mut digest);
         digest
     }
-
 
     // Perhaps there is a more elegant way to convert ml into list of bytes
     pub(crate) fn t_l<const X: usize, const Y: usize>(
@@ -111,14 +101,12 @@ pub(crate) mod shake {
     }
 }
 
-
 #[cfg(any(feature = "slh-dsa-sha2-128f", feature = "slh-dsa-sha2-128s"))]
 pub(crate) mod sha2_cat_1 {
     use crate::types::Adrs;
     use core::cmp::min;
     use sha2::{Digest, Sha256};
     use zeroize::Zeroize;
-
 
     fn sha2_256(input: &[&[u8]], out: &mut [u8]) {
         let mut hasher = Sha256::new();
@@ -128,7 +116,6 @@ pub(crate) mod sha2_cat_1 {
         let result = hasher.finalize();
         out.copy_from_slice(&result[0..out.len()]);
     }
-
 
     pub(crate) fn h_msg<const M: usize>(
         r: &[u8], pk_seed: &[u8], pk_root: &[u8], m: &[&[u8]],
@@ -151,7 +138,6 @@ pub(crate) mod sha2_cat_1 {
         result
     }
 
-
     #[allow(clippy::similar_names)] // pk_seed and sk_seed
     pub(crate) fn prf<const N: usize>(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> [u8; N] {
         let mut digest = [0u8; N];
@@ -159,7 +145,6 @@ pub(crate) mod sha2_cat_1 {
         sha2_256(&[pk_seed, &zeros[0..(64 - N)], &adrs.to_22_bytes(), sk_seed], &mut digest); // Spec swaps order of last two params 557/997/1005
         digest
     }
-
 
     fn hmac_sha_256(key: &[u8], a0: &[u8], m: &[&[u8]]) -> [u8; 32] {
         let mut padding = [0x36; 64];
@@ -182,14 +167,12 @@ pub(crate) mod sha2_cat_1 {
         outer_hasher.finalize().into()
     }
 
-
     pub(crate) fn prf_msg<const N: usize>(sk_prf: &[u8], opt_rand: &[u8], m: &[&[u8]]) -> [u8; N] {
         let mut digest = [0u8; N];
         let full_digest = hmac_sha_256(sk_prf, opt_rand, m);
         digest.copy_from_slice(&full_digest[0..N]);
         digest
     }
-
 
     pub(crate) fn f<const N: usize>(pk_seed: &[u8], adrs: &Adrs, m1: &[u8]) -> [u8; N] {
         let mut digest = [0u8; N];
@@ -198,14 +181,12 @@ pub(crate) mod sha2_cat_1 {
         digest
     }
 
-
     pub(crate) fn h<const N: usize>(pk_seed: &[u8], adrs: &Adrs, m1: &[u8], m2: &[u8]) -> [u8; N] {
         let mut digest = [0u8; N];
         let zeros = [0u8; 48];
         sha2_256(&[pk_seed, &zeros[0..(64 - N)], &adrs.to_22_bytes(), m1, m2], &mut digest);
         digest
     }
-
 
     pub(crate) fn t_l<const LEN: usize, const N: usize>(
         pk_seed: &[u8], adrs: &Adrs, ml: &[[u8; N]; LEN],
@@ -225,7 +206,6 @@ pub(crate) mod sha2_cat_1 {
     }
 }
 
-
 #[cfg(any(
     feature = "slh-dsa-sha2-192f",
     feature = "slh-dsa-sha2-192s",
@@ -238,7 +218,6 @@ pub(crate) mod sha2_cat_3_5 {
     use sha2::{Digest, Sha256, Sha512};
     use zeroize::Zeroize;
 
-
     fn sha2_256(input: &[&[u8]], out: &mut [u8]) {
         let mut hasher = Sha256::new();
         for item in input {
@@ -248,7 +227,6 @@ pub(crate) mod sha2_cat_3_5 {
         out.copy_from_slice(&result[0..out.len()]);
     }
 
-
     fn sha2_512(input: &[&[u8]], out: &mut [u8]) {
         let mut hasher = Sha512::new();
         for item in input {
@@ -257,7 +235,6 @@ pub(crate) mod sha2_cat_3_5 {
         let result = hasher.finalize();
         out.copy_from_slice(&result[0..out.len()]);
     }
-
 
     pub(crate) fn h_msg<const M: usize>(
         r: &[u8], pk_seed: &[u8], pk_root: &[u8], m: &[&[u8]],
@@ -280,7 +257,6 @@ pub(crate) mod sha2_cat_3_5 {
         result
     }
 
-
     #[allow(clippy::similar_names)] // pk_seed and sk_seed
     pub(crate) fn prf<const N: usize>(pk_seed: &[u8], sk_seed: &[u8], adrs: &Adrs) -> [u8; N] {
         let mut digest = [0u8; N];
@@ -288,7 +264,6 @@ pub(crate) mod sha2_cat_3_5 {
         sha2_256(&[pk_seed, &zeros[0..(64 - N)], &adrs.to_22_bytes(), sk_seed], &mut digest); // Spec swaps order of last two params 557/997/1005
         digest
     }
-
 
     fn hmac_sha_512(key: &[u8], a0: &[u8], m: &[&[u8]]) -> [u8; 64] {
         let mut padding = [0x36; 128];
@@ -311,14 +286,12 @@ pub(crate) mod sha2_cat_3_5 {
         outer_hasher.finalize().into()
     }
 
-
     pub(crate) fn prf_msg<const N: usize>(sk_prf: &[u8], opt_rand: &[u8], m: &[&[u8]]) -> [u8; N] {
         let mut digest = [0u8; N];
         let full_digest = hmac_sha_512(sk_prf, opt_rand, m);
         digest.copy_from_slice(&full_digest[0..N]);
         digest
     }
-
 
     pub(crate) fn f<const N: usize>(pk_seed: &[u8], adrs: &Adrs, m1: &[u8]) -> [u8; N] {
         let mut digest = [0u8; N];
@@ -327,14 +300,12 @@ pub(crate) mod sha2_cat_3_5 {
         digest
     }
 
-
     pub(crate) fn h<const N: usize>(pk_seed: &[u8], adrs: &Adrs, m1: &[u8], m2: &[u8]) -> [u8; N] {
         let mut digest = [0u8; N];
         let zeros = [0u8; 104];
         sha2_512(&[pk_seed, &zeros[0..(128 - N)], &adrs.to_22_bytes(), m1, m2], &mut digest);
         digest
     }
-
 
     pub(crate) fn t_l<const LEN: usize, const N: usize>(
         pk_seed: &[u8], adrs: &Adrs, ml: &[[u8; N]; LEN],
