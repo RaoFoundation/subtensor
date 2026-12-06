@@ -870,8 +870,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L285",
+          "line": 489,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L489",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1491,8 +1491,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 309,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L309",
+          "line": 513,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L513",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1509,8 +1509,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 307,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L307",
+          "line": 511,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L511",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1869,8 +1869,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 305,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L305",
+          "line": 509,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L509",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         },
         {
@@ -2041,6 +2041,24 @@
           "line": 533,
           "url": "/code/pallets/limit-orders/src/lib.rs#L533",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
+        }
+      ]
+    },
+    "DuplicateSlhAuthority": {
+      "code": "already_exists",
+      "description": "An authority key or economic account is already registered for another authority. Register each distinct economic account with distinct Aura and GRANDPA keys.",
+      "docs_url": "/docs/errors/chain/DuplicateSlhAuthority",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DuplicateSlhAuthority/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 521,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L521",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
     },
@@ -2668,8 +2686,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 311,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L311",
+          "line": 515,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L515",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2825,6 +2843,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/IncompatibleEvmMapping/content.md",
       "pallets": [
         "PqKeys"
+      ]
+    },
+    "IncompleteSlhAuthoritySet": {
+      "code": "invalid_argument",
+      "description": "The proposed consensus set does not contain a registered replacement for every current Aura authority, or its GRANDPA authority is missing. Register the complete current set before activating the transition.",
+      "docs_url": "/docs/errors/chain/IncompleteSlhAuthoritySet",
+      "markdown_url": "/llms.mdx/docs/errors/chain/IncompleteSlhAuthoritySet/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 519,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L519",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
       ]
     },
     "IncorrectCommitRevealVersion": {
@@ -3628,6 +3664,24 @@
         }
       ]
     },
+    "InvalidSlhProofOfPossession": {
+      "code": "invalid_argument",
+      "description": "An authority proof of possession is malformed, uses an unsupported scheme, or does not verify against its authority key. Supply the exact 7,856-byte proof for the matching Aura and GRANDPA authorities; Aura and GRANDPA must use the same scheme.",
+      "docs_url": "/docs/errors/chain/InvalidSlhProofOfPossession",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidSlhProofOfPossession/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 517,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L517",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
     "InvalidSpecName": {
       "code": "invalid_argument",
       "description": "The new runtime's `spec_name` does not match the current runtime, so `set_code` refuses the upgrade. Check the `RuntimeVersion` embedded in the new wasm and ensure the spec name is identical to the chain's current one.",
@@ -3675,8 +3729,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 299,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L299",
+          "line": 503,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L503",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4035,8 +4089,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L283",
+          "line": 487,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L487",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4053,8 +4107,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 297,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L297",
+          "line": 501,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L501",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4071,8 +4125,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 295,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L295",
+          "line": 499,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L499",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4143,8 +4197,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L281",
+          "line": 485,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L485",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4258,8 +4312,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 291,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L291",
+          "line": 495,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L495",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4276,8 +4330,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 293,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L293",
+          "line": 497,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L497",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4393,8 +4447,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 287,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L287",
+          "line": 491,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L491",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4989,8 +5043,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 301,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L301",
+          "line": 505,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L505",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5357,8 +5411,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 303,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L303",
+          "line": 507,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L507",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6065,6 +6119,114 @@
         "Multisig"
       ]
     },
+    "SlhAuraSlotNotInFuture": {
+      "code": "invalid_argument",
+      "description": "The requested Aura activation slot is not strictly after the current slot. Choose a future slot that gives the validators time to observe the transition.",
+      "docs_url": "/docs/errors/chain/SlhAuraSlotNotInFuture",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SlhAuraSlotNotInFuture/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 525,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L525",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "SlhConsensusAlreadyActivated": {
+      "code": "already_exists",
+      "description": "A consensus activation is already pending or has taken effect. Wait for the pending transition, or cancel it before it is signaled if cancellation is still permitted.",
+      "docs_url": "/docs/errors/chain/SlhConsensusAlreadyActivated",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SlhConsensusAlreadyActivated/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 523,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L523",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "SlhConsensusAuthorityChangeForbidden": {
+      "code": "policy_violation",
+      "description": "Legacy authority mutation is forbidden while a post-quantum consensus change is pending or active. Do not mix legacy authority changes with the PQ rotation.",
+      "docs_url": "/docs/errors/chain/SlhConsensusAuthorityChangeForbidden",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SlhConsensusAuthorityChangeForbidden/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 531,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L531",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "SlhConsensusChangeAlreadySignaled": {
+      "code": "already_exists",
+      "description": "The consensus change has already been signaled or enacted and can no longer be cancelled or replaced. Wait for the scheduled transition to complete.",
+      "docs_url": "/docs/errors/chain/SlhConsensusChangeAlreadySignaled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SlhConsensusChangeAlreadySignaled/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 529,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L529",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "SlhGrandpaSetIdOverflow": {
+      "code": "limit_exceeded",
+      "description": "The next GRANDPA authority-set ID cannot be represented. The transition cannot be scheduled with the current set ID.",
+      "docs_url": "/docs/errors/chain/SlhGrandpaSetIdOverflow",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SlhGrandpaSetIdOverflow/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 533,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L533",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "SlhGrandpaSignalNotInFuture": {
+      "code": "invalid_argument",
+      "description": "The requested GRANDPA signal block is not strictly after the current block. Choose a future block for the authority-set change.",
+      "docs_url": "/docs/errors/chain/SlhGrandpaSignalNotInFuture",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SlhGrandpaSignalNotInFuture/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 527,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L527",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
     "SlippageTooHigh": {
       "code": "insufficient_liquidity",
       "description": "A stake, unstake, or move would move the price past the slippage-protection limit (default 5% tolerance), or a gamma mint would credit less than its minimum. Retry, raise `--rate-tolerance`, or, for stake, disable protection with `--no-slippage-protection`; check the current price with `btcli subnets price`.",
@@ -6275,8 +6437,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L279",
+          "line": 483,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L483",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -7266,8 +7428,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 289,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L289",
+          "line": 493,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L493",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
