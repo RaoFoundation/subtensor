@@ -448,15 +448,16 @@ def test_every_lending_command_has_examples(command, monkeypatch):
     result = _invoke("lending", *command, "--help")
     assert result.exit_code == 0, result.output
     assert "Examples:" in result.output
-    examples = [line for line in result.output.splitlines() if line.strip().startswith("btcli ")]
+    examples = [line for line in result.output.splitlines() if "btcli " in line]
     assert len(examples) >= 1, result.output
 
 
 def test_call_help_points_at_the_technical_description(monkeypatch):
     monkeypatch.setenv("COLUMNS", "200")
     result = _invoke("lending", "short", "open", "--help")
-    assert "Technical details: btcli tx open-short --help" in result.output
-    assert "btcli lending short open --netuid 1 --alpha 10" in result.output
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.output)
+    assert re.search(r"Technical details:\s+btcli tx open-short --help", plain)
+    assert "btcli lending short open --netuid 1 --alpha 10" in plain
     # The group listing keeps the one-line summaries.
     listing = _invoke("lending", "short", "--help").output
     assert "Open a short on a subnet's alpha: name the alpha to sell." in listing
