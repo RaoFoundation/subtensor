@@ -106,7 +106,13 @@ fn sdk_p384_extrinsic_applies_through_executive() {
     ext.execute_with(|| {
         let seed = [19; 32];
         let pair = P384RollingKeypair::from_seed(&seed, 0);
-        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(&who, pair.commitment());
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(
+            &who,
+            pallet_pq_keys::KeyCommitment {
+                alg: pallet_pq_keys::KeyAlg::P384Rolling,
+                hash: pair.commitment().into(),
+            },
+        );
         let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![43] });
         let (core, params, payload) = core(&call);
         let signature = pair.sign_next(&seed, &payload).expect("P-384 signature");

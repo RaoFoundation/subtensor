@@ -14,7 +14,7 @@ use pallet_pq_keys::{
     ml_dsa_65_public_from_seed, sign_ml_dsa_65,
 };
 use precompile_utils::solidity::encode_with_selector;
-use sp_core::{H160, H256, Pair, U256, ecdsa};
+use sp_core::{Get, H160, H256, Pair, U256, ecdsa};
 use sp_runtime::{generic::Era, traits::TransactionExtension};
 use subtensor_precompiles::{PrecompileExt, ProxyPrecompile};
 use subtensor_runtime_common::{AccountId, ProxyType, Signature, TaoBalance};

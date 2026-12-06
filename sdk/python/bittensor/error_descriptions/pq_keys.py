@@ -29,4 +29,7 @@ DESCRIPTIONS: dict[str, str] = {
     "RevealAlreadyBound": (
         "The committed ML-DSA key has already been revealed; use the bound-key signature."
     ),
+    "BindingNotAllowed": "The account does not meet the runtime's post-quantum binding policy.",
+    "PqKeyAlreadyBound": "This ML-DSA public key is already bound to another account.",
+    "AccountStateRequired": "A proof migration requires existing on-chain account state.",
 }
