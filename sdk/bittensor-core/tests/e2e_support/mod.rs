@@ -12,12 +12,12 @@ use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bittensor_core::CoreError;
-use bittensor_core::client::{Client, TxOutcome, as_str, as_u128, field};
-use bittensor_core::codec::Value;
+use bittensor_core::client::{as_str, as_u128, field, Client, TxOutcome};
 use bittensor_core::codec::extrinsic::{multisig_account_id, multisig_ss58};
-use bittensor_core::keys::{CRYPTO_SR25519, Keypair, public_key_from_ss58, ss58_from_public};
+use bittensor_core::codec::Value;
+use bittensor_core::keys::{public_key_from_ss58, ss58_from_public, Keypair, CRYPTO_SR25519};
 use bittensor_core::transaction::{Executor, IntentCall, SignerRole, Spend, Wallet};
+use bittensor_core::CoreError;
 use sp_core::hashing::blake2_256;
 
 pub const RAO_PER_TAO: u128 = 1_000_000_000;

@@ -12,11 +12,11 @@ use std::collections::BTreeSet;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bittensor_core::CoreError;
 use bittensor_core::client::{as_str, as_u128, field, value_bytes};
 use bittensor_core::codec::Value;
-use bittensor_core::keys::{CRYPTO_SR25519, Keypair, PqMigrationKeypair};
+use bittensor_core::keys::{Keypair, PqMigrationKeypair, CRYPTO_SR25519};
 use bittensor_core::transaction::{Executor, IntentCall, Policy, SignerRole, Spend, Wallet};
+use bittensor_core::CoreError;
 use codec::Encode;
 use e2e_support::*;
 
@@ -529,6 +529,20 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
         .client
         .account_next_index(&account.ss58_address())
         .expect("migration account nonce");
+    let rejected = ctx
+        .client
+        .submit(&transfer, &account, Some(nonce), None, true)
+        .expect("classical authorization rejection");
+    assert!(
+        !rejected.success,
+        "migrated account accepted EC authorization"
+    );
+    assert_eq!(
+        ctx.client
+            .account_next_index(&account.ss58_address())
+            .expect("unchanged nonce"),
+        nonce
+    );
     let params = bittensor_core::codec::extrinsic::TxParams {
         era: s("00"),
         nonce,
