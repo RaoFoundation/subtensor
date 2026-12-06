@@ -1,7 +1,7 @@
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sp_core::H256;
-use sp_runtime::{AccountId32, MultiSignature, MultiSigner, traits::Verify};
+use sp_runtime::{traits::Verify, AccountId32, MultiSignature, MultiSigner};
 
 /// New PQ variant index 3. Legacy variants retain MultiSignature's indices 0, 1 and 2.
 #[derive(
@@ -25,6 +25,7 @@ pub enum SubtensorSignature {
         sig: [u8; 96],
         next: H256,
     },
+    #[codec(index = 6)]
     PqSlhDsaShake128s {
         signer: AccountId32,
         sig: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<7856>>,

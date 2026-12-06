@@ -359,8 +359,8 @@ pub mod pallet {
         /// Legacy recovery path for custody and derived keys; unavailable after a freeze.
         #[pallet::call_index(1)]
         #[pallet::weight(match scheme {
-            PqScheme::MlDsa65 => T::WeightInfo::bind_with_ec_signature(),
-            PqScheme::SlhDsaShake128s => T::WeightInfo::bind_with_slh_ec_signature(),
+            PqScheme::MlDsa65 => <T as Config>::WeightInfo::bind_with_ec_signature(),
+            PqScheme::SlhDsaShake128s => <T as Config>::WeightInfo::bind_with_slh_ec_signature(),
         })]
         pub fn bind_with_ec_signature(
             origin: OriginFor<T>,

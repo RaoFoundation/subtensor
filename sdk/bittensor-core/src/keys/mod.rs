@@ -32,14 +32,24 @@ pub use p384_rolling::{
     P384RollingSignature, DEFAULT_RECOVERY_SCAN_LIMIT, KEY_ALG_ML_DSA_65, KEY_ALG_P384_ROLLING,
     P384_DERIVATION_DOMAIN, P384_TRANSACTION_DOMAIN,
 };
+#[cfg(feature = "host")]
+mod pq_consensus;
 mod pq_migration;
+#[cfg(feature = "host")]
+pub use pq_consensus::{PqConsensusKeys, PQ_AUTHORITY_SCHEMES};
 pub use pq_migration::{
-    derive_pq_seed, mini_secret_from_mnemonic, sign_ec_binding_with_randomness,
-    verify_pq_transaction, PqMigrationKeypair, PqMigrationSignature, CRYPTO_PQ_MIGRATION,
-    PQ_MIGRATION_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN, PQ_SIGNATURE_LEN, PQ_TRANSACTION_CONTEXT,
+    derive_pq_seed, derive_slh_pq_seed, mini_secret_from_mnemonic, sign_ec_binding_with_randomness,
+    verify_pq_transaction, verify_slh_ec_binding, verify_slh_pq_transaction, PqMigrationKeypair,
+    PqMigrationSignature, SlhPqMigrationKeypair, SlhPqMigrationSignature, CRYPTO_PQ_MIGRATION,
+    PQ_MIGRATION_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN, PQ_SIGNATURE_LEN, PQ_SLH_KEY_TYPE,
+    PQ_SLH_MIGRATION_SIGNATURE_VERSION, PQ_SLH_PUBLIC_KEY_LEN, PQ_SLH_SIGNATURE_LEN,
+    PQ_TRANSACTION_CONTEXT,
 };
 #[cfg(feature = "host")]
-pub use pq_migration::{pq_keyfile_data, pq_keypair_from_keyfile_data, verify_ec_binding};
+pub use pq_migration::{
+    pq_keyfile_data, pq_keypair_from_keyfile_data, slh_pq_keyfile_data,
+    slh_pq_keypair_from_keyfile_data, verify_ec_binding,
+};
 mod seed_migration;
 pub use seed_migration::{
     bip39_seed_from_mnemonic, default_evm_path, derive_evm_address, derive_evm_pq_seed,

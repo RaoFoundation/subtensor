@@ -2080,6 +2080,90 @@ def wallet_history(
     app_ctx.output.transfer_history(title, records)
 
 
+@app.command("authority-keys", rich_help_panel=PANEL_SECURITY)
+@with_globals
+def generate_authority_keys(
+    ctx: typer.Context,
+    key_type: str = typer.Option("ml-dsa-44", "--type"),
+    suri: Optional[str] = typer.Option(
+        None,
+        "--suri",
+        help="Optional development secret URI; omit to generate in the node keystore.",
+    ),
+):
+    """Generate tagged Aura/GRANDPA keys and proofs on a trusted local validator node."""
+    app_ctx: AppContext = ctx_of(ctx)
+    schemes = {
+        "ml-dsa-44": (2, 1312, 2420),
+        "ml-dsa-65": (3, 1952, 3309),
+        "ml-dsa-87": (4, 2592, 4627),
+        "slh-dsa-shake-128s": (1, 32, 7856),
+    }
+    if key_type not in schemes:
+        app_ctx.output.error(
+            "--type must be ml-dsa-44, ml-dsa-65, ml-dsa-87, or slh-dsa-shake-128s"
+        )
+        raise typer.Exit(2)
+    endpoint = resolve_endpoint(app_ctx.network)[1]
+    if urllib.parse.urlsplit(endpoint).scheme not in ("ws", "wss"):
+        app_ctx.output.error("authority-key generation requires a ws:// or wss:// node endpoint")
+        raise typer.Exit(1)
+    if suri:
+        warn_argv_secrets(app_ctx.output, {"--suri": suri})
+
+    async def generate(client):
+        encoded = await client._substrate.raw.rpc_request(
+            "author_generatePqConsensusKeys", [suri, key_type]
+        )
+        data = bytes.fromhex(encoded.removeprefix("0x"))
+        scheme, public_len, signature_len = schemes[key_type]
+        encoded_len = public_len + 1
+        if len(data) < 2 * encoded_len + 2 * signature_len + 4:
+            raise ValueError("node returned a malformed authority-key response")
+        aura, grandpa = data[:encoded_len], data[encoded_len : 2 * encoded_len]
+        if aura[0] != 0x80 + scheme or grandpa[0] != aura[0]:
+            raise ValueError("node returned an unexpected authority scheme")
+        offset = 2 * encoded_len
+        proofs = []
+        for _ in range(2):
+            length, offset = _compact_uint(data, offset)
+            if length != signature_len:
+                raise ValueError("node returned an invalid proof length")
+            proofs.append(data[offset : offset + length])
+            offset += length
+        if offset != len(data):
+            raise ValueError("node returned trailing authority-key data")
+        return aura, grandpa, proofs
+
+    def _compact_uint(data: bytes, offset: int) -> tuple[int, int]:
+        mode = data[offset] & 3
+        if mode == 0:
+            return data[offset] >> 2, offset + 1
+        if mode == 1:
+            return int.from_bytes(data[offset : offset + 2], "little") >> 2, offset + 2
+        if mode == 2:
+            return int.from_bytes(data[offset : offset + 4], "little") >> 2, offset + 4
+        raise ValueError("non-canonical compact authority response")
+
+    try:
+        aura, grandpa, (aura_pop, grandpa_pop) = app_ctx.run(generate)
+    except (ValueError, OSError) as error:
+        app_ctx.output.error(f"could not generate authority keys: {error}")
+        raise typer.Exit(1)
+    fields = {
+        "type": key_type,
+        "aura": "0x" + aura.hex(),
+        "grandpa": "0x" + grandpa.hex(),
+        "aura_proof_of_possession": "0x" + aura_pop.hex(),
+        "grandpa_proof_of_possession": "0x" + grandpa_pop.hex(),
+    }
+    app_ctx.output.detail("PQ authority keys", fields)
+    if not app_ctx.output.json_mode:
+        app_ctx.output.alert(
+            "Register and activate these keys through the reviewed sudo rotation flow."
+        )
+
+
 @app.command("migrate", rich_help_panel=PANEL_SECURITY)
 @with_tx_globals
 def migrate_wallet(
@@ -2111,7 +2195,7 @@ def migrate_wallet(
     ),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
 ):
-    """Bind a deterministic ML-DSA-65 key to this sr25519 coldkey before the EC freeze."""
+    """Bind a deterministic PQ key to this sr25519 coldkey before the EC freeze."""
     from ... import pq_migration as pq
     from ...keyfiles import resolve_key_password
     from ...signing import resolve_signer
@@ -2120,11 +2204,11 @@ def migrate_wallet(
     if generate_pq and (zk or ledger or seed_stdin):
         app_ctx.output.error("--generate-pq cannot be combined with --zk, --ledger or --seed-stdin")
         raise typer.Exit(2)
-    if migration_type not in ("ml-dsa-65", "p384-rolling"):
-        app_ctx.output.error("--type must be ml-dsa-65 or p384-rolling")
+    if migration_type not in pq.PQ_SCHEMES:
+        app_ctx.output.error("--type must be ml-dsa-65, p384-rolling, or slh-dsa-shake-128s")
         raise typer.Exit(2)
-    if generate_pq and migration_type != "ml-dsa-65":
-        app_ctx.output.error("--generate-pq is supported only with --type ml-dsa-65")
+    if generate_pq and migration_type == "p384-rolling":
+        app_ctx.output.error("--generate-pq is not supported with --type p384-rolling")
         raise typer.Exit(2)
     if ledger and zk:
         app_ctx.output.error("--ledger and --zk are mutually exclusive")
@@ -2194,10 +2278,10 @@ def migrate_wallet(
         if generate_pq:
             if coldkey.crypto_type != wallets.CRYPTO_SR25519:
                 raise ValueError("generated-key migration requires an sr25519 coldkey")
-            key = bittensor_core.PqMigrationKeypair.generate()
+            key = pq.keypair_class(migration_type).generate()
         else:
             secret = pq.mini_secret(source, coldkey, seed_stdin=seed_stdin)
-            key = bittensor_core.PqMigrationKeypair.from_mini_secret(secret)
+            key = pq.keypair_class(migration_type).from_mini_secret(secret)
         rolling = (
             bittensor_core.P384RollingKeypair.from_mini_secret(bytes(key.pq_seed_bytes), 0)
             if migration_type == "p384-rolling"
@@ -2214,9 +2298,10 @@ def migrate_wallet(
             substrate.query("PqKeys", "PqCommitmentOf", [address]),
             substrate.query("PqKeys", "EcFrozen"),
         )
-        return bound, _committed, frozen
+        genesis = await substrate.genesis_hash() if migration_type == "slh-dsa-shake-128s" else None
+        return genesis, bound, _committed, frozen
 
-    bound, committed, frozen = app_ctx.run(check)
+    genesis, bound, committed, frozen = app_ctx.run(check)
     binding_key = rolling if rolling is not None else key
     binding_commitment = (
         {"alg": "P384Rolling", "hash": bytes(rolling.commitment)}
@@ -2254,6 +2339,17 @@ def migrate_wallet(
     pq.save_wallet(
         key, source, destination, password, pq_key_type=migration_type, overwrite=overwrite
     )
+    binding_call = (
+        calls.PqKeys.bind_with_ec_signature(
+            scheme="SlhDsaShake128s",
+            pq_public=bytes(key.public_key),
+            pq_signature=key.sign_ec_binding(
+                bytes.fromhex(genesis.removeprefix("0x")), pq.ss58_decode(address)
+            ),
+        )
+        if migration_type == "slh-dsa-shake-128s"
+        else calls.PqKeys.bind_with_commitment(commitment=binding_commitment)
+    )
     fields = {
         "address": address,
         "scheme": migration_type,
@@ -2278,7 +2374,7 @@ def migrate_wallet(
 
         async def bind(client):
             result = await client.submit_call(
-                calls.PqKeys.bind_with_commitment(commitment=binding_commitment),
+                binding_call,
                 resolve_signer(
                     source,
                     password=wallets.resolve_wallet_password(source, **_unlock_options(app_ctx)),
@@ -2288,11 +2384,18 @@ def migrate_wallet(
                 wait_for_finalization=False,
             )
             result.raise_for_failure()
-            stored = await client.query(storage.PqKeys.PqCommitmentOf, [address])
-            if not isinstance(stored, dict) or pq.public_bytes(stored["hash"]) != bytes(
-                binding_commitment["hash"]
-            ):
-                raise ValueError("on-chain commitment did not match the local public key")
+            if migration_type == "slh-dsa-shake-128s":
+                stored = await client.query(storage.PqKeys.PqKeyOf, [address])
+                if not isinstance(stored, dict) or pq.public_bytes(stored["public"]) != bytes(
+                    key.public_key
+                ):
+                    raise ValueError("on-chain PQ binding did not match the local public key")
+            else:
+                stored = await client.query(storage.PqKeys.PqCommitmentOf, [address])
+                if not isinstance(stored, dict) or pq.public_bytes(stored["hash"]) != bytes(
+                    binding_commitment["hash"]
+                ):
+                    raise ValueError("on-chain commitment did not match the local public key")
             return result
 
         result = app_ctx.run(bind)
@@ -2397,6 +2500,7 @@ def pq_status(
     )
     fp = pq.fingerprint(public) if public is not None else None
     scheme = bound.get("scheme") if isinstance(bound, dict) else None
+    scheme = pq.normalize_scheme(scheme) if isinstance(scheme, str) else scheme
     rolling_index = None
     rolling_index_error = None
     if (
@@ -2429,7 +2533,14 @@ def pq_status(
         "local_wallet_match": bool(
             local
             and linked
-            and (rolling_index is not None or (fp is not None and local_fingerprint == fp))
+            and (
+                rolling_index is not None
+                or (
+                    fp is not None
+                    and local_fingerprint == fp
+                    and (commitment is not None or pq.wallet_scheme(wallet) == scheme)
+                )
+            )
         ),
         "ec_frozen": bool(frozen),
     }

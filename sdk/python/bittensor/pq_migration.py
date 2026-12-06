@@ -1,8 +1,7 @@
-"""Deterministic ML-DSA-65 and rolling P-384 migration wallets."""
+"""Deterministic ML-DSA-65, SLH-DSA, and rolling P-384 migration wallets."""
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import re
@@ -15,11 +14,36 @@ from . import wallets
 from .sp_core import Keypair, decrypt_keyfile_data, keyfile_data_is_encrypted, ss58_decode
 from .wallet import Wallet
 
+PQ_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s", "p384-rolling")
+_PQ_SIGNATURE_LEN = {"ml-dsa-65": 3309, "slh-dsa-shake-128s": 7856}
+_PQ_VERSION = {"ml-dsa-65": 3, "slh-dsa-shake-128s": 6, "p384-rolling": 4}
 _NO_MINI_SECRET = (
     "no base sr25519 mini secret is available (derived, hardware, expanded-key, or other key "
-    "type); "
-    "bind with a PQ key you control or transfer funds to a new PQ-capable wallet"
+    "type); bind with a PQ key you control or transfer funds to a new PQ-capable wallet"
 )
+
+
+def normalize_scheme(scheme: str) -> str:
+    """Convert a runtime SCALE enum variant name to its public metadata name."""
+    return {
+        "MlDsa65": "ml-dsa-65",
+        "SlhDsaShake128s": "slh-dsa-shake-128s",
+    }.get(scheme, scheme)
+
+
+def keypair_class(scheme: str):
+    if scheme == "ml-dsa-65":
+        return bittensor_core.PqMigrationKeypair
+    if scheme == "slh-dsa-shake-128s":
+        return bittensor_core.SlhPqMigrationKeypair
+    raise ValueError(f"unsupported PQ migration scheme: {scheme}")
+
+
+def wallet_scheme(wallet: Wallet) -> str | None:
+    try:
+        return json.loads(Path(wallet.coldkeypub_file.path).read_text()).get("pqKeyType")
+    except (AttributeError, OSError, ValueError, TypeError):
+        return None
 
 
 def fingerprint(public_key: bytes) -> str:
@@ -40,15 +64,7 @@ def commitment(public_key: bytes, algorithm: str = "MlDsa65") -> str:
 
 def is_pq_wallet(wallet: Wallet, role: str = "coldkey") -> bool:
     """Detect a linked PQ wallet from its public, unauthenticated metadata."""
-    if role != "coldkey":
-        return False
-    try:
-        return json.loads(Path(wallet.coldkeypub_file.path).read_text()).get("pqKeyType") in (
-            "ml-dsa-65",
-            "p384-rolling",
-        )
-    except (AttributeError, OSError, ValueError, TypeError):
-        return False
+    return role == "coldkey" and wallet_scheme(wallet) in PQ_SCHEMES
 
 
 def _read_stdin_secret() -> bytes:
@@ -105,7 +121,15 @@ def unlock_pq_signer(wallet: Wallet, **unlock_options):
         password = resolve_key_password(prompt="Enter PQ wallet password: ")
     if password is None:
         raise ValueError("password required to decrypt PQ wallet")
-    return bittensor_core.PqMigrationSigner.from_keyfile(
+    scheme = wallet_scheme(wallet)
+    if scheme not in PQ_SCHEMES:
+        raise ValueError("wallet has no supported PQ migration link")
+    signer_class = (
+        bittensor_core.SlhPqMigrationSigner
+        if scheme == "slh-dsa-shake-128s"
+        else bittensor_core.PqMigrationSigner
+    )
+    return signer_class.from_keyfile(
         wallet.coldkey_file.path, password, ss58_decode(wallet.coldkeypub.ss58_address)
     )
 
@@ -113,20 +137,17 @@ def unlock_pq_signer(wallet: Wallet, **unlock_options):
 class PqMigrationSigner:
     """SDK signer for the original account and its bound PQ key."""
 
-    crypto_type = bittensor_core.PQ_MIGRATION_SIGNATURE_VERSION
     is_pq_migration = True
     is_p384_rolling = False
 
     def __init__(self, wallet: Wallet, **unlock_options):
+        self.scheme = wallet_scheme(wallet)
+        if self.scheme not in PQ_SCHEMES:
+            raise ValueError("wallet has no supported PQ migration link")
+        self.crypto_type = _PQ_VERSION[self.scheme]
+        self.is_p384_rolling = self.scheme == "p384-rolling"
         self.ss58_address = wallet.coldkeypub.ss58_address
         self._unlock_options = unlock_options
-        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
-            self.is_p384_rolling = (
-                json.loads(Path(wallet.coldkeypub_file.path).read_text()).get("pqKeyType")
-                == "p384-rolling"
-            )
-        if self.is_p384_rolling:
-            self.crypto_type = 4
         self._wallet = wallet
         self._signer = None
         self._rolling_seed = None
@@ -165,7 +186,7 @@ class PqMigrationSigner:
         return bytes(self._unlock().public_key)
 
     def sign(self, payload: bytes) -> bytes:
-        # Full account-linked signature fields; the codec supplies the variant.
+        # Full account-linked fields where required; the codec supplies the variant.
         if self.is_p384_rolling:
             signer = self._unlock()
             signed = bytes(signer.sign(payload))
@@ -186,6 +207,8 @@ class PqMigrationSigner:
 async def verify_binding(substrate, signer) -> None:
     stored_commitment = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
     if isinstance(stored_commitment, dict):
+        if signer.scheme == "slh-dsa-shake-128s":
+            raise ValueError("SLH migration requires an account binding, not a commitment")
         algorithm = stored_commitment.get("alg")
         algorithm = algorithm if isinstance(algorithm, str) else next(iter(algorithm), None)
         if signer.is_p384_rolling:
@@ -210,7 +233,7 @@ async def verify_binding(substrate, signer) -> None:
     if public_bytes(bound["public"]) != signer.pq_public_key:
         raise ValueError("local PQ key does not match the on-chain binding")
     signer.is_pq_commitment_reveal = False
-    signer.crypto_type = 3
+    signer.crypto_type = _PQ_VERSION[signer.scheme]
 
 
 def save_wallet(
@@ -225,6 +248,8 @@ def save_wallet(
     """Save only the derived PQ seed; retain the ordinary linked public keyfile."""
     from .keyfiles import Keyfile
 
+    if pq_key_type not in PQ_SCHEMES:
+        raise ValueError(f"unsupported PQ migration scheme: {pq_key_type}")
     address = source.coldkeypub.ss58_address
     public_path = Path(destination.coldkeypub_file.path)
     secret_path = Path(destination.coldkey_file.path)
@@ -253,6 +278,10 @@ def save_wallet(
             else:
                 Keyfile(str(path))._write_data(contents, overwrite=True)
         raise
+
+
+def migration_signature_length(scheme: str) -> int:
+    return 32 + _PQ_SIGNATURE_LEN[scheme]
 
 
 def local_binding(wallet: Wallet) -> tuple[bool, bool, str | None]:

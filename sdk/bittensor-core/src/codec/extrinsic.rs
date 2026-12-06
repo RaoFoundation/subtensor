@@ -325,6 +325,29 @@ impl Runtime {
         self.encode_pq_commitment_extrinsic(call_data, public_key, &encoded, 4, params)
     }
 
+    /// Assemble an SLH-DSA-SHAKE-128s migration signature (runtime variant 6).
+    pub fn encode_slh_pq_migration_extrinsic(
+        &self,
+        call_data: &[u8],
+        signer: [u8; 32],
+        sig: &[u8],
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        if sig.len() != crate::keys::PQ_SLH_SIGNATURE_LEN {
+            return Err(CoreError::Codec(
+                "SLH-DSA-SHAKE-128s migration signature must be 7856 bytes".into(),
+            ));
+        }
+        self.encode_signed_extrinsic_inner(
+            call_data,
+            signer,
+            sig,
+            crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION,
+            false,
+            params,
+        )
+    }
+
     /// Assemble the full signed extrinsic; returns `(bytes, hash)`.
     ///
     /// The metadata-hash *mode* must match what the payload was signed with
@@ -478,7 +501,11 @@ impl Runtime {
                     }
                 }
                 body.push(signature_version);
-                if signature_version == crate::keys::PQ_MIGRATION_SIGNATURE_VERSION {
+                if matches!(
+                    signature_version,
+                    crate::keys::PQ_MIGRATION_SIGNATURE_VERSION
+                        | crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION
+                ) {
                     body.extend_from_slice(&public_key);
                     crate::codec::encode::compact(signature.len() as u128, &mut body)?;
                 }
@@ -937,6 +964,23 @@ pub(crate) mod hashed_tests {
                 docs: vec![],
             },
         ];
+        variants.variants.push(variant.clone());
+        variant.name = "PqSlhDsaShake128s".into();
+        variant.index = crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION;
+        variant.fields = vec![
+            scale_info::Field {
+                name: Some("signer".into()),
+                ty: bytes32.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("sig".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+        ];
         variants.variants.push(variant);
         let id = runtime.types.types.len() as u32;
         runtime
@@ -1018,7 +1062,6 @@ pub(crate) mod hashed_tests {
         assert_eq!(body.byte().unwrap(), 0);
         assert_eq!(body.take(32).unwrap(), [9; 32]);
         assert_eq!(body.byte().unwrap(), 4);
-        assert_eq!(body.take(49).unwrap(), rolling.pubkey);
         assert_eq!(body.take(96).unwrap(), rolling.sig);
         assert_eq!(body.take(32).unwrap(), rolling.next);
         assert_eq!(
@@ -1121,6 +1164,38 @@ pub(crate) mod hashed_tests {
             "ML-DSA reveal actual encoded System.remark extrinsic: {} bytes; body: {body_len} bytes",
             encoded.len()
         );
+    }
+
+    #[test]
+    fn slh_pq_migration_v6_uses_variant_six_and_bounded_signature() {
+        let runtime = runtime_with_pq_signature_variants();
+        let call = runtime
+            .compose_call(
+                "System",
+                "remark",
+                &Value::record(vec![("remark".into(), Value::Bytes(vec![7; 300]))]),
+            )
+            .unwrap();
+        let params = params();
+        let payload = runtime.pq_signature_payload(&call, &params).unwrap();
+        let key = crate::keys::SlhPqMigrationKeypair::from_mini_secret(&[5; 32]);
+        let signed = key.sign_for_address([9; 32], &payload).unwrap();
+        let (encoded, _) = runtime
+            .encode_slh_pq_migration_extrinsic(&call, signed.signer, &signed.sig, &params)
+            .unwrap();
+        let mut body = Cursor::new(&encoded);
+        let _ = compact_u128(&mut body).unwrap();
+        assert_eq!(body.byte().unwrap(), 0x84);
+        assert_eq!(body.byte().unwrap(), 0);
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            body.byte().unwrap(),
+            crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION
+        );
+        assert_eq!(body.take(32).unwrap(), [9; 32]);
+        assert_eq!(compact_u128(&mut body).unwrap(), 7856);
+        assert_eq!(body.take(7856).unwrap(), signed.sig);
+        assert!(encoded.ends_with(&call));
     }
 
     #[test]

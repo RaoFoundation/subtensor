@@ -37,7 +37,7 @@ members = [
 	"support/*",
 	"chain-extensions",
 ]
-exclude = ["eco-tests", "vendor/w3f-bls", "vendor/frontier", "vendor/sc-informant", "vendor/fips204", "vendor/hickory-dns/hickory-proto-0.24.4", "vendor/hickory-dns/hickory-proto-0.25.2"]
+exclude = ["eco-tests", "vendor/w3f-bls", "vendor/frontier", "vendor/sc-informant", "vendor/fips204", "vendor/fips205", "vendor/polkadot-sdk", "vendor/hickory-dns/hickory-proto-0.24.4", "vendor/hickory-dns/hickory-proto-0.25.2"]
 resolver = "2"
 
 [workspace.package]
@@ -78,6 +78,7 @@ subtensor-custom-rpc-runtime-api = { default-features = false, path = "pallets/s
 subtensor-precompiles = { default-features = false, path = "precompiles" }
 subtensor-runtime-common = { default-features = false, path = "common" }
 subtensor-hashed = { default-features = false, path = "primitives/hashed" }
+subtensor-pq-consensus = { default-features = false, path = "primitives/pq-consensus" }
 subtensor-swap-interface = { default-features = false, path = "primitives/swap-interface" }
 subtensor-transaction-fee = { default-features = false, path = "pallets/transaction-fee" }
 subtensor-chain-extensions = { default-features = false, path = "chain-extensions" }
@@ -351,7 +352,14 @@ hickory-proto-0244 = { path = "vendor/hickory-dns/hickory-proto-0.24.4", package
 hickory-proto-0252 = { path = "vendor/hickory-dns/hickory-proto-0.25.2", package = "hickory-proto" }
 
 [patch."https://github.com/RaoFoundation/polkadot-sdk.git"]
+pallet-aura = { path = "vendor/polkadot-sdk/aura/pallet" }
+sc-consensus-aura = { path = "vendor/polkadot-sdk/aura/client" }
+pallet-grandpa = { path = "vendor/polkadot-sdk/grandpa/pallet" }
+sc-consensus-grandpa = { path = "vendor/polkadot-sdk/grandpa/client" }
+sc-keystore = { path = "vendor/polkadot-sdk/keystore" }
 sc-informant = { path = "vendor/sc-informant" }
+sp-consensus-aura = { path = "vendor/polkadot-sdk/aura/primitives" }
+sp-consensus-grandpa = { path = "vendor/polkadot-sdk/grandpa/primitives" }
 
 # The RaoFoundation/frontier fork still pins polkadot-sdk to the
 # github.com/opentensor/polkadot-sdk remote at the same rev this workspace
@@ -363,6 +371,8 @@ sc-informant = { path = "vendor/sc-informant" }
 # build. Redirect the frontier-side polkadot-sdk crates to the RaoFoundation
 # remote at the same rev so the whole graph resolves to a single copy.
 [patch."https://github.com/opentensor/polkadot-sdk"]
+pallet-aura = { path = "vendor/polkadot-sdk/aura/pallet" }
+pallet-grandpa = { path = "vendor/polkadot-sdk/grandpa/pallet" }
 binary-merkle-tree = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 cumulus-primitives-core = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 cumulus-primitives-proof-size-hostfunction = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
@@ -384,16 +394,16 @@ sc-chain-spec-derive = { git = "https://github.com/RaoFoundation/polkadot-sdk.gi
 sc-client-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-client-db = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-consensus = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
-sc-consensus-aura = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
+sc-consensus-aura = { path = "vendor/polkadot-sdk/aura/client" }
 sc-consensus-babe = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-consensus-epochs = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
+sc-consensus-grandpa = { path = "vendor/polkadot-sdk/grandpa/client" }
 sc-consensus-slots = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-executor = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-executor-common = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-executor-polkavm = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-executor-wasmtime = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-informant = { path = "vendor/sc-informant" }
-sc-keystore = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-mixnet = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-network = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sc-network-common = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
@@ -422,9 +432,9 @@ sp-authority-discovery = { git = "https://github.com/RaoFoundation/polkadot-sdk.
 sp-block-builder = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sp-blockchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sp-consensus = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
-sp-consensus-aura = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
+sp-consensus-aura = { path = "vendor/polkadot-sdk/aura/primitives" }
 sp-consensus-babe = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
-sp-consensus-grandpa = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
+sp-consensus-grandpa = { path = "vendor/polkadot-sdk/grandpa/primitives" }
 sp-consensus-slots = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sp-core = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 sp-crypto-hashing = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }

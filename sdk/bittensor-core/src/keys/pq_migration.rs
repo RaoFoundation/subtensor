@@ -4,7 +4,15 @@
 
 use bip39::Mnemonic;
 use blake2::{digest::consts::U32, Blake2b, Digest};
+use fips205::{
+    slh_dsa_shake_128s as slh,
+    traits::{KeyGen as _, SerDes as _, Signer as _, Verifier as _},
+};
 use rand_core::{OsRng, RngCore};
+use sha3::{
+    digest::{ExtendableOutput, Update, XofReader},
+    Shake256,
+};
 use subtensor_hashed::mldsa;
 use zeroize::Zeroizing;
 
@@ -13,6 +21,13 @@ use crate::error::CoreError;
 pub const PQ_TRANSACTION_CONTEXT: &[u8] = b"bittensor/pq-keys/v1/transaction";
 /// Runtime `SubtensorSignature::PqMlDsa65` variant index.
 pub const PQ_MIGRATION_SIGNATURE_VERSION: u8 = 3;
+/// Runtime `SubtensorSignature::PqSlhDsaShake128s` variant index.
+pub const PQ_SLH_MIGRATION_SIGNATURE_VERSION: u8 = 6;
+pub const PQ_SLH_PUBLIC_KEY_LEN: usize = slh::PK_LEN;
+pub const PQ_SLH_SIGNATURE_LEN: usize = slh::SIG_LEN;
+pub const PQ_SLH_KEY_TYPE: &str = "slh-dsa-shake-128s";
+const SLH_DERIVATION_DOMAIN: &[u8] = b"bittensor/slh-dsa-shake-128s/v1";
+const SLH_BINDING_CONTEXT: &[u8; 36] = b"bittensor/pq-bind/slh-dsa-shake-128s";
 /// This is a wire-signature version, not a HashedAccounts wallet crypto type.
 pub const CRYPTO_PQ_MIGRATION: u8 = PQ_MIGRATION_SIGNATURE_VERSION;
 const DERIVATION_DOMAIN: &[u8] = b"bittensor/ml-dsa-65";
@@ -26,8 +41,8 @@ fn crypto_err(message: impl Into<String>) -> CoreError {
 /// Derive the FIPS 204 ξ input from a Substrate mini secret or raw 32-byte seed.
 pub fn derive_pq_seed(mini_secret: &[u8; 32]) -> [u8; 32] {
     let mut hasher = Blake2b::<U32>::new();
-    hasher.update(mini_secret);
-    hasher.update(DERIVATION_DOMAIN);
+    Digest::update(&mut hasher, mini_secret);
+    Digest::update(&mut hasher, DERIVATION_DOMAIN);
     hasher.finalize().into()
 }
 
@@ -294,6 +309,216 @@ pub fn pq_keypair_from_keyfile_data(
     Ok((PqMigrationKeypair { seed, public }, address))
 }
 
+/// Derive the three 16-byte FIPS 205 seeds in one domain-separated SHAKE256 pass.
+pub fn derive_slh_pq_seed(mini_secret: &[u8; 32]) -> [u8; 48] {
+    let mut hasher = Shake256::default();
+    hasher.update(SLH_DERIVATION_DOMAIN);
+    hasher.update(mini_secret);
+    let mut seed = Zeroizing::new([0u8; 48]);
+    hasher.finalize_xof().read(seed.as_mut());
+    *seed
+}
+
+fn slh_keypair_from_seed(seed: [u8; 48]) -> (slh::PrivateKey, [u8; 32]) {
+    let seed = Zeroizing::new(seed);
+    let mut seeds = Zeroizing::new([[0u8; 16]; 3]);
+    for (destination, source) in seeds.iter_mut().zip(seed.chunks_exact(16)) {
+        destination.copy_from_slice(source);
+    }
+    let (public, private) = slh::KG::keygen_from_seed::<16>(&seeds[0], &seeds[1], &seeds[2]);
+    (private, public.into_bytes())
+}
+
+/// An SLH-DSA-SHAKE-128s key bound to the original classical AccountId32.
+pub struct SlhPqMigrationKeypair {
+    seed: Zeroizing<[u8; 48]>,
+    private: slh::PrivateKey,
+    public: [u8; PQ_SLH_PUBLIC_KEY_LEN],
+}
+
+impl SlhPqMigrationKeypair {
+    /// Generate an independent PQ seed for derived or hardware-backed EC keys.
+    pub fn generate() -> Result<Self, CoreError> {
+        let mut seed = Zeroizing::new([0u8; 48]);
+        OsRng
+            .try_fill_bytes(seed.as_mut())
+            .map_err(|_| crypto_err("PQ key generation randomness unavailable"))?;
+        Ok(Self::from_pq_seed(*seed))
+    }
+
+    pub fn from_mini_secret(mini_secret: &[u8; 32]) -> Self {
+        Self::from_pq_seed(derive_slh_pq_seed(mini_secret))
+    }
+
+    #[doc(hidden)]
+    pub fn from_pq_seed(seed: [u8; 48]) -> Self {
+        let (private, public) = slh_keypair_from_seed(seed);
+        Self {
+            seed: Zeroizing::new(seed),
+            private,
+            public,
+        }
+    }
+
+    pub fn from_mnemonic(mnemonic: &str, password: Option<&str>) -> Result<Self, CoreError> {
+        Ok(Self::from_mini_secret(&*mini_secret_from_mnemonic(
+            mnemonic, password,
+        )?))
+    }
+
+    pub fn public_key(&self) -> &[u8; PQ_SLH_PUBLIC_KEY_LEN] {
+        &self.public
+    }
+
+    #[doc(hidden)]
+    pub fn pq_seed_bytes(&self) -> [u8; 48] {
+        *self.seed
+    }
+
+    fn sign(
+        &self,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<[u8; PQ_SLH_SIGNATURE_LEN], CoreError> {
+        self.private
+            .try_sign(message, context, true)
+            .map_err(crypto_err)
+    }
+
+    pub fn sign_ec_binding(
+        &self,
+        genesis_hash: [u8; 32],
+        account: [u8; 32],
+    ) -> Result<[u8; PQ_SLH_SIGNATURE_LEN], CoreError> {
+        self.sign(
+            &slh_binding_payload(genesis_hash, account),
+            PQ_TRANSACTION_CONTEXT,
+        )
+    }
+
+    pub fn sign_for_address(
+        &self,
+        address: [u8; 32],
+        payload: &[u8],
+    ) -> Result<SlhPqMigrationSignature, CoreError> {
+        Ok(SlhPqMigrationSignature {
+            signer: address,
+            sig: self.sign(payload, PQ_TRANSACTION_CONTEXT)?,
+        })
+    }
+}
+
+#[derive(codec::Encode)]
+pub struct SlhPqMigrationSignature {
+    pub signer: [u8; 32],
+    pub sig: [u8; PQ_SLH_SIGNATURE_LEN],
+}
+
+fn slh_binding_payload(genesis_hash: [u8; 32], account: [u8; 32]) -> Vec<u8> {
+    use codec::Encode;
+    (
+        sp_core::H256(genesis_hash),
+        sp_core::crypto::AccountId32::new(account),
+        SLH_BINDING_CONTEXT,
+    )
+        .encode()
+}
+
+pub fn verify_slh_pq_transaction(
+    public: &[u8; PQ_SLH_PUBLIC_KEY_LEN],
+    payload: &[u8],
+    signature: &[u8; PQ_SLH_SIGNATURE_LEN],
+) -> bool {
+    slh::PublicKey::try_from_bytes(*public)
+        .is_ok_and(|public| public.verify(payload, signature, PQ_TRANSACTION_CONTEXT))
+}
+
+pub fn verify_slh_ec_binding(
+    public: &[u8; PQ_SLH_PUBLIC_KEY_LEN],
+    genesis_hash: [u8; 32],
+    account: [u8; 32],
+    signature: &[u8; PQ_SLH_SIGNATURE_LEN],
+) -> bool {
+    slh::PublicKey::try_from_bytes(*public).is_ok_and(|public| {
+        public.verify(
+            &slh_binding_payload(genesis_hash, account),
+            signature,
+            PQ_TRANSACTION_CONTEXT,
+        )
+    })
+}
+
+#[cfg(feature = "host")]
+pub fn slh_pq_keyfile_data(
+    key: &SlhPqMigrationKeypair,
+    address: [u8; 32],
+    ss58_format: u16,
+) -> Result<Vec<u8>, CoreError> {
+    let value = serde_json::json!({
+        "accountId": format!("0x{}", hex::encode(address)),
+        "ss58Address": super::ss58_from_public(address, ss58_format),
+        "pqPublicKey": format!("0x{}", hex::encode(key.public)),
+        "secretSeed": format!("0x{}", hex::encode(key.seed.as_slice())),
+        "cryptoType": super::CRYPTO_SR25519,
+        "keyType": "pqMigrationSlhDsaShake128s",
+        "version": 1,
+    });
+    serde_json::to_vec(&value).map_err(|error| CoreError::Keyfile(error.to_string()))
+}
+
+#[cfg(feature = "host")]
+pub fn slh_pq_keypair_from_keyfile_data(
+    data: &[u8],
+    expected_address: Option<[u8; 32]>,
+) -> Result<(SlhPqMigrationKeypair, [u8; 32]), CoreError> {
+    let value: serde_json::Value = serde_json::from_slice(data)
+        .map_err(|error| CoreError::Keyfile(format!("invalid PQ keyfile: {error}")))?;
+    let invalid = || CoreError::Keyfile("invalid SLH PQ migration keyfile".into());
+    if value.get("keyType").and_then(|v| v.as_str()) != Some("pqMigrationSlhDsaShake128s")
+        || value.get("version").and_then(|v| v.as_u64()) != Some(1)
+        || value.get("cryptoType").and_then(|v| v.as_u64())
+            != Some(u64::from(super::CRYPTO_SR25519))
+    {
+        return Err(invalid());
+    }
+    let decode = |field: &str| -> Result<Vec<u8>, CoreError> {
+        let encoded = value
+            .get(field)
+            .and_then(|v| v.as_str())
+            .ok_or_else(invalid)?;
+        hex::decode(encoded.trim_start_matches("0x")).map_err(|_| invalid())
+    };
+    let address: [u8; 32] = decode("accountId")?
+        .as_slice()
+        .try_into()
+        .map_err(|_| invalid())?;
+    if expected_address.is_some_and(|expected| expected != address) {
+        return Err(CoreError::Keyfile(
+            "PQ keyfile does not match the requested bound address".into(),
+        ));
+    }
+    let public: [u8; PQ_SLH_PUBLIC_KEY_LEN] = decode("pqPublicKey")?
+        .as_slice()
+        .try_into()
+        .map_err(|_| invalid())?;
+    let seed: [u8; 48] = decode("secretSeed")?
+        .as_slice()
+        .try_into()
+        .map_err(|_| invalid())?;
+    let key = SlhPqMigrationKeypair::from_pq_seed(seed);
+    if key.public != public {
+        return Err(CoreError::Keyfile(
+            "PQ keyfile public key does not match its secret seed".into(),
+        ));
+    }
+    if let Some(stored) = value.get("ss58Address").and_then(|v| v.as_str()) {
+        if super::public_key_from_ss58(stored)? != address {
+            return Err(CoreError::Keyfile("PQ keyfile address mismatch".into()));
+        }
+    }
+    Ok((key, address))
+}
+
 #[cfg(all(test, feature = "host"))]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -429,6 +654,72 @@ mod tests {
             &signature,
             &payload
         ));
+    }
+
+    #[test]
+    fn slh_abandon_public_key_crosschecks_rustcrypto() {
+        use slh_dsa::{signature::Keypair, Shake128s, SigningKey};
+
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        const PUBLIC_KEY: &str = "c65abda19b539de0ce28dfca2e0209e913ee9fc56448f84422d9870c0b5440bb";
+        let key = SlhPqMigrationKeypair::from_mnemonic(MNEMONIC, None).unwrap();
+        let seed = derive_slh_pq_seed(&mini_secret_from_mnemonic(MNEMONIC, None).unwrap());
+        let reference =
+            SigningKey::<Shake128s>::slh_keygen_internal(&seed[..16], &seed[16..32], &seed[32..]);
+        assert_eq!(
+            hex::encode(reference.verifying_key().to_bytes()),
+            PUBLIC_KEY
+        );
+        assert_eq!(hex::encode(key.public_key()), PUBLIC_KEY);
+        assert_eq!(PQ_SLH_PUBLIC_KEY_LEN, 32);
+        assert_eq!(PQ_SLH_SIGNATURE_LEN, 7856);
+    }
+
+    #[test]
+    fn slh_binding_transaction_and_keyfile_round_trip() {
+        let key = SlhPqMigrationKeypair::from_mini_secret(&[1; 32]);
+        let binding = key.sign_ec_binding([8; 32], [9; 32]).unwrap();
+        assert!(verify_slh_ec_binding(
+            key.public_key(),
+            [8; 32],
+            [9; 32],
+            &binding
+        ));
+        assert!(!verify_slh_ec_binding(
+            key.public_key(),
+            [8; 32],
+            [10; 32],
+            &binding
+        ));
+        assert!(!verify_slh_pq_transaction(
+            key.public_key(),
+            b"not a binding",
+            &binding
+        ));
+        let payload = slh_binding_payload([8; 32], [9; 32]);
+        assert_eq!(payload.len(), 100);
+        assert_eq!(&payload[64..], SLH_BINDING_CONTEXT);
+
+        let signature = key.sign_for_address([9; 32], &[7; 1024]).unwrap();
+        assert!(verify_slh_pq_transaction(
+            key.public_key(),
+            &[7; 1024],
+            &signature.sig
+        ));
+        let signer = crate::signers::SlhPqMigrationSigner::new(key, [9; 32]);
+        assert_eq!(signer.address(), signature.signer);
+
+        let key = SlhPqMigrationKeypair::from_mini_secret(&[2; 32]);
+        let plain = slh_pq_keyfile_data(&key, [3; 32], 42).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(value["keyType"], "pqMigrationSlhDsaShake128s");
+        let encrypted = encrypt_keyfile_data(&plain, "test password").unwrap();
+        let decrypted = decrypt_keyfile_data(&encrypted, Some("test password")).unwrap();
+        let (restored, address) =
+            slh_pq_keypair_from_keyfile_data(&decrypted, Some([3; 32])).unwrap();
+        assert_eq!(address, [3; 32]);
+        assert_eq!(restored.public_key(), key.public_key());
+        assert!(slh_pq_keypair_from_keyfile_data(&decrypted, Some([4; 32])).is_err());
     }
 
     #[test]

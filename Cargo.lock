@@ -233,7 +233,7 @@ dependencies = [
  "ruint",
  "rustc-hash 2.1.1",
  "serde",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "tiny-keccak",
 ]
 
@@ -261,7 +261,7 @@ dependencies = [
  "ruint",
  "rustc-hash 2.1.1",
  "serde",
- "sha3 0.10.8",
+ "sha3 0.10.9",
 ]
 
 [[package]]
@@ -1111,7 +1111,7 @@ dependencies = [
  "ark-std 0.5.0",
  "digest 0.10.7",
  "rand_core 0.6.4",
- "sha3 0.10.8",
+ "sha3 0.10.9",
 ]
 
 [[package]]
@@ -1795,6 +1795,7 @@ dependencies = [
  "ed25519-zebra",
  "fernet",
  "fips204",
+ "fips205",
  "frame-metadata 23.0.0",
  "getrandom 0.2.17",
  "hex",
@@ -1823,6 +1824,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sha2 0.11.3",
+ "sha3 0.10.9",
+ "slh-dsa",
  "sodiumoxide",
  "sp-core",
  "substrate-bip39",
@@ -4950,7 +4953,7 @@ dependencies = [
  "rlp 0.6.1",
  "scale-info",
  "serde",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "trie-root",
 ]
 
@@ -5034,7 +5037,7 @@ dependencies = [
  "rlp 0.6.1",
  "scale-info",
  "serde",
- "sha3 0.10.8",
+ "sha3 0.10.9",
 ]
 
 [[package]]
@@ -5069,7 +5072,7 @@ dependencies = [
  "environmental",
  "evm-core",
  "primitive-types 0.13.1",
- "sha3 0.10.8",
+ "sha3 0.10.9",
 ]
 
 [[package]]
@@ -5489,7 +5492,17 @@ version = "0.4.6"
 dependencies = [
  "rand_core 0.6.4",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
+ "zeroize",
+]
+
+[[package]]
+name = "fips205"
+version = "0.5.0"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "sha3 0.10.9",
  "zeroize",
 ]
 
@@ -9135,7 +9148,7 @@ dependencies = [
  "hybrid-array 0.2.3",
  "kem",
  "rand_core 0.6.4",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "zeroize",
 ]
 
@@ -9286,7 +9299,7 @@ dependencies = [
  "digest 0.10.7",
  "multihash-derive",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "unsigned-varint 0.7.2",
 ]
 
@@ -9580,6 +9593,7 @@ dependencies = [
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc",
  "pallet-transaction-payment-rpc-runtime-api",
+ "parity-scale-codec",
  "polkadot-sdk",
  "sc-basic-authorship",
  "sc-chain-spec",
@@ -9609,6 +9623,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sp-api",
+ "sp-application-crypto",
  "sp-block-builder",
  "sp-blockchain",
  "sp-consensus",
@@ -9635,7 +9650,9 @@ dependencies = [
  "subtensor-custom-rpc",
  "subtensor-custom-rpc-runtime-api",
  "subtensor-macros",
+ "subtensor-pq-consensus",
  "subtensor-runtime-common",
+ "tempfile",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "tokio",
@@ -9759,6 +9776,7 @@ dependencies = [
  "subtensor-custom-rpc-runtime-api",
  "subtensor-hashed",
  "subtensor-macros",
+ "subtensor-pq-consensus",
  "subtensor-precompiles",
  "subtensor-runtime-common",
  "subtensor-swap-interface",
@@ -10204,6 +10222,7 @@ dependencies = [
  "scale-info",
  "sp-consensus-aura",
  "sp-consensus-grandpa",
+ "sp-consensus-slots",
  "sp-core",
  "sp-io",
  "sp-runtime",
@@ -10212,6 +10231,7 @@ dependencies = [
  "sp-weights",
  "substrate-fixed",
  "subtensor-macros",
+ "subtensor-pq-consensus",
  "subtensor-runtime-common",
  "subtensor-swap-interface",
 ]
@@ -10409,7 +10429,6 @@ dependencies = [
 [[package]]
 name = "pallet-aura"
 version = "40.0.0"
-source = "git+https://github.com/RaoFoundation/polkadot-sdk.git?rev=cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a#cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a"
 dependencies = [
  "frame-support",
  "frame-system",
@@ -11240,7 +11259,6 @@ dependencies = [
 [[package]]
 name = "pallet-grandpa"
 version = "41.0.0"
-source = "git+https://github.com/RaoFoundation/polkadot-sdk.git?rev=cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a#cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a"
 dependencies = [
  "frame-benchmarking",
  "frame-support",
@@ -11718,6 +11736,7 @@ dependencies = [
  "borsh",
  "environmental",
  "fips204",
+ "fips205",
  "fp-evm",
  "frame-benchmarking",
  "frame-support",
@@ -11734,6 +11753,7 @@ dependencies = [
  "risc0-zkvm",
  "scale-info",
  "sha2 0.10.9",
+ "sha3 0.10.9",
  "sp-core",
  "sp-io",
  "sp-keyring",
@@ -11741,6 +11761,7 @@ dependencies = [
  "sp-std",
  "substrate-bip39",
  "subtensor-macros",
+ "subtensor-pq-consensus",
  "subtensor-runtime-common",
 ]
 
@@ -17064,7 +17085,6 @@ dependencies = [
 [[package]]
 name = "sc-consensus-aura"
 version = "0.51.0"
-source = "git+https://github.com/RaoFoundation/polkadot-sdk.git?rev=cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a#cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a"
 dependencies = [
  "async-trait",
  "futures",
@@ -17087,7 +17107,9 @@ dependencies = [
  "sp-keystore",
  "sp-runtime",
  "substrate-prometheus-endpoint",
+ "subtensor-pq-consensus",
  "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]
@@ -17218,7 +17240,6 @@ dependencies = [
 [[package]]
 name = "sc-consensus-grandpa"
 version = "0.36.0"
-source = "git+https://github.com/RaoFoundation/polkadot-sdk.git?rev=cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a#cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a"
 dependencies = [
  "ahash 0.8.12",
  "array-bytes 6.2.3",
@@ -17417,10 +17438,10 @@ dependencies = [
 [[package]]
 name = "sc-keystore"
 version = "36.0.0"
-source = "git+https://github.com/RaoFoundation/polkadot-sdk.git?rev=cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a#cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a"
 dependencies = [
  "array-bytes 6.2.3",
  "parking_lot 0.12.5",
+ "serde",
  "serde_json",
  "sp-application-crypto",
  "sp-core",
@@ -18725,12 +18746,13 @@ dependencies = [
 
 [[package]]
 name = "sha3"
-version = "0.10.8"
+version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75872d278a8f37ef87fa0ddbda7802605cb18344497949862c0d4dcb291eba60"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
 dependencies = [
  "digest 0.10.7",
  "keccak 0.1.6",
+ "zeroize",
 ]
 
 [[package]]
@@ -18751,6 +18773,17 @@ checksum = "c28efc5e327c837aa837c59eae585fc250715ef939ac32881bcc11677cd02d46"
 dependencies = [
  "cc",
  "cfg-if",
+]
+
+[[package]]
+name = "shake"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
+dependencies = [
+ "digest 0.11.3",
+ "keccak 0.2.0",
+ "sponge-cursor",
 ]
 
 [[package]]
@@ -18900,6 +18933,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a2ae44ef20feb57a68b23d846850f861394c2e02dc425a50098ae8c90267589"
 
 [[package]]
+name = "slh-dsa"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dd7976c8380341ee0de5d3f492465e8dd7d4f8a8d77819676346de9143313a8"
+dependencies = [
+ "const-oid 0.10.3",
+ "digest 0.11.3",
+ "hmac 0.13.0",
+ "hybrid-array 0.4.15",
+ "pkcs8 0.11.0",
+ "rand_core 0.10.0",
+ "sha2 0.11.3",
+ "shake",
+ "signature 3.0.0",
+ "typenum",
+ "zerocopy",
+]
+
+[[package]]
 name = "slice-group-by"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19014,7 +19066,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "siphasher 0.3.11",
  "slab",
  "smallvec",
@@ -19068,7 +19120,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "siphasher 1.0.1",
  "slab",
  "smallvec",
@@ -19410,7 +19462,6 @@ dependencies = [
 [[package]]
 name = "sp-consensus-aura"
 version = "0.43.0"
-source = "git+https://github.com/RaoFoundation/polkadot-sdk.git?rev=cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a#cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a"
 dependencies = [
  "async-trait",
  "parity-scale-codec",
@@ -19464,7 +19515,6 @@ dependencies = [
 [[package]]
 name = "sp-consensus-grandpa"
 version = "24.0.0"
-source = "git+https://github.com/RaoFoundation/polkadot-sdk.git?rev=cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a#cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a"
 dependencies = [
  "finality-grandpa",
  "log",
@@ -19476,6 +19526,7 @@ dependencies = [
  "sp-core",
  "sp-keystore",
  "sp-runtime",
+ "subtensor-pq-consensus",
 ]
 
 [[package]]
@@ -19567,7 +19618,7 @@ dependencies = [
  "byteorder",
  "digest 0.10.7",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "twox-hash 1.6.3",
 ]
 
@@ -19580,7 +19631,7 @@ dependencies = [
  "byteorder",
  "digest 0.10.7",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "twox-hash 1.6.3",
 ]
 
@@ -20102,6 +20153,12 @@ dependencies = [
  "base64ct",
  "der 0.8.3",
 ]
+
+[[package]]
+name = "sponge-cursor"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "sqlx"
@@ -20711,7 +20768,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "serde_json",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "sp-core",
  "sp-io",
  "zeroize",
@@ -20735,6 +20792,28 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.106",
+]
+
+[[package]]
+name = "subtensor-pq-consensus"
+version = "0.1.0"
+dependencies = [
+ "fips204",
+ "fips205",
+ "hex",
+ "hex-literal",
+ "parity-scale-codec",
+ "rand_core 0.6.4",
+ "scale-info",
+ "serde",
+ "serde_json",
+ "sha3 0.10.9",
+ "slh-dsa",
+ "sp-application-crypto",
+ "sp-core",
+ "sp-crypto-hashing 0.1.0 (git+https://github.com/RaoFoundation/polkadot-sdk.git?rev=cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a)",
+ "sp-runtime",
+ "sp-std",
 ]
 
 [[package]]
@@ -21468,7 +21547,7 @@ dependencies = [
  "serde_cbor",
  "serde_json",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "w3f-bls 0.1.3",
 ]
 
@@ -22159,7 +22238,7 @@ dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "zeroize",
 ]
 
@@ -22181,7 +22260,7 @@ dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
  "sha2 0.10.9",
- "sha3 0.10.8",
+ "sha3 0.10.9",
  "zeroize",
 ]
 
