@@ -5,17 +5,17 @@ use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
 use codec::Encode;
 use fp_self_contained::SelfContainedCall;
 use node_subtensor_runtime::{
-    Address, BuildStorage, Executive, Runtime, RuntimeCall, RuntimeGenesisConfig, System,
-    TxExtension, UncheckedExtrinsic, check_mortality, check_nonce, check_nonzero_sender,
-    evm_origin, evm_origin::EnsureAddressTruncatedNonZero, sudo_wrapper,
-    transaction_payment_wrapper,
+    check_mortality, check_nonce, check_nonzero_sender, evm_origin,
+    evm_origin::EnsureAddressTruncatedNonZero, sudo_wrapper, transaction_payment_wrapper, Address,
+    BuildStorage, Executive, Runtime, RuntimeCall, RuntimeGenesisConfig, System, TxExtension,
+    UncheckedExtrinsic,
 };
 use pallet_evm::{AddressMapping, EnsureAddressOrigin, FeeCalculator};
 use pallet_pq_keys::{
-    PQ_TRANSACTION_CONTEXT, PqScheme, h160_bind_message, h160_bind_pq_payload,
-    ml_dsa_65_public_from_seed, sign_ml_dsa_65,
+    h160_bind_message, h160_bind_pq_payload, ml_dsa_65_public_from_seed, sign_ml_dsa_65, PqScheme,
+    PQ_TRANSACTION_CONTEXT,
 };
-use sp_core::{H160, H256, Pair, U256, ecdsa};
+use sp_core::{ecdsa, Pair, H160, H256, U256};
 use sp_runtime::{
     generic::Era,
     traits::{Get, TransactionExtension},
@@ -29,7 +29,8 @@ const BALANCE: TaoBalance = TaoBalance::new(1_000_000_000_000_000);
 fn h160(pair: &ecdsa::Pair) -> H160 {
     let public = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0).unwrap();
     let uncompressed = public.to_encoded_point(false);
-    H160::from_slice(&sp_core::keccak_256(&uncompressed.as_bytes()[1..])[12..])
+    let hash = sp_core::keccak_256(uncompressed.as_bytes().get(1..).unwrap());
+    H160::from_slice(hash.get(12..).unwrap())
 }
 
 fn new_test_ext(pair: &ecdsa::Pair) -> sp_io::TestExternalities {
@@ -114,6 +115,12 @@ fn ethereum_call(pair: &ecdsa::Pair, nonce: u64) -> RuntimeCall {
         chain_id: Some(node_subtensor_runtime::ConfigurableChainId::get()),
     };
     let signature = pair.sign_prehashed(message.hash().as_fixed_bytes());
+    let recovery_id = u64::from(*signature.0.get(64).unwrap());
+    let chain_id = node_subtensor_runtime::ConfigurableChainId::get()
+        .checked_mul(2)
+        .and_then(|value| value.checked_add(35))
+        .and_then(|value| value.checked_add(recovery_id))
+        .unwrap();
     RuntimeCall::Ethereum(pallet_ethereum::Call::transact {
         transaction: ethereum::TransactionV3::Legacy(ethereum::LegacyTransaction {
             nonce: message.nonce,
@@ -123,11 +130,9 @@ fn ethereum_call(pair: &ecdsa::Pair, nonce: u64) -> RuntimeCall {
             value: message.value,
             input: message.input,
             signature: ethereum::legacy::TransactionSignature::new(
-                u64::from(signature.0[64])
-                    + 35
-                    + 2 * node_subtensor_runtime::ConfigurableChainId::get(),
-                H256::from_slice(&signature.0[..32]),
-                H256::from_slice(&signature.0[32..64]),
+                chain_id,
+                H256::from_slice(signature.0.get(..32).unwrap()),
+                H256::from_slice(signature.0.get(32..64).unwrap()),
             )
             .unwrap(),
         }),
@@ -264,13 +269,11 @@ fn bound_and_frozen_ethereum_transactions_are_rejected_in_both_phases() {
             ml_dsa_65_public_from_seed(&PQ_SEED).to_vec()
         );
         assert_ethereum_allowed(ethereum_call(&pair, 0), Some(220));
-        assert!(
-            EnsureAddressTruncatedNonZero::try_address_origin(
-                &address,
-                node_subtensor_runtime::RuntimeOrigin::signed(mapped)
-            )
-            .is_err()
-        );
+        assert!(EnsureAddressTruncatedNonZero::try_address_origin(
+            &address,
+            node_subtensor_runtime::RuntimeOrigin::signed(mapped)
+        )
+        .is_err());
 
         let unbound = ecdsa::Pair::from_seed(&[20; 32]);
         assert_ethereum_allowed_at(ethereum_call(&unbound, 0), None, None);
@@ -315,13 +318,11 @@ fn pq_evm_call_transfers_to_h160_and_ss58_while_frozen_and_replays_fail() {
             ),
             Err(InvalidTransaction::Stale.into())
         );
-        assert!(
-            EnsureAddressTruncatedNonZero::try_address_origin(
-                &source,
-                node_subtensor_runtime::RuntimeOrigin::signed(mapped.clone())
-            )
-            .is_err()
-        );
+        assert!(EnsureAddressTruncatedNonZero::try_address_origin(
+            &source,
+            node_subtensor_runtime::RuntimeOrigin::signed(mapped.clone())
+        )
+        .is_err());
 
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
