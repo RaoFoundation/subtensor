@@ -26,6 +26,8 @@ subtensor-runtime-common.workspace = true
 environmental.workspace = true
 fips204 = { path = "../../vendor/fips204", default-features = false, features = ["ml-dsa-65"] }
 blake2 = { version = "0.10.6", default-features = false }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+sha2.workspace = true
 substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = false, optional = true }
 bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false, features = ["std"], optional = true }
 risc0-zkvm = { version = "3.1.0", default-features = false, optional = true }
@@ -67,6 +69,8 @@ std = [
     "sp-std/std",
     "environmental/std",
     "blake2/std",
+    "p384/std",
+    "sha2/std",
     "substrate-bip39?/std",
     "bip39?/std",
     "subtensor-runtime-common/std",

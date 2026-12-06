@@ -1,4 +1,4 @@
-use crate::PqScheme;
+use crate::{KeyAlg, KeyCommitment, PqScheme};
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 
@@ -36,15 +36,16 @@ pub enum MigrationProofStatement {
     Evm,
 }
 
-fn pq_scheme_byte(scheme: PqScheme) -> u8 {
-    match scheme {
-        PqScheme::MlDsa65 => PQ_SCHEME_ML_DSA_65,
-    }
+fn key_alg_byte(alg: KeyAlg) -> u8 {
+    alg as u8
 }
 
 /// The 98-byte mini-secret statement:
-/// address (32) | classical scheme (1) | PQ scheme (1) |
-/// BLAKE2b-256(pq_public) (32) | genesis hash (32).
+/// address (32) | classical scheme (1) | key algorithm (1) |
+/// commitment hash (32) | genesis hash (32).
+///
+/// The legacy ML-DSA constructors preserve the original raw public-key hash. Generic
+/// constructors use the domain-separated algorithm-tagged commitment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MigrationProofJournal {
     pub address: [u8; 32],
@@ -52,44 +53,73 @@ pub struct MigrationProofJournal {
     pub pq_scheme: PqScheme,
     pub pq_public_hash: [u8; 32],
     pub genesis_hash: [u8; 32],
+    commitment: Option<KeyCommitment>,
 }
 
 impl MigrationProofJournal {
-    pub fn new(
+    pub fn new(address: [u8; 32], scheme: PqScheme, public: &[u8], genesis_hash: [u8; 32]) -> Self {
+        Self {
+            address,
+            classical_scheme: CLASSICAL_SR25519,
+            pq_scheme: scheme,
+            pq_public_hash: sp_core::hashing::blake2_256(public),
+            genesis_hash,
+            commitment: None,
+        }
+    }
+
+    pub fn for_commitment(
         address: [u8; 32],
-        scheme: PqScheme,
-        pq_public: &[u8],
+        commitment: KeyCommitment,
         genesis_hash: [u8; 32],
     ) -> Self {
-        Self::with_classical_scheme(address, CLASSICAL_SR25519, scheme, pq_public, genesis_hash)
+        Self::with_classical_scheme(address, CLASSICAL_SR25519, commitment, genesis_hash)
     }
 
     pub fn for_seed(
         address: [u8; 32],
         statement: SeedStatement,
         scheme: PqScheme,
-        pq_public: &[u8],
+        public: &[u8],
+        genesis_hash: [u8; 32],
+    ) -> Self {
+        Self {
+            address,
+            classical_scheme: match statement {
+                SeedStatement::LedgerEd25519Bip32 => CLASSICAL_LEDGER_ED25519_BIP32,
+            },
+            pq_scheme: scheme,
+            pq_public_hash: sp_core::hashing::blake2_256(public),
+            genesis_hash,
+            commitment: None,
+        }
+    }
+
+    pub fn for_seed_commitment(
+        address: [u8; 32],
+        statement: SeedStatement,
+        commitment: KeyCommitment,
         genesis_hash: [u8; 32],
     ) -> Self {
         let classical_scheme = match statement {
             SeedStatement::LedgerEd25519Bip32 => CLASSICAL_LEDGER_ED25519_BIP32,
         };
-        Self::with_classical_scheme(address, classical_scheme, scheme, pq_public, genesis_hash)
+        Self::with_classical_scheme(address, classical_scheme, commitment, genesis_hash)
     }
 
     fn with_classical_scheme(
         address: [u8; 32],
         classical_scheme: u8,
-        pq_scheme: PqScheme,
-        pq_public: &[u8],
+        commitment: KeyCommitment,
         genesis_hash: [u8; 32],
     ) -> Self {
         Self {
             address,
             classical_scheme,
-            pq_scheme,
-            pq_public_hash: sp_core::hashing::blake2_256(pq_public),
+            pq_scheme: PqScheme::MlDsa65,
+            pq_public_hash: *commitment.hash.as_fixed_bytes(),
             genesis_hash,
+            commitment: Some(commitment),
         }
     }
 
@@ -97,7 +127,10 @@ impl MigrationProofJournal {
         let mut journal = [0u8; MIGRATION_PROOF_JOURNAL_LEN];
         journal[..32].copy_from_slice(&self.address);
         journal[32] = self.classical_scheme;
-        journal[33] = pq_scheme_byte(self.pq_scheme);
+        journal[33] = self
+            .commitment
+            .map(|commitment| key_alg_byte(commitment.alg))
+            .unwrap_or(PQ_SCHEME_ML_DSA_65);
         journal[34..66].copy_from_slice(&self.pq_public_hash);
         journal[66..].copy_from_slice(&self.genesis_hash);
         journal
@@ -105,28 +138,46 @@ impl MigrationProofJournal {
 }
 
 /// The 86-byte EVM statement:
-/// address (20) | classical scheme (1) | PQ scheme (1) |
-/// BLAKE2b-256(pq_public) (32) | genesis hash (32).
+/// address (20) | classical scheme (1) | key algorithm (1) |
+/// key hash or tagged commitment (32) | genesis hash (32).
+/// Legacy constructors retain the raw public-key hash; commitment constructors use the
+/// domain-separated algorithm-tagged commitment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EvmMigrationProofJournal {
     pub address: sp_core::H160,
     pub pq_scheme: PqScheme,
     pub pq_public_hash: [u8; 32],
     pub genesis_hash: [u8; 32],
+    commitment: Option<KeyCommitment>,
 }
 
 impl EvmMigrationProofJournal {
     pub fn new(
         address: sp_core::H160,
         scheme: PqScheme,
-        pq_public: &[u8],
+        public: &[u8],
         genesis_hash: [u8; 32],
     ) -> Self {
         Self {
             address,
             pq_scheme: scheme,
-            pq_public_hash: sp_core::hashing::blake2_256(pq_public),
+            pq_public_hash: sp_core::hashing::blake2_256(public),
             genesis_hash,
+            commitment: None,
+        }
+    }
+
+    pub fn for_commitment(
+        address: sp_core::H160,
+        commitment: KeyCommitment,
+        genesis_hash: [u8; 32],
+    ) -> Self {
+        Self {
+            address,
+            pq_scheme: PqScheme::MlDsa65,
+            pq_public_hash: *commitment.hash.as_fixed_bytes(),
+            genesis_hash,
+            commitment: Some(commitment),
         }
     }
 
@@ -134,7 +185,10 @@ impl EvmMigrationProofJournal {
         let mut journal = [0u8; EVM_MIGRATION_PROOF_JOURNAL_LEN];
         journal[..20].copy_from_slice(self.address.as_bytes());
         journal[20] = CLASSICAL_EVM;
-        journal[21] = pq_scheme_byte(self.pq_scheme);
+        journal[21] = self
+            .commitment
+            .map(|commitment| key_alg_byte(commitment.alg))
+            .unwrap_or(PQ_SCHEME_ML_DSA_65);
         journal[22..54].copy_from_slice(&self.pq_public_hash);
         journal[54..].copy_from_slice(&self.genesis_hash);
         journal

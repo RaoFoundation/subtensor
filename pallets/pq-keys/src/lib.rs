@@ -9,12 +9,16 @@ pub use pallet::*;
 pub use proof::*;
 pub use weights::WeightInfo;
 
+#[cfg(all(test, feature = "runtime-benchmarks", feature = "risc0-verifier"))]
+mod benchmark_mock;
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 #[cfg(test)]
 mod h160_tests;
 #[cfg(test)]
 mod mock;
+#[cfg(test)]
+mod rolling_tests;
 #[cfg(test)]
 mod seed_tests;
 #[cfg(test)]
@@ -60,11 +64,59 @@ pub struct BoundPqKey<MaxPublicKeyLen: frame_support::traits::Get<u32>> {
     pub public: sp_runtime::BoundedVec<u8, MaxPublicKeyLen>,
 }
 
+/// A versioned, algorithm-tagged commitment. Explicit indices make later schemes additive.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    TypeInfo,
+    MaxEncodedLen,
+)]
+pub enum KeyAlg {
+    #[codec(index = 0)]
+    P384Rolling,
+    #[codec(index = 1)]
+    MlDsa65,
+    #[codec(index = 2)]
+    SlhDsaShake128s,
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    TypeInfo,
+    MaxEncodedLen,
+)]
+pub struct KeyCommitment {
+    pub alg: KeyAlg,
+    pub hash: sp_core::H256,
+}
+
+impl KeyAlg {
+    pub fn pq_scheme(self) -> Option<PqScheme> {
+        match self {
+            Self::MlDsa65 => Some(PqScheme::MlDsa65),
+            _ => None,
+        }
+    }
+}
+
 /// Shared value type for native-account and H160 bindings.
 pub type PqPublicKey<T> = BoundPqKey<<T as pallet::Config>::MaxPqPublicKeyLen>;
 
 #[frame_support::pallet]
-#[allow(clippy::expect_used)] // FRAME-generated storage and metadata code.
+#[allow(clippy::expect_used, clippy::too_many_arguments)] // FRAME-generated storage and call code.
 pub mod pallet {
     use super::*;
     use alloc::vec::Vec;
@@ -122,6 +174,24 @@ pub mod pallet {
     pub type PqKeyOfH160<T: Config> =
         StorageMap<_, Blake2_128Concat, sp_core::H160, PqPublicKey<T>, OptionQuery>;
 
+    /// Sibling maps preserve the encoding of existing revealed ML-DSA bindings.
+    #[pallet::storage]
+    pub type PqCommitmentOf<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, KeyCommitment, OptionQuery>;
+
+    #[pallet::storage]
+    pub type PqCommitmentOfH160<T: Config> =
+        StorageMap<_, Blake2_128Concat, sp_core::H160, KeyCommitment, OptionQuery>;
+
+    #[pallet::storage]
+    pub type PqCommitmentAccountOfH160<T: Config> =
+        StorageMap<_, Blake2_128Concat, sp_core::H160, T::AccountId, OptionQuery>;
+
+    /// Both directions are explicit: rotation and reveal never scan the H160 keyspace.
+    #[pallet::storage]
+    pub type PqCommitmentH160OfAccount<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, sp_core::H160, OptionQuery>;
+
     /// Freezes all sr25519, ed25519 and ECDSA account authentication.
     #[pallet::storage]
     pub type EcFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
@@ -166,6 +236,12 @@ pub mod pallet {
         InvalidEthereumSignature,
         IncompatibleEvmMapping,
         UnboundH160,
+        UnsupportedKeyAlgorithm,
+        InvalidKeyCommitment,
+        CommitmentMismatch,
+        RepeatedRollingCommitment,
+        RollingSignatureNotPrepared,
+        RevealAlreadyBound,
     }
 
     #[pallet::call]
@@ -189,7 +265,7 @@ pub mod pallet {
             );
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
-                Self::valid_proof(
+                Self::legacy_valid_proof(
                     address.as_ref(),
                     scheme,
                     &pq_public,
@@ -238,7 +314,7 @@ pub mod pallet {
             Self::ensure_migration_capacity()?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
-                Self::valid_seed_proof(
+                Self::legacy_valid_seed_proof(
                     address.as_ref(),
                     statement,
                     scheme,
@@ -267,10 +343,112 @@ pub mod pallet {
             Self::ensure_migration_capacity()?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
-                Self::valid_evm_proof(address, scheme, &pq_public, genesis.as_ref(), &proof),
+                Self::legacy_valid_evm_proof(address, scheme, &pq_public, genesis.as_ref(), &proof),
                 Error::<T>::InvalidMigrationProof
             );
             Self::do_bind_h160(address, scheme, pq_public)?;
+            Self::note_migration();
+            Ok(())
+        }
+
+        /// Commit to any supported target through the mini-secret proof. Legacy calls are retained.
+        #[pallet::call_index(7)]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_commitment())]
+        pub fn migrate_with_commitment(
+            origin: OriginFor<T>,
+            address: T::AccountId,
+            commitment: KeyCommitment,
+            proof: BoundedVec<u8, T::MaxMigrationProofLen>,
+        ) -> DispatchResult {
+            ensure_none(origin)?;
+            Self::ensure_migration_capacity()?;
+            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+            ensure!(
+                Self::valid_commitment_proof(
+                    address.as_ref(),
+                    commitment,
+                    genesis.as_ref(),
+                    &proof
+                ),
+                Error::<T>::InvalidMigrationProof
+            );
+            Self::bind_commitment(address, commitment)?;
+            Self::note_migration();
+            Ok(())
+        }
+
+        /// Bind to an algorithm-tagged commitment before the EC freeze. The
+        /// signed origin authorizes this account; no separate key-possession proof is required.
+        #[pallet::call_index(8)]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_with_commitment())]
+        pub fn bind_with_commitment(
+            origin: OriginFor<T>,
+            commitment: KeyCommitment,
+        ) -> DispatchResult {
+            let account = ensure_signed(origin)?;
+            ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
+            Self::bind_commitment(account, commitment)
+        }
+
+        #[pallet::call_index(9)]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_seed_commitment())]
+        pub fn migrate_with_seed_commitment(
+            origin: OriginFor<T>,
+            address: T::AccountId,
+            statement: SeedStatement,
+            commitment: KeyCommitment,
+            proof: BoundedVec<u8, T::MaxMigrationProofLen>,
+        ) -> DispatchResult {
+            ensure_none(origin)?;
+            Self::ensure_migration_capacity()?;
+            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+            ensure!(
+                Self::valid_seed_commitment_proof(
+                    address.as_ref(),
+                    statement,
+                    commitment,
+                    genesis.as_ref(),
+                    &proof
+                ),
+                Error::<T>::InvalidMigrationProof
+            );
+            Self::bind_commitment(address, commitment)?;
+            Self::note_migration();
+            Ok(())
+        }
+
+        #[pallet::call_index(10)]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_h160_with_commitment())]
+        pub fn migrate_h160_with_commitment(
+            origin: OriginFor<T>,
+            address: sp_core::H160,
+            commitment: KeyCommitment,
+            proof: BoundedVec<u8, T::MaxMigrationProofLen>,
+        ) -> DispatchResult {
+            ensure_none(origin)?;
+            Self::ensure_migration_capacity()?;
+            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+            ensure!(
+                Self::valid_evm_commitment_proof(address, commitment, genesis.as_ref(), &proof),
+                Error::<T>::InvalidMigrationProof
+            );
+            Self::do_bind_h160_commitment(address, commitment)?;
+            Self::note_migration();
+            Ok(())
+        }
+
+        #[pallet::call_index(11)]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_h160_with_commitment())]
+        pub fn bind_h160_with_commitment(
+            origin: OriginFor<T>,
+            address: sp_core::H160,
+            commitment: KeyCommitment,
+            eth_signature: [u8; 65],
+        ) -> DispatchResult {
+            ensure_none(origin)?;
+            Self::ensure_migration_capacity()?;
+            Self::verify_h160_commitment(address, commitment, &eth_signature)?;
+            Self::do_bind_h160_commitment(address, commitment)?;
             Self::note_migration();
             Ok(())
         }
@@ -336,6 +514,12 @@ pub mod pallet {
                 PqKeyOfH160::<T>::get(source).is_some_and(|binding| {
                     PqKeyOf::<T>::get(&account).is_some_and(|mirrored| {
                         mirrored.scheme == binding.scheme && mirrored.public == binding.public
+                    })
+                }) || PqCommitmentOfH160::<T>::get(source).is_some_and(|binding| {
+                    PqCommitmentOf::<T>::get(&account).is_some_and(|mirrored| {
+                        mirrored == binding
+                            && PqCommitmentAccountOfH160::<T>::get(source).as_ref()
+                                == Some(&account)
                     })
                 }),
                 Error::<T>::UnboundH160
@@ -410,15 +594,13 @@ pub mod pallet {
                 Error::<T>::InvalidPublicKey
             );
             ensure!(
-                !PqKeyOfH160::<T>::contains_key(address),
+                !PqKeyOfH160::<T>::contains_key(address)
+                    && !PqCommitmentOfH160::<T>::contains_key(address),
                 Error::<T>::AlreadyBound
             );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            ensure!(
-                !PqKeyOf::<T>::contains_key(&account),
-                Error::<T>::AlreadyBound
-            );
+            Self::ensure_unbound(&account)?;
             PqKeyOf::<T>::insert(
                 &account,
                 BoundPqKey {
@@ -440,7 +622,176 @@ pub mod pallet {
         }
 
         pub fn ethereum_tx_allowed(address: &sp_core::H160) -> bool {
-            !EcFrozen::<T>::get() && !PqKeyOfH160::<T>::contains_key(address)
+            !EcFrozen::<T>::get()
+                && !PqKeyOfH160::<T>::contains_key(address)
+                && !PqCommitmentOfH160::<T>::contains_key(address)
+        }
+
+        fn ensure_commitment_supported(commitment: KeyCommitment) -> DispatchResult {
+            ensure!(
+                supported_commitment(&commitment),
+                Error::<T>::UnsupportedKeyAlgorithm
+            );
+            Ok(())
+        }
+
+        fn ensure_unbound(account: &T::AccountId) -> DispatchResult {
+            ensure!(
+                !PqKeyOf::<T>::contains_key(account) && !PqCommitmentOf::<T>::contains_key(account),
+                Error::<T>::AlreadyBound
+            );
+            Ok(())
+        }
+
+        fn bind_commitment(account: T::AccountId, commitment: KeyCommitment) -> DispatchResult {
+            Self::ensure_commitment_supported(commitment)?;
+            Self::ensure_unbound(&account)?;
+            PqCommitmentOf::<T>::insert(&account, commitment);
+            if let Some(scheme) = commitment.alg.pq_scheme() {
+                Self::deposit_event(Event::PqKeyBound { account, scheme });
+            }
+            Ok(())
+        }
+
+        pub fn do_bind_h160_commitment(
+            address: sp_core::H160,
+            commitment: KeyCommitment,
+        ) -> DispatchResult {
+            Self::ensure_commitment_supported(commitment)?;
+            ensure!(
+                !PqKeyOfH160::<T>::contains_key(address)
+                    && !PqCommitmentOfH160::<T>::contains_key(address),
+                Error::<T>::AlreadyBound
+            );
+            let account =
+                T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
+            Self::ensure_unbound(&account)?;
+            PqCommitmentOf::<T>::insert(&account, commitment);
+            PqCommitmentOfH160::<T>::insert(address, commitment);
+            PqCommitmentAccountOfH160::<T>::insert(address, &account);
+            PqCommitmentH160OfAccount::<T>::insert(&account, address);
+            Ok(())
+        }
+
+        pub fn commitment_bind_message(
+            genesis: &[u8; 32],
+            address: &sp_core::H160,
+            commitment: KeyCommitment,
+        ) -> Vec<u8> {
+            (H160_BIND_DOMAIN, genesis, address, commitment).encode()
+        }
+
+        fn verify_h160_commitment(
+            address: sp_core::H160,
+            commitment: KeyCommitment,
+            signature: &[u8; 65],
+        ) -> DispatchResult {
+            ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
+            Self::ensure_commitment_supported(commitment)?;
+            ensure!(
+                !PqKeyOfH160::<T>::contains_key(address)
+                    && !PqCommitmentOfH160::<T>::contains_key(address),
+                Error::<T>::AlreadyBound
+            );
+            let account =
+                T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
+            Self::ensure_unbound(&account)?;
+            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+            let genesis: [u8; 32] = genesis
+                .as_ref()
+                .try_into()
+                .map_err(|_| Error::<T>::InvalidPqSignature)?;
+            let s = &signature[32..64];
+            const HALF_ORDER: [u8; 32] = hex_literal::hex!(
+                "7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0"
+            );
+            ensure!(
+                s <= HALF_ORDER.as_slice(),
+                Error::<T>::InvalidEthereumSignature
+            );
+            let hash = sp_io::hashing::keccak_256(&Self::commitment_bind_message(
+                &genesis, &address, commitment,
+            ));
+            let mut recoverable = *signature;
+            recoverable[64] %= 27;
+            ensure!(
+                signature[64] == 0
+                    || signature[64] == 1
+                    || signature[64] == 27
+                    || signature[64] == 28,
+                Error::<T>::InvalidEthereumSignature
+            );
+            let public = sp_io::crypto::secp256k1_ecdsa_recover(&recoverable, &hash)
+                .map_err(|_| Error::<T>::InvalidEthereumSignature)?;
+            ensure!(
+                sp_core::H160::from_slice(&sp_io::hashing::keccak_256(&public)[12..]) == address,
+                Error::<T>::InvalidEthereumSignature
+            );
+            Ok(())
+        }
+
+        fn valid_commitment_proof(
+            address: &[u8],
+            commitment: KeyCommitment,
+            genesis: &[u8],
+            proof: &[u8],
+        ) -> bool {
+            if !supported_commitment(&commitment) {
+                return false;
+            }
+            let (Ok(address), Ok(genesis)) =
+                (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
+            else {
+                return false;
+            };
+            T::MigrationProofVerifier::verify(
+                &MigrationProofJournal::for_commitment(address, commitment, genesis).to_bytes(),
+                proof,
+            )
+        }
+
+        fn valid_seed_commitment_proof(
+            address: &[u8],
+            statement: SeedStatement,
+            commitment: KeyCommitment,
+            genesis: &[u8],
+            proof: &[u8],
+        ) -> bool {
+            if !supported_commitment(&commitment) {
+                return false;
+            }
+            let (Ok(address), Ok(genesis)) =
+                (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
+            else {
+                return false;
+            };
+            T::MigrationProofVerifier::verify_statement(
+                MigrationProofStatement::Seed(statement),
+                &MigrationProofJournal::for_seed_commitment(
+                    address, statement, commitment, genesis,
+                )
+                .to_bytes(),
+                proof,
+            )
+        }
+
+        fn valid_evm_commitment_proof(
+            address: sp_core::H160,
+            commitment: KeyCommitment,
+            genesis: &[u8],
+            proof: &[u8],
+        ) -> bool {
+            if !supported_commitment(&commitment) {
+                return false;
+            }
+            let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
+                return false;
+            };
+            T::MigrationProofVerifier::verify_statement(
+                MigrationProofStatement::Evm,
+                &EvmMigrationProofJournal::for_commitment(address, commitment, genesis).to_bytes(),
+                proof,
+            )
         }
 
         fn verify_h160_binding(
@@ -452,15 +803,13 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
             ensure!(
-                !PqKeyOfH160::<T>::contains_key(address),
+                !PqKeyOfH160::<T>::contains_key(address)
+                    && !PqCommitmentOfH160::<T>::contains_key(address),
                 Error::<T>::AlreadyBound
             );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            ensure!(
-                !PqKeyOf::<T>::contains_key(account),
-                Error::<T>::AlreadyBound
-            );
+            Self::ensure_unbound(&account)?;
             ensure!(
                 valid_public_key(scheme, public),
                 Error::<T>::InvalidPublicKey
@@ -485,7 +834,124 @@ pub mod pallet {
         }
 
         pub fn is_ec_allowed(account: &T::AccountId) -> bool {
-            !EcFrozen::<T>::get() && !PqKeyOf::<T>::contains_key(account)
+            !EcFrozen::<T>::get()
+                && !PqKeyOf::<T>::contains_key(account)
+                && !PqCommitmentOf::<T>::contains_key(account)
+        }
+
+        pub fn is_bound(account: &T::AccountId) -> bool {
+            PqKeyOf::<T>::contains_key(account) || PqCommitmentOf::<T>::contains_key(account)
+        }
+
+        pub fn rolling_transaction_tags(
+            account: &T::AccountId,
+            next: sp_core::H256,
+        ) -> (Vec<u8>, Vec<u8>) {
+            let current = PqCommitmentOf::<T>::get(account)
+                .map(|commitment| commitment.hash)
+                .unwrap_or_default();
+            (
+                // `validate` prefixes both tags with `PqKeys:P384Rolling`.
+                // Keep the required and provided payload encodings identical.
+                (b"p384-current", account, current).encode(),
+                (b"p384-current", account, next).encode(),
+            )
+        }
+
+        pub fn verify_p384_signature(
+            account: &T::AccountId,
+            public: &[u8; P384_PUBLIC_KEY_LEN],
+            signature: &[u8; P384_SIGNATURE_LEN],
+            payload: &[u8],
+            next: sp_core::H256,
+        ) -> bool {
+            let Some(commitment) = PqCommitmentOf::<T>::get(account) else {
+                return false;
+            };
+            commitment.alg == KeyAlg::P384Rolling
+                && next != commitment.hash
+                && key_commitment(KeyAlg::P384Rolling, public).hash == commitment.hash
+                && verify_p384_rolling(public, signature, payload, &next)
+        }
+
+        pub fn verify_reveal_signature(
+            account: &T::AccountId,
+            public: &[u8],
+            signature: &[u8],
+            payload: &[u8],
+        ) -> bool {
+            let Some(commitment) = PqCommitmentOf::<T>::get(account) else {
+                return false;
+            };
+            if commitment.alg != KeyAlg::MlDsa65
+                || key_commitment(KeyAlg::MlDsa65, public).hash != commitment.hash
+                || !valid_public_key(PqScheme::MlDsa65, public)
+            {
+                return false;
+            }
+            verify_pq_signature(PqScheme::MlDsa65, public, signature, payload)
+        }
+
+        pub fn commit_p384_rotation(account: &T::AccountId, next: sp_core::H256) -> DispatchResult {
+            let Some(commitment) = PqCommitmentOf::<T>::get(account) else {
+                return Err(Error::<T>::RollingSignatureNotPrepared.into());
+            };
+            ensure!(
+                commitment.alg == KeyAlg::P384Rolling,
+                Error::<T>::InvalidKeyCommitment
+            );
+            ensure!(
+                next != commitment.hash,
+                Error::<T>::RepeatedRollingCommitment
+            );
+            PqCommitmentOf::<T>::insert(
+                account,
+                KeyCommitment {
+                    alg: KeyAlg::P384Rolling,
+                    hash: next,
+                },
+            );
+            if let Some(address) = Self::h160_commitment_account(account, commitment) {
+                PqCommitmentOfH160::<T>::insert(
+                    address,
+                    KeyCommitment {
+                        alg: KeyAlg::P384Rolling,
+                        hash: next,
+                    },
+                );
+            }
+            Ok(())
+        }
+
+        pub fn reveal_committed_ml_dsa(
+            account: &T::AccountId,
+            public: BoundedVec<u8, ConstU32<{ ML_DSA_65_PUBLIC_KEY_LEN as u32 }>>,
+        ) -> DispatchResult {
+            let Some(commitment) = PqCommitmentOf::<T>::get(account) else {
+                return Err(Error::<T>::RevealAlreadyBound.into());
+            };
+            ensure!(
+                commitment.alg == KeyAlg::MlDsa65,
+                Error::<T>::UnsupportedKeyAlgorithm
+            );
+            ensure!(
+                key_commitment(KeyAlg::MlDsa65, &public).hash == commitment.hash,
+                Error::<T>::CommitmentMismatch
+            );
+            let bound = PqPublicKey::<T> {
+                scheme: PqScheme::MlDsa65,
+                public: public
+                    .into_inner()
+                    .try_into()
+                    .map_err(|_| Error::<T>::InvalidPublicKey)?,
+            };
+            PqKeyOf::<T>::insert(account, &bound);
+            PqCommitmentOf::<T>::remove(account);
+            if let Some(address) = Self::h160_commitment_account(account, commitment) {
+                PqCommitmentOfH160::<T>::remove(address);
+                PqKeyOfH160::<T>::insert(address, bound);
+            }
+            Ok(())
         }
 
         pub fn verify_account_signature(
@@ -500,29 +966,35 @@ pub mod pallet {
             bound.scheme == scheme && verify_pq_signature(scheme, &bound.public, signature, payload)
         }
 
-        fn valid_proof(
+        fn legacy_valid_proof(
             address: &[u8],
             scheme: PqScheme,
             public: &[u8],
             genesis: &[u8],
             proof: &[u8],
         ) -> bool {
-            if !valid_public_key(scheme, public) {
-                return false;
-            }
-            let Ok(address) = <[u8; 32]>::try_from(address) else {
-                return false;
-            };
-            let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
+            let (Ok(address), Ok(genesis)) =
+                (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
+            else {
                 return false;
             };
-            T::MigrationProofVerifier::verify(
-                &MigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
-                proof,
-            )
+            valid_public_key(scheme, public)
+                && (T::MigrationProofVerifier::verify(
+                    &MigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
+                    proof,
+                ) || (scheme == PqScheme::MlDsa65
+                    && T::MigrationProofVerifier::verify(
+                        &MigrationProofJournal::for_commitment(
+                            address,
+                            key_commitment(KeyAlg::MlDsa65, public),
+                            genesis,
+                        )
+                        .to_bytes(),
+                        proof,
+                    )))
         }
 
-        fn valid_seed_proof(
+        fn legacy_valid_seed_proof(
             address: &[u8],
             statement: SeedStatement,
             scheme: PqScheme,
@@ -530,40 +1002,67 @@ pub mod pallet {
             genesis: &[u8],
             proof: &[u8],
         ) -> bool {
-            if !valid_public_key(scheme, public) {
-                return false;
-            }
             let (Ok(address), Ok(genesis)) =
                 (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
             else {
                 return false;
             };
-            T::MigrationProofVerifier::verify_statement(
-                MigrationProofStatement::Seed(statement),
-                &MigrationProofJournal::for_seed(address, statement, scheme, public, genesis)
-                    .to_bytes(),
-                proof,
-            )
+            valid_public_key(scheme, public)
+                && (T::MigrationProofVerifier::verify_statement(
+                    MigrationProofStatement::Seed(statement),
+                    &MigrationProofJournal::for_seed(address, statement, scheme, public, genesis)
+                        .to_bytes(),
+                    proof,
+                ) || (scheme == PqScheme::MlDsa65
+                    && T::MigrationProofVerifier::verify_statement(
+                        MigrationProofStatement::Seed(statement),
+                        &MigrationProofJournal::for_seed_commitment(
+                            address,
+                            statement,
+                            key_commitment(KeyAlg::MlDsa65, public),
+                            genesis,
+                        )
+                        .to_bytes(),
+                        proof,
+                    )))
         }
 
-        fn valid_evm_proof(
+        fn legacy_valid_evm_proof(
             address: sp_core::H160,
             scheme: PqScheme,
             public: &[u8],
             genesis: &[u8],
             proof: &[u8],
         ) -> bool {
-            if !valid_public_key(scheme, public) {
-                return false;
-            }
             let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
                 return false;
             };
-            T::MigrationProofVerifier::verify_statement(
-                MigrationProofStatement::Evm,
-                &EvmMigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
-                proof,
-            )
+            valid_public_key(scheme, public)
+                && (T::MigrationProofVerifier::verify_statement(
+                    MigrationProofStatement::Evm,
+                    &EvmMigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
+                    proof,
+                ) || (scheme == PqScheme::MlDsa65
+                    && T::MigrationProofVerifier::verify_statement(
+                        MigrationProofStatement::Evm,
+                        &EvmMigrationProofJournal::for_commitment(
+                            address,
+                            key_commitment(KeyAlg::MlDsa65, public),
+                            genesis,
+                        )
+                        .to_bytes(),
+                        proof,
+                    )))
+        }
+
+        fn h160_commitment_account(
+            account: &T::AccountId,
+            commitment: KeyCommitment,
+        ) -> Option<sp_core::H160> {
+            let address = PqCommitmentH160OfAccount::<T>::get(account)?;
+            (PqCommitmentAccountOfH160::<T>::get(address).as_ref() == Some(account)
+                && PqCommitmentOfH160::<T>::get(address) == Some(commitment))
+            .then_some(address)
         }
 
         fn ensure_migration_capacity() -> Result<(), Error<T>> {
@@ -587,10 +1086,7 @@ pub mod pallet {
                 valid_public_key(scheme, &public),
                 Error::<T>::InvalidPublicKey
             );
-            ensure!(
-                !PqKeyOf::<T>::contains_key(&account),
-                Error::<T>::AlreadyBound
-            );
+            Self::ensure_unbound(&account)?;
             PqKeyOf::<T>::insert(&account, BoundPqKey { scheme, public });
             Self::deposit_event(Event::PqKeyBound { account, scheme });
             Ok(())
@@ -610,7 +1106,8 @@ pub mod pallet {
                     proof,
                 } => {
                     ensure!(
-                        !PqKeyOf::<T>::contains_key(address),
+                        !PqKeyOf::<T>::contains_key(address)
+                            && !PqCommitmentOf::<T>::contains_key(address),
                         InvalidTransaction::Stale
                     );
                     ensure!(
@@ -621,7 +1118,7 @@ pub mod pallet {
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"address", address).encode(),
-                        Self::valid_proof(
+                        Self::legacy_valid_proof(
                             address.as_ref(),
                             *scheme,
                             pq_public,
@@ -638,7 +1135,8 @@ pub mod pallet {
                     proof,
                 } => {
                     ensure!(
-                        !PqKeyOf::<T>::contains_key(address),
+                        !PqKeyOf::<T>::contains_key(address)
+                            && !PqCommitmentOf::<T>::contains_key(address),
                         InvalidTransaction::Stale
                     );
                     ensure!(
@@ -649,7 +1147,7 @@ pub mod pallet {
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"address", address).encode(),
-                        Self::valid_seed_proof(
+                        Self::legacy_valid_seed_proof(
                             address.as_ref(),
                             *statement,
                             *scheme,
@@ -666,7 +1164,8 @@ pub mod pallet {
                     proof,
                 } => {
                     ensure!(
-                        !PqKeyOfH160::<T>::contains_key(address),
+                        !PqKeyOfH160::<T>::contains_key(address)
+                            && !PqCommitmentOfH160::<T>::contains_key(address),
                         InvalidTransaction::Stale
                     );
                     ensure!(
@@ -677,7 +1176,7 @@ pub mod pallet {
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"h160".encode(), address).encode(),
-                        Self::valid_evm_proof(
+                        Self::legacy_valid_evm_proof(
                             *address,
                             *scheme,
                             pq_public,
@@ -707,6 +1206,81 @@ pub mod pallet {
                     )
                     .is_ok();
                     ((b"pq-h160", address).encode(), valid)
+                }
+                Call::migrate_with_commitment {
+                    address,
+                    commitment,
+                    proof,
+                } => {
+                    ensure!(!Self::is_bound(address), InvalidTransaction::Stale);
+                    Self::ensure_migration_capacity()
+                        .map_err(|_| InvalidTransaction::ExhaustsResources)?;
+                    let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+                    (
+                        (b"address", address).encode(),
+                        Self::valid_commitment_proof(
+                            address.as_ref(),
+                            *commitment,
+                            genesis.as_ref(),
+                            proof,
+                        ),
+                    )
+                }
+                Call::migrate_with_seed_commitment {
+                    address,
+                    statement,
+                    commitment,
+                    proof,
+                } => {
+                    ensure!(!Self::is_bound(address), InvalidTransaction::Stale);
+                    Self::ensure_migration_capacity()
+                        .map_err(|_| InvalidTransaction::ExhaustsResources)?;
+                    let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+                    (
+                        (b"address", address).encode(),
+                        Self::valid_seed_commitment_proof(
+                            address.as_ref(),
+                            *statement,
+                            *commitment,
+                            genesis.as_ref(),
+                            proof,
+                        ),
+                    )
+                }
+                Call::migrate_h160_with_commitment {
+                    address,
+                    commitment,
+                    proof,
+                } => {
+                    ensure!(
+                        !PqKeyOfH160::<T>::contains_key(address)
+                            && !PqCommitmentOfH160::<T>::contains_key(address),
+                        InvalidTransaction::Stale
+                    );
+                    Self::ensure_migration_capacity()
+                        .map_err(|_| InvalidTransaction::ExhaustsResources)?;
+                    let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+                    (
+                        (b"pq-h160", address).encode(),
+                        Self::valid_evm_commitment_proof(
+                            *address,
+                            *commitment,
+                            genesis.as_ref(),
+                            proof,
+                        ),
+                    )
+                }
+                Call::bind_h160_with_commitment {
+                    address,
+                    commitment,
+                    eth_signature,
+                } => {
+                    Self::ensure_migration_capacity()
+                        .map_err(|_| InvalidTransaction::ExhaustsResources)?;
+                    (
+                        (b"pq-h160", address).encode(),
+                        Self::verify_h160_commitment(*address, *commitment, eth_signature).is_ok(),
+                    )
                 }
                 _ => return InvalidTransaction::Call.into(),
             };

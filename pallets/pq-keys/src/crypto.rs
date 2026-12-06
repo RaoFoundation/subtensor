@@ -1,4 +1,4 @@
-use crate::PqScheme;
+use crate::{KeyAlg, KeyCommitment, PqScheme};
 use alloc::{string::ToString, vec::Vec};
 use fips204::{
     ml_dsa_65,
@@ -9,6 +9,111 @@ pub const ML_DSA_65_PUBLIC_KEY_LEN: usize = 1952;
 pub const ML_DSA_65_SIGNATURE_LEN: u32 = 3309;
 pub const PQ_TRANSACTION_CONTEXT: &[u8] = b"bittensor/pq-keys/v1/transaction";
 pub const H160_BIND_DOMAIN: &[u8; 22] = b"bittensor/pq-bind-h160";
+pub const KEY_COMMITMENT_DOMAIN: &[u8] = b"bittensor/pq-keys/commitment/v1";
+pub const P384_TRANSACTION_DOMAIN: &[u8] = b"bittensor/p384-rolling/v1/transaction";
+pub const P384_DERIVATION_DOMAIN: &[u8] = b"bittensor/p384-rolling/v1";
+pub const P384_PUBLIC_KEY_LEN: usize = 49;
+pub const P384_SIGNATURE_LEN: usize = 96;
+
+/// Commit to an algorithm-tagged public key without making the key an account identifier.
+pub fn key_commitment(alg: KeyAlg, public: &[u8]) -> KeyCommitment {
+    let mut input = Vec::new();
+    input.extend_from_slice(KEY_COMMITMENT_DOMAIN);
+    input.push(alg as u8);
+    input.extend_from_slice(public);
+    KeyCommitment {
+        alg,
+        hash: sp_core::H256(sp_io::hashing::blake2_256(&input)),
+    }
+}
+
+pub fn supported_commitment(commitment: &KeyCommitment) -> bool {
+    commitment.alg != KeyAlg::SlhDsaShake128s
+}
+
+pub fn valid_p384_public_key(public: &[u8; P384_PUBLIC_KEY_LEN]) -> bool {
+    p384::ecdsa::VerifyingKey::from_sec1_bytes(public).is_ok()
+}
+
+/// SHA-384 prehash with low-S canonical signatures. `next` is part of the signed payload.
+pub fn p384_signing_payload(payload: &[u8], next: &sp_core::H256) -> Vec<u8> {
+    let mut message = Vec::new();
+    message.extend_from_slice(P384_TRANSACTION_DOMAIN);
+    message.extend_from_slice(payload);
+    message.extend_from_slice(next.as_bytes());
+    message
+}
+
+pub fn verify_p384_rolling(
+    public: &[u8; P384_PUBLIC_KEY_LEN],
+    signature: &[u8; P384_SIGNATURE_LEN],
+    payload: &[u8],
+    next: &sp_core::H256,
+) -> bool {
+    use p384::ecdsa::signature::hazmat::PrehashVerifier;
+    use p384::elliptic_curve::scalar::IsHigh;
+    use sha2::{Digest, Sha384};
+    let Ok(signature) = p384::ecdsa::Signature::from_slice(signature) else {
+        return false;
+    };
+    if bool::from(signature.s().is_high()) {
+        return false;
+    }
+    let Ok(key) = p384::ecdsa::VerifyingKey::from_sec1_bytes(public) else {
+        return false;
+    };
+    let digest = Sha384::digest(p384_signing_payload(payload, next));
+    key.verify_prehash(&digest, &signature).is_ok()
+}
+
+#[cfg(any(test, feature = "std", feature = "runtime-benchmarks"))]
+pub fn derive_p384_scalar(seed: &[u8], index: u32) -> Option<p384::SecretKey> {
+    use blake2::{Digest, digest::consts::U64};
+    use p384::elliptic_curve::{Curve, bigint::U384};
+    let mut counter = 0u32;
+    loop {
+        let mut h = blake2::Blake2b::<U64>::new();
+        h.update(seed);
+        h.update(P384_DERIVATION_DOMAIN);
+        h.update(index.to_le_bytes());
+        h.update(counter.to_le_bytes());
+        let digest = h.finalize();
+        let digest: [u8; 48] = digest.as_slice().get(..48)?.try_into().ok()?;
+        let scalar = U384::from_be_slice(&digest);
+        let reduced = scalar.rem(p384::NistP384::ORDER.as_nz_ref());
+        if bool::from(!reduced.is_zero()) {
+            let mut bytes = [0u8; 48];
+            bytes.copy_from_slice(&reduced.to_be_bytes());
+            return p384::SecretKey::from_slice(&bytes).ok();
+        }
+        counter = counter.checked_add(1)?;
+    }
+}
+
+#[cfg(any(test, feature = "std", feature = "runtime-benchmarks"))]
+pub fn p384_public_from_scalar(secret: &p384::SecretKey) -> [u8; P384_PUBLIC_KEY_LEN] {
+    use p384::elliptic_curve::sec1::ToSec1Point;
+    let encoded = secret.public_key().to_sec1_point(true);
+    let mut public = [0u8; P384_PUBLIC_KEY_LEN];
+    if let Some(bytes) = encoded.as_bytes().get(..P384_PUBLIC_KEY_LEN) {
+        public.copy_from_slice(bytes);
+    }
+    public
+}
+
+#[cfg(any(test, feature = "std", feature = "runtime-benchmarks"))]
+pub fn sign_p384_rolling(
+    secret: &p384::SecretKey,
+    payload: &[u8],
+    next: &sp_core::H256,
+) -> Option<[u8; P384_SIGNATURE_LEN]> {
+    use p384::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner};
+    use sha2::{Digest, Sha384};
+    let digest = Sha384::digest(p384_signing_payload(payload, next));
+    let signature: Signature = SigningKey::from(secret).sign_prehash(&digest).ok()?;
+    let signature = signature.normalize_s();
+    signature.to_bytes().as_slice().try_into().ok()
+}
 
 /// Byte-for-byte EIP-191 personal_sign statement shared by runtime and clients.
 pub fn h160_bind_message(genesis: &[u8; 32], address: &sp_core::H160, public: &[u8]) -> Vec<u8> {
