@@ -1,0 +1,39 @@
+# Sources copied from polkadot-sdk cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a.
+# Anonymous in-memory insertion retains the supplied public key and secret URI.
+[package]
+name = "sc-keystore"
+version = "36.0.0"
+authors = ["Parity Technologies <admin@parity.io>"]
+description = "Keystore (and session key management) for ed25519 based chains like Polkadot."
+edition = "2021"
+license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
+homepage = "https://paritytech.github.io/polkadot-sdk/"
+repository = "https://github.com/paritytech/polkadot-sdk.git"
+readme = "README.md"
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[dependencies]
+array-bytes = { version = "6.2.2", default-features = true }
+parking_lot = { version = "0.12.1", default-features = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0.132", default-features = true }
+sp-application-crypto = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = true }
+sp-core = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = true }
+sp-keystore = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = true }
+thiserror = "1.0.64"
+
+[dev-dependencies]
+tempfile = "3.8.1"
+
+[features]
+bls-experimental = [
+    "sp-core/bls-experimental",
+    "sp-keystore/bls-experimental",
+]
+bandersnatch-experimental = [
+    "sp-application-crypto/bandersnatch-experimental",
+    "sp-core/bandersnatch-experimental",
+    "sp-keystore/bandersnatch-experimental",
+]
