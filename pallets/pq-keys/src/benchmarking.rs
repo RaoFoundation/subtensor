@@ -4,11 +4,11 @@
 use super::*;
 use frame_benchmarking::v2::*;
 use frame_support::{
-    BoundedVec,
     dispatch::{DispatchInfo, UnfilteredDispatchable},
     pallet_prelude::{ValidateUnsigned, Zero},
+    BoundedVec,
 };
-use frame_system::{RawOrigin, pallet_prelude::BlockNumberFor};
+use frame_system::{pallet_prelude::BlockNumberFor, RawOrigin};
 use sp_runtime::{
     traits::{TransactionExtension, TxBaseImplication},
     transaction_validity::TransactionSource,
@@ -188,13 +188,21 @@ mod benchmarks {
     #[benchmark]
     fn bind_h160_with_ec_signature() -> Result<(), BenchmarkError> {
         use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
-        use sp_core::{H160, Pair, ecdsa};
+        use sp_core::{ecdsa, Pair, H160};
         let pair = ecdsa::Pair::from_seed(&[7; 32]);
         let public_key = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0)
             .map_err(|_| BenchmarkError::Stop("secp256k1 public key"))?;
         let uncompressed = public_key.to_encoded_point(false);
-        let address =
-            H160::from_slice(&sp_io::hashing::keccak_256(&uncompressed.as_bytes()[1..])[12..]);
+        let hash = sp_io::hashing::keccak_256(
+            uncompressed
+                .as_bytes()
+                .get(1..)
+                .ok_or(BenchmarkError::Stop("uncompressed public key"))?,
+        );
+        let address = H160::from_slice(
+            hash.get(12..)
+                .ok_or(BenchmarkError::Stop("public key hash"))?,
+        );
         let seed = [8; 32];
         let public = ml_dsa_65_public_from_seed(&seed);
         let genesis: [u8; 32] = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero())
@@ -345,13 +353,21 @@ mod benchmarks {
     #[benchmark]
     fn bind_h160_with_commitment() -> Result<(), BenchmarkError> {
         use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
-        use sp_core::{H160, Pair, ecdsa};
+        use sp_core::{ecdsa, Pair, H160};
         let pair = ecdsa::Pair::from_seed(&[7; 32]);
         let public_key = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0)
             .map_err(|_| BenchmarkError::Stop("secp256k1 public key"))?;
         let uncompressed = public_key.to_encoded_point(false);
-        let address =
-            H160::from_slice(&sp_io::hashing::keccak_256(&uncompressed.as_bytes()[1..])[12..]);
+        let hash = sp_io::hashing::keccak_256(
+            uncompressed
+                .as_bytes()
+                .get(1..)
+                .ok_or(BenchmarkError::Stop("uncompressed public key"))?,
+        );
+        let address = H160::from_slice(
+            hash.get(12..)
+                .ok_or(BenchmarkError::Stop("public key hash"))?,
+        );
         let commitment = key_commitment(KeyAlg::MlDsa65, &ml_dsa_65_public_from_seed(&[8; 32]));
         let genesis: [u8; 32] = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero())
             .as_ref()
@@ -378,7 +394,7 @@ mod benchmarks {
     fn evm_call() -> Result<(), BenchmarkError> {
         use frame_support::traits::Currency;
         use pallet_evm::{AddressMapping, BalanceConverter, FeeCalculator};
-        use sp_runtime::{Saturating, traits::UniqueSaturatedInto};
+        use sp_runtime::{traits::UniqueSaturatedInto, Saturating};
 
         let address = sp_core::H160::repeat_byte(0x11);
         let target = sp_core::H160::repeat_byte(0x22);
@@ -562,13 +578,21 @@ mod benchmarks {
     #[benchmark]
     fn bind_h160_with_commitment() -> Result<(), BenchmarkError> {
         use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
-        use sp_core::{H160, Pair, ecdsa};
+        use sp_core::{ecdsa, Pair, H160};
         let pair = ecdsa::Pair::from_seed(&[7; 32]);
         let public_key = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0)
             .map_err(|_| BenchmarkError::Stop("secp256k1 public key"))?;
         let uncompressed = public_key.to_encoded_point(false);
-        let address =
-            H160::from_slice(&sp_io::hashing::keccak_256(&uncompressed.as_bytes()[1..])[12..]);
+        let hash = sp_io::hashing::keccak_256(
+            uncompressed
+                .as_bytes()
+                .get(1..)
+                .ok_or(BenchmarkError::Stop("uncompressed public key"))?,
+        );
+        let address = H160::from_slice(
+            hash.get(12..)
+                .ok_or(BenchmarkError::Stop("public key hash"))?,
+        );
         let commitment = key_commitment(KeyAlg::MlDsa65, &ml_dsa_65_public_from_seed(&[8; 32]));
         let genesis: [u8; 32] = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero())
             .as_ref()
@@ -595,7 +619,7 @@ mod benchmarks {
     fn evm_call() -> Result<(), BenchmarkError> {
         use frame_support::traits::Currency;
         use pallet_evm::{AddressMapping, BalanceConverter, FeeCalculator};
-        use sp_runtime::{Saturating, traits::UniqueSaturatedInto};
+        use sp_runtime::{traits::UniqueSaturatedInto, Saturating};
 
         let address = sp_core::H160::repeat_byte(0x11);
         let target = sp_core::H160::repeat_byte(0x22);
