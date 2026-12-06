@@ -16,10 +16,27 @@ use sp_runtime::{
 };
 
 // State checks belong here because `Verify` alone cannot distinguish a raw signature's origin.
-environmental::environmental!(pq_authorization: bool);
+environmental::environmental!(pq_authorization: PqAuthorization);
 
-/// Set only by runtime code after it has verified the bound PQ signature.
-pub fn with_pq_authorization<R>(mut authorized: bool, f: impl FnOnce() -> R) -> R {
+/// The authorization kind used for the freeze policy and its verification weight.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PqAuthorization {
+    #[default]
+    Classical,
+    /// Direct binding verified through this pallet.
+    PqKeys,
+    /// ML-DSA or Falcon authorization verified by the hashed-accounts pallet.
+    HashedPq,
+}
+
+impl PqAuthorization {
+    pub fn is_pq(self) -> bool {
+        self != Self::Classical
+    }
+}
+
+/// Set only by runtime code after it has verified the account authorization.
+pub fn with_pq_authorization<R>(mut authorized: PqAuthorization, f: impl FnOnce() -> R) -> R {
     pq_authorization::using(&mut authorized, f)
 }
 
@@ -49,6 +66,24 @@ impl<T: Config + Send + Sync + TypeInfo> sp_std::fmt::Debug for CheckPqBinding<T
 impl<T: Config + Send + Sync + TypeInfo> CheckPqBinding<T> {
     pub fn new() -> Self {
         Self(PhantomData)
+    }
+}
+
+#[cfg(test)]
+mod authorization_tests {
+    use super::*;
+
+    #[test]
+    fn authorization_kind_controls_classical_policy_and_verification_weight() {
+        for (kind, is_pq, needs_verification_weight) in [
+            (PqAuthorization::Classical, false, false),
+            (PqAuthorization::PqKeys, true, true),
+            (PqAuthorization::HashedPq, true, false),
+        ] {
+            assert_eq!(kind.is_pq(), is_pq);
+            assert_eq!(kind == PqAuthorization::PqKeys, needs_verification_weight);
+        }
+        assert_eq!(PqAuthorization::default(), PqAuthorization::Classical);
     }
 }
 
@@ -83,7 +118,10 @@ where
             // Inherents, unsigned calls, and root governance are not EC authentication.
             return Ok((Default::default(), (), origin));
         };
-        if !pq_authorization::with(|authorized| *authorized).unwrap_or(false) {
+        if !pq_authorization::with(|authorized| *authorized)
+            .unwrap_or_default()
+            .is_pq()
+        {
             if crate::EcFrozen::<T>::get() {
                 return Err(InvalidTransaction::Call.into());
             }

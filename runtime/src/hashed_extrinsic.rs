@@ -115,7 +115,7 @@ fn decode_address<I: Input>(input: &mut I) -> Result<Address, codec::Error> {
 }
 
 /// Exact payload shared with the SDK: no call wrapper or extra wire fields.
-pub(crate) fn signing_hash(
+pub fn signing_hash(
     address: &SignerAddress,
     call: &RuntimeCall,
     extension: &TxExtension,
@@ -235,7 +235,7 @@ impl<'de> serde::Deserialize<'de> for UncheckedExtrinsic {
 pub struct CheckedExtrinsic {
     inner: LegacyChecked,
     // Set only by the PQ signature-checking branch; not present in the wire format.
-    pq_signed: bool,
+    pq_signed: pallet_pq_keys::PqAuthorization,
     pq_transition: Option<pallet_pq_keys::PreparedPqAuthorization>,
 }
 impl Checkable<ChainContext> for UncheckedExtrinsic {
@@ -280,7 +280,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         ),
                         function: xt.0.function,
                     },
-                    pq_signed: true,
+                    pq_signed: pallet_pq_keys::PqAuthorization::PqKeys,
                     pq_transition: match signature {
                         Signature::PqMlDsa65Reveal { signer, pubkey, .. } => {
                             Some(pallet_pq_keys::PreparedPqAuthorization::Reveal {
@@ -319,7 +319,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             ),
                             function: xt.0.function,
                         },
-                        pq_signed: true,
+                        pq_signed: pallet_pq_keys::PqAuthorization::PqKeys,
                         pq_transition: Some(pallet_pq_keys::PreparedPqAuthorization::Roll {
                             account: account.clone(),
                             next: *next,
@@ -343,6 +343,12 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 let authorization = AccountAuthorization::from_bytes(bytes)
                     .map_err(|_| InvalidTransaction::BadProof)?;
                 let account = authorization.account();
+                let pq_authorization = match &authorization {
+                    AccountAuthorization::V1(_) => pallet_pq_keys::PqAuthorization::Classical,
+                    AccountAuthorization::Falcon(_) | AccountAuthorization::MlDsa(_) => {
+                        pallet_pq_keys::PqAuthorization::HashedPq
+                    }
+                };
                 match &authorization {
                     AccountAuthorization::V1(address) => {
                         let matches = matches!(
@@ -431,14 +437,14 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         ),
                         function: xt.0.function,
                     },
-                    pq_signed: false,
+                    pq_signed: pq_authorization,
                     pq_transition: None,
                 });
             }
         }
         Ok(CheckedExtrinsic {
             inner: xt.check(context)?,
-            pq_signed: false,
+            pq_signed: pallet_pq_keys::PqAuthorization::Classical,
             pq_transition: None,
         })
     }
@@ -460,7 +466,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         let Self::Legacy(xt) = self;
         Ok(CheckedExtrinsic {
             inner: xt.unchecked_into_checked_i_know_what_i_am_doing(context)?,
-            pq_signed: false,
+            pq_signed: pallet_pq_keys::PqAuthorization::Classical,
             pq_transition: None,
         })
     }
@@ -474,7 +480,7 @@ impl GetDispatchInfo for CheckedExtrinsic {
         )) = &self.inner.signed
         {
             info.extension_weight = extension.weight(&self.inner.function);
-            if self.pq_signed {
+            if self.pq_signed == pallet_pq_keys::PqAuthorization::PqKeys {
                 if matches!(
                     self.pq_transition,
                     Some(pallet_pq_keys::PreparedPqAuthorization::Roll { .. })
@@ -539,7 +545,7 @@ impl Applyable for CheckedExtrinsic {
             let pq_signed = self.pq_signed;
             let authorized = matches!(&self.inner.signed,
                 fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
-            if !authorized && !pq_signed {
+            if !authorized && !pq_signed.is_pq() {
                 return self.inner.apply::<U>(info, len);
             }
             // The authenticated key transition is outside the call's storage transaction.
