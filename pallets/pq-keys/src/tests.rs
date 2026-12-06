@@ -442,7 +442,14 @@ fn risc0_verifies_real_receipt_and_rejects_tampered_journal() {
     let journal = include_bytes!("fixtures/r0-mini-secret-journal.bin");
     let address: [u8; 32] = journal[..32].try_into().unwrap();
     let genesis: [u8; 32] = journal[66..].try_into().unwrap();
-    let expected = MigrationProofJournal::new(address, PqScheme::MlDsa65, pq_public, genesis);
+    let expected = MigrationProofJournal::for_commitment(
+        address,
+        KeyCommitment {
+            alg: KeyAlg::MlDsa65,
+            hash: key_commitment(KeyAlg::MlDsa65, pq_public).hash,
+        },
+        genesis,
+    );
     assert_eq!(expected.to_bytes(), *journal);
     assert!(Risc0Verifier::verify(journal, receipt));
     let mut tampered = *journal;

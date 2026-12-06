@@ -1,0 +1,474 @@
+//! Production Executive coverage for algorithm-tagged rolling and reveal signatures.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use codec::Encode;
+use fp_self_contained::SelfContainedCall;
+use frame_support::{dispatch::GetDispatchInfo, traits::Currency};
+use node_subtensor_runtime::{
+    Address, Balances, BuildStorage, Executive, PqKeys, Runtime, RuntimeCall, RuntimeGenesisConfig,
+    RuntimeOrigin, System, TxExtension, UncheckedExtrinsic, check_mortality, check_nonce,
+    check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
+};
+use pallet_pq_keys::{
+    KeyAlg, PQ_TRANSACTION_CONTEXT, PqCommitmentOf, PqCommitmentOfH160, derive_p384_scalar,
+    key_commitment, ml_dsa_65_public_from_seed, p384_public_from_scalar, sign_ml_dsa_65,
+    sign_p384_rolling,
+};
+macro_rules! assert_ok {
+    ($expression:expr) => {
+        $expression.expect("commitment binding succeeds")
+    };
+}
+
+use pallet_evm::EnsureAddressOrigin;
+use sp_core::{H160, H256, Pair, U256, ecdsa};
+use sp_runtime::{
+    DispatchError,
+    generic::Era,
+    traits::TransactionExtension,
+    transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
+};
+use subtensor_runtime_common::{AccountId, Signature, TaoBalance};
+
+const INITIAL_BALANCE: TaoBalance = TaoBalance::new(1_000_000_000_000);
+const TRANSFER: TaoBalance = TaoBalance::new(1_000_000_000);
+
+fn new_test_ext() -> sp_io::TestExternalities {
+    let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig {
+        balances: pallet_balances::GenesisConfig {
+            balances: vec![(AccountId::new([1; 32]), INITIAL_BALANCE)],
+            dev_accounts: None,
+        },
+        ..Default::default()
+    }
+    .build_storage()
+    .expect("runtime genesis")
+    .into();
+    ext.execute_with(|| System::set_block_number(1));
+    ext
+}
+
+fn extension(nonce: u32) -> TxExtension {
+    (
+        (
+            check_nonzero_sender::CheckNonZeroSender::new(),
+            frame_system::CheckSpecVersion::new(),
+            frame_system::CheckTxVersion::new(),
+            frame_system::CheckGenesis::new(),
+            check_mortality::CheckMortality::from(Era::Immortal),
+            check_nonce::CheckNonce::from(nonce),
+            frame_system::CheckWeight::new(),
+        ),
+        (
+            transaction_payment_wrapper::ChargeTransactionPaymentWrapper::new(TaoBalance::new(0)),
+            sudo_wrapper::SudoTransactionExtension::new(),
+            pallet_shield::CheckShieldedTxValidity::new(),
+            pallet_subtensor::SubtensorTransactionExtension::new(),
+            pallet_drand::drand_priority::DrandPriority::new(),
+            pallet_pq_keys::CheckPqBinding::new(),
+        ),
+        frame_metadata_hash_extension::CheckMetadataHash::new(false),
+    )
+}
+
+fn rolling_signed(
+    account: &AccountId,
+    seed: &[u8; 32],
+    index: u32,
+    call: RuntimeCall,
+    nonce: u32,
+) -> UncheckedExtrinsic {
+    let secret = derive_p384_scalar(seed, index).expect("P-384 scalar");
+    let public = p384_public_from_scalar(&secret);
+    let next_secret = derive_p384_scalar(seed, index + 1).expect("next P-384 scalar");
+    let next_public = p384_public_from_scalar(&next_secret);
+    let next = key_commitment(KeyAlg::P384Rolling, &next_public).hash;
+    let extension = extension(nonce);
+    // PQ authorization signs the full payload without SignedPayload's hash shortening.
+    let payload = (&call, &extension, extension.implicit().expect("implicit")).encode();
+    let sig = sign_p384_rolling(&secret, &payload, &next).expect("P-384 signature");
+    UncheckedExtrinsic::new_signed(
+        call,
+        Address::Id(account.clone()),
+        Signature::P384Rolling {
+            pubkey: public,
+            sig,
+            next,
+        },
+        extension,
+    )
+}
+
+fn transfer(destination: &AccountId, value: TaoBalance) -> RuntimeCall {
+    RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+        dest: destination.clone().into(),
+        value,
+    })
+}
+
+fn validate(
+    xt: UncheckedExtrinsic,
+) -> Result<sp_runtime::transaction_validity::ValidTransaction, TransactionValidityError> {
+    Executive::validate_transaction(TransactionSource::External, xt, System::parent_hash())
+}
+
+#[test]
+fn executive_rotates_three_transfers_chains_pool_tags_and_rejects_old_keys() {
+    new_test_ext().execute_with(|| {
+        let who = AccountId::new([1; 32]);
+        let destination = AccountId::new([9; 32]);
+        let seed = [4; 32];
+        let first_secret = derive_p384_scalar(&seed, 0).expect("scalar");
+        let first_public = p384_public_from_scalar(&first_secret);
+        let first_commitment = key_commitment(KeyAlg::P384Rolling, &first_public);
+        assert_ok!(PqKeys::bind_with_commitment(
+            RuntimeOrigin::signed(who.clone()),
+            first_commitment,
+        ));
+        let first = rolling_signed(&who, &seed, 0, transfer(&destination, TRANSFER), 0);
+        let first_valid = validate(first.clone()).expect("first rolling signature validates");
+        let next_public = p384_public_from_scalar(&derive_p384_scalar(&seed, 1).expect("scalar"));
+        let next = key_commitment(KeyAlg::P384Rolling, &next_public).hash;
+        let (_, raw_provides) = PqKeys::rolling_transaction_tags(&who, next);
+        let provides = ("PqKeys:P384Rolling", &raw_provides).encode();
+        assert!(
+            !first_valid
+                .requires
+                .iter()
+                .any(|tag| tag.starts_with(b"PqKeys:P384Rolling")),
+            "first rolling transaction must not wait for its own commitment"
+        );
+        assert!(
+            first_valid.provides.contains(&provides),
+            "first validity: {first_valid:?}; expected rolling tag 0x{}",
+            hex::encode(&provides)
+        );
+        for index in 0..3 {
+            let xt = if index == 0 {
+                first.clone()
+            } else {
+                rolling_signed(&who, &seed, index, transfer(&destination, TRANSFER), index)
+            };
+            let before = PqCommitmentOf::<Runtime>::get(&who).expect("commitment");
+            Executive::apply_extrinsic(xt)
+                .expect("rolling extrinsic applies")
+                .expect("transfer succeeds");
+            let after = PqCommitmentOf::<Runtime>::get(&who).expect("next commitment");
+            assert_ne!(before, after);
+            println!(
+                "rotation {index}: 0x{} -> 0x{}",
+                hex::encode(before.hash),
+                hex::encode(after.hash)
+            );
+            if index == 1 {
+                let third = rolling_signed(&who, &seed, 2, transfer(&destination, TRANSFER), 2);
+                let third_valid = validate(third).expect("third rolling signature validates");
+                let (_, third_provides) = PqKeys::rolling_transaction_tags(
+                    &who,
+                    key_commitment(
+                        KeyAlg::P384Rolling,
+                        &p384_public_from_scalar(&derive_p384_scalar(&seed, 3).expect("scalar")),
+                    )
+                    .hash,
+                );
+                assert!(
+                    third_valid
+                        .provides
+                        .contains(&("PqKeys:P384Rolling", &third_provides).encode())
+                );
+                assert!(
+                    !third_valid
+                        .requires
+                        .iter()
+                        .any(|tag| tag.starts_with(b"PqKeys:P384Rolling"))
+                );
+            }
+        }
+        assert_eq!(
+            Balances::free_balance(&destination),
+            TRANSFER * TaoBalance::new(3)
+        );
+        let previous = rolling_signed(&who, &seed, 0, transfer(&destination, TRANSFER), 3);
+        assert_eq!(validate(previous), Err(InvalidTransaction::BadProof.into()));
+        let last = rolling_signed(&who, &seed, 2, transfer(&destination, TRANSFER), 3);
+        assert_eq!(validate(last), Err(InvalidTransaction::BadProof.into()));
+    });
+}
+
+// PROTECTED_REGRESSION: a valid rolling rotation must persist after failed dispatch so the old key cannot be replayed; changes require explicit human approval.
+#[test]
+fn failed_dispatch_still_consumes_the_rolling_commitment() {
+    new_test_ext().execute_with(|| {
+        let who = AccountId::new([1; 32]);
+        let destination = AccountId::new([9; 32]);
+        let seed = [5; 32];
+        let first_public = p384_public_from_scalar(&derive_p384_scalar(&seed, 0).expect("scalar"));
+        assert_ok!(PqKeys::bind_with_commitment(
+            RuntimeOrigin::signed(who.clone()),
+            key_commitment(KeyAlg::P384Rolling, &first_public),
+        ));
+        let before = PqCommitmentOf::<Runtime>::get(&who).expect("initial commitment");
+        let failed = rolling_signed(
+            &who,
+            &seed,
+            0,
+            transfer(&destination, INITIAL_BALANCE * TaoBalance::new(2)),
+            0,
+        );
+        assert!(
+            Executive::apply_extrinsic(failed)
+                .expect("rolling extrinsic applies")
+                .is_err()
+        );
+        let after = PqCommitmentOf::<Runtime>::get(&who).expect("rotated commitment");
+        assert_ne!(before.hash, after.hash);
+        assert_eq!(System::account_nonce(&who), 1);
+        assert_eq!(Balances::free_balance(&destination), TaoBalance::new(0));
+        let old = rolling_signed(&who, &seed, 0, transfer(&destination, TRANSFER), 1);
+        assert_eq!(validate(old), Err(InvalidTransaction::BadProof.into()));
+        let retry = rolling_signed(&who, &seed, 1, transfer(&destination, TRANSFER), 1);
+        Executive::apply_extrinsic(retry)
+            .expect("next rolling key applies")
+            .expect("next rolling key retries transfer");
+        assert_eq!(Balances::free_balance(&destination), TRANSFER);
+    });
+}
+
+#[test]
+fn failed_first_reveal_still_binds_the_key() {
+    new_test_ext().execute_with(|| {
+        let who = AccountId::new([1; 32]);
+        let destination = AccountId::new([9; 32]);
+        let public = ml_dsa_65_public_from_seed(&[6; 32]);
+        let commitment = key_commitment(KeyAlg::MlDsa65, &public);
+        assert_ok!(PqKeys::bind_with_commitment(
+            RuntimeOrigin::signed(who.clone()),
+            commitment
+        ));
+        let call = transfer(&destination, INITIAL_BALANCE * TaoBalance::new(2));
+        let reveal_extension = extension(0);
+        let payload = (
+            &call,
+            &reveal_extension,
+            reveal_extension.implicit().expect("implicit"),
+        )
+            .encode();
+        let sig = sign_ml_dsa_65(&[6; 32], &payload, PQ_TRANSACTION_CONTEXT, &[7; 32])
+            .expect("signature");
+        let reveal = UncheckedExtrinsic::new_signed(
+            call,
+            Address::Id(who.clone()),
+            Signature::PqMlDsa65Reveal {
+                signer: who.clone(),
+                pubkey: public.to_vec().try_into().unwrap(),
+                sig: sig.to_vec().try_into().unwrap(),
+            },
+            reveal_extension,
+        );
+        assert!(
+            Executive::apply_extrinsic(reveal)
+                .expect("reveal applies")
+                .is_err(),
+            "the first dispatch fails while the reveal persists"
+        );
+        assert_eq!(System::account_nonce(&who), 1);
+        assert!(!PqCommitmentOf::<Runtime>::contains_key(&who));
+        assert!(pallet_pq_keys::PqKeyOf::<Runtime>::contains_key(&who));
+
+        let retry_call = transfer(&destination, TRANSFER);
+        let retry_extension = extension(1);
+        let retry_payload = (
+            &retry_call,
+            &retry_extension,
+            retry_extension.implicit().expect("implicit"),
+        )
+            .encode();
+        let retry_sig = sign_ml_dsa_65(&[6; 32], &retry_payload, PQ_TRANSACTION_CONTEXT, &[8; 32])
+            .expect("retry signature");
+        let retry = UncheckedExtrinsic::new_signed(
+            retry_call,
+            Address::Id(who.clone()),
+            Signature::PqMlDsa65 {
+                signer: who,
+                sig: retry_sig.to_vec().try_into().unwrap(),
+            },
+            retry_extension,
+        );
+        Executive::apply_extrinsic(retry)
+            .expect("ordinary signature retries")
+            .expect("ordinary ML-DSA transfer succeeds after failed reveal dispatch");
+        assert_eq!(System::account_nonce(&AccountId::new([1; 32])), 2);
+        assert_eq!(Balances::free_balance(&destination), TRANSFER);
+    });
+}
+
+// PROTECTED_REGRESSION: a committed H160 must never retain classical authorization; changes require explicit human approval.
+#[test]
+fn committed_h160_rejects_classical_authorization_before_and_after_reveal() {
+    new_test_ext().execute_with(|| {
+        let pair = ecdsa::Pair::from_seed(&[21; 32]);
+        let public = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0)
+            .expect("secp256k1 public");
+        let point = bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(
+            &public, false,
+        );
+        let h160 = H160::from_slice(&sp_io::hashing::keccak_256(&point.as_bytes()[1..])[12..]);
+        let pq_public = ml_dsa_65_public_from_seed(&[22; 32]);
+        let commitment = key_commitment(KeyAlg::MlDsa65, &pq_public);
+        let genesis = System::block_hash(0);
+        let message = PqKeys::commitment_bind_message(genesis.as_fixed_bytes(), &h160, commitment);
+        let signature = pair.sign_prehashed(&sp_io::hashing::keccak_256(&message));
+        PqKeys::bind_h160_with_commitment(RuntimeOrigin::none(), h160, commitment, signature.0)
+            .expect("commitment binding");
+        assert_classical_h160_rejected(h160);
+
+        let backing = AccountId::new(sp_io::hashing::blake2_256(
+            &[b"evm:".as_slice(), h160.as_bytes()].concat(),
+        ));
+        Balances::make_free_balance_be(&backing, INITIAL_BALANCE);
+        let call = transfer(&AccountId::new([9; 32]), TRANSFER);
+        let reveal_extension = extension(0);
+        let payload = (
+            &call,
+            &reveal_extension,
+            reveal_extension.implicit().expect("implicit"),
+        )
+            .encode();
+        let sig = sign_ml_dsa_65(&[22; 32], &payload, PQ_TRANSACTION_CONTEXT, &[23; 32])
+            .expect("ML-DSA reveal");
+        let reveal = UncheckedExtrinsic::new_signed(
+            call,
+            Address::Id(backing.clone()),
+            Signature::PqMlDsa65Reveal {
+                signer: backing,
+                pubkey: pq_public.to_vec().try_into().unwrap(),
+                sig: sig.to_vec().try_into().unwrap(),
+            },
+            reveal_extension,
+        );
+        Executive::apply_extrinsic(reveal)
+            .expect("reveal is authorized")
+            .expect("transfer succeeds");
+        assert!(pallet_pq_keys::PqKeyOfH160::<Runtime>::contains_key(h160));
+        assert_classical_h160_rejected(h160);
+    });
+}
+
+#[test]
+fn rolling_pq_evm_call_validates_applies_and_rotates_both_mirrors() {
+    use pallet_evm::AddressMapping;
+
+    new_test_ext().execute_with(|| {
+        let source = H160::repeat_byte(0x11);
+        let target = H160::repeat_byte(0x22);
+        let account = <Runtime as pallet_evm::Config>::AddressMapping::into_account_id(source);
+        let seed = [24; 32];
+        let first_public = p384_public_from_scalar(&derive_p384_scalar(&seed, 0).expect("scalar"));
+        let first_commitment = key_commitment(KeyAlg::P384Rolling, &first_public);
+        PqKeys::do_bind_h160_commitment(source, first_commitment)
+            .expect("bind rolling H160 commitment");
+        Balances::make_free_balance_be(&account, INITIAL_BALANCE);
+        let call = RuntimeCall::PqKeys(pallet_pq_keys::Call::evm_call {
+            source,
+            target,
+            input: Vec::new(),
+            value: U256::zero(),
+            gas_limit: 25_000,
+            max_fee_per_gas: U256::from(10_000_000_000_u64),
+            max_priority_fee_per_gas: None,
+            access_list: Vec::new(),
+        });
+        let first = rolling_signed(&account, &seed, 0, call, 0);
+        let validity = validate(first.clone()).expect("rolling PQ EVM call validates");
+        let (_, raw_provides) = PqKeys::rolling_transaction_tags(
+            &account,
+            key_commitment(
+                KeyAlg::P384Rolling,
+                &p384_public_from_scalar(&derive_p384_scalar(&seed, 1).expect("scalar")),
+            )
+            .hash,
+        );
+        assert!(
+            validity
+                .provides
+                .contains(&("PqKeys:P384Rolling", &raw_provides).encode())
+        );
+        Executive::apply_extrinsic(first)
+            .expect("rolling PQ EVM call applies")
+            .expect("EVM execution succeeds");
+        let next = PqCommitmentOf::<Runtime>::get(&account).expect("next commitment");
+        assert_ne!(next, first_commitment);
+        assert_eq!(PqCommitmentOfH160::<Runtime>::get(source), Some(next));
+        // Frontier increments the mapped account nonce in addition to the outer
+        // signed extrinsic nonce. The SDK must resynchronize after every PQ EVM call.
+        assert_eq!(System::account_nonce(&account), 2);
+    });
+}
+
+fn assert_classical_h160_rejected(h160: H160) {
+    assert_eq!(
+        node_subtensor_runtime::evm_origin::ensure_legacy_ethereum_allowed(&h160),
+        Err(InvalidTransaction::Custom(220).into())
+    );
+    let message = ethereum::LegacyTransactionMessage {
+        nonce: U256::zero(),
+        gas_price: U256::from(1_000_000_000_u64),
+        gas_limit: U256::from(21_000),
+        action: ethereum::TransactionAction::Call(H160::repeat_byte(2)),
+        value: U256::zero(),
+        input: Default::default(),
+        chain_id: None,
+    };
+    let pair = ecdsa::Pair::from_seed(&[21; 32]);
+    let signature = pair.sign_prehashed(message.hash().as_fixed_bytes());
+    let transaction = ethereum::LegacyTransaction {
+        nonce: message.nonce,
+        gas_price: message.gas_price,
+        gas_limit: message.gas_limit,
+        action: message.action,
+        value: message.value,
+        input: message.input,
+        signature: ethereum::legacy::TransactionSignature::new(
+            u64::from(signature.0[64]) + 27,
+            H256::from_slice(&signature.0[..32]),
+            H256::from_slice(&signature.0[32..64]),
+        )
+        .expect("transaction signature"),
+    };
+    let call = RuntimeCall::Ethereum(pallet_ethereum::Call::transact {
+        transaction: ethereum::TransactionV3::Legacy(transaction),
+    });
+    assert_eq!(
+        call.check_self_contained(),
+        Some(Err(InvalidTransaction::Custom(220).into()))
+    );
+    let info = call.get_dispatch_info();
+    let len = call.encoded_size();
+    assert_eq!(
+        call.validate_self_contained(&h160, &info, len),
+        Some(Err(InvalidTransaction::Custom(220).into()))
+    );
+    let backing = AccountId::new(sp_io::hashing::blake2_256(
+        &[b"evm:".as_slice(), h160.as_bytes()].concat(),
+    ));
+    let alias = AccountId::new(
+        [
+            h160.as_bytes(),
+            &sp_io::hashing::blake2_256(h160.as_bytes())[..12],
+        ]
+        .concat()
+        .try_into()
+        .expect("H160 alias account"),
+    );
+    assert_eq!(
+        node_subtensor_runtime::evm_origin::prepare_hashed_alias(&alias),
+        Err(DispatchError::Other("HashedEvmPqBound"))
+    );
+    assert!(
+        node_subtensor_runtime::evm_origin::EnsureAddressTruncatedNonZero::try_address_origin(
+            &h160,
+            RuntimeOrigin::signed(backing)
+        )
+        .is_err()
+    );
+}

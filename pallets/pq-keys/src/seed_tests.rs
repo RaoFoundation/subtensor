@@ -345,11 +345,13 @@ mod real_receipts {
         let pq_public = include_bytes!("fixtures/r0-ledger-pq-public.bin");
         let journal = include_bytes!("fixtures/r0-ledger-journal.bin");
         assert_eq!(journal.len(), MIGRATION_PROOF_JOURNAL_LEN);
-        let expected = MigrationProofJournal::for_seed(
+        let expected = MigrationProofJournal::for_seed_commitment(
             journal[..32].try_into().unwrap(),
             SeedStatement::LedgerEd25519Bip32,
-            PqScheme::MlDsa65,
-            pq_public,
+            KeyCommitment {
+                alg: KeyAlg::MlDsa65,
+                hash: key_commitment(KeyAlg::MlDsa65, pq_public).hash,
+            },
             journal[66..].try_into().unwrap(),
         );
         assert_eq!(expected.to_bytes(), *journal);
@@ -390,10 +392,12 @@ mod real_receipts {
         let pq_public = include_bytes!("fixtures/r0-evm-pq-public.bin");
         let journal = include_bytes!("fixtures/r0-evm-journal.bin");
         assert_eq!(journal.len(), EVM_MIGRATION_PROOF_JOURNAL_LEN);
-        let expected = EvmMigrationProofJournal::new(
+        let expected = EvmMigrationProofJournal::for_commitment(
             H160::from_slice(&journal[..20]),
-            PqScheme::MlDsa65,
-            pq_public,
+            KeyCommitment {
+                alg: KeyAlg::MlDsa65,
+                hash: key_commitment(KeyAlg::MlDsa65, pq_public).hash,
+            },
             journal[54..].try_into().unwrap(),
         );
         assert_eq!(expected.to_bytes(), *journal);
