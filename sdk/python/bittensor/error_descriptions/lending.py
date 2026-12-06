@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from functools import cache
+from typing import Optional
+
+from .._generated.errors import ERRORS
+from ..error_map import DISPATCH_ERRORS
+
 DESCRIPTIONS: dict[str, str] = {
     "ShortingDisabled": (
         "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root "
@@ -168,3 +175,306 @@ DESCRIPTIONS: dict[str, str] = {
         "`docs/lending/SPEC-longs.md`, section 14."
     ),
 }
+
+
+# ── Plain-language guides ────────────────────────────────────────────────────
+#
+# `DESCRIPTIONS` above is the technical reference: it names storage items,
+# extrinsic arguments and runtime APIs, and feeds `btcli explain` and the docs
+# pages. The guides below are what a failed `btcli lending` command prints
+# first: a stable code, what happened, why, and what to do next, in plain words.
+#
+# A code is `LEND-E` and the error's index in the `Lending` pallet's metadata,
+# three digits wide: `LEND-E003` is `Lending.PositionExists`, module error 34/3.
+# The chain cannot reorder its error variants without breaking the encoding,
+# so the codes stay stable. A test checks every code against the generated
+# error table, and that every variant of the pallet has a guide.
+#
+# `next` may name two placeholders that the CLI fills in from the failed
+# command: `{netuid}` (the subnet) and `{group}` (the command group: `short`,
+# `borrow` or `long`). Without that context they read `N` and
+# `short|borrow|long`.
+
+LENDING_CODE_PREFIX = "LEND-E"
+
+# The `btcli lending` command group of each user-facing lending call, which a
+# guide's `{group}` placeholder names. `borrow` is the walk-away long
+# (`open_long`); `long` is the buying long (`open_buy_long`).
+LENDING_OP_GROUPS: dict[str, str] = {
+    "open_short": "short",
+    "close_short": "short",
+    "open_long": "borrow",
+    "close_long": "borrow",
+    "open_buy_long": "long",
+    "close_buy_long": "long",
+}
+
+
+@dataclass(frozen=True)
+class LendingErrorGuide:
+    """A plain-language explanation of one `Lending` pallet error."""
+
+    code: str
+    name: str
+    what: str
+    why: str
+    next: str
+
+    def next_step(self, *, netuid: Optional[int] = None, group: Optional[str] = None) -> str:
+        """`next` with the failed command's subnet and command group filled in."""
+        return self.next.format(
+            netuid="N" if netuid is None else netuid,
+            group=group or "short|borrow|long",
+        )
+
+    def to_dict(self, *, netuid: Optional[int] = None, group: Optional[str] = None) -> dict:
+        return {
+            "code": self.code,
+            "name": self.name,
+            "what": self.what,
+            "why": self.why,
+            "next": self.next_step(netuid=netuid, group=group),
+        }
+
+
+def _guide(index: int, name: str, what: str, why: str, next: str) -> LendingErrorGuide:
+    return LendingErrorGuide(f"{LENDING_CODE_PREFIX}{index:03d}", name, what, why, next)
+
+
+_SWITCHED_OFF_RETRY = (
+    "Check the switches with `btcli lending params` and try again once they are on. "
+    "If they were switched on a moment ago, retry in the next block."
+)
+
+GUIDES: dict[str, LendingErrorGuide] = {
+    guide.name: guide
+    for guide in (
+        _guide(
+            0,
+            "ShortingDisabled",
+            "Opening new shorts is switched off on this network.",
+            "The network's administrators have turned off new shorts. Shorts that are "
+            "already open are not affected: they can still be closed. New shorts are also "
+            "refused in the one block in which lending was first switched on.",
+            _SWITCHED_OFF_RETRY,
+        ),
+        _guide(
+            1,
+            "DissolutionInProgress",
+            "This subnet is being shut down, so no position on it can be opened or closed.",
+            "When a subnet is shut down, the chain settles every position on it by "
+            "itself and pays out what each one is owed. There is nothing for you to do.",
+            "Follow your positions with `btcli lending positions`; a position leaves the "
+            "list once the shutdown has settled it. Open new positions on another subnet.",
+        ),
+        _guide(
+            2,
+            "SubnetNotInEmission",
+            "Positions cannot be opened on this subnet right now.",
+            "Lending only works on subnets that are active and receive emissions now. "
+            "This subnet does not exist, has not started, or is not open for trading.",
+            "Check the subnet with `btcli lending market --netuid {netuid}`, or pick an "
+            "active subnet from `btcli subnets list`.",
+        ),
+        _guide(
+            3,
+            "PositionExists",
+            "You already have this kind of position on this subnet.",
+            "A wallet can hold at most one short, one borrow and one long on each subnet.",
+            "See it with `btcli lending show --netuid {netuid}`. To open a new one, close "
+            "it first with `btcli lending {group} close --netuid {netuid}`.",
+        ),
+        _guide(
+            4,
+            "TooManyPositions",
+            "Your wallet already holds the most lending positions allowed.",
+            "The chain limits how many shorts, borrows and longs one wallet can hold in "
+            "total, across all subnets.",
+            "List them with `btcli lending positions` and close one with "
+            "`btcli lending short|borrow|long close --netuid N` before opening another.",
+        ),
+        _guide(
+            5,
+            "NoPosition",
+            "You have no open position of this kind on this subnet.",
+            "There is nothing to close or quote. The position was never opened, was "
+            "already closed, or the chain ended it: it ran out of collateral, reached "
+            "its longest duration, or its subnet was shut down.",
+            "List what you hold with `btcli lending positions`, or look at this subnet "
+            "with `btcli lending show --netuid {netuid}`.",
+        ),
+        _guide(
+            6,
+            "InvalidAmount",
+            "The amount is zero, or too large for this subnet's pool.",
+            "An amount must be above zero, and a position cannot take all of the TAO or "
+            "all of the alpha in the subnet's pool.",
+            "Use a smaller amount above zero. See the size of the pool with "
+            "`btcli lending market --netuid {netuid}`.",
+        ),
+        _guide(
+            7,
+            "AlphaSupplyCap",
+            "This short would take the subnet's alpha supply past its limit of 21,000,000.",
+            "Opening a short creates new alpha, and a subnet can never have more than "
+            "21,000,000 alpha.",
+            "Open a smaller short with a lower `--alpha`, e.g. "
+            "`btcli lending short open --netuid {netuid} --alpha 1`.",
+        ),
+        _guide(
+            8,
+            "SlippageExceeded",
+            "The price moved too far before your transaction ran, so it was refused to "
+            "protect you.",
+            "The trade would have paid you less, or cost you more, than the limit that "
+            "`--rate-tolerance` sets (5% unless you set it). Nothing changed.",
+            "Check the price with `btcli lending market --netuid {netuid}`, then run the "
+            "same command again for a fresh quote, or add `--rate-tolerance 0.1` to it to "
+            "accept a move of up to 10%.",
+        ),
+        _guide(
+            9,
+            "BelowMinNotional",
+            "This position is smaller than the smallest size allowed.",
+            "Every position must be worth at least a minimum amount of TAO.",
+            "See the smallest size with `btcli lending market --netuid {netuid}` and use "
+            "a larger amount.",
+        ),
+        _guide(
+            10,
+            "ShortInterestCapExceeded",
+            "There is not enough room left for new shorts on this subnet.",
+            "The chain caps the total size of all shorts on a subnet compared with the "
+            "size of its pool, and this short would go past that cap.",
+            "See the room left with `btcli lending market --netuid {netuid}`. Open a "
+            "smaller short, or wait for other shorts to close.",
+        ),
+        _guide(
+            11,
+            "CoverageNotMet",
+            "The collateral is not enough to back this position.",
+            "Every position must lock enough collateral to survive a large price move. "
+            "The price moved after the quote, and the collateral is now short of what "
+            "the chain asks for.",
+            "Check the price with `btcli lending market --netuid {netuid}`, then run the "
+            "same command again for a fresh quote, add `--rate-tolerance 0.1` for a larger "
+            "safety cushion, or lock more with `--collateral`.",
+        ),
+        _guide(
+            12,
+            "InsufficientBalance",
+            "Your wallet does not have enough free TAO for this.",
+            "Opening a short locks TAO collateral from your free balance, and closing a "
+            "borrow pays the borrowed TAO back from it. The wallet must also keep a small "
+            "minimum balance.",
+            "Check your balance with `btcli wallet balance`, then add TAO or use a smaller amount.",
+        ),
+        _guide(
+            13,
+            "CloseInsolvent",
+            "This position cannot be closed now: what it has locked would not pay for the close.",
+            "For a short, the locked TAO cannot buy back all the alpha it owes at the "
+            "current price. For a long, selling its locked alpha would not repay the "
+            "borrowed TAO. A close never takes from your free balance, so the position "
+            "stays open.",
+            "See what a close would do with `btcli lending show --netuid {netuid}` and "
+            "try again when the price has moved your way. The chain ends the position by "
+            "itself after its longest duration.",
+        ),
+        _guide(
+            14,
+            "InvalidParams",
+            "A lending setting is outside its allowed range; nothing was changed.",
+            "Only the chain's administrators can change lending settings, and every "
+            "setting has limits.",
+            "Compare the values with the ones in force (`btcli lending params`) and with "
+            "the limits in the lending documentation.",
+        ),
+        _guide(
+            15,
+            "Overflow",
+            "An amount was too large to compute, so nothing changed.",
+            "A number in this operation went past what the chain can hold.",
+            "Use a smaller amount; see the size of the pool with "
+            "`btcli lending market --netuid {netuid}`. If this happens with an ordinary "
+            "amount, report it.",
+        ),
+        _guide(
+            16,
+            "LongingDisabled",
+            "Opening new borrows is switched off on this network.",
+            "The network's administrators have turned off new borrows. Borrows that are "
+            "already open are not affected: they can still be closed. New borrows are also "
+            "refused in the one block in which lending was first switched on.",
+            _SWITCHED_OFF_RETRY,
+        ),
+        _guide(
+            17,
+            "LongInterestCapExceeded",
+            "There is not enough room left to borrow on this subnet.",
+            "The chain caps the total TAO that borrows and longs take from a subnet's "
+            "pool, and this one would go past that cap.",
+            "See the room left with `btcli lending market --netuid {netuid}`. Borrow "
+            "less (a lower `--tao` or `--alpha`), or wait for other positions to close.",
+        ),
+        _guide(
+            18,
+            "InsufficientStake",
+            "You do not have enough free stake on this hotkey on this subnet.",
+            "Borrows and longs lock alpha from your stake on the hotkey you name. Stake "
+            "that is already locked for something else does not count.",
+            "Check your stake with `btcli stake list`. Use less alpha, name another "
+            "`--hotkey`, or add stake first with `btcli stake add`.",
+        ),
+        _guide(
+            19,
+            "BuyLongingDisabled",
+            "Opening new longs is switched off on this network.",
+            "The network's administrators have turned off new longs. Longs that are "
+            "already open are not affected: they can still be closed. New longs are also "
+            "refused in the one block in which lending was first switched on.",
+            _SWITCHED_OFF_RETRY,
+        ),
+        _guide(
+            20,
+            "BuyBackUnderfilled",
+            "The buy-back came out slightly short, so the close was refused. Nothing changed.",
+            "Closing a short buys back the alpha it owes. The pool returned a little less "
+            "alpha than that, so the chain kept the short as it was.",
+            "Run `btcli lending short close --netuid {netuid}` again.",
+        ),
+    )
+}
+
+GUIDES_BY_CODE: dict[str, LendingErrorGuide] = {guide.code: guide for guide in GUIDES.values()}
+
+
+@cache
+def _lending_only_names() -> frozenset[str]:
+    """Names that only the `Lending` pallet declares, so the bare name is enough."""
+    pallets: dict[str, set[str]] = {}
+    for info in ERRORS.values():
+        pallets.setdefault(info.name, set()).add(info.pallet)
+    return frozenset(
+        name
+        for name, owners in pallets.items()
+        if owners == {"Lending"} and name not in DISPATCH_ERRORS
+    )
+
+
+def lending_guide(
+    name: Optional[str], *, pallet: Optional[str] = None, lending_call: bool = False
+) -> Optional[LendingErrorGuide]:
+    """The guide of a chain error, when it is a `Lending` pallet error.
+
+    A name only the `Lending` pallet declares is enough. A name other pallets
+    declare too (`InsufficientBalance`, `Overflow`) needs `pallet="Lending"`, or
+    `lending_call=True` when the error is known to come from a lending call
+    whose pallet the receipt did not name.
+    """
+    guide = GUIDES.get(name or "")
+    if guide is None:
+        return None
+    if pallet is not None:
+        return guide if pallet == "Lending" else None
+    return guide if lending_call or name in _lending_only_names() else None

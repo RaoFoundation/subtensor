@@ -377,6 +377,9 @@ def _make_command(intent_cls: type[Intent]):
         except (BittensorError, ValueError) as error:
             app_ctx.output.error(str(error))
             raise typer.Exit(2)
+        if any(pallet == "Lending" for pallet, _call in getattr(intent_cls, "wraps", ())):
+            # A lending error names the next command with the failed call's subnet.
+            app_ctx.output.error_context = {"op": intent_cls.op, "netuid": args.get("netuid")}
         app_ctx.submit(intent)
 
     # Synthesize the signature Typer introspects: ctx first, then one keyword

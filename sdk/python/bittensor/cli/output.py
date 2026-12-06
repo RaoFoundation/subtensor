@@ -31,6 +31,7 @@ from rich.tree import Tree
 from .. import config as cfg
 from .._live import guard_rich_input, pause_live_display, reset_live_pause, set_live_pause
 from ..balance import Balance
+from ..error_descriptions.lending import LENDING_OP_GROUPS, LendingErrorGuide
 from ..error_map import DISPATCH_ERRORS, NAME_TO_CODE
 from ..intents import Plan
 from ..result import ChainError, ErrorCode, ExtrinsicResult
@@ -363,6 +364,13 @@ class Output:
         # address-book contacts). Used to render "name (ss58)" in human output;
         # JSON output always carries the raw addresses.
         self.address_names: dict[str, str] = {}
+        # Global `--verbose` count. Diagnostics print technical detail lines
+        # (storage names, extrinsic arguments) only when it is at least 1.
+        self.verbosity = 0
+        # The command a chain error came from, when a command set it: ``op``
+        # (the chain call, e.g. ``open_short``) and ``netuid``. A lending
+        # error's next step uses it to name the exact command to run.
+        self.error_context: Optional[dict[str, Any]] = None
         # Address -> "hotkey" | "coldkey", for explorer hyperlinks: hotkeys
         # link to the validator page, coldkeys to the account page.
         self.address_kinds: dict[str, str] = {}
@@ -2683,11 +2691,20 @@ class Output:
         used for failed ``ExtrinsicResult``s (code bracket, name, description,
         help, docs, explain tip)."""
         message = error.message
+        context = self.error_context or {}
+        op = context.get("op")
+        guide = error.lending_guide(lending_call=op in LENDING_OP_GROUPS)
+        netuid, group = context.get("netuid"), LENDING_OP_GROUPS.get(op)
         if self.json_mode:
             payload = error.to_dict()
+            if guide:
+                payload["guide"] = guide.to_dict(netuid=netuid, group=group)
             if explorer_url:
                 payload["explorer_url"] = explorer_url
             self._err.print_json(_json.dumps(payload))
+            return
+        if guide:
+            self._lending_error(error, guide, netuid, group, explorer_url)
             return
         header = Text()
         header.append("error", style=STYLE_ERROR)
@@ -2719,6 +2736,65 @@ class Output:
             )
             tail.style = STYLE_HINT
             self._err.print(tail)
+
+    def _lending_error(
+        self,
+        error: ChainError,
+        guide: LendingErrorGuide,
+        netuid: Optional[int],
+        group: Optional[str],
+        explorer_url: Optional[str],
+    ) -> None:
+        """A failed lending call in plain words: the stable code and what
+        happened, why, and the command to run next. The chain's variant name
+        and semantic code follow on a note line; the technical description
+        (storage items, arguments) only with ``--verbose``."""
+        header = Text()
+        header.append(f"error[{guide.code}]:", style=STYLE_ERROR)
+        header.append(" ")
+        body = _prose(guide.what)
+        body.style = STYLE_MESSAGE
+        header.append_text(body)
+        self._err.print(self._prompt_indented(header))
+        self._guide_line("why", guide.why, STYLE_HINT)
+        self._guide_line("next", guide.next_step(netuid=netuid, group=group), STYLE_SECTION)
+        self._sub_diag("note", f"chain error `Lending.{guide.name}` (code `{error.code.value}`)")
+        if self.verbosity and error.description:
+            self._sub_diag("detail", error.description)
+        if error.docs_url:
+            self._sub_diag("see", error.docs_url)
+        if explorer_url:
+            self._sub_diag("see", explorer_url)
+        tail = _prose(f"for more information about this error, run `btcli explain {guide.code}`")
+        tail.style = STYLE_HINT
+        self._err.print(tail)
+
+    def _guide_line(self, label: str, text: str, label_style: str) -> None:
+        """A plain-language sub-diagnostic: a styled label and whole sentences
+        (no rustc lowercasing), so the next step reads as an instruction."""
+        # Without color the backticks stay, so a command reads exactly where it
+        # starts and ends (a sentence's period never looks like part of it).
+        plain = self._err.color_system is None or self._err.no_color
+        body = Text(text) if plain else _prose(text)
+        if self._prompt_indent:
+            line = Text()
+            line.append(f"{label}:".rjust(7), style=label_style)
+            line.append(" ")
+            line.append_text(body)
+            self._err.print(self._prompt_indented(line))
+            return
+        # Long sentences wrap under their first word (a hanging indent).
+        lines = body.wrap(self._err, max(20, self._err.width - 8))
+        for index, wrapped in enumerate(lines):
+            line = Text()
+            if index == 0:
+                line.append(f"{label}:".rjust(7), style=label_style)
+                line.append(" ")
+            else:
+                line.append(" " * 8)
+            wrapped.rstrip()
+            line.append_text(wrapped)
+            self._err.print(line, soft_wrap=True)
 
     def _print_failure(self, result: ExtrinsicResult) -> None:
         """Rustc diagnostic anatomy: ``error[code]:`` states what went wrong,
@@ -2802,12 +2878,27 @@ class Output:
         for index, match in enumerate(matches):
             if index:
                 self._out.print()
+            guide = match.get("guide")
             header = Text()
-            header.append(f"error[{match['code']}]", style=STYLE_ERROR)
+            header.append(f"error[{guide['code'] if guide else match['code']}]", style=STYLE_ERROR)
             header.append(": ")
             header.append(f"{match['pallet']}.{match['name']}")
+            if guide:
+                header.append(f" ({match['code']})", style=STYLE_HINT)
             self._out.print(header)
             self._out.print()
+            if guide:
+                # A Lending error: the plain guide first, then the technical text.
+                self._out.print(_prose(guide["what"]))
+                self._out.print()
+                self._out.print(_prose(guide["why"]))
+                self._out.print()
+                next_line = Text()
+                next_line.append("What to do next: ", style=STYLE_SECTION)
+                next_line.append_text(_prose(guide["next"]))
+                self._out.print(next_line)
+                self._out.print()
+                self._out.print(Text("Technical details:", style=STYLE_HINT))
             body = match.get("description") or match["docs"] or match["name"]
             self._out.print(_prose(_diagnostic(body)))
             self._out.print()
