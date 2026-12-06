@@ -28,7 +28,14 @@ from ....pq_evm import (
     submit_unsigned,
     wallet_keyfile,
 )
-from ....pq_migration import PqMigrationSigner, save_wallet
+from ....pq_migration import (
+    PqMigrationSigner,
+    commitment,
+    save_wallet,
+)
+from ....pq_migration import (
+    verify_binding as verify_pq_binding,
+)
 from ....seed_migration import h160_status
 from ....sp_core import Keypair
 from ...context import ctx_of
@@ -116,9 +123,16 @@ def _mapped_ss58(mapped: bytes) -> str:
 async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> None:
     if await client.query(("PqKeys", "EcFrozen")):
         raise ValueError("PQ H160 binding is frozen")
-    if await client.query(("PqKeys", "PqKeyOfH160"), [h160]) is not None:
+    if (
+        await client.query(("PqKeys", "PqKeyOfH160"), [h160]) is not None
+        or await client.query(("PqKeys", "PqCommitmentOfH160"), [h160]) is not None
+    ):
         raise ValueError(f"{h160} is already bound")
-    if await client.query(("PqKeys", "PqKeyOf"), [_mapped_ss58(mapped)]) is not None:
+    mapped_ss58 = _mapped_ss58(mapped)
+    if (
+        await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58]) is not None
+        or await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58]) is not None
+    ):
         raise ValueError("the H160's mapped account is already PQ-bound")
     recipient = await resolve_evm_recipient(client._substrate, h160)
     if bytes.fromhex(ss58_decode(recipient.account)) != mapped:
@@ -130,31 +144,61 @@ async def _bind_chain(client: Any, app_ctx: Any, derivation: dict[str, bytes]):
     await _bind_precheck(client, h160, derivation["mapped_account"])
     if app_ctx.dry_run:
         return {"dry_run": True, "address": h160}
-    call = await client._substrate.raw.compose_call(
-        "PqKeys",
-        "bind_h160_with_ec_signature",
-        {
-            "address": derivation["h160"],
-            "scheme": "MlDsa65",
-            "pq_public": derivation["pq_public"],
-            "eth_signature": derivation["eth_signature"],
-            "pq_signature": derivation["pq_signature"],
-        },
-    )
+    migration_type = derivation["migration_type"]
+    committed = migration_type is not None
+    if committed:
+        algorithm = "P384Rolling" if migration_type == "p384-rolling" else "MlDsa65"
+        binding_commitment = {
+            "alg": algorithm,
+            "hash": bytes.fromhex(commitment(derivation["pq_public"], algorithm)),
+        }
+        call = await client._substrate.raw.compose_call(
+            "PqKeys",
+            "bind_h160_with_commitment",
+            {
+                "address": derivation["h160"],
+                "commitment": binding_commitment,
+                "eth_signature": derivation["eth_signature"],
+            },
+        )
+    else:
+        call = await client._substrate.raw.compose_call(
+            "PqKeys",
+            "bind_h160_with_ec_signature",
+            {
+                "address": derivation["h160"],
+                "scheme": "MlDsa65",
+                "pq_public": derivation["pq_public"],
+                "eth_signature": derivation["eth_signature"],
+                "pq_signature": derivation["pq_signature"],
+            },
+        )
     result = await submit_unsigned(client, call)
     if not result.success:
         raise ValueError(f"binding failed: {result.message}")
-    h160_record = await client.query(("PqKeys", "PqKeyOfH160"), [h160])
+    storage = "PqCommitmentOfH160" if committed else "PqKeyOfH160"
+    native_storage = "PqCommitmentOf" if committed else "PqKeyOf"
+    h160_record = await client.query(("PqKeys", storage), [h160])
     mapped_record = await client.query(
-        ("PqKeys", "PqKeyOf"), [_mapped_ss58(derivation["mapped_account"])]
+        ("PqKeys", native_storage), [_mapped_ss58(derivation["mapped_account"])]
     )
-    expected = derivation["pq_public"]
-    if pq_public(h160_record) != expected or pq_public(mapped_record) != expected:
+    if committed:
+        expected = {
+            "alg": binding_commitment["alg"],
+            "hash": "0x" + binding_commitment["hash"].hex(),
+        }
+        valid = h160_record == mapped_record == expected
+    else:
+        expected = derivation["pq_public"]
+        valid = pq_public(h160_record) == expected and pq_public(mapped_record) == expected
+    if not valid:
         raise ValueError("on-chain PQ binding verification failed")
     return {
         "address": h160,
         "mapped_ss58": ss58_encode(derivation["mapped_account"]),
-        "pq_key": "0x" + expected.hex(),
+        "algorithm": binding_commitment["alg"] if committed else "MlDsa65",
+        "commitment": "0x" + binding_commitment["hash"].hex() if committed else None,
+        "pq_key": "0x" + derivation["pq_public"].hex(),
         "block_hash": result.block_hash,
         "verified": True,
     }
@@ -166,6 +210,7 @@ def bind(
     pq_wallet_name: str = typer.Option(
         "pq_evm", "--pq-wallet.name", help="Encrypted PQ wallet name."
     ),
+    migration_type: str = typer.Option("ml-dsa-65", "--type"),
     index: Optional[int] = typer.Option(
         None, "--index", min=0, help="BIP44 Ethereum account index."
     ),
@@ -189,8 +234,11 @@ def bind(
         help="Read the new PQ keyfile password and confirmation from stdin.",
     ),
 ):
-    """Bind an Ethereum H160 to ML-DSA-65; EC transactions are refused afterwards."""
+    """Bind an Ethereum H160 to a tagged PQ commitment; EC transactions are refused afterwards."""
     app_ctx = ctx_of(ctx)
+    if migration_type not in ("ml-dsa-65", "p384-rolling"):
+        app_ctx.output.error("--type must be ml-dsa-65 or p384-rolling")
+        raise typer.Exit(2)
     if private_key_stdin and mnemonic_stdin:
         app_ctx.output.error("choose one of --private-key-stdin or --mnemonic-stdin")
         raise typer.Exit(2)
@@ -208,6 +256,21 @@ def bind(
             generated_mnemonic = bittensor_core.Keypair.generate_mnemonic(24)
             key = bittensor_core.PqMigrationKeypair.from_mnemonic(generated_mnemonic)
             derived = bittensor_core.evm_bind_from_private_key(private, key, genesis)
+            if migration_type == "p384-rolling":
+                derived["pq_public"] = bytes(
+                    bittensor_core.P384RollingKeypair.from_mini_secret(
+                        bytes(key.pq_seed_bytes), 0
+                    ).public_key
+                )
+            derived["eth_signature"] = bytes(
+                bittensor_core.evm_commitment_signature_from_private_key(
+                    private,
+                    genesis,
+                    bytes(derived["h160"]),
+                    bytes(derived["pq_public"]),
+                    0 if migration_type == "p384-rolling" else 1,
+                )
+            )
         else:
             mnemonic = _secret(mnemonic_stdin, "BIP39 mnemonic")
             passphrase = _secret(passphrase_stdin, "BIP39 passphrase") if passphrase_stdin else None
@@ -215,6 +278,24 @@ def bind(
             derived = bittensor_core.evm_bind_from_mnemonic(
                 mnemonic, genesis, derivation_path, passphrase
             )
+            if migration_type == "p384-rolling":
+                derived["pq_public"] = bytes(
+                    bittensor_core.P384RollingKeypair.from_mini_secret(
+                        bytes(key.pq_seed_bytes), 0
+                    ).public_key
+                )
+            derived["eth_signature"] = bytes(
+                bittensor_core.evm_commitment_signature_from_private_key(
+                    bittensor_core.evm_private_key_from_mnemonic(
+                        mnemonic, derivation_path, passphrase
+                    ),
+                    genesis,
+                    bytes(derived["h160"]),
+                    bytes(derived["pq_public"]),
+                    0 if migration_type == "p384-rolling" else 1,
+                )
+            )
+        derived["migration_type"] = migration_type
         app_ctx.run(
             lambda client: _bind_precheck(
                 client, "0x" + derived["h160"].hex(), derived["mapped_account"]
@@ -223,7 +304,7 @@ def bind(
         app_ctx.output.alert(
             "After binding, ordinary Ethereum ECDSA transactions from this H160 will be refused."
         )
-        app_ctx.confirm(f"Permanently bind {'0x' + derived['h160'].hex()} to ML-DSA-65?")
+        app_ctx.confirm(f"Permanently bind {'0x' + derived['h160'].hex()} to {migration_type}?")
         if app_ctx.dry_run:
             app_ctx.output.detail(
                 "PQ EVM binding", {"dry_run": True, "address": "0x" + derived["h160"].hex()}
@@ -241,7 +322,7 @@ def bind(
             linked = SimpleNamespace(
                 coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
             )
-            save_wallet(key, linked, destination, password)
+            save_wallet(key, linked, destination, password, pq_key_type=migration_type)
             metadata = json.loads(public_keyfile.read_text())
             metadata["h160"] = "0x" + derived["h160"].hex()
             public_keyfile.write_text(json.dumps(metadata))
@@ -270,6 +351,14 @@ async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdi
     if bytes.fromhex(ss58_decode(wallet.coldkeypub.ss58_address)) != mapped:
         raise ValueError("PQ wallet account does not match its H160 link")
     signer = _signer(wallet, _password(app_ctx, stdin=password_stdin))
+    binding = await client.query(("PqKeys", "PqCommitmentOfH160"), [h160])
+    if isinstance(binding, dict):
+        mirrored = await client.query(("PqKeys", "PqCommitmentOf"), [_mapped_ss58(mapped)])
+        if binding != mirrored:
+            raise ValueError("on-chain native PQ commitment mirror does not match this H160")
+        substrate = client._substrate.raw if hasattr(client, "_substrate") else client
+        await verify_pq_binding(substrate, signer)
+        return signer, mapped, h160
     binding = await client.query(("PqKeys", "PqKeyOfH160"), [h160])
     if pq_public(binding) != signer.pq_public_key:
         raise ValueError("on-chain PQ binding does not match this wallet")
@@ -311,6 +400,10 @@ async def _pq_evm_call(
     result = await submit_pq_call(client, call, signer)
     if not result.success or not evm_execution_succeeded(result):
         raise ValueError("EVM execution reverted or its execution event is missing")
+    # Frontier increments the mapped account's EVM nonce in addition to the
+    # signed extrinsic nonce. The transport's inclusion hook only retires the
+    # latter; re-read account_nextIndex before a subsequent PQ EVM call.
+    client._substrate.raw.clear_nonce_cache_for_account(signer.ss58_address)
     return {
         "source": h160,
         "target": "0x" + target.hex(),

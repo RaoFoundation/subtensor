@@ -134,12 +134,12 @@ def test_full_payload_pq_transport(monkeypatch):
         era_block_hash="0x" + "08" * 32,
     )
     ordinary = ex.prepare_extrinsic(codec, call, crypto_type=1, **kwargs)
-    unsigned = ex.prepare_extrinsic(codec, call, crypto_type=3, **kwargs)
+    unsigned = ex.prepare_extrinsic(codec, call, crypto_type=3, _pq_migration=True, **kwargs)
     assert len(ordinary.payload) == 32
     assert unsigned.payload == b"".join(parts)
     signature = address + bytes([4]) * 3309
     encoded = Mock(return_value=(b"signed", b"hash"))
-    monkeypatch.setattr(codec, "encode_signed_extrinsic", encoded, raising=False)
+    monkeypatch.setattr(codec, "encode_pq_commitment_extrinsic", encoded, raising=False)
     monkeypatch.setattr(ex, "_normalize_signature", lambda value, version: (value, version))
     ex.attach_signature(codec, unsigned, signature)
     assert encoded.call_args.kwargs["signature"] == signature[32:]

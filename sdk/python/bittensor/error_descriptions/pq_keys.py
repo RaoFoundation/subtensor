@@ -17,4 +17,16 @@ DESCRIPTIONS: dict[str, str] = {
     "InvalidEthereumSignature": "The ECDSA signature does not recover the claimed H160.",
     "IncompatibleEvmMapping": "The H160's native account mapping is incompatible with PQ binding.",
     "UnboundH160": "The source H160 has no post-quantum key binding.",
+    "UnsupportedKeyAlgorithm": "The key commitment uses a reserved or unsupported algorithm.",
+    "InvalidKeyCommitment": "The key commitment is invalid for this authorization transition.",
+    "CommitmentMismatch": "The revealed public key does not match the stored key commitment.",
+    "RepeatedRollingCommitment": (
+        "A rolling P-384 transaction must advance to a different next commitment."
+    ),
+    "RollingSignatureNotPrepared": (
+        "The rolling key rotation was not prepared by a valid account signature."
+    ),
+    "RevealAlreadyBound": (
+        "The committed ML-DSA key has already been revealed; use the bound-key signature."
+    ),
 }

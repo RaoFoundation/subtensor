@@ -1,7 +1,8 @@
-"""Local ML-DSA-65 migration keys bound to an existing sr25519 account."""
+"""Deterministic ML-DSA-65 and rolling P-384 migration wallets."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -29,16 +30,24 @@ def public_bytes(value: Any) -> bytes:
     return bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
 
 
+def commitment(public_key: bytes, algorithm: str = "MlDsa65") -> str:
+    alg = {"P384Rolling": 0, "MlDsa65": 1}[algorithm]
+    return hashlib.blake2b(
+        b"bittensor/pq-keys/commitment/v1" + bytes([alg]) + public_key,
+        digest_size=32,
+    ).hexdigest()
+
+
 def is_pq_wallet(wallet: Wallet, role: str = "coldkey") -> bool:
     """Detect a linked PQ wallet from its public, unauthenticated metadata."""
     if role != "coldkey":
         return False
     try:
-        return (
-            json.loads(Path(wallet.coldkeypub_file.path).read_text()).get("pqKeyType")
-            == "ml-dsa-65"
+        return json.loads(Path(wallet.coldkeypub_file.path).read_text()).get("pqKeyType") in (
+            "ml-dsa-65",
+            "p384-rolling",
         )
-    except (OSError, ValueError, TypeError):
+    except (AttributeError, OSError, ValueError, TypeError):
         return False
 
 
@@ -106,12 +115,22 @@ class PqMigrationSigner:
 
     crypto_type = bittensor_core.PQ_MIGRATION_SIGNATURE_VERSION
     is_pq_migration = True
+    is_p384_rolling = False
 
     def __init__(self, wallet: Wallet, **unlock_options):
         self.ss58_address = wallet.coldkeypub.ss58_address
         self._unlock_options = unlock_options
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+            self.is_p384_rolling = (
+                json.loads(Path(wallet.coldkeypub_file.path).read_text()).get("pqKeyType")
+                == "p384-rolling"
+            )
+        if self.is_p384_rolling:
+            self.crypto_type = 4
         self._wallet = wallet
         self._signer = None
+        self._rolling_seed = None
+        self.cached_index = 0
 
     def _unlock(self):
         if self._signer is None:
@@ -132,12 +151,28 @@ class PqMigrationSigner:
     def public_key(self) -> bytes:
         return bytes(ss58_decode(self.ss58_address))
 
+    def _rolling_recovery_seed(self) -> bytes:
+        """Retain the migration signer's seed when authority recovery replaces it."""
+        if self._rolling_seed is None:
+            self._rolling_seed = bytes(self._unlock().pq_seed)
+        return self._rolling_seed
+
     @property
     def pq_public_key(self) -> bytes:
+        if self.is_p384_rolling:
+            seed = self._rolling_recovery_seed()
+            return bytes(bittensor_core.P384RollingKeypair.from_mini_secret(seed, 0).public_key)
         return bytes(self._unlock().public_key)
 
     def sign(self, payload: bytes) -> bytes:
-        # {signer, sig}; the codec adds variant 3 and the bounded-vec length.
+        # Full account-linked signature fields; the codec supplies the variant.
+        if self.is_p384_rolling:
+            signer = self._unlock()
+            signed = bytes(signer.sign(payload))
+            self.cached_index = signer.index + 1
+            return signed
+        if getattr(self, "is_pq_commitment_reveal", False):
+            return bytes(self._unlock().sign_reveal(payload))
         return bytes(self._unlock().sign(payload))
 
     def sign_unsigned_extrinsic(self, unsigned) -> bytes:
@@ -149,28 +184,62 @@ class PqMigrationSigner:
 
 
 async def verify_binding(substrate, signer) -> None:
+    stored_commitment = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
+    if isinstance(stored_commitment, dict):
+        algorithm = stored_commitment.get("alg")
+        algorithm = algorithm if isinstance(algorithm, str) else next(iter(algorithm), None)
+        if signer.is_p384_rolling:
+            if algorithm not in ("P384Rolling", "p384Rolling"):
+                raise ValueError(f"on-chain commitment is {algorithm}, not P384Rolling")
+            seed = signer._rolling_recovery_seed()
+            expected = public_bytes(stored_commitment["hash"])
+            signer._signer = bittensor_core.P384RollingKeypair.recover(seed, expected, 1024)
+            signer.cached_index = signer._signer.index
+            return
+        if algorithm not in ("MlDsa65", "mlDsa65"):
+            raise ValueError(f"on-chain commitment uses unsupported algorithm {algorithm}")
+        expected = public_bytes(stored_commitment["hash"])
+        if commitment(signer.pq_public_key, "MlDsa65") != expected.hex():
+            raise ValueError("local PQ key does not match the on-chain ML-DSA commitment")
+        signer.is_pq_commitment_reveal = True
+        signer.crypto_type = 5
+        return
     bound = await substrate.query("PqKeys", "PqKeyOf", [signer.ss58_address])
     if not isinstance(bound, dict) or bound.get("public") is None:
         raise ValueError("this address has no on-chain PQ key binding")
     if public_bytes(bound["public"]) != signer.pq_public_key:
         raise ValueError("local PQ key does not match the on-chain binding")
+    signer.is_pq_commitment_reveal = False
+    signer.crypto_type = 3
 
 
-def save_wallet(key, source: Wallet, destination: Wallet, password: str) -> None:
+def save_wallet(
+    key, source: Wallet, destination: Wallet, password: str, *, pq_key_type: str = "ml-dsa-65"
+) -> None:
     """Save only the derived PQ seed; retain the ordinary linked public keyfile."""
     address = source.coldkeypub.ss58_address
-    destination._set_coldkeypub(source.coldkeypub, overwrite=False)
+    public_path = Path(destination.coldkeypub_file.path)
+    secret_path = Path(destination.coldkey_file.path)
+    previous = {
+        path: path.read_bytes() if path.exists() else None for path in (public_path, secret_path)
+    }
+    destination._set_coldkeypub(source.coldkeypub, overwrite=source is destination)
     try:
         key.save(destination.coldkey_file.path, password, ss58_decode(address))
-        Path(destination.coldkey_file.path).chmod(0o600)
-        public_path = Path(destination.coldkeypub_file.path)
+        secret_path.chmod(0o600)
         data = json.loads(public_path.read_text())
-        data.update(pqPublicKey="0x" + bytes(key.public_key).hex(), pqKeyType="ml-dsa-65")
+        if pq_key_type == "p384-rolling":
+            seed = bytes(key.pq_seed_bytes)
+            key = bittensor_core.P384RollingKeypair.from_mini_secret(seed, 0)
+        data.update(pqPublicKey="0x" + bytes(key.public_key).hex(), pqKeyType=pq_key_type)
         public_path.write_text(json.dumps(data))
         public_path.chmod(0o600)
     except BaseException:
-        Path(destination.coldkeypub_file.path).unlink(missing_ok=True)
-        Path(destination.coldkey_file.path).unlink(missing_ok=True)
+        for path, contents in previous.items():
+            if contents is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(contents)
         raise
 
 

@@ -12,6 +12,80 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyModule};
 
 use crate::errors::to_py_err;
+use zeroize::Zeroizing;
+
+#[pyclass(name = "P384RollingKeypair")]
+pub struct P384RollingKeypairPy {
+    inner: keys::P384RollingKeypair,
+    seed: Zeroizing<[u8; 32]>,
+}
+
+#[pymethods]
+impl P384RollingKeypairPy {
+    #[staticmethod]
+    fn from_mini_secret(seed: &[u8], index: u32) -> PyResult<Self> {
+        let seed: [u8; 32] = seed
+            .try_into()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("P-384 seed must be 32 bytes"))?;
+        Ok(Self {
+            inner: keys::P384RollingKeypair::from_seed(&seed, index),
+            seed: Zeroizing::new(seed),
+        })
+    }
+
+    #[getter]
+    fn public_key<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.public_key())
+    }
+    #[getter]
+    fn commitment<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.commitment())
+    }
+    #[getter]
+    fn index(&self) -> u32 {
+        self.inner.index
+    }
+
+    #[staticmethod]
+    fn recover(seed: &[u8], commitment: &[u8], scan_limit: u32) -> PyResult<Self> {
+        let seed: [u8; 32] = seed
+            .try_into()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("P-384 seed must be 32 bytes"))?;
+        let commitment: [u8; 32] = commitment
+            .try_into()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("commitment must be 32 bytes"))?;
+        let inner =
+            keys::P384RollingKeypair::recover(&seed, commitment, scan_limit).map_err(to_py_err)?;
+        Ok(Self {
+            inner,
+            seed: Zeroizing::new(seed),
+        })
+    }
+
+    /// Return `{pubkey, sig, next}`; the transport supplies signature variant 4.
+    fn sign<'py>(&self, py: Python<'py>, payload: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        let signature = self
+            .inner
+            .sign_next(self.seed.as_slice(), payload)
+            .map_err(to_py_err)?;
+        let mut encoded = signature.pubkey.to_vec();
+        encoded.extend_from_slice(&signature.sig);
+        encoded.extend_from_slice(&signature.next);
+        Ok(PyBytes::new(py, &encoded))
+    }
+
+    fn next_keypair(&self) -> PyResult<Self> {
+        let index = self
+            .inner
+            .index
+            .checked_add(1)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("P-384 index exhausted"))?;
+        Ok(Self {
+            inner: keys::P384RollingKeypair::from_seed(self.seed.as_slice(), index),
+            seed: Zeroizing::new(*self.seed),
+        })
+    }
+}
 
 fn address(bytes: &[u8]) -> PyResult<[u8; 32]> {
     bytes
@@ -108,6 +182,11 @@ impl PqMigrationKeypairPy {
             keys::pq_keypair_from_keyfile_data(&plain, expected).map_err(to_py_err)?;
         Ok((Self { inner }, PyBytes::new(py, &address)))
     }
+    #[getter]
+    fn pq_seed_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.pq_seed_bytes())
+    }
+
     #[staticmethod]
     fn from_pq_seed(seed: &[u8]) -> PyResult<Self> {
         let seed: [u8; 32] = seed
@@ -154,9 +233,26 @@ impl PqMigrationSignerPy {
         PyBytes::new(py, &self.inner.address())
     }
 
+    /// Recovery material for deterministic rolling derivation from any supported migration path.
+    #[getter]
+    fn pq_seed<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.key().pq_seed_bytes())
+    }
+
     #[getter]
     fn signature_version(&self) -> u8 {
         keys::PQ_MIGRATION_SIGNATURE_VERSION
+    }
+
+    /// Return SCALE `PqMlDsa65 { signer, sig }` fields, without the enum variant.
+    fn sign_reveal<'py>(&self, py: Python<'py>, payload: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        let key = PqMigrationKeypair::from_pq_seed(self.inner.key().pq_seed_bytes())
+            .map_err(to_py_err)?;
+        Ok(PyBytes::new(
+            py,
+            &key.sign_for_address_with_commitment_reveal(self.inner.address(), payload)
+                .map_err(to_py_err)?,
+        ))
     }
 
     /// Return SCALE `PqMlDsa65 { signer, sig }` fields, without the enum variant.
@@ -257,6 +353,7 @@ fn prove_ledger_migration<'py>(
     path: Vec<u32>,
     address: &[u8],
     pq_public: &[u8],
+    key_alg: u8,
     genesis_hash: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     let seed: &[u8; 64] = seed
@@ -269,6 +366,7 @@ fn prove_ledger_migration<'py>(
             seed,
             &path,
             address,
+            key_alg,
             pq_public,
             genesis_hash,
         )
@@ -284,6 +382,7 @@ fn prove_evm_migration<'py>(
     path: Vec<u32>,
     address: &[u8],
     pq_public: &[u8],
+    key_alg: u8,
     genesis_hash: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     let seed: &[u8; 64] = seed
@@ -298,6 +397,7 @@ fn prove_evm_migration<'py>(
             seed,
             &path,
             address,
+            key_alg,
             pq_public,
             genesis_hash,
         )
@@ -311,6 +411,7 @@ fn migrate_proof<'py>(
     py: Python<'py>,
     mini_secret: &[u8],
     pq_public: &[u8],
+    key_alg: u8,
     genesis_hash: &[u8],
 ) -> PyResult<Bound<'py, PyBytes>> {
     let mini_secret: &[u8; 32] = mini_secret.try_into().map_err(|_| {
@@ -318,7 +419,7 @@ fn migrate_proof<'py>(
     })?;
     let genesis_hash = self::address(genesis_hash)?;
     let receipt = py.allow_threads(|| {
-        bittensor_core::pq_prover::migrate_proof(mini_secret, pq_public, genesis_hash)
+        bittensor_core::pq_prover::migrate_proof(mini_secret, key_alg, pq_public, genesis_hash)
     });
     Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
 }
@@ -336,6 +437,7 @@ fn mini_secret_from_mnemonic<'py>(
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PqMigrationKeypairPy>()?;
+    module.add_class::<P384RollingKeypairPy>()?;
     module.add_class::<PqMigrationSignerPy>()?;
     module.add_function(wrap_pyfunction!(mini_secret_from_mnemonic, module)?)?;
     module.add(

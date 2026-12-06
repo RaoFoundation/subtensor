@@ -664,7 +664,9 @@ class SubstrateConnection:
                 block_hash=block_hash,
                 expected_spec_version=expected_spec_version,
             )
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
+        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES and not getattr(
+            keypair, "is_pq_migration", False
+        ):
             return await self._sign_hashed(
                 call,
                 keypair,
@@ -727,7 +729,9 @@ class SubstrateConnection:
                 signature=signature,
                 expected_spec_version=expected_spec_version,
             )
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
+        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES and not getattr(
+            keypair, "is_pq_migration", False
+        ):
             return await self._sign_hashed(
                 call,
                 keypair,
@@ -738,7 +742,7 @@ class SubstrateConnection:
                 signature=signature,
                 expected_spec_version=expected_spec_version,
             )
-        if signature is None and getattr(keypair, "is_pq_migration", False):
+        if getattr(keypair, "is_pq_migration", False) and signature is None:
             from ..pq_migration import verify_binding
 
             await verify_binding(self, keypair)
@@ -1353,9 +1357,17 @@ class SubstrateConnection:
         else:
             block_hash = None
             placeholder = (
-                b"\x00" * (32 + 3309)
-                if getattr(keypair, "is_pq_migration", False)
-                else b"\x00" * 64
+                b"\x00" * (49 + 96 + 32)
+                if getattr(keypair, "is_p384_rolling", False)
+                else (
+                    b"\x00" * (32 + 1953 + 3312)
+                    if getattr(keypair, "is_pq_commitment_reveal", False)
+                    else (
+                        b"\x00" * (32 + 3309)
+                        if getattr(keypair, "is_pq_migration", False)
+                        else b"\x00" * 64
+                    )
+                )
             )
             extrinsic = await self.sign_without_nonce_tracking(
                 call, keypair, nonce=nonce, era=era, signature=placeholder

@@ -119,6 +119,9 @@ class UnsignedExtrinsic:
     # build the RFC-0078 extrinsic proof.
     included_in_extrinsic: bytes
     included_in_signed_data: bytes
+    # In-process authorization only. Serialized prepared extrinsics deliberately
+    # cannot preserve this private routing decision.
+    _pq_migration: bool = field(default=False, compare=False)
 
     _BYTES_FIELDS: ClassVar[tuple[str, ...]] = (
         "call_data",
@@ -136,6 +139,7 @@ class UnsignedExtrinsic:
     def to_dict(self) -> dict:
         """A JSON-native dict (bytes as 0x-hex) that ``from_dict`` reconstructs exactly."""
         out = asdict(self)
+        out.pop("_pq_migration")
         for name in self._BYTES_FIELDS:
             if out[name] is not None:
                 out[name] = "0x" + out[name].hex()

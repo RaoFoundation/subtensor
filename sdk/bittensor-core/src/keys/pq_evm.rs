@@ -38,6 +38,23 @@ pub fn h160_bind_message(genesis: &[u8; 32], address: &[u8; 20], public: &[u8]) 
     )
 }
 
+/// The unsigned commitment call signs the SCALE `(domain, genesis, H160, commitment)` message.
+#[cfg(any(test, feature = "host"))]
+pub fn commitment_bind_message(
+    genesis: &[u8; 32],
+    address: &[u8; 20],
+    key_alg: u8,
+    public: &[u8],
+) -> Vec<u8> {
+    (
+        H160_BIND_DOMAIN,
+        genesis,
+        address,
+        (key_alg, super::commitment_hash(key_alg, public)),
+    )
+        .encode()
+}
+
 pub fn h160_bind_pq_payload(genesis: &[u8; 32], address: &[u8; 20]) -> Vec<u8> {
     (genesis, address, H160_BIND_DOMAIN).encode()
 }
@@ -49,13 +66,30 @@ pub fn mapped_evm_account(address: &[u8; 20]) -> [u8; 32] {
     hashing::blake2_256(&preimage)
 }
 
-pub fn h160_from_ecdsa_public(public: &ecdsa::Public) -> [u8; 20] {
+pub fn h160_from_ecdsa_public(public: &ecdsa::Public) -> Result<[u8; 20], CoreError> {
     let compressed = public.0;
     let point = bip32::secp256k1::PublicKey::from_sec1_bytes(&compressed)
-        .expect("sp-core only constructs valid secp256k1 public keys");
+        .map_err(|_| err("invalid secp256k1 public key"))?;
     let encoded = point.to_encoded_point(false);
     let hash = hashing::keccak_256(&encoded.as_bytes()[1..]);
-    hash[12..].try_into().expect("H160 suffix")
+    let mut address = [0u8; 20];
+    address.copy_from_slice(&hash[12..]);
+    Ok(address)
+}
+
+#[cfg(any(test, feature = "host"))]
+pub fn evm_private_key_from_mnemonic(
+    mnemonic: &str,
+    passphrase: Option<&str>,
+    path: &str,
+) -> Result<[u8; 32], CoreError> {
+    let seed = bip39_seed_from_mnemonic(mnemonic, passphrase.unwrap_or(""))?;
+    let extended = bip32::XPrv::derive_from_path(
+        seed.as_slice(),
+        &path.parse().map_err(|_| err("invalid BIP32 path"))?,
+    )
+    .map_err(|_| err("could not derive Ethereum private key"))?;
+    Ok(*Zeroizing::new(extended.to_bytes()))
 }
 
 pub fn h160_from_private_key(private_key: &[u8]) -> Result<[u8; 20], CoreError> {
@@ -65,7 +99,7 @@ pub fn h160_from_private_key(private_key: &[u8]) -> Result<[u8; 20], CoreError> 
     );
     let pair = ecdsa::Pair::from_seed_slice(secret.as_slice())
         .map_err(|_| err("invalid secp256k1 private key"))?;
-    Ok(h160_from_ecdsa_public(&pair.public()))
+    h160_from_ecdsa_public(&pair.public())
 }
 
 pub fn eth_path(index: u32) -> String {
@@ -109,7 +143,7 @@ pub fn derive_h160_bind_from_private_key(
     );
     let pair = ecdsa::Pair::from_seed_slice(secret.as_slice())
         .map_err(|_| err("invalid secp256k1 private key"))?;
-    let h160 = h160_from_ecdsa_public(&pair.public());
+    let h160 = h160_from_ecdsa_public(&pair.public())?;
     sign_h160_bind(&pair, pq, &h160, genesis)
 }
 
@@ -188,6 +222,21 @@ mod tests {
             "\naddress: 0x0202020202020202020202020202020202020202\nscheme: ml-dsa-65\npq_key: 0x"
         ));
         assert!(!message.ends_with('\n'));
+        let commitment_message = commitment_bind_message(&genesis, &h160, 1, &public);
+        assert_eq!(
+            commitment_message,
+            (
+                H160_BIND_DOMAIN,
+                &genesis,
+                &sp_core::H160(h160),
+                (
+                    pallet_pq_keys::KeyAlg::MlDsa65,
+                    sp_core::H256(crate::keys::commitment_hash(1, &public)),
+                ),
+            )
+                .encode()
+        );
+        assert!(commitment_message.ends_with(&crate::keys::commitment_hash(1, &public)));
         let payload = h160_bind_pq_payload(&genesis, &h160);
         assert_eq!(payload.len(), 74);
         assert_eq!(&payload[52..], H160_BIND_DOMAIN);

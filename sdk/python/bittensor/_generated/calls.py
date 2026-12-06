@@ -34,6 +34,7 @@ FixedU128 = Any
 GammaBalance = Any
 H160 = Any
 H256 = Any
+KeyCommitment = Any
 MechId = Any
 MultiAddress = Any
 NetUid = Any
@@ -2001,9 +2002,18 @@ class PqKeys:
     """Call builders for the PqKeys pallet."""
 
     @staticmethod
+    def bind_h160_with_commitment(address: 'H160', commitment: 'KeyCommitment', eth_signature: 'Any') -> Call:
+        return Call('PqKeys', 'bind_h160_with_commitment', {'address': address, 'commitment': commitment, 'eth_signature': eth_signature})
+
+    @staticmethod
     def bind_h160_with_ec_signature(address: 'H160', scheme: 'PqScheme', pq_public: 'BoundedVec', eth_signature: 'Any', pq_signature: 'BoundedVec') -> Call:
         'Authorize an H160 using its Ethereum ECDSA key and the new ML-DSA key. Both signatures are checked in unsigned validation and again in dispatch.'
         return Call('PqKeys', 'bind_h160_with_ec_signature', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'eth_signature': eth_signature, 'pq_signature': pq_signature})
+
+    @staticmethod
+    def bind_with_commitment(commitment: 'KeyCommitment') -> Call:
+        'Bind to an algorithm-tagged commitment before the EC freeze. The signed origin authorizes this account; no separate key-possession proof is required.'
+        return Call('PqKeys', 'bind_with_commitment', {'commitment': commitment})
 
     @staticmethod
     def bind_with_ec_signature(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
@@ -2016,14 +2026,27 @@ class PqKeys:
         return Call('PqKeys', 'evm_call', {'source': source, 'target': target, 'input': input, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
 
     @staticmethod
+    def migrate_h160_with_commitment(address: 'H160', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        return Call('PqKeys', 'migrate_h160_with_commitment', {'address': address, 'commitment': commitment, 'proof': proof})
+
+    @staticmethod
     def migrate_h160_with_proof(address: 'H160', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
         'Self-authorizing EVM seed proof; intentionally available during either freeze state.'
         return Call('PqKeys', 'migrate_h160_with_proof', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
 
     @staticmethod
+    def migrate_with_commitment(address: 'AccountId32', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        'Commit to any supported target through the mini-secret proof. Legacy calls are retained.'
+        return Call('PqKeys', 'migrate_with_commitment', {'address': address, 'commitment': commitment, 'proof': proof})
+
+    @staticmethod
     def migrate_with_proof(address: 'AccountId32', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
         'Self-authorizing mini-secret ownership proof; intentionally available during a freeze. The mini secret may come from a mnemonic or be a raw 32-byte seed. This unsigned call pays no fee; `MaxMigrationsPerBlock` limits spam.'
         return Call('PqKeys', 'migrate_with_proof', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
+
+    @staticmethod
+    def migrate_with_seed_commitment(address: 'AccountId32', statement: 'SeedStatement', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        return Call('PqKeys', 'migrate_with_seed_commitment', {'address': address, 'statement': statement, 'commitment': commitment, 'proof': proof})
 
     @staticmethod
     def migrate_with_seed_proof(address: 'AccountId32', statement: 'SeedStatement', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:

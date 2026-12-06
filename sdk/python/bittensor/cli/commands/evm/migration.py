@@ -16,6 +16,7 @@ def register(app: typer.Typer) -> None:
     def migrate(
         ctx: typer.Context,
         address: str = typer.Option(..., "--address", help="Expected 0x EVM address."),
+        migration_type: str = typer.Option("ml-dsa-65", "--type"),
         derivation_path: str = typer.Option(
             "m/44'/60'/0'/0/0", "--derivation-path", help="BIP32 path (maximum depth 8)."
         ),
@@ -34,6 +35,7 @@ def register(app: typer.Typer) -> None:
             derivation_path=derivation_path,
             pq_wallet_name=pq_wallet_name,
             mnemonic_stdin=mnemonic_stdin,
+            migration_type=migration_type,
             unlock_options={
                 "password_file": ctx_of(ctx).wallet_password_file,
                 "macos_prompt": ctx_of(ctx).macos_password,

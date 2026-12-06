@@ -3,6 +3,7 @@
 use bittensor_core::keys::{self, EvmPqDerivation};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyModule};
+use sp_core::Pair;
 
 use crate::errors::to_py_err;
 
@@ -76,6 +77,61 @@ fn evm_pq_key_from_mnemonic(
 }
 
 #[pyfunction]
+#[pyo3(signature = (mnemonic, path=None, passphrase=None))]
+fn evm_private_key_from_mnemonic(
+    mnemonic: &str,
+    path: Option<&str>,
+    passphrase: Option<&str>,
+) -> PyResult<[u8; 32]> {
+    keys::evm_private_key_from_mnemonic(
+        mnemonic,
+        passphrase,
+        path.unwrap_or(keys::DEFAULT_ETH_PATH),
+    )
+    .map_err(to_py_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (private_key, genesis_hash, address, public, key_alg=1))]
+fn evm_commitment_signature_from_private_key<'py>(
+    py: Python<'py>,
+    private_key: &[u8],
+    genesis_hash: &[u8],
+    address: &[u8],
+    public: &[u8],
+    key_alg: u8,
+) -> PyResult<Bound<'py, PyBytes>> {
+    if key_alg > keys::KEY_ALG_ML_DSA_65
+        || (key_alg == keys::KEY_ALG_ML_DSA_65 && public.len() != 1952)
+        || (key_alg == keys::KEY_ALG_P384_ROLLING && public.len() != 49)
+    {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "unsupported key algorithm or invalid public key length",
+        ));
+    }
+    let private: &[u8; 32] = private_key.try_into().map_err(|_| {
+        pyo3::exceptions::PyValueError::new_err("private key must be exactly 32 bytes")
+    })?;
+    let address: &[u8; 20] = address
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("H160 address must be 20 bytes"))?;
+    let pair = sp_core::ecdsa::Pair::from_seed_slice(private)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("invalid secp256k1 private key"))?;
+    if keys::h160_from_ecdsa_public(&pair.public()).map_err(to_py_err)? != *address {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "private key does not match H160 address",
+        ));
+    }
+    let message = keys::commitment_bind_message(&genesis(genesis_hash)?, address, key_alg, public);
+    Ok(PyBytes::new(
+        py,
+        &pair
+            .sign_prehashed(&sp_core::hashing::keccak_256(&message))
+            .0,
+    ))
+}
+
+#[pyfunction]
 fn evm_h160_from_private_key(private_key: &[u8]) -> PyResult<[u8; 20]> {
     keys::h160_from_private_key(private_key).map_err(to_py_err)
 }
@@ -85,9 +141,7 @@ fn evm_h160_from_public_key(public_key: &[u8]) -> PyResult<[u8; 20]> {
     let public: [u8; 33] = public_key
         .try_into()
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("compressed public key required"))?;
-    Ok(keys::h160_from_ecdsa_public(&sp_core::ecdsa::Public::from(
-        public,
-    )))
+    keys::h160_from_ecdsa_public(&sp_core::ecdsa::Public::from(public)).map_err(to_py_err)
 }
 
 #[pyfunction]
@@ -119,6 +173,11 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evm_bind_from_mnemonic, module)?)?;
     module.add_function(wrap_pyfunction!(evm_bind_from_private_key, module)?)?;
     module.add_function(wrap_pyfunction!(evm_pq_key_from_mnemonic, module)?)?;
+    module.add_function(wrap_pyfunction!(evm_private_key_from_mnemonic, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        evm_commitment_signature_from_private_key,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(evm_h160_from_private_key, module)?)?;
     module.add_function(wrap_pyfunction!(evm_h160_from_public_key, module)?)?;
     module.add_function(wrap_pyfunction!(evm_mapped_account, module)?)?;

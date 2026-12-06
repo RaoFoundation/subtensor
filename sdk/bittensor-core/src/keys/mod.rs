@@ -26,6 +26,12 @@ pub use hashed::{verify_hashed_authorization, HashedKeypair};
 mod falcon;
 mod mldsa;
 pub use mldsa::{verify_mldsa_authorization, MldsaKeypair, ROLE_TRANSACTION};
+mod p384_rolling;
+pub use p384_rolling::{
+    commitment_hash, verify_signature as verify_p384_rolling_signature, P384RollingKeypair,
+    P384RollingSignature, DEFAULT_RECOVERY_SCAN_LIMIT, KEY_ALG_ML_DSA_65, KEY_ALG_P384_ROLLING,
+    P384_DERIVATION_DOMAIN, P384_TRANSACTION_DOMAIN,
+};
 mod pq_migration;
 pub use pq_migration::{
     derive_pq_seed, mini_secret_from_mnemonic, sign_ec_binding_with_randomness,
@@ -41,6 +47,8 @@ pub use seed_migration::{
     parse_bip32_path, EVM_PQ_DOMAIN, HARDENED, LEDGER_COIN_TYPE, LEDGER_PQ_DOMAIN,
 };
 mod pq_evm;
+#[cfg(any(test, feature = "host"))]
+pub use pq_evm::{commitment_bind_message, evm_private_key_from_mnemonic};
 pub use pq_evm::{
     derive_h160_bind, derive_h160_bind_from_private_key, eth_path, h160_bind_message,
     h160_bind_pq_payload, h160_from_ecdsa_public, h160_from_private_key, mapped_evm_account,
@@ -71,6 +79,8 @@ pub const CRYPTO_HASHED_ED25519: u8 = 6;
 pub const CRYPTO_MLDSA65: u8 = 7;
 /// Fixed-key ML-DSA-65. Preserve code 7 and all original rotating identities.
 pub const CRYPTO_MLDSA65_FIXED: u8 = 8;
+/// Deterministic P-384 rolling commitments; SDK code, not the wire enum index.
+pub const CRYPTO_P384_ROLLING: u8 = 13;
 
 pub const CRYPTO_FALCON512: u8 = 9;
 pub const CRYPTO_FALCON512_HASHED: u8 = 10;

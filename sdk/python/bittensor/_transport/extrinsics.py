@@ -237,6 +237,7 @@ def prepare_extrinsic(
     genesis_hash: str,
     era_block_hash: str,
     metadata_hash: Optional[bytes] = None,
+    _pq_migration: bool = False,
 ) -> UnsignedExtrinsic:
     """Build the unsigned extrinsic: the payload plus every field a signer needs.
 
@@ -244,7 +245,7 @@ def prepare_extrinsic(
     self-contained: it can cross a process boundary (QR display, file export)
     and later be reunited with a signature via :func:`attach_signature`.
     """
-    if crypto_type in REGISTERED_CRYPTO_TYPES:
+    if crypto_type in REGISTERED_CRYPTO_TYPES and not _pq_migration:
         raise ValueError(
             "hashed accounts require live generation synchronization; use the local wallet signer"
         )
@@ -259,7 +260,7 @@ def prepare_extrinsic(
         metadata_hash=metadata_hash,
     )
     payload = call_data + included_in_extrinsic + included_in_signed_data
-    if len(payload) > 256 and crypto_type != 3:
+    if len(payload) > 256 and crypto_type not in (3, 4, 5):
         # Substrate signing convention: oversized payloads are signed by hash.
         payload = blake2b(payload, digest_size=32).digest()
     return UnsignedExtrinsic(
@@ -291,6 +292,7 @@ def prepare_extrinsic(
         ),
         included_in_extrinsic=included_in_extrinsic,
         included_in_signed_data=included_in_signed_data,
+        _pq_migration=_pq_migration,
     )
 
 
@@ -338,16 +340,30 @@ def attach_signature(
     anywhere — an in-process keypair, an extension, a QR round-trip. The call
     is spliced back in from its raw bytes, so nothing needs re-composing.
     """
-    if unsigned.crypto_type in REGISTERED_CRYPTO_TYPES:
-        raise ValueError("hashed accounts require the synchronized local wallet signing path")
     signature, signature_version = _normalize_signature(signature, unsigned.crypto_type)
-    if signature_version == 3:
-        if len(signature) != 32 + 3309 or signature[:32] != unsigned.public_key:
+    if signature_version in (3, 4, 5) and not unsigned._pq_migration:
+        raise ValueError("hashed accounts require the synchronized local wallet signing path")
+    if unsigned._pq_migration:
+        if signature_version not in (3, 4, 5):
+            raise ValueError("PQ migration requires a commitment signature variant")
+        if signature_version == 4 and len(signature) != 49 + 96 + 32:
             raise ValueError(
-                "PQ migration signature must contain the linked account and ML-DSA-65 signature"
+                "P-384 rolling signature must contain pubkey, r||s, and next commitment"
             )
-        signature = signature[32:]
-    data, extrinsic_hash = codec.encode_signed_extrinsic(
+        if signature_version in (3, 5):
+            expected = 32 + (3309 if signature_version == 3 else 1953 + 3312)
+            if len(signature) != expected or signature[:32] != unsigned.public_key:
+                raise ValueError(
+                    "PQ migration signature must contain the linked account and ML-DSA-65 fields"
+                )
+            if signature_version == 3:
+                signature = signature[32:]
+    encoder = (
+        codec.encode_pq_commitment_extrinsic
+        if unsigned._pq_migration
+        else codec.encode_signed_extrinsic
+    )
+    data, extrinsic_hash = encoder(
         unsigned.call_data,
         public_key=unsigned.public_key,
         signature=signature,
@@ -411,7 +427,9 @@ async def create_signed_extrinsic(
     ``signature`` short-circuits signing (externally-signed or fee-estimation
     paths); a 65-byte value carries the signature version in its first byte.
     """
-    if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
+    if keypair.crypto_type in REGISTERED_CRYPTO_TYPES and not getattr(
+        keypair, "is_pq_migration", False
+    ):
         return create_hashed_extrinsic(
             codec,
             call,
@@ -463,6 +481,7 @@ async def create_signed_extrinsic(
         genesis_hash=genesis_hash,
         era_block_hash=era_block_hash,
         metadata_hash=await resolve_metadata_hash(codec, keypair, genesis_hash),
+        _pq_migration=getattr(keypair, "is_pq_migration", False),
     )
     return attach_signature(codec, unsigned, await sign_unsigned(unsigned, keypair))
 

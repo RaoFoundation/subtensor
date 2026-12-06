@@ -5,6 +5,7 @@ use crate::{
     keys::{PqMigrationKeypair, PqMigrationSignature},
 };
 
+#[derive(Clone)]
 pub struct PqMigrationSigner {
     key: PqMigrationKeypair,
     address: [u8; 32],
@@ -25,6 +26,10 @@ impl PqMigrationSigner {
 
     pub fn sign(&self, payload: &[u8]) -> Result<PqMigrationSignature, CoreError> {
         self.key.sign_for_address(self.address, payload)
+    }
+
+    pub fn key(&self) -> &PqMigrationKeypair {
+        &self.key
     }
 
     pub fn into_parts(self) -> (PqMigrationKeypair, [u8; 32]) {

@@ -493,4 +493,10 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (34, 6): ErrorInfo('PqKeys', 'InvalidEthereumSignature', ''),
     (34, 7): ErrorInfo('PqKeys', 'IncompatibleEvmMapping', ''),
     (34, 8): ErrorInfo('PqKeys', 'UnboundH160', ''),
+    (34, 9): ErrorInfo('PqKeys', 'UnsupportedKeyAlgorithm', ''),
+    (34, 10): ErrorInfo('PqKeys', 'InvalidKeyCommitment', ''),
+    (34, 11): ErrorInfo('PqKeys', 'CommitmentMismatch', ''),
+    (34, 12): ErrorInfo('PqKeys', 'RepeatedRollingCommitment', ''),
+    (34, 13): ErrorInfo('PqKeys', 'RollingSignatureNotPrepared', ''),
+    (34, 14): ErrorInfo('PqKeys', 'RevealAlreadyBound', ''),
 }

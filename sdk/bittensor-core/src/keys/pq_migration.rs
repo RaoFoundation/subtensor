@@ -51,6 +51,7 @@ pub fn mini_secret_from_mnemonic(
 
 /// An ML-DSA-65 migration key. Its transaction address is the original bound
 /// AccountId32, never a hash or descriptor derived from the PQ public key.
+#[derive(Clone)]
 pub struct PqMigrationKeypair {
     seed: Zeroizing<[u8; 32]>,
     public: mldsa::PublicKeyBytes,
@@ -119,6 +120,35 @@ impl PqMigrationKeypair {
             .try_fill_bytes(random.as_mut())
             .map_err(|_| crypto_err("PQ signing randomness unavailable"))?;
         self.sign_for_address_with_randomness(address, payload, &random)
+    }
+
+    pub fn sign_for_address_with_commitment_reveal(
+        &self,
+        address: [u8; 32],
+        payload: &[u8],
+    ) -> Result<Vec<u8>, CoreError> {
+        let mut random = Zeroizing::new([0; 32]);
+        OsRng
+            .try_fill_bytes(random.as_mut())
+            .map_err(|_| crypto_err("PQ signing randomness unavailable"))?;
+        let signature = mldsa::sign_message(&self.seed, payload, PQ_TRANSACTION_CONTEXT, &random)
+            .map_err(crypto_err)?;
+        let mut encoded = address.to_vec();
+        codec::Encode::encode_to(
+            &sp_core::bounded_vec::BoundedVec::<u8, sp_core::ConstU32<1952>>::try_from(
+                self.public.to_vec(),
+            )
+            .map_err(|_| crypto_err("ML-DSA public key length"))?,
+            &mut encoded,
+        );
+        codec::Encode::encode_to(
+            &sp_core::bounded_vec::BoundedVec::<u8, sp_core::ConstU32<3309>>::try_from(
+                signature.to_vec(),
+            )
+            .map_err(|_| crypto_err("ML-DSA signature length"))?,
+            &mut encoded,
+        );
+        Ok(encoded)
     }
 
     pub fn sign_for_address_with_randomness(

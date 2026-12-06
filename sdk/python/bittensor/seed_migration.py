@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import sys
 from pathlib import Path
@@ -68,9 +69,12 @@ def migrate_seed(
     passphrase: str = "",
     seed_stdin: bool = False,
     unlock_options=None,
+    migration_type: str = "ml-dsa-65",
 ):
     """Derive, save an encrypted PQ key, prove locally, submit unsigned, and verify."""
     unlock_options = unlock_options or {}
+    if migration_type not in {"ml-dsa-65", "p384-rolling"}:
+        raise ValueError("migration type must be ml-dsa-65 or p384-rolling")
     if kind not in {"ledger", "evm", "mini-secret"}:
         raise ValueError("seed migration must be ledger, evm, or mini-secret")
     prover = "migrate_proof" if kind == "mini-secret" else f"prove_{kind}_migration"
@@ -126,20 +130,43 @@ def migrate_seed(
     query_key = public_ss58 if kind != "evm" else target
 
     async def check(client):
-        bound = await client._substrate.raw.query("PqKeys", storage_item, [query_key])
-        return await client._substrate.raw.genesis_hash(), bound
+        bound, committed = await asyncio.gather(
+            client._substrate.raw.query("PqKeys", storage_item, [query_key]),
+            client._substrate.raw.query(
+                "PqKeys", "PqCommitmentOfH160" if kind == "evm" else "PqCommitmentOf", [query_key]
+            ),
+        )
+        return await client._substrate.raw.genesis_hash(), bound, committed
 
-    genesis, bound = app_ctx.run(check)
-    if bound is not None:
+    genesis, bound, committed = app_ctx.run(check)
+    if bound is not None or committed is not None:
         app_ctx.output.error("this address already has an on-chain PQ key binding")
         raise typer.Exit(1)
     try:
-        if kind == "mini-secret":
-            key = bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
-        else:
-            pq_seed = bytes(getattr(bittensor_core, f"derive_{kind}_pq_seed")(seed, path))
-            key = bittensor_core.PqMigrationKeypair.from_pq_seed(pq_seed)
-            del pq_seed
+        pq_seed = (
+            mini
+            if kind == "mini-secret"
+            else bytes(getattr(bittensor_core, f"derive_{kind}_pq_seed")(seed, path))
+        )
+        key = bittensor_core.PqMigrationKeypair.from_pq_seed(pq_seed)
+        rolling = (
+            bittensor_core.P384RollingKeypair.from_mini_secret(pq_seed, 0)
+            if migration_type == "p384-rolling"
+            else None
+        )
+        migration_public = (
+            bytes(rolling.public_key) if rolling is not None else bytes(key.public_key)
+        )
+        commitment = {
+            "alg": "P384Rolling" if rolling is not None else "MlDsa65",
+            "hash": bytes(rolling.commitment)
+            if rolling is not None
+            else hashlib.blake2b(
+                b"bittensor/pq-keys/commitment/v1" + b"\x01" + bytes(key.public_key),
+                digest_size=32,
+            ).digest(),
+        }
+        key_algorithm = 0 if rolling is not None else 1
         app_ctx.output.detail(
             "Derived PQ migration", {"address": target, "derivation_path": derivation_path}
         )
@@ -156,7 +183,7 @@ def migrate_seed(
             from types import SimpleNamespace
 
             source = SimpleNamespace(coldkeypub=wallets.Keypair(ss58_address=public_ss58))
-        pq.save_wallet(key, source, destination, password)
+        pq.save_wallet(key, source, destination, password, pq_key_type=migration_type)
         if kind == "evm":
             import json
 
@@ -166,9 +193,9 @@ def migrate_seed(
             public_path.write_text(json.dumps(metadata))
         fields = {
             "address": target,
-            "scheme": "ml-dsa-65",
+            "scheme": migration_type,
             "derivation_path": derivation_path,
-            "pq_fingerprint": pq.fingerprint(bytes(key.public_key)),
+            "pq_fingerprint": pq.fingerprint(migration_public),
             "pq_wallet": pq_wallet_name,
         }
         if kind == "evm":
@@ -181,12 +208,12 @@ def migrate_seed(
         )
         if kind == "mini-secret":
             receipt = bytes(
-                bittensor_core.migrate_proof(mini, bytes(key.public_key), genesis_bytes)
+                bittensor_core.migrate_proof(mini, migration_public, key_algorithm, genesis_bytes)
             )
         else:
             receipt = bytes(
                 getattr(bittensor_core, prover)(
-                    seed, path, derived, bytes(key.public_key), genesis_bytes
+                    seed, path, derived, migration_public, key_algorithm, genesis_bytes
                 )
             )
         if kind == "mini-secret":
@@ -200,28 +227,25 @@ def migrate_seed(
     async def submit(client):
         substrate = client._substrate.raw
         if kind == "ledger":
-            function = "migrate_with_seed_proof"
+            function = "migrate_with_seed_commitment"
             params = {
                 "address": target,
                 "statement": "LedgerEd25519Bip32",
-                "scheme": "MlDsa65",
-                "pq_public": bytes(key.public_key),
+                "commitment": commitment,
                 "proof": receipt,
             }
         elif kind == "mini-secret":
-            function = "migrate_with_proof"
+            function = "migrate_with_commitment"
             params = {
                 "address": target,
-                "scheme": "MlDsa65",
-                "pq_public": bytes(key.public_key),
+                "commitment": commitment,
                 "proof": receipt,
             }
         else:
-            function = "migrate_h160_with_proof"
+            function = "migrate_h160_with_commitment"
             params = {
                 "address": target,
-                "scheme": "MlDsa65",
-                "pq_public": bytes(key.public_key),
+                "commitment": commitment,
                 "proof": receipt,
             }
         call = await substrate.compose_call("PqKeys", function, params)
@@ -230,21 +254,21 @@ def migrate_seed(
         )
         if not report.is_success:
             raise ValueError(f"unsigned migration failed: {report.error_message}")
-        stored = await substrate.query("PqKeys", storage_item, [query_key])
-        if not isinstance(stored, dict) or pq.public_bytes(stored.get("public")) != bytes(
-            key.public_key
+        commitment_item = "PqCommitmentOf" if kind != "evm" else "PqCommitmentOfH160"
+        stored = await substrate.query("PqKeys", commitment_item, [query_key])
+        if (
+            not isinstance(stored, dict)
+            or stored.get("alg")
+            not in (commitment["alg"], commitment["alg"][0].lower() + commitment["alg"][1:])
+            or pq.public_bytes(stored.get("hash")) != commitment["hash"]
         ):
-            raise ValueError(
-                "on-chain PQ binding did not match the derived public key byte-for-byte"
-            )
+            raise ValueError("on-chain commitment did not match the derived key")
         if kind == "evm":
-            mirrored = await substrate.query("PqKeys", "PqKeyOf", [public_ss58])
-            if (
-                not isinstance(mirrored, dict)
-                or mirrored.get("scheme") != stored.get("scheme")
-                or pq.public_bytes(mirrored.get("public")) != bytes(key.public_key)
-            ):
-                raise ValueError("on-chain native PQ mirror did not match the H160 binding")
+            mirrored = await substrate.query("PqKeys", "PqCommitmentOf", [public_ss58])
+            if mirrored != stored:
+                raise ValueError(
+                    "on-chain native commitment mirror did not match the H160 commitment"
+                )
         return report
 
     try:
@@ -282,11 +306,16 @@ def h160_status(app_ctx, address: str):
 
     async def fetch(client):
         substrate = client._substrate.raw
-        bound = await substrate.query("PqKeys", "PqKeyOfH160", [address])
-        mirrored = await substrate.query("PqKeys", "PqKeyOf", [mapped_ss58]) if bound else None
-        return bound, mirrored, await substrate.query("PqKeys", "EcFrozen", [])
+        bound, commitment, mirrored, mirrored_commitment, frozen = await asyncio.gather(
+            substrate.query("PqKeys", "PqKeyOfH160", [address]),
+            substrate.query("PqKeys", "PqCommitmentOfH160", [address]),
+            substrate.query("PqKeys", "PqKeyOf", [mapped_ss58]),
+            substrate.query("PqKeys", "PqCommitmentOf", [mapped_ss58]),
+            substrate.query("PqKeys", "EcFrozen", []),
+        )
+        return bound, commitment, mirrored, mirrored_commitment, frozen
 
-    bound, mirrored, frozen = app_ctx.run(fetch)
+    bound, commitment, mirrored, mirrored_commitment, frozen = app_ctx.run(fetch)
     public = (
         pq.public_bytes(bound["public"])
         if isinstance(bound, dict) and bound.get("public") is not None
@@ -298,7 +327,9 @@ def h160_status(app_ctx, address: str):
         and mirrored.get("scheme") == bound.get("scheme")
         and pq.public_bytes(mirrored.get("public")) == public
     )
-    active = public is not None and mirrored_matches
+    committed = isinstance(commitment, dict)
+    commitment_mirror_matches = committed and commitment == mirrored_commitment
+    active = (public is not None and mirrored_matches) or commitment_mirror_matches
     binding_fields = (
         {
             "scheme": bound.get("scheme"),
@@ -320,8 +351,11 @@ def h160_status(app_ctx, address: str):
         {
             "address": address,
             "mapped_ss58": mapped_ss58,
-            "bound": public is not None,
+            "bound": public is not None or committed,
             "scheme": bound.get("scheme") if isinstance(bound, dict) else None,
+            "algorithm": commitment.get("alg") if committed else None,
+            "commitment": commitment.get("hash") if committed else None,
+            "commitment_mirror_matches": commitment_mirror_matches,
             "pq_fingerprint": pq.fingerprint(public) if public is not None else None,
             "evm_enforcement": active,
             "frozen": frozen,

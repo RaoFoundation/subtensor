@@ -549,6 +549,12 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidEthereumSignature": _C.INVALID_ARGUMENT,
     "IncompatibleEvmMapping": _C.POLICY_VIOLATION,
     "UnboundH160": _C.NOT_REGISTERED,
+    "UnsupportedKeyAlgorithm": _C.INVALID_ARGUMENT,
+    "InvalidKeyCommitment": _C.INVALID_ARGUMENT,
+    "CommitmentMismatch": _C.INVALID_ARGUMENT,
+    "RepeatedRollingCommitment": _C.INVALID_ARGUMENT,
+    "RollingSignatureNotPrepared": _C.NOT_AUTHORIZED,
+    "RevealAlreadyBound": _C.ALREADY_EXISTS,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

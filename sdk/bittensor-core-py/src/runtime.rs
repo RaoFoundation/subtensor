@@ -539,6 +539,46 @@ impl PyRuntime {
         Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
     }
 
+    /// Encode a SubtensorSignature commitment variant (3, 4 or 5). This is
+    /// distinct from legacy crypto types, whose hashed selector 4 is not the
+    /// rolling wire variant.
+    #[pyo3(signature = (call_data, *, public_key, signature, signature_version, era, nonce, tip=0, tip_asset_id=None, metadata_hash_enabled=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn encode_pq_commitment_extrinsic<'py>(
+        &self,
+        py: Python<'py>,
+        call_data: &[u8],
+        public_key: &[u8],
+        signature: &[u8],
+        signature_version: u8,
+        era: &Bound<'py, PyAny>,
+        nonce: u64,
+        tip: u128,
+        tip_asset_id: Option<u128>,
+        metadata_hash_enabled: bool,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let params = TxParams {
+            era: py_to_value(era)?,
+            nonce,
+            tip,
+            tip_asset_id,
+            genesis_hash: [0; 32],
+            era_block_hash: [0; 32],
+            metadata_hash: metadata_hash_enabled.then_some([0; 32]),
+        };
+        let (data, hash) = self
+            .inner
+            .encode_pq_commitment_extrinsic(
+                call_data,
+                h256_arg("public_key", public_key)?,
+                signature,
+                signature_version,
+                &params,
+            )
+            .map_err(to_py_err)?;
+        Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
+    }
+
     /// Full PQ transaction payload; unlike legacy signatures this is never
     /// shortened with blake2_256, including payloads over 256 bytes.
     #[pyo3(signature = (call_data, *, era, nonce, tip, tip_asset_id, genesis_hash, era_block_hash, metadata_hash=None))]

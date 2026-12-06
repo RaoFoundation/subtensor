@@ -1,9 +1,9 @@
 //! Local guest execution/proving benchmark and public-fixture generator.
 //! Test mnemonic only; never accepts secret material from argv.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 use bittensor_core::keys;
 use borsh::BorshDeserialize;
-use pq_seed_statement::{pq_public_hash, EvmPublicInputs, PublicInputs};
+use pq_seed_statement::{key_commitment_hash, EvmPublicInputs, PublicInputs};
 use risc0_zkvm::{get_prover_server, ExecutorEnv, ExecutorImpl, ProverOpts, VerifierContext};
 use std::{fs, path::Path, time::Instant};
 
@@ -90,7 +90,7 @@ fn main() {
                 address: keys::derive_ledger_address(&seed, &path),
                 scheme: 2,
                 pq_scheme: 1,
-                pq_public_hash: pq_public_hash(pq.public_key()),
+                pq_public_hash: key_commitment_hash(1, pq.public_key()),
                 genesis_hash: genesis,
             };
             env.write(&input).unwrap();
@@ -99,7 +99,7 @@ fn main() {
                 address: keys::derive_evm_address(&seed, &path),
                 scheme: 0x10,
                 pq_scheme: 1,
-                pq_public_hash: pq_public_hash(pq.public_key()),
+                pq_public_hash: key_commitment_hash(1, pq.public_key()),
                 genesis_hash: genesis,
             };
             env.write(&input).unwrap();
@@ -131,7 +131,7 @@ fn main() {
                 address: keys::derive_ledger_address(&seed, &keys::ledger_path(0, 1)),
                 scheme: 2,
                 pq_scheme: 1,
-                pq_public_hash: pq_public_hash(pq.public_key()),
+                pq_public_hash: key_commitment_hash(1, pq.public_key()),
                 genesis_hash: genesis,
             };
             wrong_env.write(&input).unwrap();
@@ -140,7 +140,7 @@ fn main() {
                 address: keys::derive_evm_address(&seed, &keys::default_evm_path(1)),
                 scheme: 0x10,
                 pq_scheme: 1,
-                pq_public_hash: pq_public_hash(pq.public_key()),
+                pq_public_hash: key_commitment_hash(1, pq.public_key()),
                 genesis_hash: genesis,
             };
             wrong_env.write(&input).unwrap();
@@ -167,7 +167,7 @@ fn main() {
         } else {
             keys::evm_pq_keypair(&seed, &keys::default_evm_path(1)).unwrap()
         };
-        let mut wrong_pq_hash = pq_public_hash(wrong_pq.public_key());
+        let mut wrong_pq_hash = key_commitment_hash(1, wrong_pq.public_key());
         wrong_pq_hash[0] ^= 1;
         let mut wrong_pq_env = ExecutorEnv::builder();
         if ledger {

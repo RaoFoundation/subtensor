@@ -1,0 +1,209 @@
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import bittensor_core
+
+from bittensor import pq_migration as pq
+from bittensor import wallets
+from bittensor._transport import extrinsics as ex
+from bittensor.sp_core import ss58_encode
+
+
+def unsigned(crypto_type):
+    address = bytes([9]) * 32
+    call = bytes(range(200)) * 2
+    parts = (call, bytes([1]) * 16, bytes([2]) * 32)
+    codec = SimpleNamespace(spec_version=1, transaction_version=1, extrinsic_version=4)
+    codec.signature_payload_parts = lambda *args, **kwargs: parts
+    codec.call_data = lambda value: value
+    codec.signed_extension_identifiers = lambda: []
+    result = ex.prepare_extrinsic(
+        codec,
+        call,
+        crypto_type=crypto_type,
+        address=ss58_encode(address),
+        public_key=address,
+        era="00",
+        nonce=0,
+        genesis_hash="0x" + "08" * 32,
+        era_block_hash="0x" + "08" * 32,
+        _pq_migration=True,
+    )
+    assert result.payload == b"".join(parts)
+    return codec, result, address
+
+
+def test_rolling_signature_preserves_fixed_fields(monkeypatch):
+    codec, request, address = unsigned(4)
+    signature = bytes([2]) * 49 + bytes([3]) * 96 + bytes([4]) * 32
+    encoded = Mock(return_value=(b"signed", b"hash"))
+    monkeypatch.setattr(codec, "encode_pq_commitment_extrinsic", encoded, raising=False)
+    monkeypatch.setattr(ex, "_normalize_signature", lambda value, version: (value, version))
+    ex.attach_signature(codec, request, signature)
+    assert encoded.call_args.kwargs["signature"] == signature
+    assert encoded.call_args.kwargs["signature_version"] == 4
+    assert encoded.call_args.kwargs["public_key"] == address
+
+
+def test_serialized_commitment_request_does_not_enable_pq_routing():
+    codec, request, _ = unsigned(4)
+    imported = ex.UnsignedExtrinsic.from_dict(request.to_dict())
+    assert imported == request
+    assert not imported._pq_migration
+    signature = bytes([2]) * 49 + bytes([3]) * 96 + bytes([4]) * 32
+    try:
+        ex.attach_signature(codec, imported, signature)
+    except ValueError as error:
+        assert "synchronized local wallet" in str(error)
+    else:
+        raise AssertionError("a serialized request must not enable commitment signing")
+
+
+def test_reveal_signature_retains_bounded_vector_prefixes(monkeypatch):
+    codec, request, address = unsigned(5)
+    # signer | compact(1952) | public | compact(3309) | signature
+    signature = address + b"\x81\x1e" + b"\x07" * 1952 + b"\xb5\x33" + b"\x08" * 3309
+    encoded = Mock(return_value=(b"signed", b"hash"))
+    monkeypatch.setattr(codec, "encode_pq_commitment_extrinsic", encoded, raising=False)
+    monkeypatch.setattr(ex, "_normalize_signature", lambda value, version: (value, version))
+    ex.attach_signature(codec, request, signature)
+    assert encoded.call_args.kwargs["signature"] == signature
+    assert encoded.call_args.kwargs["signature_version"] == 5
+    assert len(signature) == 32 + 1953 + 3312
+
+
+def test_same_wallet_save_failure_restores_existing_files(tmp_path, monkeypatch):
+    wallet = wallets.Wallet(name="source", path=str(tmp_path))
+    source = wallets.Keypair.create_from_seed(bytes([7]) * 32)
+    wallet._set_coldkeypub(source, overwrite=False)
+    key = bittensor_core.PqMigrationKeypair.from_pq_seed(bytes([8]) * 32)
+    public_before = bytes(Path(wallet.coldkeypub_file.path).read_bytes())
+    secret_before = b"existing PQ secret"
+    Path(wallet.coldkey_file.path).write_bytes(secret_before)
+
+    def fail_save(*args):
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(bittensor_core.PqMigrationKeypair, "save", fail_save)
+    try:
+        pq.save_wallet(key, wallet, wallet, "test-password", pq_key_type="p384-rolling")
+    except OSError as error:
+        assert str(error) == "simulated write failure"
+    else:
+        raise AssertionError("the simulated failure must propagate")
+    assert Path(wallet.coldkeypub_file.path).read_bytes() == public_before
+    assert Path(wallet.coldkey_file.path).read_bytes() == secret_before
+
+
+def rolling_wallet(tmp_path):
+    wallet = wallets.Wallet(name="source", path=str(tmp_path))
+    source = wallets.Keypair.create_from_seed(bytes([7]) * 32)
+    wallet._set_coldkeypub(source, overwrite=False)
+    key = bittensor_core.PqMigrationKeypair.from_pq_seed(bytes([8]) * 32)
+    pq.save_wallet(key, wallet, wallet, "test-password", pq_key_type="p384-rolling")
+    signer = pq.PqMigrationSigner(wallet, password="test-password")
+    assert signer.is_p384_rolling
+    assert signer.crypto_type == 4
+    assert (
+        signer.pq_public_key
+        == bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 0).public_key
+    )
+    return signer, key
+
+
+def test_rolling_wallet_recovers_and_rotates_deterministically(tmp_path, monkeypatch):
+    signer, key = rolling_wallet(tmp_path)
+    next_key = bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 1)
+    commitment = {
+        "alg": "P384Rolling",
+        "hash": "0x" + bytes(next_key.commitment).hex(),
+    }
+
+    class Substrate:
+        async def query(self, pallet, storage, args):
+            assert (pallet, storage, args) == ("PqKeys", "PqCommitmentOf", [signer.ss58_address])
+            return commitment
+
+    monkeypatch.setattr(
+        pq,
+        "unlock_pq_signer",
+        lambda *args, **kwargs: key.signer(pq.ss58_decode(signer.ss58_address)),
+    )
+
+    async def verify():
+        await pq.verify_binding(Substrate(), signer)
+        assert signer.cached_index == 1
+        signature = signer.sign(b"full payload")
+        assert len(signature) == 49 + 96 + 32
+        following = bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 2)
+        assert signature[49 + 96 :] == bytes(following.commitment)
+        assert signer.cached_index == 2
+
+    import asyncio
+
+    asyncio.run(verify())
+
+
+def test_committed_ml_dsa_switches_to_reveal(monkeypatch):
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(bytes([5]) * 32)
+    commitment = hashlib.blake2b(
+        b"bittensor/pq-keys/commitment/v1\x01" + bytes(key.public_key), digest_size=32
+    ).hexdigest()
+    wallet = SimpleNamespace(coldkeypub=SimpleNamespace(ss58_address=ss58_encode(bytes([9]) * 32)))
+    signer = pq.PqMigrationSigner(wallet, password="test-password")
+    monkeypatch.setattr(
+        pq,
+        "unlock_pq_signer",
+        lambda *args, **kwargs: key.signer(bytes([9]) * 32),
+    )
+
+    class Substrate:
+        async def query(self, pallet, storage, args):
+            return {"alg": "MlDsa65", "hash": commitment} if storage == "PqCommitmentOf" else None
+
+    import asyncio
+
+    asyncio.run(pq.verify_binding(Substrate(), signer))
+    assert signer.is_pq_commitment_reveal
+    assert signer.crypto_type == 5
+    signature = signer.sign(b"payload")
+    assert len(signature) == 32 + 1953 + 3312
+    assert signature[:32] == bytes([9]) * 32
+    assert signature[32:34] == b"\x81\x1e"
+    assert signature[-3311:-3309] == b"\xb5\x33"
+
+
+async def test_generic_transport_refreshes_commitment_authority(monkeypatch):
+    from bittensor._transport import interface
+
+    signer = SimpleNamespace(crypto_type=3, is_pq_migration=True)
+    connection = interface.SubstrateConnection.__new__(interface.SubstrateConnection)
+    calls = []
+    verify = AsyncMock(side_effect=lambda client, key: calls.append((client, key)))
+    monkeypatch.setattr(pq, "verify_binding", verify)
+    signed = SimpleNamespace(data=b"extrinsic")
+
+    async def assemble(*args, **kwargs):
+        return signed
+
+    monkeypatch.setattr(interface, "_sign_and_assemble", assemble)
+    connection._runtimes = SimpleNamespace(codec_at=lambda _: _async_value(Mock(spec_version=1)))
+    connection._normalize_era = lambda _: _async_value(("00", "0x08"))
+    connection.genesis_hash = lambda: _async_value("0x08")
+    assert await connection.sign_without_nonce_tracking(b"call", signer, nonce=0) is signed
+    assert calls == [(connection, signer)]
+    assert (
+        await connection.sign_without_nonce_tracking(b"quote", signer, nonce=0, signature=bytes(64))
+        is signed
+    )
+    assert len(calls) == 1
+
+
+async def _async_none():
+    return None
+
+
+async def _async_value(value):
+    return value

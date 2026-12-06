@@ -2,8 +2,8 @@
 //! No prover network, RPC transport, or submission client is used here.
 
 use pq_seed_statement::{
-    pq_public_hash, EvmPublicInputs, PublicInputs, CLASSICAL_EVM_SECP256K1_BIP32,
-    CLASSICAL_LEDGER_ED25519_BIP32, CLASSICAL_SR25519, PQ_PUBLIC_LEN, PQ_SCHEME_ML_DSA_65,
+    key_commitment_hash, EvmPublicInputs, PublicInputs, CLASSICAL_EVM_SECP256K1_BIP32,
+    CLASSICAL_LEDGER_ED25519_BIP32, CLASSICAL_SR25519, KEY_ALG_ML_DSA_65, KEY_ALG_P384_ROLLING,
 };
 use risc0_zkvm::{get_prover_server, ExecutorEnv, ProverOpts};
 use sp_core::Pair;
@@ -22,17 +22,23 @@ pub fn migration_guest() -> Result<Vec<u8>, CoreError> {
 }
 
 /// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
-/// The mini-secret statement binds the classical key and hashes the caller's PQ
-/// public key; seed statements commit the caller's host-derived PQ key by hash.
-/// The proof does not establish that this PQ key is seed-recoverable.
+/// The mini-secret statement binds the classical key and the domain-separated,
+/// algorithm-tagged commitment of the caller's public key. The proof does not
+/// establish that this key is seed-recoverable.
 /// All proving and compression execute locally on the host CPU.
 pub fn migrate_proof(
     mini_secret: &[u8; 32],
+    alg: u8,
     pq_public: &[u8],
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
-    if pq_public.len() != PQ_PUBLIC_LEN {
-        return Err(prover_err("PQ public key must be exactly 1952 bytes"));
+    if (alg == KEY_ALG_ML_DSA_65 && pq_public.len() != 1952)
+        || (alg == KEY_ALG_P384_ROLLING && pq_public.len() != 49)
+        || alg > KEY_ALG_ML_DSA_65
+    {
+        return Err(prover_err(
+            "unsupported key algorithm or invalid public key length",
+        ));
     }
     let elf = migration_guest()?;
     let public = sp_core::sr25519::Pair::from_seed_slice(mini_secret)
@@ -41,8 +47,8 @@ pub fn migrate_proof(
     let input = PublicInputs {
         address: public.0,
         scheme: CLASSICAL_SR25519,
-        pq_scheme: PQ_SCHEME_ML_DSA_65,
-        pq_public_hash: pq_public_hash(pq_public),
+        pq_scheme: alg,
+        pq_public_hash: key_commitment_hash(alg, pq_public),
         genesis_hash,
     };
     let env = ExecutorEnv::builder()
@@ -91,6 +97,7 @@ pub fn prove_ledger_migration(
     seed: &[u8; 64],
     path: &[u32],
     address: [u8; 32],
+    alg: u8,
     pq_public: &[u8],
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
@@ -98,15 +105,20 @@ pub fn prove_ledger_migration(
     if derived != address {
         return Err(prover_err("derived Ledger address does not match target"));
     }
-    if pq_public.len() != PQ_PUBLIC_LEN {
-        return Err(prover_err("PQ public key must be exactly 1952 bytes"));
+    if (alg == KEY_ALG_ML_DSA_65 && pq_public.len() != 1952)
+        || (alg == KEY_ALG_P384_ROLLING && pq_public.len() != 49)
+        || alg > KEY_ALG_ML_DSA_65
+    {
+        return Err(prover_err(
+            "unsupported key algorithm or invalid public key length",
+        ));
     }
     let elf = seed_guest("pq-ledger-guest-r0", RISC0_LEDGER_SEED_IMAGE_ID_HEX)?;
     let input = PublicInputs {
         address,
         scheme: CLASSICAL_LEDGER_ED25519_BIP32,
-        pq_scheme: PQ_SCHEME_ML_DSA_65,
-        pq_public_hash: pq_public_hash(pq_public),
+        pq_scheme: alg,
+        pq_public_hash: key_commitment_hash(alg, pq_public),
         genesis_hash,
     };
     let env = ExecutorEnv::builder()
@@ -127,6 +139,7 @@ pub fn prove_evm_migration(
     seed: &[u8; 64],
     path: &[u32],
     address: [u8; 20],
+    alg: u8,
     pq_public: &[u8],
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
@@ -134,15 +147,20 @@ pub fn prove_evm_migration(
     if derived != address {
         return Err(prover_err("derived EVM address does not match target"));
     }
-    if pq_public.len() != PQ_PUBLIC_LEN {
-        return Err(prover_err("PQ public key must be exactly 1952 bytes"));
+    if (alg == KEY_ALG_ML_DSA_65 && pq_public.len() != 1952)
+        || (alg == KEY_ALG_P384_ROLLING && pq_public.len() != 49)
+        || alg > KEY_ALG_ML_DSA_65
+    {
+        return Err(prover_err(
+            "unsupported key algorithm or invalid public key length",
+        ));
     }
     let elf = seed_guest("pq-evm-guest-r0", RISC0_EVM_SEED_IMAGE_ID_HEX)?;
     let input = EvmPublicInputs {
         address,
         scheme: CLASSICAL_EVM_SECP256K1_BIP32,
-        pq_scheme: PQ_SCHEME_ML_DSA_65,
-        pq_public_hash: pq_public_hash(pq_public),
+        pq_scheme: alg,
+        pq_public_hash: key_commitment_hash(alg, pq_public),
         genesis_hash,
     };
     let env = ExecutorEnv::builder()
@@ -181,9 +199,17 @@ mod tests {
                 .try_into()
                 .unwrap();
         let key = PqMigrationKeypair::from_mini_secret(&mini).unwrap();
+        let alg = std::env::var("PQ_ALG").unwrap_or_else(|_| "1".into());
+        let public = match alg.as_str() {
+            "0" => crate::keys::P384RollingKeypair::from_mini_secret(&key.pq_seed_bytes(), 0)
+                .public_key()
+                .to_vec(),
+            "1" => key.public_key().to_vec(),
+            _ => panic!("PQ_ALG must be 0 (P-384 rolling) or 1 (ML-DSA-65)"),
+        };
         let genesis = [0x42; 32];
         let started = std::time::Instant::now();
-        let receipt = migrate_proof(&mini, key.public_key(), genesis).unwrap();
+        let receipt = migrate_proof(&mini, alg.parse().unwrap(), &public, genesis).unwrap();
         println!(
             "migrate_proof_seconds={:.3}",
             started.elapsed().as_secs_f64()
@@ -207,6 +233,88 @@ mod tests {
         if let Ok(journal_path) = std::env::var("PQ_JOURNAL_PATH") {
             fs::write(journal_path, &receipt.journal.bytes).unwrap();
         }
+        if let Ok(public_path) = std::env::var("PQ_PUBLIC_PATH") {
+            fs::write(public_path, &public).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "local CPU proof; run explicitly"]
+    fn fixture_seed_receipts_pass_host_verifier() {
+        let seed = crate::keys::bip39_seed_from_mnemonic(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            "",
+        ).unwrap();
+        let kind = std::env::var("PQ_KIND").unwrap_or_else(|_| "ledger".into());
+        let (path, address, ledger) = match kind.as_str() {
+            "ledger" => (
+                crate::keys::ledger_path(0, 0),
+                crate::keys::derive_ledger_address(&seed, &crate::keys::ledger_path(0, 0)).to_vec(),
+                true,
+            ),
+            "evm" => (
+                crate::keys::default_evm_path(0),
+                crate::keys::derive_evm_address(&seed, &crate::keys::default_evm_path(0)).to_vec(),
+                false,
+            ),
+            _ => panic!("PQ_KIND must be ledger or evm"),
+        };
+        let public = if ledger {
+            crate::keys::ledger_pq_keypair(&seed, &path)
+                .unwrap()
+                .public_key()
+                .to_vec()
+        } else {
+            crate::keys::evm_pq_keypair(&seed, &path)
+                .unwrap()
+                .public_key()
+                .to_vec()
+        };
+        let started = std::time::Instant::now();
+        let receipt = if ledger {
+            let address: [u8; 32] = address.try_into().unwrap();
+            prove_ledger_migration(
+                &seed,
+                &path,
+                address,
+                KEY_ALG_ML_DSA_65,
+                &public,
+                [0x42; 32],
+            )
+        } else {
+            let address: [u8; 20] = address.try_into().unwrap();
+            prove_evm_migration(
+                &seed,
+                &path,
+                address,
+                KEY_ALG_ML_DSA_65,
+                &public,
+                [0x42; 32],
+            )
+        }
+        .unwrap();
+        println!(
+            "{kind}_proof_seconds={:.3}",
+            started.elapsed().as_secs_f64()
+        );
+        println!("receipt_bytes={}", receipt.len());
+        let receipt = Receipt::try_from_slice(&receipt).unwrap();
+        let expected_len = if ledger { 98 } else { 86 };
+        assert_eq!(receipt.journal.bytes.len(), expected_len);
+        let journal = receipt.journal.bytes.clone();
+        assert_eq!(journal.get(expected_len - 32..).unwrap(), &[0x42; 32]);
+        let hash_offset = expected_len - 34;
+        assert_eq!(
+            journal.get(hash_offset..hash_offset + 32).unwrap(),
+            key_commitment_hash(KEY_ALG_ML_DSA_65, &public)
+        );
+        fs::write(
+            std::env::var("PQ_RECEIPT_PATH").unwrap(),
+            borsh::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        fs::write(std::env::var("PQ_JOURNAL_PATH").unwrap(), journal).unwrap();
+        fs::write(std::env::var("PQ_PUBLIC_PATH").unwrap(), public).unwrap();
     }
 
     #[test]
@@ -220,6 +328,7 @@ mod tests {
             &seed,
             &crate::keys::ledger_path(0, 0),
             [0; 32],
+            KEY_ALG_ML_DSA_65,
             &public,
             [0x42; 32]
         )
@@ -228,6 +337,7 @@ mod tests {
             &seed,
             &crate::keys::default_evm_path(0),
             [0; 20],
+            KEY_ALG_ML_DSA_65,
             &public,
             [0x42; 32]
         )

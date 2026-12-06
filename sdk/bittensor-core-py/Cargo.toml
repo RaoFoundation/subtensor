@@ -17,9 +17,10 @@ sp-core.workspace = true
 hex = "0.4.3"
 pyo3 = { version = "0.23", features = ["abi3-py310"] }
 scale-info = { version = "2.11.6", default-features = false }
+zeroize = "1"
 
 [features]
-default = ["ledger", "pq-prover"]
+default = ["ledger"]
 # Ledger generic-app support (HID). On in every published wheel: the Linux
 # build uses hidapi's pure-Rust hidraw backend (no libudev, no C), so it is
 # manylinux-safe. Disable to build a wheel without HID support entirely.
