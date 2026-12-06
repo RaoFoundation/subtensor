@@ -70,6 +70,7 @@ def migrate_seed(
     seed_stdin: bool = False,
     unlock_options=None,
     migration_type: str = "ml-dsa-65",
+    overwrite: bool = False,
 ):
     """Derive, save an encrypted PQ key, prove locally, submit unsigned, and verify."""
     unlock_options = unlock_options or {}
@@ -111,7 +112,7 @@ def migrate_seed(
         raise typer.Exit(1)
 
     destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
-    if (
+    if not overwrite and (
         Path(destination.coldkey_file.path).exists()
         or Path(destination.coldkeypub_file.path).exists()
     ):
@@ -185,14 +186,18 @@ def migrate_seed(
             from types import SimpleNamespace
 
             source = SimpleNamespace(coldkeypub=wallets.Keypair(ss58_address=public_ss58))
-        pq.save_wallet(key, source, destination, password, pq_key_type=migration_type)
+        pq.save_wallet(
+            key, source, destination, password, pq_key_type=migration_type, overwrite=overwrite
+        )
         if kind == "evm":
             import json
 
             public_path = Path(destination.coldkeypub_file.path)
             metadata = json.loads(public_path.read_text())
             metadata.update(evmAddress=target, h160=target, evmEnforcement=True)
-            public_path.write_text(json.dumps(metadata))
+            from .keyfiles import Keyfile
+
+            Keyfile(str(public_path))._write_data(json.dumps(metadata).encode(), overwrite=True)
         fields = {
             "address": target,
             "scheme": migration_type,

@@ -1,5 +1,6 @@
 """Offline ML-DSA-65 migration wallet and transport tests."""
 
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -108,6 +109,40 @@ def test_pq_wallet_encryption_binding_and_public_match(tmp_path):
     assert b"secretSeed" not in Path(destination.coldkeypub_file.path).read_bytes()
 
 
+# PQ keyfile replacement requires explicit approval and preserves the existing key.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_pq_keyfile_save_refuses_implicit_overwrite(tmp_path):
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(bytes([7]) * 32)
+    path = tmp_path / "coldkey"
+    path.write_bytes(b"existing key")
+    with pytest.raises(FileExistsError):
+        key.save(str(path), "local-test-password", bytes([7]) * 32)
+    assert path.read_bytes() == b"existing key"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    key.save(str(path), "local-test-password", bytes([7]) * 32, overwrite=True)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+# PQ wallet saves must not silently replace either existing keyfile.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_pq_wallet_save_requires_overwrite_and_preserves_existing_files(tmp_path):
+    source = Wallet("source", path=str(tmp_path))
+    source.regenerate_coldkey(
+        seed=bytes([7]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(bytes([7]) * 32)
+    destination = Wallet("pq", path=str(tmp_path))
+    pq.save_wallet(key, source, destination, "local-test-password")
+    public_path = Path(destination.coldkeypub_file.path)
+    secret_path = Path(destination.coldkey_file.path)
+    previous = (public_path.read_bytes(), secret_path.read_bytes())
+    with pytest.raises(FileExistsError):
+        pq.save_wallet(key, source, destination, "local-test-password")
+    assert (public_path.read_bytes(), secret_path.read_bytes()) == previous
+    pq.save_wallet(key, source, destination, "local-test-password", overwrite=True)
+
+
 def test_unlocked_pq_signer_retains_migration_identity():
     from bittensor.signing import resolve_signer
 
@@ -115,6 +150,15 @@ def test_unlocked_pq_signer_retains_migration_identity():
         coldkey=SimpleNamespace(is_pq_migration=True), coldkeypub=None, hotkey=None
     )
     assert resolve_signer(wrapped) is wrapped.coldkey
+
+
+def test_pq_signature_wire_shape_is_single_mldsa_variant():
+    address = bytes([7]) * 32
+    signer = bittensor_core.PqMigrationKeypair.from_mini_secret(address).signer(address)
+    signature = bytes(signer.sign(b"local wire test"))
+    assert signature == address + bytes([4]) * 3309
+    assert len(signature) == 3341
+    assert signer.signature_version == 3
 
 
 def test_full_payload_pq_transport(monkeypatch):

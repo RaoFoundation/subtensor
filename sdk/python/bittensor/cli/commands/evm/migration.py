@@ -26,6 +26,7 @@ def register(app: typer.Typer) -> None:
             "--mnemonic-stdin",
             help="Read exactly one phrase line from stdin; never put a phrase in argv/env.",
         ),
+        overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
     ):
         """Bind a seed-derived PQ key; enforcement is ACTIVE when the native binding mirrors it."""
         migrate_seed(
@@ -36,6 +37,7 @@ def register(app: typer.Typer) -> None:
             pq_wallet_name=pq_wallet_name,
             mnemonic_stdin=mnemonic_stdin,
             migration_type=migration_type,
+            overwrite=overwrite,
             unlock_options={
                 "password_file": ctx_of(ctx).wallet_password_file,
                 "macos_prompt": ctx_of(ctx).macos_password,

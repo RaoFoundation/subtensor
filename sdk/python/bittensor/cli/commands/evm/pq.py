@@ -233,6 +233,7 @@ def bind(
         "--pq-wallet-password-stdin",
         help="Read the new PQ keyfile password and confirmation from stdin.",
     ),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
 ):
     """Bind an Ethereum H160 to a tagged PQ commitment; EC transactions are refused afterwards."""
     app_ctx = ctx_of(ctx)
@@ -248,7 +249,7 @@ def bind(
     generated_mnemonic: Optional[str] = None
     try:
         derivation_path = _path(index, path)
-        if keyfile.exists() or public_keyfile.exists():
+        if not overwrite and (keyfile.exists() or public_keyfile.exists()):
             raise ValueError(f"PQ wallet already exists: {keyfile}")
         genesis = app_ctx.run(_chain_genesis)
         if private_key_stdin:
@@ -322,11 +323,14 @@ def bind(
             linked = SimpleNamespace(
                 coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
             )
-            save_wallet(key, linked, destination, password, pq_key_type=migration_type)
+            save_wallet(
+                key, linked, destination, password, pq_key_type=migration_type, overwrite=overwrite
+            )
             metadata = json.loads(public_keyfile.read_text())
             metadata["h160"] = "0x" + derived["h160"].hex()
-            public_keyfile.write_text(json.dumps(metadata))
-            public_keyfile.chmod(0o600)
+            from ....keyfiles import Keyfile
+
+            Keyfile(str(public_keyfile))._write_data(json.dumps(metadata).encode(), overwrite=True)
         except BaseException:
             keyfile.unlink(missing_ok=True)
             public_keyfile.unlink(missing_ok=True)

@@ -2109,6 +2109,7 @@ def migrate_wallet(
         "--mnemonic-stdin",
         help="Read exactly one phrase line from stdin; never put a phrase in argv/env.",
     ),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
 ):
     """Bind a deterministic ML-DSA-65 key to this sr25519 coldkey before the EC freeze."""
     from ... import pq_migration as pq
@@ -2146,6 +2147,7 @@ def migrate_wallet(
             mnemonic_stdin=mnemonic_stdin,
             migration_type=migration_type,
             unlock_options=_unlock_options(app_ctx),
+            overwrite=overwrite,
         )
         return
     if zk:
@@ -2173,12 +2175,13 @@ def migrate_wallet(
             seed_stdin=seed_stdin,
             migration_type=migration_type,
             unlock_options=_unlock_options(app_ctx),
+            overwrite=overwrite,
         )
         return
     confirm_wallet(app_ctx, help_text="Existing sr25519 wallet to migrate.")
     source = app_ctx.wallet()
     destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
-    if (
+    if not overwrite and (
         Path(destination.coldkey_file.path).exists()
         or Path(destination.coldkeypub_file.path).exists()
     ):
@@ -2237,7 +2240,9 @@ def migrate_wallet(
             "hash": bytes.fromhex(pq.commitment(bytes(key.public_key)).removeprefix("0x")),
         }
     )
-    pq.save_wallet(key, source, destination, password, pq_key_type=migration_type)
+    pq.save_wallet(
+        key, source, destination, password, pq_key_type=migration_type, overwrite=overwrite
+    )
     fields = {
         "address": address,
         "scheme": migration_type,

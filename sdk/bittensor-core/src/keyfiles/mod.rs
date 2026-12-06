@@ -6,6 +6,12 @@
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::{engine::general_purpose, Engine as _};
 use fernet::Fernet;
@@ -85,6 +91,82 @@ fn nacl_decrypt(keyfile_data: &[u8], key: &secretbox::Key) -> Result<Vec<u8>, Co
     let ciphertext = &data[secretbox::NONCEBYTES..];
     secretbox::open(ciphertext, &nonce, key)
         .map_err(|_| CoreError::WrongPassword("wrong password for NaCl decryption".into()))
+}
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Publish a host keyfile only after its complete contents are durable.
+#[cfg(unix)]
+pub fn write_keyfile_atomic(path: &Path, data: &[u8], overwrite: bool) -> Result<(), CoreError> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| key_err("keyfile path must name a file"))?;
+    std::fs::create_dir_all(parent).map_err(|error| key_err(error.to_string()))?;
+    let mut temporary = None;
+    for _ in 0..100 {
+        let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{}.{}.{}.tmp",
+            name.to_string_lossy(),
+            std::process::id(),
+            sequence
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temporary = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(key_err(error.to_string())),
+        }
+    }
+    let (temporary, mut file) =
+        temporary.ok_or_else(|| key_err("could not allocate a temporary keyfile"))?;
+    let result = (|| {
+        file.write_all(data)
+            .map_err(|error| key_err(error.to_string()))?;
+        file.sync_all()
+            .map_err(|error| key_err(error.to_string()))?;
+        drop(file);
+        if overwrite {
+            std::fs::rename(&temporary, path).map_err(|error| key_err(error.to_string()))?;
+        } else {
+            std::fs::hard_link(&temporary, path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    key_err(format!(
+                        "refusing to overwrite existing keyfile {}",
+                        path.display()
+                    ))
+                } else {
+                    key_err(error.to_string())
+                }
+            })?;
+            std::fs::remove_file(&temporary).map_err(|error| key_err(error.to_string()))?;
+        }
+        let directory = std::fs::File::open(parent).map_err(|error| key_err(error.to_string()))?;
+        directory
+            .sync_all()
+            .map_err(|error| key_err(error.to_string()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| key_err(error.to_string()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 pub fn encrypt_keyfile_data(keyfile_data: &[u8], password: &str) -> Result<Vec<u8>, CoreError> {

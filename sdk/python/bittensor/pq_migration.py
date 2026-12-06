@@ -214,32 +214,46 @@ async def verify_binding(substrate, signer) -> None:
 
 
 def save_wallet(
-    key, source: Wallet, destination: Wallet, password: str, *, pq_key_type: str = "ml-dsa-65"
+    key,
+    source: Wallet,
+    destination: Wallet,
+    password: str,
+    *,
+    pq_key_type: str = "ml-dsa-65",
+    overwrite: bool = False,
 ) -> None:
     """Save only the derived PQ seed; retain the ordinary linked public keyfile."""
+    from .keyfiles import Keyfile
+
     address = source.coldkeypub.ss58_address
     public_path = Path(destination.coldkeypub_file.path)
     secret_path = Path(destination.coldkey_file.path)
     previous = {
         path: path.read_bytes() if path.exists() else None for path in (public_path, secret_path)
     }
-    destination._set_coldkeypub(source.coldkeypub, overwrite=source is destination)
+    public_overwrite = source is destination or overwrite
+    destination._set_coldkeypub(source.coldkeypub, overwrite=public_overwrite)
     try:
-        key.save(destination.coldkey_file.path, password, ss58_decode(address))
-        secret_path.chmod(0o600)
+        key.save(
+            destination.coldkey_file.path,
+            password,
+            ss58_decode(address),
+            overwrite=overwrite,
+        )
         data = json.loads(public_path.read_text())
         if pq_key_type == "p384-rolling":
             seed = bytes(key.pq_seed_bytes)
             key = bittensor_core.P384RollingKeypair.from_mini_secret(seed, 0)
         data.update(pqPublicKey="0x" + bytes(key.public_key).hex(), pqKeyType=pq_key_type)
-        public_path.write_text(json.dumps(data))
-        public_path.chmod(0o600)
+        Keyfile(str(public_path))._write_data(
+            json.dumps(data).encode(), overwrite=public_overwrite
+        )
     except BaseException:
         for path, contents in previous.items():
             if contents is None:
                 path.unlink(missing_ok=True)
             else:
-                path.write_bytes(contents)
+                Keyfile(str(path))._write_data(contents, overwrite=True)
         raise
 
 
