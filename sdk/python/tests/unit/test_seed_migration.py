@@ -54,9 +54,7 @@ def test_h160_binding_precheck_accepts_only_matching_mirrors():
         (direct, None, direct, None),
         (None, committed, None, committed),
     ]:
-        existing = asyncio.run(
-            evm_pq._bind_precheck(_binding_client(*records), address, mapped)
-        )
+        existing = asyncio.run(evm_pq._bind_precheck(_binding_client(*records), address, mapped))
         assert existing == {
             "bound": records[0],
             "committed": records[1],
@@ -65,9 +63,7 @@ def test_h160_binding_precheck_accepts_only_matching_mirrors():
         }
     with pytest.raises(ValueError, match="inconsistent"):
         asyncio.run(
-            evm_pq._bind_precheck(
-                _binding_client(direct, None, None, None), address, mapped
-            )
+            evm_pq._bind_precheck(_binding_client(direct, None, None, None), address, mapped)
         )
 
 
