@@ -450,6 +450,13 @@ class Commitments:
 
 class AdminUtils:
     HashedAccountsEnabled = Item('AdminUtils', 'HashedAccountsEnabled', 'bool')
+    PqAuraFromSlot = Item('AdminUtils', 'PqAuraFromSlot', 'Slot')
+    PqGrandpaFromSetId = Item('AdminUtils', 'PqGrandpaFromSetId', 'u64')
+    AuthorityAccount = Item('AdminUtils', 'AuthorityAccount', 'AccountId32')
+    SlhAuthorityRegistrations = Item('AdminUtils', 'SlhAuthorityRegistrations', 'BoundedVec')
+    PqPreviousActivation = Item('AdminUtils', 'PqPreviousActivation', '(Option<Slot>, Option<u64>)')
+    PqGrandpaSignalAt = Item('AdminUtils', 'PqGrandpaSignalAt', 'u32')
+    PqPreviousAuraAuthorities = Item('AdminUtils', 'PqPreviousAuraAuthorities', 'BoundedVec')
     PrecompileEnable = Item('AdminUtils', 'PrecompileEnable', 'bool')
 
 class SafeMode:

@@ -43,6 +43,7 @@ PerU16 = Any
 Percent = Any
 Permill = Any
 PositionId = Any
+PqAuthorityId = Any
 PqScheme = Any
 PrecompileEnum = Any
 ProxyType = Any
@@ -51,6 +52,7 @@ RecycleOrBurnEnum = Any
 RegistrationDescriptor = Any
 RuntimeCall = Any
 SeedStatement = Any
+Slot = Any
 TaoBalance = Any
 TickIndex = Any
 Timepoint = Any
@@ -1053,6 +1055,21 @@ class Commitments:
 
 class AdminUtils:
     """Call builders for the AdminUtils pallet."""
+
+    @staticmethod
+    def activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32') -> Call:
+        'Install the complete registered ML-DSA set and coordinate Aura/GRANDPA activation.'
+        return Call('AdminUtils', 'activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay})
+
+    @staticmethod
+    def cancel_slh_consensus_activation() -> Call:
+        "Cancel pending activation before Grandpa's on_finalize emits its digest."
+        return Call('AdminUtils', 'cancel_slh_consensus_activation', {})
+
+    @staticmethod
+    def register_slh_authority(account: 'AccountId32', aura: 'PqAuthorityId', aura_pop: 'BoundedVec', grandpa: 'PqAuthorityId', grandpa_pop: 'BoundedVec') -> Call:
+        'Stage a complete ML-DSA authority pair and its economic account after real PoP checks.'
+        return Call('AdminUtils', 'register_slh_authority', {'account': account, 'aura': aura, 'aura_pop': aura_pop, 'grandpa': grandpa, 'grandpa_pop': grandpa_pop})
 
     @staticmethod
     def schedule_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:
