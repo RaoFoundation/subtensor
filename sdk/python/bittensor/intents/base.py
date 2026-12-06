@@ -141,6 +141,10 @@ class IntentPreflight:
     registration_sponsorship: RegistrationSponsorship | None = None
     # The composed call establishes a protected account, including derived accounts.
     account_registration: bool = False
+    # The chain error behind a hard stop in ``blocks``, when a chain quote
+    # refused the operation: the error the call itself would fail with. The
+    # CLI prints it as the chain error (code, explanation, next step).
+    chain_error: Optional[Exception] = None
 
 
 @dataclass

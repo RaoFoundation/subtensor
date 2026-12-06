@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import dataclass, field
+from datetime import timedelta
 from fractions import Fraction
 from functools import partial
 from typing import Any, ClassVar, Optional
@@ -24,6 +25,7 @@ from ..balance import Balance
 from ..hyperparams import U64_MAX
 from ..reads.lending import NO_LENDING, quote_or_raise
 from ..result import BittensorError, ChainError
+from ..timelock import format_duration
 from ._money import UNBOUNDED, Money, Spend, alpha_amount, tao_amount
 from .base import Intent, IntentPreflight
 from .registry import register
@@ -111,6 +113,47 @@ def _rate_fact(base_bps: Optional[int], paid_from: str) -> list[tuple[str, str]]
     if base_bps is None:
         return []
     return [("interest", f"from {_percent(base_bps)} a year, {paid_from}")]
+
+
+def _approx_time(blocks: int, seconds_per_block: float) -> str:
+    """About how long a number of blocks takes, in its two largest units."""
+    parts = format_duration(timedelta(seconds=blocks * seconds_per_block)).split()
+    return "about " + " ".join(parts[:2])
+
+
+async def _term_facts(substrate, side: str) -> list[tuple[str, str]]:
+    """How long a new position may stay open and how its interest is charged, as
+    review facts. ``side`` is ``short`` or ``long`` (borrows and longs share the
+    long parameters). Empty when the parameters cannot be read: these facts
+    inform the review and never stop it."""
+    try:
+        params, long_params, seconds = await asyncio.gather(
+            lending_runtime_call(substrate, LendingRuntimeApi.params, []),
+            lending_runtime_call(substrate, LendingRuntimeApi.long_params, []),
+            substrate.block_time(),
+        )
+        if side == "short":
+            longest = int(params["short"]["max_short_duration_blocks"])
+            ending = "the chain closes it at a random block within the next day"
+        else:
+            longest = int(long_params["long"]["max_long_duration_blocks"])
+            ending = "the chain ends it at a random block within the next day"
+        lending = params["lending"]
+        interval = int(lending["charge_interval_blocks"])
+        cap = int(lending["rate_cap_bps"])
+    except Exception:
+        return []
+    return [
+        (
+            "longest duration",
+            f"{longest:,} blocks ({_approx_time(longest, seconds)}); after that {ending}",
+        ),
+        (
+            "interest charged",
+            f"every {interval:,} blocks ({_approx_time(interval, seconds)}); "
+            f"the rate can rise to at most {_percent(cap)} a year",
+        ),
+    ]
 
 
 def _decimal(balance: Balance) -> str:
@@ -380,10 +423,11 @@ class OpenShort(Intent):
         self, substrate, dispatch_origin: str, fee_payer: str, *, call=None
     ) -> IntentPreflight:
         preview = await super().preflight(substrate, dispatch_origin, fee_payer, call=call)
-        quote, base_bps, free = await asyncio.gather(
+        quote, base_bps, free, terms = await asyncio.gather(
             self._quote(substrate),
             _base_rate_bps(substrate, self.netuid, "short"),
             _free_rao(substrate, dispatch_origin),
+            _term_facts(substrate, "short"),
         )
         proceeds = substrate.balance(int(quote["proceeds"]), 0)
         cover = substrate.balance(int(quote["cover"]), 0)
@@ -409,6 +453,13 @@ class OpenShort(Intent):
             preview,
             "Quote",
             [
+                (
+                    "what happens",
+                    f"the chain mints {self.alpha} and sells it into the pool for about "
+                    f"{proceeds}; your {collateral} of free TAO and the sale's TAO are "
+                    "locked until the short closes. You owe the alpha back: the short "
+                    "gains if the alpha price falls and loses if it rises",
+                ),
                 ("you sell", str(self.alpha)),
                 ("you lock", locked),
                 ("least collateral", f"{least} on the pool now (cover {cover})"),
@@ -416,6 +467,7 @@ class OpenShort(Intent):
                 ("sale pays", f"~{proceeds}"),
                 ("least accepted", str(min_out)),
                 *_rate_fact(base_bps, "taken from the collateral"),
+                *terms,
             ],
         )
         preview.preview = {
@@ -513,6 +565,12 @@ class CloseShort(Intent):
             preview,
             "Quote",
             [
+                (
+                    "what happens",
+                    f"the locked TAO buys back the alpha the short owes, about {cost}, and "
+                    f"pays the interest; the rest, about {refund}, returns to your free "
+                    "balance",
+                ),
                 ("interest", f"~{interest} (buys alpha, which is burned)"),
                 ("buy-back costs", f"~{cost}"),
                 ("most accepted", str(max_in)),
@@ -721,12 +779,15 @@ class OpenLong(Intent):
             await self._resolve(substrate)
         except (BittensorError, ChainError) as error:
             preview.blocks.append(str(error))
+            if isinstance(error, ChainError):
+                preview.chain_error = error
             return preview
         borrowed = substrate.balance(self._lifted_tao, 0)
         collateral = substrate.balance(self._collateral_rao, self.netuid)
-        base_bps, stake = await asyncio.gather(
+        base_bps, stake, terms = await asyncio.gather(
             _base_rate_bps(substrate, self.netuid, "long"),
             _staked_rao(substrate, self.hotkey_ss58, dispatch_origin, self.netuid),
+            _term_facts(substrate, "long"),
         )
         quote = await _quote(
             substrate,
@@ -746,10 +807,18 @@ class OpenLong(Intent):
             preview,
             "Quote",
             [
+                (
+                    "what happens",
+                    f"{collateral} of your stake on {self.hotkey_ss58} is locked and you "
+                    f"receive {borrowed} in your free balance now. To unlock the alpha, "
+                    "close the borrow: you repay the TAO and the interest is paid from "
+                    "the locked alpha",
+                ),
                 *self._size_facts(substrate, "you borrow", "most you can borrow"),
                 ("from the stake on", self.hotkey_ss58),
                 ("leaves the pool", f"~{lifted} with the TAO"),
                 *_rate_fact(base_bps, "paid by sales of the collateral"),
+                *terms,
             ],
         )
         preview.preview = {
@@ -766,10 +835,12 @@ class OpenLong(Intent):
             if self._collateral_rao is not None
             else self.alpha
         )
-        return (
-            f"borrow {borrowed} on netuid {self.netuid} against {collateral} "
-            f"of stake on {self.hotkey_ss58}"
+        against = (
+            f"the stake the cover needs on {self.hotkey_ss58}"
+            if collateral is None
+            else f"{collateral} of stake on {self.hotkey_ss58}"
         )
+        return f"borrow {borrowed} on netuid {self.netuid} against {against}"
 
 
 @register
@@ -824,6 +895,12 @@ class CloseLong(Intent):
             preview,
             "Quote",
             [
+                (
+                    "what happens",
+                    f"you repay {repay} from your free balance; the interest is paid by "
+                    f"selling some of the locked alpha, and about {returned} goes back to "
+                    "your stake",
+                ),
                 ("you repay", str(repay)),
                 ("interest", f"~{interest}, paid by a sale of ~{sold} of collateral"),
                 ("back to stake", f"~{returned}"),
@@ -958,15 +1035,18 @@ class OpenBuyLong(OpenLong):
             quote = await self._open_quote(substrate)
         except (BittensorError, ChainError) as error:
             preview.blocks.append(str(error))
+            if isinstance(error, ChainError):
+                preview.chain_error = error
             return preview
         borrowed = substrate.balance(self._lifted_tao, 0)
         collateral = substrate.balance(self._collateral_rao, self.netuid)
         bought = substrate.balance(int(quote["alpha_bought"]), self.netuid)
         min_out = substrate.balance(self._min_alpha_out(bought.rao), self.netuid)
         lifted = substrate.balance(int(quote["lifted_alpha"]), self.netuid)
-        base_bps, stake = await asyncio.gather(
+        base_bps, stake, terms = await asyncio.gather(
             _base_rate_bps(substrate, self.netuid, "long"),
             _staked_rao(substrate, self.hotkey_ss58, dispatch_origin, self.netuid),
+            _term_facts(substrate, "long"),
         )
         if stake < collateral.rao:
             preview.blocks.append(
@@ -980,12 +1060,19 @@ class OpenBuyLong(OpenLong):
             preview,
             "Quote",
             [
+                (
+                    "what happens",
+                    f"the pool lends {borrowed}, which buys about {bought}. That alpha and "
+                    f"{collateral} of your stake on {self.hotkey_ss58} stay locked until "
+                    "the long closes. The long gains alpha if the alpha price rises",
+                ),
                 *self._size_facts(substrate, "the pool lends", "most the pool lends"),
                 ("from the stake on", self.hotkey_ss58),
                 ("the TAO buys", f"~{bought}, locked with your alpha"),
                 ("least accepted", str(min_out)),
                 ("leaves the pool", f"~{lifted} with the TAO"),
                 *_rate_fact(base_bps, "paid by sales of the locked alpha"),
+                *terms,
             ],
         )
         preview.preview = {
@@ -1004,9 +1091,14 @@ class OpenBuyLong(OpenLong):
             if self._collateral_rao is not None
             else self.alpha
         )
+        against = (
+            f"the stake the cover needs on {self.hotkey_ss58}"
+            if collateral is None
+            else f"{collateral} of stake on {self.hotkey_ss58}"
+        )
         return (
             f"buy alpha on netuid {self.netuid} with {borrowed} of borrowed TAO, against "
-            f"{collateral} of stake on {self.hotkey_ss58} "
+            f"{against} "
             f"(fails if the buy returns >{self.rate_tolerance:.2%} less)"
         )
 
@@ -1058,6 +1150,12 @@ class CloseBuyLong(Intent):
             preview,
             "Quote",
             [
+                (
+                    "what happens",
+                    "the chain sells some of the locked alpha to repay the borrowed TAO and "
+                    f"the interest; about {returned} goes back to your stake. Nothing is "
+                    "taken from your free balance",
+                ),
                 ("the pool gets back", f"{repay}, by a sale of ~{repay_sold} of locked alpha"),
                 ("interest", f"~{interest}, paid by a sale of ~{interest_sold} of locked alpha"),
                 ("back to stake", f"~{returned}"),
