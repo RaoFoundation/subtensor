@@ -526,16 +526,14 @@ impl PyRuntime {
             era_block_hash: [0; 32],
             metadata_hash: metadata_hash_enabled.then_some([0; 32]),
         };
-        let (data, hash) = self
-            .inner
-            .encode_signed_extrinsic(
-                call_data,
-                h256_arg("public_key", public_key)?,
-                signature,
-                signature_version,
-                &params,
-            )
-            .map_err(to_py_err)?;
+        let result = self.inner.encode_signed_extrinsic(
+            call_data,
+            h256_arg("public_key", public_key)?,
+            signature,
+            signature_version,
+            &params,
+        );
+        let (data, hash) = result.map_err(to_py_err)?;
         Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
     }
 

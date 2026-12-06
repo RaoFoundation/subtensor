@@ -512,6 +512,7 @@ impl Runtime {
             }
         }
         body.extend_from_slice(signature);
+
         body.extend_from_slice(&self.encode_payload_section(Slot::Extrinsic, params)?);
         body.extend_from_slice(call_data);
 
@@ -1062,6 +1063,7 @@ pub(crate) mod hashed_tests {
         assert_eq!(body.byte().unwrap(), 0);
         assert_eq!(body.take(32).unwrap(), [9; 32]);
         assert_eq!(body.byte().unwrap(), 4);
+        assert_eq!(body.take(49).unwrap(), rolling.pubkey);
         assert_eq!(body.take(96).unwrap(), rolling.sig);
         assert_eq!(body.take(32).unwrap(), rolling.next);
         assert_eq!(

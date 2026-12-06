@@ -111,6 +111,57 @@ mod corpus_tests {
     }
 
     #[test]
+    fn pq_authority_uses_its_custom_wire_encoding() {
+        #[derive(Clone, codec::Encode, codec::Decode, scale_info::TypeInfo)]
+        enum Scheme {
+            SlhDsaShake128s,
+            MlDsa44,
+            MlDsa65,
+            MlDsa87,
+        }
+        #[derive(Clone, codec::Encode, codec::Decode, scale_info::TypeInfo)]
+        enum PqAuthorityId {
+            Legacy([u8; 32]),
+            Pq { scheme: Scheme, public: Vec<u8> },
+        }
+        let mut registry = scale_info::Registry::new();
+        // TypeInfo's crate path is replaced with the production primitive path.
+        let id = registry
+            .register_type(&scale_info::meta_type::<PqAuthorityId>())
+            .id;
+        let mut registry = scale_info::PortableRegistry::from(registry);
+        let type_mut = registry.types.get_mut(id as usize).unwrap();
+        type_mut.ty.path = scale_info::Path {
+            segments: vec!["subtensor_pq_consensus".into(), "PqAuthorityId".into()],
+        };
+        let mut rt = runtime();
+        rt.types = registry;
+        for (tag, len) in [(0x81, 32), (0x82, 1_312), (0x83, 1_952), (0x84, 2_592)] {
+            let mut encoded = vec![tag];
+            encoded.extend((0..len).map(|index| index as u8));
+            let decoded = rt.decode_spec(&TypeSpec::Id(id), &encoded, true).unwrap();
+            assert_eq!(
+                rt.encode_spec(&TypeSpec::Id(id), &decoded).unwrap(),
+                encoded
+            );
+            assert_eq!(
+                rt.encode_spec(&TypeSpec::Id(id), &Value::Bytes(encoded.clone()))
+                    .unwrap(),
+                encoded,
+            );
+        }
+        let legacy = rt.decode_spec(&TypeSpec::Id(id), &[7; 32], true).unwrap();
+        assert_eq!(
+            legacy,
+            Value::record(vec![("Legacy".into(), Value::hex(&[7; 32]))])
+        );
+        assert_eq!(
+            rt.encode_spec(&TypeSpec::Id(id), &legacy).unwrap(),
+            vec![7; 32]
+        );
+    }
+
+    #[test]
     fn singleton_tuple_sequence_accepts_flat_and_legacy_wrapped_values() {
         #[derive(codec::Encode, scale_info::TypeInfo)]
         struct Legs(Vec<(u16, u16, u64, u64)>);

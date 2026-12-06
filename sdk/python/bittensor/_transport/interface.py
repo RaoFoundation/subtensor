@@ -1364,8 +1364,7 @@ class SubstrateConnection:
                     if getattr(keypair, "is_pq_commitment_reveal", False)
                     else (
                         b"\x00" * (32 + 3309)
-                        if getattr(keypair, "is_pq_migration", False)
-                        and keypair.crypto_type == 3
+                        if getattr(keypair, "is_pq_migration", False) and keypair.crypto_type == 3
                         else (
                             b"\x00" * (32 + 7856)
                             if getattr(keypair, "is_pq_migration", False)

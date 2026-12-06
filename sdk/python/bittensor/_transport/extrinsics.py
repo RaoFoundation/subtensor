@@ -472,10 +472,9 @@ async def create_signed_extrinsic(
                 signature = signature[32:]
         encoder = codec.encode_pq_commitment_extrinsic
         if signature_version == 6:
-            if (
-                len(signature) != migration_signature_length("slh-dsa-shake-128s")
-                or signature[:32] != bytes(public_key)
-            ):
+            if len(signature) != migration_signature_length("slh-dsa-shake-128s") or signature[
+                :32
+            ] != bytes(public_key):
                 raise ValueError("invalid SLH migration signature placeholder")
             signature = signature[32:]
             encoder = codec.encode_slh_pq_migration_extrinsic

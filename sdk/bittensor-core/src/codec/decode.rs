@@ -341,6 +341,11 @@ impl Runtime {
             Some("BTreeMap") => {
                 return self.decode_btreemap(ty, cursor);
             }
+            Some("PqAuthorityId")
+                if is_path(segments, &["subtensor_pq_consensus", "PqAuthorityId"]) =>
+            {
+                return decode_pq_authority(cursor);
+            }
             _ => {}
         }
 
@@ -800,6 +805,49 @@ pub fn convert_type_string(name: &str) -> String {
             "InherentOfflineReport".into()
         }
         _ => name,
+    }
+}
+
+/// `PqAuthorityId` has a deliberately compact custom wire encoding: legacy
+/// authorities are exactly 32 bytes; PQ authorities are 0x80||scheme||public.
+/// Its derived TypeInfo remains the public Rust enum shape and therefore cannot
+/// describe those bytes. Keep that shape in the returned value while decoding
+/// the actual consensus representation.
+fn decode_pq_authority(cursor: &mut Cursor) -> Result<Value, CoreError> {
+    let remaining = cursor.remaining();
+    let mut public = None;
+    if remaining != 32 {
+        let tag = cursor.byte()?;
+        if tag & 0x80 == 0 {
+            return Err(CoreError::Codec(format!(
+                "invalid PQ authority tag {tag:#x}"
+            )));
+        }
+        let scheme = match tag & 0x7f {
+            1 => "SlhDsaShake128s",
+            2 => "MlDsa44",
+            3 => "MlDsa65",
+            4 => "MlDsa87",
+            _ => return Err(CoreError::Codec(format!("invalid PQ scheme {tag:#x}"))),
+        };
+        let public_len = match scheme {
+            "SlhDsaShake128s" => 32,
+            "MlDsa44" => 1_312,
+            "MlDsa65" => 1_952,
+            "MlDsa87" => 2_592,
+            _ => unreachable!(),
+        };
+        public = Some(Value::record(vec![
+            ("scheme".into(), Value::str(scheme)),
+            ("public".into(), Value::hex(cursor.take(public_len)?)),
+        ]));
+    }
+    match public {
+        Some(value) => Ok(Value::record(vec![("Pq".into(), value)])),
+        None => Ok(Value::record(vec![(
+            "Legacy".into(),
+            Value::hex(cursor.take(32)?),
+        )])),
     }
 }
 

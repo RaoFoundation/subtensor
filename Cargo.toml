@@ -79,7 +79,6 @@ subtensor-custom-rpc-runtime-api = { default-features = false, path = "pallets/s
 subtensor-precompiles = { default-features = false, path = "precompiles" }
 subtensor-runtime-common = { default-features = false, path = "common" }
 subtensor-hashed = { default-features = false, path = "primitives/hashed" }
-subtensor-pq-consensus = { default-features = false, path = "primitives/pq-consensus" }
 subtensor-swap-interface = { default-features = false, path = "primitives/swap-interface" }
 subtensor-transaction-fee = { default-features = false, path = "pallets/transaction-fee" }
 subtensor-chain-extensions = { default-features = false, path = "chain-extensions" }

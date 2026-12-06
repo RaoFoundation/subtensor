@@ -194,13 +194,23 @@ impl Runtime {
             Some("BTreeMap") => {
                 return self.encode_btreemap(ty, value, out);
             }
+            Some("PqAuthorityId")
+                if segments
+                    .iter()
+                    .map(String::as_str)
+                    .eq(["subtensor_pq_consensus", "PqAuthorityId"]) =>
+            {
+                return encode_pq_authority(value, out);
+            }
             _ => {}
         }
 
         // The outer RuntimeCall (and pallet call enums embedded in params)
         // accept pre-composed raw bytes.
         if let Value::Bytes(raw) = value {
-            if self.extrinsic.call_type == Some(id) {
+            if self.extrinsic.call_type == Some(id)
+                || matches!(segments.last().map(String::as_str), Some("RuntimeCall"))
+            {
                 out.extend_from_slice(raw);
                 return Ok(());
             }
@@ -628,10 +638,79 @@ fn coerce_int(value: &Value) -> Result<i128, CoreError> {
     }
 }
 
-/// Byte-carrier inputs: raw bytes, "0x..." hex, or plain strings (utf8) —
-/// the inverse of the utf8-else-hex decode rendering. Lists of ints also
-/// accepted (cyscale did).
+/// Encode the compact consensus representation of `PqAuthorityId`. Metadata
+/// exposes the Rust enum, but that enum's derived encoding is not its wire
+/// format. Accept its normal decoded shape, or exact tagged raw bytes for
+/// callers that have already validated an authority.
+fn encode_pq_authority(value: &Value, out: &mut Vec<u8>) -> Result<(), CoreError> {
+    if let Value::Bytes(raw) = value {
+        if raw.len() == 32 {
+            out.extend_from_slice(raw);
+            return Ok(());
+        }
+        let Some((&tag, public)) = raw.split_first() else {
+            return Err(CoreError::Codec("empty PQ authority".into()));
+        };
+        let public_len = match tag {
+            0x81 => 32,
+            0x82 => 1_312,
+            0x83 => 1_952,
+            0x84 => 2_592,
+            _ => {
+                return Err(CoreError::Codec(format!(
+                    "invalid PQ authority tag {tag:#x}"
+                )))
+            }
+        };
+        if public.len() != public_len {
+            return Err(CoreError::Codec(format!(
+                "PQ authority tag {tag:#x} requires {public_len} public bytes, got {}",
+                public.len()
+            )));
+        }
+        out.extend_from_slice(raw);
+        return Ok(());
+    }
+    let (variant, payload) = coerce_variant(value)?;
+    if variant == "Legacy" {
+        out.extend_from_slice(&coerce_bytes(&payload, Some(32))?);
+        return Ok(());
+    }
+    if variant != "Pq" {
+        return Err(CoreError::Codec(format!(
+            "unknown PQ authority variant {variant:?}"
+        )));
+    }
+    let Value::Dict(fields) = payload else {
+        return Err(CoreError::Codec(
+            "Pq authority expects scheme/public fields".into(),
+        ));
+    };
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(key, _)| matches!(key, Value::Str(key) if key == name))
+            .map(|(_, value)| value)
+            .ok_or_else(|| CoreError::Codec(format!("missing PQ authority field {name:?}")))
+    };
+    let (tag, public_len) = match field("scheme")? {
+        Value::Str(scheme) if scheme == "SlhDsaShake128s" => (0x81, 32),
+        Value::Str(scheme) if scheme == "MlDsa44" => (0x82, 1_312),
+        Value::Str(scheme) if scheme == "MlDsa65" => (0x83, 1_952),
+        Value::Str(scheme) if scheme == "MlDsa87" => (0x84, 2_592),
+        other => {
+            return Err(CoreError::Codec(format!(
+                "invalid PQ authority scheme {other}"
+            )))
+        }
+    };
+    out.push(tag);
+    out.extend_from_slice(&coerce_bytes(field("public")?, Some(public_len))?);
+    Ok(())
+}
+
 fn coerce_bytes(value: &Value, expected_len: Option<usize>) -> Result<Vec<u8>, CoreError> {
+    // Byte-carrier inputs: raw bytes, 0x-hex, plain strings (utf8), or integer lists.
     let bytes = match value {
         Value::Bytes(b) => b.clone(),
         Value::Str(s) if s.starts_with("0x") => hex::decode(s.trim_start_matches("0x"))

@@ -25,7 +25,7 @@ use sp_runtime::{
     transaction_validity::{
         InvalidTransaction, TransactionSource, TransactionValidity, TransactionValidityError,
     },
-    OpaqueExtrinsic,
+    OpaqueExtrinsic, Weight,
 };
 use subtensor_hashed::SignerAddress;
 pub type LegacyUnchecked =
