@@ -143,12 +143,14 @@ def migrate_seed(
         app_ctx.output.error("this address already has an on-chain PQ key binding")
         raise typer.Exit(1)
     try:
-        pq_seed = (
-            mini
+        key = (
+            bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
             if kind == "mini-secret"
-            else bytes(getattr(bittensor_core, f"derive_{kind}_pq_seed")(seed, path))
+            else bittensor_core.PqMigrationKeypair.from_pq_seed(
+                bytes(getattr(bittensor_core, f"derive_{kind}_pq_seed")(seed, path))
+            )
         )
-        key = bittensor_core.PqMigrationKeypair.from_pq_seed(pq_seed)
+        pq_seed = bytes(key.pq_seed_bytes)
         rolling = (
             bittensor_core.P384RollingKeypair.from_mini_secret(pq_seed, 0)
             if migration_type == "p384-rolling"

@@ -1,5 +1,6 @@
 """Offline argument, phrase-safety, and encoding tests for seed migration."""
 
+import asyncio
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,6 +10,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from bittensor import pq_migration as pq
 from bittensor import seed_migration as seed
 from bittensor.cli.main import app
 
@@ -103,6 +105,72 @@ def test_seed_mode_arguments_fail_before_local_wallet_access():
             assert int.from_bytes(prefix, "little") >> 2 == len(body)
             assert len(prefix) == 4
         assert len(extrinsic.extrinsic_hash) == 66
+
+
+def test_mini_secret_rolling_commitment_matches_saved_wallet(monkeypatch):
+    mini = bytes.fromhex("fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e")
+    public = pq.Keypair.create_from_seed(mini)
+    wallet = SimpleNamespace(coldkeypub=public, get_coldkey=Mock(return_value=public))
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
+    rolling = bittensor_core.P384RollingKeypair.from_mini_secret(bytes(key.pq_seed_bytes), 0)
+    saved = {}
+    captured = {}
+    context = SimpleNamespace(
+        output=SimpleNamespace(detail=Mock(), error=Mock()),
+        wallet_path="unused",
+        wallet=Mock(return_value=wallet),
+        confirm=Mock(),
+    )
+    monkeypatch.setattr(pq, "save_wallet", lambda *args, **kwargs: saved.update(key=args[0]))
+    monkeypatch.setattr(seed.pq, "mini_secret", lambda *args, **kwargs: mini)
+    monkeypatch.setattr(
+        seed.wallets,
+        "open_wallet",
+        Mock(
+            return_value=SimpleNamespace(
+                coldkey_file=Mock(path="unused"), coldkeypub_file=Mock(path="unused")
+            )
+        ),
+    )
+    monkeypatch.setattr(seed.wallets, "resolve_wallet_password", lambda *args: "test-password")
+    proof_public = []
+
+    def prove(_mini, public_key, algorithm, _genesis):
+        proof_public.append(bytes(public_key))
+        assert algorithm == 0
+        return bytes.fromhex("00")
+
+    monkeypatch.setattr(bittensor_core, "migrate_proof", prove, raising=False)
+
+    class Substrate:
+        async def compose_call(self, pallet, function, params):
+            captured.update(params)
+            return SimpleNamespace(data=bytes.fromhex("00"))
+
+        async def submit_extrinsic(self, *args, **kwargs):
+            return SimpleNamespace(is_success=True, total_fee_amount=0, block_hash="0x00")
+
+        async def query(self, *args):
+            return {"alg": "P384Rolling", "hash": bytes(rolling.commitment)}
+
+    def run(callback):
+        if callback.__name__ == "check":
+            return ("00" * 32, None, None)
+        return asyncio.run(callback(SimpleNamespace(_substrate=SimpleNamespace(raw=Substrate()))))
+
+    context.run = Mock(side_effect=run)
+    seed.migrate_seed(
+        context,
+        kind="mini-secret",
+        address=public.ss58_address,
+        derivation_path="",
+        pq_wallet_name="rolling-pq",
+        mnemonic_stdin=False,
+        migration_type="p384-rolling",
+    )
+    assert saved["key"].pq_seed_bytes == key.pq_seed_bytes
+    assert proof_public == [bytes(rolling.public_key)]
+    assert captured["commitment"] == {"alg": "P384Rolling", "hash": bytes(rolling.commitment)}
 
 
 def test_address_mismatch_is_rejected_before_wallet_or_prover(monkeypatch, tmp_path):
