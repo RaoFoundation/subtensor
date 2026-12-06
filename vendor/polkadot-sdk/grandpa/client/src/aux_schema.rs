@@ -35,7 +35,7 @@ use crate::{
 		AuthoritySet, AuthoritySetChanges, DelayKind, PendingChange, SharedAuthoritySet,
 	},
 	environment::{
-		CompletedRound, CompletedRounds, CurrentRounds, HasVoted, SharedVoterSetState,
+		CompletedRound, CompletedRounds, CurrentRounds, HasVoted, SharedVoterSetState, Vote,
 		VoterSetState,
 	},
 	GrandpaJustification, NewAuthoritySet, LOG_TARGET,
@@ -156,7 +156,12 @@ pub(crate) fn load_decode<B: AuxStore, T: Decode>(
 
 fn load_voter_set_state<Block: BlockT, B: AuxStore>(
 	backend: &B,
-) -> ClientResult<Option<VoterSetState<Block>>> {
+) -> ClientResult<
+	Option<(
+		VoterSetState<Block>,
+		std::collections::BTreeMap<RoundNumber, Vote<Block::Header>>,
+	)>,
+> {
 	backend.get_aux(SET_STATE_KEY)?
 		.map(|bytes| {
 			VoterSetState::<Block>::decode_with_legacy(&bytes).map_err(|e| {
@@ -194,6 +199,7 @@ fn prepare_persistent_data<Block: BlockT, B: AuxStore>(
 	backend: &B,
 	authority_set: AuthoritySet<Block::Hash, NumberFor<Block>>,
 	mut set_state: VoterSetState<Block>,
+	legacy_votes: std::collections::BTreeMap<RoundNumber, Vote<Block::Header>>,
 ) -> ClientResult<PersistentData<Block>> {
 	let removed = set_state.remove_stale_current_rounds();
 	if removed > 0 {
@@ -205,7 +211,10 @@ fn prepare_persistent_data<Block: BlockT, B: AuxStore>(
 		);
 	}
 
-	Ok(PersistentData { authority_set: authority_set.into(), set_state: set_state.into() })
+	Ok(PersistentData {
+		authority_set: authority_set.into(),
+		set_state: (set_state, legacy_votes).into(),
+	})
 }
 
 fn migrate_from_version0<Block: BlockT, B, G>(
@@ -381,26 +390,26 @@ where
 			if let Some((new_set, set_state)) =
 				migrate_from_version0::<Block, _, _>(backend, &make_genesis_round)?
 			{
-				return prepare_persistent_data(backend, new_set, set_state)
+				return prepare_persistent_data(backend, new_set, set_state, Default::default())
 			}
 		},
 		Some(1) => {
 			if let Some((new_set, set_state)) =
 				migrate_from_version1::<Block, _, _>(backend, &make_genesis_round)?
 			{
-				return prepare_persistent_data(backend, new_set, set_state)
+				return prepare_persistent_data(backend, new_set, set_state, Default::default())
 			}
 		},
 		Some(2) => {
 			if let Some((new_set, set_state)) =
 				migrate_from_version2::<Block, _, _>(backend, &make_genesis_round)?
 			{
-				return prepare_persistent_data(backend, new_set, set_state)
+				return prepare_persistent_data(backend, new_set, set_state, Default::default())
 			}
 		},
 		Some(3) => {
 			if let Some(set) = load_authority_set::<Block, _>(backend)? {
-				let set_state =
+				let (set_state, legacy_votes) =
 					match load_voter_set_state::<Block, _>(backend)? {
 						Some(state) => state,
 						None => {
@@ -408,11 +417,11 @@ where
 							let base = state.prevote_ghost
 							.expect("state is for completed round; completed rounds must have a prevote ghost; qed.");
 
-							VoterSetState::live(set.set_id, &set, base)
+							(VoterSetState::live(set.set_id, &set, base), Default::default())
 						},
 					};
 
-				return prepare_persistent_data(backend, set, set_state)
+				return prepare_persistent_data(backend, set, set_state, legacy_votes)
 			}
 		},
 		Some(other) =>
@@ -444,7 +453,7 @@ where
 		&[],
 	)?;
 
-	prepare_persistent_data(backend, genesis_set, genesis_state)
+	prepare_persistent_data(backend, genesis_set, genesis_state, Default::default())
 }
 
 /// Update the authority set on disk after a change.

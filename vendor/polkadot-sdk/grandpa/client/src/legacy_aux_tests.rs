@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     environment::{CompletedRound, CompletedRounds, CurrentRounds, Vote},
-    Prevote, SignedMessage,
+    Precommit, Prevote, SignedMessage,
 };
 use finality_grandpa::PrimaryPropose;
 use sc_client_api::backend::AuxStore;
@@ -511,4 +511,71 @@ fn live_legacy_precommit_without_signatures_survives_restart() {
     assert!(!vote.can_propose());
     assert!(!vote.can_prevote());
     assert!(!vote.can_precommit());
+}
+
+// Dropping an exact unsigned live legacy precommit leaves a simultaneous restart
+// with no votes to rebroadcast and can halt finality indefinitely.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn live_legacy_precommit_is_replayed_without_weakening_vote_barrier() {
+    let client = MemoryAux::default();
+    let authority_set = AuthoritySet::<H256, u64>::new(
+        vec![(AuthorityId::Legacy([0x82; 32]), 1)],
+        0,
+        ForkTree::new(),
+        Vec::new(),
+        AuthoritySetChanges::empty(),
+    )
+    .unwrap();
+    let set_state = voter_set_state_with_stale_rounds(&authority_set);
+    let mut raw = Vec::new();
+    match &set_state {
+        VoterSetState::Live {
+            completed_rounds, ..
+        } => {
+            raw.push(0);
+            raw.extend(encode_legacy_completed_rounds(completed_rounds));
+        }
+        _ => unreachable!(),
+    }
+    raw.extend(codec::Compact(1u32).encode());
+    raw.extend(6u64.encode());
+    raw.extend([1]);
+    raw.extend([0x82; 32]);
+    raw.extend([2, 0]);
+    let prevote = Prevote::<<TestBlock as BlockT>::Header>::new(H256::from([11; 32]), 6);
+    let precommit = Precommit::<<TestBlock as BlockT>::Header>::new(H256::from([12; 32]), 6);
+    raw.extend(prevote.encode());
+    raw.extend(precommit.encode());
+    client
+        .insert_aux(
+            &[
+                (VERSION_KEY, &3u32.encode()[..]),
+                (AUTHORITY_SET_KEY, authority_set.encode().as_slice()),
+                (SET_STATE_KEY, &raw[..]),
+            ],
+            &[],
+        )
+        .unwrap();
+
+    let loaded =
+        load_persistent::<TestBlock, _, _>(&client, H256::random(), 0, || unreachable!()).unwrap();
+    let replay = loaded
+        .set_state
+        .vote_for_replay(6, Some(&AuthorityId::Legacy([0x82; 32])));
+    assert_eq!(
+        replay,
+        HasVoted::Yes(
+            AuthorityId::Legacy([0x82; 32]),
+            Vote::Precommit(None, prevote, precommit),
+        )
+    );
+    assert!(!replay.can_propose());
+    assert!(!replay.can_prevote());
+    assert!(!replay.can_precommit());
+    assert_eq!(
+        loaded.set_state.has_voted(6),
+        HasVoted::LegacyYes(AuthorityId::Legacy([0x82; 32])),
+        "replay must not weaken the persistent legacy vote barrier"
+    );
 }
