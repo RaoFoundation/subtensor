@@ -238,16 +238,14 @@ def save_wallet(
             destination.coldkey_file.path,
             password,
             ss58_decode(address),
-            overwrite=overwrite,
+            overwrite,
         )
         data = json.loads(public_path.read_text())
         if pq_key_type == "p384-rolling":
             seed = bytes(key.pq_seed_bytes)
             key = bittensor_core.P384RollingKeypair.from_mini_secret(seed, 0)
         data.update(pqPublicKey="0x" + bytes(key.public_key).hex(), pqKeyType=pq_key_type)
-        Keyfile(str(public_path))._write_data(
-            json.dumps(data).encode(), overwrite=public_overwrite
-        )
+        Keyfile(str(public_path))._write_data(json.dumps(data).encode(), overwrite=True)
     except BaseException:
         for path, contents in previous.items():
             if contents is None:

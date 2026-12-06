@@ -242,6 +242,9 @@ def bind(
 ):
     """Bind an Ethereum H160 to a tagged PQ commitment; EC transactions are refused afterwards."""
     app_ctx = ctx_of(ctx)
+    # Direct callers receive Typer's declaration object for omitted options.
+    if not isinstance(overwrite, bool):
+        overwrite = bool(overwrite.default)
     if migration_type not in ("ml-dsa-65", "p384-rolling"):
         app_ctx.output.error("--type must be ml-dsa-65 or p384-rolling")
         raise typer.Exit(2)

@@ -172,6 +172,12 @@ impl PqMigrationKeypairPy {
         let encrypted = encrypt_keyfile_data(&plain, password).map_err(to_py_err)?;
         let path = Path::new(path);
         if path.exists() && !overwrite {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
+            }
             return Err(pyo3::exceptions::PyFileExistsError::new_err(format!(
                 "refusing to overwrite existing keyfile {}",
                 path.display()
