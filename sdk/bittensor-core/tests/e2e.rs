@@ -468,7 +468,7 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
     const MNEMONIC: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
     let account = Keypair::from_mnemonic(MNEMONIC, CRYPTO_SR25519, None).expect("mnemonic account");
     let address = account.public_key_bytes();
-    let pq = PqMigrationKeypair::from_mnemonic(MNEMONIC, "").expect("PQ migration key");
+    let pq = PqMigrationKeypair::from_mnemonic(MNEMONIC, None).expect("PQ migration key");
     let runtime = ctx.client.runtime().expect("local runtime metadata");
     let fund = runtime
         .compose_call(
@@ -487,7 +487,7 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
     assert_success(&funded);
 
     let proof = bittensor_core::pq_prover::migrate_proof(
-        &bittensor_core::keys::mini_secret_from_mnemonic(MNEMONIC, "").expect("mini secret"),
+        &bittensor_core::keys::mini_secret_from_mnemonic(MNEMONIC, None).expect("mini secret"),
         1,
         pq.public_key(),
         ctx.client.genesis_hash(),
@@ -561,6 +561,7 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
     let (extrinsic, hash) = runtime
         .encode_pq_migration_extrinsic(&transfer, &signature, &params)
         .expect("encode PQ transfer");
+    let hash = format!("0x{}", hex::encode(hash));
     let result = ctx
         .client
         .submit_encoded(&extrinsic, hash, true)
