@@ -147,7 +147,7 @@ impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
     fn find_current_author() -> Option<AuraId> {
         let slot = Aura::current_slot_from_digests()?;
         let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
-        let author_index = *slot % authorities.len() as u64;
+        let author_index = *slot % NonZeroU64::new(authorities.len() as u64)?;
 
         authorities.get(author_index as usize).cloned()
     }
@@ -155,7 +155,7 @@ impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
     fn find_next_next_author() -> Option<AuraId> {
         let slot = Aura::current_slot_from_digests()?.checked_add(2)?;
         let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
-        let author_index = slot % authorities.len() as u64;
+        let author_index = slot % NonZeroU64::new(authorities.len() as u64)?;
 
         authorities.get(author_index as usize).cloned()
     }
@@ -2183,7 +2183,8 @@ impl_runtime_apis! {
         }
 
         fn authorities() -> Vec<AuraId> {
-            pallet_aura::Authorities::<Runtime>::get().into_inner()
+            authority_codec_migration::aura_authorities_before_migration()
+                .unwrap_or_else(|| pallet_aura::Authorities::<Runtime>::get().into_inner())
         }
     }
 
@@ -2217,7 +2218,8 @@ impl_runtime_apis! {
 
     impl fg_primitives::GrandpaApi<Block> for Runtime {
         fn grandpa_authorities() -> Vec<(GrandpaId, u64)> {
-            Grandpa::grandpa_authorities()
+            authority_codec_migration::grandpa_authorities_before_migration()
+                .unwrap_or_else(Grandpa::grandpa_authorities)
         }
 
         fn current_set_id() -> fg_primitives::SetId {

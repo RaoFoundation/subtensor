@@ -1,9 +1,7 @@
 //! Rewrite legacy authority keys using the unambiguous escaped codec.
 
 use crate::Runtime;
-#[cfg(feature = "try-runtime")]
-use codec::DecodeAll;
-use codec::{Compact, Decode, Encode};
+use codec::{Compact, Decode, DecodeAll, Encode};
 use frame_support::{pallet_prelude::*, storage::unhashed, traits::OnRuntimeUpgrade};
 use sp_core::hashing::{twox_64, twox_128};
 use sp_std::{vec, vec::Vec};
@@ -31,6 +29,33 @@ fn author_keys_prefix() -> Option<Vec<u8>> {
 
 fn author_key_hash(encoded_authority: &[u8]) -> [u8; 8] {
     twox_64(encoded_authority)
+}
+
+/// Aura authorities for runtime APIs, valid before `MigrateAuthorityCodec` has run.
+///
+/// The first block after `set_code` is authored and imported by calling
+/// `AuraApi_authorities` on the parent state, where `:code` is already the new
+/// runtime but the storage still holds the legacy raw 32-byte keys. Decoding that
+/// with the escaped codec misreads keys led by `0x80..=0x84`, yields an empty set
+/// and halts the chain before the migration block can be built. Until the
+/// migration flag exists, decode by the exact legacy stride instead.
+pub fn aura_authorities_before_migration() -> Option<Vec<PqAuthorityId>> {
+    if unhashed::exists(FLAG) {
+        return None;
+    }
+    let raw = unhashed::get_raw(&aura_authorities_key())?;
+    let escaped = legacy_list(&raw, 32)?;
+    Vec::<PqAuthorityId>::decode_all(&mut escaped.as_slice()).ok()
+}
+
+/// GRANDPA authorities for runtime APIs, valid before `MigrateAuthorityCodec` has run.
+pub fn grandpa_authorities_before_migration() -> Option<Vec<(PqAuthorityId, u64)>> {
+    if unhashed::exists(FLAG) {
+        return None;
+    }
+    let raw = unhashed::get_raw(&grandpa_authorities_key())?;
+    let escaped = legacy_list(&raw, 40)?;
+    Vec::<(PqAuthorityId, u64)>::decode_all(&mut escaped.as_slice()).ok()
 }
 
 pub struct MigrateAuthorityCodec;
@@ -236,6 +261,66 @@ fn legacy_list(raw: &[u8], element_len: usize) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use subtensor_pq_consensus::ConsensusSchemeId;
+
+    #[test]
+    fn runtime_api_fallback_preserves_current_and_malformed_lists() {
+        let mut state = sp_io::TestExternalities::new_empty();
+        state.execute_with(|| {
+            let keys = [
+                PqAuthorityId::Legacy([0x84; 32]),
+                PqAuthorityId::Legacy([0x42; 32]),
+            ];
+            unhashed::put_raw(&aura_authorities_key(), &keys.encode());
+            assert!(aura_authorities_before_migration().is_none());
+
+            unhashed::put_raw(FLAG, &[1]);
+            unhashed::put_raw(&aura_authorities_key(), &[8, 0x84]);
+            unhashed::put_raw(&grandpa_authorities_key(), &[4, 0x84]);
+            assert!(aura_authorities_before_migration().is_none());
+            assert!(grandpa_authorities_before_migration().is_none());
+            assert_eq!(
+                <crate::FindAuraAuthors as pallet_shield::FindAuthors<Runtime>>::find_current_author(),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn runtime_api_reads_unmigrated_colliding_authorities() {
+        let mut state = sp_io::TestExternalities::new_empty();
+        state.execute_with(|| {
+            // Colliding keys in non-final positions, as on a v498 chain at set_code.
+            let keys = [0x84, 0x42, 0x81, 0x82, 0x10].map(|byte| PqAuthorityId::Legacy([byte; 32]));
+            let aura_raw = keys.iter().fold(Compact(5u32).encode(), |mut raw, key| {
+                raw.extend(key.legacy_bytes().expect("legacy"));
+                raw
+            });
+            let grandpa_raw = keys.iter().fold(Compact(5u32).encode(), |mut raw, key| {
+                raw.extend(key.legacy_bytes().expect("legacy"));
+                raw.extend(1u64.encode());
+                raw
+            });
+            unhashed::put_raw(&aura_authorities_key(), &aura_raw);
+            unhashed::put_raw(&grandpa_authorities_key(), &grandpa_raw);
+            assert!(pallet_aura::Authorities::<Runtime>::get().len() != keys.len());
+            assert_eq!(aura_authorities_before_migration(), Some(keys.to_vec()));
+            assert_eq!(
+                grandpa_authorities_before_migration(),
+                Some(keys.iter().cloned().map(|key| (key, 1)).collect::<Vec<_>>())
+            );
+            MigrateAuthorityCodec::on_runtime_upgrade();
+            assert_eq!(aura_authorities_before_migration(), None);
+            assert_eq!(grandpa_authorities_before_migration(), None);
+            assert_eq!(
+                pallet_aura::Authorities::<Runtime>::get().into_inner(),
+                keys.to_vec()
+            );
+            assert_eq!(
+                pallet_grandpa::Authorities::<Runtime>::get().into_inner(),
+                keys.iter().cloned().map(|key| (key, 1)).collect::<Vec<_>>()
+            );
+        });
+    }
 
     #[test]
     fn exact_legacy_list_reencodes_only_colliding_keys() {
