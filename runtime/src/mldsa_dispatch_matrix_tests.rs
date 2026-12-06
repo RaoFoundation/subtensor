@@ -376,6 +376,18 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                                     .into(),
                             ),
                         )),
+                        "PqKeys.bind_with_ec_signature" | "PqKeys.bind_with_commitment" => {
+                            // Hashed accounts are never eligible for a permanent PQ binding.
+                            let classical = if name == "PqKeys.bind_with_commitment" {
+                                Ok(())
+                            } else {
+                                Err(pallet_pq_keys::Error::<Runtime>::InvalidPqSignature.into())
+                            };
+                            Some((
+                                classical,
+                                Err(pallet_pq_keys::Error::<Runtime>::BindingNotAllowed.into()),
+                            ))
+                        }
                         "Utility.as_derivative" => Some((
                             Ok(()),
                             Err(sp_runtime::DispatchError::Other(
