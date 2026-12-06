@@ -44,6 +44,13 @@ pub trait WeightInfo {
 	fn set_ec_frozen() -> Weight;
 	fn pq_signature_verify(n: u32, ) -> Weight;
 	fn check_pq_binding() -> Weight;
+	fn migrate_with_commitment() -> Weight;
+	fn migrate_with_seed_commitment() -> Weight;
+	fn migrate_h160_with_commitment() -> Weight;
+	fn bind_with_commitment() -> Weight;
+	fn bind_h160_with_commitment() -> Weight;
+	fn p384_signature_verify() -> Weight;
+	fn reveal_ml_dsa_commitment() -> Weight;
 }
 
 /// Weights for `pallet_pq_keys` using the Substrate node and recommended hardware.
@@ -134,6 +141,14 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(3_190_000, 5468)
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 	}
+	// LOCAL PROVISIONAL: must be replaced by targeted reference-hardware measurements.
+	fn migrate_with_commitment() -> Weight { Self::migrate_with_proof() }
+	fn migrate_with_seed_commitment() -> Weight { Self::migrate_with_seed_proof() }
+	fn migrate_h160_with_commitment() -> Weight { Self::migrate_h160_with_proof() }
+	fn bind_with_commitment() -> Weight { Self::bind_with_ec_signature() }
+	fn bind_h160_with_commitment() -> Weight { Self::bind_h160_with_ec_signature() }
+	fn p384_signature_verify() -> Weight { Self::pq_signature_verify(0) }
+	fn reveal_ml_dsa_commitment() -> Weight { Self::pq_signature_verify(0).saturating_add(Weight::from_parts(0, 10_000)) }
 }
 
 // For backwards compatibility and tests.
@@ -226,4 +241,12 @@ impl WeightInfo for () {
 		Weight::from_parts(3_190_000, 5468)
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 	}
+	// LOCAL PROVISIONAL: must be replaced by targeted reference-hardware measurements.
+	fn migrate_with_commitment() -> Weight { Self::migrate_with_proof() }
+	fn migrate_with_seed_commitment() -> Weight { Self::migrate_with_seed_proof() }
+	fn migrate_h160_with_commitment() -> Weight { Self::migrate_h160_with_proof() }
+	fn bind_with_commitment() -> Weight { Self::bind_with_ec_signature() }
+	fn bind_h160_with_commitment() -> Weight { Self::bind_h160_with_ec_signature() }
+	fn p384_signature_verify() -> Weight { Self::pq_signature_verify(0) }
+	fn reveal_ml_dsa_commitment() -> Weight { Self::pq_signature_verify(0).saturating_add(Weight::from_parts(0, 10_000)) }
 }
