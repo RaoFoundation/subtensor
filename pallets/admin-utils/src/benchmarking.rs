@@ -1492,8 +1492,8 @@ mod benchmarks {
                 .unwrap(),
         );
         let aura = subtensor_pq_consensus::PqAuthorityId::new(scheme, public.clone()).unwrap();
-        let aura = <T as Config>::AuthorityId::decode_all(&mut aura.to_raw_vec().as_slice())
-            .unwrap();
+        let aura =
+            <T as Config>::AuthorityId::decode_all(&mut aura.to_raw_vec().as_slice()).unwrap();
         let grandpa = sp_consensus_grandpa::AuthorityId::new(scheme, public).unwrap();
         (
             account("pq_authority", u32::from(seed[0]), 0),

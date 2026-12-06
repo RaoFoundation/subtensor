@@ -211,8 +211,14 @@ fn ml_schemes_verify_with_explicit_scheme_and_mixed_authorities() {
         }
     }
     let legacy = PqAuthorityId::Legacy([7; 32]);
-    assert_eq!(PqAuthorityId::from(sp_core::ed25519::Public::from_raw([7; 32])), legacy);
-    assert_eq!(PqAuthorityId::from(sp_core::sr25519::Public::from_raw([7; 32])), legacy);
+    assert_eq!(
+        PqAuthorityId::from(sp_core::ed25519::Public::from_raw([7; 32])),
+        legacy
+    );
+    assert_eq!(
+        PqAuthorityId::from(sp_core::sr25519::Public::from_raw([7; 32])),
+        legacy
+    );
     assert_eq!(legacy.encode(), [7; 32]);
     assert_eq!(
         PqAuthorityId::decode(&mut [7; 32].as_slice()).unwrap(),
