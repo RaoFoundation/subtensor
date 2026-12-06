@@ -10,6 +10,7 @@ include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
 
 use core::num::NonZeroU64;
 
+pub mod authority_codec_migration;
 pub mod check_mortality;
 pub mod check_nonce;
 pub mod check_nonzero_sender;
@@ -1907,6 +1908,7 @@ pub type TxExtension<const AUTHORIZED: bool = false> = (
 );
 
 type Migrations = (
+    authority_codec_migration::MigrateAuthorityCodec,
     // Schedule bounded conversion; transitional staking getters read both formats.
     pallet_subtensor::migrations::migrate_alpha_v2::Migration<Runtime>,
     // Rebuild historically missing associations in bounded idle batches, after
