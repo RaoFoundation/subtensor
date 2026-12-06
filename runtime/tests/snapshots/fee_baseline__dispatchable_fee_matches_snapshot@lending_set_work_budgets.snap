@@ -1,6 +1,0 @@
----
-source: runtime/tests/fee_baseline.rs
-description: lending_set_work_budgets
-expression: fee
----
-67860
