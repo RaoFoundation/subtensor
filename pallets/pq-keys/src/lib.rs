@@ -127,6 +127,14 @@ pub trait BindGuard {
     ) -> frame_support::dispatch::DispatchResult {
         Self::ensure_can_bind(account)
     }
+    /// H160 authorization proves control of the existing backing account; a
+    /// distinct native EVM alias is not being prepared by this operation.
+    fn ensure_h160_ec_bind(
+        _address: sp_core::H160,
+        account: &sp_runtime::AccountId32,
+    ) -> frame_support::dispatch::DispatchResult {
+        Self::ensure_ec_bind(account)
+    }
 }
 impl BindGuard for () {
     fn ensure_can_bind(_: &sp_runtime::AccountId32) -> frame_support::dispatch::DispatchResult {
@@ -768,7 +776,8 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
             Self::ensure_h160_account_state(&address)?;
-            T::BindGuard::ensure_ec_bind(
+            T::BindGuard::ensure_h160_ec_bind(
+                address,
                 &T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?,
             )?;
             Self::ensure_commitment_supported(commitment)?;
@@ -898,7 +907,7 @@ pub mod pallet {
             );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            T::BindGuard::ensure_ec_bind(&account)?;
+            T::BindGuard::ensure_h160_ec_bind(address, &account)?;
             Self::ensure_unbound(&account)?;
             ensure!(
                 valid_public_key(scheme, public),

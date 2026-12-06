@@ -2,6 +2,13 @@
 
 use crate::risc0::*;
 
+// PROTECTED_REGRESSION: valid rolling-commitment receipts pass inexpensive envelope checks before full verification; changes require explicit human approval.
+#[test]
+fn p384_commitment_receipt_has_valid_shape() {
+    let receipt = include_bytes!("fixtures/r0-p384-rolling-succinct.borsh");
+    assert!(valid_proof_shape(receipt));
+}
+
 // PROTECTED_REGRESSION: migration receipts use the exact succinct encoding and canonical claim; changes require explicit human approval.
 #[test]
 fn receipt_rejects_non_succinct_variants_and_trailing_bytes() {
@@ -35,8 +42,9 @@ fn receipt_shape_and_metadata_are_checked() {
     assert!(!verify_image(journal, &bad_suite, RISC0_MIGRATION_IMAGE_ID));
     assert!(!valid_proof_shape(&bad_suite));
 
-    // The control-inclusion vector length follows the fixed-size digest metadata.
-    let depth_offset = suite + hashfn.len() + 32;
+    // The Merkle proof index follows the fixed-size verifier parameters; the
+    // control-inclusion vector length follows that u32 index.
+    let depth_offset = suite + hashfn.len() + 32 + 4;
     assert_eq!(
         &receipt[depth_offset..depth_offset + 4],
         &8u32.to_le_bytes()

@@ -40,11 +40,7 @@ pub const RISC0_EVM_SEED_IMAGE_ID: [u8; 32] = [
 pub const MAX_RISC0_RECEIPT_LEN: usize = 256 * 1024;
 
 /// Decode and compare every inexpensive receipt field before integrity verification.
-fn decode_receipt(
-    journal: &[u8],
-    proof: &[u8],
-    image_id: [u8; 32],
-) -> Option<SuccinctReceipt<ReceiptClaim>> {
+fn decode_envelope(proof: &[u8]) -> Option<(SuccinctReceipt<ReceiptClaim>, Journal)> {
     if proof.is_empty() || proof.len() > MAX_RISC0_RECEIPT_LEN || proof[0] != 1 {
         return None;
     }
@@ -56,15 +52,27 @@ fn decode_receipt(
     ) else {
         return None;
     };
+    if !input.is_empty()
+        || metadata.verifier_parameters != inner.verifier_parameters
+        || inner.hashfn != "poseidon2"
+        || inner.control_inclusion_proof.digests.len() != 8
+    {
+        return None;
+    }
+    Some((inner, encoded_journal))
+}
+
+fn decode_receipt(
+    journal: &[u8],
+    proof: &[u8],
+    image_id: [u8; 32],
+) -> Option<SuccinctReceipt<ReceiptClaim>> {
+    let (inner, encoded_journal) = decode_envelope(proof)?;
     let expected = ReceiptClaim::ok(
         risc0_zkp::core::digest::Digest::from(image_id),
         MaybePruned::Pruned(journal.digest()),
     );
-    if !input.is_empty()
-        || (!journal.is_empty() && encoded_journal.bytes.as_slice() != journal)
-        || metadata.verifier_parameters != inner.verifier_parameters
-        || inner.hashfn != "poseidon2"
-        || inner.control_inclusion_proof.digests.len() != 8
+    if (!journal.is_empty() && encoded_journal.bytes.as_slice() != journal)
         || inner.claim.digest() != expected.digest()
     {
         return None;
@@ -72,19 +80,10 @@ fn decode_receipt(
     Some(inner)
 }
 
-/// Checks whether the encoded receipt is a candidate for the current guest family.
-/// Legacy image IDs are checked by full verification after these inexpensive checks.
+/// The image-specific journal and claim are checked by full verification after these
+/// inexpensive checks. A preliminary claim check would reject valid legacy envelopes.
 pub(crate) fn valid_proof_shape(proof: &[u8]) -> bool {
-    [
-        RISC0_MIGRATION_IMAGE_ID,
-        RISC0_LEGACY_MIGRATION_IMAGE_ID,
-        RISC0_LEDGER_SEED_IMAGE_ID,
-        RISC0_LEGACY_LEDGER_SEED_IMAGE_ID,
-        RISC0_EVM_SEED_IMAGE_ID,
-        RISC0_LEGACY_EVM_SEED_IMAGE_ID,
-    ]
-    .iter()
-    .any(|image_id| decode_receipt(&[], proof, *image_id).is_some())
+    decode_envelope(proof).is_some()
 }
 
 pub fn verify_image(journal: &[u8], proof: &[u8], image_id: [u8; 32]) -> bool {

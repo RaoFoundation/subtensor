@@ -391,6 +391,18 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
         Self::ensure_can_bind(account)?;
         prepare_pq_authority(account)
     }
+
+    fn ensure_h160_ec_bind(address: sp_core::H160, account: &AccountId) -> DispatchResult {
+        use pallet_evm::AddressMapping;
+
+        Self::ensure_can_bind(account)?;
+        ensure!(
+            account == &crate::evm_origin::HashedAddressMapping::into_account_id(address)
+                && crate::evm_origin::hashed_owner(&address).is_none(),
+            pallet_pq_keys::Error::<Runtime>::IncompatibleEvmMapping
+        );
+        Ok(())
+    }
 }
 
 pub struct PqMigrationAccountState;
@@ -405,6 +417,7 @@ impl pallet_pq_keys::MigrationAccountState for PqMigrationAccountState {
 #[cfg(test)]
 mod pq_migration_policy_tests {
     use super::*;
+    use frame_support::assert_ok;
     use pallet_pq_keys::{BindGuard, MigrationAccountState};
 
     // PROTECTED_REGRESSION: account-state and classical binding policies stay distinct; changes require explicit human approval.
@@ -415,15 +428,21 @@ mod pq_migration_policy_tests {
             assert!(!PqMigrationAccountState::has_state(&account));
             assert_ok!(PqBindingGuard::ensure_can_bind(&account));
 
-            pallet_subtensor::StakingHotkeys::<Runtime>::insert(&account, vec![[38; 32]]);
+            pallet_subtensor::StakingHotkeys::<Runtime>::insert(
+                &account,
+                vec![AccountId::new([38; 32])],
+            );
             assert!(PqMigrationAccountState::has_state(&account));
             pallet_subtensor::StakingHotkeys::<Runtime>::remove(&account);
-            pallet_subtensor::OwnedHotkeys::<Runtime>::insert(&account, vec![[38; 32]]);
+            pallet_subtensor::OwnedHotkeys::<Runtime>::insert(
+                &account,
+                vec![AccountId::new([38; 32])],
+            );
             assert!(PqMigrationAccountState::has_state(&account));
             pallet_subtensor::OwnedHotkeys::<Runtime>::remove(&account);
             pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(
                 &account,
-                (0_u64, sp_core::H256::repeat_byte(39)),
+                (0_u32, sp_core::H256::repeat_byte(39)),
             );
             assert!(PqBindingGuard::ensure_ec_bind(&account).is_err());
             assert_ok!(PqBindingGuard::ensure_can_bind(&account));

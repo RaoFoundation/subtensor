@@ -150,7 +150,9 @@ fn ethereum_transact(pair: &ecdsa::Pair, target: H160, input: Vec<u8>) -> Runtim
 fn frozen_ec_transact_is_rejected_while_pq_proxy_call_dispatches() {
     let pair = ecdsa::Pair::from_seed(&[41; 32]);
     let source = h160(&pair);
-    let mapped = evm_origin::HashedAddressMapping::into_account_id(source);
+    let mapped = AccountId::new(sp_io::hashing::blake2_256(
+        &[b"evm:".as_slice(), source.as_bytes()].concat(),
+    ));
     let real = AccountId::from([51; 32]);
     let destination = AccountId::from([52; 32]);
     let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig {
@@ -164,12 +166,20 @@ fn frozen_ec_transact_is_rejected_while_pq_proxy_call_dispatches() {
     .expect("runtime genesis")
     .into();
     ext.execute_with(|| {
+        let source = h160(&pair);
+        let mapped = evm_origin::HashedAddressMapping::into_account_id(source);
         System::set_block_number(1);
         pallet_evm_chain_id::ChainId::<Runtime>::put(964);
         pallet_evm::DisableWhitelistCheck::<Runtime>::put(true);
         Executive::apply_extrinsic(bind_h160(&pair))
             .expect("binding applies")
             .expect("binding dispatches");
+        assert_eq!(
+            pallet_evm::Pallet::<Runtime>::account_basic(&source)
+                .0
+                .nonce,
+            U256::zero()
+        );
         pallet_subtensor_proxy::Pallet::<Runtime>::add_proxy_delegate(
             &real,
             mapped.clone(),
@@ -229,8 +239,8 @@ fn frozen_ec_transact_is_rejected_while_pq_proxy_call_dispatches() {
             pallet_evm::Pallet::<Runtime>::account_basic(&source)
                 .0
                 .nonce,
-            U256::one()
+            U256::from(2)
         );
-        assert_eq!(System::account_nonce(&mapped), 1);
+        assert_eq!(System::account_nonce(&mapped), 2);
     });
 }
