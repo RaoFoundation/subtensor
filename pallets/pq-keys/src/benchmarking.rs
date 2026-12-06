@@ -262,7 +262,7 @@ mod benchmarks {
 
     #[benchmark]
     fn migrate_with_seed_commitment() -> Result<(), BenchmarkError> {
-        let journal = include_bytes!("fixtures/r0-ledger-journal.bin");
+        let journal = include_bytes!("fixtures/r0-ledger-commitment-journal.bin");
         let address = T::AccountId::decode(&mut &journal[..32])
             .map_err(|_| BenchmarkError::Stop("fixture address"))?;
         let genesis: T::Hash = sp_core::H256::from_slice(
@@ -275,7 +275,7 @@ mod benchmarks {
         let commitment = KeyCommitment::decode(&mut &journal[33..66][..])
             .map_err(|_| BenchmarkError::Stop("fixture commitment"))?;
         let proof: BoundedVec<u8, T::MaxMigrationProofLen> =
-            include_bytes!("fixtures/r0-ledger-succinct.borsh")
+            include_bytes!("fixtures/r0-ledger-commitment-succinct.borsh")
                 .to_vec()
                 .try_into()
                 .map_err(|_| BenchmarkError::Stop("fixture proof"))?;
@@ -297,7 +297,7 @@ mod benchmarks {
 
     #[benchmark]
     fn migrate_h160_with_commitment() -> Result<(), BenchmarkError> {
-        let journal = include_bytes!("fixtures/r0-evm-journal.bin");
+        let journal = include_bytes!("fixtures/r0-evm-commitment-journal.bin");
         let address = sp_core::H160::from_slice(
             journal
                 .get(..20)
@@ -313,7 +313,7 @@ mod benchmarks {
         let commitment = KeyCommitment::decode(&mut &journal[21..54][..])
             .map_err(|_| BenchmarkError::Stop("fixture commitment"))?;
         let proof: BoundedVec<u8, T::MaxMigrationProofLen> =
-            include_bytes!("fixtures/r0-evm-succinct.borsh")
+            include_bytes!("fixtures/r0-evm-commitment-succinct.borsh")
                 .to_vec()
                 .try_into()
                 .map_err(|_| BenchmarkError::Stop("fixture proof"))?;

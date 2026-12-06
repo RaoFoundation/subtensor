@@ -341,9 +341,9 @@ mod real_receipts {
 
     #[test]
     fn ledger_receipt_success_tampering_wrong_genesis_and_cross_image() {
-        let receipt = include_bytes!("fixtures/r0-ledger-succinct.borsh");
+        let receipt = include_bytes!("fixtures/r0-ledger-commitment-succinct.borsh");
         let pq_public = include_bytes!("fixtures/r0-ledger-pq-public.bin");
-        let journal = include_bytes!("fixtures/r0-ledger-journal.bin");
+        let journal = include_bytes!("fixtures/r0-ledger-commitment-journal.bin");
         assert_eq!(journal.len(), MIGRATION_PROOF_JOURNAL_LEN);
         let expected = MigrationProofJournal::for_seed_commitment(
             journal[..32].try_into().unwrap(),
@@ -388,9 +388,9 @@ mod real_receipts {
 
     #[test]
     fn evm_receipt_success_tampering_wrong_genesis_and_cross_image() {
-        let receipt = include_bytes!("fixtures/r0-evm-succinct.borsh");
+        let receipt = include_bytes!("fixtures/r0-evm-commitment-succinct.borsh");
         let pq_public = include_bytes!("fixtures/r0-evm-pq-public.bin");
-        let journal = include_bytes!("fixtures/r0-evm-journal.bin");
+        let journal = include_bytes!("fixtures/r0-evm-commitment-journal.bin");
         assert_eq!(journal.len(), EVM_MIGRATION_PROOF_JOURNAL_LEN);
         let expected = EvmMigrationProofJournal::for_commitment(
             H160::from_slice(&journal[..20]),

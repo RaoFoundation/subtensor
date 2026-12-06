@@ -230,6 +230,7 @@ pub struct Risc0Verifier;
 #[cfg(feature = "risc0-verifier")]
 pub use crate::risc0::{
     MAX_RISC0_RECEIPT_LEN, RISC0_EVM_SEED_IMAGE_ID, RISC0_LEDGER_SEED_IMAGE_ID,
+    RISC0_LEGACY_EVM_SEED_IMAGE_ID, RISC0_LEGACY_LEDGER_SEED_IMAGE_ID,
     RISC0_LEGACY_MIGRATION_IMAGE_ID, RISC0_MIGRATION_IMAGE_ID,
 };
 
@@ -241,14 +242,20 @@ impl MigrationProofVerifier for Risc0Verifier {
     }
 
     fn verify_statement(statement: MigrationProofStatement, journal: &[u8], proof: &[u8]) -> bool {
-        let image_id = match statement {
-            MigrationProofStatement::MiniSecret => RISC0_MIGRATION_IMAGE_ID,
-            MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32) => {
-                RISC0_LEDGER_SEED_IMAGE_ID
+        let (image_id, legacy_image_id) = match statement {
+            MigrationProofStatement::MiniSecret => {
+                (RISC0_MIGRATION_IMAGE_ID, RISC0_LEGACY_MIGRATION_IMAGE_ID)
             }
-            MigrationProofStatement::Evm => RISC0_EVM_SEED_IMAGE_ID,
+            MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32) => (
+                RISC0_LEDGER_SEED_IMAGE_ID,
+                RISC0_LEGACY_LEDGER_SEED_IMAGE_ID,
+            ),
+            MigrationProofStatement::Evm => {
+                (RISC0_EVM_SEED_IMAGE_ID, RISC0_LEGACY_EVM_SEED_IMAGE_ID)
+            }
         };
         crate::risc0::verify_image(journal, proof, image_id)
+            || crate::risc0::verify_image(journal, proof, legacy_image_id)
     }
 }
 
