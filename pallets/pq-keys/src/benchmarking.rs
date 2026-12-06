@@ -30,6 +30,7 @@ use sp_std::vec::Vec;
 #[cfg(all(feature = "risc0-verifier", feature = "std"))]
 mod benchmarks {
     use super::*;
+    use subtensor_pq_consensus::PqConsensusScheme as _;
 
     #[benchmark]
     fn migrate_with_proof() -> Result<(), BenchmarkError> {
@@ -177,6 +178,30 @@ mod benchmarks {
         _(
             RawOrigin::Signed(account.clone()),
             PqScheme::MlDsa65,
+            public.to_vec().try_into().unwrap(),
+            signature.to_vec().try_into().unwrap(),
+        );
+
+        assert!(PqKeyOf::<T>::contains_key(account));
+        Ok(())
+    }
+
+    /// SLH binding includes its complete 7,856-byte proof verification.
+    #[benchmark]
+    fn bind_with_slh_ec_signature() -> Result<(), BenchmarkError> {
+        let account: T::AccountId = whitelisted_caller();
+        let seed = derive_slh_dsa_shake_128s_seed(&[6; 32]);
+        let public = subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed)
+            .ok_or(BenchmarkError::Stop("SLH key generation"))?;
+        let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+        let payload = (genesis, &account, SLH_BINDING_DOMAIN).encode();
+        let signature = sign_slh_dsa_shake_128s(&seed, &payload, PQ_TRANSACTION_CONTEXT)
+            .ok_or(BenchmarkError::Stop("SLH signing"))?;
+
+        #[extrinsic_call]
+        bind_with_ec_signature(
+            RawOrigin::Signed(account.clone()),
+            PqScheme::SlhDsaShake128s,
             public.to_vec().try_into().unwrap(),
             signature.to_vec().try_into().unwrap(),
         );
@@ -480,6 +505,36 @@ mod benchmarks {
             assert!(Pallet::<T>::verify_account_signature(
                 &account,
                 PqScheme::MlDsa65,
+                &signature,
+                &payload,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Full valid SLH-DSA-SHAKE-128s verification, including the bound-key read.
+    #[benchmark]
+    fn slh_dsa_shake_128s_signature_verify(n: Linear<0, 10485760>) -> Result<(), BenchmarkError> {
+        let account: T::AccountId = whitelisted_caller();
+        let seed = derive_slh_dsa_shake_128s_seed(&[5; 32]);
+        let public = subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed)
+            .ok_or(BenchmarkError::Stop("SLH key generation"))?;
+        PqKeyOf::<T>::insert(
+            &account,
+            BoundPqKey {
+                scheme: PqScheme::SlhDsaShake128s,
+                public: public.try_into().unwrap(),
+            },
+        );
+        let payload = alloc::vec![0; n as usize];
+        let signature = sign_slh_dsa_shake_128s(&seed, &payload, PQ_TRANSACTION_CONTEXT)
+            .ok_or(BenchmarkError::Stop("SLH signing"))?;
+
+        #[block]
+        {
+            assert!(Pallet::<T>::verify_account_signature(
+                &account,
+                PqScheme::SlhDsaShake128s,
                 &signature,
                 &payload,
             ));

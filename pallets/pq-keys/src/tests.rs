@@ -13,6 +13,7 @@ use sp_runtime::{
     traits::{TransactionExtension, TxBaseImplication},
     transaction_validity::{InvalidTransaction, TransactionSource},
 };
+use subtensor_pq_consensus::PqConsensusScheme as _;
 
 fn key(seed: u8) -> (Vec<u8>, [u8; 32]) {
     let seed = [seed; 32];
@@ -316,6 +317,97 @@ fn real_pq_signature_verifies_only_bound_key() {
             &wrong_signature,
             b"payload"
         ));
+    });
+}
+
+#[test]
+fn real_slh_signature_verifies_only_bound_slh_key() {
+    new_test_ext().execute_with(|| {
+        let who = account(1);
+        let seed = derive_slh_dsa_shake_128s_seed(&[7; 32]);
+        let public = subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed).unwrap();
+        let signature = sign_slh_dsa_shake_128s(&seed, b"payload", PQ_TRANSACTION_CONTEXT).unwrap();
+        PqKeyOf::<Test>::insert(
+            &who,
+            BoundPqKey {
+                scheme: PqScheme::SlhDsaShake128s,
+                public: public.clone().try_into().unwrap(),
+            },
+        );
+        assert!(PqKeys::verify_account_signature(
+            &who,
+            PqScheme::SlhDsaShake128s,
+            &signature,
+            b"payload"
+        ));
+        for (scheme, candidate_public, signature, payload) in [
+            (
+                PqScheme::SlhDsaShake128s,
+                public.clone(),
+                signature.to_vec(),
+                b"wrong".to_vec(),
+            ),
+            (
+                PqScheme::SlhDsaShake128s,
+                public.clone(),
+                signature[..7855].to_vec(),
+                b"payload".to_vec(),
+            ),
+            (
+                PqScheme::SlhDsaShake128s,
+                public[..31].to_vec(),
+                signature.to_vec(),
+                b"payload".to_vec(),
+            ),
+            (
+                PqScheme::MlDsa65,
+                public.clone(),
+                signature.to_vec(),
+                b"payload".to_vec(),
+            ),
+        ] {
+            PqKeyOf::<Test>::insert(
+                &who,
+                BoundPqKey {
+                    scheme: PqScheme::SlhDsaShake128s,
+                    public: candidate_public.try_into().unwrap(),
+                },
+            );
+            assert!(!PqKeys::verify_account_signature(
+                &who, scheme, &signature, &payload
+            ));
+        }
+        assert!(!PqKeys::verify_account_signature(
+            &account(2),
+            PqScheme::SlhDsaShake128s,
+            &signature,
+            b"payload"
+        ));
+        assert!(!valid_public_key(PqScheme::SlhDsaShake128s, &[0; 31]));
+        assert!(valid_public_key(PqScheme::SlhDsaShake128s, &public));
+    });
+}
+
+#[test]
+fn slh_binding_uses_a_separate_domain_from_ml_dsa() {
+    new_test_ext().execute_with(|| {
+        let who = account(1);
+        let seed = derive_slh_dsa_shake_128s_seed(&[8; 32]);
+        let public = subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed).unwrap();
+        let payload = (System::block_hash(0), &who, SLH_BINDING_DOMAIN).encode();
+        let signature = sign_slh_dsa_shake_128s(&seed, &payload, PQ_TRANSACTION_CONTEXT).unwrap();
+        assert_ok!(PqKeys::bind_with_ec_signature(
+            RuntimeOrigin::signed(who.clone()),
+            PqScheme::SlhDsaShake128s,
+            public.try_into().unwrap(),
+            signature.to_vec().try_into().unwrap(),
+        ));
+        assert_eq!(
+            PqKeyOf::<Test>::get(who).unwrap().scheme,
+            PqScheme::SlhDsaShake128s
+        );
+        let legacy_payload = (System::block_hash(0), account(2), b"bittensor/pq-bind").encode();
+        assert_ne!(payload, legacy_payload);
     });
 }
 

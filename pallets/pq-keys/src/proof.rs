@@ -7,6 +7,9 @@ pub const CLASSICAL_SR25519: u8 = 0;
 pub const CLASSICAL_LEDGER_ED25519_BIP32: u8 = 2;
 pub const CLASSICAL_EVM: u8 = 0x10;
 pub const PQ_SCHEME_ML_DSA_65: u8 = 1;
+/// Journal identifier for SLH-DSA-SHAKE-128s. Unlike the pallet enum, the existing
+/// journal assigns 1 to ML-DSA-65; retaining that encoding prevents cross-scheme proofs.
+pub const PQ_SCHEME_SLH_DSA_SHAKE_128S: u8 = 2;
 pub const MIGRATION_PROOF_JOURNAL_LEN: usize = 98;
 pub const EVM_MIGRATION_PROOF_JOURNAL_LEN: usize = 86;
 
@@ -127,10 +130,13 @@ impl MigrationProofJournal {
         let mut journal = [0u8; MIGRATION_PROOF_JOURNAL_LEN];
         journal[..32].copy_from_slice(&self.address);
         journal[32] = self.classical_scheme;
-        journal[33] = self
-            .commitment
-            .map(|commitment| key_alg_byte(commitment.alg))
-            .unwrap_or(PQ_SCHEME_ML_DSA_65);
+        journal[33] = self.commitment.map_or_else(
+            || match self.pq_scheme {
+                PqScheme::MlDsa65 => PQ_SCHEME_ML_DSA_65,
+                PqScheme::SlhDsaShake128s => PQ_SCHEME_SLH_DSA_SHAKE_128S,
+            },
+            |commitment| key_alg_byte(commitment.alg),
+        );
         journal[34..66].copy_from_slice(&self.pq_public_hash);
         journal[66..].copy_from_slice(&self.genesis_hash);
         journal

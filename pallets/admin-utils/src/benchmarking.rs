@@ -135,6 +135,7 @@ mod benchmarks {
     #[cfg(test)]
     use crate::tests::mock;
     use sp_runtime::PerU16;
+    use sp_runtime::traits::ConstU32;
     use substrate_fixed::types::{I64F64, U64F64};
     use subtensor_runtime_common::{MechId, NetUid, TaoBalance, Token};
 
@@ -1470,6 +1471,107 @@ mod benchmarks {
 
         #[extrinsic_call]
         _(RawOrigin::Root, netuid, true);
+    }
+
+    fn benchmark_slh_authority<T: Config>(
+        seed: u8,
+    ) -> (
+        T::AccountId,
+        <T as Config>::AuthorityId,
+        BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+        sp_consensus_grandpa::AuthorityId,
+        BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+    ) {
+        use codec::DecodeAll;
+        let seed = [seed; 32];
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let public = scheme.public_from_seed(&seed).unwrap();
+        let pop = BoundedVec::truncate_from(
+            scheme
+                .sign(&seed, &public, subtensor_pq_consensus::POP_CONTEXT, None)
+                .unwrap(),
+        );
+        let aura = subtensor_pq_consensus::PqAuthorityId::new(scheme, public.clone()).unwrap();
+        let aura = <T as Config>::AuthorityId::decode_all(&mut aura.to_raw_vec().as_slice())
+            .unwrap();
+        let grandpa = sp_consensus_grandpa::AuthorityId::new(scheme, public).unwrap();
+        (
+            account("pq_authority", u32::from(seed[0]), 0),
+            aura,
+            pop.clone(),
+            grandpa,
+            pop,
+        )
+    }
+
+    #[benchmark]
+    fn register_slh_authority() {
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let (who, aura, aura_pop, grandpa, grandpa_pop) = benchmark_slh_authority::<T>(201);
+        #[extrinsic_call]
+        _(
+            RawOrigin::Root,
+            who,
+            aura.clone(),
+            aura_pop,
+            grandpa,
+            grandpa_pop,
+        );
+        assert_eq!(SlhAuthorityRegistrations::<T>::get().len(), 1);
+        assert!(AuthorityAccount::<T>::contains_key(aura));
+    }
+
+    #[benchmark]
+    fn activate_slh_consensus(n: Linear<1, 32>) {
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let legacy = BoundedVec::truncate_from(
+            (1..=n)
+                .map(|index| {
+                    let id: <T as Config>::AuthorityId = account("legacy_authority", index, 0);
+                    AuthorityAccount::<T>::insert(
+                        &id,
+                        account::<T::AccountId>("legacy_owner", index, 0),
+                    );
+                    id
+                })
+                .collect::<Vec<_>>(),
+        );
+        T::Aura::change_authorities(legacy);
+        let registrations = (1..=n)
+            .map(|seed| {
+                let (who, aura, _aura_pop, grandpa, _grandpa_pop) =
+                    benchmark_slh_authority::<T>(seed as u8);
+                AuthorityAccount::<T>::insert(aura.clone(), who);
+                SlhAuthorityRegistration { aura, grandpa }
+            })
+            .collect::<Vec<_>>();
+        SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(registrations));
+        #[extrinsic_call]
+        _(RawOrigin::Root, Slot::from(1u64), 3u32.into());
+        assert!(PqAuraFromSlot::<T>::get().is_some());
+    }
+
+    #[benchmark]
+    fn cancel_slh_consensus_activation() {
+        // Runtime benchmarks start at block zero. Cancellation is valid only in the
+        // same non-genesis block as activation, before GRANDPA emits its digest.
+        frame_system::Pallet::<T>::set_block_number(1u32.into());
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let legacy: <T as Config>::AuthorityId = account("legacy_authority", 1, 0);
+        T::Aura::change_authorities(BoundedVec::truncate_from(vec![legacy]));
+        let (who, aura, _aura_pop, grandpa, _grandpa_pop) = benchmark_slh_authority::<T>(200);
+        SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(vec![
+            SlhAuthorityRegistration {
+                aura: aura.clone(),
+                grandpa,
+            },
+        ]));
+        AuthorityAccount::<T>::insert(aura, who);
+        Pallet::<T>::activate_slh_consensus(RawOrigin::Root.into(), Slot::from(1u64), 3u32.into())
+            .unwrap();
+        #[extrinsic_call]
+        _(RawOrigin::Root);
+        assert!(PqAuraFromSlot::<T>::get().is_none());
     }
 
     impl_benchmark_test_suite!(AdminUtils, mock::new_test_ext(), mock::Test);

@@ -41,8 +41,11 @@ pub trait WeightInfo {
 	fn migrate_h160_with_proof() -> Weight;
 	fn bind_with_ec_signature() -> Weight;
 	fn bind_h160_with_ec_signature() -> Weight;
+	fn bind_with_slh_ec_signature() -> Weight;
 	fn set_ec_frozen() -> Weight;
 	fn pq_signature_verify(n: u32, ) -> Weight;
+
+	fn slh_dsa_shake_128s_signature_verify(n: u32, ) -> Weight;
 	fn check_pq_binding() -> Weight;
 	fn migrate_with_commitment() -> Weight;
 	fn migrate_with_seed_commitment() -> Weight;
@@ -127,6 +130,38 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(301_279_171, 5468)
 			// Standard Error: 0
 			.saturating_add(Weight::from_parts(3_399, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(1_u64))
+	}
+
+	/// Storage: `PqKeys::EcFrozen` (r:1 w:0)
+	/// Proof: `PqKeys::EcFrozen` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
+	/// Storage: `System::BlockHash` (r:1 w:0)
+	/// Proof: `System::BlockHash` (`max_values`: None, `max_size`: Some(44), added: 2519, mode: `MaxEncodedLen`)
+	/// Storage: `PqKeys::PqKeyOf` (r:1 w:1)
+	/// Proof: `PqKeys::PqKeyOf` (`max_values`: None, `max_size`: Some(2003), added: 4478, mode: `MaxEncodedLen`)
+	/// bb-server c7a.4xlarge, not reference hardware; measured 10 steps / 3 repeats.
+	fn bind_with_slh_ec_signature() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `36`
+		//  Estimated: `5468`
+		// Minimum execution time: 2_645_334_000 picoseconds.
+		Weight::from_parts(2_663_904_000, 5468)
+			.saturating_add(T::DbWeight::get().reads(3_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+
+	/// Storage: `PqKeys::PqKeyOf` (r:1 w:0)
+	/// Proof: `PqKeys::PqKeyOf` (`max_values`: None, `max_size`: Some(2003), added: 4478, mode: `MaxEncodedLen`)
+	/// The range of component `n` is `[0, 10485760]`.
+	/// bb-server c7a.4xlarge, not reference hardware; measured 2 steps / 3 repeats.
+	fn slh_dsa_shake_128s_signature_verify(n: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `115`
+		//  Estimated: `5468`
+		// Minimum execution time: 2_476_772_000 picoseconds.
+		Weight::from_parts(2_480_049_333, 5468)
+			// Standard Error: 2
+			.saturating_add(Weight::from_parts(3_420, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 	}
 	/// Storage: `PqKeys::EcFrozen` (r:1 w:0)
@@ -227,6 +262,38 @@ impl WeightInfo for () {
 		Weight::from_parts(301_279_171, 5468)
 			// Standard Error: 0
 			.saturating_add(Weight::from_parts(3_399, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(1_u64))
+	}
+
+	/// Storage: `PqKeys::EcFrozen` (r:1 w:0)
+	/// Proof: `PqKeys::EcFrozen` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
+	/// Storage: `System::BlockHash` (r:1 w:0)
+	/// Proof: `System::BlockHash` (`max_values`: None, `max_size`: Some(44), added: 2519, mode: `MaxEncodedLen`)
+	/// Storage: `PqKeys::PqKeyOf` (r:1 w:1)
+	/// Proof: `PqKeys::PqKeyOf` (`max_values`: None, `max_size`: Some(2003), added: 4478, mode: `MaxEncodedLen`)
+	/// bb-server c7a.4xlarge, not reference hardware; measured 10 steps / 3 repeats.
+	fn bind_with_slh_ec_signature() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `36`
+		//  Estimated: `5468`
+		// Minimum execution time: 2_645_334_000 picoseconds.
+		Weight::from_parts(2_663_904_000, 5468)
+			.saturating_add(RocksDbWeight::get().reads(3_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+
+	/// Storage: `PqKeys::PqKeyOf` (r:1 w:0)
+	/// Proof: `PqKeys::PqKeyOf` (`max_values`: None, `max_size`: Some(2003), added: 4478, mode: `MaxEncodedLen`)
+	/// The range of component `n` is `[0, 10485760]`.
+	/// bb-server c7a.4xlarge, not reference hardware; measured 2 steps / 3 repeats.
+	fn slh_dsa_shake_128s_signature_verify(n: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `115`
+		//  Estimated: `5468`
+		// Minimum execution time: 2_476_772_000 picoseconds.
+		Weight::from_parts(2_480_049_333, 5468)
+			// Standard Error: 2
+			.saturating_add(Weight::from_parts(3_420, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
 	}
 	/// Storage: `PqKeys::EcFrozen` (r:1 w:0)

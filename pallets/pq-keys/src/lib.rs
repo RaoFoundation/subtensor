@@ -1,4 +1,4 @@
-//! Bind an existing account to an ML-DSA-65 key without moving account state.
+//! Bind an existing account to an ML-DSA-65 or SLH-DSA-SHAKE-128s key without moving account state.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
@@ -38,7 +38,7 @@ pub mod weights;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 
-/// An explicitly versioned key scheme. Index 1 is reserved for SLH-DSA-SHA2-128s.
+/// An explicitly versioned key scheme. Index 1 selects SLH-DSA-SHAKE-128s.
 #[derive(
     Clone,
     Copy,
@@ -56,6 +56,8 @@ pub enum PqScheme {
     #[default]
     #[codec(index = 0)]
     MlDsa65,
+    #[codec(index = 1)]
+    SlhDsaShake128s,
 }
 
 /// Fixed scheme metadata and public key; account state remains in its original maps.
@@ -356,12 +358,15 @@ pub mod pallet {
 
         /// Legacy recovery path for custody and derived keys; unavailable after a freeze.
         #[pallet::call_index(1)]
-        #[pallet::weight(<T as Config>::WeightInfo::bind_with_ec_signature())]
+        #[pallet::weight(match scheme {
+            PqScheme::MlDsa65 => T::WeightInfo::bind_with_ec_signature(),
+            PqScheme::SlhDsaShake128s => T::WeightInfo::bind_with_slh_ec_signature(),
+        })]
         pub fn bind_with_ec_signature(
             origin: OriginFor<T>,
             scheme: PqScheme,
             pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
-            pq_signature: BoundedVec<u8, ConstU32<ML_DSA_65_SIGNATURE_LEN>>,
+            pq_signature: BoundedVec<u8, ConstU32<SLH_DSA_SHAKE_128S_SIGNATURE_LEN>>,
         ) -> DispatchResult {
             let account = ensure_signed(origin)?;
             T::BindGuard::ensure_ec_bind(&account)?;
@@ -376,7 +381,12 @@ pub mod pallet {
                 return Self::bind(account, scheme, pq_public);
             }
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
-            let payload = (genesis, &account, b"bittensor/pq-bind").encode();
+            // Preserve the legacy fixed-array SCALE encoding: coercing the domain to a
+            // dynamic slice would add a compact length prefix and invalidate existing bindings.
+            let payload = match scheme {
+                PqScheme::MlDsa65 => (genesis, &account, b"bittensor/pq-bind").encode(),
+                PqScheme::SlhDsaShake128s => (genesis, &account, SLH_BINDING_DOMAIN).encode(),
+            };
             ensure!(
                 verify_pq_signature(scheme, &pq_public, &pq_signature, &payload),
                 Error::<T>::InvalidPqSignature

@@ -25,6 +25,9 @@ subtensor-macros.workspace = true
 subtensor-runtime-common.workspace = true
 environmental.workspace = true
 fips204 = { path = "../../vendor/fips204", default-features = false, features = ["ml-dsa-65"] }
+fips205 = { path = "../../vendor/fips205", default-features = false, features = ["slh-dsa-shake-128s"] }
+subtensor-pq-consensus = { workspace = true, optional = true }
+sha3 = { version = "0.10", default-features = false }
 blake2 = { version = "0.10.6", default-features = false }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 sha2.workspace = true
@@ -43,6 +46,7 @@ sp-io = { workspace = true, features = ["std"] }
 sp-keyring = { workspace = true, features = ["std"] }
 subtensor-runtime-common = { workspace = true, features = ["std"] }
 hex-literal.workspace = true
+subtensor-pq-consensus = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true
@@ -71,6 +75,10 @@ std = [
     "blake2/std",
     "p384/std",
     "sha2/std",
+    "fips204/default-rng",
+    "fips205/default-rng",
+    "sha3/std",
+    "subtensor-pq-consensus?/std",
     "substrate-bip39?/std",
     "bip39?/std",
     "subtensor-runtime-common/std",
@@ -85,6 +93,7 @@ runtime-benchmarks = [
     "sp-runtime/runtime-benchmarks",
     "subtensor-runtime-common/runtime-benchmarks",
     "dep:bip32",
+    "dep:subtensor-pq-consensus",
 ]
 try-runtime = [
     "frame-support/try-runtime",

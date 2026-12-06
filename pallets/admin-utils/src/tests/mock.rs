@@ -3,12 +3,11 @@
 use core::num::NonZeroU64;
 
 use frame_support::{
-    PalletId, assert_ok, derive_impl, parameter_types,
+    BoundedVec, PalletId, assert_ok, derive_impl, ensure, parameter_types,
     traits::{Everything, Hooks, PrivilegeCmp},
 };
 use frame_system::{self as system};
 use frame_system::{EnsureRoot, limits};
-use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_consensus_grandpa::AuthorityList as GrandpaAuthorityList;
 use sp_core::U256;
 use sp_core::{ConstU64, H256};
@@ -20,6 +19,7 @@ use sp_runtime::{
 use sp_std::cmp::Ordering;
 use sp_weights::Weight;
 use substrate_fixed::types::U64F64;
+use subtensor_pq_consensus::PqAuthorityId as AuraId;
 use subtensor_runtime_common::{AuthorshipInfo, ConstTao, NetUid, TaoBalance};
 
 type Block = frame_system::mocking::MockBlock<Test>;
@@ -446,6 +446,10 @@ impl pallet_subtensor::CommitmentsInterface<AccountId> for CommitmentsI {
 
 pub struct GrandpaInterfaceImpl;
 impl crate::GrandpaInterface<Test> for GrandpaInterfaceImpl {
+    fn current_set_id() -> u64 {
+        Grandpa::current_set_id()
+    }
+
     fn schedule_change(
         next_authorities: GrandpaAuthorityList,
         in_blocks: BlockNumber,
@@ -457,6 +461,35 @@ impl crate::GrandpaInterface<Test> for GrandpaInterfaceImpl {
         Grandpa::schedule_change(next_authorities, in_blocks, forced)?;
         pallet_grandpa::CurrentSetId::<Test>::put(next_set_id);
         Ok(())
+    }
+
+    fn cancel_change(previous_set_id: u64) -> sp_runtime::DispatchResult {
+        let pending = pallet_grandpa::PendingChange::<Test>::get()
+            .ok_or(pallet_grandpa::Error::<Test>::ChangePending)?;
+        ensure!(
+            pending.delay != 0,
+            pallet_grandpa::Error::<Test>::ChangePending
+        );
+        pallet_grandpa::PendingChange::<Test>::kill();
+        pallet_grandpa::CurrentSetId::<Test>::put(previous_set_id);
+        Ok(())
+    }
+}
+
+parameter_types! {
+    pub storage MockAuraAuthorities: Vec<AuraId> = Vec::new();
+}
+
+pub struct MockAura;
+impl crate::AuraInterface<AuraId, ConstU32<32>> for MockAura {
+    fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) {
+        MockAuraAuthorities::set(&new.into_inner());
+    }
+    fn authorities() -> BoundedVec<AuraId, ConstU32<32>> {
+        BoundedVec::truncate_from(MockAuraAuthorities::get())
+    }
+    fn current_slot() -> crate::Slot {
+        crate::Slot::from(0)
     }
 }
 
@@ -473,7 +506,7 @@ impl crate::RegistrationDepositInterface for MockRegistrationDeposit {
 impl crate::Config for Test {
     type AuthorityId = AuraId;
     type MaxAuthorities = ConstU32<32>;
-    type Aura = ();
+    type Aura = MockAura;
     type Grandpa = GrandpaInterfaceImpl;
     type Balance = Balance;
     type WeightInfo = ();

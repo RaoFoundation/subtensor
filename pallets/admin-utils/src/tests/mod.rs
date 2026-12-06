@@ -1,5 +1,5 @@
 use crate::{Error, pallet::PrecompileEnable};
-use codec::Encode;
+use codec::{Decode, Encode};
 use frame_support::{
     assert_err, assert_noop, assert_ok,
     dispatch::{DispatchClass, GetDispatchInfo, Pays},
@@ -2052,6 +2052,7 @@ fn test_schedule_grandpa_change() {
 
         let bob: GrandpaId = ed25519::Pair::from_legacy_string("//Bob", None)
             .public()
+            .to_raw()
             .into();
 
         assert_noop!(
@@ -5084,4 +5085,182 @@ fn test_sudo_set_subnet_gamma_emission_whitelisted() {
             Error::<Test>::SubnetDoesNotExist
         );
     });
+}
+
+use crate::PQ_POP_SIGNATURE_LEN;
+use frame_support::BoundedVec;
+use sp_runtime::traits::ConstU32;
+use subtensor_pq_consensus::PqAuthorityId as AuraId;
+
+type TestAuthority = Result<
+    (
+        U256,
+        AuraId,
+        BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+        GrandpaId,
+        BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+    ),
+    (),
+>;
+
+fn slh_test_authority(
+    seed: u8,
+    scheme: subtensor_pq_consensus::ConsensusSchemeId,
+) -> TestAuthority {
+    let public = scheme.public_from_seed(&[seed; 32]).ok_or(())?;
+    let pop = BoundedVec::truncate_from(
+        scheme
+            .sign(
+                &[seed; 32],
+                &public,
+                subtensor_pq_consensus::POP_CONTEXT,
+                None,
+            )
+            .ok_or(())?,
+    );
+    let aura = AuraId::new(scheme, public.clone()).ok_or(())?;
+    let grandpa = GrandpaId::new(scheme, public).ok_or(())?;
+    Ok((U256::from(seed as u64), aura, pop.clone(), grandpa, pop))
+}
+
+fn stage_slh_test_authority(seed: u8) -> Result<(), ()> {
+    let (account, aura, aura_pop, grandpa, grandpa_pop) =
+        slh_test_authority(seed, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+    assert_ok!(AdminUtils::register_slh_authority(
+        RuntimeOrigin::root(),
+        account,
+        aura,
+        aura_pop,
+        grandpa,
+        grandpa_pop,
+    ));
+    Ok(())
+}
+
+#[test]
+fn slh_activation_can_cancel_only_before_grandpa_digest() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let legacy = AuraId::from([99; 32]);
+        MockAuraAuthorities::set(&vec![legacy.clone()]);
+        pallet_grandpa::CurrentSetId::<Test>::put(7);
+        stage_slh_test_authority(1)?;
+        let (_, aura, _, grandpa, _) =
+            slh_test_authority(1, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        assert_ok!(AdminUtils::activate_slh_consensus(
+            RuntimeOrigin::root(),
+            crate::Slot::from(1),
+            3,
+        ));
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 8);
+        assert_eq!(
+            pallet_grandpa::PendingChange::<Test>::get().map(|change| {
+                (
+                    change.scheduled_at,
+                    change.delay,
+                    change.next_authorities.into_inner(),
+                )
+            }),
+            Some((1, 3, vec![(grandpa.clone(), 1)]))
+        );
+        assert_eq!(MockAuraAuthorities::get(), vec![aura.clone()]);
+
+        assert_ok!(AdminUtils::cancel_slh_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+        assert_eq!(MockAuraAuthorities::get(), vec![legacy]);
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 7);
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+        assert!(crate::PqAuraFromSlot::<Test>::get().is_none());
+        assert!(crate::PqGrandpaFromSetId::<Test>::get().is_none());
+        assert_ok!(AdminUtils::cancel_slh_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+        Ok(())
+    })
+}
+
+#[test]
+fn slh_activation_emits_grandpa_digest_then_cannot_cancel() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        stage_slh_test_authority(2)?;
+        let (_, _, _, grandpa, _) =
+            slh_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        System::set_block_number(1);
+        assert_ok!(AdminUtils::activate_slh_consensus(
+            RuntimeOrigin::root(),
+            crate::Slot::from(1),
+            3,
+        ));
+        Grandpa::on_finalize(1);
+        let expected = sp_consensus_grandpa::ConsensusLog::<u64>::ScheduledChange(
+            sp_consensus_grandpa::ScheduledChange {
+                next_authorities: vec![(grandpa, 1)],
+                delay: 3,
+            },
+        );
+        assert!(System::digest().logs.iter().any(|log| match log {
+            sp_runtime::generic::DigestItem::Consensus(id, bytes)
+                if *id == sp_consensus_grandpa::GRANDPA_ENGINE_ID =>
+            {
+                sp_consensus_grandpa::ConsensusLog::<u64>::decode(&mut bytes.as_slice())
+                    .is_ok_and(|actual| actual == expected)
+            }
+            _ => false,
+        }));
+        System::set_block_number(2);
+        assert_noop!(
+            AdminUtils::cancel_slh_consensus_activation(RuntimeOrigin::root()),
+            Error::<Test>::SlhConsensusChangeAlreadySignaled
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn ml_rotation_preserves_activation_boundaries_and_restores_previous_set() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let legacy = AuraId::from([99; 32]);
+        MockAuraAuthorities::set(&vec![legacy]);
+        stage_slh_test_authority(1)?;
+        assert_ok!(AdminUtils::activate_slh_consensus(
+            RuntimeOrigin::root(),
+            7.into(),
+            3
+        ));
+        Grandpa::on_finalize(1);
+        let (_, first, _, _, _) =
+            slh_test_authority(1, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        System::set_block_number(4);
+        Grandpa::on_finalize(4);
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+        System::set_block_number(5);
+        let (_, next, next_pop, next_grandpa, next_grandpa_pop) =
+            slh_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa65)?;
+        assert_ok!(AdminUtils::register_slh_authority(
+            RuntimeOrigin::root(),
+            2.into(),
+            next.clone(),
+            next_pop,
+            next_grandpa,
+            next_grandpa_pop,
+        ));
+        assert_ok!(AdminUtils::activate_slh_consensus(
+            RuntimeOrigin::root(),
+            100.into(),
+            4
+        ));
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(7.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 2);
+        assert_eq!(MockAuraAuthorities::get(), vec![next]);
+        assert_ok!(AdminUtils::cancel_slh_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+        assert_eq!(MockAuraAuthorities::get(), vec![first]);
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(7.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 1);
+        Ok(())
+    })
 }

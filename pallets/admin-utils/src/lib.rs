@@ -9,7 +9,55 @@ pub use pallet::*;
 // - we could use a type parameter for `AuthorityId`, but there is
 //   no sense for this as GRANDPA's `AuthorityId` is not a parameter -- it's always the same
 use sp_consensus_grandpa::AuthorityList;
-use sp_runtime::{DispatchResult, RuntimeAppPublic, Vec, traits::Member};
+use sp_runtime::{DispatchResult, Vec, traits::Member};
+
+/// Authority metadata needed by the explicit PQ registration and rotation flow.
+pub trait PqAuthority {
+    /// Scheme tag, absent for a raw 32-byte legacy authority.
+    fn scheme(&self) -> Option<subtensor_pq_consensus::ConsensusSchemeId>;
+    /// Legacy account bytes, absent for a PQ authority.
+    fn legacy_bytes(&self) -> Option<&[u8; 32]>;
+    /// Raw, scheme-tagged authority encoding.
+    fn to_raw_vec(&self) -> Vec<u8>;
+}
+
+impl PqAuthority for subtensor_pq_consensus::PqAuthorityId {
+    fn scheme(&self) -> Option<subtensor_pq_consensus::ConsensusSchemeId> {
+        subtensor_pq_consensus::PqAuthorityId::scheme(self)
+    }
+    fn legacy_bytes(&self) -> Option<&[u8; 32]> {
+        subtensor_pq_consensus::PqAuthorityId::legacy_bytes(self)
+    }
+    fn to_raw_vec(&self) -> Vec<u8> {
+        subtensor_pq_consensus::PqAuthorityId::to_raw_vec(self)
+    }
+}
+
+pub use sp_consensus_aura::Slot;
+pub use sp_consensus_grandpa::SetId;
+
+/// Maximum encoded size of an SLH-DSA-SHAKE-128s proof of possession.
+pub const PQ_POP_SIGNATURE_LEN: u32 = 7_856;
+
+/// A validated SLH authority staged for consolidated activation.
+#[derive(
+    codec::Encode,
+    codec::Decode,
+    codec::DecodeWithMemTracking,
+    scale_info::TypeInfo,
+    Clone,
+    PartialEq,
+    Eq,
+    Debug,
+    codec::MaxEncodedLen,
+)]
+#[scale_info(skip_type_params(T))]
+pub struct SlhAuthorityRegistration<T: Config> {
+    /// Aura public key, also used for author-account attribution.
+    pub aura: <T as pallet::Config>::AuthorityId,
+    /// GRANDPA public key.
+    pub grandpa: sp_consensus_grandpa::AuthorityId,
+}
 
 mod benchmarking;
 pub mod weights;
@@ -43,6 +91,7 @@ pub mod pallet {
     };
     use sp_runtime::{BoundedVec, PerU16};
     use substrate_fixed::types::{I64F64, I96F32, U64F64};
+    use subtensor_pq_consensus::PqConsensusScheme;
     use subtensor_runtime_common::{MechId, NetUid, TaoBalance, Token};
 
     /// The main data structure of the module.
@@ -54,6 +103,141 @@ pub mod pallet {
     /// Existing account records and authority protections survive disabling.
     #[pallet::storage]
     pub type HashedAccountsEnabled<T: Config> = StorageValue<_, bool, ValueQuery>;
+
+    /// First Aura slot whose seals must be SLH-DSA-SHAKE-128s.
+    #[pallet::storage]
+    #[pallet::getter(fn pq_aura_from_slot)]
+    pub type PqAuraFromSlot<T: Config> = StorageValue<_, Slot, OptionQuery>;
+
+    /// First GRANDPA authority set whose signatures must be SLH-DSA-SHAKE-128s.
+    #[pallet::storage]
+    #[pallet::getter(fn pq_grandpa_from_set_id)]
+    pub type PqGrandpaFromSetId<T: Config> = StorageValue<_, SetId, OptionQuery>;
+
+    /// Explicit economic account associated with an Aura authority.
+    #[pallet::storage]
+    pub type AuthorityAccount<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        <T as pallet::Config>::AuthorityId,
+        T::AccountId,
+        OptionQuery,
+    >;
+
+    #[pallet::genesis_config]
+    #[derive(frame_support::DefaultNoBound)]
+    pub struct GenesisConfig<T: Config> {
+        /// First Aura slot requiring SLH seals; absent preserves legacy consensus.
+        pub pq_aura_from_slot: Option<Slot>,
+        /// First GRANDPA authority set requiring SLH signatures.
+        pub pq_grandpa_from_set_id: Option<SetId>,
+        /// Economic account mapped to each Aura authority at genesis.
+        pub authority_account: Vec<(<T as pallet::Config>::AuthorityId, T::AccountId)>,
+    }
+
+    #[pallet::genesis_build]
+    impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
+        fn build(&self) {
+            PqAuraFromSlot::<T>::set(self.pq_aura_from_slot);
+            PqGrandpaFromSetId::<T>::set(self.pq_grandpa_from_set_id);
+            for (authority, account) in &self.authority_account {
+                AuthorityAccount::<T>::insert(authority, account);
+            }
+        }
+    }
+
+    /// SLH authority pairs staged by PoP-checked registration.
+    #[pallet::storage]
+    pub type SlhAuthorityRegistrations<T: Config> =
+        StorageValue<_, BoundedVec<SlhAuthorityRegistration<T>, T::MaxAuthorities>, ValueQuery>;
+
+    /// Activation boundaries before the pending rotation, restored by same-block cancellation.
+    #[pallet::storage]
+    pub type PqPreviousActivation<T: Config> =
+        StorageValue<_, (Option<Slot>, Option<SetId>), OptionQuery>;
+
+    /// Block containing the pending GRANDPA signal; cancellation is impossible afterward.
+    #[pallet::storage]
+    pub type PqGrandpaSignalAt<T: Config> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
+
+    /// Original Aura authorities retained only for same-block cancellation.
+    #[pallet::storage]
+    pub type PqPreviousAuraAuthorities<T: Config> = StorageValue<
+        _,
+        BoundedVec<<T as pallet::Config>::AuthorityId, T::MaxAuthorities>,
+        OptionQuery,
+    >;
+
+    impl<T: Config> Pallet<T> {
+        fn ensure_legacy_authority_change_allowed() -> DispatchResult {
+            ensure!(
+                PqGrandpaFromSetId::<T>::get().is_none(),
+                Error::<T>::SlhConsensusAuthorityChangeForbidden
+            );
+            Ok(())
+        }
+
+        fn verify_slh_pop(public: &[u8], proof: &[u8]) -> bool {
+            let scheme = match public.first() {
+                Some(0x81) => Some(subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s),
+                Some(0x82) => Some(subtensor_pq_consensus::ConsensusSchemeId::MlDsa44),
+                Some(0x83) => Some(subtensor_pq_consensus::ConsensusSchemeId::MlDsa65),
+                Some(0x84) => Some(subtensor_pq_consensus::ConsensusSchemeId::MlDsa87),
+                _ => None,
+            };
+            if let Some(scheme) = scheme {
+                if let Some((_, raw_public)) = public.split_first()
+                    && raw_public.len() == scheme.public_len()
+                {
+                    return scheme.verify(
+                        raw_public,
+                        raw_public,
+                        subtensor_pq_consensus::POP_CONTEXT,
+                        proof,
+                    );
+                }
+                return false;
+            }
+            if public.len() == 32 {
+                return false;
+            }
+            let Ok(public) = subtensor_pq_consensus::slh_dsa::Public::try_from(public) else {
+                return false;
+            };
+            let statement = <subtensor_pq_consensus::slh_dsa::Pair as
+                sp_core::proof_of_possession::NonAggregatable>::proof_of_possession_statement(&public);
+            subtensor_pq_consensus::SlhDsaShake128s::verify(
+                public.as_ref(),
+                &statement,
+                subtensor_pq_consensus::POP_CONTEXT,
+                proof,
+            )
+        }
+
+        /// Resolve an Aura authority to its explicit account after activation.
+        /// Raw Aura bytes are accepted only strictly before the activation slot.
+        pub fn resolve_authority_account(
+            authority: &<T as pallet::Config>::AuthorityId,
+            slot: Option<Slot>,
+        ) -> Option<T::AccountId> {
+            let pq_active =
+                PqAuraFromSlot::<T>::get().is_some_and(|from| slot.is_none_or(|slot| slot >= from));
+            if pq_active {
+                return AuthorityAccount::<T>::get(authority);
+            }
+            if let Some(account) = AuthorityAccount::<T>::get(authority) {
+                return Some(account);
+            }
+            let raw: [u8; 32] = (*authority.legacy_bytes()?).into();
+            let account = sp_runtime::AccountId32::new(raw);
+            T::AccountId::decode(&mut account.encode().as_slice()).ok()
+        }
+
+        /// Whether the supplied slot requires SLH Aura seals.
+        pub fn pq_aura_required(slot: Slot) -> bool {
+            PqAuraFromSlot::<T>::get().is_some_and(|from| slot >= from)
+        }
+    }
 
     /// Configure the pallet by specifying the parameters and types on which it depends.
     #[pallet::config]
@@ -71,7 +255,7 @@ pub mod pallet {
         /// The identifier type for an authority.
         type AuthorityId: Member
             + Parameter
-            + RuntimeAppPublic
+            + PqAuthority
             + MaybeSerializeDeserialize
             + MaxEncodedLen;
 
@@ -261,6 +445,26 @@ pub mod pallet {
             /// Blocks an owner must wait between updates to a subnet's emission weights.
             rate_limit: u64,
         },
+        /// An SLH authority pair was staged with verified proofs of possession.
+        SlhAuthorityRegistered {
+            /// Economic account receiving author attribution.
+            account: T::AccountId,
+            /// SLH Aura key.
+            aura: <T as pallet::Config>::AuthorityId,
+            /// SLH GRANDPA key.
+            grandpa: sp_consensus_grandpa::AuthorityId,
+        },
+        /// SLH Aura and GRANDPA activation was scheduled.
+        SlhConsensusActivated {
+            /// First SLH Aura slot.
+            aura_from_slot: Slot,
+            /// First SLH GRANDPA set ID.
+            grandpa_from_set_id: SetId,
+            /// Block at which the GRANDPA change will be signaled.
+            grandpa_change_delay: BlockNumberFor<T>,
+        },
+        /// Pending SLH activation was reversed before its GRANDPA signal.
+        SlhConsensusActivationCancelled,
         /// A channel commitment burn setting was changed by its owner or root.
         CommitBurnConfigSet {
             /// Subnet whose channel configuration changed.
@@ -309,6 +513,24 @@ pub mod pallet {
         CollateralDrainRatioOutOfBounds,
         /// GRANDPA changes must take effect at the end of the current block.
         GrandpaChangeDelayMustBeZero,
+        /// An SLH proof of possession is malformed or invalid.
+        InvalidSlhProofOfPossession,
+        /// The complete current Aura set must be registered before activation.
+        IncompleteSlhAuthoritySet,
+        /// Authority keys or economic accounts must be unique.
+        DuplicateSlhAuthority,
+        /// An SLH activation is already pending or has taken effect.
+        SlhConsensusAlreadyActivated,
+        /// An activation slot must be strictly in the future.
+        SlhAuraSlotNotInFuture,
+        /// The GRANDPA signal must be strictly in the future.
+        SlhGrandpaSignalNotInFuture,
+        /// A signaled or enacted consensus change cannot be cancelled or bypassed.
+        SlhConsensusChangeAlreadySignaled,
+        /// Legacy authority mutation is forbidden while an SLH change is pending or active.
+        SlhConsensusAuthorityChangeForbidden,
+        /// GRANDPA set ID overflow.
+        SlhGrandpaSetIdOverflow,
     }
     /// Enum for specifying the type of precompile operation.
     #[derive(
@@ -387,6 +609,7 @@ pub mod pallet {
             new_authorities: BoundedVec<<T as Config>::AuthorityId, T::MaxAuthorities>,
         ) -> DispatchResult {
             ensure_root(origin)?;
+            Self::ensure_legacy_authority_change_allowed()?;
 
             T::Aura::change_authorities(new_authorities.clone());
 
@@ -1746,6 +1969,7 @@ pub mod pallet {
             forced: Option<BlockNumberFor<T>>,
         ) -> DispatchResult {
             ensure_root(origin)?;
+            Self::ensure_legacy_authority_change_allowed()?;
             ensure!(
                 in_blocks.is_zero(),
                 Error::<T>::GrandpaChangeDelayMustBeZero
@@ -3271,6 +3495,181 @@ pub mod pallet {
             log::debug!("SubnetEmissionWeightsRateLimitSet( rate_limit: {rate_limit:?} )");
             Ok(())
         }
+
+        /// Stage a complete ML-DSA authority pair and its economic account after real PoP checks.
+        #[pallet::call_index(132)]
+        #[pallet::weight(<T as Config>::WeightInfo::register_slh_authority())]
+        #[frame_support::transactional]
+        pub fn register_slh_authority(
+            origin: OriginFor<T>,
+            account: T::AccountId,
+            aura: <T as pallet::Config>::AuthorityId,
+            aura_pop: BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+            grandpa: sp_consensus_grandpa::AuthorityId,
+            grandpa_pop: BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            // PQ rotations use this same staged flow; legacy ad-hoc changes remain forbidden.
+            ensure!(
+                aura.scheme()
+                    .is_some_and(|scheme| scheme
+                        != subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s)
+                    && grandpa.scheme() == aura.scheme(),
+                Error::<T>::InvalidSlhProofOfPossession
+            );
+            ensure!(
+                Self::verify_slh_pop(&aura.to_raw_vec(), &aura_pop)
+                    && Self::verify_slh_pop(&grandpa.to_raw_vec(), &grandpa_pop),
+                Error::<T>::InvalidSlhProofOfPossession
+            );
+
+            SlhAuthorityRegistrations::<T>::try_mutate(|registrations| {
+                if let Some(existing) = registrations.iter_mut().find(|entry| entry.aura == aura) {
+                    ensure!(
+                        existing.grandpa == grandpa,
+                        Error::<T>::DuplicateSlhAuthority
+                    );
+                } else {
+                    ensure!(
+                        !registrations.iter().any(|entry| entry.grandpa == grandpa),
+                        Error::<T>::DuplicateSlhAuthority
+                    );
+                    registrations
+                        .try_push(SlhAuthorityRegistration {
+                            aura: aura.clone(),
+                            grandpa: grandpa.clone(),
+                        })
+                        .map_err(|_| Error::<T>::DuplicateSlhAuthority)?;
+                }
+                ensure!(
+                    !registrations.iter().any(|entry| {
+                        entry.aura != aura
+                            && AuthorityAccount::<T>::get(&entry.aura).as_ref() == Some(&account)
+                    }),
+                    Error::<T>::DuplicateSlhAuthority
+                );
+                AuthorityAccount::<T>::insert(&aura, &account);
+                Ok::<(), Error<T>>(())
+            })?;
+
+            Self::deposit_event(Event::SlhAuthorityRegistered {
+                account,
+                aura,
+                grandpa,
+            });
+            Ok(())
+        }
+
+        /// Install the complete registered ML-DSA set and coordinate Aura/GRANDPA activation.
+        #[pallet::call_index(133)]
+        #[pallet::weight(<T as Config>::WeightInfo::activate_slh_consensus(SlhAuthorityRegistrations::<T>::get().len() as u32))]
+        #[frame_support::transactional]
+        pub fn activate_slh_consensus(
+            origin: OriginFor<T>,
+            aura_from_slot: Slot,
+            grandpa_change_delay: BlockNumberFor<T>,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                PqGrandpaSignalAt::<T>::get().is_none_or(|signal_at| {
+                    frame_system::Pallet::<T>::block_number() > signal_at
+                }),
+                Error::<T>::SlhConsensusChangeAlreadySignaled
+            );
+            ensure!(
+                !grandpa_change_delay.is_zero(),
+                Error::<T>::SlhGrandpaSignalNotInFuture
+            );
+            ensure!(
+                aura_from_slot > T::Aura::current_slot(),
+                Error::<T>::SlhAuraSlotNotInFuture
+            );
+            let next_set_id = T::Grandpa::current_set_id()
+                .checked_add(1)
+                .ok_or(Error::<T>::SlhGrandpaSetIdOverflow)?;
+            let current = T::Aura::authorities();
+            let registrations = SlhAuthorityRegistrations::<T>::get();
+            ensure!(
+                !current.is_empty()
+                    && current.len() == registrations.len()
+                    && registrations.iter().all(|entry| {
+                        AuthorityAccount::<T>::contains_key(&entry.aura)
+                            && !current
+                                .iter()
+                                .any(|legacy| legacy.to_raw_vec() == entry.aura.to_raw_vec())
+                    }),
+                Error::<T>::IncompleteSlhAuthoritySet
+            );
+            let next: BoundedVec<<T as pallet::Config>::AuthorityId, T::MaxAuthorities> =
+                registrations
+                    .iter()
+                    .map(|entry| entry.aura.clone())
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .map_err(|_| Error::<T>::IncompleteSlhAuthoritySet)?;
+
+            // Install the pending change now, while Grandpa's on_finalize can still emit its
+            // digest in this block. Cancellation is possible only before that digest exists.
+            let grandpa: AuthorityList = registrations
+                .iter()
+                .map(|entry| (entry.grandpa.clone(), 1))
+                .collect();
+            T::Grandpa::schedule_change(grandpa, grandpa_change_delay, None)?;
+            T::Aura::change_authorities(next);
+            let previous_activation = (PqAuraFromSlot::<T>::get(), PqGrandpaFromSetId::<T>::get());
+            PqPreviousActivation::<T>::put(previous_activation);
+            PqPreviousAuraAuthorities::<T>::put(current);
+            if PqAuraFromSlot::<T>::get().is_none() {
+                PqAuraFromSlot::<T>::put(aura_from_slot);
+            }
+            if PqGrandpaFromSetId::<T>::get().is_none() {
+                PqGrandpaFromSetId::<T>::put(next_set_id);
+            }
+            PqGrandpaSignalAt::<T>::put(frame_system::Pallet::<T>::block_number());
+            // The registered set has been consumed. A subsequent rotation must stage a
+            // complete new set rather than accidentally inheriting these registrations.
+            SlhAuthorityRegistrations::<T>::kill();
+            Self::deposit_event(Event::SlhConsensusActivated {
+                aura_from_slot,
+                grandpa_from_set_id: next_set_id,
+                grandpa_change_delay,
+            });
+            Ok(())
+        }
+
+        /// Cancel pending activation before Grandpa's on_finalize emits its digest.
+        #[pallet::call_index(134)]
+        #[pallet::weight(<T as Config>::WeightInfo::cancel_slh_consensus_activation())]
+        #[frame_support::transactional]
+        pub fn cancel_slh_consensus_activation(origin: OriginFor<T>) -> DispatchResult {
+            ensure_root(origin)?;
+            let Some(signal_at) = PqGrandpaSignalAt::<T>::get() else {
+                ensure!(
+                    PqGrandpaFromSetId::<T>::get().is_none(),
+                    Error::<T>::SlhConsensusChangeAlreadySignaled
+                );
+                return Ok(());
+            };
+            ensure!(
+                frame_system::Pallet::<T>::block_number() == signal_at,
+                Error::<T>::SlhConsensusChangeAlreadySignaled
+            );
+            T::Grandpa::cancel_change(
+                T::Grandpa::current_set_id()
+                    .checked_sub(1)
+                    .ok_or(Error::<T>::SlhGrandpaSetIdOverflow)?,
+            )?;
+            if let Some(previous) = PqPreviousAuraAuthorities::<T>::take() {
+                T::Aura::change_authorities(previous);
+            }
+            if let Some((aura, grandpa)) = PqPreviousActivation::<T>::take() {
+                PqAuraFromSlot::<T>::set(aura);
+                PqGrandpaFromSetId::<T>::set(grandpa);
+            }
+            PqGrandpaSignalAt::<T>::kill();
+            Self::deposit_event(Event::SlhConsensusActivationCancelled);
+            Ok(())
+        }
     }
 
     impl<T: Config> Pallet<T> {
@@ -3325,41 +3724,55 @@ pub mod pallet {
     }
 }
 
-impl<T: Config> sp_runtime::BoundToRuntimeAppPublic for Pallet<T> {
-    type Public = <T as Config>::AuthorityId;
-}
-
+// PQ signing is explicit in the node keystore; there is no fixed-size application pair.
 // Interfaces to interact with other pallets
 use sp_runtime::BoundedVec;
 
 pub trait AuraInterface<AuthorityId, MaxAuthorities> {
     fn change_authorities(new: BoundedVec<AuthorityId, MaxAuthorities>);
+    fn authorities() -> BoundedVec<AuthorityId, MaxAuthorities>;
+    fn current_slot() -> Slot;
 }
 
 impl<A, M> AuraInterface<A, M> for () {
     fn change_authorities(_: BoundedVec<A, M>) {}
+    fn authorities() -> BoundedVec<A, M> {
+        BoundedVec::new()
+    }
+    fn current_slot() -> Slot {
+        Slot::from(0)
+    }
 }
 
 pub trait GrandpaInterface<Runtime>
 where
     Runtime: frame_system::Config,
 {
+    fn current_set_id() -> SetId;
     fn schedule_change(
         next_authorities: AuthorityList,
         in_blocks: BlockNumberFor<Runtime>,
         forced: Option<BlockNumberFor<Runtime>>,
     ) -> DispatchResult;
+    /// Remove an unannounced pending change and restore its previous set ID.
+    fn cancel_change(previous_set_id: SetId) -> DispatchResult;
 }
 
 impl<R> GrandpaInterface<R> for ()
 where
     R: frame_system::Config,
 {
+    fn current_set_id() -> SetId {
+        0
+    }
     fn schedule_change(
         _next_authorities: AuthorityList,
         _in_blocks: BlockNumberFor<R>,
         _forced: Option<BlockNumberFor<R>>,
     ) -> DispatchResult {
+        Ok(())
+    }
+    fn cancel_change(_previous_set_id: SetId) -> DispatchResult {
         Ok(())
     }
 }
