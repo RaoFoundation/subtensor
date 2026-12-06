@@ -500,6 +500,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (34, 13): ErrorInfo('PqKeys', 'RollingSignatureNotPrepared', 'A rolling signature must be validated before its state transition.'),
     (34, 14): ErrorInfo('PqKeys', 'RevealAlreadyBound', 'A commitment can be revealed only while it remains unbound.'),
     (34, 15): ErrorInfo('PqKeys', 'BindingNotAllowed', "The account does not meet the runtime's binding policy."),
-    (34, 16): ErrorInfo('PqKeys', 'PqKeyAlreadyBound', 'The ML-DSA public key is already bound to another account.'),
-    (34, 17): ErrorInfo('PqKeys', 'AccountStateRequired', 'A proof migration requires existing on-chain account state.'),
+    (34, 16): ErrorInfo('PqKeys', 'AccountStateRequired', 'A proof migration requires existing on-chain account state.'),
 }

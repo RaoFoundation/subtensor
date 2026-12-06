@@ -340,7 +340,6 @@
     "PartialFillsNotEnabled",
     "PauseFailed",
     "PaymentOverflow",
-    "PqKeyAlreadyBound",
     "PreLogExists",
     "PriceConditionNotMet",
     "PriceLimitExceeded",

@@ -556,7 +556,6 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "RollingSignatureNotPrepared": _C.NOT_AUTHORIZED,
     "RevealAlreadyBound": _C.ALREADY_EXISTS,
     "BindingNotAllowed": _C.POLICY_VIOLATION,
-    "PqKeyAlreadyBound": _C.ALREADY_EXISTS,
     "AccountStateRequired": _C.POLICY_VIOLATION,
 }
 

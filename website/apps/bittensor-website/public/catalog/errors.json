@@ -5453,15 +5453,6 @@
         "EVM"
       ]
     },
-    "PqKeyAlreadyBound": {
-      "code": "already_exists",
-      "description": "This ML-DSA public key is already bound to another account.",
-      "docs_url": "/docs/errors/chain/PqKeyAlreadyBound",
-      "markdown_url": "/llms.mdx/docs/errors/chain/PqKeyAlreadyBound/content.md",
-      "pallets": [
-        "PqKeys"
-      ]
-    },
     "PreLogExists": {
       "code": "invalid_argument",
       "description": "An `ethereum.transact` extrinsic was submitted in a block that already carries a pre-log digest, meaning an Ethereum transaction is being injected by other means. Check the block's digest for a pre-runtime Ethereum log; transact is not allowed alongside it.",
