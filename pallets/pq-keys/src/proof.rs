@@ -202,6 +202,11 @@ impl EvmMigrationProofJournal {
 /// The verifier must check the exact [`MigrationProofJournal`] statement above. Implementations
 /// must not infer the address from the PQ public key or accept an uncommitted public input.
 pub trait MigrationProofVerifier {
+    /// Proof wire format accepted by the inexpensive inclusion checks. This includes
+    /// every field required by receipt integrity verification and no proof work.
+    fn valid_proof_shape(proof: &[u8]) -> bool {
+        !proof.is_empty() && proof.len() <= 256 * 1024 && proof.first() == Some(&1)
+    }
     fn verify(journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool;
 
     fn verify_statement(statement: MigrationProofStatement, journal: &[u8], proof: &[u8]) -> bool {
@@ -236,6 +241,10 @@ pub use crate::risc0::{
 
 #[cfg(feature = "risc0-verifier")]
 impl MigrationProofVerifier for Risc0Verifier {
+    fn valid_proof_shape(proof: &[u8]) -> bool {
+        crate::risc0::valid_proof_shape(proof)
+    }
+
     fn verify(journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
         crate::risc0::verify_image(journal, proof, RISC0_MIGRATION_IMAGE_ID)
             || crate::risc0::verify_image(journal, proof, RISC0_LEGACY_MIGRATION_IMAGE_ID)
@@ -264,6 +273,10 @@ impl MigrationProofVerifier for Risc0Verifier {
 pub struct MockVerifier;
 #[cfg(any(test, feature = "runtime-benchmarks"))]
 impl MigrationProofVerifier for MockVerifier {
+    fn valid_proof_shape(_: &[u8]) -> bool {
+        true
+    }
+
     fn verify(_: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
         proof == b"valid mock migration proof"
     }

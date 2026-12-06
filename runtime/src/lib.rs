@@ -283,7 +283,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_version: 498,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
-    transaction_version: 2,
+    transaction_version: 3,
     system_version: 1,
 };
 
@@ -1208,6 +1208,8 @@ use sp_runtime::BoundedVec;
 
 pub struct AuraPalletIntrf;
 impl pallet_pq_keys::Config for Runtime {
+    type BindGuard = hashed_auth::PqBindingGuard;
+    type MigrationAccountState = hashed_auth::PqMigrationAccountState;
     type EvmAddressMapping = evm_origin::HashedAddressMapping;
     fn h160_binding_account(address: sp_core::H160) -> Option<AccountId> {
         if evm_origin::hashed_owner(&address).is_some() {
@@ -1616,9 +1618,34 @@ impl frame_support::traits::Contains<AccountId> for LimitOrderSignerFilter {
         // The current order envelope only supports classical signatures. Never let
         // that separate authorization path bypass a registered Hashed's policy.
         !HashedAccounts::is_protected(signer)
+            && PqKeys::is_ec_allowed(signer)
             && !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
             && !pallet_subtensor::ColdkeySwapDisputes::<Runtime>::contains_key(signer)
     }
+}
+
+impl pallet_limit_orders::OwnerAuthPolicy<AccountId> for LimitOrderSignerFilter {
+    fn allows(owner: &AccountId) -> bool {
+        <Self as frame_support::traits::Contains<AccountId>>::contains(owner)
+    }
+}
+
+// PROTECTED_REGRESSION: bound order owners cannot use classical owner authorization; changes require explicit human approval.
+#[test]
+fn pq_bound_order_owners_require_pq_authorization() {
+    use frame_support::traits::Contains;
+    sp_io::TestExternalities::default().execute_with(|| {
+        let signer = AccountId::new([72; 32]);
+        assert!(LimitOrderSignerFilter::contains(&signer));
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(
+            &signer,
+            pallet_pq_keys::KeyCommitment {
+                alg: pallet_pq_keys::KeyAlg::P384Rolling,
+                hash: Hash::repeat_byte(1),
+            },
+        );
+        assert!(!LimitOrderSignerFilter::contains(&signer));
+    });
 }
 
 #[test]
@@ -1652,6 +1679,7 @@ impl pallet_limit_orders::Config for Runtime {
     type SwapInterface = SubtensorModule;
     type OrderSignerFilter = LimitOrderSignerFilter;
     type AuthenticatedOrderSignerFilter = AuthenticatedLimitOrderSignerFilter;
+    type OwnerAuthPolicy = LimitOrderSignerFilter;
     #[cfg(feature = "runtime-benchmarks")]
     type TimeProvider = LimitOrdersUnixTime;
     #[cfg(not(feature = "runtime-benchmarks"))]

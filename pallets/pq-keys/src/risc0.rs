@@ -1,7 +1,9 @@
 //! Dependency-minimal RISC Zero receipt verification shared by the pallet and
 //! the no_std Wasm benchmark. Keep this module independent of FRAME.
 use borsh::BorshDeserialize;
-use risc0_zkvm::{InnerReceipt, MaybePruned, Receipt, ReceiptClaim, sha::Digestible};
+use risc0_zkvm::{
+    Journal, MaybePruned, ReceiptClaim, ReceiptMetadata, SuccinctReceipt, sha::Digestible,
+};
 
 /// SHA-256 image ID of the RISC Zero 3.1.0 mini-secret guest in
 /// `tools/pq-migration-prover`; upgrade only with a reviewed guest change.
@@ -37,24 +39,56 @@ pub const RISC0_EVM_SEED_IMAGE_ID: [u8; 32] = [
 /// Bounded calldata must include the 223,371-byte Borsh receipt of the benchmark guest.
 pub const MAX_RISC0_RECEIPT_LEN: usize = 256 * 1024;
 
-pub fn verify_image(journal: &[u8], proof: &[u8], image_id: [u8; 32]) -> bool {
-    if proof.is_empty() || proof.len() > MAX_RISC0_RECEIPT_LEN {
-        return false;
+/// Decode and compare every inexpensive receipt field before integrity verification.
+fn decode_receipt(
+    journal: &[u8],
+    proof: &[u8],
+    image_id: [u8; 32],
+) -> Option<SuccinctReceipt<ReceiptClaim>> {
+    if proof.is_empty() || proof.len() > MAX_RISC0_RECEIPT_LEN || proof[0] != 1 {
+        return None;
     }
-    let Ok(receipt) = Receipt::try_from_slice(proof) else {
-        return false;
-    };
-    if receipt.journal.bytes.as_slice() != journal {
-        return false;
-    }
-    let InnerReceipt::Succinct(inner) = receipt.inner else {
-        return false;
+    let mut input = &proof[1..];
+    let (Ok(inner), Ok(encoded_journal), Ok(metadata)) = (
+        SuccinctReceipt::<ReceiptClaim>::deserialize(&mut input),
+        Journal::deserialize(&mut input),
+        ReceiptMetadata::deserialize(&mut input),
+    ) else {
+        return None;
     };
     let expected = ReceiptClaim::ok(
         risc0_zkp::core::digest::Digest::from(image_id),
         MaybePruned::Pruned(journal.digest()),
     );
-    inner.verify_integrity().is_ok() && inner.claim.digest() == expected.digest()
+    if !input.is_empty()
+        || (!journal.is_empty() && encoded_journal.bytes.as_slice() != journal)
+        || metadata.verifier_parameters != inner.verifier_parameters
+        || inner.hashfn != "poseidon2"
+        || inner.control_inclusion_proof.digests.len() != 8
+        || inner.claim.digest() != expected.digest()
+    {
+        return None;
+    }
+    Some(inner)
+}
+
+/// Checks whether the encoded receipt is a candidate for the current guest family.
+/// Legacy image IDs are checked by full verification after these inexpensive checks.
+pub(crate) fn valid_proof_shape(proof: &[u8]) -> bool {
+    [
+        RISC0_MIGRATION_IMAGE_ID,
+        RISC0_LEGACY_MIGRATION_IMAGE_ID,
+        RISC0_LEDGER_SEED_IMAGE_ID,
+        RISC0_LEGACY_LEDGER_SEED_IMAGE_ID,
+        RISC0_EVM_SEED_IMAGE_ID,
+        RISC0_LEGACY_EVM_SEED_IMAGE_ID,
+    ]
+    .iter()
+    .any(|image_id| decode_receipt(&[], proof, *image_id).is_some())
+}
+
+pub fn verify_image(journal: &[u8], proof: &[u8], image_id: [u8; 32]) -> bool {
+    decode_receipt(journal, proof, image_id).is_some_and(|inner| inner.verify_integrity().is_ok())
 }
 
 /// Statement bytes are the protocol journal bytes, not SCALE enum discriminants.

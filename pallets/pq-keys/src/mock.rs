@@ -86,6 +86,8 @@ impl pallet_pq_keys::Config for Test {
     type EvmAddressMapping = pallet_evm::HashedAddressMapping<sp_runtime::traits::BlakeTwo256>;
     // Ordinary unit tests use this verifier under every feature combination.
     // Real-receipt benchmark tests use a production-verifier mock instead.
+    type BindGuard = ();
+    type MigrationAccountState = ();
     type MigrationProofVerifier = pallet_pq_keys::MockVerifier;
     type FreezeOrigin = frame_system::EnsureRoot<AccountId32>;
     type MaxPqPublicKeyLen = MaxPublicKeyLen;

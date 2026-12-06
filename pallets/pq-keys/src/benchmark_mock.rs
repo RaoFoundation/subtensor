@@ -83,6 +83,8 @@ impl pallet_evm::Config for Test {
 
 impl pallet_pq_keys::Config for Test {
     type EvmAddressMapping = pallet_evm::HashedAddressMapping<sp_runtime::traits::BlakeTwo256>;
+    type BindGuard = ();
+    type MigrationAccountState = ();
     type MigrationProofVerifier = pallet_pq_keys::Risc0Verifier;
     type FreezeOrigin = frame_system::EnsureRoot<AccountId32>;
     type MaxPqPublicKeyLen = MaxPublicKeyLen;

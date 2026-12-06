@@ -18,6 +18,10 @@ mod h160_tests;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
+mod receipt_tests;
+#[cfg(test)]
 mod rolling_tests;
 #[cfg(test)]
 mod seed_tests;
@@ -112,6 +116,34 @@ impl KeyAlg {
     }
 }
 
+/// Account policy applied before installing a new key binding.
+pub trait BindGuard {
+    fn ensure_can_bind(
+        account: &sp_runtime::AccountId32,
+    ) -> frame_support::dispatch::DispatchResult;
+    /// Additional checks for authorization through an existing classical key.
+    fn ensure_ec_bind(
+        account: &sp_runtime::AccountId32,
+    ) -> frame_support::dispatch::DispatchResult {
+        Self::ensure_can_bind(account)
+    }
+}
+impl BindGuard for () {
+    fn ensure_can_bind(_: &sp_runtime::AccountId32) -> frame_support::dispatch::DispatchResult {
+        Ok(())
+    }
+}
+
+/// Proof migrations are limited to accounts with an existing on-chain role.
+pub trait MigrationAccountState {
+    fn has_state(account: &sp_runtime::AccountId32) -> bool;
+}
+impl MigrationAccountState for () {
+    fn has_state(_: &sp_runtime::AccountId32) -> bool {
+        true
+    }
+}
+
 /// Shared value type for native-account and H160 bindings.
 pub type PqPublicKey<T> = BoundPqKey<<T as pallet::Config>::MaxPqPublicKeyLen>;
 
@@ -145,6 +177,10 @@ pub mod pallet {
         fn h160_binding_account(address: sp_core::H160) -> Option<Self::AccountId> {
             Some(Self::EvmAddressMapping::into_account_id(address))
         }
+        /// Runtime policy for permanent account bindings.
+        type BindGuard: BindGuard;
+        /// Existing account state required by proof-based migrations.
+        type MigrationAccountState: MigrationAccountState;
         /// A verifier must prove ownership of the account's mini secret, never a static byte string.
         type MigrationProofVerifier: MigrationProofVerifier;
         type FreezeOrigin: EnsureOrigin<Self::RuntimeOrigin>;
@@ -200,6 +236,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type MigrationsThisBlock<T: Config> = StorageValue<_, u32, ValueQuery>;
 
+    /// Block number paired with the migration count.
+    #[pallet::storage]
+    pub type MigrationsBlockNumber<T: Config> = StorageValue<_, BlockNumberFor<T>, ValueQuery>;
+
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn on_initialize(_: BlockNumberFor<T>) -> Weight {
@@ -211,37 +251,65 @@ pub mod pallet {
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
+        /// An immutable PQ key was bound to a native account.
         PqKeyBound {
+            /// The account whose authorization policy changed.
             account: T::AccountId,
+            /// The installed key algorithm.
             scheme: PqScheme,
         },
+        /// An Ethereum address and its mapped native account received a PQ binding.
         PqH160Bound {
+            /// The bound Ethereum address.
             address: sp_core::H160,
+            /// The mapped native account.
             account: T::AccountId,
+            /// The installed key algorithm.
             scheme: PqScheme,
         },
+        /// The classical-authorization freeze setting changed.
         EcFreezeChanged {
+            /// Whether classical account authentication is now frozen.
             frozen: bool,
         },
     }
 
     #[pallet::error]
     pub enum Error<T> {
+        /// The account already has an immutable key or commitment binding.
         AlreadyBound,
+        /// The per-block unsigned migration capacity is exhausted.
         MigrationLimitReached,
+        /// The ownership proof does not match the expected statement or receipt format.
         InvalidMigrationProof,
+        /// The public key length or encoding is invalid for the selected scheme.
         InvalidPublicKey,
+        /// The PQ signature does not authorize the requested operation.
         InvalidPqSignature,
+        /// Classical-key authorization is disabled for this operation.
         EcFrozen,
+        /// The Ethereum signature is malformed or does not recover to the target address.
         InvalidEthereumSignature,
+        /// The Ethereum address has no compatible native account mapping.
         IncompatibleEvmMapping,
+        /// No immutable PQ binding exists for the Ethereum address.
         UnboundH160,
+        /// The requested key algorithm is not supported.
         UnsupportedKeyAlgorithm,
+        /// The key commitment is malformed or uses the wrong algorithm.
         InvalidKeyCommitment,
+        /// The supplied public key does not match the stored commitment.
         CommitmentMismatch,
+        /// A rolling key cannot reuse its current commitment.
         RepeatedRollingCommitment,
+        /// A rolling signature must be validated before its state transition.
         RollingSignatureNotPrepared,
+        /// A commitment can be revealed only while it remains unbound.
         RevealAlreadyBound,
+        /// The account does not meet the runtime's binding policy.
+        BindingNotAllowed,
+        /// A proof migration requires existing on-chain account state.
+        AccountStateRequired,
     }
 
     #[pallet::call]
@@ -259,10 +327,8 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
-            ensure!(
-                MigrationsThisBlock::<T>::get() < <T as Config>::MaxMigrationsPerBlock::get(),
-                Error::<T>::MigrationLimitReached
-            );
+            Self::ensure_migration_capacity()?;
+            Self::ensure_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
                 Self::legacy_valid_proof(
@@ -275,7 +341,7 @@ pub mod pallet {
                 Error::<T>::InvalidMigrationProof
             );
             Self::bind(address, scheme, pq_public)?;
-            MigrationsThisBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+            Self::note_migration();
             Ok(())
         }
 
@@ -289,6 +355,7 @@ pub mod pallet {
             pq_signature: BoundedVec<u8, ConstU32<ML_DSA_65_SIGNATURE_LEN>>,
         ) -> DispatchResult {
             let account = ensure_signed(origin)?;
+            T::BindGuard::ensure_ec_bind(&account)?;
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             let payload = (genesis, &account, b"bittensor/pq-bind").encode();
@@ -312,6 +379,7 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_migration_capacity()?;
+            Self::ensure_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
                 Self::legacy_valid_seed_proof(
@@ -341,6 +409,7 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_migration_capacity()?;
+            Self::ensure_h160_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
                 Self::legacy_valid_evm_proof(address, scheme, &pq_public, genesis.as_ref(), &proof),
@@ -362,6 +431,7 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_migration_capacity()?;
+            Self::ensure_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
                 Self::valid_commitment_proof(
@@ -386,6 +456,7 @@ pub mod pallet {
             commitment: KeyCommitment,
         ) -> DispatchResult {
             let account = ensure_signed(origin)?;
+            T::BindGuard::ensure_ec_bind(&account)?;
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
             Self::bind_commitment(account, commitment)
         }
@@ -401,6 +472,7 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_migration_capacity()?;
+            Self::ensure_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
                 Self::valid_seed_commitment_proof(
@@ -427,6 +499,7 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_migration_capacity()?;
+            Self::ensure_h160_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
                 Self::valid_evm_commitment_proof(address, commitment, genesis.as_ref(), &proof),
@@ -447,6 +520,7 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_migration_capacity()?;
+            Self::ensure_h160_account_state(&address)?;
             Self::verify_h160_commitment(address, commitment, &eth_signature)?;
             Self::do_bind_h160_commitment(address, commitment)?;
             Self::note_migration();
@@ -455,6 +529,8 @@ pub mod pallet {
 
         #[pallet::call_index(2)]
         #[pallet::weight(<T as Config>::WeightInfo::set_ec_frozen())]
+        /// Enable or disable classical-key account authentication and EC-signed binding.
+        /// Existing proof-based migrations remain available in either state.
         pub fn set_ec_frozen(origin: OriginFor<T>, frozen: bool) -> DispatchResult {
             T::FreezeOrigin::ensure_origin(origin)?;
             EcFrozen::<T>::put(frozen);
@@ -474,13 +550,11 @@ pub mod pallet {
             pq_signature: BoundedVec<u8, ConstU32<ML_DSA_65_SIGNATURE_LEN>>,
         ) -> DispatchResult {
             ensure_none(origin)?;
-            ensure!(
-                MigrationsThisBlock::<T>::get() < <T as Config>::MaxMigrationsPerBlock::get(),
-                Error::<T>::MigrationLimitReached
-            );
+            Self::ensure_migration_capacity()?;
+            Self::ensure_h160_account_state(&address)?;
             Self::verify_h160_binding(address, scheme, &pq_public, &eth_signature, &pq_signature)?;
             Self::do_bind_h160(address, scheme, pq_public)?;
-            MigrationsThisBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+            Self::note_migration();
             Ok(())
         }
 
@@ -636,6 +710,7 @@ pub mod pallet {
         }
 
         fn ensure_unbound(account: &T::AccountId) -> DispatchResult {
+            T::BindGuard::ensure_can_bind(account)?;
             ensure!(
                 !PqKeyOf::<T>::contains_key(account) && !PqCommitmentOf::<T>::contains_key(account),
                 Error::<T>::AlreadyBound
@@ -645,6 +720,11 @@ pub mod pallet {
 
         fn bind_commitment(account: T::AccountId, commitment: KeyCommitment) -> DispatchResult {
             Self::ensure_commitment_supported(commitment)?;
+            if PqCommitmentOf::<T>::get(&account) == Some(commitment)
+                && !PqKeyOf::<T>::contains_key(&account)
+            {
+                return Ok(());
+            }
             Self::ensure_unbound(&account)?;
             PqCommitmentOf::<T>::insert(&account, commitment);
             if let Some(scheme) = commitment.alg.pq_scheme() {
@@ -687,6 +767,10 @@ pub mod pallet {
             signature: &[u8; 65],
         ) -> DispatchResult {
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
+            Self::ensure_h160_account_state(&address)?;
+            T::BindGuard::ensure_ec_bind(
+                &T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?,
+            )?;
             Self::ensure_commitment_supported(commitment)?;
             ensure!(
                 !PqKeyOfH160::<T>::contains_key(address)
@@ -736,7 +820,12 @@ pub mod pallet {
             genesis: &[u8],
             proof: &[u8],
         ) -> bool {
-            if !supported_commitment(&commitment) {
+            let Ok(address32) = <[u8; 32]>::try_from(address) else {
+                return false;
+            };
+            if Self::ensure_account_state(&address32.into()).is_err()
+                || !supported_commitment(&commitment)
+            {
                 return false;
             }
             let (Ok(address), Ok(genesis)) =
@@ -809,6 +898,7 @@ pub mod pallet {
             );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
+            T::BindGuard::ensure_ec_bind(&account)?;
             Self::ensure_unbound(&account)?;
             ensure!(
                 valid_public_key(scheme, public),
@@ -1065,16 +1155,41 @@ pub mod pallet {
             .then_some(address)
         }
 
+        fn ensure_account_state(account: &T::AccountId) -> DispatchResult {
+            ensure!(
+                T::MigrationAccountState::has_state(account),
+                Error::<T>::AccountStateRequired
+            );
+            Ok(())
+        }
+
+        fn ensure_h160_account_state(address: &sp_core::H160) -> DispatchResult {
+            let account =
+                T::h160_binding_account(*address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
+            Self::ensure_account_state(&account)
+        }
+
         fn ensure_migration_capacity() -> Result<(), Error<T>> {
             ensure!(
-                MigrationsThisBlock::<T>::get() < <T as Config>::MaxMigrationsPerBlock::get(),
+                Self::migrations_this_block() < <T as Config>::MaxMigrationsPerBlock::get(),
                 Error::<T>::MigrationLimitReached
             );
             Ok(())
         }
 
+        fn migrations_this_block() -> u32 {
+            let block = MigrationsBlockNumber::<T>::get();
+            if block == frame_system::Pallet::<T>::block_number() {
+                MigrationsThisBlock::<T>::get()
+            } else {
+                0
+            }
+        }
+
         fn note_migration() {
-            MigrationsThisBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+            let count = Self::migrations_this_block().saturating_add(1);
+            MigrationsBlockNumber::<T>::put(frame_system::Pallet::<T>::block_number());
+            MigrationsThisBlock::<T>::put(count);
         }
 
         fn bind(
@@ -1086,18 +1201,91 @@ pub mod pallet {
                 valid_public_key(scheme, &public),
                 Error::<T>::InvalidPublicKey
             );
+            let requested = BoundPqKey { scheme, public };
+            if let Some(existing) = PqKeyOf::<T>::get(&account) {
+                ensure!(
+                    existing.scheme == requested.scheme
+                        && existing.public.as_slice() == requested.public.as_slice()
+                        && !PqCommitmentOf::<T>::contains_key(&account),
+                    Error::<T>::AlreadyBound
+                );
+                return Ok(());
+            }
             Self::ensure_unbound(&account)?;
-            PqKeyOf::<T>::insert(&account, BoundPqKey { scheme, public });
+            PqKeyOf::<T>::insert(&account, requested);
             Self::deposit_event(Event::PqKeyBound { account, scheme });
             Ok(())
         }
     }
 
-    #[pallet::validate_unsigned]
-    impl<T: Config> ValidateUnsigned for Pallet<T> {
-        type Call = Call<T>;
+    impl<T: Config> Pallet<T> {
+        fn cheap_migration_prechecks(call: &Call<T>) -> TransactionValidity {
+            Self::ensure_migration_capacity().map_err(|_| InvalidTransaction::ExhaustsResources)?;
+            let account = match call {
+                Call::migrate_with_proof { address, .. }
+                | Call::migrate_with_seed_proof { address, .. }
+                | Call::migrate_with_commitment { address, .. }
+                | Call::migrate_with_seed_commitment { address, .. } => {
+                    ensure!(!Self::is_bound(address), InvalidTransaction::Stale);
+                    address
+                }
+                Call::migrate_h160_with_proof { address, .. }
+                | Call::migrate_h160_with_commitment { address, .. }
+                | Call::bind_h160_with_ec_signature { address, .. }
+                | Call::bind_h160_with_commitment { address, .. } => {
+                    ensure!(
+                        !PqKeyOfH160::<T>::contains_key(address)
+                            && !PqCommitmentOfH160::<T>::contains_key(address),
+                        InvalidTransaction::Stale
+                    );
+                    &T::h160_binding_account(*address).ok_or(InvalidTransaction::BadProof)?
+                }
+                _ => return InvalidTransaction::Call.into(),
+            };
+            Self::ensure_account_state(account).map_err(|_| InvalidTransaction::BadProof)?;
+            match call {
+                Call::migrate_with_proof { proof, .. }
+                | Call::migrate_with_seed_proof { proof, .. }
+                | Call::migrate_with_commitment { proof, .. }
+                | Call::migrate_with_seed_commitment { proof, .. }
+                | Call::migrate_h160_with_proof { proof, .. }
+                | Call::migrate_h160_with_commitment { proof, .. } => ensure!(
+                    T::MigrationProofVerifier::valid_proof_shape(proof),
+                    InvalidTransaction::BadProof
+                ),
+                Call::bind_h160_with_ec_signature { .. }
+                | Call::bind_h160_with_commitment { .. } => {}
+                _ => return InvalidTransaction::Call.into(),
+            }
+            match call {
+                Call::migrate_with_proof {
+                    scheme, pq_public, ..
+                }
+                | Call::migrate_with_seed_proof {
+                    scheme, pq_public, ..
+                }
+                | Call::migrate_h160_with_proof {
+                    scheme, pq_public, ..
+                }
+                | Call::bind_h160_with_ec_signature {
+                    scheme, pq_public, ..
+                } => ensure!(
+                    valid_public_key(*scheme, pq_public),
+                    InvalidTransaction::BadProof
+                ),
+                Call::migrate_with_commitment { commitment, .. }
+                | Call::migrate_with_seed_commitment { commitment, .. }
+                | Call::migrate_h160_with_commitment { commitment, .. }
+                | Call::bind_h160_with_commitment { commitment, .. } => ensure!(
+                    supported_commitment(commitment),
+                    InvalidTransaction::BadProof
+                ),
+                _ => return InvalidTransaction::Call.into(),
+            }
+            Ok(ValidTransaction::default())
+        }
 
-        fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+        fn verify_migration_proofs(call: &Call<T>) -> TransactionValidity {
             let (provides, valid) = match call {
                 Call::migrate_with_proof {
                     address,
@@ -1105,16 +1293,6 @@ pub mod pallet {
                     pq_public,
                     proof,
                 } => {
-                    ensure!(
-                        !PqKeyOf::<T>::contains_key(address)
-                            && !PqCommitmentOf::<T>::contains_key(address),
-                        InvalidTransaction::Stale
-                    );
-                    ensure!(
-                        MigrationsThisBlock::<T>::get()
-                            < <T as Config>::MaxMigrationsPerBlock::get(),
-                        InvalidTransaction::ExhaustsResources
-                    );
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"address", address).encode(),
@@ -1134,16 +1312,6 @@ pub mod pallet {
                     pq_public,
                     proof,
                 } => {
-                    ensure!(
-                        !PqKeyOf::<T>::contains_key(address)
-                            && !PqCommitmentOf::<T>::contains_key(address),
-                        InvalidTransaction::Stale
-                    );
-                    ensure!(
-                        MigrationsThisBlock::<T>::get()
-                            < <T as Config>::MaxMigrationsPerBlock::get(),
-                        InvalidTransaction::ExhaustsResources
-                    );
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"address", address).encode(),
@@ -1163,16 +1331,6 @@ pub mod pallet {
                     pq_public,
                     proof,
                 } => {
-                    ensure!(
-                        !PqKeyOfH160::<T>::contains_key(address)
-                            && !PqCommitmentOfH160::<T>::contains_key(address),
-                        InvalidTransaction::Stale
-                    );
-                    ensure!(
-                        MigrationsThisBlock::<T>::get()
-                            < <T as Config>::MaxMigrationsPerBlock::get(),
-                        InvalidTransaction::ExhaustsResources
-                    );
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"h160".encode(), address).encode(),
@@ -1191,30 +1349,22 @@ pub mod pallet {
                     pq_public,
                     eth_signature,
                     pq_signature,
-                } => {
-                    ensure!(
-                        MigrationsThisBlock::<T>::get()
-                            < <T as Config>::MaxMigrationsPerBlock::get(),
-                        InvalidTransaction::ExhaustsResources
-                    );
-                    let valid = Self::verify_h160_binding(
+                } => (
+                    (b"pq-h160", address).encode(),
+                    Self::verify_h160_binding(
                         *address,
                         *scheme,
                         pq_public,
                         eth_signature,
                         pq_signature,
                     )
-                    .is_ok();
-                    ((b"pq-h160", address).encode(), valid)
-                }
+                    .is_ok(),
+                ),
                 Call::migrate_with_commitment {
                     address,
                     commitment,
                     proof,
                 } => {
-                    ensure!(!Self::is_bound(address), InvalidTransaction::Stale);
-                    Self::ensure_migration_capacity()
-                        .map_err(|_| InvalidTransaction::ExhaustsResources)?;
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"address", address).encode(),
@@ -1232,9 +1382,6 @@ pub mod pallet {
                     commitment,
                     proof,
                 } => {
-                    ensure!(!Self::is_bound(address), InvalidTransaction::Stale);
-                    Self::ensure_migration_capacity()
-                        .map_err(|_| InvalidTransaction::ExhaustsResources)?;
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"address", address).encode(),
@@ -1252,13 +1399,6 @@ pub mod pallet {
                     commitment,
                     proof,
                 } => {
-                    ensure!(
-                        !PqKeyOfH160::<T>::contains_key(address)
-                            && !PqCommitmentOfH160::<T>::contains_key(address),
-                        InvalidTransaction::Stale
-                    );
-                    Self::ensure_migration_capacity()
-                        .map_err(|_| InvalidTransaction::ExhaustsResources)?;
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"pq-h160", address).encode(),
@@ -1274,20 +1414,13 @@ pub mod pallet {
                     address,
                     commitment,
                     eth_signature,
-                } => {
-                    Self::ensure_migration_capacity()
-                        .map_err(|_| InvalidTransaction::ExhaustsResources)?;
-                    (
-                        (b"pq-h160", address).encode(),
-                        Self::verify_h160_commitment(*address, *commitment, eth_signature).is_ok(),
-                    )
-                }
+                } => (
+                    (b"pq-h160", address).encode(),
+                    Self::verify_h160_commitment(*address, *commitment, eth_signature).is_ok(),
+                ),
                 _ => return InvalidTransaction::Call.into(),
             };
             ensure!(valid, InvalidTransaction::BadProof);
-            // Each ready migration has a unique tag: a full block must not leave distinct
-            // addresses in the future queue. After the reset, previously capped clients
-            // resubmit; a non-zero cap alone cannot guarantee liveness under sustained spam.
             ValidTransaction::with_tag_prefix("PqKeyMigration")
                 .priority(T::MigrationPriority::get())
                 .longevity(T::MigrationLongevity::get())
@@ -1295,9 +1428,21 @@ pub mod pallet {
                 .propagate(true)
                 .build()
         }
+    }
+
+    #[pallet::validate_unsigned]
+    impl<T: Config> ValidateUnsigned for Pallet<T> {
+        type Call = Call<T>;
+
+        fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+            Self::cheap_migration_prechecks(call)?;
+            Self::verify_migration_proofs(call)
+        }
 
         fn pre_dispatch(call: &Self::Call) -> Result<(), TransactionValidityError> {
-            Self::validate_unsigned(TransactionSource::InBlock, call).map(|_| ())
+            // Pool validation performs the full proof check. Inclusion repeats only cheap state
+            // and shape checks; dispatch verifies the single selected proof exactly once.
+            Self::cheap_migration_prechecks(call).map(|_| ())
         }
     }
 }

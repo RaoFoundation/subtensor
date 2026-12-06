@@ -376,6 +376,61 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
     }
 }
 
+pub struct PqBindingGuard;
+impl pallet_pq_keys::BindGuard for PqBindingGuard {
+    fn ensure_can_bind(account: &AccountId) -> DispatchResult {
+        ensure!(
+            crate::HashedAccounts::authentication_kind(account)
+                == pallet_hashed_accounts::AuthenticationKind::Ordinary,
+            pallet_pq_keys::Error::<Runtime>::BindingNotAllowed
+        );
+        Ok(())
+    }
+
+    fn ensure_ec_bind(account: &AccountId) -> DispatchResult {
+        Self::ensure_can_bind(account)?;
+        prepare_pq_authority(account)
+    }
+}
+
+pub struct PqMigrationAccountState;
+impl pallet_pq_keys::MigrationAccountState for PqMigrationAccountState {
+    fn has_state(account: &AccountId) -> bool {
+        frame_system::Pallet::<Runtime>::providers(account) > 0
+            || !pallet_subtensor::StakingHotkeys::<Runtime>::get(account).is_empty()
+            || !pallet_subtensor::OwnedHotkeys::<Runtime>::get(account).is_empty()
+    }
+}
+
+#[cfg(test)]
+mod pq_migration_policy_tests {
+    use super::*;
+    use pallet_pq_keys::{BindGuard, MigrationAccountState};
+
+    // PROTECTED_REGRESSION: account-state and classical binding policies stay distinct; changes require explicit human approval.
+    #[test]
+    fn proof_migrations_require_state_but_not_classical_account_preparation() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            let account = AccountId::new([37; 32]);
+            assert!(!PqMigrationAccountState::has_state(&account));
+            assert_ok!(PqBindingGuard::ensure_can_bind(&account));
+
+            pallet_subtensor::StakingHotkeys::<Runtime>::insert(&account, vec![[38; 32]]);
+            assert!(PqMigrationAccountState::has_state(&account));
+            pallet_subtensor::StakingHotkeys::<Runtime>::remove(&account);
+            pallet_subtensor::OwnedHotkeys::<Runtime>::insert(&account, vec![[38; 32]]);
+            assert!(PqMigrationAccountState::has_state(&account));
+            pallet_subtensor::OwnedHotkeys::<Runtime>::remove(&account);
+            pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(
+                &account,
+                (0_u64, sp_core::H256::repeat_byte(39)),
+            );
+            assert!(PqBindingGuard::ensure_ec_bind(&account).is_err());
+            assert_ok!(PqBindingGuard::ensure_can_bind(&account));
+        });
+    }
+}
+
 pub struct OnHashedRegistered;
 
 /// Reject, rather than silently erase, alternate control routes when installing
@@ -1033,6 +1088,9 @@ fn sponsored_registration_consent_traverses_safe_wrappers_without_changing_its_c
 pub(crate) fn compatible_authority(account: &AccountId, authority: &AccountId) -> bool {
     use pallet_hashed_accounts::{AuthenticationKind, SecurityFloor};
     let floor = match crate::HashedAccounts::authentication_kind(account) {
+        AuthenticationKind::Ordinary if crate::PqKeys::is_bound(account) => {
+            SecurityFloor::PqRequired
+        }
         AuthenticationKind::Ordinary => SecurityFloor::Unrestricted,
         AuthenticationKind::HashedV1 => SecurityFloor::Committed,
         AuthenticationKind::MlDsa | AuthenticationKind::DerivedPq => SecurityFloor::PqRequired,

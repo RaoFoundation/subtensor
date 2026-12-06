@@ -197,7 +197,7 @@ fn binding_and_freeze_reject_classical_origins() {
             InvalidTransaction::Call
         );
         assert_ok!(extension_validate(None));
-        assert_ok!(with_pq_authorization(true, || {
+        assert_ok!(with_pq_authorization(PqAuthorization::PqKeys, || {
             extension_validate(Some(account(2)))
         }));
     });
@@ -483,10 +483,9 @@ fn risc0_preserves_the_legacy_raw_public_key_receipt() {
 
 #[cfg(all(feature = "risc0-verifier", feature = "std"))]
 #[test]
+#[ignore = "requires an explicitly generated fresh receipt and journal"]
 fn risc0_verifies_fresh_core_receipt_and_rejects_wrong_genesis() {
-    let Ok(receipt_path) = std::env::var("PQ_RECEIPT_PATH") else {
-        return;
-    };
+    let receipt_path = std::env::var("PQ_RECEIPT_PATH").expect("fresh receipt path");
     let journal_path = std::env::var("PQ_JOURNAL_PATH").expect("fresh journal path");
     let receipt = std::fs::read(receipt_path).expect("fresh host receipt");
     eprintln!("fresh_receipt_bytes={}", receipt.len());

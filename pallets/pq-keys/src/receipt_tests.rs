@@ -1,0 +1,48 @@
+#![cfg(feature = "risc0-verifier")]
+
+use crate::risc0::*;
+
+// PROTECTED_REGRESSION: migration receipts use the exact succinct encoding and canonical claim; changes require explicit human approval.
+#[test]
+fn receipt_rejects_non_succinct_variants_and_trailing_bytes() {
+    let journal = include_bytes!("fixtures/r0-mini-secret-commitment-journal.bin");
+    let receipt = include_bytes!("fixtures/r0-mini-secret-commitment-succinct.borsh");
+    assert!(verify_image(journal, receipt, RISC0_MIGRATION_IMAGE_ID));
+    assert!(valid_proof_shape(receipt));
+    for tag in [0, 2, 3, u8::MAX] {
+        let mut invalid = receipt.to_vec();
+        invalid[0] = tag;
+        assert!(!verify_image(journal, &invalid, RISC0_MIGRATION_IMAGE_ID));
+        assert!(!valid_proof_shape(&invalid));
+    }
+    let mut trailing = receipt.to_vec();
+    trailing.push(0);
+    assert!(!verify_image(journal, &trailing, RISC0_MIGRATION_IMAGE_ID));
+    assert!(!valid_proof_shape(&trailing));
+}
+
+#[test]
+fn receipt_shape_and_metadata_are_checked() {
+    let journal = include_bytes!("fixtures/r0-mini-secret-commitment-journal.bin");
+    let receipt = include_bytes!("fixtures/r0-mini-secret-commitment-succinct.borsh");
+    let hashfn = borsh::to_vec(&"poseidon2".to_owned()).unwrap();
+    let suite = receipt
+        .windows(hashfn.len())
+        .position(|window| window == hashfn)
+        .expect("fixture hash suite");
+    let mut bad_suite = receipt.to_vec();
+    bad_suite[suite] = b'X';
+    assert!(!verify_image(journal, &bad_suite, RISC0_MIGRATION_IMAGE_ID));
+    assert!(!valid_proof_shape(&bad_suite));
+
+    // The control-inclusion vector length follows the fixed-size digest metadata.
+    let depth_offset = suite + hashfn.len() + 32;
+    assert_eq!(
+        &receipt[depth_offset..depth_offset + 4],
+        &8u32.to_le_bytes()
+    );
+    let mut bad_depth = receipt.to_vec();
+    bad_depth[depth_offset..depth_offset + 4].copy_from_slice(&7u32.to_le_bytes());
+    assert!(!verify_image(journal, &bad_depth, RISC0_MIGRATION_IMAGE_ID));
+    assert!(!valid_proof_shape(&bad_depth));
+}
