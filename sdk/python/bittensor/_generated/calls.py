@@ -2055,4 +2055,5 @@ class PqKeys:
 
     @staticmethod
     def set_ec_frozen(frozen: 'bool') -> Call:
+        'Enable or disable classical-key account authentication and EC-signed binding. Existing proof-based migrations remain available in either state.'
         return Call('PqKeys', 'set_ec_frozen', {'frozen': frozen})

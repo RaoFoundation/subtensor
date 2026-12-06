@@ -521,9 +521,9 @@
         "pallet": "LimitOrders",
         "call": "authorize_order",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 773,
-        "end_line": 797,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L770-L797",
+        "line": 787,
+        "end_line": 811,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L784-L811",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -660,9 +660,9 @@
         "pallet": "LimitOrders",
         "call": "cancel_order",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 690,
-        "end_line": 714,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L688-L714",
+        "line": 704,
+        "end_line": 728,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L702-L728",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -1519,9 +1519,9 @@
         "pallet": "LimitOrders",
         "call": "execute_batched_orders",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 668,
-        "end_line": 681,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L666-L681",
+        "line": 682,
+        "end_line": 695,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L680-L695",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -1565,9 +1565,9 @@
         "pallet": "LimitOrders",
         "call": "execute_orders",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 616,
-        "end_line": 641,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L614-L641",
+        "line": 630,
+        "end_line": 655,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L628-L655",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]

@@ -550,6 +550,7 @@ class HashedAccounts:
 
 class PqKeys:
     PqKeyOf = Item('PqKeys', 'PqKeyOf', 'BoundPqKey')
+    PqAccountByPublicKey = Item('PqKeys', 'PqAccountByPublicKey', 'AccountId32')
     PqKeyOfH160 = Item('PqKeys', 'PqKeyOfH160', 'BoundPqKey')
     PqCommitmentOf = Item('PqKeys', 'PqCommitmentOf', 'KeyCommitment')
     PqCommitmentOfH160 = Item('PqKeys', 'PqCommitmentOfH160', 'KeyCommitment')
@@ -557,3 +558,4 @@ class PqKeys:
     PqCommitmentH160OfAccount = Item('PqKeys', 'PqCommitmentH160OfAccount', 'H160')
     EcFrozen = Item('PqKeys', 'EcFrozen', 'bool')
     MigrationsThisBlock = Item('PqKeys', 'MigrationsThisBlock', 'u32')
+    MigrationsBlockNumber = Item('PqKeys', 'MigrationsBlockNumber', 'u32')

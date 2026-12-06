@@ -183,6 +183,15 @@
         }
       ]
     },
+    "AccountStateRequired": {
+      "code": "policy_violation",
+      "description": "A proof migration requires existing on-chain account state.",
+      "docs_url": "/docs/errors/chain/AccountStateRequired",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AccountStateRequired/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "ActiveLockExists": {
       "code": "already_exists",
       "description": "The destination coldkey already holds a lock with nonzero locked mass on that subnet, so a new or transferred lock cannot be created there. Inspect the `Lock` storage for the (coldkey, netuid, hotkey) triple and wait for the existing lock to unlock or remove it first.",
@@ -492,8 +501,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 517,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L517",
+          "line": 531,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L531",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -802,6 +811,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L359",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "BindingNotAllowed": {
+      "code": "policy_violation",
+      "description": "The account does not meet the runtime's post-quantum binding policy.",
+      "docs_url": "/docs/errors/chain/BindingNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BindingNotAllowed/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "BlockDurationTooLong": {
@@ -1131,8 +1149,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 511,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L511",
+          "line": 525,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L525",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -2020,8 +2038,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 519,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L519",
+          "line": 533,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L533",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -2839,8 +2857,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 507,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L507",
+          "line": 521,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L521",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3054,8 +3072,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 550,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L550",
+          "line": 564,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L564",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3597,8 +3615,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 483,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L483",
+          "line": 497,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L497",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         },
         {
@@ -3846,8 +3864,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 501,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L501",
+          "line": 515,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L515",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3864,8 +3882,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 534,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L534",
+          "line": 548,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L548",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3882,8 +3900,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 530,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L530",
+          "line": 544,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L544",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3900,8 +3918,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 532,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L532",
+          "line": 546,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L546",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3918,8 +3936,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 540,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L540",
+          "line": 554,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L554",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3936,8 +3954,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 528,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L528",
+          "line": 542,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L542",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4564,8 +4582,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 526,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L526",
+          "line": 540,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L540",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5097,8 +5115,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 554,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L554",
+          "line": 568,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L568",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5115,8 +5133,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 485,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L485",
+          "line": 499,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L499",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5133,8 +5151,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 548,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L548",
+          "line": 562,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L562",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5151,8 +5169,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 487,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L487",
+          "line": 501,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L501",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5169,8 +5187,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 489,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L489",
+          "line": 503,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L503",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5187,8 +5205,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 499,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L499",
+          "line": 513,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L513",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5205,8 +5223,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 544,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L544",
+          "line": 558,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L558",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5223,8 +5241,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 546,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L546",
+          "line": 560,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L560",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5241,8 +5259,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 542,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L542",
+          "line": 556,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L556",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5357,8 +5375,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 515,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L515",
+          "line": 529,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L529",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5375,8 +5393,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 536,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L536",
+          "line": 550,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L550",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5393,8 +5411,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 538,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L538",
+          "line": 552,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L552",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5411,8 +5429,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 505,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L505",
+          "line": 519,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L519",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5433,6 +5451,15 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/PaymentOverflow/content.md",
       "pallets": [
         "EVM"
+      ]
+    },
+    "PqKeyAlreadyBound": {
+      "code": "already_exists",
+      "description": "This ML-DSA public key is already bound to another account.",
+      "docs_url": "/docs/errors/chain/PqKeyAlreadyBound",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqKeyAlreadyBound/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "PreLogExists": {
@@ -5456,8 +5483,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 491,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L491",
+          "line": 505,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L505",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5627,8 +5654,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 503,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L503",
+          "line": 517,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L517",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5645,8 +5672,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 509,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L509",
+          "line": 523,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L523",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5834,8 +5861,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 497,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L497",
+          "line": 511,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L511",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6355,8 +6382,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 495,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L495",
+          "line": 509,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L509",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6545,8 +6572,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 552,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L552",
+          "line": 566,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L566",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -7032,8 +7059,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 493,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L493",
+          "line": 507,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L507",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -7455,8 +7482,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 524,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L524",
+          "line": 538,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L538",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
