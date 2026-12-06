@@ -370,7 +370,7 @@ mod riscv {
         use flate2::read::GzDecoder;
         use tar::Archive;
 
-        let bytes = include_bytes!("../testdata/riscv-tests.tgz");
+        let bytes = include_bytes!("../../../../../risc0-circuit-rv32im/src/prove/testdata/riscv-tests.tgz");
         let gz = GzDecoder::new(&bytes[..]);
         let mut tar = Archive::new(gz);
         for entry in tar.entries().unwrap() {
