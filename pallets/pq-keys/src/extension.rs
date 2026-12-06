@@ -23,6 +23,19 @@ pub fn with_pq_authorization<R>(mut authorized: bool, f: impl FnOnce() -> R) -> 
     pq_authorization::using(&mut authorized, f)
 }
 
+/// Checked at extrinsic verification time and committed after dispatch by the runtime.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreparedPqAuthorization {
+    Roll {
+        account: sp_runtime::AccountId32,
+        next: sp_core::H256,
+    },
+    Reveal {
+        account: sp_runtime::AccountId32,
+        public: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<1952>>,
+    },
+}
+
 #[derive(Default, Encode, Decode, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]
 #[scale_info(skip_type_params(T))]
 pub struct CheckPqBinding<T: Config + Send + Sync + TypeInfo>(PhantomData<T>);
@@ -74,7 +87,9 @@ where
             if crate::EcFrozen::<T>::get() {
                 return Err(InvalidTransaction::Call.into());
             }
-            if crate::PqKeyOf::<T>::contains_key(account) {
+            if crate::PqKeyOf::<T>::contains_key(account)
+                || crate::PqCommitmentOf::<T>::contains_key(account)
+            {
                 return Err(InvalidTransaction::BadSigner.into());
             }
         }

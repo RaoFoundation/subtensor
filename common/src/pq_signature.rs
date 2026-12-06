@@ -1,5 +1,6 @@
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
+use sp_core::H256;
 use sp_runtime::{AccountId32, MultiSignature, MultiSigner, traits::Verify};
 
 /// New PQ variant index 3. Legacy variants retain MultiSignature's indices 0, 1 and 2.
@@ -18,6 +19,19 @@ pub enum SubtensorSignature {
         signer: AccountId32,
         sig: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<3309>>,
     },
+    #[codec(index = 4)]
+    P384Rolling {
+        pubkey: [u8; 49],
+        sig: [u8; 96],
+        next: H256,
+    },
+    /// First transaction for a commitment; afterwards variant 3 is sufficient.
+    #[codec(index = 5)]
+    PqMlDsa65Reveal {
+        signer: AccountId32,
+        pubkey: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<1952>>,
+        sig: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<3309>>,
+    },
 }
 
 /// Drand's offchain adapter is defined by pallet-drand so that it retains the
@@ -32,7 +46,9 @@ impl Verify for SubtensorSignature {
             Self::Ecdsa(sig) => <MultiSignature>::Ecdsa(*sig).verify(msg, signer),
             // Storage is intentionally not read by this context-free trait. The runtime's
             // CheckedExtrinsic performs PQ verification with its configured PqKeyLookup.
-            Self::PqMlDsa65 { .. } => false,
+            Self::PqMlDsa65 { .. } | Self::PqMlDsa65Reveal { .. } | Self::P384Rolling { .. } => {
+                false
+            }
         }
     }
 }

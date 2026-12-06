@@ -236,35 +236,102 @@ pub struct CheckedExtrinsic {
     inner: LegacyChecked,
     // Set only by the PQ signature-checking branch; not present in the wire format.
     pq_signed: bool,
+    pq_transition: Option<pallet_pq_keys::PreparedPqAuthorization>,
 }
 impl Checkable<ChainContext> for UncheckedExtrinsic {
     type Checked = CheckedExtrinsic;
     fn check(self, context: &ChainContext) -> Result<Self::Checked, TransactionValidityError> {
         let Self::Legacy(mut xt) = self;
         if let Preamble::Signed(address, signature, extension) = &mut xt.0.preamble {
-            if let Signature::PqMlDsa65 { signer, sig } = signature {
-                if matches!(address, Address::Id(account) if account == signer)
-                    && !xt.0.function.is_self_contained()
-                {
-                    let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
-                    if !crate::PqKeys::verify_account_signature(
+            if matches!(
+                signature,
+                Signature::PqMlDsa65 { .. } | Signature::PqMlDsa65Reveal { .. }
+            ) && matches!(address, Address::Id(account) if matches!(signature, Signature::PqMlDsa65 { signer, .. } | Signature::PqMlDsa65Reveal { signer, .. } if account == signer))
+                && !xt.0.function.is_self_contained()
+            {
+                let payload = (&xt.0.function, &extension.0, extension.0.implicit()?).encode();
+                let verified = match signature {
+                    Signature::PqMlDsa65 { signer, sig } => {
+                        crate::PqKeys::verify_account_signature(
+                            signer,
+                            pallet_pq_keys::PqScheme::MlDsa65,
+                            sig,
+                            &payload,
+                        )
+                    }
+                    Signature::PqMlDsa65Reveal {
                         signer,
-                        pallet_pq_keys::PqScheme::MlDsa65,
+                        pubkey,
+                        sig,
+                    } => crate::PqKeys::verify_reveal_signature(signer, pubkey, sig, &payload),
+                    _ => false,
+                };
+                if !verified {
+                    return Err(InvalidTransaction::BadProof.into());
+                }
+                let signer = match address {
+                    Address::Id(account) => account.clone(),
+                    _ => return Err(InvalidTransaction::BadProof.into()),
+                };
+                return Ok(CheckedExtrinsic {
+                    inner: LegacyChecked {
+                        signed: fp_self_contained::CheckedSignature::GenericDelegated(
+                            ExtrinsicFormat::Signed(signer, extension.clone()),
+                        ),
+                        function: xt.0.function,
+                    },
+                    pq_signed: true,
+                    pq_transition: match signature {
+                        Signature::PqMlDsa65Reveal { signer, pubkey, .. } => {
+                            Some(pallet_pq_keys::PreparedPqAuthorization::Reveal {
+                                account: signer.clone(),
+                                public: pubkey.clone(),
+                            })
+                        }
+                        _ => None,
+                    },
+                });
+            }
+            if let Signature::P384Rolling { pubkey, sig, next } = signature {
+                if let Address::Id(account) = address {
+                    if xt.0.function.is_self_contained()
+                        || *next
+                            == pallet_pq_keys::PqCommitmentOf::<Runtime>::get(&*account)
+                                .map(|commitment| commitment.hash)
+                                .unwrap_or_default()
+                    {
+                        return Err(InvalidTransaction::BadProof.into());
+                    }
+                    let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
+                    if !crate::PqKeys::verify_p384_signature(
+                        account,
+                        pubkey,
                         sig,
                         &payload.encode(),
+                        *next,
                     ) {
                         return Err(InvalidTransaction::BadProof.into());
                     }
                     return Ok(CheckedExtrinsic {
                         inner: LegacyChecked {
                             signed: fp_self_contained::CheckedSignature::GenericDelegated(
-                                ExtrinsicFormat::Signed(signer.clone(), extension.clone()),
+                                ExtrinsicFormat::Signed(account.clone(), extension.clone()),
                             ),
                             function: xt.0.function,
                         },
                         pq_signed: true,
+                        pq_transition: Some(pallet_pq_keys::PreparedPqAuthorization::Roll {
+                            account: account.clone(),
+                            next: *next,
+                        }),
                     });
                 }
+                return Err(InvalidTransaction::BadProof.into());
+            }
+            if matches!(
+                signature,
+                Signature::PqMlDsa65 { .. } | Signature::PqMlDsa65Reveal { .. }
+            ) {
                 return Err(InvalidTransaction::BadProof.into());
             }
             // Context is derived only from the signed address, never caller-supplied state.
@@ -365,12 +432,14 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         function: xt.0.function,
                     },
                     pq_signed: false,
+                    pq_transition: None,
                 });
             }
         }
         Ok(CheckedExtrinsic {
             inner: xt.check(context)?,
             pq_signed: false,
+            pq_transition: None,
         })
     }
     #[cfg(feature = "try-runtime")]
@@ -383,6 +452,8 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             &xt.0.preamble,
             Preamble::Signed(Address::Raw(_), _, _)
                 | Preamble::Signed(_, Signature::PqMlDsa65 { .. }, _)
+                | Preamble::Signed(_, Signature::PqMlDsa65Reveal { .. }, _)
+                | Preamble::Signed(_, Signature::P384Rolling { .. }, _)
         ) {
             return self.check(context);
         }
@@ -390,6 +461,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         Ok(CheckedExtrinsic {
             inner: xt.unchecked_into_checked_i_know_what_i_am_doing(context)?,
             pq_signed: false,
+            pq_transition: None,
         })
     }
 }
@@ -403,6 +475,23 @@ impl GetDispatchInfo for CheckedExtrinsic {
         {
             info.extension_weight = extension.weight(&self.inner.function);
             if self.pq_signed {
+                if matches!(
+                    self.pq_transition,
+                    Some(pallet_pq_keys::PreparedPqAuthorization::Roll { .. })
+                ) {
+                    info.extension_weight = info.extension_weight.saturating_add(
+                        <Runtime as pallet_pq_keys::Config>::WeightInfo::p384_signature_verify(),
+                    );
+                    return info;
+                }
+                if matches!(
+                    self.pq_transition,
+                    Some(pallet_pq_keys::PreparedPqAuthorization::Reveal { .. })
+                ) {
+                    info.extension_weight = info.extension_weight.saturating_add(
+                        <Runtime as pallet_pq_keys::Config>::WeightInfo::reveal_ml_dsa_commitment(),
+                    );
+                }
                 let len = u32::try_from(self.inner.function.encoded_size()).unwrap_or(u32::MAX);
                 info.extension_weight = info.extension_weight.saturating_add(
                     <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(len),
@@ -421,7 +510,24 @@ impl Applyable for CheckedExtrinsic {
         len: usize,
     ) -> TransactionValidity {
         pallet_pq_keys::with_pq_authorization(self.pq_signed, || {
-            self.inner.validate::<U>(source, info, len)
+            self.inner.validate::<U>(source, info, len).map(|valid| {
+                if let Some(pallet_pq_keys::PreparedPqAuthorization::Roll { account, next }) =
+                    &self.pq_transition
+                {
+                    let (_, provides) = crate::PqKeys::rolling_transaction_tags(account, *next);
+                    // A first rolling transaction must not depend on its own
+                    // predecessor. The previous transaction already provides this
+                    // account's next-commitment tag when pipelining is used.
+                    sp_runtime::transaction_validity::ValidTransaction::with_tag_prefix(
+                        "PqKeys:P384Rolling",
+                    )
+                    .combine_with(valid)
+                    .and_provides(provides)
+                    .into()
+                } else {
+                    valid
+                }
+            })
         })
     }
     fn apply<U: ValidateUnsigned<Call = RuntimeCall>>(
@@ -436,7 +542,23 @@ impl Applyable for CheckedExtrinsic {
             if !authorized && !pq_signed {
                 return self.inner.apply::<U>(info, len);
             }
-            frame_support::storage::transactional::with_transaction_opaque_err(|| {
+            // The authenticated key transition is outside the call's storage transaction.
+            // A rejected inner call must not make the same rolling signature valid again.
+            if let Some(pallet_pq_keys::PreparedPqAuthorization::Roll { account, next }) =
+                &self.pq_transition
+            {
+                crate::PqKeys::commit_p384_rotation(account, *next)
+                    .map_err(|_| InvalidTransaction::Payment)?;
+            }
+            if let Some(pallet_pq_keys::PreparedPqAuthorization::Reveal { account, public }) =
+                &self.pq_transition
+            {
+                // Reveal is an authorization transition, not part of the dispatchable's
+                // rollback boundary. It also allows the ordinary signature on retry.
+                crate::PqKeys::reveal_committed_ml_dsa(account, public.clone())
+                    .map_err(|_| InvalidTransaction::Payment)?;
+            }
+            frame_support::storage::transactional::with_transaction_opaque_err(|| -> frame_support::storage::TransactionOutcome<sp_runtime::ApplyExtrinsicResultWithInfo<PostDispatchInfoOf<RuntimeCall>>> {
                 let result = pallet_pq_keys::with_pq_authorization(pq_signed, || {
                     self.inner.apply::<U>(info, len)
                 });

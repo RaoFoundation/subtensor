@@ -111,7 +111,8 @@ pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
     );
     let backing = legacy_backing_account(address);
     ensure!(
-        !pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address),
+        !pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
+            && !pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address),
         DispatchError::Other("HashedEvmPqBound")
     );
     let state = frame_system::Account::<crate::Runtime>::get(&backing);
@@ -191,9 +192,11 @@ pub fn ensure_legacy_ethereum_allowed(address: &H160) -> Result<(), TransactionV
         return Err(InvalidTransaction::BadSigner.into());
     }
     // Custom codes are stable client-facing transaction validation errors.
-    // 220: this H160 now requires its bound ML-DSA-65 key.
+    // 220: this H160 now requires its bound or committed PQ authorization.
     // 221: all Ethereum ECDSA authorization is frozen by governance.
-    if pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address) {
+    if pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
+        || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
+    {
         return Err(InvalidTransaction::Custom(220).into());
     }
     if pallet_pq_keys::EcFrozen::<crate::Runtime>::get() {
@@ -214,6 +217,7 @@ where
 
     fn try_address_origin(address: &H160, origin: OuterOrigin) -> Result<AccountId32, OuterOrigin> {
         if address.is_zero()
+            || pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
             || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
             || (pallet_pq_keys::EcFrozen::<crate::Runtime>::get()
                 && hashed_owner(address).is_none())
