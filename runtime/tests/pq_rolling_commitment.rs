@@ -80,7 +80,8 @@ fn rolling_signed(
 ) -> UncheckedExtrinsic {
     let secret = derive_p384_scalar(seed, index).expect("P-384 scalar");
     let public = p384_public_from_scalar(&secret);
-    let next_secret = derive_p384_scalar(seed, index + 1).expect("next P-384 scalar");
+    let next_secret = derive_p384_scalar(seed, index.checked_add(1).expect("next index"))
+        .expect("next P-384 scalar");
     let next_public = p384_public_from_scalar(&next_secret);
     let next = key_commitment(KeyAlg::P384Rolling, &next_public).hash;
     let extension = extension(nonce);
@@ -297,7 +298,7 @@ fn failed_first_reveal_still_binds_the_key() {
         Executive::apply_extrinsic(retry)
             .expect("ordinary signature retries")
             .expect("ordinary ML-DSA transfer succeeds after failed reveal dispatch");
-        assert_eq!(System::account_nonce(&AccountId::new([1; 32])), 2);
+        assert_eq!(System::account_nonce(AccountId::new([1; 32])), 2);
         assert_eq!(Balances::free_balance(&destination), TRANSFER);
     });
 }
@@ -312,7 +313,8 @@ fn committed_h160_rejects_classical_authorization_before_and_after_reveal() {
         let point = bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(
             &public, false,
         );
-        let h160 = H160::from_slice(&sp_io::hashing::keccak_256(&point.as_bytes()[1..])[12..]);
+        let hash = sp_io::hashing::keccak_256(point.as_bytes().get(1..).expect("uncompressed key"));
+        let h160 = H160::from_slice(hash.get(12..).expect("H160 suffix"));
         let pq_public = ml_dsa_65_public_from_seed(&[22; 32]);
         let commitment = key_commitment(KeyAlg::MlDsa65, &pq_public);
         let genesis = System::block_hash(0);
@@ -429,7 +431,9 @@ fn assert_classical_h160_rejected(h160: H160) {
         value: message.value,
         input: message.input,
         signature: ethereum::legacy::TransactionSignature::new(
-            u64::from(signature.0[64]) + 27,
+            u64::from(signature.0[64])
+                .checked_add(27)
+                .expect("legacy recovery id"),
             H256::from_slice(&signature.0[..32]),
             H256::from_slice(&signature.0[32..64]),
         )
