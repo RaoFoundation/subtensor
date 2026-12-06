@@ -39,7 +39,7 @@ Real receipt fixtures were regenerated sequentially. The rolling P-384 receipt w
 - Static review identified committed-H160 enforcement, generic wallet authority refresh, benchmark journal offsets/signature domain, and stale guest-test symbols. Those implementation issues were corrected and targeted-tested.
 - Integration correction: rolling authorization now provides only its next-commitment pool tag. Requiring the current commitment made the first valid PQ EVM transaction remain `future`; ordinary nonce tags already provide sequencing. Repeated authority recovery retains seed-bearing state, and PQ EVM clears the nonce cache after inclusion so subsequent calls see Frontier's extra EVM nonce increment.
 - Python routing correction: authenticated PQ migration is selected through the private signer path rather than unconditional wire-type 4/5 exemptions. Raw offline hashed-account preparation again fails early with its synchronization error, and the existing prover opt-in test passes.
-- Final complete Python unit suite, disposable local-dev-chain E2E, full preflight, and logical local commits are pending.
+- Final Python, local-chain, Clippy, preflight, and commit outcomes are recorded below; failures and incomplete gates are not counted as passes.
 - Targeted benchmark definitions exist. Provisional weight aliases/constants are not measured reference weights and must not be described as deployment-ready. Reference hardware must supply the final measurements.
 
 ## Committed-tree validation, 2026-12-06 UTC
@@ -58,5 +58,53 @@ Observed before the commit sequence:
 - Local rolling commitment indices 0 through 4 were observed, including rotation after a failed dispatch; a stale rolling key was rejected with `Invalid Transaction: Transaction has a bad signature`. Failed first ML-DSA reveal persisted the exact public key, and the revealed key subsequently signed successfully.
 - All weights remain explicitly provisional aliases, not measurements on this host. Reference-hardware measurements are required.
 
-Serial final checks will be appended below with exact commands and results. No command result is inferred from a compile alone.
+Serial final checks are recorded below with exact commands and results. No command result is inferred from a compile alone.
 
+## Serial validation results, 2026-12-06 UTC
+
+All commands ran from the repository root unless their manifest is explicitly relative to `sdk/python`.
+
+- `cargo check --workspace`: passed in 8m 32s.
+- `env -u SKIP_WASM_BUILD cargo check -p node-subtensor-runtime --locked`: passed in 2m 23s, including the runtime Wasm build.
+- `SKIP_WASM_BUILD=1 cargo check -p node-subtensor-runtime --features runtime-benchmarks --locked`: passed.
+- `env -u SKIP_WASM_BUILD cargo check -p node-subtensor-runtime --features try-runtime --locked`: passed, including the try-runtime Wasm build.
+- `cargo test --manifest-path sdk/bittensor-core/Cargo.toml`: 152 passed, one ignored, zero failed. The separate six password-environment tests and two strict-verification tests also passed.
+- `cargo test --manifest-path sdk/bittensor-core/Cargo.toml --all-features`: 155 passed, three opt-in local CPU proof tests ignored, zero failed. The same eight separate environment/strict-verification tests passed.
+- `SKIP_WASM_BUILD=1 INSTA_UPDATE=no cargo test --manifest-path pallets/pq-keys/Cargo.toml`: **34 passed, zero failed**, zero doc tests.
+- `cargo test --manifest-path pallets/pq-keys/Cargo.toml --all-features`: **55 passed, zero failed**, zero doc tests. This includes all real legacy/tagged receipt checks and generated benchmark self-tests.
+- `SKIP_WASM_BUILD=1 INSTA_UPDATE=no cargo test --manifest-path runtime/Cargo.toml`: **731 passed, one ignored, zero failed** across 25 test targets. Runtime lib: 254 passed; fee baseline: 331 passed; protected legacy mini-secret migration: three passed; new rolling commitment: five passed; protected Ledger/EVM seed proof: two passed; PQ EVM enforcement: two passed. `INSTA_UPDATE=no` was used and no baseline changed.
+- `tools/pq-migration-prover/check-guest-pins.sh`: passed for all three rebuilt guests. Embedded ELF hashes, SDK IDs, runtime IDs, and recomputed image IDs agree.
+- `git diff --check 701e23a63f9ccce853a08fdf38d49a6f1abe9efb`: passed after removing a trailing blank line in this report.
+
+The complete-runtime failures found during this serial sequence were production/fixture compatibility defects, not test changes. The five commitment calls were added to `ColdkeySwapCalls`; canonical legacy mini-secret, Ledger, and EVM raw-public-key journals/receipts were restored byte-for-byte; tagged fixtures use explicit `commitment` filenames; and each original statement's legacy image ID was retained only for its legacy verification path. No existing runtime test was edited. Focused legacy mini-secret tests passed three, focused Ledger/EVM Executive tests passed two, and the subsequent full runtime suite passed.
+
+## Receipt and commit record
+
+Canonical legacy receipt fixtures remain byte-identical to base `701e23a63f9ccce853a08fdf38d49a6f1abe9efb`; tagged commitment receipts and journals have separate filenames. Rebuilt guest pins are listed above. Retained legacy statement image IDs are:
+
+- Mini-secret: `533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc`.
+- Ledger: `697decca6b933c3fa0b633c45af40bde6a8c20a64624e1c46dc54f5b86929ef2`.
+- EVM: `f897da548b851541f88cbafc635980a4abcb5f1e5e51b5d3e2675940b4559d1d`.
+
+Implementation commits are `4c63ff60842107445797c1d7beff09ad85798ac4`, `e72769f449136e641f3fb839f741b83ad2c03d6b`, `4f4716d23817cf9475707bb615e0bf6701ef4e4c`, `e6288b98800b885ff8919ba7c0fc14d896a60baf`, `aacbde2d79fa74fce96f6b71ffb24d0921c7b326`, `968dddfdc77e44e8006e838cea5bed7e606d90a8`, and `c36e90958fb3072aebaa89f65517340e3ad51bbc`. The validation baseline is `7f4b2e88bbbdfaf01be5356ff05d40d00fb3d5af`. Validation fixes are `7c8d6c21d2af037bca1b4f2bd5a57caadf4ba40a` (proxy policy), `2431e5fc46fcef36303983aecd75e882613e7bb8` (legacy mini-secret), `7a69e4731100069e70cbfd020ad4cd774c308522` (legacy Ledger/EVM), and `8bfc725e3e11500194420894f7d277c833f74fbd` (checked rolling-test index arithmetic).
+
+- `uv run --no-sync ruff check .`: all checks passed.
+- `uv run --no-sync ruff format --check .`: 385 files already formatted.
+- `cargo fmt --check --all`: passed; only the known vendored nightly-option warnings were printed.
+
+## Frozen real-receipt CLI E2E
+
+The first fresh-chain frozen-EC `btcli wallet migrate --zk --type p384-rolling` attempt reached `Local proving` with `status: running`, but exited through `AssertionError: frozen CLI timed out after 1200 seconds`. It printed nine `socket.send() raised exception.` warnings. The node remained at block three; migration was not accepted and the three rotating transfers, stale-key rejection, and classical EC rejection assertions did not execute. The expected pass marker was absent. The disposable node, runner, CLI, and prover processes were confirmed stopped. This attempt used genesis `0x2192978e352a931aea196bc889654033dd26bd09f20fb7ce4b1b21e5c6f32241` and account `5DfhGyQdFobKM8NsWvEeAKk5EQQgYe9AydgJ7rMB6E1EqRzV` on the disposable local chain only. No frozen real-proof CLI E2E pass exists yet; a serial retry is in progress with a corrected nonzero-exit diagnostic.
+
+The broader non-proving fresh-chain E2E first ran against genesis `0x2192978e352a931aea196bc889654033dd26bd09f20fb7ce4b1b21e5c6f32241`. It successfully completed the commitment migration, exact H160/native mirrors, custom-code-220 classical rejection, rolling PQ EVM transfer, rolling indices 1–5, failed-dispatch rotation, stale-key rejection, failed first ML-DSA reveal persistence, revealed-key signing, and all frozen rolling/reveal/PQ-EVM operations. It then failed in the disposable harness's final nonce assertion with `TypeError: 'coroutine' object is not subscriptable` because it indexed an unawaited `Client.query`; the complete pass marker was absent. The harness-only expression was corrected to `assert (await client.query(("System", "Account"), [mapped_address]))["nonce"] == 4`. The corrected fresh-chain rerun exited zero and emitted `LOCAL ROLLING E2E PASS`, including exact index-2 commitment mirrors and the expected mapped-account nonce after the second PQ EVM call. Existing failures remain visible and are not waived.
+
+## Full Python suite
+
+- `INSTA_UPDATE=no uv run --no-sync pytest -q`: **6,317 passed, 371 skipped, one failed**, 211 warnings in 3,227.34 seconds (53m 47s).
+- The only failure was `tests/unit/test_services.py::TestOperations::test_a_spec_is_read_in_time_whole_or_up_to_what_one_may_define[path_parameters_not_declared]`: a spec-loading wall-clock assertion took 5.021 seconds rather than under two seconds on the shared host.
+- The exact failing case rerun in isolation passed in 1.91 seconds. No production or test code was changed for this transient timing failure. The full-suite exit is nevertheless recorded as failed, not replaced by the focused pass.
+
+## CI-flag Clippy
+
+- `SKIP_WASM_BUILD=1 cargo clippy --workspace --all-targets -- -D warnings`: exit 101. Four test-only lints in the new `pq_rolling_commitment.rs` were fixed and committed as `28f983101cc47dfeac34dcc0f7b90ab75bb35a1b`; `SKIP_WASM_BUILD=1 cargo clippy -p node-subtensor-runtime --test pq_rolling_commitment -- -D warnings` then passed and all five rolling Executive tests passed.
+- The remaining default-Clippy failure is two test-only lints in the existing protected `runtime/tests/pq_evm_enforcement.rs`: unchecked H160 slicing at line 32 and unchecked recovery-ID/chain-ID arithmetic at lines 126–128. That file remains byte-identical to base. Editing it requires explicit human approval, which has not been supplied. The full default/all-features Clippy matrix and full preflight therefore cannot be reported green; no lint suppression or protected-test change was used.
