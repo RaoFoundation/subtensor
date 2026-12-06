@@ -1209,7 +1209,9 @@ use sp_runtime::BoundedVec;
 pub struct AuraPalletIntrf;
 impl pallet_pq_keys::Config for Runtime {
     type BindGuard = hashed_auth::PqBindingGuard;
-    type MigrationAccountState = hashed_auth::PqMigrationAccountState;
+    // Existing-state enforcement for proof migrations is not active in this release;
+    // `hashed_auth::PqMigrationAccountState` implements it for a later runtime.
+    type MigrationAccountState = ();
     type EvmAddressMapping = evm_origin::HashedAddressMapping;
     fn h160_binding_account(address: sp_core::H160) -> Option<AccountId> {
         if evm_origin::hashed_owner(&address).is_some() {
