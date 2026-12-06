@@ -335,6 +335,7 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
+            ensure!(!Self::is_bound(&address), Error::<T>::AlreadyBound);
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
@@ -365,6 +366,15 @@ pub mod pallet {
             let account = ensure_signed(origin)?;
             T::BindGuard::ensure_ec_bind(&account)?;
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
+            if let Some(existing) = PqKeyOf::<T>::get(&account) {
+                ensure!(
+                    existing.scheme == scheme
+                        && existing.public.as_slice() == pq_public.as_slice()
+                        && !PqCommitmentOf::<T>::contains_key(&account),
+                    Error::<T>::AlreadyBound
+                );
+                return Self::bind(account, scheme, pq_public);
+            }
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             let payload = (genesis, &account, b"bittensor/pq-bind").encode();
             ensure!(
@@ -386,6 +396,7 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
+            ensure!(!Self::is_bound(&address), Error::<T>::AlreadyBound);
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
@@ -416,6 +427,11 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
+            ensure!(
+                !PqKeyOfH160::<T>::contains_key(address)
+                    && !PqCommitmentOfH160::<T>::contains_key(address),
+                Error::<T>::AlreadyBound
+            );
             Self::ensure_migration_capacity()?;
             Self::ensure_h160_account_state(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());

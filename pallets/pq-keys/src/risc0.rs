@@ -41,10 +41,13 @@ pub const MAX_RISC0_RECEIPT_LEN: usize = 256 * 1024;
 
 /// Decode and compare every inexpensive receipt field before integrity verification.
 fn decode_envelope(proof: &[u8]) -> Option<(SuccinctReceipt<ReceiptClaim>, Journal)> {
-    if proof.is_empty() || proof.len() > MAX_RISC0_RECEIPT_LEN || proof[0] != 1 {
+    if proof.len() > MAX_RISC0_RECEIPT_LEN {
         return None;
     }
-    let mut input = &proof[1..];
+    let (&tag, mut input) = proof.split_first()?;
+    if tag != 1 {
+        return None;
+    }
     let (Ok(inner), Ok(encoded_journal), Ok(metadata)) = (
         SuccinctReceipt::<ReceiptClaim>::deserialize(&mut input),
         Journal::deserialize(&mut input),

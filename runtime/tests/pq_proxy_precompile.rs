@@ -26,7 +26,14 @@ const TRANSFER: TaoBalance = TaoBalance::new(1_000_000_000);
 fn h160(pair: &ecdsa::Pair) -> H160 {
     let public = bip32::secp256k1::PublicKey::from_sec1_bytes(&pair.public().0).unwrap();
     let uncompressed = public.to_encoded_point(false);
-    H160::from_slice(&sp_core::keccak_256(&uncompressed.as_bytes()[1..])[12..])
+    H160::from_slice(
+        &sp_core::keccak_256(
+            uncompressed
+                .as_bytes()
+                .get(1..)
+                .expect("uncompressed point"),
+        )[12..],
+    )
 }
 
 fn extension(nonce: u32) -> TxExtension {
@@ -136,7 +143,9 @@ fn ethereum_transact(pair: &ecdsa::Pair, target: H160, input: Vec<u8>) -> Runtim
             value: message.value,
             input: message.input,
             signature: ethereum::legacy::TransactionSignature::new(
-                u64::from(signature.0[64]) + 35 + 2 * chain_id,
+                u64::from(signature.0[64])
+                    .saturating_add(35)
+                    .saturating_add(chain_id.saturating_mul(2)),
                 H256::from_slice(&signature.0[..32]),
                 H256::from_slice(&signature.0[32..64]),
             )

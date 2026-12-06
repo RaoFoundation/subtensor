@@ -6,7 +6,8 @@ use frame_support::{
     traits::{ConstU32, ConstU64},
 };
 use sp_runtime::{
-    AccountId32, BuildStorage, DispatchResult, traits::IdentityLookup,
+    AccountId32, BuildStorage, DispatchResult,
+    traits::{IdentityLookup, ValidateUnsigned},
     transaction_validity::TransactionSource,
 };
 
@@ -55,16 +56,21 @@ frame_support::parameter_types! {
     pub const MaxMigrationsPerBlock: u32 = 1;
 }
 
+fn first_byte(account: &AccountId32) -> u8 {
+    let bytes: &[u8; 32] = account.as_ref();
+    bytes[0]
+}
+
 pub struct Guard;
 impl BindGuard for Guard {
     fn ensure_can_bind(account: &AccountId32) -> DispatchResult {
-        ensure!(account.as_ref()[0] != 9, Error::<Test>::BindingNotAllowed);
+        ensure!(first_byte(account) != 9, Error::<Test>::BindingNotAllowed);
         Ok(())
     }
 
     fn ensure_ec_bind(account: &AccountId32) -> DispatchResult {
         Self::ensure_can_bind(account)?;
-        ensure!(account.as_ref()[0] != 8, Error::<Test>::BindingNotAllowed);
+        ensure!(first_byte(account) != 8, Error::<Test>::BindingNotAllowed);
         Ok(())
     }
 }
@@ -72,7 +78,7 @@ impl BindGuard for Guard {
 pub struct AccountState;
 impl MigrationAccountState for AccountState {
     fn has_state(account: &AccountId32) -> bool {
-        account.as_ref()[0] != 7
+        first_byte(account) != 7
     }
 }
 
@@ -83,12 +89,12 @@ impl MigrationProofVerifier for CountingVerifier {
     }
 
     fn verify(_: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
-        PROOF_CALLS.with(|calls| calls.set(calls.get() + 1));
+        PROOF_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
         proof == b"valid"
     }
 
     fn verify_statement(_: MigrationProofStatement, _: &[u8], proof: &[u8]) -> bool {
-        PROOF_CALLS.with(|calls| calls.set(calls.get() + 1));
+        PROOF_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
         proof == b"valid"
     }
 }
@@ -161,6 +167,7 @@ fn proof_migrations_bypass_classical_binding_preconditions_only() {
             public([8; 32]),
             b"valid".to_vec().try_into().unwrap(),
         ));
+        System::set_block_number(2);
         assert_noop!(
             PqKeys::migrate_with_proof(
                 RuntimeOrigin::none(),

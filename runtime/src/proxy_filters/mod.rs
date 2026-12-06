@@ -1820,6 +1820,7 @@ mod pow_proxy_tests {
 
     // PROTECTED_REGRESSION: permanent PQ bindings are excluded from every proxy type; changes require explicit human approval.
     #[test]
+    #[allow(clippy::expect_used)]
     fn all_proxy_types_exclude_permanent_key_binding_calls() {
         use pallet_pq_keys::{Call, KeyAlg, KeyCommitment, PqScheme};
         let commitment = KeyCommitment {

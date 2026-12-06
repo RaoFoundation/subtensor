@@ -69,24 +69,6 @@ impl<T: Config + Send + Sync + TypeInfo> CheckPqBinding<T> {
     }
 }
 
-#[cfg(test)]
-mod authorization_tests {
-    use super::*;
-
-    #[test]
-    fn authorization_kind_controls_classical_policy_and_verification_weight() {
-        for (kind, is_pq, needs_verification_weight) in [
-            (PqAuthorization::Classical, false, false),
-            (PqAuthorization::PqKeys, true, true),
-            (PqAuthorization::HashedPq, true, false),
-        ] {
-            assert_eq!(kind.is_pq(), is_pq);
-            assert_eq!(kind == PqAuthorization::PqKeys, needs_verification_weight);
-        }
-        assert_eq!(PqAuthorization::default(), PqAuthorization::Classical);
-    }
-}
-
 impl<T: Config + Send + Sync + TypeInfo>
     TransactionExtension<<T as frame_system::Config>::RuntimeCall> for CheckPqBinding<T>
 where
@@ -143,5 +125,23 @@ where
         _len: usize,
     ) -> Result<Self::Pre, TransactionValidityError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod authorization_tests {
+    use super::*;
+
+    #[test]
+    fn authorization_kind_controls_classical_policy_and_verification_weight() {
+        for (kind, is_pq, needs_verification_weight) in [
+            (PqAuthorization::Classical, false, false),
+            (PqAuthorization::PqKeys, true, true),
+            (PqAuthorization::HashedPq, true, false),
+        ] {
+            assert_eq!(kind.is_pq(), is_pq);
+            assert_eq!(kind == PqAuthorization::PqKeys, needs_verification_weight);
+        }
+        assert_eq!(PqAuthorization::default(), PqAuthorization::Classical);
     }
 }

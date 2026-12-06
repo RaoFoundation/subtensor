@@ -86,9 +86,9 @@ fn real_eip191_and_pq_signatures_bind_both_accounts() {
         assert!(!PqKeys::ethereum_tx_allowed(&h160));
         assert_eq!(
             PqKeys::validate_unsigned(TransactionSource::External, &bind),
-            Err(InvalidTransaction::BadProof.into())
+            Err(InvalidTransaction::Stale.into())
         );
-        assert_noop!(PqKeys::pre_dispatch(&bind), InvalidTransaction::BadProof);
+        assert_noop!(PqKeys::pre_dispatch(&bind), InvalidTransaction::Stale);
     });
 }
 
