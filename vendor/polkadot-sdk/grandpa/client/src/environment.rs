@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-use codec::{Decode, Encode};
+use codec::{Decode, DecodeAll, Encode};
 use finality_grandpa::{
     round::State as RoundState, voter, voter_set::VoterSet, BlockNumberOps, Error as GrandpaError,
 };
@@ -119,6 +119,52 @@ impl<Block: BlockT> Decode for CompletedRounds<Block> {
 }
 
 impl<Block: BlockT> CompletedRounds<Block> {
+    fn decode_legacy(input: &mut &[u8]) -> Result<Self, codec::Error> {
+        #[derive(Decode)]
+        struct LegacySignedMessage<Header: HeaderT> {
+            message: crate::Message<Header>,
+            signature: [u8; 64],
+            id: [u8; 32],
+        }
+        #[derive(Decode)]
+        struct LegacyCompletedRound<Block: BlockT> {
+            number: RoundNumber,
+            state: RoundState<Block::Hash, NumberFor<Block>>,
+            base: (Block::Hash, NumberFor<Block>),
+            votes: Vec<LegacySignedMessage<Block::Header>>,
+        }
+        #[derive(Decode)]
+        struct LegacyCompletedRounds<Block: BlockT> {
+            rounds: Vec<LegacyCompletedRound<Block>>,
+            set_id: SetId,
+            voters: Vec<[u8; 32]>,
+        }
+        let legacy = LegacyCompletedRounds::<Block>::decode(input)?;
+        Ok(Self {
+            rounds: legacy
+                .rounds
+                .into_iter()
+                .map(|round| CompletedRound {
+                    number: round.number,
+                    state: round.state,
+                    base: round.base,
+                    votes: round
+                        .votes
+                        .into_iter()
+                        .map(|vote| SignedMessage::<Block::Header> {
+                            message: vote.message,
+                            signature: sp_core::ed25519::Signature::from_raw(vote.signature)
+                                .into(),
+                            id: AuthorityId::Legacy(vote.id),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            set_id: legacy.set_id,
+            voters: legacy.voters.into_iter().map(AuthorityId::Legacy).collect(),
+        })
+    }
+
     /// Create a new completed rounds tracker with NUM_LAST_COMPLETED_ROUNDS capacity.
     pub(crate) fn new(
         genesis: CompletedRound<Block>,
@@ -203,6 +249,45 @@ pub enum VoterSetState<Block: BlockT> {
 }
 
 impl<Block: BlockT> VoterSetState<Block> {
+    /// Decode persisted voter state, including a pre-501 current-round cache.
+    /// Old signed votes are replaced by opaque already-voted markers, preventing
+    /// duplicate votes after restart; authority sets and completed rounds are unchanged.
+    pub(crate) fn decode_with_legacy(bytes: &[u8]) -> Result<Self, codec::Error> {
+        if let Ok(state) = Self::decode_all(&mut &bytes[..]) {
+            return Ok(state);
+        }
+        let mut input = bytes;
+        let state = Self::decode_legacy_current_rounds(&mut input)?;
+        if !input.is_empty() {
+            return Err("trailing bytes after legacy GRANDPA voter state".into());
+        }
+        Ok(state)
+    }
+
+    fn decode_legacy_current_rounds(input: &mut &[u8]) -> Result<Self, codec::Error> {
+        let variant = u8::decode(input)?;
+        let completed_rounds = CompletedRounds::decode_legacy(input)?;
+        match variant {
+            0 => {
+                let count = codec::Compact::<u32>::decode(input)?.0 as usize;
+                if input.len() < count.checked_mul(9).ok_or("legacy round count overflow")? {
+                    return Err("not enough data for legacy GRANDPA current rounds".into());
+                }
+                let mut current_rounds = CurrentRounds::<Block>::new();
+                for _ in 0..count {
+                    let round = RoundNumber::decode(input)?;
+                    current_rounds.insert(round, decode_legacy_vote(input)?);
+                }
+                Ok(Self::Live {
+                    completed_rounds,
+                    current_rounds,
+                })
+            }
+            1 => Ok(Self::Paused { completed_rounds }),
+            _ => Err("invalid legacy voter set state variant".into()),
+        }
+    }
+
     /// Create a new live VoterSetState with round 0 as a completed round using
     /// the given genesis state and the given authorities. Round 1 is added as a
     /// current round (with state `HasVoted::No`).
@@ -304,6 +389,9 @@ pub enum HasVoted<Header: HeaderT> {
     No,
     /// Has voted in this round.
     Yes(AuthorityId, Vote<Header>),
+    /// A pre-501 vote whose signed payload cannot be decoded with the new codec.
+    /// No further proposal, prevote, or precommit is allowed in this round.
+    LegacyYes(AuthorityId),
 }
 
 /// The votes cast by this voter already during a prior run of the program.
@@ -351,18 +439,57 @@ impl<Header: HeaderT> HasVoted<Header> {
 
     /// Returns true if the voter can still propose, false otherwise.
     pub fn can_propose(&self) -> bool {
-        self.propose().is_none()
+        matches!(self, HasVoted::No)
     }
 
     /// Returns true if the voter can still prevote, false otherwise.
     pub fn can_prevote(&self) -> bool {
-        self.prevote().is_none()
+        self.prevote().is_none() && !matches!(self, HasVoted::LegacyYes(_))
     }
 
     /// Returns true if the voter can still precommit, false otherwise.
     pub fn can_precommit(&self) -> bool {
-        self.precommit().is_none()
+        self.precommit().is_none() && !matches!(self, HasVoted::LegacyYes(_))
     }
+}
+
+/// Consume a vote in the exact pre-501 representation and retain an opaque
+/// already-voted marker. This suppresses every vote for the old round rather
+/// than risking an equivocation or misrepresenting a legacy signature.
+pub(crate) fn decode_legacy_vote<Header: HeaderT>(
+    input: &mut &[u8],
+) -> Result<HasVoted<Header>, codec::Error> {
+    match u8::decode(input)? {
+        0 => return Ok(HasVoted::No),
+        1 => {}
+        _ => return Err("invalid legacy HasVoted variant".into()),
+    }
+    let mut authority = [0; 32];
+    std::io::Read::read_exact(input, &mut authority)
+        .map_err(|_| codec::Error::from("not enough data for legacy authority id"))?;
+    let mut signature = [0; 64];
+    match u8::decode(input)? {
+        0 => {
+            let _: PrimaryPropose<Header> = Decode::decode(input)?;
+        }
+        1 => {
+            let _: Option<PrimaryPropose<Header>> = Decode::decode(input)?;
+            let _: Prevote<Header> = Decode::decode(input)?;
+            std::io::Read::read_exact(input, &mut signature)
+                .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+        }
+        2 => {
+            let _: Option<PrimaryPropose<Header>> = Decode::decode(input)?;
+            let _: Prevote<Header> = Decode::decode(input)?;
+            std::io::Read::read_exact(input, &mut signature)
+                .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+            let _: Precommit<Header> = Decode::decode(input)?;
+            std::io::Read::read_exact(input, &mut signature)
+                .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+        }
+        _ => return Err("invalid legacy vote variant".into()),
+    }
+    Ok(HasVoted::LegacyYes(AuthorityId::Legacy(authority)))
 }
 
 /// A voter set state meant to be shared safely across multiple owners.
@@ -419,6 +546,7 @@ impl<Block: BlockT> SharedVoterSetState<Block> {
                 .get(&round)
                 .and_then(|has_voted| match has_voted {
                     HasVoted::Yes(id, vote) => Some(HasVoted::Yes(id.clone(), vote.clone())),
+                    HasVoted::LegacyYes(id) => Some(HasVoted::LegacyYes(id.clone())),
                     _ => None,
                 })
                 .unwrap_or(HasVoted::No),
@@ -840,6 +968,9 @@ where
                 }
             }
             HasVoted::No => HasVoted::No,
+            // The old encoding does not retain a usable vote to rebroadcast. Keep
+            // the whole round barred even if this node's key is unavailable.
+            HasVoted::LegacyYes(id) => HasVoted::LegacyYes(id),
         };
 
         // NOTE: we cache the local authority id that we'll be using to vote on the

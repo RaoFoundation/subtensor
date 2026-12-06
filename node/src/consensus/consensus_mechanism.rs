@@ -114,6 +114,7 @@ pub trait ConsensusMechanism {
             + HeaderMetadata<Block, Error = sp_blockchain::Error>
             + Send
             + Sync
+            + sc_client_api::ExecutorProvider<Block>
             + 'static,
         C::Api: AuraApi<Block, AuraAuthorityId>
             + BabeApi<Block>

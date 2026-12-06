@@ -285,6 +285,60 @@ where
 		})
 	}
 
+	/// Decode a pre-501 authority set with raw 32-byte authority IDs.
+	pub(crate) fn decode_legacy(bytes: &[u8]) -> Result<Self, codec::Error>
+	where
+		H: codec::Decode,
+		N: codec::Decode,
+	{
+		use codec::{Decode, DecodeAll};
+		#[derive(Decode)]
+		struct LegacyPendingChange<H, N> {
+			next_authorities: Vec<([u8; 32], u64)>,
+			delay: N,
+			canon_height: N,
+			canon_hash: H,
+			delay_kind: DelayKind<N>,
+		}
+		#[derive(Decode)]
+		struct LegacyAuthoritySet<H, N> {
+			current_authorities: Vec<([u8; 32], u64)>,
+			set_id: SetId,
+			pending_standard_changes: ForkTree<H, N, LegacyPendingChange<H, N>>,
+			pending_forced_changes: Vec<LegacyPendingChange<H, N>>,
+			authority_set_changes: AuthoritySetChanges<N>,
+		}
+		let legacy = LegacyAuthoritySet::<H, N>::decode_all(&mut &bytes[..])?;
+		let convert = |change: LegacyPendingChange<H, N>| PendingChange {
+			next_authorities: change
+				.next_authorities
+				.into_iter()
+				.map(|(id, weight)| (AuthorityId::Legacy(id), weight))
+				.collect(),
+			delay: change.delay,
+			canon_height: change.canon_height,
+			canon_hash: change.canon_hash,
+			delay_kind: change.delay_kind,
+		};
+		Ok(Self {
+			current_authorities: legacy
+				.current_authorities
+				.into_iter()
+				.map(|(id, weight)| (AuthorityId::Legacy(id), weight))
+				.collect(),
+			set_id: legacy.set_id,
+			pending_standard_changes: legacy
+				.pending_standard_changes
+				.map(&mut |_, _, change| convert(change)),
+			pending_forced_changes: legacy
+				.pending_forced_changes
+				.into_iter()
+				.map(convert)
+				.collect(),
+			authority_set_changes: legacy.authority_set_changes,
+		})
+	}
+
 	/// Get the current set id and a reference to the current authority set.
 	pub(crate) fn current(&self) -> (u64, &[(AuthorityId, u64)]) {
 		(self.set_id, &self.current_authorities[..])

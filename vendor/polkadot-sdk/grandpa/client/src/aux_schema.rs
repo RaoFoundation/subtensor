@@ -20,7 +20,7 @@
 
 use std::fmt::Debug;
 
-use codec::{Decode, Encode};
+use codec::{Decode, DecodeAll, Encode};
 use finality_grandpa::round::State as RoundState;
 use log::{info, warn};
 
@@ -152,6 +152,36 @@ pub(crate) fn load_decode<B: AuxStore, T: Decode>(
 			.map_err(|e| ClientError::Backend(format!("GRANDPA DB is corrupted: {}", e)))
 			.map(Some),
 	}
+}
+
+fn load_voter_set_state<Block: BlockT, B: AuxStore>(
+	backend: &B,
+) -> ClientResult<Option<VoterSetState<Block>>> {
+	backend.get_aux(SET_STATE_KEY)?
+		.map(|bytes| {
+			VoterSetState::<Block>::decode_with_legacy(&bytes).map_err(|e| {
+				ClientError::Backend(format!("GRANDPA DB is corrupted: {e}"))
+			})
+		})
+		.transpose()
+}
+
+fn load_authority_set<Block: BlockT, B: AuxStore>(
+	backend: &B,
+) -> ClientResult<Option<AuthoritySet<Block::Hash, NumberFor<Block>>>> {
+	let Some(raw) = backend.get_aux(AUTHORITY_SET_KEY)? else {
+		return Ok(None)
+	};
+	if let Ok(set) = AuthoritySet::decode_all(&mut &raw[..]) {
+		return Ok(Some(set))
+	}
+	let set = AuthoritySet::decode_legacy(&raw).map_err(|e| {
+		ClientError::Backend(format!("GRANDPA DB is corrupted: {e}"))
+	})?;
+	if set.encode() != raw {
+		backend.insert_aux(&[(AUTHORITY_SET_KEY, set.encode().as_slice())], &[])?;
+	}
+	Ok(Some(set))
 }
 
 /// Persistent data kept between runs.
@@ -369,12 +399,9 @@ where
 			}
 		},
 		Some(3) => {
-			if let Some(set) = load_decode::<_, AuthoritySet<Block::Hash, NumberFor<Block>>>(
-				backend,
-				AUTHORITY_SET_KEY,
-			)? {
+			if let Some(set) = load_authority_set::<Block, _>(backend)? {
 				let set_state =
-					match load_decode::<_, VoterSetState<Block>>(backend, SET_STATE_KEY)? {
+					match load_voter_set_state::<Block, _>(backend)? {
 						Some(state) => state,
 						None => {
 							let state = make_genesis_round();
@@ -477,9 +504,13 @@ where
 	B: AuxStore,
 	Block: BlockT,
 {
-	load_decode::<_, GrandpaJustification<Block>>(backend, BEST_JUSTIFICATION)
+	backend.get_aux(BEST_JUSTIFICATION)?
+		.map(|bytes| {
+			GrandpaJustification::<Block>::decode_with_legacy(&bytes)
+				.map_err(|e| ClientError::Backend(format!("GRANDPA DB is corrupted: {e}")))
+		})
+		.transpose()
 }
-
 /// Write voter set state.
 pub(crate) fn write_voter_set_state<Block: BlockT, B: AuxStore>(
 	backend: &B,
@@ -876,3 +907,7 @@ mod test {
 		);
 	}
 }
+
+#[cfg(test)]
+#[path = "legacy_aux_tests.rs"]
+mod legacy_aux_tests;

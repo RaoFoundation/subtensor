@@ -30,6 +30,10 @@ use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor};
 
 use crate::{AuthorityList, Commit, Error};
 
+#[cfg(test)]
+#[path = "legacy_justification_tests.rs"]
+mod legacy_justification_tests;
+
 /// A GRANDPA justification for block finality, it includes a commit message and
 /// an ancestry proof including all headers routing all precommit target blocks
 /// to the commit target block. Due to the current voting strategy the precommit
@@ -43,6 +47,54 @@ pub struct GrandpaJustification<Block: BlockT> {
 	/// The GRANDPA justification for block finality.
 	pub justification: sp_consensus_grandpa::GrandpaJustification<Block::Header>,
 	_block: PhantomData<Block>,
+}
+
+impl<Block: BlockT> GrandpaJustification<Block> {
+	pub(crate) fn decode_with_legacy(bytes: &[u8]) -> Result<Self, codec::Error> {
+		if let Ok(justification) = Self::decode_all(&mut &bytes[..]) {
+			return Ok(justification);
+		}
+		#[derive(Decode)]
+		struct LegacySignedPrecommit<Header: HeaderT> {
+			precommit: crate::Precommit<Header>,
+			signature: [u8; 64],
+			id: [u8; 32],
+		}
+		#[derive(Decode)]
+		struct LegacyCommit<Header: HeaderT> {
+			target_hash: Header::Hash,
+			target_number: Header::Number,
+			precommits: Vec<LegacySignedPrecommit<Header>>,
+		}
+		#[derive(Decode)]
+		struct LegacyJustification<Header: HeaderT> {
+			round: u64,
+			commit: LegacyCommit<Header>,
+			votes_ancestries: Vec<Header>,
+		}
+		let legacy = LegacyJustification::<Block::Header>::decode_all(&mut &bytes[..])?;
+		Ok(Self {
+			justification: sp_consensus_grandpa::GrandpaJustification {
+				round: legacy.round,
+				commit: finality_grandpa::Commit {
+					target_hash: legacy.commit.target_hash,
+					target_number: legacy.commit.target_number,
+					precommits: legacy
+						.commit
+						.precommits
+						.into_iter()
+						.map(|signed| finality_grandpa::SignedPrecommit {
+							precommit: signed.precommit,
+							signature: sp_core::ed25519::Signature::from_raw(signed.signature).into(),
+							id: AuthorityId::Legacy(signed.id),
+						})
+						.collect(),
+				},
+				votes_ancestries: legacy.votes_ancestries,
+			},
+			_block: PhantomData,
+		})
+	}
 }
 
 impl<Block: BlockT> From<sp_consensus_grandpa::GrandpaJustification<Block::Header>>
@@ -136,7 +188,7 @@ impl<Block: BlockT> GrandpaJustification<Block> {
 	where
 		NumberFor<Block>: finality_grandpa::BlockNumberOps,
 	{
-		let justification = GrandpaJustification::<Block>::decode_all(&mut &*encoded)
+		let justification = GrandpaJustification::<Block>::decode_with_legacy(encoded)
 			.map_err(|_| ClientError::JustificationDecode)?;
 
 		if (
@@ -162,7 +214,7 @@ impl<Block: BlockT> GrandpaJustification<Block> {
 	where
 		NumberFor<Block>: finality_grandpa::BlockNumberOps,
 	{
-		let justification = GrandpaJustification::<Block>::decode_all(&mut &*encoded)
+		let justification = GrandpaJustification::<Block>::decode_with_legacy(encoded)
 			.map_err(|_| ClientError::JustificationDecode)?;
 		if (
 			justification.justification.commit.target_hash,

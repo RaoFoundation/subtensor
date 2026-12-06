@@ -17277,6 +17277,7 @@ dependencies = [
  "sp-keystore",
  "sp-runtime",
  "substrate-prometheus-endpoint",
+ "subtensor-pq-consensus",
  "thiserror 1.0.69",
 ]
 

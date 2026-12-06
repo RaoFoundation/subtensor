@@ -42,6 +42,12 @@ tokio = { version = "1.45.0", features = ["rt"] }
 
 [dev-dependencies]
 hex = "0.4.3"
+parking_lot = { version = "0.12.1", default-features = true }
+sc-keystore = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = true }
+sc-network-test = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
+sp-keyring = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = true }
+sp-timestamp = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = true }
+substrate-test-runtime-client = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
 tokio = { version = "1.45.0", features = ["macros", "rt-multi-thread", "time"] }
 
 [features]

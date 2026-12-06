@@ -131,7 +131,9 @@ pub use aux_schema::best_justification;
 pub use communication::grandpa_protocol_name::standard_name as protocol_standard_name;
 pub use finality_grandpa::voter::report;
 pub use finality_proof::{FinalityProof, FinalityProofError, FinalityProofProvider};
-pub use import::{find_forced_change, find_scheduled_change, GrandpaBlockImport};
+pub use import::{
+	find_forced_change, find_legacy_change, find_scheduled_change, GrandpaBlockImport,
+};
 pub use justification::GrandpaJustification;
 pub use notification::{GrandpaJustificationSender, GrandpaJustificationStream};
 pub use observer::run_grandpa_observer;
@@ -495,26 +497,33 @@ pub trait GenesisAuthoritySetProvider<Block: BlockT> {
 
 impl<Block: BlockT, E, Client> GenesisAuthoritySetProvider<Block> for Arc<Client>
 where
-    E: CallExecutor<Block>,
-    Client: ExecutorProvider<Block, Executor = E> + HeaderBackend<Block>,
+	Client: ExecutorProvider<Block, Executor = E> + HeaderBackend<Block> + ProvideRuntimeApi<Block>,
+	E: CallExecutor<Block>,
+	Client::Api: sp_api::ApiExt<Block>,
 {
-    fn get(&self) -> Result<AuthorityList, ClientError> {
-        self.executor()
-            .call(
-                self.expect_block_hash_from_id(&BlockId::Number(Zero::zero()))?,
-                "GrandpaApi_grandpa_authorities",
-                &[],
-                CallContext::Offchain,
-            )
-            .and_then(|call_result| {
-                Decode::decode(&mut &call_result[..]).map_err(|err| {
-                    ClientError::CallResultDecode(
-                        "failed to decode GRANDPA authorities set proof",
-                        err,
-                    )
-                })
-            })
-    }
+	fn get(&self) -> Result<AuthorityList, ClientError> {
+		let at = self.expect_block_hash_from_id(&BlockId::Number(Zero::zero()))?;
+		let legacy = !self.runtime_api()
+			.has_api::<dyn PqGrandpaConsensusApi<Block>>(at)
+			.map_err(|error| ClientError::Application(Box::new(error)))?;
+		self.executor()
+			.call(at, "GrandpaApi_grandpa_authorities", &[], CallContext::Offchain)
+			.and_then(|call_result| {
+				if legacy {
+					return subtensor_pq_consensus::PqAuthorityId::decode_legacy_weighted_authorities(&call_result)
+						.ok_or_else(|| ClientError::CallResultDecode(
+							"invalid exact-length legacy GRANDPA authorities",
+							codec::Error::from("invalid legacy authority list"),
+						))
+				}
+				Decode::decode(&mut &call_result[..]).map_err(|err| {
+					ClientError::CallResultDecode(
+						"failed to decode GRANDPA authorities set proof",
+						err,
+					)
+				})
+			})
+	}
 }
 
 /// Make block importer and link half necessary to tie the background voter

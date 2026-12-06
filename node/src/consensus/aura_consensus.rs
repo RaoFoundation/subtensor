@@ -7,7 +7,7 @@ use crate::{
 };
 use jsonrpsee::tokio;
 use node_subtensor_runtime::opaque::Block;
-use sc_client_api::{AuxStore, BlockOf, UsageProvider};
+use sc_client_api::{AuxStore, BlockOf, CallExecutor, ExecutorProvider, UsageProvider};
 use sc_consensus::{BlockImport, BoxBlockImport};
 use sc_consensus_aura::{PqAuraPair, PqConsensusApi};
 use sc_consensus_grandpa::BlockNumberOps;
@@ -55,6 +55,7 @@ impl ConsensusMechanism for AuraConsensus {
             + HeaderMetadata<Block, Error = sp_blockchain::Error>
             + Send
             + Sync
+            + ExecutorProvider<Block>
             + 'static,
         C::Api: AuraApi<Block, AuraAuthorityId> + ApiExt<Block> + PqConsensusApi<Block>,
         SC: SelectChain<Block> + 'static,
@@ -278,8 +279,8 @@ fn get_expected_babe_configuration<B: BlockT, C>(
     client: &C,
 ) -> sp_blockchain::Result<BabeConfiguration>
 where
-    C: AuxStore + ProvideRuntimeApi<B> + UsageProvider<B>,
-    C::Api: AuraApi<B, AuraAuthorityId>,
+    C: AuxStore + ProvideRuntimeApi<B> + UsageProvider<B> + ExecutorProvider<B>,
+    C::Api: AuraApi<B, AuraAuthorityId> + ApiExt<B> + PqConsensusApi<B>,
 {
     let at_hash = if client.usage_info().chain.finalized_state.is_some() {
         client.usage_info().chain.best_hash
@@ -288,8 +289,19 @@ where
     };
 
     let runtime_api = client.runtime_api();
-    let authorities = runtime_api
-        .authorities(at_hash)?
+    let authorities = if runtime_api.has_api::<dyn PqConsensusApi<B>>(at_hash)? {
+        runtime_api.authorities(at_hash)?
+    } else {
+        let raw = client.executor().call(
+            at_hash,
+            "AuraApi_authorities",
+            &[],
+            sp_api::CallContext::Offchain,
+        )?;
+        subtensor_pq_consensus::PqAuthorityId::decode_legacy_authorities(&raw)
+            .ok_or_else(|| sp_blockchain::Error::InvalidAuthoritiesSet)?
+    };
+    let authorities = authorities
         .into_iter()
         .map(|a| {
             a.legacy_bytes().copied().map(|bytes| {

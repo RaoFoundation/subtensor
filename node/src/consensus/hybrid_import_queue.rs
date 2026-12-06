@@ -147,7 +147,11 @@ impl<B: BlockT, C, CIDP, N, SC> HybridVerifier<B, C, CIDP, N, SC>
 where
     CIDP: CreateInherentDataProviders<B, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
-    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
+    C: ProvideRuntimeApi<B>
+        + Send
+        + Sync
+        + sc_client_api::backend::AuxStore
+        + sc_client_api::ExecutorProvider<B>,
     C::Api: BlockBuilderApi<B>
         + BabeApi<B>
         + AuraApi<B, AuraAuthorityId>
@@ -198,7 +202,11 @@ where
 #[async_trait::async_trait]
 impl<B: BlockT, C, CIDP, SC> Verifier<B> for HybridVerifier<B, C, CIDP, NumberFor<B>, SC>
 where
-    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
+    C: ProvideRuntimeApi<B>
+        + Send
+        + Sync
+        + sc_client_api::backend::AuxStore
+        + sc_client_api::ExecutorProvider<B>,
     C::Api: BlockBuilderApi<B>
         + BabeApi<B>
         + AuraApi<B, AuraAuthorityId>
@@ -271,7 +279,8 @@ where
         + AuxStore
         + UsageProvider<B>
         + HeaderBackend<B>
-        + HeaderMetadata<B, Error = sp_blockchain::Error>,
+        + HeaderMetadata<B, Error = sp_blockchain::Error>
+        + sc_client_api::ExecutorProvider<B>,
     I: BlockImport<B, Error = ConsensusError> + Send + Sync + 'static,
     S: sp_core::traits::SpawnEssentialNamed,
     CIDP: CreateInherentDataProviders<B, ()> + Sync + Send + Clone + 'static,

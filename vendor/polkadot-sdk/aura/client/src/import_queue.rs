@@ -169,7 +169,7 @@ where
 #[async_trait::async_trait]
 impl<B: BlockT, C, P, CIDP> Verifier<B> for AuraVerifier<C, P, CIDP, NumberFor<B>>
 where
-	C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
+	C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore + sc_client_api::ExecutorProvider<B>,
 	C::Api: BlockBuilderApi<B> + AuraApi<B, AuthorityId<P>> + ApiExt<B> + PqConsensusApi<B>,
 	P: AuraConsensusPair,
 	P::Public: Codec + Debug,
@@ -376,7 +376,8 @@ where
 		+ Sync
 		+ AuxStore
 		+ UsageProvider<Block>
-		+ HeaderBackend<Block>,
+		+ HeaderBackend<Block>
+		+ sc_client_api::ExecutorProvider<Block>,
 	I: BlockImport<Block, Error = ConsensusError> + Send + Sync + 'static,
 	P: AuraConsensusPair + 'static,
 	P::Public: Codec + Debug,

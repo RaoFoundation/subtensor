@@ -904,6 +904,11 @@ impl<Block: BlockT> Sink<Message<Block::Header>> for OutgoingMessages<Block> {
 		}
 
 		let Some(keystore) = self.keystore.as_ref() else { return Ok(()) };
+		// The exact signed pre-501 vote cannot be recovered. Do not sign a new
+		// vote for this round: even a seemingly identical choice can differ.
+		if matches!(self.has_voted, HasVoted::LegacyYes(_)) {
+			return Ok(())
+		}
 		if !self.pq_grandpa_from_set_id.is_available() {
 			return Err(Error::Signing(
 				"Cannot sign GRANDPA vote while PQ activation is unavailable".into(),

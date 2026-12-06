@@ -25,14 +25,14 @@ use std::{
 	sync::Arc,
 };
 
-use sc_client_api::{backend::Backend, utils::is_descendent_of};
+use sc_client_api::{backend::Backend, utils::is_descendent_of, CallExecutor};
 use sc_consensus::{
 	shared_data::{SharedDataLocked, SharedDataLockedUpgradable},
 	BlockCheckParams, BlockImport, BlockImportParams, ImportResult, JustificationImport,
 };
 use sc_telemetry::TelemetryHandle;
 use sc_utils::mpsc::TracingUnboundedSender;
-use sp_api::{Core, RuntimeApiInfo};
+use sp_api::{ApiExt, Core, RuntimeApiInfo};
 use sp_blockchain::BlockStatus;
 use sp_consensus::{BlockOrigin, Error as ConsensusError, SelectChain};
 use sp_consensus_grandpa::{
@@ -203,6 +203,43 @@ impl<Block: BlockT> Drop for PendingSetChanges<Block> {
 	}
 }
 
+/// Decode a scheduled or forced change emitted by a legacy GRANDPA runtime.
+pub fn find_legacy_change<N: codec::Codec>(
+	header: &impl HeaderT,
+	forced: bool,
+) -> Option<(Option<N>, ScheduledChange<N>)> {
+	header.digest().convert_first(|log| {
+		let (id, item) = log.as_consensus()?;
+		if id != GRANDPA_ENGINE_ID {
+			return None
+		}
+		let mut input = &item[..];
+		let kind = u8::decode(&mut input).ok()?;
+		let (median, list) = if kind == 1 {
+			(
+				None,
+				subtensor_pq_consensus::PqAuthorityId::decode_legacy_weighted_authorities_from(
+					&mut input,
+				)?,
+			)
+		} else if kind == 2 && forced {
+			(
+				Some(codec::Decode::decode(&mut input).ok()?),
+				subtensor_pq_consensus::PqAuthorityId::decode_legacy_weighted_authorities_from(
+					&mut input,
+				)?,
+			)
+		} else {
+			return None
+		};
+		let delay = codec::Decode::decode(&mut input).ok()?;
+		if !input.is_empty() {
+			return None
+		}
+		Some((median, ScheduledChange { next_authorities: list, delay }))
+	})
+}
+
 /// Checks the given header for a consensus digest signalling a **standard** scheduled change and
 /// extracts it.
 pub fn find_scheduled_change<B: BlockT>(
@@ -263,7 +300,12 @@ where
 		}
 
 		// check for forced change.
-		if let Some((median_last_finalized, change)) = find_forced_change::<Block>(header) {
+		let legacy = !self.inner.runtime_api().has_api::<dyn sp_consensus_grandpa::PqGrandpaConsensusApi<Block>>(hash).ok()?;
+		if let Some((median_last_finalized, change)) = if legacy {
+			find_legacy_change::<NumberFor<Block>>(header, true).and_then(|(median, change)| median.map(|m| (m, change)))
+		} else {
+			find_forced_change::<Block>(header)
+		} {
 			return Some(PendingChange {
 				next_authorities: change.next_authorities,
 				delay: change.delay,
@@ -274,7 +316,11 @@ where
 		}
 
 		// check normal scheduled change.
-		let change = find_scheduled_change::<Block>(header)?;
+		let change = if legacy {
+			find_legacy_change::<NumberFor<Block>>(header, false).map(|(_, change)| change)?
+		} else {
+			find_scheduled_change::<Block>(header)?
+		};
 		Some(PendingChange {
 			next_authorities: change.next_authorities,
 			delay: change.delay,
@@ -531,11 +577,17 @@ where
 				let (authority_set, new_set) = match warp_sync_authority_set {
 					Some(authority_set) => authority_set,
 					None => {
-						let authorities = self
-							.inner
-							.runtime_api()
-							.grandpa_authorities(hash)
+						let legacy = !self.inner.runtime_api().has_api::<dyn sp_consensus_grandpa::PqGrandpaConsensusApi<Block>>(hash)
 							.map_err(|e| ConsensusError::ClientImport(e.to_string()))?;
+						let authorities = if legacy {
+							let raw = self.inner.executor().call(hash, "GrandpaApi_grandpa_authorities", &[], sp_api::CallContext::Offchain)
+								.map_err(|e| ConsensusError::ClientImport(e.to_string()))?;
+							subtensor_pq_consensus::PqAuthorityId::decode_legacy_weighted_authorities(&raw)
+								.ok_or(ConsensusError::InvalidAuthoritiesSet)?
+						} else {
+							self.inner.runtime_api().grandpa_authorities(hash)
+								.map_err(|e| ConsensusError::ClientImport(e.to_string()))?
+						};
 						let set_id = self.current_set_id(hash)?;
 						let (authority_set, new_set) = new_authority_set(set_id, authorities)?;
 						crate::aux_schema::update_authority_set::<Block, _, _>(

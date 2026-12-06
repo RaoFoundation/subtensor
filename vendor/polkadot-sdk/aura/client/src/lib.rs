@@ -35,14 +35,14 @@ use std::{fmt::Debug, marker::PhantomData, pin::Pin, sync::Arc};
 use codec::{Codec, Encode};
 use futures::prelude::*;
 
-use sc_client_api::{backend::AuxStore, BlockOf};
+use sc_client_api::{backend::AuxStore, BlockOf, CallExecutor, ExecutorProvider};
 use sc_consensus::{BlockImport, BlockImportParams, ForkChoiceStrategy, StateAction};
 use sc_consensus_slots::{
 	BackoffAuthoringBlocksStrategy, InherentDataProviderExt, SimpleSlotWorkerToSlotWorker,
 	SlotInfo, StorageChanges,
 };
 use sc_telemetry::TelemetryHandle;
-use sp_api::{ApiExt, Core, ProvideRuntimeApi};
+use sp_api::{ApiExt, CallContext, Core, ProvideRuntimeApi};
 use sp_blockchain::HeaderBackend;
 use sp_consensus::{BlockOrigin, Environment, Error as ConsensusError, Proposer, SelectChain};
 use sp_consensus_slots::Slot;
@@ -195,7 +195,7 @@ where
 	P::Signature: TryFrom<Vec<u8>> + Member + Codec,
 	PqAuraPair: AuraConsensusPair<Public = <P as AuraConsensusPair>::Public, Signature = <P as AuraConsensusPair>::Signature>,
 	B: BlockT,
-	C: ProvideRuntimeApi<B> + BlockOf + AuxStore + HeaderBackend<B> + Send + Sync,
+	C: ProvideRuntimeApi<B> + BlockOf + AuxStore + HeaderBackend<B> + Send + Sync + ExecutorProvider<B>,
 	C::Api: AuraApi<B, AuthorityId<P>> + ApiExt<B> + PqConsensusApi<B>,
 	SC: SelectChain<B>,
 	I: BlockImport<B> + Send + Sync + 'static,
@@ -296,7 +296,7 @@ pub fn build_aura_worker<P, B, C, PF, I, SO, L, BS, Error>(
 >
 where
 	B: BlockT,
-	C: ProvideRuntimeApi<B> + BlockOf + AuxStore + HeaderBackend<B> + Send + Sync,
+	C: ProvideRuntimeApi<B> + BlockOf + AuxStore + HeaderBackend<B> + Send + Sync + ExecutorProvider<B>,
 	C::Api: AuraApi<B, AuthorityId<P>> + ApiExt<B> + PqConsensusApi<B>,
 	PF: Environment<B, Error = Error> + Send + Sync + 'static,
 	PF::Proposer: Proposer<B, Error = Error>,
@@ -348,7 +348,7 @@ impl<B, C, E, I, P, Error, SO, L, BS> sc_consensus_slots::SimpleSlotWorker<B>
 	for AuraWorker<C, E, I, P, SO, L, BS, NumberFor<B>>
 where
 	B: BlockT,
-	C: ProvideRuntimeApi<B> + BlockOf + HeaderBackend<B> + Sync,
+	C: ProvideRuntimeApi<B> + BlockOf + HeaderBackend<B> + Sync + ExecutorProvider<B>,
 	C::Api: AuraApi<B, AuthorityId<P>> + ApiExt<B> + PqConsensusApi<B>,
 	E: Environment<B, Error = Error> + Send + Sync,
 	E::Proposer: Proposer<B, Error = Error>,
@@ -593,10 +593,29 @@ fn authorities<A, B, C>(
 where
 	A: Codec + Debug,
 	B: BlockT,
-	C: ProvideRuntimeApi<B>,
-	C::Api: AuraApi<B, A>,
+	C: ProvideRuntimeApi<B> + ExecutorProvider<B>,
+	C::Api: AuraApi<B, A> + ApiExt<B> + PqConsensusApi<B>,
 {
 	let runtime_api = client.runtime_api();
+	let legacy = !runtime_api.has_api::<dyn PqConsensusApi<B>>(parent_hash).map_err(|error| {
+		log::warn!(target: LOG_TARGET, "Could not detect PQ Aura API at {parent_hash:?}: {error:?}");
+		ConsensusError::InvalidAuthoritiesSet
+	})?;
+
+	if legacy {
+		let raw = client.executor().call(parent_hash, "AuraApi_authorities", &[], CallContext::Offchain)
+			.map_err(|error| {
+				log::warn!(target: LOG_TARGET, "Could not fetch legacy Aura authorities at {parent_hash:?}: {error:?}");
+				ConsensusError::InvalidAuthoritiesSet
+			})?;
+		let keys = subtensor_pq_consensus::PqAuthorityId::decode_legacy_authorities(&raw)
+			.ok_or(ConsensusError::InvalidAuthoritiesSet)?;
+		return keys.into_iter().map(|key| {
+			// The node uses PqAuthorityId, so raw colliding bytes must be escaped
+			// before decoding its tagged wire representation.
+			A::decode(&mut key.encode().as_slice()).map_err(|_| ConsensusError::InvalidAuthoritiesSet)
+		}).collect()
+	}
 
 	match compatibility_mode {
 		CompatibilityMode::None => {},
@@ -618,10 +637,7 @@ where
 			},
 	}
 
-	runtime_api
-		.authorities(parent_hash)
-		.ok()
-		.ok_or(ConsensusError::InvalidAuthoritiesSet)
+	runtime_api.authorities(parent_hash).map_err(|_| ConsensusError::InvalidAuthoritiesSet)
 }
 
 #[cfg(test)]
