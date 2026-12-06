@@ -53,7 +53,7 @@ export PQ_JOURNAL_PATH=/tmp/pq-journal.bin
 cargo test -p bittensor-core --features pq-prover \
   fixture_mini_secret_receipt_passes_host_verifier -- --ignored --nocapture
 cargo test -p pallet-pq-keys --features risc0-verifier \
-  risc0_verifies_fresh_core_receipt_and_rejects_wrong_genesis
+  risc0_verifies_fresh_core_receipt_and_rejects_wrong_genesis -- --ignored --nocapture
 ```
 
 Run only one local prover at a time under the host's memory limit. The runtime
