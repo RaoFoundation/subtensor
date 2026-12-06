@@ -437,9 +437,9 @@ fn proof_journal_has_the_committed_98_byte_layout() {
 #[cfg(feature = "risc0-verifier")]
 #[test]
 fn risc0_verifies_real_receipt_and_rejects_tampered_journal() {
-    let receipt = include_bytes!("fixtures/r0-mini-secret-succinct.borsh");
+    let receipt = include_bytes!("fixtures/r0-mini-secret-commitment-succinct.borsh");
     let pq_public = include_bytes!("fixtures/r0-mini-secret-pq-public.bin");
-    let journal = include_bytes!("fixtures/r0-mini-secret-journal.bin");
+    let journal = include_bytes!("fixtures/r0-mini-secret-commitment-journal.bin");
     let address: [u8; 32] = journal[..32].try_into().unwrap();
     let genesis: [u8; 32] = journal[66..].try_into().unwrap();
     let expected = MigrationProofJournal::for_commitment(
@@ -463,6 +463,22 @@ fn risc0_verifies_real_receipt_and_rejects_tampered_journal() {
         journal,
         &vec![0; MAX_RISC0_RECEIPT_LEN + 1]
     ));
+}
+
+#[cfg(feature = "risc0-verifier")]
+#[test]
+fn risc0_preserves_the_legacy_raw_public_key_receipt() {
+    let receipt = include_bytes!("fixtures/r0-mini-secret-succinct.borsh");
+    let pq_public = include_bytes!("fixtures/r0-mini-secret-pq-public.bin");
+    let journal = include_bytes!("fixtures/r0-mini-secret-journal.bin");
+    let address: [u8; 32] = journal[..32].try_into().unwrap();
+    let genesis: [u8; 32] = journal[66..].try_into().unwrap();
+    let expected = MigrationProofJournal::new(address, PqScheme::MlDsa65, pq_public, genesis);
+    assert_eq!(expected.to_bytes(), *journal);
+    assert!(Risc0Verifier::verify(journal, receipt));
+    let mut tampered = *journal;
+    tampered[66] ^= 1;
+    assert!(!Risc0Verifier::verify(&tampered, receipt));
 }
 
 #[cfg(all(feature = "risc0-verifier", feature = "std"))]

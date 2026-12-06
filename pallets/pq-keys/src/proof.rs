@@ -230,13 +230,14 @@ pub struct Risc0Verifier;
 #[cfg(feature = "risc0-verifier")]
 pub use crate::risc0::{
     MAX_RISC0_RECEIPT_LEN, RISC0_EVM_SEED_IMAGE_ID, RISC0_LEDGER_SEED_IMAGE_ID,
-    RISC0_MIGRATION_IMAGE_ID,
+    RISC0_LEGACY_MIGRATION_IMAGE_ID, RISC0_MIGRATION_IMAGE_ID,
 };
 
 #[cfg(feature = "risc0-verifier")]
 impl MigrationProofVerifier for Risc0Verifier {
     fn verify(journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
         crate::risc0::verify_image(journal, proof, RISC0_MIGRATION_IMAGE_ID)
+            || crate::risc0::verify_image(journal, proof, RISC0_LEGACY_MIGRATION_IMAGE_ID)
     }
 
     fn verify_statement(statement: MigrationProofStatement, journal: &[u8], proof: &[u8]) -> bool {
