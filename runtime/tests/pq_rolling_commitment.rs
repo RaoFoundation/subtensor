@@ -5,14 +5,14 @@ use codec::Encode;
 use fp_self_contained::SelfContainedCall;
 use frame_support::{dispatch::GetDispatchInfo, traits::Currency};
 use node_subtensor_runtime::{
+    check_mortality, check_nonce, check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
     Address, Balances, BuildStorage, Executive, PqKeys, Runtime, RuntimeCall, RuntimeGenesisConfig,
-    RuntimeOrigin, System, TxExtension, UncheckedExtrinsic, check_mortality, check_nonce,
-    check_nonzero_sender, sudo_wrapper, transaction_payment_wrapper,
+    RuntimeOrigin, SignedPayload, System, TxExtension, UncheckedExtrinsic,
 };
 use pallet_pq_keys::{
-    KeyAlg, PQ_TRANSACTION_CONTEXT, PqCommitmentOf, PqCommitmentOfH160, derive_p384_scalar,
-    key_commitment, ml_dsa_65_public_from_seed, p384_public_from_scalar, sign_ml_dsa_65,
-    sign_p384_rolling,
+    derive_p384_scalar, key_commitment, ml_dsa_65_public_from_seed, p384_public_from_scalar,
+    sign_ml_dsa_65, sign_p384_rolling, KeyAlg, PqCommitmentOf, PqCommitmentOfH160,
+    PQ_TRANSACTION_CONTEXT,
 };
 macro_rules! assert_ok {
     ($expression:expr) => {
@@ -21,12 +21,12 @@ macro_rules! assert_ok {
 }
 
 use pallet_evm::EnsureAddressOrigin;
-use sp_core::{H160, H256, Pair, U256, ecdsa};
+use sp_core::{ecdsa, ed25519, sr25519, Pair, H160, H256, U256};
 use sp_runtime::{
-    DispatchError,
     generic::Era,
     traits::TransactionExtension,
     transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
+    DispatchError,
 };
 use subtensor_runtime_common::{AccountId, Signature, TaoBalance};
 
@@ -113,6 +113,110 @@ fn validate(
     Executive::validate_transaction(TransactionSource::External, xt, System::parent_hash())
 }
 
+// PROTECTED_REGRESSION: unsigned migration commitments must revoke the migrated account's classical authorization through Executive, regardless of freeze state; changes require explicit human approval.
+#[test]
+fn migrated_commitment_rejects_classical_signatures_through_executive() {
+    let receipt =
+        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-p384-rolling-succinct.borsh");
+    let journal = include_bytes!("../../pallets/pq-keys/src/fixtures/r0-p384-rolling-journal.bin");
+    let account = AccountId::new(journal[..32].try_into().expect("fixture address"));
+    let genesis = H256::from_slice(&journal[66..]);
+    let commitment = key_commitment(
+        KeyAlg::P384Rolling,
+        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-p384-rolling-pq-public.bin"),
+    );
+    new_test_ext().execute_with(|| {
+        frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
+        Balances::make_free_balance_be(&account, INITIAL_BALANCE);
+        let migration = UncheckedExtrinsic::new_bare(RuntimeCall::PqKeys(
+            pallet_pq_keys::Call::migrate_with_commitment {
+                address: account.clone(),
+                commitment,
+                proof: receipt.to_vec().try_into().expect("bounded receipt"),
+            },
+        ));
+        validate(migration.clone()).expect("migration validates");
+        Executive::apply_extrinsic(migration)
+            .expect("migration applies")
+            .expect("migration dispatches");
+        assert_eq!(PqCommitmentOf::<Runtime>::get(&account), Some(commitment));
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert!(pallet_pq_keys::EcFrozen::<Runtime>::get());
+        let pair = sr25519::Pair::from_seed(&[
+            0xfa, 0xc7, 0x95, 0x9d, 0xbf, 0xe7, 0x2f, 0x05, 0x2e, 0x5a, 0x0c, 0x3c, 0x8d, 0x65,
+            0x30, 0xf2, 0x02, 0xb0, 0x2f, 0xd8, 0xf9, 0xf5, 0xca, 0x35, 0x80, 0xec, 0x8d, 0xeb,
+            0x77, 0x97, 0x47, 0x9e,
+        ]);
+        assert_eq!(AccountId::from(pair.public()), account);
+        let call = transfer(&AccountId::new([9; 32]), TRANSFER);
+        for nonce in 0..2 {
+            let extension = extension(nonce);
+            let signature = SignedPayload::new(call.clone(), extension.clone())
+                .expect("signed payload")
+                .using_encoded(|payload| pair.sign(payload));
+            let classical = UncheckedExtrinsic::new_signed(
+                call.clone(),
+                Address::Id(account.clone()),
+                Signature::Sr25519(signature),
+                extension,
+            );
+            assert_eq!(
+                validate(classical.clone()),
+                Err(InvalidTransaction::Call.into())
+            );
+            assert_eq!(
+                Executive::apply_extrinsic(classical),
+                Err(InvalidTransaction::Call.into())
+            );
+        }
+        assert_eq!(System::account_nonce(&account), 0);
+        assert_eq!(Balances::free_balance(&account), INITIAL_BALANCE);
+        assert_eq!(
+            Balances::free_balance(AccountId::new([9; 32])),
+            TaoBalance::new(0)
+        );
+        for frozen in [true, false] {
+            assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), frozen));
+            assert_eq!(pallet_pq_keys::EcFrozen::<Runtime>::get(), frozen);
+            let ed_pair = ed25519::Pair::from_seed(&[42; 32]);
+            let ed_account = AccountId::from(ed_pair.public());
+            Balances::make_free_balance_be(&ed_account, INITIAL_BALANCE);
+            PqCommitmentOf::<Runtime>::insert(&ed_account, commitment);
+            let ed_extension = extension(0);
+            let signature = SignedPayload::new(call.clone(), ed_extension.clone())
+                .expect("signed payload")
+                .using_encoded(|payload| ed_pair.sign(payload));
+            let classical = UncheckedExtrinsic::new_signed(
+                call.clone(),
+                Address::Id(ed_account),
+                Signature::Ed25519(signature),
+                ed_extension,
+            );
+            let expected = if frozen {
+                InvalidTransaction::Call
+            } else {
+                InvalidTransaction::BadSigner
+            };
+            assert_eq!(validate(classical.clone()), Err(expected.into()));
+            assert_eq!(Executive::apply_extrinsic(classical), Err(expected.into()));
+        }
+        let unfrozen_extension = extension(0);
+        let signature = SignedPayload::new(call.clone(), unfrozen_extension.clone())
+            .expect("signed payload")
+            .using_encoded(|payload| pair.sign(payload));
+        let classical = UncheckedExtrinsic::new_signed(
+            call,
+            Address::Id(account),
+            Signature::Sr25519(signature),
+            unfrozen_extension,
+        );
+        assert_eq!(
+            validate(classical),
+            Err(InvalidTransaction::BadSigner.into())
+        );
+    });
+}
+
 #[test]
 fn executive_rotates_three_transfers_chains_pool_tags_and_rejects_old_keys() {
     new_test_ext().execute_with(|| {
@@ -172,17 +276,13 @@ fn executive_rotates_three_transfers_chains_pool_tags_and_rejects_old_keys() {
                     )
                     .hash,
                 );
-                assert!(
-                    third_valid
-                        .provides
-                        .contains(&("PqKeys:P384Rolling", &third_provides).encode())
-                );
-                assert!(
-                    !third_valid
-                        .requires
-                        .iter()
-                        .any(|tag| tag.starts_with(b"PqKeys:P384Rolling"))
-                );
+                assert!(third_valid
+                    .provides
+                    .contains(&("PqKeys:P384Rolling", &third_provides).encode()));
+                assert!(!third_valid
+                    .requires
+                    .iter()
+                    .any(|tag| tag.starts_with(b"PqKeys:P384Rolling")));
             }
         }
         assert_eq!(
@@ -216,11 +316,9 @@ fn failed_dispatch_still_consumes_the_rolling_commitment() {
             transfer(&destination, INITIAL_BALANCE * TaoBalance::new(2)),
             0,
         );
-        assert!(
-            Executive::apply_extrinsic(failed)
-                .expect("rolling extrinsic applies")
-                .is_err()
-        );
+        assert!(Executive::apply_extrinsic(failed)
+            .expect("rolling extrinsic applies")
+            .is_err());
         let after = PqCommitmentOf::<Runtime>::get(&who).expect("rotated commitment");
         assert_ne!(before.hash, after.hash);
         assert_eq!(System::account_nonce(&who), 1);
@@ -390,11 +488,9 @@ fn rolling_pq_evm_call_validates_applies_and_rotates_both_mirrors() {
             )
             .hash,
         );
-        assert!(
-            validity
-                .provides
-                .contains(&("PqKeys:P384Rolling", &raw_provides).encode())
-        );
+        assert!(validity
+            .provides
+            .contains(&("PqKeys:P384Rolling", &raw_provides).encode()));
         Executive::apply_extrinsic(first)
             .expect("rolling PQ EVM call applies")
             .expect("EVM execution succeeds");
