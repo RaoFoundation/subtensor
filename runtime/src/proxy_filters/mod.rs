@@ -15,7 +15,7 @@ use crate::RuntimeCall;
 //
 // Each proxy type's permission set is an *additive* union of whole call groups
 // from `call_groups`. A call a proxy does not list is denied. `Any` allows
-// everything; the deprecated proxies allow nothing.
+// everything except permanent PQ binding calls; the deprecated proxies allow nothing.
 //
 // `Contains` for a tuple is logical OR (any member matches), so these aliases
 // read as "allow if the call is in any of these groups".
@@ -158,6 +158,17 @@ fn supports_recipient_guards(proxy_type: &ProxyType) -> bool {
 }
 
 pub(crate) fn proxy_type_filter(proxy_type: &ProxyType, call: &RuntimeCall) -> bool {
+    if matches!(
+        call,
+        RuntimeCall::PqKeys(
+            pallet_pq_keys::Call::bind_with_ec_signature { .. }
+                | pallet_pq_keys::Call::bind_with_commitment { .. }
+                | pallet_pq_keys::Call::bind_h160_with_ec_signature { .. }
+                | pallet_pq_keys::Call::bind_h160_with_commitment { .. }
+        )
+    ) {
+        return false;
+    }
     if supports_recipient_guards(proxy_type) && RecipientGuardCalls::contains(call) {
         return true;
     }
@@ -1805,5 +1816,41 @@ mod pow_proxy_tests {
         assert!(ProxyType::NonCritical.filter(&pow));
         assert!(!ProxyType::NonCritical.filter(&legacy));
         assert!(!ProxyType::Staking.filter(&pow));
+    }
+
+    // PROTECTED_REGRESSION: permanent PQ bindings are excluded from every proxy type; changes require explicit human approval.
+    #[test]
+    fn all_proxy_types_exclude_permanent_key_binding_calls() {
+        use pallet_pq_keys::{Call, KeyAlg, KeyCommitment, PqScheme};
+        let commitment = KeyCommitment {
+            alg: KeyAlg::MlDsa65,
+            hash: Default::default(),
+        };
+        let calls = [
+            RuntimeCall::PqKeys(Call::bind_with_ec_signature {
+                scheme: PqScheme::MlDsa65,
+                pq_public: Default::default(),
+                pq_signature: Default::default(),
+            }),
+            RuntimeCall::PqKeys(Call::bind_with_commitment { commitment }),
+            RuntimeCall::PqKeys(Call::bind_h160_with_ec_signature {
+                address: Default::default(),
+                scheme: PqScheme::MlDsa65,
+                pq_public: Default::default(),
+                eth_signature: [0; 65],
+                pq_signature: Default::default(),
+            }),
+            RuntimeCall::PqKeys(Call::bind_h160_with_commitment {
+                address: Default::default(),
+                commitment,
+                eth_signature: [0; 65],
+            }),
+        ];
+        for call in calls {
+            for value in 0..=u8::from(ProxyType::GammaSpend) {
+                let proxy_type = ProxyType::try_from(value).expect("known proxy type");
+                assert!(!proxy_type.filter(&call), "{proxy_type:?} allowed {call:?}");
+            }
+        }
     }
 }
