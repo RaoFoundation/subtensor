@@ -454,3 +454,61 @@ fn later_rounds_remain_votable_after_legacy_vote() {
     assert!(next.can_prevote());
     assert!(next.can_precommit());
 }
+
+// A live pre-501 HasVoted::Precommit stores no signatures: failing to decode it
+// would prevent a voting validator from restarting without equivocating.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn live_legacy_precommit_without_signatures_survives_restart() {
+    let client = MemoryAux::default();
+    let authority_set = AuthoritySet::<H256, u64>::new(
+        vec![(AuthorityId::Legacy([0x82; 32]), 1)],
+        0,
+        ForkTree::new(),
+        Vec::new(),
+        AuthoritySetChanges::empty(),
+    )
+    .unwrap();
+    let set_state = voter_set_state_with_stale_rounds(&authority_set);
+    let mut raw = Vec::new();
+    match &set_state {
+        VoterSetState::Live {
+            completed_rounds, ..
+        } => {
+            raw.push(0);
+            raw.extend(encode_legacy_completed_rounds(completed_rounds));
+        }
+        _ => unreachable!(),
+    }
+    raw.extend(codec::Compact(1u32).encode());
+    raw.extend(6u64.encode());
+    raw.extend([1]);
+    raw.extend([0x82; 32]);
+    raw.extend([2, 0]);
+    raw.extend(H256::random().encode());
+    raw.extend(6u64.encode());
+    raw.extend(H256::random().encode());
+    raw.extend(6u64.encode());
+    client
+        .insert_aux(
+            &[
+                (VERSION_KEY, &3u32.encode()[..]),
+                (AUTHORITY_SET_KEY, authority_set.encode().as_slice()),
+                (SET_STATE_KEY, &raw[..]),
+            ],
+            &[],
+        )
+        .unwrap();
+
+    let loaded =
+        load_persistent::<TestBlock, _, _>(&client, H256::random(), 0, || unreachable!()).unwrap();
+    assert_eq!(
+        loaded.set_state.read().completed_rounds(),
+        set_state.completed_rounds()
+    );
+    let vote = loaded.set_state.has_voted(6);
+    assert_eq!(vote, HasVoted::LegacyYes(AuthorityId::Legacy([0x82; 32])));
+    assert!(!vote.can_propose());
+    assert!(!vote.can_prevote());
+    assert!(!vote.can_precommit());
+}

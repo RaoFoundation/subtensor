@@ -153,8 +153,7 @@ impl<Block: BlockT> CompletedRounds<Block> {
                         .into_iter()
                         .map(|vote| SignedMessage::<Block::Header> {
                             message: vote.message,
-                            signature: sp_core::ed25519::Signature::from_raw(vote.signature)
-                                .into(),
+                            signature: sp_core::ed25519::Signature::from_raw(vote.signature).into(),
                             id: AuthorityId::Legacy(vote.id),
                         })
                         .collect(),
@@ -257,14 +256,29 @@ impl<Block: BlockT> VoterSetState<Block> {
             return Ok(state);
         }
         let mut input = bytes;
-        let state = Self::decode_legacy_current_rounds(&mut input)?;
+        let signed_result =
+            Self::decode_legacy_current_rounds(&mut input, true).and_then(|state| {
+                if input.is_empty() {
+                    Ok(state)
+                } else {
+                    Err("trailing bytes after legacy GRANDPA voter state".into())
+                }
+            });
+        if signed_result.is_ok() {
+            return signed_result;
+        }
+        let mut input = bytes;
+        let state = Self::decode_legacy_current_rounds(&mut input, false)?;
         if !input.is_empty() {
             return Err("trailing bytes after legacy GRANDPA voter state".into());
         }
         Ok(state)
     }
 
-    fn decode_legacy_current_rounds(input: &mut &[u8]) -> Result<Self, codec::Error> {
+    fn decode_legacy_current_rounds(
+        input: &mut &[u8],
+        signed_votes: bool,
+    ) -> Result<Self, codec::Error> {
         let variant = u8::decode(input)?;
         let completed_rounds = CompletedRounds::decode_legacy(input)?;
         match variant {
@@ -276,7 +290,7 @@ impl<Block: BlockT> VoterSetState<Block> {
                 let mut current_rounds = CurrentRounds::<Block>::new();
                 for _ in 0..count {
                     let round = RoundNumber::decode(input)?;
-                    current_rounds.insert(round, decode_legacy_vote(input)?);
+                    current_rounds.insert(round, decode_legacy_vote(input, signed_votes)?);
                 }
                 Ok(Self::Live {
                     completed_rounds,
@@ -458,6 +472,7 @@ impl<Header: HeaderT> HasVoted<Header> {
 /// than risking an equivocation or misrepresenting a legacy signature.
 pub(crate) fn decode_legacy_vote<Header: HeaderT>(
     input: &mut &[u8],
+    signed_votes: bool,
 ) -> Result<HasVoted<Header>, codec::Error> {
     match u8::decode(input)? {
         0 => return Ok(HasVoted::No),
@@ -467,7 +482,6 @@ pub(crate) fn decode_legacy_vote<Header: HeaderT>(
     let mut authority = [0; 32];
     std::io::Read::read_exact(input, &mut authority)
         .map_err(|_| codec::Error::from("not enough data for legacy authority id"))?;
-    let mut signature = [0; 64];
     match u8::decode(input)? {
         0 => {
             let _: PrimaryPropose<Header> = Decode::decode(input)?;
@@ -475,17 +489,26 @@ pub(crate) fn decode_legacy_vote<Header: HeaderT>(
         1 => {
             let _: Option<PrimaryPropose<Header>> = Decode::decode(input)?;
             let _: Prevote<Header> = Decode::decode(input)?;
-            std::io::Read::read_exact(input, &mut signature)
-                .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+            if signed_votes {
+                let mut signature = [0; 64];
+                std::io::Read::read_exact(input, &mut signature)
+                    .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+            }
         }
         2 => {
             let _: Option<PrimaryPropose<Header>> = Decode::decode(input)?;
             let _: Prevote<Header> = Decode::decode(input)?;
-            std::io::Read::read_exact(input, &mut signature)
-                .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+            if signed_votes {
+                let mut signature = [0; 64];
+                std::io::Read::read_exact(input, &mut signature)
+                    .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+            }
             let _: Precommit<Header> = Decode::decode(input)?;
-            std::io::Read::read_exact(input, &mut signature)
-                .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+            if signed_votes {
+                let mut signature = [0; 64];
+                std::io::Read::read_exact(input, &mut signature)
+                    .map_err(|_| codec::Error::from("not enough data for legacy vote signature"))?;
+            }
         }
         _ => return Err("invalid legacy vote variant".into()),
     }
@@ -742,7 +765,7 @@ where
             Some((_, n)) if n.is_zero() => {
                 return Err(Error::Safety(
                     "Authority set change signalled at genesis.".to_string(),
-                ))
+                ));
             }
             // the next set starts at `n` so the current one lasts until `n - 1`. if
             // `n` is later than the best block, then the current set is still live
