@@ -11,7 +11,6 @@ use frame_support::{
 use pallet_hashed_accounts::weights::WeightInfo;
 use scale_info::TypeInfo;
 use sp_runtime::{
-    DispatchError,
     traits::{
         DispatchInfoOf, Implication, StaticLookup, TransactionExtension,
         TransactionExtensionMetadata, ValidateResult,
@@ -19,6 +18,7 @@ use sp_runtime::{
     transaction_validity::{
         InvalidTransaction, TransactionSource, TransactionValidity, TransactionValidityError,
     },
+    DispatchError,
 };
 
 #[cfg(test)]
@@ -596,7 +596,7 @@ fn bounded_registration_extrinsic(max_len: u32) -> Option<Vec<u8>> {
 
 #[cfg(any(test, feature = "runtime-benchmarks"))]
 fn bounded_fixture_registration_extrinsic(max_len: u32) -> Option<Vec<u8>> {
-    use frame_support::{StorageHasher, traits::PalletInfoAccess};
+    use frame_support::{traits::PalletInfoAccess, StorageHasher};
     let index = crate::System::extrinsic_index().unwrap_or_default();
     let mut key =
         frame_support::storage::storage_prefix(crate::System::name().as_bytes(), b"ExtrinsicData")

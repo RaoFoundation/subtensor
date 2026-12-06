@@ -18,6 +18,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 pallet-hashed-accounts = { path = "../pallets/hashed-accounts", default-features = false }
 subtensor-hashed = { path = "../primitives/hashed", default-features = false }
+subtensor-pq-consensus = { path = "../primitives/pq-consensus", default-features = false }
 serde = { workspace = true, features = ["alloc"] }
 subtensor-macros.workspace = true
 subtensor-custom-rpc-runtime-api.workspace = true
@@ -27,7 +28,7 @@ codec = { workspace = true, features = ["derive"] }
 safe-math.workspace = true
 scale-info = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["alloc"] }
-pallet-aura = { workspace = true }
+pallet-aura = { workspace = true, default-features = false }
 pallet-alpha-assets = { workspace = true }
 pallet-pq-keys = { workspace = true, features = ["risc0-verifier"] }
 pallet-balances = { workspace = true }
@@ -38,7 +39,7 @@ substrate-fixed = { workspace = true }
 subtensor-swap-interface = { workspace = true }
 subtensor-transaction-fee = { workspace = true }
 frame-support = { workspace = true }
-pallet-grandpa = { workspace = true }
+pallet-grandpa = { workspace = true, default-features = false }
 pallet-insecure-randomness-collective-flip = { workspace = true }
 frame-system = { workspace = true }
 frame-try-runtime = { workspace = true, optional = true }
@@ -191,6 +192,7 @@ std = [
 	"bip32/std",
 	"pallet-hashed-accounts/std",
 	"subtensor-hashed/std",
+	"subtensor-pq-consensus/std",
 	"serde/std",
 	"frame-try-runtime?/std",
 	"frame-system-benchmarking?/std",

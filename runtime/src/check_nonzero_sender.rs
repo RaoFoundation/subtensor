@@ -120,9 +120,9 @@ mod tests {
     use frame_support::dispatch::DispatchInfo;
     use frame_system::RawOrigin;
     use sp_runtime::{
-        BuildStorage,
         traits::TxBaseImplication,
         transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
+        BuildStorage,
     };
     use subtensor_runtime_common::AccountId;
 

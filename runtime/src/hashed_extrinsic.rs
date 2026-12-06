@@ -1,8 +1,8 @@
 //! Standard signed-v4 framing for both ordinary and rotating accounts.
 //! No call is intercepted or rewritten while decoding.
 use crate::{
-    AccountId, Address, ChainContext, Runtime, RuntimeCall, Signature, TxExtension,
     hashed_auth::{AccountAuthorization, AccountTxExtension},
+    AccountId, Address, ChainContext, Runtime, RuntimeCall, Signature, TxExtension,
 };
 use codec::{
     Compact, CountedInput, Decode, DecodeLimit, DecodeWithMemTracking, Encode, Input,
@@ -17,7 +17,6 @@ use pallet_pq_keys::WeightInfo as _;
 use scale_info::{Type, TypeInfo};
 use sp_core::H160;
 use sp_runtime::{
-    OpaqueExtrinsic,
     generic::{self, ExtrinsicFormat, Preamble},
     traits::{
         Applyable, Checkable, DispatchInfoOf, ExtrinsicCall, ExtrinsicLike, ExtrinsicMetadata,
@@ -26,6 +25,7 @@ use sp_runtime::{
     transaction_validity::{
         InvalidTransaction, TransactionSource, TransactionValidity, TransactionValidityError,
     },
+    OpaqueExtrinsic,
 };
 use subtensor_hashed::SignerAddress;
 pub type LegacyUnchecked =
@@ -236,6 +236,7 @@ pub struct CheckedExtrinsic {
     inner: LegacyChecked,
     // Set only by the PQ signature-checking branch; not present in the wire format.
     pq_signed: pallet_pq_keys::PqAuthorization,
+    pq_scheme: Option<pallet_pq_keys::PqScheme>,
     pq_transition: Option<pallet_pq_keys::PreparedPqAuthorization>,
 }
 impl Checkable<ChainContext> for UncheckedExtrinsic {
@@ -245,16 +246,29 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         if let Preamble::Signed(address, signature, extension) = &mut xt.0.preamble {
             if matches!(
                 signature,
-                Signature::PqMlDsa65 { .. } | Signature::PqMlDsa65Reveal { .. }
-            ) && matches!(address, Address::Id(account) if matches!(signature, Signature::PqMlDsa65 { signer, .. } | Signature::PqMlDsa65Reveal { signer, .. } if account == signer))
+                Signature::PqMlDsa65 { .. }
+                    | Signature::PqSlhDsaShake128s { .. }
+                    | Signature::PqMlDsa65Reveal { .. }
+            ) && matches!(address, Address::Id(account) if matches!(signature, Signature::PqMlDsa65 { signer, .. } | Signature::PqSlhDsaShake128s { signer, .. } | Signature::PqMlDsa65Reveal { signer, .. } if account == signer))
                 && !xt.0.function.is_self_contained()
             {
                 let payload = (&xt.0.function, &extension.0, extension.0.implicit()?).encode();
+                let mut scheme = None;
                 let verified = match signature {
                     Signature::PqMlDsa65 { signer, sig } => {
+                        scheme = Some(pallet_pq_keys::PqScheme::MlDsa65);
                         crate::PqKeys::verify_account_signature(
                             signer,
                             pallet_pq_keys::PqScheme::MlDsa65,
+                            sig,
+                            &payload,
+                        )
+                    }
+                    Signature::PqSlhDsaShake128s { signer, sig } => {
+                        scheme = Some(pallet_pq_keys::PqScheme::SlhDsaShake128s);
+                        crate::PqKeys::verify_account_signature(
+                            signer,
+                            pallet_pq_keys::PqScheme::SlhDsaShake128s,
                             sig,
                             &payload,
                         )
@@ -281,6 +295,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         function: xt.0.function,
                     },
                     pq_signed: pallet_pq_keys::PqAuthorization::PqKeys,
+                    pq_scheme: scheme,
                     pq_transition: match signature {
                         Signature::PqMlDsa65Reveal { signer, pubkey, .. } => {
                             Some(pallet_pq_keys::PreparedPqAuthorization::Reveal {
@@ -320,6 +335,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             function: xt.0.function,
                         },
                         pq_signed: pallet_pq_keys::PqAuthorization::PqKeys,
+                        pq_scheme: None,
                         pq_transition: Some(pallet_pq_keys::PreparedPqAuthorization::Roll {
                             account: account.clone(),
                             next: *next,
@@ -438,6 +454,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         function: xt.0.function,
                     },
                     pq_signed: pq_authorization,
+                    pq_scheme: None,
                     pq_transition: None,
                 });
             }
@@ -445,6 +462,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         Ok(CheckedExtrinsic {
             inner: xt.check(context)?,
             pq_signed: pallet_pq_keys::PqAuthorization::Classical,
+            pq_scheme: None,
             pq_transition: None,
         })
     }
@@ -458,6 +476,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             &xt.0.preamble,
             Preamble::Signed(Address::Raw(_), _, _)
                 | Preamble::Signed(_, Signature::PqMlDsa65 { .. }, _)
+                | Preamble::Signed(_, Signature::PqSlhDsaShake128s { .. }, _)
                 | Preamble::Signed(_, Signature::PqMlDsa65Reveal { .. }, _)
                 | Preamble::Signed(_, Signature::P384Rolling { .. }, _)
         ) {
@@ -467,6 +486,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         Ok(CheckedExtrinsic {
             inner: xt.unchecked_into_checked_i_know_what_i_am_doing(context)?,
             pq_signed: pallet_pq_keys::PqAuthorization::Classical,
+            pq_scheme: None,
             pq_transition: None,
         })
     }
@@ -499,9 +519,12 @@ impl GetDispatchInfo for CheckedExtrinsic {
                     );
                 }
                 let len = u32::try_from(self.inner.function.encoded_size()).unwrap_or(u32::MAX);
-                info.extension_weight = info.extension_weight.saturating_add(
-                    <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(len),
-                );
+                let verify_weight = match self.pq_scheme {
+                    Some(pallet_pq_keys::PqScheme::MlDsa65) => <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(len),
+                    Some(pallet_pq_keys::PqScheme::SlhDsaShake128s) => <Runtime as pallet_pq_keys::Config>::WeightInfo::slh_dsa_shake_128s_signature_verify(len),
+                    None => Weight::zero(),
+                };
+                info.extension_weight = info.extension_weight.saturating_add(verify_weight);
             }
         }
         info

@@ -64,13 +64,9 @@ use pallet_subtensor_utility as pallet_utility;
 use runtime_common::prod_or_fast;
 use safe_math::FixedExt;
 use sp_api::impl_runtime_apis;
-use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_consensus_babe::BabeConfiguration;
 use sp_consensus_babe::BabeEpochConfiguration;
-use sp_core::{
-    H160, H256, OpaqueMetadata, U256,
-    crypto::{ByteArray, KeyTypeId},
-};
+use sp_core::{H160, H256, OpaqueMetadata, U256, crypto::KeyTypeId};
 use sp_runtime::{
     AccountId32, ApplyExtrinsicResult, ConsensusEngineId, Cow, Percent, generic, impl_opaque_keys,
     traits::{
@@ -88,6 +84,7 @@ use sp_version::NativeVersion;
 use sp_version::RuntimeVersion;
 use stp_shield::ShieldedTransaction;
 use substrate_fixed::types::U64F64;
+use subtensor_pq_consensus::PqAuthorityId as AuraId;
 use subtensor_precompiles::Precompiles;
 use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, TaoBalance, time::*, *};
 use subtensor_swap_interface::{Order, SwapHandler};
@@ -260,11 +257,10 @@ pub mod opaque {
     // Opaque block identifier type.
     pub type BlockId = generic::BlockId<Block>;
 
+    // This runtime has no pallet-session. PQ authority keys are provisioned through
+    // author_generatePqConsensusKeys instead of the stock session-key API.
     impl_opaque_keys! {
-        pub struct SessionKeys {
-            pub aura: Aura,
-            pub grandpa: Grandpa,
-        }
+        pub struct SessionKeys {}
     }
 }
 
@@ -280,7 +276,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 498,
+    spec_version: 501,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 2,
@@ -550,6 +546,22 @@ impl pallet_alpha_assets::Config for Runtime {}
 
 // Implement AuthorshipInfo trait for Runtime to satisfy pallet transaction
 // fee OnUnbalanced trait bounds
+fn aura_authority_account(
+    authority_id: &AuraId,
+    slot: Option<sp_consensus_aura::Slot>,
+) -> Option<AccountId32> {
+    if let Some(account) = pallet_admin_utils::AuthorityAccount::<Runtime>::get(authority_id) {
+        return Some(account);
+    }
+    let Some(from_slot) = pallet_admin_utils::PqAuraFromSlot::<Runtime>::get() else {
+        return Some(AccountId32::new((*authority_id.legacy_bytes()?).into()));
+    };
+    if slot.is_none_or(|slot| slot >= from_slot) {
+        return None;
+    }
+    Some(AccountId32::new((*authority_id.legacy_bytes()?).into()))
+}
+
 pub struct BlockAuthorFromAura<F>(core::marker::PhantomData<F>);
 
 impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
@@ -560,7 +572,7 @@ impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
         let authority_id = pallet_aura::Authorities::<Runtime>::get()
             .get(author_index as usize)?
             .clone();
-        Some(AccountId32::new(authority_id.to_raw_vec().try_into().ok()?))
+        aura_authority_account(&authority_id, Aura::current_slot_from_digests())
     }
 }
 
@@ -719,8 +731,8 @@ pub struct CommitmentsI;
 fn lease_recovery_rolls_back_real_proxy_storage_on_a_late_failure() {
     use frame_support::{assert_noop, assert_ok};
     use pallet_subtensor::{
-        Lock, SubnetLeaseShares, SubnetLeases, SubnetUidToLeaseId, staking::lock::LockState,
-        subnets::leasing::SubnetLease,
+        staking::lock::LockState, subnets::leasing::SubnetLease, Lock, SubnetLeaseShares,
+        SubnetLeases, SubnetUidToLeaseId,
     };
     use sp_runtime::{BuildStorage, Percent};
     use substrate_fixed::types::U64F64;
@@ -770,22 +782,18 @@ fn lease_recovery_rolls_back_real_proxy_storage_on_a_late_failure() {
             SubtensorModule::do_swap_coldkey(&old, &new),
             pallet_subtensor::Error::<Runtime>::ActiveLockExists
         );
-        assert!(
-            Proxy::find_proxy(
-                &lease_coldkey,
-                &old,
-                Some(ProxyType::SubnetLeaseBeneficiary)
-            )
-            .is_ok()
-        );
-        assert!(
-            Proxy::find_proxy(
-                &lease_coldkey,
-                &new,
-                Some(ProxyType::SubnetLeaseBeneficiary)
-            )
-            .is_err()
-        );
+        assert!(Proxy::find_proxy(
+            &lease_coldkey,
+            &old,
+            Some(ProxyType::SubnetLeaseBeneficiary)
+        )
+        .is_ok());
+        assert!(Proxy::find_proxy(
+            &lease_coldkey,
+            &new,
+            Some(ProxyType::SubnetLeaseBeneficiary)
+        )
+        .is_err());
         assert_eq!(
             SubnetLeaseShares::<Runtime>::get(0, &old),
             U64F64::from_num(1)
@@ -795,22 +803,18 @@ fn lease_recovery_rolls_back_real_proxy_storage_on_a_late_failure() {
 
         Lock::<Runtime>::remove((&new, netuid, &lease_hotkey));
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &new));
-        assert!(
-            Proxy::find_proxy(
-                &lease_coldkey,
-                &old,
-                Some(ProxyType::SubnetLeaseBeneficiary)
-            )
-            .is_err()
-        );
-        assert!(
-            Proxy::find_proxy(
-                &lease_coldkey,
-                &new,
-                Some(ProxyType::SubnetLeaseBeneficiary)
-            )
-            .is_ok()
-        );
+        assert!(Proxy::find_proxy(
+            &lease_coldkey,
+            &old,
+            Some(ProxyType::SubnetLeaseBeneficiary)
+        )
+        .is_err());
+        assert!(Proxy::find_proxy(
+            &lease_coldkey,
+            &new,
+            Some(ProxyType::SubnetLeaseBeneficiary)
+        )
+        .is_ok());
         assert_eq!(SubnetLeases::<Runtime>::get(0).unwrap().beneficiary, new);
     });
 }
@@ -1228,17 +1232,29 @@ impl pallet_pq_keys::Config for Runtime {
     type MaxMigrationsPerBlock = ConstU32<4>;
     type MigrationLongevity = ConstU64<16>;
     type MigrationPriority = ConstU64<1000>;
-    type WeightInfo = ();
+    type WeightInfo = pallet_pq_keys::weights::SubstrateWeight<Runtime>;
 }
 
 impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf {
     fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) {
         Aura::change_authorities(new);
     }
+
+    fn authorities() -> BoundedVec<AuraId, ConstU32<32>> {
+        pallet_aura::Authorities::<Runtime>::get()
+    }
+
+    fn current_slot() -> pallet_admin_utils::Slot {
+        pallet_aura::CurrentSlot::<Runtime>::get()
+    }
 }
 
 pub struct GrandpaInterfaceImpl;
 impl pallet_admin_utils::GrandpaInterface<Runtime> for GrandpaInterfaceImpl {
+    fn current_set_id() -> u64 {
+        Grandpa::current_set_id()
+    }
+
     fn schedule_change(
         next_authorities: Vec<(pallet_grandpa::AuthorityId, u64)>,
         in_blocks: BlockNumber,
@@ -1251,6 +1267,20 @@ impl pallet_admin_utils::GrandpaInterface<Runtime> for GrandpaInterfaceImpl {
         // This runtime does not use pallet-session, so mirror the bookkeeping performed by
         // pallet-grandpa's session handler after it successfully schedules an authority change.
         pallet_grandpa::CurrentSetId::<Runtime>::put(next_set_id);
+        Ok(())
+    }
+
+    fn cancel_change(previous_set_id: u64) -> sp_runtime::DispatchResult {
+        let pending = pallet_grandpa::PendingChange::<Runtime>::get()
+            .ok_or(pallet_grandpa::Error::<Runtime>::ChangePending)?;
+        // Cancellation requires a pending change. Once its digest is emitted, callers must
+        // reject cancellation; removing an already-signaled authority set would fork consensus.
+        frame_support::ensure!(
+            pending.delay != 0,
+            pallet_grandpa::Error::<Runtime>::ChangePending
+        );
+        pallet_grandpa::PendingChange::<Runtime>::kill();
+        pallet_grandpa::CurrentSetId::<Runtime>::put(previous_set_id);
         Ok(())
     }
 }
@@ -1295,8 +1325,9 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
             pallet_aura::Authorities::<Runtime>::get()
                 .get(author_index as usize)
                 .and_then(|authority_id| {
-                    let raw_vec = authority_id.to_raw_vec();
-                    raw_vec.get(4..24).map(H160::from_slice)
+                    let account =
+                        aura_authority_account(authority_id, Aura::current_slot_from_digests())?;
+                    Some(H160::from_slice(&AsRef::<[u8]>::as_ref(&account)[4..24]))
                 })
         } else {
             None
@@ -2141,6 +2172,22 @@ impl_runtime_apis! {
 
         fn authorities() -> Vec<AuraId> {
             pallet_aura::Authorities::<Runtime>::get().into_inner()
+        }
+    }
+
+    impl sp_consensus_aura::PqConsensusApi<Block> for Runtime {
+        fn pq_aura_from_slot() -> Option<sp_consensus_aura::Slot> {
+            pallet_admin_utils::PqAuraFromSlot::<Runtime>::get()
+        }
+    }
+
+    impl fg_primitives::PqGrandpaConsensusApi<Block> for Runtime {
+        fn pq_aura_from_slot() -> Option<u64> {
+            pallet_admin_utils::PqAuraFromSlot::<Runtime>::get().map(Into::into)
+        }
+
+        fn pq_grandpa_from_set_id() -> Option<fg_primitives::SetId> {
+            pallet_admin_utils::PqGrandpaFromSetId::<Runtime>::get()
         }
     }
 

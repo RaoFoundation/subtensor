@@ -25,6 +25,10 @@ pub enum SubtensorSignature {
         sig: [u8; 96],
         next: H256,
     },
+    PqSlhDsaShake128s {
+        signer: AccountId32,
+        sig: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<7856>>,
+    },
     /// First transaction for a commitment; afterwards variant 3 is sufficient.
     #[codec(index = 5)]
     PqMlDsa65Reveal {
@@ -46,9 +50,10 @@ impl Verify for SubtensorSignature {
             Self::Ecdsa(sig) => <MultiSignature>::Ecdsa(*sig).verify(msg, signer),
             // Storage is intentionally not read by this context-free trait. The runtime's
             // CheckedExtrinsic performs PQ verification with its configured PqKeyLookup.
-            Self::PqMlDsa65 { .. } | Self::PqMlDsa65Reveal { .. } | Self::P384Rolling { .. } => {
-                false
-            }
+            Self::PqMlDsa65 { .. }
+            | Self::PqSlhDsaShake128s { .. }
+            | Self::PqMlDsa65Reveal { .. }
+            | Self::P384Rolling { .. } => false,
         }
     }
 }

@@ -8,7 +8,7 @@
 //! 4. every call whose declared weight grew after spec 459 is billed at most its 459
 //!    declared weight ([`fee_weight_cap_459`]).
 
-use crate::transaction_payment_wrapper::{FeeWeightDiscount, fee_dispatch_info};
+use crate::transaction_payment_wrapper::{fee_dispatch_info, FeeWeightDiscount};
 use crate::{Balance, Runtime, RuntimeCall, TransactionPayment, Weight};
 use frame_support::dispatch::{DispatchInfo, GetDispatchInfo};
 use pallet_subtensor::Call as SubtensorCall;
@@ -986,11 +986,9 @@ mod tests {
                 query_info(&call, &info, 100, true).partial_fee,
                 Balance::ZERO
             );
-            assert!(
-                query_fee_details(&call, &info, 100, true)
-                    .inclusion_fee
-                    .is_none()
-            );
+            assert!(query_fee_details(&call, &info, 100, true)
+                .inclusion_fee
+                .is_none());
         });
     }
 

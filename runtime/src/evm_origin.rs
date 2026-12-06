@@ -19,9 +19,9 @@ use frame_system::RawOrigin;
 use pallet_evm::{AddressMapping, EnsureAddressOrigin};
 use sp_core::H160;
 use sp_runtime::{
-    AccountId32, DispatchError,
     traits::{BlakeTwo256, Zero},
     transaction_validity::{InvalidTransaction, TransactionValidityError},
+    AccountId32, DispatchError,
 };
 
 /// Preserve legacy withdrawal execution pricing while retaining the additional
@@ -261,7 +261,7 @@ mod tests {
     use fp_self_contained::SelfContainedCall;
     use frame_support::dispatch::GetDispatchInfo;
     use pallet_evm::EnsureAddressOrigin;
-    use sp_core::{H256, Pair, U256, ecdsa};
+    use sp_core::{ecdsa, Pair, H256, U256};
     use subtensor_runtime_common::AccountId;
 
     fn signed(bytes: [u8; 32]) -> RuntimeOrigin {
@@ -312,28 +312,25 @@ mod tests {
             let mut alternative_key = owner;
             alternative_key[31] ^= 1;
             // The historical prefix rule accepts this distinct account.
-            assert!(
-                EnsureAddressTruncatedNonZero::try_address_origin(
-                    &address,
-                    signed(alternative_key)
-                )
-                .is_ok()
-            );
+            assert!(EnsureAddressTruncatedNonZero::try_address_origin(
+                &address,
+                signed(alternative_key)
+            )
+            .is_ok());
             pallet_hashed_accounts::EvmAliases::<Runtime>::insert(address.0, AccountId::new(owner));
             assert!(
                 EnsureAddressTruncatedNonZero::try_address_origin(&address, signed(owner)).is_ok()
             );
-            assert!(
-                EnsureAddressTruncatedNonZero::try_address_origin(
-                    &address,
-                    signed(alternative_key)
-                )
-                .is_err()
-            );
-            assert!(
-                EnsureAddressTruncatedNonZero::try_address_origin(&address, RuntimeOrigin::root())
-                    .is_err()
-            );
+            assert!(EnsureAddressTruncatedNonZero::try_address_origin(
+                &address,
+                signed(alternative_key)
+            )
+            .is_err());
+            assert!(EnsureAddressTruncatedNonZero::try_address_origin(
+                &address,
+                RuntimeOrigin::root()
+            )
+            .is_err());
             assert_eq!(
                 ensure_legacy_ethereum_allowed(&address),
                 Err(InvalidTransaction::BadSigner.into())
