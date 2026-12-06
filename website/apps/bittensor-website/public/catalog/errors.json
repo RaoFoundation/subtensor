@@ -1569,6 +1569,15 @@
         }
       ]
     },
+    "CommitmentMismatch": {
+      "code": "invalid_argument",
+      "description": "The revealed public key does not match the stored key commitment.",
+      "docs_url": "/docs/errors/chain/CommitmentMismatch",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CommitmentMismatch/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "CommittingWeightsTooFast": {
       "code": "rate_limited",
       "description": "The neuron committed weights again before the per-UID rate limit elapsed since its last commit on that subnet. Compare blocks since the last commit against the `weights_rate_limit` hyperparameter (`btcli hparams get --netuid <n>`) and wait.",
@@ -3301,6 +3310,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L13",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "InvalidKeyCommitment": {
+      "code": "invalid_argument",
+      "description": "The key commitment is invalid for this authorization transition.",
+      "docs_url": "/docs/errors/chain/InvalidKeyCommitment",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidKeyCommitment/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "InvalidKeyOwnershipProof": {
@@ -5633,6 +5651,15 @@
         }
       ]
     },
+    "RepeatedRollingCommitment": {
+      "code": "invalid_argument",
+      "description": "A rolling P-384 transaction must advance to a different next commitment.",
+      "docs_url": "/docs/errors/chain/RepeatedRollingCommitment",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RepeatedRollingCommitment/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "Requested": {
       "code": "invalid_argument",
       "description": "The preimage cannot be unnoted while there are still outstanding requests for it. Check the request count in the hash's request status; all requests must be cleared before the preimage can be removed.",
@@ -5705,6 +5732,15 @@
         "Grandpa"
       ]
     },
+    "RevealAlreadyBound": {
+      "code": "already_exists",
+      "description": "The committed ML-DSA key has already been revealed; use the bound-key signature.",
+      "docs_url": "/docs/errors/chain/RevealAlreadyBound",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RevealAlreadyBound/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "RevealPeriodTooLarge": {
       "code": "invalid_argument",
       "description": "`set_reveal_period` was given a commit-reveal period above the compiled-in maximum number of epochs. Lower the `reveal_period` argument; the current setting is readable from `RevealPeriodEpochs` for the netuid.",
@@ -5757,6 +5793,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L184",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "RollingSignatureNotPrepared": {
+      "code": "not_authorized",
+      "description": "The rolling key rotation was not prepared by a valid account signature.",
+      "docs_url": "/docs/errors/chain/RollingSignatureNotPrepared",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RollingSignatureNotPrepared/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "RootClaimTooHeavy": {
@@ -7126,6 +7171,15 @@
           "url": "/code/pallets/hashed-accounts/src/lib.rs#L261",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
+      ]
+    },
+    "UnsupportedKeyAlgorithm": {
+      "code": "invalid_argument",
+      "description": "The key commitment uses a reserved or unsupported algorithm.",
+      "docs_url": "/docs/errors/chain/UnsupportedKeyAlgorithm",
+      "markdown_url": "/llms.mdx/docs/errors/chain/UnsupportedKeyAlgorithm/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "UnverifiedPulse": {

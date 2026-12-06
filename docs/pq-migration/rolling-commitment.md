@@ -1,0 +1,56 @@
+---
+title: Algorithm-tagged commitments and rolling P-384 authorization
+description: Protocol for rolling P-384 and committed ML-DSA account authorization in the local PQ migration prototype.
+---
+
+# Algorithm-tagged commitments and rolling P-384 authorization
+
+This document describes the local `pq-rolling-commitment` prototype. It is not a deployment approval, a measured-weight certification, or a request to enable this behavior on a public network.
+
+## Commitments
+
+A commitment is `KeyCommitment { alg: KeyAlg, hash: H256 }`, with
+
+```text
+hash = Blake2_256("bittensor/pq-keys/commitment/v1" || alg_byte || public_key_bytes)
+```
+
+The algorithm byte is the stable SCALE variant index:
+
+| Index | Algorithm | Status |
+| ---: | --- | --- |
+| 0 | `P384Rolling` | Compressed SEC1 key, 49 bytes |
+| 1 | `MlDsa65` | Existing ML-DSA-65 public key, 1,952 bytes |
+| 2 | `SlhDsaShake128s` | Reserved and rejected |
+
+The legacy migration calls retain their call indices and immediate ML-DSA bindings. They accept both the original raw-public-key journal and the current tagged ML-DSA commitment journal; freshly generated receipts use the tagged form. The new commitment migration calls use this tagged hash for either supported algorithm. The host proof establishes the classical account owner's authorization and genesis binding. **It does not prove possession of the committed PQ secret or that the key was derived from recovery material.** The EC or zk account-owner authorization is the intentional authorization boundary for a new commitment; requiring a second commitment-possession proof would duplicate the same key's authorization rather than add an independent recovery guarantee.
+
+## ML-DSA reveal
+
+A committed ML-DSA account has no `PqKeyOf` entry until its first successful authorization check. Wire signature variant 5 carries the account signer, a length-bounded 1,952-byte public key, and a length-bounded 3,309-byte signature. The public key must match the commitment. The signature uses the same context and complete `(call, transaction extensions, implicit)` payload as variant 3, without hash-shortening payloads over 256 bytes.
+
+A valid first-use reveal creates the ordinary ML-DSA binding before inner dispatch. Later transactions use existing signature variant 3. The reveal persists even if the inner call fails; this is a state transition of the authenticated signature, not a revocable effect of the call.
+
+## Rolling P-384
+
+A rolling account remains a commitment throughout its life. Signature variant 4 contains:
+
+- the current compressed SEC1 public key (49 bytes),
+- a deterministic RFC6979 P-384 ECDSA signature encoded as low-S `r || s` (96 bytes), and
+- the algorithm-tagged commitment to the next public key (32 bytes).
+
+The signature message is `SHA-384("bittensor/p384-rolling/v1/transaction" || full_transaction_payload || next_commitment_hash)`. The complete transaction payload is signed directly, including the next commitment, genesis, nonce, mortality, and other ordinary extension implicit data. `next == current_commitment_hash`, an old key, or a key that does not match the stored commitment fails.
+
+The runtime verifies the signature and advances the stored commitment before inner dispatch. The rotation survives failed dispatch, so retrying requires the next index and a new nonce. The next-commitment pool tag is constructed by `ValidTransaction::with_tag_prefix("PqKeys:P384Rolling")`; both the prefix and the byte-vector tag are SCALE encoded by that builder. Rolling transactions provide this next-commitment tag but do not require a tag for their own current commitment. Ordinary account-nonce tags sequence pipelined successors; the rolling tag does not gate the first transaction on a nonexistent predecessor.
+
+The generic seed derivation is deterministic and recoverable. Wallets search indices `0..scan_limit`, with a default limit of 1,024. An account rotated beyond that bound needs a larger scan bound or restored wallet state; an unbounded scan is not implicit.
+
+## Mirrors and freeze
+
+Native and H160 commitment maps use the same transition logic. H160 commitments also maintain their native mirrors and reverse lookup. Committed P-384 and ML-DSA accounts reject classical authorization before the EC freeze. Both PQ authorization modes remain usable during the freeze. Unbound accounts are unaffected except for the normal freeze rules.
+
+## Compatibility and weights
+
+Existing calls, signature variants 0–3, storage, errors, and binding behavior keep their numbering. The new unsigned/signed calls and errors are appended. The `spec_version` is unchanged in this branch pending the separately supplied pq-full integration SHA.
+
+Targeted benchmark definitions are present. Any provisional weight aliases or constants are **not reference measurements** and must not be presented as deployment-safe weights. CI/reference hardware must provide measured values and block-fit validation.
