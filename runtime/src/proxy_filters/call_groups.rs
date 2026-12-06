@@ -763,6 +763,9 @@ call_filter_group!(
     [
         RuntimeCall::AdminUtils(AdminUtilsCall::swap_authorities),
         RuntimeCall::AdminUtils(AdminUtilsCall::schedule_grandpa_change),
+        RuntimeCall::AdminUtils(AdminUtilsCall::register_slh_authority),
+        RuntimeCall::AdminUtils(AdminUtilsCall::activate_slh_consensus),
+        RuntimeCall::AdminUtils(AdminUtilsCall::cancel_slh_consensus_activation),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_default_take),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tx_rate_limit),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_weights_set_rate_limit),

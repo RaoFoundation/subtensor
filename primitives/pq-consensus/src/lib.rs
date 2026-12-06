@@ -624,9 +624,26 @@ pub mod slh_dsa {
         }
     }
 
-    #[derive(Clone, Eq, PartialEq, Hash, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+    #[derive(Clone, Eq, PartialEq, Hash, Encode, Decode, DecodeWithMemTracking)]
     #[codec(crate = codec)]
     pub struct Signature(pub Box<[u8; 7856]>);
+
+    // Metadata-only representation. Consensus signatures retain their raw,
+    // fixed-length SCALE encoding; legacy clients cannot index a 7,856-byte
+    // fixed array even when constructing an unrelated call decoder.
+    impl TypeInfo for Signature {
+        type Identity = Self;
+
+        fn type_info() -> scale_info::Type {
+            use scale_info::{Path, Type, TypeDefSequence, meta_type};
+            Type::new(
+                Path::new("Signature", module_path!()),
+                [],
+                TypeDefSequence::new(meta_type::<u8>()),
+                Default::default(),
+            )
+        }
+    }
 
     #[derive(Clone)]
     pub struct Pair {

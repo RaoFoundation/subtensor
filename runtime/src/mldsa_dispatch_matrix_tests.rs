@@ -225,6 +225,27 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                 .encode();
                 supported = true;
             }
+            // PqAuthorityId's legacy-compatible wire format is deliberately
+            // different from derived enum SCALE. Supply a finite, canonical
+            // authority and empty bounded PoPs; dispatch must still reject the
+            // signed origin before the root-only registration checks.
+            if name == "AdminUtils.register_slh_authority" {
+                let authority = subtensor_pq_consensus::PqAuthorityId::new(
+                    subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+                    vec![0; 1312],
+                )
+                .unwrap();
+                encoded =
+                    RuntimeCall::AdminUtils(pallet_admin_utils::Call::register_slh_authority {
+                        account: AccountId::new([0; 32]),
+                        aura: authority.clone(),
+                        aura_pop: Default::default(),
+                        grandpa: authority,
+                        grandpa_pop: Default::default(),
+                    })
+                    .encode();
+                supported = true;
+            }
             let mut input = encoded.as_slice();
             let call = RuntimeCall::decode(&mut input);
             let Ok(call) = call else {
