@@ -476,6 +476,7 @@ impl<B: BlockT, N: Network<B>, S: Syncing<B>> NetworkBridge<B, N, S> {
 			self.gossip_engine.clone(),
 			set_id.0,
 			is_voter,
+			pq_grandpa_from_set_id,
 			self.validator.clone(),
 			self.neighbor_sender.clone(),
 			self.telemetry.clone(),
@@ -677,9 +678,12 @@ fn incoming_global<B: BlockT>(
 		.clone()
 		.lock()
 		.messages_for(topic)
-		.filter_map(|notification| {
+		.filter_map(move |notification| {
 			// this could be optimized by decoding piecewise.
-			let decoded = GossipMessage::<B>::decode_all(&mut &notification.message[..]);
+			let decoded = GossipMessage::<B>::decode_with_legacy(
+				&notification.message,
+				pq_grandpa_from_set_id,
+			);
 			if let Err(ref e) = decoded {
 				trace!(
 					target: LOG_TARGET,
@@ -1177,6 +1181,7 @@ struct CommitsOut<Block: BlockT> {
 	network: Arc<Mutex<GossipEngine<Block>>>,
 	set_id: SetId,
 	is_voter: bool,
+	pq_grandpa_from_set_id: PqGrandpaActivation,
 	gossip_validator: Arc<GossipValidator<Block>>,
 	neighbor_sender: periodic::NeighborPacketSender<Block>,
 	telemetry: Option<TelemetryHandle>,
@@ -1188,6 +1193,7 @@ impl<Block: BlockT> CommitsOut<Block> {
 		network: Arc<Mutex<GossipEngine<Block>>>,
 		set_id: SetIdNumber,
 		is_voter: bool,
+		pq_grandpa_from_set_id: PqGrandpaActivation,
 		gossip_validator: Arc<GossipValidator<Block>>,
 		neighbor_sender: periodic::NeighborPacketSender<Block>,
 		telemetry: Option<TelemetryHandle>,
@@ -1196,6 +1202,7 @@ impl<Block: BlockT> CommitsOut<Block> {
 			network,
 			set_id: SetId(set_id),
 			is_voter,
+			pq_grandpa_from_set_id,
 			gossip_validator,
 			neighbor_sender,
 			telemetry,
@@ -1257,7 +1264,10 @@ impl<Block: BlockT> Sink<(RoundNumber, Commit<Block::Header>)> for CommitsOut<Bl
 			commit.target_number,
 			|to, neighbor| self.neighbor_sender.send(to, neighbor),
 		);
-		self.network.lock().gossip_message(topic, message.encode(), false);
+		let encoded = message.encode_with_legacy(self.pq_grandpa_from_set_id).map_err(|error| {
+			Error::Network(format!("cannot encode GRANDPA commit for its set: {error}"))
+		})?;
+		self.network.lock().gossip_message(topic, encoded, false);
 
 		Ok(())
 	}
