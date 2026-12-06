@@ -556,7 +556,6 @@ class Lending:
     ShortParamsStore = Item('Lending', 'ShortParamsStore', 'ShortParams')
     LongParamsStore = Item('Lending', 'LongParamsStore', 'LongParams')
     LendingParamsStore = Item('Lending', 'LendingParamsStore', 'LendingParams')
-    WorkBudgetsStore = Item('Lending', 'WorkBudgetsStore', 'WorkBudgets')
     Positions = Item('Lending', 'Positions', 'Position')
     LongPositions = Item('Lending', 'LongPositions', 'LongPosition')
     BuyLongPositions = Item('Lending', 'BuyLongPositions', 'LongPosition')

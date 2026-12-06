@@ -59,7 +59,6 @@ U256 = Any
 VersionedOrder = Any
 Void = Any
 Weight = Any
-WorkBudgets = Any
 i16 = int
 i64 = int
 u128 = int
@@ -2066,8 +2065,3 @@ class Lending:
     def set_short_params(params: 'ShortParams') -> Call:
         'Replaces `ShortParams` at once.'
         return Call('Lending', 'set_short_params', {'params': params})
-
-    @staticmethod
-    def set_work_budgets(budgets: 'WorkBudgets') -> Call:
-        'Replaces the per-block work budgets at once. A budget above its hard maximum is stored as that maximum.'
-        return Call('Lending', 'set_work_budgets', {'budgets': budgets})

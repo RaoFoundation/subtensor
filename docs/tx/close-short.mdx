@@ -24,7 +24,7 @@ The quote and the close are the same numbers. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L724-L733) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L713-L722) |
 
 ## Parameters
 
@@ -74,7 +74,7 @@ result = sub.execute_tool("close_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_short` — [`pallets/lending/src/lib.rs#L726`](/code/pallets/lending/src/lib.rs#L724-L733):
+`Lending.close_short` — [`pallets/lending/src/lib.rs#L715`](/code/pallets/lending/src/lib.rs#L713-L722):
 
 ```rust
 #[pallet::call_index(1)]

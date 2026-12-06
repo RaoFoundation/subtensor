@@ -68,9 +68,9 @@
         "container": "SwapRuntimeApi",
         "name": "current_alpha_price_all",
         "path": "runtime/src/lib.rs",
-        "line": 3066,
-        "end_line": 3076,
-        "url": "/code/runtime/src/lib.rs#L3066-L3076",
+        "line": 3052,
+        "end_line": 3062,
+        "url": "/code/runtime/src/lib.rs#L3052-L3062",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -416,9 +416,9 @@
         "container": "LendingRuntimeApi",
         "name": "buy_long_position",
         "path": "runtime/src/lib.rs",
-        "line": 3030,
-        "end_line": 3035,
-        "url": "/code/runtime/src/lib.rs#L3030-L3035",
+        "line": 3016,
+        "end_line": 3021,
+        "url": "/code/runtime/src/lib.rs#L3016-L3021",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -443,9 +443,9 @@
         "container": "LendingRuntimeApi",
         "name": "buy_longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 356,
-        "end_line": 364,
-        "url": "/code/pallets/lending/src/views.rs#L356-L364",
+        "line": 353,
+        "end_line": 361,
+        "url": "/code/pallets/lending/src/views.rs#L353-L361",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1170,9 +1170,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_hotkey_conviction",
         "path": "runtime/src/lib.rs",
-        "line": 2794,
-        "end_line": 2796,
-        "url": "/code/runtime/src/lib.rs#L2794-L2796",
+        "line": 2780,
+        "end_line": 2782,
+        "url": "/code/runtime/src/lib.rs#L2780-L2782",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1396,9 +1396,9 @@
         "container": "LendingRuntimeApi",
         "name": "market",
         "path": "runtime/src/lib.rs",
-        "line": 2967,
-        "end_line": 2969,
-        "url": "/code/runtime/src/lib.rs#L2967-L2969",
+        "line": 2953,
+        "end_line": 2955,
+        "url": "/code/runtime/src/lib.rs#L2953-L2955",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1406,7 +1406,7 @@
   {
     "name": "lending_params",
     "summary": "Whether shorts and longs may open, and every lending parameter in force.",
-    "description": "Whether shorts and longs may open, and every lending parameter in force.\n\n`shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`\n(buying longs) are the three root switches. A switch stops new opens only:\nopen positions still close, pay interest and expire.\n\nThe parameter groups, with rates and shares in basis points (bps; 10,000 bps\nare 100%) and durations in blocks:\n\n- `short`: `cover_bps` (the collateral and the proceeds of a short must reach\n  this multiple of its size), `max_short_share_bps` (the proceeds of a\n  subnet's shorts may be at most this share of its pool TAO) and\n  `max_short_duration_blocks` (a short expires after it).\n- `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover\n  check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at\n  most this share of its pool TAO) and `max_long_duration_blocks`. Borrows\n  and buying longs share this group.\n- `lending`, for both sides: `min_notional_tao` (the smallest position),\n  `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at\n  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)\n  and `charge_interval_blocks` (the blocks between two interest charges).\n  A change of a parameter is live at once.\n- `budgets`: the most interest charges and the most expiries the chain runs\n  in one block.",
+    "description": "Whether shorts and longs may open, and every lending parameter in force.\n\n`shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`\n(buying longs) are the three root switches. A switch stops new opens only:\nopen positions still close, pay interest and expire.\n\nThe parameter groups, with rates and shares in basis points (bps; 10,000 bps\nare 100%) and durations in blocks:\n\n- `short`: `cover_bps` (the collateral and the proceeds of a short must reach\n  this multiple of its size), `max_short_share_bps` (the proceeds of a\n  subnet's shorts may be at most this share of its pool TAO) and\n  `max_short_duration_blocks` (a short expires after it).\n- `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover\n  check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at\n  most this share of its pool TAO) and `max_long_duration_blocks`. Borrows\n  and buying longs share this group.\n- `lending`, for both sides: `min_notional_tao` (the smallest position),\n  `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at\n  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)\n  and `charge_interval_blocks` (the blocks between two interest charges).\n  A change of a parameter is live at once.",
     "params": {},
     "param_docs": {},
     "category": "Lending",
@@ -1419,9 +1419,9 @@
         "container": "LendingRuntimeApi",
         "name": "params",
         "path": "runtime/src/lib.rs",
-        "line": 2963,
-        "end_line": 2965,
-        "url": "/code/runtime/src/lib.rs#L2963-L2965",
+        "line": 2949,
+        "end_line": 2951,
+        "url": "/code/runtime/src/lib.rs#L2949-L2951",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       },
       {
@@ -1429,9 +1429,9 @@
         "container": "LendingRuntimeApi",
         "name": "long_params",
         "path": "runtime/src/lib.rs",
-        "line": 2998,
-        "end_line": 3000,
-        "url": "/code/runtime/src/lib.rs#L2998-L3000",
+        "line": 2984,
+        "end_line": 2986,
+        "url": "/code/runtime/src/lib.rs#L2984-L2986",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1512,9 +1512,9 @@
         "container": "LendingRuntimeApi",
         "name": "long_position",
         "path": "runtime/src/lib.rs",
-        "line": 3002,
-        "end_line": 3007,
-        "url": "/code/runtime/src/lib.rs#L3002-L3007",
+        "line": 2988,
+        "end_line": 2993,
+        "url": "/code/runtime/src/lib.rs#L2988-L2993",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1539,9 +1539,9 @@
         "container": "LendingRuntimeApi",
         "name": "longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 389,
-        "end_line": 395,
-        "url": "/code/pallets/lending/src/views.rs#L389-L395",
+        "line": 386,
+        "end_line": 392,
+        "url": "/code/pallets/lending/src/views.rs#L386-L392",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1767,9 +1767,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_most_convicted_hotkey_on_subnet",
         "path": "runtime/src/lib.rs",
-        "line": 2798,
-        "end_line": 2800,
-        "url": "/code/runtime/src/lib.rs#L2798-L2800",
+        "line": 2784,
+        "end_line": 2786,
+        "url": "/code/runtime/src/lib.rs#L2784-L2786",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2046,9 +2046,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_buy_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 456,
-        "end_line": 471,
-        "url": "/code/pallets/lending/src/views.rs#L456-L471",
+        "line": 453,
+        "end_line": 468,
+        "url": "/code/pallets/lending/src/views.rs#L453-L468",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2075,9 +2075,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 477,
-        "end_line": 502,
-        "url": "/code/pallets/lending/src/views.rs#L477-L502",
+        "line": 474,
+        "end_line": 499,
+        "url": "/code/pallets/lending/src/views.rs#L474-L499",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2104,9 +2104,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 534,
-        "end_line": 549,
-        "url": "/code/pallets/lending/src/views.rs#L534-L549",
+        "line": 531,
+        "end_line": 546,
+        "url": "/code/pallets/lending/src/views.rs#L531-L546",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2193,9 +2193,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_buy_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 424,
-        "end_line": 452,
-        "url": "/code/pallets/lending/src/views.rs#L424-L452",
+        "line": 421,
+        "end_line": 449,
+        "url": "/code/pallets/lending/src/views.rs#L421-L449",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2224,9 +2224,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 402,
-        "end_line": 418,
-        "url": "/code/pallets/lending/src/views.rs#L402-L418",
+        "line": 399,
+        "end_line": 415,
+        "url": "/code/pallets/lending/src/views.rs#L399-L415",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2253,9 +2253,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 508,
-        "end_line": 530,
-        "url": "/code/pallets/lending/src/views.rs#L508-L530",
+        "line": 505,
+        "end_line": 527,
+        "url": "/code/pallets/lending/src/views.rs#L505-L527",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2282,9 +2282,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_tao_for_alpha",
         "path": "runtime/src/lib.rs",
-        "line": 3078,
-        "end_line": 3106,
-        "url": "/code/runtime/src/lib.rs#L3078-L3106",
+        "line": 3064,
+        "end_line": 3092,
+        "url": "/code/runtime/src/lib.rs#L3064-L3092",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2311,9 +2311,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_alpha_for_tao",
         "path": "runtime/src/lib.rs",
-        "line": 3108,
-        "end_line": 3136,
-        "url": "/code/runtime/src/lib.rs#L3108-L3136",
+        "line": 3094,
+        "end_line": 3122,
+        "url": "/code/runtime/src/lib.rs#L3094-L3122",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2392,9 +2392,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_owed",
         "path": "runtime/src/lib.rs",
-        "line": 2822,
-        "end_line": 2824,
-        "url": "/code/runtime/src/lib.rs#L2822-L2824",
+        "line": 2808,
+        "end_line": 2810,
+        "url": "/code/runtime/src/lib.rs#L2808-L2810",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2457,9 +2457,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_total_nav",
         "path": "runtime/src/lib.rs",
-        "line": 2834,
-        "end_line": 2836,
-        "url": "/code/runtime/src/lib.rs#L2834-L2836",
+        "line": 2820,
+        "end_line": 2822,
+        "url": "/code/runtime/src/lib.rs#L2820-L2822",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2582,9 +2582,9 @@
         "container": "LendingRuntimeApi",
         "name": "position",
         "path": "runtime/src/lib.rs",
-        "line": 2971,
-        "end_line": 2976,
-        "url": "/code/runtime/src/lib.rs#L2971-L2976",
+        "line": 2957,
+        "end_line": 2962,
+        "url": "/code/runtime/src/lib.rs#L2957-L2962",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2609,9 +2609,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 321,
-        "end_line": 327,
-        "url": "/code/pallets/lending/src/views.rs#L321-L327",
+        "line": 318,
+        "end_line": 324,
+        "url": "/code/pallets/lending/src/views.rs#L318-L324",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -3076,9 +3076,9 @@
         "container": "SubnetInfoRuntimeApi",
         "name": "get_subnet_emission_weights_v2",
         "path": "runtime/src/lib.rs",
-        "line": 2764,
-        "end_line": 2766,
-        "url": "/code/runtime/src/lib.rs#L2764-L2766",
+        "line": 2750,
+        "end_line": 2752,
+        "url": "/code/runtime/src/lib.rs#L2750-L2752",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3200,9 +3200,9 @@
         "container": "SubnetRegistrationRuntimeApi",
         "name": "get_network_registration_cost",
         "path": "runtime/src/lib.rs",
-        "line": 2805,
-        "end_line": 2807,
-        "url": "/code/runtime/src/lib.rs#L2805-L2807",
+        "line": 2791,
+        "end_line": 2793,
+        "url": "/code/runtime/src/lib.rs#L2791-L2793",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3603,9 +3603,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_validator_basket_nav",
         "path": "runtime/src/lib.rs",
-        "line": 2828,
-        "end_line": 2830,
-        "url": "/code/runtime/src/lib.rs#L2828-L2830",
+        "line": 2814,
+        "end_line": 2816,
+        "url": "/code/runtime/src/lib.rs#L2814-L2816",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]

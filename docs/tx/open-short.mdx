@@ -48,7 +48,7 @@ selling for less than the quote less `rate_tolerance`. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L708-L719) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L697-L708) |
 
 ## Parameters
 
@@ -102,7 +102,7 @@ result = sub.execute_tool("open_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_short` — [`pallets/lending/src/lib.rs#L710`](/code/pallets/lending/src/lib.rs#L708-L719):
+`Lending.open_short` — [`pallets/lending/src/lib.rs#L699`](/code/pallets/lending/src/lib.rs#L697-L708):
 
 ```rust
 #[pallet::call_index(0)]

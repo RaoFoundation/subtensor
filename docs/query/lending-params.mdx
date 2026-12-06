@@ -25,8 +25,6 @@ are 100%) and durations in blocks:
   least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
   and `charge_interval_blocks` (the blocks between two interest charges).
   A change of a parameter is live at once.
-- `budgets`: the most interest charges and the most expiries the chain runs
-  in one block.
 
 **Category:** Lending
 
@@ -61,7 +59,7 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.params`](/code/runtime/src/lib.rs#L2963-L2965)
-- Runtime API [`LendingRuntimeApi.long_params`](/code/runtime/src/lib.rs#L2998-L3000)
+- Runtime API [`LendingRuntimeApi.params`](/code/runtime/src/lib.rs#L2949-L2951)
+- Runtime API [`LendingRuntimeApi.long_params`](/code/runtime/src/lib.rs#L2984-L2986)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.
