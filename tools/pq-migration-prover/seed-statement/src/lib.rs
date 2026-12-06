@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 pub const CLASSICAL_SR25519: u8 = 0;
 pub const CLASSICAL_LEDGER_ED25519_BIP32: u8 = 2;
 pub const CLASSICAL_EVM_SECP256K1_BIP32: u8 = 0x10;
-pub const PQ_SCHEME_ML_DSA_65: u8 = 1;
+pub const KEY_ALG_P384_ROLLING: u8 = 0;
+pub const KEY_ALG_ML_DSA_65: u8 = 1;
+pub const KEY_ALG_SLH_DSA_SHAKE128S: u8 = 2;
+pub const KEY_COMMITMENT_DOMAIN: &[u8] = b"bittensor/pq-keys/commitment/v1";
 pub const PQ_PUBLIC_LEN: usize = 1952;
 pub const LEDGER_PQ_DOMAIN: &[u8] = b"bittensor/ml-dsa-65/ledger-ed25519";
 pub const EVM_PQ_DOMAIN: &[u8] = b"bittensor/ml-dsa-65/evm-secp256k1";
@@ -40,8 +43,20 @@ impl PublicInputs {
     }
 }
 
-pub fn pq_public_hash(pq_public: &[u8]) -> [u8; 32] {
-    Blake2b256::digest(pq_public).into()
+pub fn key_commitment_hash(alg: u8, public: &[u8]) -> [u8; 32] {
+    let mut h = Blake2b256::new();
+    h.update(KEY_COMMITMENT_DOMAIN);
+    h.update([alg]);
+    h.update(public);
+    h.finalize().into()
+}
+
+pub fn validate_commitment(alg: u8, public: &[u8]) {
+    match alg {
+        KEY_ALG_P384_ROLLING => assert_eq!(public.len(), 49),
+        KEY_ALG_ML_DSA_65 => assert_eq!(public.len(), PQ_PUBLIC_LEN),
+        _ => panic!("unsupported or reserved key algorithm"),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -72,8 +87,6 @@ pub fn prove_ledger_statement(
     pq_public: &[u8],
 ) -> PublicInputs {
     assert_eq!(input.scheme, CLASSICAL_LEDGER_ED25519_BIP32);
-    assert_eq!(input.pq_scheme, PQ_SCHEME_ML_DSA_65);
-    assert_eq!(pq_public.len(), PQ_PUBLIC_LEN);
     assert!(path.len() % 4 == 0, "invalid path encoding");
     let path: Vec<u32> = path
         .chunks_exact(4)
@@ -84,7 +97,11 @@ pub fn prove_ledger_statement(
         input.address,
         "derived Ledger public key != address"
     );
-    assert_eq!(input.pq_public_hash, pq_public_hash(pq_public));
+    validate_commitment(input.pq_scheme, pq_public);
+    assert_eq!(
+        input.pq_public_hash,
+        key_commitment_hash(input.pq_scheme, pq_public)
+    );
     input
 }
 
@@ -95,8 +112,6 @@ pub fn prove_evm_statement(
     pq_public: &[u8],
 ) -> EvmPublicInputs {
     assert_eq!(input.scheme, CLASSICAL_EVM_SECP256K1_BIP32);
-    assert_eq!(input.pq_scheme, PQ_SCHEME_ML_DSA_65);
-    assert_eq!(pq_public.len(), PQ_PUBLIC_LEN);
     assert!(path.len() % 4 == 0, "invalid path encoding");
     let path: Vec<u32> = path
         .chunks_exact(4)
@@ -107,7 +122,11 @@ pub fn prove_evm_statement(
         input.address,
         "derived EVM address != target"
     );
-    assert_eq!(input.pq_public_hash, pq_public_hash(pq_public));
+    validate_commitment(input.pq_scheme, pq_public);
+    assert_eq!(
+        input.pq_public_hash,
+        key_commitment_hash(input.pq_scheme, pq_public)
+    );
     input
 }
 

@@ -319,8 +319,8 @@ mod tests {
         let input = crate::PublicInputs {
             address: derive_ledger_ed25519_public(&seed, &path),
             scheme: crate::CLASSICAL_LEDGER_ED25519_BIP32,
-            pq_scheme: crate::PQ_SCHEME_ML_DSA_65,
-            pq_public_hash: crate::pq_public_hash(&unrelated),
+            pq_scheme: crate::KEY_ALG_ML_DSA_65,
+            pq_public_hash: crate::key_commitment_hash(crate::KEY_ALG_ML_DSA_65, &unrelated),
             genesis_hash: [0x42; 32],
         };
         assert!(

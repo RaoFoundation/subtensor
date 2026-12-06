@@ -3,12 +3,15 @@ extern crate alloc;
 #[cfg(feature = "host-mnemonic")]
 use alloc::vec::Vec;
 
-use blake2::{Blake2b, Digest, digest::consts::U32};
+use blake2::{digest::consts::U32, Blake2b, Digest};
 use schnorrkel::{ExpansionMode, MiniSecretKey};
 use serde::{Deserialize, Serialize};
 
 pub const CLASSICAL_SR25519: u8 = 0;
-pub const PQ_SCHEME_ML_DSA_65: u8 = 1;
+pub const KEY_ALG_P384_ROLLING: u8 = 0;
+pub const KEY_ALG_ML_DSA_65: u8 = 1;
+pub const KEY_ALG_SLH_DSA_SHAKE128S: u8 = 2;
+pub const KEY_COMMITMENT_DOMAIN: &[u8] = b"bittensor/pq-keys/commitment/v1";
 pub const PQ_PUBLIC_LEN: usize = 1952;
 pub const JOURNAL_LEN: usize = 98;
 pub type Blake2b256 = Blake2b<U32>;
@@ -45,8 +48,12 @@ impl PublicInputs {
     }
 }
 
-pub fn pq_public_hash(pq_public: &[u8]) -> [u8; 32] {
-    Blake2b256::digest(pq_public).into()
+pub fn key_commitment_hash(alg: u8, public: &[u8]) -> [u8; 32] {
+    let mut h = Blake2b256::new();
+    h.update(KEY_COMMITMENT_DOMAIN);
+    h.update([alg]);
+    h.update(public);
+    h.finalize().into()
 }
 
 /// Host-side deterministic PQ seed; key generation is not part of the C circuit.
@@ -91,14 +98,26 @@ pub fn classical_public(mini: &[u8; 32], scheme: u8) -> [u8; 32] {
 
 /// Raw mini-secret statement: no mnemonic, password, PBKDF2, or ML-DSA key generation.
 pub fn prove_mini_statement(mini: [u8; 32], input: PublicInputs, pq_public: &[u8]) -> PublicInputs {
-    assert_eq!(input.pq_scheme, PQ_SCHEME_ML_DSA_65);
-    assert_eq!(pq_public.len(), PQ_PUBLIC_LEN);
+    assert!(
+        input.pq_scheme != KEY_ALG_SLH_DSA_SHAKE128S,
+        "reserved key algorithm"
+    );
+    if input.pq_scheme == KEY_ALG_ML_DSA_65 {
+        assert_eq!(pq_public.len(), PQ_PUBLIC_LEN);
+    } else if input.pq_scheme == KEY_ALG_P384_ROLLING {
+        assert_eq!(pq_public.len(), 49);
+    } else {
+        panic!("unsupported key algorithm");
+    }
     let public = classical_public(&mini, input.scheme);
     assert_eq!(
         public, input.address,
         "derived classical public key != address"
     );
-    assert_eq!(input.pq_public_hash, pq_public_hash(pq_public));
+    assert_eq!(
+        input.pq_public_hash,
+        key_commitment_hash(input.pq_scheme, pq_public)
+    );
     input
 }
 

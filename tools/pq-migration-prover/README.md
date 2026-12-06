@@ -10,7 +10,7 @@ The core ships the Docker-built `pq-guest-r0` ELF under
 guest build or RISC Zero toolchain. The core wraps that ELF once with the v1
 compatibility kernel and refuses to prove unless its computed image ID matches
 `RISC0_MIGRATION_IMAGE_ID`:
-`533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc`.
+`46f41ef9a6d4d26d7351484b7fe10468aab027490cd3cdbe47f8e7237db1a200`.
 
 To reproduce the shipped bytes or audit all pins:
 
@@ -33,12 +33,13 @@ for EVM, with a 20-byte EVM address in place of the 32-byte account address. The
 native helpers derive PQ ξ from that same seed, path, and a separate domain,
 never from a classical leaf key. The prover checks the supplied target address
 before loading the guest; an incorrect seed/path/address aborts the guest and
-produces no receipt. Seed guests commit the PQ key by hash but do not prove its
+produces no receipt. Seed guests commit the algorithm-tagged key commitment but do not prove its
 derivation. See `BENCH-seed-proofs.md` for journal bytes, image IDs, vectors,
 and local measurements.
 
 The C-only statement proves the 98-byte journal:
-`address | classical scheme | PQ scheme | BLAKE2b-256(pq_public) | genesis_hash`.
+`address | classical scheme | key algorithm | commitment hash | genesis_hash`.
+The commitment is `BLAKE2b-256("bittensor/pq-keys/commitment/v1" || alg_byte || public)`.
 Its private witness is the 32-byte mini secret. Mnemonic parsing and Substrate
 PBKDF2 happen only in the client key-derivation API. The guest does not derive
 the ML-DSA key: it commits to the supplied public key by hash. This limitation

@@ -5,8 +5,8 @@ crate_dir = "guest"
 elf_filename = "pq-guest-r0"
 embedded_file = "sdk/bittensor-core/guests/pq-guest-r0.elf"
 program_binary = false
-sha256 = "f560bd32121c80850da0c0a36f5f56d67b5787f8827ea26e5a8721391e1de4ed"
-image_id = "533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc"
+sha256 = "f7887a5826de3d4f4627f9f02ab7ef44636c04a8730cf6271755bfacb1746201"
+image_id = "46f41ef9a6d4d26d7351484b7fe10468aab027490cd3cdbe47f8e7237db1a200"
 runtime_constant = "RISC0_MIGRATION_IMAGE_ID"
 
 [[guest]]
@@ -15,8 +15,8 @@ crate_dir = "guest/ledger"
 elf_filename = "pq-ledger-guest-r0"
 embedded_file = "sdk/bittensor-core/guests/pq-ledger-guest-r0.elf"
 program_binary = false
-sha256 = "88156217ffc2bb9a26d28b154672138ffcb059df1ec79141af3a321e4502ab9c"
-image_id = "697decca6b933c3fa0b633c45af40bde6a8c20a64624e1c46dc54f5b86929ef2"
+sha256 = "17e3766bd4bf635fac86aa69c1f5629416522db5df6c8e476d0bfea935df1346"
+image_id = "1046db446d4ab0730c93757a87b9e5adb32a0a22f6efa082f3b74429e0a09127"
 runtime_constant = "RISC0_LEDGER_SEED_IMAGE_ID"
 
 [[guest]]
@@ -25,6 +25,6 @@ crate_dir = "guest/evm"
 elf_filename = "pq-evm-guest-r0"
 embedded_file = "sdk/bittensor-core/guests/pq-evm-guest-r0.elf"
 program_binary = false
-sha256 = "dbe8a8026d5448fff4ff9a555702ac96847f9181416db4376bff7b6b44a9d206"
-image_id = "f897da548b851541f88cbafc635980a4abcb5f1e5e51b5d3e2675940b4559d1d"
+sha256 = "2a1dcce4368d541d954ca2c6253a03a7daf2da8567edf6468bbaca630b91411f"
+image_id = "0d3644b45079827b55297cdf59d5b297efeecd3260240ca74adea37eb91b3095"
 runtime_constant = "RISC0_EVM_SEED_IMAGE_ID"
