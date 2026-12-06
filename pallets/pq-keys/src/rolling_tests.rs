@@ -15,7 +15,7 @@ fn rolling(seed: &[u8; 32], index: u32) -> (p384::SecretKey, [u8; 49], KeyCommit
 
 fn signed(seed: &[u8; 32], index: u32, payload: &[u8]) -> ([u8; 49], [u8; 96], H256) {
     let (secret, public, _) = rolling(seed, index);
-    let (_, _, next) = rolling(seed, index + 1);
+    let (_, _, next) = rolling(seed, index.checked_add(1).expect("next index"));
     let signature = sign_p384_rolling(&secret, payload, &next.hash).expect("signature");
     (public, signature, next.hash)
 }
