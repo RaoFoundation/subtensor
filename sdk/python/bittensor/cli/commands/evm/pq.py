@@ -36,7 +36,7 @@ from ....pq_migration import (
 from ....pq_migration import (
     verify_binding as verify_pq_binding,
 )
-from ....seed_migration import h160_status
+from ....seed_migration import binding_matches, h160_status
 from ....sp_core import Keypair
 from ...context import ctx_of
 from ...globals import with_globals, with_tx_globals
@@ -120,23 +120,28 @@ def _mapped_ss58(mapped: bytes) -> str:
     return ss58_encode(mapped)
 
 
-async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> None:
+async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict[str, Any]]:
     if await client.query(("PqKeys", "EcFrozen")):
         raise ValueError("PQ H160 binding is frozen")
-    if (
-        await client.query(("PqKeys", "PqKeyOfH160"), [h160]) is not None
-        or await client.query(("PqKeys", "PqCommitmentOfH160"), [h160]) is not None
-    ):
-        raise ValueError(f"{h160} is already bound")
+    bound = await client.query(("PqKeys", "PqKeyOfH160"), [h160])
+    committed = await client.query(("PqKeys", "PqCommitmentOfH160"), [h160])
     mapped_ss58 = _mapped_ss58(mapped)
-    if (
-        await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58]) is not None
-        or await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58]) is not None
-    ):
-        raise ValueError("the H160's mapped account is already PQ-bound")
-    recipient = await resolve_evm_recipient(client._substrate, h160)
-    if bytes.fromhex(ss58_decode(recipient.account)) != mapped:
-        raise ValueError("an existing hashed alias makes this H160 ineligible for binding")
+    mapped_bound = await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58])
+    mapped_committed = await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58])
+    existing = bound is not None or committed is not None
+    if existing != (mapped_bound is not None or mapped_committed is not None):
+        raise ValueError("the H160 and mapped-account PQ bindings are inconsistent")
+    if not existing:
+        recipient = await resolve_evm_recipient(client._substrate, h160)
+        if bytes.fromhex(ss58_decode(recipient.account)) != mapped:
+            raise ValueError("an existing hashed alias makes this H160 ineligible for binding")
+        return None
+    return {
+        "bound": bound,
+        "committed": committed,
+        "mapped_bound": mapped_bound,
+        "mapped_committed": mapped_committed,
+    }
 
 
 async def _bind_chain(client: Any, app_ctx: Any, derivation: dict[str, bytes]):
@@ -297,11 +302,42 @@ def bind(
                 )
             )
         derived["migration_type"] = migration_type
-        app_ctx.run(
+        existing = app_ctx.run(
             lambda client: _bind_precheck(
                 client, "0x" + derived["h160"].hex(), derived["mapped_account"]
             )
         )
+        if existing is not None:
+            algorithm = "P384Rolling" if migration_type == "p384-rolling" else "MlDsa65"
+            expected = {
+                "alg": algorithm,
+                "hash": bytes.fromhex(commitment(derived["pq_public"], algorithm)),
+            }
+            matches = binding_matches(
+                existing["bound"],
+                existing["committed"],
+                derived["pq_public"],
+                expected["hash"],
+                algorithm,
+            ) and binding_matches(
+                existing["mapped_bound"],
+                existing["mapped_committed"],
+                derived["pq_public"],
+                expected["hash"],
+                algorithm,
+            )
+            if not matches:
+                raise ValueError("on-chain PQ key or commitment does not match the derived key")
+            app_ctx.output.detail(
+                "PQ EVM binding",
+                {
+                    "address": "0x" + derived["h160"].hex(),
+                    "algorithm": algorithm,
+                    "verified": True,
+                    "already_bound": True,
+                },
+            )
+            return
         app_ctx.output.alert(
             "After binding, ordinary Ethereum ECDSA transactions from this H160 will be refused."
         )

@@ -152,6 +152,8 @@ def test_unlocked_pq_signer_retains_migration_identity():
     assert resolve_signer(wrapped) is wrapped.coldkey
 
 
+# PQ transport retains the exact account and signature wire shape.
+# PROTECTED_REGRESSION: changes require explicit human approval.
 def test_pq_signature_wire_shape_is_single_mldsa_variant():
     address = bytes([7]) * 32
     signer = bittensor_core.PqMigrationKeypair.from_mini_secret(address).signer(address)

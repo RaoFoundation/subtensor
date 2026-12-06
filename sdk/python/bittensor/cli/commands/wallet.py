@@ -2217,9 +2217,29 @@ def migrate_wallet(
         return bound, _committed, frozen
 
     bound, committed, frozen = app_ctx.run(check)
+    binding_key = rolling if rolling is not None else key
+    binding_commitment = (
+        {"alg": "P384Rolling", "hash": bytes(rolling.commitment)}
+        if rolling is not None
+        else {
+            "alg": "MlDsa65",
+            "hash": bytes.fromhex(pq.commitment(bytes(key.public_key)).removeprefix("0x")),
+        }
+    )
     if bound is not None or committed is not None:
-        app_ctx.output.error("this address already has an on-chain PQ key binding")
-        raise typer.Exit(1)
+        from ...seed_migration import binding_matches
+
+        if not binding_matches(
+            bound,
+            committed,
+            bytes(binding_key.public_key),
+            binding_commitment["hash"],
+            binding_commitment["alg"],
+        ):
+            app_ctx.output.error("on-chain PQ key or commitment does not match the derived key")
+            raise typer.Exit(1)
+        app_ctx.output.detail("PQ migration already complete", {"address": address})
+        return
     if frozen:
         app_ctx.output.error(
             "EC binding is frozen; zk proof migration is not enabled in this tool yet"
@@ -2231,15 +2251,6 @@ def migrate_wallet(
     if password is None:
         app_ctx.output.error("a password is required for the encrypted PQ wallet")
         raise typer.Exit(1)
-    binding_key = rolling if rolling is not None else key
-    binding_commitment = (
-        {"alg": "P384Rolling", "hash": bytes(rolling.commitment)}
-        if rolling is not None
-        else {
-            "alg": "MlDsa65",
-            "hash": bytes.fromhex(pq.commitment(bytes(key.public_key)).removeprefix("0x")),
-        }
-    )
     pq.save_wallet(
         key, source, destination, password, pq_key_type=migration_type, overwrite=overwrite
     )

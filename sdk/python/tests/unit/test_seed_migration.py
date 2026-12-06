@@ -21,7 +21,73 @@ LEDGER = "5De8b1jPECML4jHRqeHoPonvYZaSufMheRcvGyt3Fhy6xxyk"
 EVM = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
 
 
+# A binding retry succeeds only for the exact derived key.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_seed_binding_idempotence_requires_an_exact_match():
+    public = bytes([7]) * 1952
+    digest = bytes([8]) * 32
+    bound = {"scheme": "MlDsa65", "public": public}
+    committed = {"alg": "MlDsa65", "hash": digest}
+    assert seed.binding_matches(bound, None, public, digest, "MlDsa65")
+    assert seed.binding_matches(None, committed, public, digest, "MlDsa65")
+    assert not seed.binding_matches(bound, committed, public, digest, "MlDsa65")
+    assert not seed.binding_matches(bound, None, bytes([9]) * 1952, digest, "MlDsa65")
+    assert not seed.binding_matches(bound, None, public, digest, "P384Rolling")
+    assert not seed.binding_matches(None, committed, public, bytes([9]) * 32, "MlDsa65")
+    assert not seed.binding_matches(
+        None, {"alg": "P384Rolling", "hash": digest}, public, digest, "MlDsa65"
+    )
+
+
+# H160 and mapped-account bindings must consistently match the derived key.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_h160_binding_precheck_accepts_only_matching_mirrors():
+    from bittensor.cli.commands.evm import pq as evm_pq
+
+    public = bytes([7]) * 1952
+    digest = bytes([8]) * 32
+    address = "0x" + (bytes([4]) * 20).hex()
+    mapped = bytes([3]) * 32
+    direct = {"scheme": "MlDsa65", "public": public}
+    committed = {"alg": "P384Rolling", "hash": "0x" + digest.hex()}
+    for records in [
+        (direct, None, direct, None),
+        (None, committed, None, committed),
+    ]:
+        existing = asyncio.run(
+            evm_pq._bind_precheck(_binding_client(*records), address, mapped)
+        )
+        assert existing == {
+            "bound": records[0],
+            "committed": records[1],
+            "mapped_bound": records[2],
+            "mapped_committed": records[3],
+        }
+    with pytest.raises(ValueError, match="inconsistent"):
+        asyncio.run(
+            evm_pq._bind_precheck(
+                _binding_client(direct, None, None, None), address, mapped
+            )
+        )
+
+
+class _binding_client:
+    def __init__(self, bound, committed, mapped_bound, mapped_committed):
+        self.records = {
+            ("PqKeyOfH160",): bound,
+            ("PqCommitmentOfH160",): committed,
+            ("PqKeyOf",): mapped_bound,
+            ("PqCommitmentOf",): mapped_committed,
+        }
+
+    async def query(self, storage, args=None):
+        if storage == ("PqKeys", "EcFrozen"):
+            return False
+        return self.records[storage[1:]]
+
+
 def test_core_seed_derivation_matches_independent_vectors():
+
     phrase_seed = bytes(bittensor_core.bip39_seed_from_mnemonic(ABANDON, ""))
     assert len(phrase_seed) == 64
     path = bittensor_core.parse_bip32_path("m/44'/354'/0'/0'/0'")

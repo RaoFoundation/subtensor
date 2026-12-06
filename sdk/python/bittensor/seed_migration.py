@@ -58,6 +58,30 @@ def unsigned_extrinsic(call_data: bytes):
     )
 
 
+def binding_matches(
+    bound,
+    committed,
+    public_key: bytes,
+    commitment_hash: bytes,
+    algorithm: str,
+) -> bool:
+    """Compare the requested key with an existing on-chain binding."""
+    if bound is not None and committed is not None:
+        return False
+    if bound is not None:
+        return (
+            isinstance(bound, dict)
+            and algorithm == "MlDsa65"
+            and bound.get("scheme") in ("MlDsa65", "mlDsa65")
+            and pq.public_bytes(bound.get("public", b"")) == public_key
+        )
+    return (
+        isinstance(committed, dict)
+        and committed.get("alg") in (algorithm, algorithm[0].lower() + algorithm[1:])
+        and pq.public_bytes(committed.get("hash", b"")) == commitment_hash
+    )
+
+
 def migrate_seed(
     app_ctx,
     *,
@@ -140,9 +164,6 @@ def migrate_seed(
         return await client._substrate.raw.genesis_hash(), bound, committed
 
     genesis, bound, committed = app_ctx.run(check)
-    if bound is not None or committed is not None:
-        app_ctx.output.error("this address already has an on-chain PQ key binding")
-        raise typer.Exit(1)
     try:
         key = (
             bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
@@ -170,6 +191,17 @@ def migrate_seed(
             ).digest(),
         }
         key_algorithm = 0 if rolling is not None else 1
+        if bound is not None or committed is not None:
+            if not binding_matches(
+                bound,
+                committed,
+                migration_public,
+                commitment["hash"],
+                commitment["alg"],
+            ):
+                raise ValueError("on-chain PQ key or commitment does not match the derived key")
+            app_ctx.output.detail("PQ migration already complete", {"address": target})
+            return
         app_ctx.output.detail(
             "Derived PQ migration", {"address": target, "derivation_path": derivation_path}
         )
