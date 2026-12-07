@@ -15,6 +15,7 @@ from bittensor.sp_core import Keypair
 from tests.harness.fake_substrate import FakeSubstrate
 from tests.harness.samples import ALICE, dev_wallet
 from tests.unit import test_cli
+from tests.unit.test_stateless_mldsa import connection, mock_key
 
 fake = test_cli.fake
 wallet_dir = test_cli.wallet_dir
@@ -68,6 +69,7 @@ async def test_key_and_expiry_are_read_at_one_block():
     reads = {"NextKey": "0x" + "ab" * 1184, "NextKeyExpiresAt": 103}
     substrate.query = AsyncMock(side_effect=lambda _m, item, block_hash: reads[item])
     assert await substrate.mev_next_key() == (bytes([0xAB]) * 1184, 103)
+    substrate.block_hash.assert_awaited_once()
     assert {call.kwargs["block_hash"] for call in substrate.query.await_args_list} == {"0xhead"}
 
 
@@ -96,6 +98,25 @@ async def test_carrier_is_not_broadcast_once_the_key_expired(head, broadcast):
     assert conn.clear_nonce_cache_for_account.call_count == int(not broadcast)
     if not broadcast:
         assert result.error.name == "ShieldKeyExpired"
+
+
+async def test_expired_carrier_returns_only_its_own_reservation():
+    key = mock_key()
+    conn, _ = connection(key, pending=63)
+    snapshot = await conn.prepare_hashed_snapshot(key, reserve_nonces=True)
+    assert await conn._nonces.next_for(key.ss58_address) == 65
+    conn.create_signed_extrinsic = AsyncMock(return_value=object())
+    conn.submit_extrinsic = AsyncMock()
+    conn.get_block_number = AsyncMock(return_value=102)
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    result = await substrate.submit(
+        b"carrier", key, hashed_signing_snapshot=snapshot, shield_key_expires_at=103
+    )
+    assert result.error.name == "ShieldKeyExpired"
+    conn.submit_extrinsic.assert_not_awaited()
+    # 65 is still pending from the concurrent submission.
+    assert [await conn._nonces.next_for(key.ss58_address) for _ in range(3)] == [63, 64, 66]
 
 
 @pytest.mark.parametrize(
