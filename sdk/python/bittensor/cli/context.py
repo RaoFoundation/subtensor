@@ -2072,10 +2072,16 @@ class AppContext:
             else self.output.result(result, summary)
         )
         if not rendered:
-            if shield and result.data.get("shielded") is not True:
-                # The failure happened at (or before) the encrypted pool
-                # submission. Outer carrier fees need free TAO; alpha fees only
-                # apply to the bare call.
+            if (
+                shield
+                and result.data.get("shielded") is not True
+                and result.error is not None
+                and result.error.name == "Payment"
+                and not semantic_intent.mev_shield_required
+            ):
+                # The encrypted pool submission could not pay its carrier fee.
+                # Outer carrier fees need free TAO; alpha fees only apply to the
+                # bare call.
                 self.output.message(
                     "[dim]the submission was MEV-shielded; the outer carrier needs "
                     "free TAO (alpha fees only work unshielded) — retry with "

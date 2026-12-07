@@ -1517,15 +1517,6 @@ class Executor:
         wait_for_finalization: bool,
     ) -> ExtrinsicResult:
         """Encrypt ``call`` as a shielded inner extrinsic and submit the carrier."""
-        pubkey = await self.substrate.mev_next_key()
-        for _ in range(2):
-            if pubkey:
-                break
-            await asyncio.sleep(await self.substrate.block_time())
-            pubkey = await self.substrate.mev_next_key()
-        if not pubkey:
-            raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
-
         await _prepare_shielded_signer(keypair)
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
@@ -1549,6 +1540,9 @@ class Executor:
             inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
                 call, keypair, **inner_options
             )
+            # The key is accepted for one block only, so read it after the inner
+            # approval: a hardware signer then spends only the carrier approval in it.
+            pubkey, key_expires_at = await self._shield_key()
             ciphertext = _core.encrypt_mlkem768(pubkey, inner_bytes, include_key_hash=True)
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
             if len(ciphertext) > limit:
@@ -1571,6 +1565,7 @@ class Executor:
             period=period,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
+            shield_key_expires_at=key_expires_at,
             **({"hashed_signing_snapshot": snapshot} if snapshot is not None else {}),
         )
         release_reservation = not result.success and not result.data.get(
@@ -1601,6 +1596,16 @@ class Executor:
         if release_reservation and is_stateless_pq(keypair):
             self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
         return result
+
+    async def _shield_key(self) -> tuple[bytes, int]:
+        """The MEV Shield ``NextKey`` and its expiry block, waiting up to two blocks."""
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(await self.substrate.block_time())
+            key = await self.substrate.mev_next_key()
+            if key is not None:
+                return key
+        raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
 
     async def _resolve_shielded_inner(
         self,

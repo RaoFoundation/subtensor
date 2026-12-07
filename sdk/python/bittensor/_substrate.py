@@ -36,6 +36,7 @@ from ._transport.errors import (
     SubstrateRequestException,
 )
 from .balance import Balance
+from .error_map import ErrorCode
 from .result import (
     ChainError,
     ConnectionNotReady,
@@ -249,8 +250,8 @@ class Substrate(Protocol):
 
     # Writes ---------------------------------------------------------------------
 
-    async def mev_next_key(self) -> Optional[bytes]:
-        """The MEV Shield ML-KEM-768 public key from ``NextKey`` storage, if active."""
+    async def mev_next_key(self) -> Optional[tuple[bytes, int]]:
+        """The MEV Shield ML-KEM-768 ``NextKey`` and the block it expires at, if active."""
         ...
 
     async def prepare_hashed_snapshot(
@@ -328,6 +329,7 @@ class Substrate(Protocol):
         nonce: Optional[int] = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
+        shield_key_expires_at: Optional[int] = None,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
@@ -689,14 +691,15 @@ class RpcSubstrate:
 
     # Writes -----------------------------------------------------------------
 
-    async def mev_next_key(self) -> Optional[bytes]:
-        """The MEV Shield ML-KEM-768 public key from ``NextKey`` storage (rotates per block)."""
-        value = await self.query("MevShield", "NextKey")
+    async def mev_next_key(self) -> Optional[tuple[bytes, int]]:
+        """The MEV Shield ML-KEM-768 ``NextKey`` and its ``NextKeyExpiresAt`` (exclusive),
+        read at one block. The key rotates every block."""
+        head = await self.block_hash()
+        value = await self.query("MevShield", "NextKey", block_hash=head)
         if not value:
             return None
-        if isinstance(value, str):
-            return bytes.fromhex(value.removeprefix("0x"))
-        return bytes(value)
+        key = bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
+        return key, int(await self.query("MevShield", "NextKeyExpiresAt", block_hash=head))
 
     async def prepare_hashed_snapshot(
         self, keypair, *, reserve_nonces=False
@@ -765,6 +768,7 @@ class RpcSubstrate:
         nonce: Optional[int] = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
+        shield_key_expires_at: Optional[int] = None,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
@@ -775,6 +779,8 @@ class RpcSubstrate:
         be pinned) so the outer/inner nonces of a call are deterministic. Standard
         MS releases only its own nonce reservation on a definite failure, preserving
         other pending submissions, including a Shield transaction's hidden inner.
+        A Shield carrier passes ``shield_key_expires_at`` and is not broadcast once
+        the next block can no longer accept its key.
         """
         reservation = (
             (hashed_signing_snapshot.nonce, 2)
@@ -804,6 +810,23 @@ class RpcSubstrate:
                 keypair.ss58_address,
                 reservation=reservation,
                 reset_nonce_cache=not is_stateless_pq(keypair),
+            )
+        if (
+            shield_key_expires_at is not None
+            and await self.block_number() + 1 >= shield_key_expires_at
+        ):
+            if reservation is not None:
+                self.release_nonce_reservation(keypair.ss58_address, *reservation)
+            else:
+                self.raw.clear_nonce_cache_for_account(keypair.ss58_address)
+            message = (
+                "the MEV Shield key expired while the carrier was being signed; "
+                "submit again and approve the second signature within one block"
+            )
+            return ExtrinsicResult(
+                success=False,
+                message=message,
+                error=ChainError(message, "ShieldKeyExpired", ErrorCode.EXPIRED),
             )
         return await self._submit_and_report(
             extrinsic,

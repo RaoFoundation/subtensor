@@ -1,0 +1,100 @@
+"""A shielded carrier is only broadcast while its key can still be accepted."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from typer.testing import CliRunner
+
+from bittensor._substrate import RpcSubstrate
+from bittensor.cli.main import app
+from bittensor.executor import Executor
+from bittensor.result import ChainError, ExtrinsicResult
+from bittensor.sp_core import Keypair
+from tests.harness.fake_substrate import FakeSubstrate
+from tests.harness.samples import ALICE, dev_wallet
+from tests.unit import test_cli
+
+fake = test_cli.fake
+wallet_dir = test_cli.wallet_dir
+runner = CliRunner()
+
+
+async def test_key_is_read_after_the_inner_approval(monkeypatch):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    sign = substrate.sign_extrinsic
+
+    async def slow_sign(*args, **kwargs):
+        substrate.block += 2
+        return await sign(*args, **kwargs)
+
+    monkeypatch.setattr(substrate, "sign_extrinsic", slow_sign)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+    start = substrate.block
+    await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        dev_wallet().coldkey,
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert substrate.submissions[-1][2]["shield_key_expires_at"] == start + 2 + 3
+
+
+async def test_key_and_expiry_are_read_at_one_block():
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate.block_hash = AsyncMock(return_value="0xhead")
+    reads = {"NextKey": "0x" + "ab" * 1184, "NextKeyExpiresAt": 103}
+    substrate.query = AsyncMock(side_effect=lambda _m, item, block_hash: reads[item])
+    assert await substrate.mev_next_key() == (bytes([0xAB]) * 1184, 103)
+    assert {call.kwargs["block_hash"] for call in substrate.query.await_args_list} == {"0xhead"}
+
+
+@pytest.mark.parametrize("head,broadcast", [(100, True), (101, True), (102, False)])
+async def test_carrier_is_not_broadcast_once_the_key_expired(head, broadcast):
+    # NextKey read at block 100 expires at 103 and is accepted only in block 102.
+    conn = SimpleNamespace(
+        create_signed_extrinsic=AsyncMock(return_value=object()),
+        submit_extrinsic=AsyncMock(),
+        clear_nonce_cache_for_account=Mock(),
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    substrate.block_number = AsyncMock(return_value=head)
+    result = await substrate.submit(
+        b"carrier",
+        Keypair.create_from_seed(bytes([7]) * 32),
+        nonce=5,
+        shield_key_expires_at=103,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert result.success is broadcast
+    assert conn.submit_extrinsic.await_count == int(broadcast)
+    # Nothing reached the pool, so the next submission must not skip the nonce.
+    assert conn.clear_nonce_cache_for_account.call_count == int(not broadcast)
+    if not broadcast:
+        assert result.error.name == "ShieldKeyExpired"
+
+
+TRANSFER = ["wallet", "transfer", "--dest", ALICE, "--amount", "1", "--mev-shield"]
+REGISTER = ["subnets", "register", "--netuid", "1"]
+
+
+@pytest.mark.parametrize(
+    "command,error,hint",
+    [(REGISTER, "Payment", False), (TRANSFER, "Invalid", False), (TRANSFER, "Payment", True)],
+)
+def test_unshielded_retry_is_suggested_only_for_carrier_fees_on_optional_calls(
+    fake, monkeypatch, command, error, hint
+):
+    fake.mev_key = bytes(1184)
+    fake.seed("MevShield", "NextKey", [], fake.mev_key)
+    fake.seed_default("System", "Account", {"data": {"free": 10**13, "frozen": 0}})
+    failed = ExtrinsicResult(success=False, message=error, error=ChainError(error, error))
+    monkeypatch.setattr(Executor, "_submit_encrypted_call", AsyncMock(return_value=failed))
+    result = runner.invoke(app, ["--yes", "--network", "local", *command])
+    assert result.exit_code == 1, result.output
+    assert ("the outer carrier needs free TAO" in result.output) is hint
