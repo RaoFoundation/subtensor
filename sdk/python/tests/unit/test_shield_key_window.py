@@ -26,22 +26,25 @@ runner = CliRunner()
 
 
 @pytest.mark.parametrize(
-    "ledger,signing_blocks,expires_at",
+    "ledger,signing_blocks,period,expires_at",
     [
-        (False, 2, 105),  # a local key reads the key at once
-        (True, 2, 106),  # a person gets it as the next block arrives
-        (True, 5, 108),  # no wait: the inner extrinsic ends at 108
-        (False, 6, None),  # the carrier would land when the inner has ended
+        (False, 2, 8, 105),  # a local key reads the key at once
+        (True, 2, 8, 106),  # a person gets it as the next block arrives
+        (True, 5, 8, 108),  # no wait: the inner extrinsic ends at 108
+        (False, 6, 8, None),  # the carrier would land when the inner has ended
+        (False, 1, 3, 104),  # the chain rounds a 3-block era up to 4
     ],
 )
 async def test_key_is_read_after_the_inner_approval(
-    monkeypatch, ledger, signing_blocks, expires_at
+    monkeypatch, ledger, signing_blocks, period, expires_at
 ):
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
     sign = substrate.sign_extrinsic
+    stages = []
 
     async def slow_sign(*args, **kwargs):
+        stages.append(getattr(signer, "shield_stage", None))
         substrate.block += signing_blocks
         return await sign(*args, **kwargs)
 
@@ -54,11 +57,12 @@ async def test_key_is_read_after_the_inner_approval(
     monkeypatch.setattr(substrate, "blocks", blocks)
     monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    signer = LedgerSigner() if ledger else dev_wallet().coldkey
     submit = Executor(substrate)._submit_encrypted_call(
         ("System", "remark", {"remark": b""}),
-        LedgerSigner() if ledger else dev_wallet().coldkey,
+        signer,
         {},
-        period=8,
+        period=period,
         wait_for_inclusion=False,
         wait_for_finalization=False,
     )
@@ -69,6 +73,10 @@ async def test_key_is_read_after_the_inner_approval(
     else:
         await submit
         assert substrate.submissions[-1][2]["shield_key_expires_at"] == expires_at
+    if ledger:
+        assert stages == [1]
+        # A reused signer must not label its next request as part of this pair.
+        assert signer.shield_stage == 0
 
 
 async def no_blocks(*, finalized=False):
@@ -148,6 +156,17 @@ async def test_key_and_expiry_are_read_at_one_block():
     assert await substrate.mev_next_key() == (bytes([0xAB]) * 1184, 103)
     substrate.block_hash.assert_awaited_once()
     assert {call.kwargs["block_hash"] for call in substrate.query.await_args_list} == {"0xhead"}
+
+
+@pytest.mark.parametrize(
+    "era_start,era", [(None, {"period": 8}), (100, {"period": 8, "current": 100})]
+)
+async def test_inner_era_counts_from_the_given_block(era_start, era):
+    conn = SimpleNamespace(create_signed_extrinsic=AsyncMock())
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    await substrate.sign_extrinsic(b"call", object(), nonce=5, period=8, era_start=era_start)
+    assert conn.create_signed_extrinsic.await_args.kwargs["era"] == era
 
 
 @pytest.mark.parametrize("head,broadcast", [(100, True), (101, True), (102, False)])

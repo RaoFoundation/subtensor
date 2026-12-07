@@ -462,7 +462,7 @@ class AppContext:
     async def _prepare_two_stage_signer(self, signer) -> None:
         """Tell the user a shielded submit needs two approvals, each within ~20 s.
 
-        The executor sets ``two_stage`` and calls Vault ``warm_up`` as a
+        The executor sets ``shield_stage`` and calls Vault ``warm_up`` as a
         fallback. Warming Vault here too starts the camera before compose,
         so the 8-block era does not begin while the page is still opening.
         """

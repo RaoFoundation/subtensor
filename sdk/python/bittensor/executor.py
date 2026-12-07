@@ -26,6 +26,7 @@ from ._transport.contract import UnsignedExtrinsic
 from ._transport.extrinsics import MAX_SHIELDED_CIPHERTEXT_BYTES
 from ._transport.utils.receipt import nested_dispatch_error
 from .balance import Balance
+from .error_map import ErrorCode
 from .fee_filters import COLDKEY_FEE_WARNING, charges_coldkey_fee
 from .hashed import (
     descriptor_bytes,
@@ -199,13 +200,15 @@ async def _next_block(substrate: Substrate, after: int) -> None:
 async def _prepare_shielded_signer(keypair) -> None:
     """Label two-stage signers and warm up Vault before the 8-block era starts.
 
-    Signers a person approves (Vault, the extension, Ledger) have ``two_stage``;
-    Vault and the extension use it so their UI can say "1 of 2".
-    Vault's ``warm_up`` opens the page and camera before the first QR, so the
-    mortal era does not start while the user is still unlocking the phone.
+    Signers a person approves (Vault, the extension, Ledger) have
+    ``shield_stage``: the approval being asked for, 1 or 2, and 0 outside a
+    shielded submission. Vault and the extension use it so their UI can say
+    "1 of 2". Vault's ``warm_up`` opens the page and camera before the first
+    QR, so the mortal era does not start while the user is still unlocking
+    the phone.
     """
-    if hasattr(keypair, "two_stage"):
-        keypair.two_stage = True
+    if hasattr(keypair, "shield_stage"):
+        keypair.shield_stage = 1
     warm_up = getattr(keypair, "warm_up", None)
     if not callable(warm_up):
         return
@@ -1532,6 +1535,29 @@ class Executor:
         wait_for_finalization: bool,
     ) -> ExtrinsicResult:
         """Encrypt ``call`` as a shielded inner extrinsic and submit the carrier."""
+        try:
+            return await self._submit_shielded_pair(
+                call,
+                keypair,
+                extras,
+                period=period,
+                wait_for_inclusion=wait_for_inclusion,
+                wait_for_finalization=wait_for_finalization,
+            )
+        finally:
+            if hasattr(keypair, "shield_stage"):
+                keypair.shield_stage = 0
+
+    async def _submit_shielded_pair(
+        self,
+        call,
+        keypair,
+        extras: dict,
+        *,
+        period: int,
+        wait_for_inclusion: bool,
+        wait_for_finalization: bool,
+    ) -> ExtrinsicResult:
         await _prepare_shielded_signer(keypair)
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
@@ -1554,7 +1580,8 @@ class Executor:
         try:
             # The inner extrinsic must still be valid in its carrier's block.
             era_start = await self.substrate.finalized_block_number()
-            inner_end = era_start + period
+            # The chain rounds the era period up to a power of two, at least 4.
+            inner_end = era_start + max(4, 1 << (period - 1).bit_length())
             inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
                 call, keypair, era_start=era_start, **inner_options
             )
@@ -1562,7 +1589,7 @@ class Executor:
             # approval. A person approves the carrier next: reading the key as a
             # block arrives gives that approval the whole window, when the inner
             # extrinsic outlives a carrier landing three blocks on.
-            if hasattr(keypair, "two_stage"):
+            if hasattr(keypair, "shield_stage"):
                 head = await self.substrate.block_number()
                 if head + 3 < inner_end:
                     await _next_block(self.substrate, head)
@@ -1579,8 +1606,8 @@ class Executor:
             pubkey, key_expires_at = next_key
             if key_expires_at - 1 >= inner_end:
                 raise ChainError(
-                    "the shielded transaction expires before its carrier can land; "
-                    "submit again and approve the first signature sooner"
+                    "the shielded transaction expires before its carrier can land; submit again",
+                    code=ErrorCode.EXPIRED,
                 )
             ciphertext = _core.encrypt_mlkem768(pubkey, inner_bytes, include_key_hash=True)
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
@@ -1596,6 +1623,8 @@ class Executor:
         except BaseException:
             self._abandon_shielded_nonces(keypair, nonce)
             raise
+        if hasattr(keypair, "shield_stage"):
+            keypair.shield_stage = 2
         result = await self.substrate.submit(
             outer,
             keypair,

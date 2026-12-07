@@ -88,8 +88,8 @@ class LedgerSigner:
         # so this is populated by the time sign_unsigned_extrinsic runs.
         self._context: Optional[SigningContext] = None
         # Set for MEV-shielded flows: the device approves the shielded
-        # transaction, then its encrypted carrier.
-        self.two_stage: bool = False
+        # transaction (1), then its encrypted carrier (2).
+        self.shield_stage = 0
 
     @property
     def ss58_address(self) -> str:
