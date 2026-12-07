@@ -275,27 +275,86 @@ struct InitializedBabeHandoff {
     epoch_changes: SharedEpochChanges<Block, Epoch>,
 }
 
-#[derive(Default)]
-struct BabeHandoffCache {
-    /// Pinned once the first BABE block has actually been imported so epoch changes stay
-    /// bound to the active BABE chain.
-    pinned: Option<InitializedBabeHandoff>,
-    /// Pre-handoff candidates keyed by SCALE-encoded `BabeConfiguration`, ensuring dynamic
-    /// re-evaluation as Aura authorities rotate without leaking duplicate finality hooks.
-    candidates: HashMap<Vec<u8>, InitializedBabeHandoff>,
+struct BabeHandoffCache<T> {
+    /// Pinned only once a BABE block is finalized on the canonical chain, ensuring unfinalized
+    /// competing Aura forks cannot pin a non-canonical authority set based on import order.
+    pinned: Option<T>,
+    /// Branch-scoped candidates keyed by SCALE-encoded `BabeConfiguration`.
+    candidates: HashMap<Vec<u8>, T>,
+    /// Unfinalized imported BABE blocks mapped to `(block_number, config_key)` so child BABE
+    /// blocks stay bound to their parent branch's epoch state until finality settles the handoff.
+    imported_blocks: HashMap<H256, (NumberFor<Block>, Vec<u8>)>,
 }
 
-/// Shared lazy BABE handoff state used by both [`HybridBlockImport`] and [`HybridVerifier`].
+impl<T> Default for BabeHandoffCache<T> {
+    fn default() -> Self {
+        Self {
+            pinned: None,
+            candidates: HashMap::new(),
+            imported_blocks: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Clone> BabeHandoffCache<T> {
+    /// Promote any imported BABE block that is now finalized on the canonical chain to `pinned`
+    /// and prune non-canonical fork candidates.
+    fn try_pin_finalized<F>(&mut self, finalized_number: NumberFor<Block>, mut canonical_hash: F)
+    where
+        F: FnMut(NumberFor<Block>) -> Option<H256>,
+    {
+        if self.pinned.is_some() {
+            return;
+        }
+        let finalized_key = self
+            .imported_blocks
+            .iter()
+            .find_map(|(&hash, &(number, ref key))| {
+                (number <= finalized_number && canonical_hash(number) == Some(hash))
+                    .then(|| key.clone())
+            });
+        if let Some(key) = finalized_key
+            && let Some(active) = self.candidates.remove(&key)
+        {
+            self.pinned = Some(active);
+            self.candidates.clear();
+            self.imported_blocks.clear();
+        }
+    }
+
+    fn resolve_existing(&self, parent_hash: H256) -> Option<T> {
+        if let Some(pinned) = self.pinned.as_ref() {
+            return Some(pinned.clone());
+        }
+        let (_, key) = self.imported_blocks.get(&parent_hash)?;
+        self.candidates.get(key).cloned()
+    }
+
+    fn record_imported(
+        &mut self,
+        block_hash: H256,
+        block_number: NumberFor<Block>,
+        config_key: Vec<u8>,
+    ) {
+        if self.pinned.is_none() {
+            self.imported_blocks
+                .insert(block_hash, (block_number, config_key));
+        }
+    }
+}
+
+/// Shared branch-scoped lazy BABE handoff state used by both [`HybridBlockImport`] and
+/// [`HybridVerifier`].
 ///
-/// Nodes starting while non-Sr25519 Aura authorities are active still boot cleanly and
-/// re-evaluate BABE handoff eligibility from the handoff parent block if Aura later rotates
-/// back to classical Sr25519 before upgrading to BABE.
+/// Nodes starting while non-Sr25519 Aura authorities are active still boot cleanly, evaluate
+/// BABE handoff eligibility against each incoming block's parent branch, and keep competing
+/// unfinalized handoff branches isolated until finality settles the canonical BABE chain.
 #[derive(Clone)]
 struct BabeHandoffState {
     client: Arc<FullClient>,
     grandpa_block_import: GrandpaBlockImport,
     skip_history_backfill: bool,
-    cache: Arc<Mutex<BabeHandoffCache>>,
+    cache: Arc<Mutex<BabeHandoffCache<InitializedBabeHandoff>>>,
 }
 
 impl BabeHandoffState {
@@ -313,13 +372,15 @@ impl BabeHandoffState {
     }
 
     fn resolve_for_parent(&self, parent_hash: H256) -> Result<InitializedBabeHandoff, String> {
+        let finalized_number = self.client.info().finalized_number;
         {
-            let guard = self
+            let mut guard = self
                 .cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(pinned) = guard.pinned.as_ref() {
-                return Ok(pinned.clone());
+            guard.try_pin_finalized(finalized_number, |n| self.client.hash(n).ok().flatten());
+            if let Some(existing) = guard.resolve_existing(parent_hash) {
+                return Ok(existing);
             }
         }
 
@@ -336,8 +397,9 @@ impl BabeHandoffState {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(pinned) = guard.pinned.as_ref() {
-            return Ok(pinned.clone());
+        guard.try_pin_finalized(finalized_number, |n| self.client.hash(n).ok().flatten());
+        if let Some(existing) = guard.resolve_existing(parent_hash) {
+            return Ok(existing);
         }
         if let Some(existing) = guard.candidates.get(&key) {
             return Ok(existing.clone());
@@ -363,15 +425,19 @@ impl BabeHandoffState {
         Ok(initialized)
     }
 
-    fn pin_imported(&self, active: InitializedBabeHandoff) {
+    fn record_imported(
+        &self,
+        block_hash: H256,
+        block_number: NumberFor<Block>,
+        active: &InitializedBabeHandoff,
+    ) {
+        let finalized_number = self.client.info().finalized_number;
         let mut guard = self
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.pinned.is_none() {
-            guard.pinned = Some(active);
-            guard.candidates.clear();
-        }
+        guard.record_imported(block_hash, block_number, active.config.encode());
+        guard.try_pin_finalized(finalized_number, |n| self.client.hash(n).ok().flatten());
     }
 }
 
@@ -518,6 +584,8 @@ impl BlockImport<Block> for HybridBlockImport {
         block: BlockImportParams<Block>,
     ) -> Result<ImportResult, Self::Error> {
         if is_babe_digest(block.header.digest()) {
+            let block_hash = block.post_hash();
+            let block_number = *block.post_header().number();
             let initialized = self
                 .babe_handoff
                 .resolve_for_parent(*block.header.parent_hash())
@@ -527,7 +595,10 @@ impl BlockImport<Block> for HybridBlockImport {
                 .import_block(block)
                 .await
                 .map_err(ConsensusError::from)?;
-            self.babe_handoff.pin_imported(initialized);
+            if matches!(res, ImportResult::Imported(_)) {
+                self.babe_handoff
+                    .record_imported(block_hash, block_number, &initialized);
+            }
             Ok(res)
         } else {
             self.inner_aura
@@ -815,5 +886,42 @@ mod tests {
                 (BabeAuthorityId::from(sr2), 1),
             ]
         );
+    }
+
+    #[test]
+    fn babe_handoff_cache_stays_branch_scoped_until_finality() {
+        let mut cache = BabeHandoffCache::<&'static str>::default();
+        let key_a = vec![1u8];
+        let key_b = vec![2u8];
+        cache.candidates.insert(key_a.clone(), "branch_a");
+        cache.candidates.insert(key_b.clone(), "branch_b");
+
+        let aura_parent_a = H256::repeat_byte(0x10);
+        let aura_parent_b = H256::repeat_byte(0x20);
+        let babe_a1 = H256::repeat_byte(0xa1);
+        let babe_b1 = H256::repeat_byte(0xb1);
+
+        // Importing an unfinalized BABE block on branch A must NOT pin branch A globally.
+        cache.record_imported(babe_a1, 100, key_a.clone());
+        cache.try_pin_finalized(99, |_| None);
+        assert!(cache.pinned.is_none());
+
+        // Children of babe_a1 follow branch A, while competing Aura parent B remains unpinned.
+        assert_eq!(cache.resolve_existing(babe_a1), Some("branch_a"));
+        assert_eq!(cache.resolve_existing(aura_parent_a), None);
+        assert_eq!(cache.resolve_existing(aura_parent_b), None);
+
+        // Importing a competing BABE block on branch B keeps both branches isolated.
+        cache.record_imported(babe_b1, 100, key_b.clone());
+        assert_eq!(cache.resolve_existing(babe_a1), Some("branch_a"));
+        assert_eq!(cache.resolve_existing(babe_b1), Some("branch_b"));
+
+        // Once branch B finalizes at block 100, branch B pins and branch A is pruned.
+        cache.try_pin_finalized(100, |n| (n == 100).then_some(babe_b1));
+        assert_eq!(cache.pinned, Some("branch_b"));
+        assert!(cache.candidates.is_empty());
+        assert!(cache.imported_blocks.is_empty());
+        assert_eq!(cache.resolve_existing(babe_a1), Some("branch_b"));
+        assert_eq!(cache.resolve_existing(aura_parent_b), Some("branch_b"));
     }
 }
