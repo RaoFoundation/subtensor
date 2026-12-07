@@ -21,7 +21,7 @@ holds `interest_tao`, `interest_alpha_sold`, `repay_tao` and
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_long`](/code/pallets/lending/src/lib.rs#L744-L751) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_long`](/code/pallets/lending/src/lib.rs#L701-L708) |
 
 ## Parameters
 
@@ -70,7 +70,7 @@ result = sub.execute_tool("close_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_long` — [`pallets/lending/src/lib.rs#L748`](/code/pallets/lending/src/lib.rs#L744-L751):
+`Lending.close_long` — [`pallets/lending/src/lib.rs#L705`](/code/pallets/lending/src/lib.rs#L701-L708):
 
 ```rust
 #[pallet::call_index(3)]
@@ -83,6 +83,6 @@ pub fn close_long(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
 }
 ```
 
-Delegates to [`do_close_long`](/code/pallets/lending/src/longs.rs#L771).
+Delegates to [`do_close_long`](/code/pallets/lending/src/longs.rs#L679).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

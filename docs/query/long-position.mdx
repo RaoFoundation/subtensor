@@ -11,10 +11,10 @@ stake on `hotkey`; interest is paid by sales of it, so it falls, and the close
 returns the rest to that stake. `collateral_value_tao` is what the pool would
 pay for the collateral now. `lifted_alpha` is the alpha taken out of the pool
 with the TAO, which the close puts back. `rate_bps` is its yearly rate now, in
-bps. `opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers.
-The next interest charge is at a random block, at the latest `charge_by`. A
-long that is not closed before `ends_from` defaults at a random block from
-there to `ends_by`.
+bps. `opened_at` and `charge_by` are block numbers. The next interest charge
+is at a random block, at the latest `charge_by`. A long has no end date: it
+stays open until its holder closes it, a charge uses up its collateral, or
+its subnet is dissolved.
 
 **Category:** Lending
 
@@ -52,6 +52,6 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.long_position`](/code/runtime/src/lib.rs#L2988-L2993)
+- Runtime API [`LendingRuntimeApi.long_position`](/code/runtime/src/lib.rs#L2995-L3000)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

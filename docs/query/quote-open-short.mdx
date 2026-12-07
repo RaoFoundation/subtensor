@@ -12,7 +12,7 @@ the least collateral that meets it now. The cover moves with the price, so
 lock more than the minimum.
 
 Raises the chain error that stops the open, such as `ShortingDisabled`,
-`SubnetNotInEmission`, `BelowMinNotional` or `ShortInterestCapExceeded`.
+`SubnetNotInEmission`, `BelowMinNotional` or `AlphaSupplyCap`.
 
 **Category:** Lending
 
@@ -50,6 +50,6 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.quote_open_short`](/code/pallets/lending/src/views.rs#L505-L527)
+- Runtime API [`LendingRuntimeApi.quote_open_short`](/code/pallets/lending/src/views.rs#L483-L505)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

@@ -30,18 +30,17 @@ it is not stake and earns no emission.
 Interest accrues in every block and is charged on a fixed interval. The
 chain pays it by selling a part of the collateral, with no swap fee, and
 burns the TAO. Interest is never taken from the free balance. A long
-whose collateral a charge uses up defaults, and a long that is still
-open after the longest duration (7 days at launch) defaults too: the pool
-keeps the collateral that pays what the long owes, you keep the borrowed
-TAO, and the rest of the collateral goes back to your stake. Close it
-yourself before that if you want the collateral back.
+whose collateral a charge uses up defaults: the pool keeps the collateral
+that pays what the long owes, you keep the borrowed TAO, and the rest of
+the collateral goes back to your stake. A long has no end date: the chain
+never ends it by time.
 
 A coldkey holds at most one long on a subnet. A plan's `preview` holds
 `borrowed_tao` and `collateral_alpha` as exact decimal strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L727-L738) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L684-L695) |
 
 ## Parameters
 
@@ -95,7 +94,7 @@ result = sub.execute_tool("open_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_long` — [`pallets/lending/src/lib.rs#L729`](/code/pallets/lending/src/lib.rs#L727-L738):
+`Lending.open_long` — [`pallets/lending/src/lib.rs#L686`](/code/pallets/lending/src/lib.rs#L684-L695):
 
 ```rust
 #[pallet::call_index(2)]
@@ -112,6 +111,6 @@ pub fn open_long(
 }
 ```
 
-Delegates to [`do_open_long`](/code/pallets/lending/src/longs.rs#L674).
+Delegates to [`do_open_long`](/code/pallets/lending/src/longs.rs#L582).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

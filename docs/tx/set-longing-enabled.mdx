@@ -8,13 +8,13 @@ description: "Allow or stop the opening of longs (root only)."
 Sets the `IsLongingEnabled` switch, which is off at launch. It is the
 switch of the borrow (`btcli lending borrow`); buying longs have their own
 (`set_buy_longing_enabled`). The switch
-stops new longs only: open longs still close, pay interest, default, expire
-and settle while it is off. Verify the effect afterwards with the
+stops new longs only: open longs still close, pay interest, default and
+settle while it is off. Verify the effect afterwards with the
 `lending_params` read (`longing_enabled`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_longing_enabled`](/code/pallets/lending/src/lib.rs#L784-L791), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_longing_enabled`](/code/pallets/lending/src/lib.rs#L740-L747), `Sudo.sudo` |
 
 ## Verify
 
@@ -72,7 +72,7 @@ result = sub.execute_tool("set_longing_enabled", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_is_longing_enabled` — [`pallets/lending/src/lib.rs#L786`](/code/pallets/lending/src/lib.rs#L784-L791):
+`Lending.set_is_longing_enabled` — [`pallets/lending/src/lib.rs#L742`](/code/pallets/lending/src/lib.rs#L740-L747):
 
 ```rust
 #[pallet::call_index(14)]

@@ -14,9 +14,9 @@ is false.
   reads it, in bps: twice the subnet's root proportion.
 - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
   utilisation), `short_alpha_owed` (the alpha the open shorts owe),
-  `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
-  proceeds one more short can add under the cap) and `residual_alpha`
-  (minted alpha that defaulted shorts did not buy back).
+  `short_proceeds_tao` (the TAO their sales paid) and `residual_alpha`
+  (minted alpha that defaulted shorts did not buy back). Shorts have no
+  open-interest cap, so there is no room figure for them.
 - Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs
   borrowed) and `long_room_tao` (the most TAO one more long can borrow under
   the cap).
@@ -56,6 +56,6 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.market`](/code/runtime/src/lib.rs#L2953-L2955)
+- Runtime API [`LendingRuntimeApi.market`](/code/runtime/src/lib.rs#L2960-L2962)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

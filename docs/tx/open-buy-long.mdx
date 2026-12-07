@@ -31,9 +31,9 @@ with no swap fee, and burns the TAO. `close_buy_long` sells locked alpha
 to put the borrowed TAO back into the pool and returns the rest of the
 alpha to your stake. A buying long gains alpha when the price rises and
 loses alpha when it falls. A buying long whose locked alpha a charge uses
-up defaults, and a buying long that is still open after the longest
-duration (7 days at launch) defaults too: the pool keeps the alpha that pays
-the borrowed TAO and the rest goes back to your stake.
+up defaults: the pool keeps the alpha that pays the borrowed TAO and the
+rest goes back to your stake. A buying long has no end date: the chain
+never ends it by time.
 
 A coldkey holds at most one buying long on a subnet, next to at most one
 borrow and one short. A plan's `preview` holds `borrowed_tao`,
@@ -42,7 +42,7 @@ decimal strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_buy_long`](/code/pallets/lending/src/lib.rs#L805-L824) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_buy_long`](/code/pallets/lending/src/lib.rs#L761-L780) |
 
 ## Parameters
 
@@ -98,7 +98,7 @@ result = sub.execute_tool("open_buy_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_buy_long` — [`pallets/lending/src/lib.rs#L807`](/code/pallets/lending/src/lib.rs#L805-L824):
+`Lending.open_buy_long` — [`pallets/lending/src/lib.rs#L763`](/code/pallets/lending/src/lib.rs#L761-L780):
 
 ```rust
 #[pallet::call_index(4)]
