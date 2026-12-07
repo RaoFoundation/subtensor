@@ -453,8 +453,6 @@ class Lending(_ReadNamespace):
           least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
           and `charge_interval_blocks` (the blocks between two interest charges).
           A change of a parameter is live at once.
-        - `budgets`: the most interest charges and the most expiries the chain runs
-          in one block.
         """
 
     async def long_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
@@ -507,7 +505,7 @@ class Lending(_ReadNamespace):
         """What closing a coldkey's short would do now.
 
         `interest_tao` is the interest the close settles first, from the collateral;
-        it buys alpha from the pool, and that alpha is burned.
+        it is burned.
         `buyback_cost_tao` is what buying the owed alpha back would cost.
         `refund_tao` is what the holder would get back: the collateral and the
         proceeds, less the interest and the cost.
@@ -566,8 +564,8 @@ class Lending(_ReadNamespace):
         A coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the
         short owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are
         locked in the `custody` account; interest is taken from the collateral, so it
-        falls. The interest buys alpha that is burned; it does not lower
-        `amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
+        falls. The interest is burned as TAO; it does not touch the pool and does not
+        lower `amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
         `rate_bps` is its yearly rate now, in bps. `opened_at`, `charge_by`,
         `ends_from` and `ends_by` are block numbers. The next interest charge is at
         a random block, at the latest `charge_by`; no one knows the block ahead of

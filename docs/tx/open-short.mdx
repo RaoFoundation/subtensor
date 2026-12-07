@@ -26,8 +26,9 @@ with `CoverageNotMet` when the price rose too far. Pass `collateral` to
 lock your own amount; the command then adds no cushion.
 
 Interest accrues in every block and is charged on a fixed interval. It is
-taken from the collateral: the chain buys alpha from the pool with it and
-burns that alpha. This does not lower the alpha the short owes. A short
+taken from the collateral and burned as TAO: it leaves the total supply of
+TAO, and the pool is not touched. This does not lower the alpha the short
+owes. A short
 whose collateral cannot pay a charge defaults: the chain buys the alpha
 back with the proceeds, as far as they reach, and the position ends. A
 default refunds nothing: TAO the buy-back does not spend goes into the
@@ -48,7 +49,7 @@ selling for less than the quote less `rate_tolerance`. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L697-L708) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L695-L706) |
 
 ## Parameters
 
@@ -102,7 +103,7 @@ result = sub.execute_tool("open_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_short` — [`pallets/lending/src/lib.rs#L699`](/code/pallets/lending/src/lib.rs#L697-L708):
+`Lending.open_short` — [`pallets/lending/src/lib.rs#L697`](/code/pallets/lending/src/lib.rs#L695-L706):
 
 ```rust
 #[pallet::call_index(0)]
@@ -119,6 +120,6 @@ pub fn open_short(
 }
 ```
 
-Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L487).
+Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L472).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
