@@ -31,7 +31,7 @@ sha3 = { version = "0.10", default-features = false }
 blake2 = { version = "0.10.6", default-features = false }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 sha2.workspace = true
-substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = false, optional = true }
+substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "ab117dceb176fa7d4abe5e1c1827db3948e07589", default-features = false, optional = true }
 bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false, features = ["std"], optional = true }
 risc0-zkvm = { version = "3.1.0", default-features = false, optional = true }
 risc0-zkp = { version = "3.0.6", default-features = false, optional = true }

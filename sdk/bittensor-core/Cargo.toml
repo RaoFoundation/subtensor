@@ -59,7 +59,7 @@ sodiumoxide = { version = "0.2", default-features = false, features = ["std"], o
 # build for wasm32; without std sp-core swaps in the pure-Rust k256. serde is
 # needed either way for the ss58 codec.
 sp-core = { workspace = true, features = ["full_crypto", "serde"] }
-substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a", default-features = false }
+substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "ab117dceb176fa7d4abe5e1c1827db3948e07589", default-features = false }
 zeroize = "1"
 
 # Local RISC Zero migration proving. The guest remains an independent RISC-V

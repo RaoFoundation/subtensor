@@ -18,7 +18,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 pallet-hashed-accounts = { path = "../pallets/hashed-accounts", default-features = false }
 subtensor-hashed = { path = "../primitives/hashed", default-features = false }
-subtensor-pq-consensus = { path = "../primitives/pq-consensus", default-features = false }
+subtensor-pq-consensus.workspace = true
 serde = { workspace = true, features = ["alloc"] }
 subtensor-macros.workspace = true
 subtensor-custom-rpc-runtime-api.workspace = true
