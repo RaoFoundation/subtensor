@@ -914,6 +914,167 @@ pub mod wallet {
         Err("wallet secret does not match expected authority account ID")
     }
 
+    /// Split an optional `///password` suffix from a BIP39 mnemonic or SURI.
+    fn split_suri_password(suri: &str) -> (&str, Option<&str>) {
+        match suri.split_once("///") {
+            Some((phrase, password)) => (phrase.trim(), Some(password)),
+            None => (suri.trim(), None),
+        }
+    }
+
+    /// Derive the canonical 32-byte Bittensor wallet `master_seed` from any standard wallet secret:
+    /// - 32-byte hex seed (`0x<64 hex>` or `<64 hex>`)
+    /// - Dev / derivation SURI starting with `//` (e.g. `//Alice`, `//Three`)
+    /// - BIP39 wallet mnemonic (with optional `///password`), matching `sdk/bittensor-core`
+    ///   byte-for-byte: 24-word BIP39 PBKDF2 seed `[..32]` for PQ profiles, and Substrate
+    ///   `sr25519::Pair::from_phrase` mini-secret for rotating classical profiles.
+    pub fn master_seed_from_secret(
+        profile: ConsensusKeyProfile,
+        secret: &str,
+    ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+        if profile.is_classical() {
+            return Err("classical profiles do not use PQ/rotating master seeds");
+        }
+        let trimmed = secret.trim();
+        if trimmed.is_empty() {
+            return Err("empty wallet secret");
+        }
+
+        // 1. Raw 32-byte hex seed (`0x<64 hex>` or `<64 hex>`).
+        let hex_candidate = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+            .unwrap_or(trimmed);
+        if hex_candidate.len() == 64 && hex_candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let bytes =
+                Zeroizing::new(hex::decode(hex_candidate).map_err(|_| "invalid hex master seed")?);
+            let arr: [u8; 32] = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| "master seed must be 32 bytes")?;
+            return Ok(Zeroizing::new(arr));
+        }
+
+        // 2. Dev / hard-derivation SURI (`//Alice`, `//Three`, `//Val0`, ...).
+        if trimmed.starts_with("//") {
+            let pair = ed25519::Pair::from_string(trimmed, None)
+                .map_err(|_| "invalid dev SURI for PQ/rotating key")?;
+            return Ok(Zeroizing::new(pair.seed()));
+        }
+
+        // 3. Standard BIP39 wallet mnemonic (with optional `///password`).
+        let (phrase, password) = split_suri_password(trimmed);
+        if matches!(
+            profile,
+            ConsensusKeyProfile::RotatingSr25519 | ConsensusKeyProfile::RotatingEd25519
+        ) {
+            let (_, seed) = sr25519::Pair::from_phrase(phrase, password)
+                .map_err(|_| "invalid BIP39 mnemonic")?;
+            return Ok(Zeroizing::new(seed));
+        }
+
+        let mnemonic = bip39::Mnemonic::parse_in(bip39::Language::English, phrase)
+            .map_err(|_| "invalid post-quantum BIP39 mnemonic")?;
+        if mnemonic.word_count() != 24 {
+            return Err("post-quantum wallets require a 24-word mnemonic");
+        }
+        let expanded = Zeroizing::new(mnemonic.to_seed(password.unwrap_or("")));
+        let head = expanded
+            .get(..32)
+            .ok_or("BIP39 seed shorter than 32 bytes")?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        seed.copy_from_slice(head);
+        Ok(seed)
+    }
+
+    /// Resolve the concrete 32-byte signing key seed matching `(profile, expected_account,
+    /// generation, expected_pk)` from a standard Bittensor wallet secret (mnemonic, 32-byte hex
+    /// seed, or dev `//` SURI).
+    pub fn resolve_wallet_seed_matching_pk(
+        profile: ConsensusKeyProfile,
+        expected_account: &[u8; 32],
+        generation: Option<u64>,
+        expected_pk: &[u8],
+        secret: &str,
+    ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+        if expected_pk.len() != profile.public_key_len() {
+            return Err("unexpected public key length");
+        }
+        let trimmed = secret.trim();
+        let master = master_seed_from_secret(profile, trimmed)?;
+
+        if profile.is_fixed_quantum() {
+            for index in 0..STATELESS_KEY_SEARCH_LIMIT {
+                let seed = derive_wallet_seed(&master, profile, index)?;
+                let pk = derive_public_key_from_seed(profile, &seed)?;
+                if pk.as_slice() != expected_pk {
+                    continue;
+                }
+                let comm = key_commitment(profile, &pk)?;
+                let desc = registration_descriptor_from_parts(profile, comm)
+                    .ok_or("invalid fixed PQ commitment")?;
+                if descriptor_account_id(&desc) == *expected_account {
+                    return Ok(seed);
+                }
+            }
+            // Also support direct fixed-PQ dev SURIs (e.g. `mldsa65::Pair::from_suri("//Alice")`).
+            if trimmed.starts_with("//") {
+                match profile {
+                    ConsensusKeyProfile::FixedMlDsa65 => {
+                        if let Ok(pair) = mldsa65::Pair::from_suri(trimmed)
+                            && pair.public().as_slice() == expected_pk
+                            && pair.public().to_id32() == *expected_account
+                        {
+                            return Ok(Zeroizing::new(*pair.seed()));
+                        }
+                    }
+                    ConsensusKeyProfile::FixedFalcon512 => {
+                        if let Ok(pair) = falcon::Pair512::from_suri(trimmed)
+                            && pair.public().as_slice() == expected_pk
+                            && pair.public().to_id32() == *expected_account
+                        {
+                            return Ok(Zeroizing::new(*pair.seed()));
+                        }
+                    }
+                    ConsensusKeyProfile::FixedFalcon1024 => {
+                        if let Ok(pair) = falcon::Pair1024::from_suri(trimmed)
+                            && pair.public().as_slice() == expected_pk
+                            && pair.public().to_id32() == *expected_account
+                        {
+                            return Ok(Zeroizing::new(*pair.seed()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Err("wallet secret does not match expected fixed PQ authority");
+        }
+
+        if profile.is_rotating() {
+            let gen_idx = generation.unwrap_or(0);
+            let gen_seed = derive_wallet_seed(&master, profile, gen_idx)?;
+            let pk = derive_public_key_from_seed(profile, &gen_seed)?;
+            if pk.as_slice() != expected_pk {
+                return Err("wallet secret does not match expected rotating public key");
+            }
+            let pk0 = if gen_idx == 0 {
+                pk
+            } else {
+                let seed0 = derive_wallet_seed(&master, profile, 0)?;
+                derive_public_key_from_seed(profile, &seed0)?
+            };
+            let comm0 = key_commitment(profile, &pk0)?;
+            let desc0 = registration_descriptor_from_parts(profile, comm0)
+                .ok_or("invalid rotating commitment")?;
+            if descriptor_account_id(&desc0) != *expected_account {
+                return Err("rotating account does not match wallet secret");
+            }
+            return Ok(gen_seed);
+        }
+
+        Err("unsupported classical profile for PQ/rotating derivation")
+    }
+
     /// Sign a consensus message deterministically using the concrete per-generation/per-index
     /// `key_seed` for any of the 8 PQ/rotating profiles.
     pub fn sign_consensus_with_key_seed(
@@ -962,249 +1123,6 @@ pub mod wallet {
                 Err("use classical LocalKeystore signing for classical profiles")
             }
         }
-    }
-}
-
-/// Role-scoped validator consensus session key derivation (`pqsession:v1:`), strictly separated
-/// from wallet transaction-signing domains so validator hosts never hold wallet spending keys.
-#[cfg(feature = "std")]
-pub mod session {
-    use super::*;
-    use hkdf::Hkdf;
-    use sha2::Sha512;
-    use sp_core::crypto::KeyTypeId;
-    use zeroize::Zeroizing;
-
-    /// Cryptographic domain strictly separating validator consensus session keys from wallet
-    /// transaction derivation (`HASHED_V1_DERIVATION_SALT`, `MLDSA_V2_DERIVATION_SALT`,
-    /// `FALCON_V1_DERIVATION_SALT`).
-    pub const CONSENSUS_SESSION_DOMAIN: &[u8] = b"bittensor/consensus/session/v1";
-
-    /// Canonical prefix for role-scoped consensus session URIs accepted by `author_insertKey`:
-    /// `pqsession:v1:<aura|gran>:<profile>:<0x-or-64-hex-session-seed>`.
-    pub const PQ_SESSION_URI_PREFIX: &str = "pqsession:v1:";
-
-    /// Consensus role binding so Aura session keys cannot be imported or reused for GRANDPA
-    /// (and vice versa).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum ConsensusRole {
-        Aura = 1,
-        Grandpa = 2,
-    }
-
-    impl ConsensusRole {
-        pub const fn as_u8(self) -> u8 {
-            self as u8
-        }
-
-        pub const fn as_str(self) -> &'static str {
-            match self {
-                Self::Aura => "aura",
-                Self::Grandpa => "gran",
-            }
-        }
-
-        pub fn from_key_type(key_type: KeyTypeId) -> Option<Self> {
-            if key_type == sp_application_crypto::key_types::AURA {
-                Some(Self::Aura)
-            } else if key_type == sp_application_crypto::key_types::GRANDPA {
-                Some(Self::Grandpa)
-            } else {
-                None
-            }
-        }
-
-        pub fn from_name(name: &str) -> Option<Self> {
-            match name.trim().to_ascii_lowercase().as_str() {
-                "aura" => Some(Self::Aura),
-                "gran" | "grandpa" => Some(Self::Grandpa),
-                _ => None,
-            }
-        }
-    }
-
-    /// Derive a role-scoped 32-byte consensus signing seed from a dedicated `session_secret`.
-    /// Cryptographically disjoint from all Bittensor wallet transaction signing keys.
-    pub fn derive_consensus_session_seed(
-        session_secret: &[u8; 32],
-        role: ConsensusRole,
-        profile: ConsensusKeyProfile,
-        index: u64,
-    ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-        if profile.is_classical() {
-            return Err("classical profiles do not use PQ/rotating consensus session derivation");
-        }
-        let mut out = Zeroizing::new([0u8; 32]);
-        let kdf = Hkdf::<Sha512>::new(Some(CONSENSUS_SESSION_DOMAIN), session_secret);
-        let info = (1u8, role.as_u8(), profile.as_u8(), index).encode();
-        kdf.expand(&info, out.as_mut())
-            .map_err(|_| "HKDF expansion failed for consensus session key")?;
-        Ok(out)
-    }
-
-    /// Format a canonical role-scoped consensus session URI for `author_insertKey`.
-    pub fn format_session_uri(
-        role: ConsensusRole,
-        profile: ConsensusKeyProfile,
-        session_secret: &[u8; 32],
-    ) -> Zeroizing<String> {
-        Zeroizing::new(format!(
-            "{PQ_SESSION_URI_PREFIX}{}:{}:0x{}",
-            role.as_str(),
-            profile.as_name(),
-            hex::encode(session_secret)
-        ))
-    }
-
-    /// Parse a role-scoped consensus session URI:
-    /// `pqsession:v1:<aura|gran>:<profile>:<0x-or-64-hex-session-seed>`.
-    pub fn parse_session_uri(
-        uri: &str,
-    ) -> Result<(ConsensusRole, ConsensusKeyProfile, Zeroizing<[u8; 32]>), &'static str> {
-        let body = uri
-            .trim()
-            .strip_prefix(PQ_SESSION_URI_PREFIX)
-            .ok_or("missing pqsession:v1: prefix")?;
-        let mut parts = body.splitn(3, ':');
-        let role_str = parts.next().ok_or("missing consensus role")?;
-        let profile_str = parts.next().ok_or("missing consensus profile")?;
-        let seed_str = parts.next().ok_or("missing session seed hex")?;
-        let role = ConsensusRole::from_name(role_str).ok_or("invalid consensus role")?;
-        let profile = ConsensusKeyProfile::from_name(profile_str.trim())
-            .or_else(|| {
-                profile_str
-                    .trim()
-                    .parse::<u8>()
-                    .ok()
-                    .and_then(ConsensusKeyProfile::from_u8)
-            })
-            .filter(|p| !p.is_classical())
-            .ok_or("invalid PQ/rotating consensus profile")?;
-        let trimmed_seed = seed_str.trim();
-        let hex_body = trimmed_seed
-            .strip_prefix("0x")
-            .or_else(|| trimmed_seed.strip_prefix("0X"))
-            .unwrap_or(trimmed_seed);
-        let bytes = hex::decode(hex_body).map_err(|_| "invalid session seed hex")?;
-        let arr: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| "session seed must be exactly 32 bytes")?;
-        Ok((role, profile, Zeroizing::new(arr)))
-    }
-
-    /// Derive a role-scoped dev consensus seed from a hard-derivation SURI (`//Alice`,
-    /// `//Alice//aura`, etc.) strictly separated from wallet transaction keys.
-    pub fn derive_consensus_suri_seed(
-        suri: &str,
-        role: ConsensusRole,
-        profile: ConsensusKeyProfile,
-        index: u64,
-    ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-        let trimmed = suri.trim();
-        if !trimmed.starts_with("//") {
-            return Err("dev consensus SURI must start with '//'");
-        }
-        let mut input = Vec::with_capacity(
-            CONSENSUS_SESSION_DOMAIN
-                .len()
-                .saturating_add(trimmed.len())
-                .saturating_add(16),
-        );
-        input.extend_from_slice(CONSENSUS_SESSION_DOMAIN);
-        input.extend_from_slice(b"/dev-suri");
-        input.push(role.as_u8());
-        input.push(profile.as_u8());
-        input.extend_from_slice(trimmed.as_bytes());
-        let session_secret = Zeroizing::new(sp_core::hashing::blake2_256(&input));
-        derive_consensus_session_seed(&session_secret, role, profile, index)
-    }
-
-    /// Derive a role-scoped consensus identity `(index, descriptor, public_key)` for `off_curve`.
-    pub fn resolve_consensus_identity_with_mode(
-        session_secret: &[u8; 32],
-        role: ConsensusRole,
-        profile: ConsensusKeyProfile,
-        off_curve: bool,
-    ) -> Result<(u64, RegistrationDescriptor, Vec<u8>), &'static str> {
-        if profile.is_classical() {
-            return Err("classical profiles do not use RegistrationDescriptor");
-        }
-        if profile.is_fixed_quantum() {
-            for index in 0..STATELESS_KEY_SEARCH_LIMIT {
-                let seed = derive_consensus_session_seed(session_secret, role, profile, index)?;
-                let pk = wallet::derive_public_key_from_seed(profile, &seed)?;
-                let comm = key_commitment(profile, &pk)?;
-                let Some(desc) = registration_descriptor_from_parts(profile, comm) else {
-                    continue;
-                };
-                if descriptor_is_off_curve(&desc) == off_curve {
-                    return Ok((index, desc, pk));
-                }
-            }
-            return Err("fixed PQ session derivation exhausted bounded key search");
-        }
-        let seed0 = derive_consensus_session_seed(session_secret, role, profile, 0)?;
-        let pk0 = wallet::derive_public_key_from_seed(profile, &seed0)?;
-        let comm = key_commitment(profile, &pk0)?;
-        let desc = registration_descriptor_from_parts(profile, comm)
-            .ok_or("invalid rotating initial commitment")?;
-        if descriptor_is_off_curve(&desc) != off_curve {
-            return Err("rotating consensus session seed does not match requested curve mode");
-        }
-        Ok((0, desc, pk0))
-    }
-
-    /// Resolve the exact 32-byte signing key seed matching `(role, profile, expected_account,
-    /// generation, expected_pk)` from a dedicated role-scoped `session_secret`.
-    pub fn resolve_consensus_seed_matching_pk(
-        session_secret: &[u8; 32],
-        role: ConsensusRole,
-        profile: ConsensusKeyProfile,
-        expected_account: &[u8; 32],
-        generation: Option<u64>,
-        expected_pk: &[u8],
-    ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-        if expected_pk.len() != profile.public_key_len() {
-            return Err("unexpected public key length");
-        }
-        if profile.is_fixed_quantum() {
-            for index in 0..STATELESS_KEY_SEARCH_LIMIT {
-                let seed = derive_consensus_session_seed(session_secret, role, profile, index)?;
-                let pk = wallet::derive_public_key_from_seed(profile, &seed)?;
-                if pk.as_slice() != expected_pk {
-                    continue;
-                }
-                let comm = key_commitment(profile, &pk)?;
-                let desc = registration_descriptor_from_parts(profile, comm)
-                    .ok_or("invalid fixed PQ commitment")?;
-                if descriptor_account_id(&desc) == *expected_account {
-                    return Ok(seed);
-                }
-            }
-            return Err("session secret does not match expected fixed PQ authority");
-        }
-        if profile.is_rotating() {
-            let gen_idx = generation.unwrap_or(0);
-            let gen_seed = derive_consensus_session_seed(session_secret, role, profile, gen_idx)?;
-            let pk = wallet::derive_public_key_from_seed(profile, &gen_seed)?;
-            if pk.as_slice() != expected_pk {
-                return Err("session secret does not match expected rotating public key");
-            }
-            let pk0 = if gen_idx == 0 {
-                pk
-            } else {
-                let seed0 = derive_consensus_session_seed(session_secret, role, profile, 0)?;
-                wallet::derive_public_key_from_seed(profile, &seed0)?
-            };
-            let comm0 = key_commitment(profile, &pk0)?;
-            let desc0 = registration_descriptor_from_parts(profile, comm0)
-                .ok_or("invalid rotating commitment")?;
-            if descriptor_account_id(&desc0) != *expected_account {
-                return Err("rotating account does not match session secret");
-            }
-            return Ok(gen_seed);
-        }
-        Err("unsupported classical profile for PQ/rotating session derivation")
     }
 }
 
@@ -1260,44 +1178,29 @@ mod tests {
     }
 
     #[test]
-    fn consensus_session_derivation_is_disjoint_from_wallet_keys_and_across_roles() {
-        let secret = [0x42u8; 32];
+    fn wallet_secret_resolves_mnemonics_hex_seeds_and_dev_suris_for_all_pq_and_rotating_profiles() {
+        let mnemonic24 = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        let hex_seed = format!("0x{}", hex::encode([0x42u8; 32]));
         for profile in PQ_AND_ROTATING_PROFILES {
-            let wallet_seed = wallet::derive_wallet_seed(&secret, profile, 0).expect("wallet");
-            let aura_seed = session::derive_consensus_session_seed(
-                &secret,
-                session::ConsensusRole::Aura,
-                profile,
-                0,
-            )
-            .expect("aura");
-            let gran_seed = session::derive_consensus_session_seed(
-                &secret,
-                session::ConsensusRole::Grandpa,
-                profile,
-                0,
-            )
-            .expect("gran");
-            assert_ne!(
-                &*aura_seed, &*wallet_seed,
-                "Aura seed must not match wallet tx seed"
-            );
-            assert_ne!(
-                &*gran_seed, &*wallet_seed,
-                "GRANDPA seed must not match wallet tx seed"
-            );
-            assert_ne!(
-                &*aura_seed, &*gran_seed,
-                "Aura and GRANDPA seeds must be disjoint"
-            );
-
-            let aura_uri =
-                session::format_session_uri(session::ConsensusRole::Aura, profile, &secret);
-            let (parsed_role, parsed_profile, parsed_secret) =
-                session::parse_session_uri(&aura_uri).expect("parse session uri");
-            assert_eq!(parsed_role, session::ConsensusRole::Aura);
-            assert_eq!(parsed_profile, profile);
-            assert_eq!(&*parsed_secret, &secret);
+            for secret in [mnemonic24, hex_seed.as_str(), "//Alice"] {
+                let master = wallet::master_seed_from_secret(profile, secret).expect("master");
+                let (_idx, desc, pk0) =
+                    wallet::resolve_wallet_identity_with_mode(&master, profile, true)
+                        .expect("resolve off-curve");
+                let account = descriptor_account_id(&desc);
+                let resolved = wallet::resolve_wallet_seed_matching_pk(
+                    profile,
+                    &account,
+                    profile.is_rotating().then_some(0),
+                    &pk0,
+                    secret,
+                )
+                .expect("resolve matching seed");
+                assert_eq!(
+                    wallet::derive_public_key_from_seed(profile, &resolved).unwrap(),
+                    pk0
+                );
+            }
         }
     }
 }

@@ -147,12 +147,37 @@ pub(crate) fn is_current_stateless_pq_signer(account: &AccountId) -> bool {
     .unwrap_or(false)
 }
 
+/// Distinguishes outer PQ signers during Sudo classification:
+/// - `None`: non-PQ or unregistered on-curve fixed PQ signer.
+/// - `StatelessFixed`: off-curve fixed PQ signer (may create protected derivatives, does not
+///   auto-register into `MlDsaAccounts`, so `as_derivative` remains valid at dispatch).
+/// - `RotatingPq`: rotating PQ signer (may create protected derivatives, and WILL auto-register
+///   into `MlDsaAccounts` in `prepare`, so legacy `as_derivative` would fail at dispatch and must
+///   be rejected up front during classification).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PqOuterSignerKind {
+    None,
+    StatelessFixed,
+    RotatingPq,
+}
+
+impl PqOuterSignerKind {
+    pub(crate) const fn can_act_as_pq_parent(self) -> bool {
+        matches!(self, Self::StatelessFixed | Self::RotatingPq)
+    }
+
+    pub(crate) const fn requires_protected_derivative_at_dispatch(self) -> bool {
+        matches!(self, Self::RotatingPq)
+    }
+}
+
 /// Thread/dispatch-scoped PQ outer signer (both fixed PQ and rotating PQ: `MlDsa` / `Falcon`),
 /// active during `CheckedExtrinsic::validate` and `CheckedExtrinsic::apply` so Sudo policy checks
 /// recognize both fixed PQ and unregistered generation-0 rotating PQ parents of
-/// `Utility::as_protected_derivative` (without granting `authority_meets` before registration).
+/// `Utility::as_protected_derivative` (without granting `authority_meets` before registration),
+/// and reject legacy `Utility::as_derivative` for first-use rotating PQ parents up front.
 #[derive(Clone, PartialEq, Eq)]
-struct PqOuterSigner(AccountId);
+struct PqOuterSigner(AccountId, PqOuterSignerKind);
 
 struct PqOuterSignerGuard(Option<PqOuterSigner>);
 impl Drop for PqOuterSignerGuard {
@@ -167,15 +192,21 @@ impl Drop for PqOuterSignerGuard {
     }
 }
 
-pub(crate) fn with_pq_outer_signer<R>(signer: Option<AccountId>, apply: impl FnOnce() -> R) -> R {
-    let Some(signer) = signer else {
+pub(crate) fn with_pq_outer_signer<R>(
+    signer: Option<(AccountId, PqOuterSignerKind)>,
+    apply: impl FnOnce() -> R,
+) -> R {
+    let Some((signer, kind)) = signer else {
         return apply();
     };
+    if kind == PqOuterSignerKind::None {
+        return apply();
+    }
     use frame_support::dispatch_context::{run_in_context, with_context};
     run_in_context(|| {
         let previous = with_context::<PqOuterSigner, _>(|value| {
             let previous = value.get().cloned();
-            value.set(PqOuterSigner(signer));
+            value.set(PqOuterSigner(signer, kind));
             previous
         })
         .flatten();
@@ -184,11 +215,19 @@ pub(crate) fn with_pq_outer_signer<R>(signer: Option<AccountId>, apply: impl FnO
     })
 }
 
-pub(crate) fn is_current_pq_outer_signer(account: &AccountId) -> bool {
-    frame_support::dispatch_context::with_context::<PqOuterSigner, _>(|value| {
-        value.get().is_some_and(|s| &s.0 == account)
+pub(crate) fn current_pq_outer_signer_kind(account: &AccountId) -> PqOuterSignerKind {
+    let kind = frame_support::dispatch_context::with_context::<PqOuterSigner, _>(|value| {
+        value.get().filter(|s| &s.0 == account).map(|s| s.1)
     })
-    .unwrap_or(false)
+    .flatten()
+    .unwrap_or(PqOuterSignerKind::None);
+    if kind != PqOuterSignerKind::None {
+        kind
+    } else if is_current_stateless_pq_signer(account) {
+        PqOuterSignerKind::StatelessFixed
+    } else {
+        PqOuterSignerKind::None
+    }
 }
 
 /// Thread/dispatch-scoped marker indicating the active extrinsic is executing a full Sudo call
@@ -260,14 +299,28 @@ fn is_direct_any_sudo_delegate(origin: &AccountId, sudo_key: &AccountId) -> bool
 /// `false` so they NEVER receive fee exemption, unfunded nonce bypass, zero-deposit
 /// auto-registration, or unregistered on-curve bypasses.
 pub(crate) fn is_active_sudo_call(account: &AccountId, call: &RuntimeCall) -> bool {
-    let pq_outer = is_current_pq_outer_signer(account) || is_current_stateless_pq_signer(account);
-    classify_sudo_call_with_pq_signer(account, call, pq_outer).is_full()
+    let pq_outer_kind = current_pq_outer_signer_kind(account);
+    classify_sudo_call_with_signer_kind(account, call, pq_outer_kind).is_full()
 }
 
+#[cfg(test)]
 pub(crate) fn classify_sudo_call_with_pq_signer(
     account: &AccountId,
     call: &RuntimeCall,
     pq_outer_signer: bool,
+) -> SudoOverrideMode {
+    let kind = if pq_outer_signer {
+        PqOuterSignerKind::StatelessFixed
+    } else {
+        PqOuterSignerKind::None
+    };
+    classify_sudo_call_with_signer_kind(account, call, kind)
+}
+
+pub(crate) fn classify_sudo_call_with_signer_kind(
+    account: &AccountId,
+    call: &RuntimeCall,
+    pq_outer_kind: PqOuterSignerKind,
 ) -> SudoOverrideMode {
     if !matches!(
         call,
@@ -282,7 +335,7 @@ pub(crate) fn classify_sudo_call_with_pq_signer(
     let Some(sudo_key) = pallet_sudo::Key::<Runtime>::get() else {
         return SudoOverrideMode::None;
     };
-    classify_sudo_call_inner(account, call, &sudo_key, &[], 0, pq_outer_signer, account)
+    classify_sudo_call_inner(account, call, &sudo_key, &[], 0, pq_outer_kind, account)
 }
 
 fn classify_sudo_call_inner(
@@ -291,7 +344,7 @@ fn classify_sudo_call_inner(
     sudo_key: &AccountId,
     proxy_filters: &[crate::ProxyType],
     depth: usize,
-    pq_outer_signer: bool,
+    pq_outer_kind: PqOuterSignerKind,
     outer_signer: &AccountId,
 ) -> SudoOverrideMode {
     use frame_support::traits::{Contains, InstanceFilter, ReservableCurrency};
@@ -316,9 +369,11 @@ fn classify_sudo_call_inner(
             }
         }
         RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted { .. }) => {
-            if proxy_filters
-                .iter()
-                .all(|proxy_type| matches!(proxy_type, crate::ProxyType::Any))
+            // Only top-level Shield carriers are recognized and decrypted by the proposer;
+            // proxy/multisig/batch-wrapped carriers would never decrypt and must not get Sudo
+            // privilege bypasses.
+            if depth == 0
+                && proxy_filters.is_empty()
                 && (*origin == *sudo_key || is_direct_any_sudo_delegate(origin, sudo_key))
             {
                 SudoOverrideMode::Full
@@ -357,7 +412,7 @@ fn classify_sudo_call_inner(
                 sudo_key,
                 &next_filters,
                 depth.saturating_add(1),
-                pq_outer_signer,
+                pq_outer_kind,
                 outer_signer,
             )
         }
@@ -413,7 +468,7 @@ fn classify_sudo_call_inner(
                 sudo_key,
                 &next_filters,
                 depth.saturating_add(1),
-                pq_outer_signer,
+                pq_outer_kind,
                 outer_signer,
             )
         }
@@ -432,7 +487,7 @@ fn classify_sudo_call_inner(
                         sudo_key,
                         proxy_filters,
                         depth.saturating_add(1),
-                        pq_outer_signer,
+                        pq_outer_kind,
                         outer_signer,
                     );
                     acc = combine_sudo_modes(acc, mode);
@@ -449,7 +504,7 @@ fn classify_sudo_call_inner(
                     sudo_key,
                     proxy_filters,
                     depth.saturating_add(1),
-                    pq_outer_signer,
+                    pq_outer_kind,
                     outer_signer,
                 );
                 let f = classify_sudo_call_inner(
@@ -458,13 +513,21 @@ fn classify_sudo_call_inner(
                     sudo_key,
                     proxy_filters,
                     depth.saturating_add(1),
-                    pq_outer_signer,
+                    pq_outer_kind,
                     outer_signer,
                 );
                 combine_sudo_modes(m, f)
             }
             crate::pallet_utility::Call::as_derivative { index, call: inner } => {
-                if <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<AccountId>>::requires_protection(origin) {
+                // First-use rotating PQ parents will auto-register into `MlDsaAccounts` during
+                // `prepare`, causing dispatch to reject `as_derivative` with
+                // `ProtectedDerivativeRequired`. Reject up front so nonce/generation never burn.
+                if (pq_outer_kind.requires_protected_derivative_at_dispatch()
+                    && origin == outer_signer)
+                    || <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                        AccountId,
+                    >>::requires_protection(origin)
+                {
                     return SudoOverrideMode::None;
                 }
                 let Ok(child) = crate::Utility::derivative_account_id(origin.clone(), *index)
@@ -477,12 +540,13 @@ fn classify_sudo_call_inner(
                     sudo_key,
                     proxy_filters,
                     depth.saturating_add(1),
-                    pq_outer_signer,
+                    pq_outer_kind,
                     outer_signer,
                 )
             }
             crate::pallet_utility::Call::as_protected_derivative { index, call: inner } => {
-                let allowed_parent = (pq_outer_signer && origin == outer_signer)
+                let allowed_parent = (pq_outer_kind.can_act_as_pq_parent()
+                    && origin == outer_signer)
                     || <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
                         AccountId,
                     >>::can_create_protected(origin);
@@ -509,7 +573,7 @@ fn classify_sudo_call_inner(
                     sudo_key,
                     proxy_filters,
                     depth.saturating_add(1),
-                    pq_outer_signer,
+                    pq_outer_kind,
                     outer_signer,
                 );
                 if existing.is_none()
@@ -535,7 +599,7 @@ fn classify_sudo_call_inner(
                     sudo_key,
                     proxy_filters,
                     depth.saturating_add(1),
-                    pq_outer_signer,
+                    pq_outer_kind,
                     outer_signer,
                 )
             }
@@ -598,7 +662,7 @@ fn classify_sudo_call_inner(
                         sudo_key,
                         &[],
                         depth.saturating_add(1),
-                        pq_outer_signer,
+                        pq_outer_kind,
                         outer_signer,
                     );
                     if inner_mode.is_full() {
@@ -620,7 +684,7 @@ fn classify_sudo_call_inner(
                         sudo_key,
                         &[],
                         depth.saturating_add(1),
-                        pq_outer_signer,
+                        pq_outer_kind,
                         outer_signer,
                     )
                 }
@@ -654,7 +718,7 @@ fn classify_sudo_call_inner(
                         sudo_key,
                         &[],
                         depth.saturating_add(1),
-                        pq_outer_signer,
+                        pq_outer_kind,
                         outer_signer,
                     );
                     if inner_mode.is_full() {
@@ -676,7 +740,7 @@ fn classify_sudo_call_inner(
                         sudo_key,
                         &[],
                         depth.saturating_add(1),
-                        pq_outer_signer,
+                        pq_outer_kind,
                         outer_signer,
                     )
                 }
@@ -799,17 +863,19 @@ impl AccountAuthorization {
             && subtensor_hashed::mldsa::rejects_legacy_public_keys(self.account().as_ref())
     }
 
-    /// True when this authorization is guaranteed to have PQ-protected status during dispatch
-    /// even without an existing `MlDsaAccounts` record: either a rotating PQ account (which
-    /// auto-registers into `MlDsaAccounts` in `prepare`) or an off-curve fixed PQ account.
-    /// Unregistered on-curve fixed PQ accounts are excluded so they cannot be recorded into
-    /// `StatelessPqAuthorities` while classical signatures are still accepted.
-    pub(crate) fn can_act_as_pq_parent_without_prior_registration(&self) -> bool {
+    /// Classification of this outer authorization's PQ parent status during dispatch even without
+    /// a prior `MlDsaAccounts` record: rotating PQ (auto-registers in `prepare`), off-curve fixed
+    /// PQ (`StatelessFixed`), or `None` (classical or unregistered on-curve fixed PQ).
+    pub(crate) fn pq_outer_signer_kind(&self) -> PqOuterSignerKind {
         if !self.is_pq_account() {
-            return false;
+            PqOuterSignerKind::None
+        } else if !self.is_stateless_fixed() {
+            PqOuterSignerKind::RotatingPq
+        } else if subtensor_hashed::mldsa::rejects_legacy_public_keys(self.account().as_ref()) {
+            PqOuterSignerKind::StatelessFixed
+        } else {
+            PqOuterSignerKind::None
         }
-        !self.is_stateless_fixed()
-            || subtensor_hashed::mldsa::rejects_legacy_public_keys(self.account().as_ref())
     }
 }
 
@@ -1050,8 +1116,8 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                 InvalidTransaction::BadSigner
             );
             let stateless = address.is_stateless_fixed();
-            let is_pq = address.can_act_as_pq_parent_without_prior_registration();
-            let sudo_mode = classify_sudo_call_with_pq_signer(&account, call, is_pq);
+            let pq_kind = address.pq_outer_signer_kind();
+            let sudo_mode = classify_sudo_call_with_signer_kind(&account, call, pq_kind);
             // Fixed stateless keys use the ordinary account nonce, including
             // queued consecutive transactions. Their proof generation is always zero.
             let ticket = if stateless && let Some(cached) = &self.2 {
@@ -1112,7 +1178,9 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
             let stateless_ctx = address
                 .is_off_curve_stateless_fixed()
                 .then(|| account.clone());
-            let pq_ctx = is_pq.then(|| account.clone());
+            let pq_ctx = pq_kind
+                .can_act_as_pq_parent()
+                .then(|| (account.clone(), pq_kind));
             let will_reserve_deposit = ticket.is_auto_register() && !sudo_mode.is_full();
             if will_reserve_deposit {
                 ensure_auto_register_deposit_within_ceiling(call)?;
@@ -1185,14 +1253,14 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         len: usize,
     ) -> Result<Self::Pre, TransactionValidityError> {
         if let Some(ticket) = ticket {
-            let is_pq = self
-                .1
-                .as_ref()
-                .is_some_and(AccountAuthorization::can_act_as_pq_parent_without_prior_registration);
+            let pq_kind = self.1.as_ref().map_or(
+                PqOuterSignerKind::None,
+                AccountAuthorization::pq_outer_signer_kind,
+            );
             let sudo_mode = frame_system::ensure_signed(origin.clone())
                 .ok()
                 .map_or(SudoOverrideMode::None, |who| {
-                    classify_sudo_call_with_pq_signer(&who, call, is_pq)
+                    classify_sudo_call_with_signer_kind(&who, call, pq_kind)
                 });
             if ticket.is_auto_register() && !sudo_mode.is_full() {
                 ensure_auto_register_deposit_within_ceiling(call)?;

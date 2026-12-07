@@ -288,11 +288,11 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                     u32::try_from(call_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
                 ensure_within_mandatory_block_length(address, signature, extension, call_len)?;
                 let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
-                let is_pq_outer = authorization.can_act_as_pq_parent_without_prior_registration();
-                let sudo_mode = crate::hashed_auth::classify_sudo_call_with_pq_signer(
+                let pq_outer_kind = authorization.pq_outer_signer_kind();
+                let sudo_mode = crate::hashed_auth::classify_sudo_call_with_signer_kind(
                     &account,
                     &xt.0.function,
-                    is_pq_outer,
+                    pq_outer_kind,
                 );
                 let full_sudo = sudo_mode.is_full();
                 let mut validated_stateless = None;
@@ -512,8 +512,39 @@ impl GetDispatchInfo for CheckedExtrinsic {
         info
     }
 }
+impl UncheckedExtrinsic {
+    /// True iff this signed extrinsic qualifies for zero-fee Sudo/Shield-carrier exemption
+    /// (zero tip + active Sudo/wrapper/Shield-carrier signer), matching
+    /// `ChargeTransactionPaymentWrapper::validate` so signed fee RPC quotes agree with charging.
+    pub(crate) fn is_sudo_fee_exempt_quote(&self) -> bool {
+        use sp_runtime::traits::Zero as _;
+        let Self::Legacy(xt) = self;
+        let Preamble::Signed(address, _sig, extension) = &xt.0.preamble else {
+            return false;
+        };
+        let tip = ((extension.0).1).0.tip();
+        if !tip.is_zero() {
+            return false;
+        }
+        let (account, pq_kind) = if let Some(auth) = &extension.1 {
+            (auth.account(), auth.pq_outer_signer_kind())
+        } else if let Address::Id(who) = address {
+            (who.clone(), crate::hashed_auth::PqOuterSignerKind::None)
+        } else {
+            return false;
+        };
+        crate::hashed_auth::classify_sudo_call_with_signer_kind(&account, &xt.0.function, pq_kind)
+            .is_full()
+    }
+}
+
 impl CheckedExtrinsic {
-    fn signer_contexts(&self) -> (Option<AccountId>, Option<AccountId>) {
+    fn signer_contexts(
+        &self,
+    ) -> (
+        Option<AccountId>,
+        Option<(AccountId, crate::hashed_auth::PqOuterSignerKind)>,
+    ) {
         match &self.0.signed {
             fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(
                 account,
@@ -527,10 +558,9 @@ impl CheckedExtrinsic {
                 let pq_outer = extension
                     .1
                     .as_ref()
-                    .is_some_and(
-                        AccountAuthorization::can_act_as_pq_parent_without_prior_registration,
-                    )
-                    .then(|| account.clone());
+                    .map(AccountAuthorization::pq_outer_signer_kind)
+                    .filter(|k| k.can_act_as_pq_parent())
+                    .map(|k| (account.clone(), k));
                 (stateless, pq_outer)
             }
             _ => (None, None),

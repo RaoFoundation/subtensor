@@ -15,25 +15,9 @@ use super::{CRYPTO_MLDSA65, CRYPTO_MLDSA65_FIXED};
 use crate::error::CoreError;
 
 const DERIVATION_SALT: &[u8] = b"bittensor/ms/v2/derive";
-const CONSENSUS_SESSION_DOMAIN: &[u8] = b"bittensor/consensus/session/v1";
 /// Bound wallet key generation independently of runtime transaction validation.
 const STATELESS_KEY_SEARCH_LIMIT: u64 = 256;
 pub const ROLE_TRANSACTION: u8 = 0;
-
-/// Derive a role-scoped 32-byte consensus session signing seed matching
-/// `primitives/pq-consensus::rotating::session::derive_consensus_session_seed`.
-pub(super) fn derive_consensus_session_seed(
-    session_secret: &[u8; 32],
-    role: u8,
-    profile: u8,
-    index: u64,
-) -> Result<Zeroizing<[u8; 32]>, CoreError> {
-    let kdf = Hkdf::<Sha512>::new(Some(CONSENSUS_SESSION_DOMAIN), session_secret);
-    let mut seed = Zeroizing::new([0u8; 32]);
-    kdf.expand(&(1u8, role, profile, index).encode(), seed.as_mut())
-        .map_err(|_| crypto_err("consensus session signing-key derivation failed"))?;
-    Ok(seed)
-}
 
 pub struct MldsaKeypair {
     pub(super) descriptor: mldsa::Descriptor,
@@ -41,7 +25,6 @@ pub struct MldsaKeypair {
     /// Recomputed from the master seed on recovery; never a mutable key counter.
     transaction_index: u64,
     pub(super) generation: u64,
-    consensus_session_role: Option<u8>,
 }
 
 impl MldsaKeypair {
@@ -50,15 +33,6 @@ impl MldsaKeypair {
         crypto_type: u8,
         off_curve: bool,
     ) -> Result<Self, CoreError> {
-        Self::from_seed_with_mode_and_session_role(seed, crypto_type, off_curve, None)
-    }
-
-    pub(super) fn from_seed_with_mode_and_session_role(
-        seed: &[u8],
-        crypto_type: u8,
-        off_curve: bool,
-        consensus_session_role: Option<u8>,
-    ) -> Result<Self, CoreError> {
         let profile = super::pq_profile(crypto_type)
             .ok_or_else(|| crypto_err("unsupported post-quantum account profile"))?;
         let master = Zeroizing::new(
@@ -66,21 +40,14 @@ impl MldsaKeypair {
                 .map_err(|_| crypto_err("post-quantum master seed must be exactly 32 bytes"))?,
         );
         let (transaction_index, initial_commitment) = if super::is_fixed_pq_crypto(crypto_type) {
-            Self::stateless_transaction_key_with_mode_and_role(
+            Self::stateless_transaction_key_with_mode(
                 &master,
                 profile,
                 STATELESS_KEY_SEARCH_LIMIT,
                 off_curve,
-                consensus_session_role,
             )?
         } else {
-            let initial = Self::derive_seed_for_profile_and_role(
-                &master,
-                profile,
-                ROLE_TRANSACTION,
-                0,
-                consensus_session_role,
-            )?;
+            let initial = Self::derive_seed_for_profile(&master, profile, ROLE_TRANSACTION, 0)?;
             let public = falcon::public_key(profile, &initial)?;
             (0, falcon::commitment(profile, &public)?)
         };
@@ -93,7 +60,6 @@ impl MldsaKeypair {
             master_seed: Some(master),
             transaction_index,
             generation: 0,
-            consensus_session_role,
         })
     }
 
@@ -102,30 +68,17 @@ impl MldsaKeypair {
         master: &[u8; 32],
         limit: u64,
     ) -> Result<(u64, mldsa::Commitment), CoreError> {
-        Self::stateless_transaction_key_with_mode_and_role(
-            master,
-            mldsa::FIXED_ALGORITHM,
-            limit,
-            true,
-            None,
-        )
+        Self::stateless_transaction_key_with_mode(master, mldsa::FIXED_ALGORITHM, limit, true)
     }
 
-    fn stateless_transaction_key_with_mode_and_role(
+    fn stateless_transaction_key_with_mode(
         master: &[u8; 32],
         profile: u8,
         limit: u64,
         off_curve: bool,
-        consensus_session_role: Option<u8>,
     ) -> Result<(u64, mldsa::Commitment), CoreError> {
         for index in 0..limit {
-            let seed = Self::derive_seed_for_profile_and_role(
-                master,
-                profile,
-                ROLE_TRANSACTION,
-                index,
-                consensus_session_role,
-            )?;
+            let seed = Self::derive_seed_for_profile(master, profile, ROLE_TRANSACTION, index)?;
             let public = falcon::public_key(profile, &seed)?;
             let initial_commitment = falcon::commitment(profile, &public)?;
             let descriptor = mldsa::Descriptor {
@@ -150,31 +103,17 @@ impl MldsaKeypair {
         role: u8,
         index: u64,
     ) -> Result<Zeroizing<[u8; 32]>, CoreError> {
-        Self::derive_seed_for_profile_and_role(master, mldsa::ALGORITHM, role, index, None)
+        Self::derive_seed_for_profile(master, mldsa::ALGORITHM, role, index)
     }
 
-    #[cfg(test)]
     fn derive_seed_for_profile(
         master: &[u8; 32],
         profile: u8,
         role: u8,
         index: u64,
     ) -> Result<Zeroizing<[u8; 32]>, CoreError> {
-        Self::derive_seed_for_profile_and_role(master, profile, role, index, None)
-    }
-
-    fn derive_seed_for_profile_and_role(
-        master: &[u8; 32],
-        profile: u8,
-        role: u8,
-        index: u64,
-        consensus_session_role: Option<u8>,
-    ) -> Result<Zeroizing<[u8; 32]>, CoreError> {
         if role != ROLE_TRANSACTION {
             return Err(crypto_err("unsupported post-quantum key role"));
-        }
-        if let Some(session_role) = consensus_session_role {
-            return derive_consensus_session_seed(master, session_role, profile, index);
         }
         let salt = if subtensor_hashed::falcon::is_account_profile(profile) {
             b"bittensor/falcon/v1/derive".as_slice()
@@ -192,7 +131,7 @@ impl MldsaKeypair {
     }
 
     pub(super) fn seed_at(&self, role: u8, index: u64) -> Result<Zeroizing<[u8; 32]>, CoreError> {
-        Self::derive_seed_for_profile_and_role(
+        Self::derive_seed_for_profile(
             self.master_seed()
                 .ok_or_else(|| crypto_err("post-quantum derivation requires a private wallet"))?,
             self.descriptor.algorithm,
@@ -202,7 +141,6 @@ impl MldsaKeypair {
             } else {
                 index
             },
-            self.consensus_session_role,
         )
     }
 
@@ -297,7 +235,6 @@ impl Keypair {
                 master_seed: None,
                 transaction_index: 0,
                 generation: 0,
-                consensus_session_role: None,
             }),
             ss58_format,
             mnemonic: None,
@@ -313,7 +250,6 @@ impl Keypair {
                 master_seed: None,
                 transaction_index: key.transaction_index,
                 generation: key.generation,
-                consensus_session_role: key.consensus_session_role,
             }),
             ss58_format: self.ss58_format,
             mnemonic: None,
@@ -339,7 +275,6 @@ impl Keypair {
                 master_seed: key.master_seed.clone(),
                 transaction_index: key.transaction_index,
                 generation,
-                consensus_session_role: key.consensus_session_role,
             }),
             ss58_format: self.ss58_format,
             mnemonic: self.mnemonic.clone(),
@@ -855,7 +790,10 @@ mod tests {
             hex::encode(key.public_key_bytes()),
             "aa4018475de4922453c911cc9b469f6c5b0c85135e77a3db98d8f6fe325064ef"
         );
-        assert_eq!(hex::encode(key.mldsa_descriptor().unwrap()), "020553f8916ec9b0b73b929d66357198a2ca70b33070e3b740e00c35cfb310c1c03e7c6ec79aaa8fad9714f94504759de1bbe3bf504f81725e0c348466b05996f49b");
+        assert_eq!(
+            hex::encode(key.mldsa_descriptor().unwrap()),
+            "020553f8916ec9b0b73b929d66357198a2ca70b33070e3b740e00c35cfb310c1c03e7c6ec79aaa8fad9714f94504759de1bbe3bf504f81725e0c348466b05996f49b"
+        );
         assert_eq!(
             key.ss58_address(),
             "5Fuw396EmC877oPz39aopWXWdEwdJ3KkmYVzpWsDcPTsoy8d"
@@ -1015,44 +953,6 @@ mod tests {
             let restored = deserialize_keypair_from_keyfile_data(&encoded).unwrap();
             assert_eq!(restored.public_key_bytes(), key.public_key_bytes());
             assert!(!restored.is_off_curve());
-        }
-    }
-
-    #[test]
-    fn consensus_session_uri_derives_disjoint_rotatable_keypairs() {
-        let secret = [0x42u8; 32];
-        let hex_seed = hex::encode(secret);
-        for (profile_name, expected_crypto) in [
-            ("rotating-sr25519", crate::keys::CRYPTO_HASHED),
-            ("rotating-ed25519", crate::keys::CRYPTO_HASHED_ED25519),
-            ("rotating-mldsa65", CRYPTO_MLDSA65),
-            ("rotating-falcon512", crate::keys::CRYPTO_FALCON512_HASHED),
-            ("rotating-falcon1024", crate::keys::CRYPTO_FALCON1024_HASHED),
-        ] {
-            let aura_uri = format!("pqsession:v1:aura:{profile_name}:0x{hex_seed}");
-            let gran_uri = format!("pqsession:v1:gran:{profile_name}:0x{hex_seed}");
-            let aura_kp = Keypair::from_consensus_session_uri(&aura_uri, 42).unwrap();
-            let gran_kp = Keypair::from_consensus_session_uri(&gran_uri, 42).unwrap();
-            let wallet_kp = Keypair::from_seed(&secret, expected_crypto).unwrap();
-
-            assert_eq!(aura_kp.crypto_type(), expected_crypto);
-            assert_eq!(gran_kp.crypto_type(), expected_crypto);
-            // Strictly disjoint across roles and from wallet domain.
-            assert_ne!(aura_kp.public_key_bytes(), wallet_kp.public_key_bytes());
-            assert_ne!(gran_kp.public_key_bytes(), wallet_kp.public_key_bytes());
-            assert_ne!(aura_kp.public_key_bytes(), gran_kp.public_key_bytes());
-            // Generation 0 -> 1 -> 2 advances cleanly and produces verifiable proofs!
-            let payload = b"rotate-consensus-session-authority";
-            let g0 = aura_kp.at_generation(0).unwrap();
-            let g1 = aura_kp.at_generation(1).unwrap();
-            assert_eq!(g0.public_key_bytes(), g1.public_key_bytes());
-            assert_ne!(
-                g0.authorization_public_key().unwrap(),
-                g1.authorization_public_key().unwrap()
-            );
-            let sig0 = g0.sign_authorization(payload).unwrap();
-            let sig1 = g1.sign_authorization(payload).unwrap();
-            assert!(!sig0.is_empty() && !sig1.is_empty());
         }
     }
 }

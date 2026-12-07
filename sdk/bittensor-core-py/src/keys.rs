@@ -108,17 +108,6 @@ impl Keypair {
         Ok(Self { inner })
     }
 
-    /// Derive a transaction-signing keypair from a role-scoped consensus session URI
-    /// (`pqsession:v1:<aura|gran>:<profile>:<0x-or-64-hex-session-seed>`).
-    #[staticmethod]
-    #[pyo3(signature = (uri, ss58_format=42, off_curve=true))]
-    fn from_consensus_session_uri(uri: &str, ss58_format: u16, off_curve: bool) -> PyResult<Self> {
-        let inner =
-            keys::Keypair::from_consensus_session_uri_with_mode(uri, ss58_format, off_curve)
-                .map_err(to_py_err)?;
-        Ok(Self { inner })
-    }
-
     /// Derive a keypair from a secret URI (e.g. "//Alice" or "<mnemonic>//hard/soft").
     #[staticmethod]
     #[pyo3(signature = (uri, crypto_type=CRYPTO_SR25519))]

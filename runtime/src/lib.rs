@@ -1361,6 +1361,7 @@ pub fn ensure_unique_aura_signing_credentials(
     authorities: &[AuraId],
 ) -> sp_runtime::DispatchResult {
     let mut seen_credentials = sp_std::collections::btree_set::BTreeSet::new();
+    let mut seen_accounts = sp_std::collections::btree_set::BTreeSet::new();
     for authority in authorities {
         let cred = authority
             .effective_signing_credential()
@@ -1368,6 +1369,12 @@ pub fn ensure_unique_aura_signing_credentials(
         frame_support::ensure!(
             seen_credentials.insert(cred),
             sp_runtime::DispatchError::Other("DuplicateAuraSigningCredential")
+        );
+        // Prevent two generations of the same rotating account (or two schemes sharing an
+        // AccountId) from coexisting in active Aura and overwriting each other's Shield key.
+        frame_support::ensure!(
+            seen_accounts.insert(authority.to_id32()),
+            sp_runtime::DispatchError::Other("DuplicateAuraAuthorityAccount")
         );
     }
     Ok(())
@@ -1394,6 +1401,10 @@ impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf
     fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) -> sp_runtime::DispatchResult {
         frame_support::storage::with_transaction(|| {
             let result = (|| -> sp_runtime::DispatchResult {
+                frame_support::ensure!(
+                    !new.is_empty(),
+                    sp_runtime::DispatchError::Other("EmptyAuraAuthorities")
+                );
                 ensure_unique_aura_signing_credentials(&new)?;
                 let existing = pq_consensus_migration::read_aura_authorities_compat();
                 for authority in &new {
@@ -1424,6 +1435,10 @@ impl pallet_admin_utils::GrandpaInterface<Runtime, GrandpaId> for GrandpaInterfa
     ) -> sp_runtime::DispatchResult {
         frame_support::storage::with_transaction(|| {
             let result = (|| -> sp_runtime::DispatchResult {
+                frame_support::ensure!(
+                    !next_authorities.is_empty(),
+                    sp_runtime::DispatchError::Other("EmptyGrandpaAuthorities")
+                );
                 frame_support::ensure!(
                     next_authorities.len() <= 32,
                     sp_runtime::DispatchError::Other("TooManyGrandpaAuthorities")
@@ -2256,20 +2271,32 @@ impl_runtime_apis! {
     impl sp_genesis_builder::GenesisBuilder<Block> for Runtime {
         fn build_state(config: Vec<u8>) -> sp_genesis_builder::Result {
             build_state::<RuntimeGenesisConfig>(config)?;
-            ensure_unique_aura_signing_credentials(
-                &pq_consensus_migration::read_aura_authorities_compat(),
-            )
-            .map_err(|_| {
-                alloc::string::String::from("duplicate or invalid Aura genesis signing credential")
+            let aura_authorities = pq_consensus_migration::read_aura_authorities_compat();
+            ensure_unique_aura_signing_credentials(&aura_authorities).map_err(|_| {
+                alloc::string::String::from(
+                    "duplicate or invalid Aura genesis authority or signing credential",
+                )
             })?;
-            ensure_unique_grandpa_signing_credentials(
-                &pq_consensus_migration::read_grandpa_authorities_compat(),
-            )
-            .map_err(|_| {
+            for authority in &aura_authorities {
+                validate_and_prepare_aura_authority(authority).map_err(|_| {
+                    alloc::string::String::from(
+                        "unregistered or invalid Aura genesis authority",
+                    )
+                })?;
+            }
+            let grandpa_authorities = pq_consensus_migration::read_grandpa_authorities_compat();
+            ensure_unique_grandpa_signing_credentials(&grandpa_authorities).map_err(|_| {
                 alloc::string::String::from(
                     "duplicate or invalid GRANDPA genesis signing credential",
                 )
             })?;
+            for (authority, _) in &grandpa_authorities {
+                validate_and_prepare_grandpa_authority(authority).map_err(|_| {
+                    alloc::string::String::from(
+                        "unregistered or invalid GRANDPA genesis authority",
+                    )
+                })?;
+            }
             Ok(())
         }
 
@@ -2344,12 +2371,28 @@ impl_runtime_apis! {
         fn decode_session_keys(
             encoded: Vec<u8>,
         ) -> Option<Vec<(Vec<u8>, KeyTypeId)>> {
-            if let Some(decoded) = opaque::SessionKeys::decode_into_raw_public_keys(&encoded) {
-                return Some(decoded);
+            use codec::DecodeAll as _;
+            // Decode typed `opaque::SessionKeys` directly:
+            // - Classical default Sr25519 Aura / Ed25519 GRANDPA return raw 32-byte public keys so
+            //   BOTH pre-upgrade `LocalKeystore` and upgraded `PqKeystore` report readiness accurately.
+            // - Non-default / PQ / rotating keys preserve their exact tagged SCALE encoding so
+            //   `PqKeystore::has_keys` never false-matches across mismatched schemes.
+            if let Ok(keys) = opaque::SessionKeys::decode_all(&mut encoded.as_slice()) {
+                let aura_key = match keys.aura.as_sr25519() {
+                    Some(sr) => sr.0.to_vec(),
+                    None => keys.aura.encode(),
+                };
+                let grandpa_key = match keys.grandpa.as_ed25519() {
+                    Some(ed) => ed.0.to_vec(),
+                    None => keys.grandpa.encode(),
+                };
+                return Some(vec![
+                    (aura_key, sp_core::crypto::key_types::AURA),
+                    (grandpa_key, sp_core::crypto::key_types::GRANDPA),
+                ]);
             }
             // Exact-length fallback for pre-500 64-byte classical session-key bundles
-            // (32B Sr25519 Aura || 32B Ed25519 GRANDPA) returning raw 32-byte keys so BOTH
-            // pre-upgrade `LocalKeystore::has_keys` and upgraded `PqKeystore::has_keys` match.
+            // (32B Sr25519 Aura || 32B Ed25519 GRANDPA).
             if encoded.len() == 64
                 && let (Some(a), Some(g)) = (encoded.get(..32), encoded.get(32..64))
             {
@@ -2386,6 +2429,20 @@ impl_runtime_apis! {
             equivocation_proof: fg_primitives::EquivocationProof<
                 <Block as BlockT>::Hash,
                 sp_runtime::traits::NumberFor<Block>,
+                fg_primitives::AuthoritySignature,
+                fg_primitives::AuthorityId,
+            >,
+            key_owner_proof: fg_primitives::OpaqueKeyOwnershipProof,
+        ) -> Option<()> {
+            let key_owner_proof: sp_core::Void = key_owner_proof.decode()?;
+            let _ = equivocation_proof;
+            match key_owner_proof {}
+        }
+
+        fn submit_report_equivocation_unsigned_extrinsic_v4(
+            equivocation_proof: fg_primitives::EquivocationProof<
+                <Block as BlockT>::Hash,
+                sp_runtime::traits::NumberFor<Block>,
                 <GrandpaId as fg_primitives::GrandpaAuthorityId>::GrandpaSignature,
                 GrandpaId,
             >,
@@ -2400,6 +2457,13 @@ impl_runtime_apis! {
         }
 
         fn generate_key_ownership_proof(
+            _set_id: fg_primitives::SetId,
+            _authority_id: fg_primitives::AuthorityId,
+        ) -> Option<fg_primitives::OpaqueKeyOwnershipProof> {
+            None
+        }
+
+        fn generate_key_ownership_proof_v4(
             _set_id: fg_primitives::SetId,
             _authority_id: GrandpaId,
         ) -> Option<fg_primitives::OpaqueKeyOwnershipProof> {
@@ -2423,7 +2487,15 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
-            staking_fee::query_info(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
+            let info = uxt.get_dispatch_info();
+            if uxt.is_sudo_fee_exempt_quote() {
+                return pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo {
+                    weight: info.total_weight(),
+                    class: info.class,
+                    partial_fee: Balance::ZERO,
+                };
+            }
+            staking_fee::query_info(uxt.call(), &info, len, uxt.is_bare())
         }
         fn query_fee_details(
             uxt: <Block as BlockT>::Extrinsic,
@@ -2431,6 +2503,12 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment::FeeDetails<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
+            if uxt.is_sudo_fee_exempt_quote() {
+                return pallet_transaction_payment::FeeDetails {
+                    inclusion_fee: None,
+                    tip: Balance::ZERO,
+                };
+            }
             staking_fee::query_fee_details(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
         }
         fn query_weight_to_fee(weight: Weight) -> Balance {

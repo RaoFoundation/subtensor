@@ -791,6 +791,7 @@ class SubstrateConnection:
         call: Any = None,
         codec: Any = None,
         pq_outer_signer: bool = False,
+        rotating_pq_outer_signer: bool = False,
     ) -> str:
         if not signer_address:
             return "none"
@@ -825,6 +826,7 @@ class SubstrateConnection:
                     0,
                     outer_signer=signer_address,
                     pq_outer_signer=pq_outer_signer,
+                    rotating_pq_outer_signer=rotating_pq_outer_signer,
                 )
                 if mode == "full":
                     return "full"
@@ -842,6 +844,7 @@ class SubstrateConnection:
         call: Any = None,
         codec: Any = None,
         pq_outer_signer: bool = False,
+        rotating_pq_outer_signer: bool = False,
     ) -> bool:
         return (
             await self._sudo_override_mode_at(
@@ -850,6 +853,7 @@ class SubstrateConnection:
                 call=call,
                 codec=codec,
                 pq_outer_signer=pq_outer_signer,
+                rotating_pq_outer_signer=rotating_pq_outer_signer,
             )
             == "full"
         )
@@ -1078,6 +1082,7 @@ class SubstrateConnection:
         *,
         outer_signer: str = "",
         pq_outer_signer: bool = False,
+        rotating_pq_outer_signer: bool = False,
     ) -> str:
         if depth >= 8 or not self._proxy_filters_allow(proxy_filters, call_dict):
             return "none"
@@ -1088,9 +1093,13 @@ class SubstrateConnection:
         if module == "Sudo":
             return "full" if origin == sudo_key else "none"
         if module == "MevShield" and func == "submit_encrypted":
-            if all(pt == "Any" for pt in proxy_filters) and (
-                origin == sudo_key
-                or await self._is_direct_any_sudo_delegate(origin, sudo_key, block_hash)
+            if (
+                depth == 0
+                and not proxy_filters
+                and (
+                    origin == sudo_key
+                    or await self._is_direct_any_sudo_delegate(origin, sudo_key, block_hash)
+                )
             ):
                 return "full"
             return "none"
@@ -1114,6 +1123,7 @@ class SubstrateConnection:
                         depth + 1,
                         outer_signer=outer_signer,
                         pq_outer_signer=pq_outer_signer,
+                        rotating_pq_outer_signer=rotating_pq_outer_signer,
                     )
                     acc = self._combine_sudo_modes(acc, mode)
                     if acc == "none":
@@ -1134,6 +1144,7 @@ class SubstrateConnection:
                     depth + 1,
                     outer_signer=outer_signer,
                     pq_outer_signer=pq_outer_signer,
+                    rotating_pq_outer_signer=rotating_pq_outer_signer,
                 )
                 f = await self._call_targets_sudo(
                     origin,
@@ -1145,16 +1156,19 @@ class SubstrateConnection:
                     depth + 1,
                     outer_signer=outer_signer,
                     pq_outer_signer=pq_outer_signer,
+                    rotating_pq_outer_signer=rotating_pq_outer_signer,
                 )
                 return self._combine_sudo_modes(m, f)
             if func in ("as_derivative", "as_protected_derivative", "as_safe_derivative"):
                 index = int(args["index"])
                 if func == "as_derivative":
-                    if await self._requires_pq_derived_protection(origin, block_hash):
+                    if (
+                        rotating_pq_outer_signer and origin == outer_signer
+                    ) or await self._requires_pq_derived_protection(origin, block_hash):
                         return "none"
                 elif func == "as_protected_derivative":
                     allowed_parent = (
-                        pq_outer_signer and origin == outer_signer
+                        (pq_outer_signer or rotating_pq_outer_signer) and origin == outer_signer
                     ) or await self._is_known_pq_parent(origin, block_hash)
                     if not allowed_parent:
                         return "none"
@@ -1185,6 +1199,7 @@ class SubstrateConnection:
                     depth + 1,
                     outer_signer=outer_signer,
                     pq_outer_signer=pq_outer_signer,
+                    rotating_pq_outer_signer=rotating_pq_outer_signer,
                 )
                 if (
                     func == "as_protected_derivative"
@@ -1237,6 +1252,7 @@ class SubstrateConnection:
                 depth + 1,
                 outer_signer=outer_signer,
                 pq_outer_signer=pq_outer_signer,
+                rotating_pq_outer_signer=rotating_pq_outer_signer,
             )
             if threshold_1:
                 return inner_mode
@@ -1303,6 +1319,7 @@ class SubstrateConnection:
                 depth + 1,
                 outer_signer=outer_signer,
                 pq_outer_signer=pq_outer_signer,
+                rotating_pq_outer_signer=rotating_pq_outer_signer,
             )
         return "none"
 
@@ -1513,6 +1530,7 @@ class SubstrateConnection:
                 call=call,
                 codec=codec,
                 pq_outer_signer=mldsa,
+                rotating_pq_outer_signer=mldsa,
             )
             if sudo_mode not in ("disabled_pause_only", "full"):
                 raise SubstrateRequestException("hashed accounts are not enabled on this chain")
@@ -1537,6 +1555,7 @@ class SubstrateConnection:
                     call=call,
                     codec=codec,
                     pq_outer_signer=mldsa,
+                    rotating_pq_outer_signer=mldsa,
                 )
             if sudo_mode == "full":
                 descriptor = bytes(keypair.hashed_descriptor)

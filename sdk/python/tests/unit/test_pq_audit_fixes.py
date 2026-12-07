@@ -785,47 +785,83 @@ async def test_external_audit_medium12_shielded_snapshot_ignores_per_call_auto_r
 
 
 @pytest.mark.asyncio
-async def test_post_audit_high3_pow_register_unwrapped_and_shielded_outer_deposit_guarded(
+async def test_post_audit_high2_deposit_ceilings_and_shield_carrier_policy_enforcement(
     monkeypatch,
 ):
-    """High #3: pow_register stays unwrapped (Pays::No); shielded carrier gets deposit guard."""
+    """High #2: direct pow_register and configurable zero quotes bind check_registration_deposit;
+    Shield preflight/Policy.max_spend_tao enforces the carrier's auto-register deposit and
+    refuses to sign a higher deposit than approved."""
     import bittensor.executor as executor_mod
     from bittensor._generated.calls import Call
     from bittensor._transport.interface import HashedSigningSnapshot
     from bittensor.executor import (
         Executor,
         ExtrinsicResult,
+        _compose_intent_call,
         _with_sender_auto_register_deposit_guard,
     )
+    from bittensor.intents.registration import PowRegister
 
     chain = FakeSubstrate()
     deposit_rao = 500_000_000
     chain.seed("HashedAccounts", "HashedAccountRegistrationDeposit", [], deposit_rao)
+    chain.seed_constant("HashedAccounts", "OffCurveAutoRegister", True)
+    chain.seed_constant("Balances", "ExistentialDeposit", 500)
 
-    # 1. pow_register must NOT be wrapped in Utility.batch_all (preserves Pays::No),
-    #    both for ComposedCall and for production opaque CallBytes.
+    # 1. Direct pow_register and configurable zero quote MUST bind check_registration_deposit.
     pow_call = await chain.compose(
         Call("SubtensorModule", "pow_register", {"netuid": 1, "block_number": 1, "nonce": 0})
     )
     guarded_pow = await _with_sender_auto_register_deposit_guard(
         chain, pow_call, deposit_rao, configurable=True
     )
-    assert (guarded_pow.module, guarded_pow.function) == ("SubtensorModule", "pow_register")
-
-    opaque_pow = SimpleNamespace(data=b"\xab\xcd")
-    chain.decode_scale = AsyncMock(
-        return_value={"call_module": "SubtensorModule", "call_function": "pow_register"}
+    assert (guarded_pow.module, guarded_pow.function) == ("Utility", "batch_all")
+    assert (guarded_pow.params["calls"][0].module, guarded_pow.params["calls"][0].function) == (
+        "HashedAccounts",
+        "check_registration_deposit",
     )
-    guarded_opaque_pow = await _with_sender_auto_register_deposit_guard(
-        chain, opaque_pow, deposit_rao, configurable=True
+    assert guarded_pow.params["calls"][0].params["max_deposit"] == deposit_rao
+    assert (guarded_pow.params["calls"][1].module, guarded_pow.params["calls"][1].function) == (
+        "SubtensorModule",
+        "pow_register",
     )
-    assert guarded_opaque_pow is opaque_pow
-    chain.decode_scale.assert_awaited_once_with("Call", b"\xab\xcd")
 
-    # 2. _submit_encrypted_call wraps outer MevShield.submit_encrypted with
-    #    check_registration_deposit when an unregistered off-curve sender has
-    #    auto_register_deposit_rao > 0.
     signer = Keypair.create_from_seed(off_curve_seed(91, CRYPTO_MLDSA65), CRYPTO_MLDSA65)
+    classical_hk = Keypair.create_from_seed(bytes([7]) * 32)
+    wallet = SimpleNamespace(coldkey=signer, coldkeypub=signer, hotkey=signer, hotkeypub=signer)
+
+    # Configurable zero quote on direct submission binds check_registration_deposit(max_deposit=0).
+    chain.seed("HashedAccounts", "HashedAccountRegistrationDeposit", [], 0)
+    zero_call, zero_extras = await _compose_intent_call(
+        chain, intents.Transfer(classical_hk.ss58_address, Balance.from_rao(0)), wallet
+    )
+    assert (zero_call.module, zero_call.function) == ("Utility", "batch_all")
+    assert (zero_call.params["calls"][0].module, zero_call.params["calls"][0].function) == (
+        "HashedAccounts",
+        "check_registration_deposit",
+    )
+    assert zero_call.params["calls"][0].params["max_deposit"] == 0
+    assert zero_extras.get("sender_auto_register_deposit_rao", 0) == 0
+
+    # Configurable zero quote on PowRegister from unregistered off-curve rotating sender binds 0.
+    pow_intent = PowRegister(
+        netuid=1, work_block=1, nonce=0, work_hex="00" * 32, hotkey_ss58=classical_hk.ss58_address
+    )
+    pow_composed, _ = await _compose_intent_call(chain, pow_intent, wallet)
+    assert (pow_composed.module, pow_composed.function) == ("Utility", "batch_all")
+    assert (pow_composed.params["calls"][0].module, pow_composed.params["calls"][0].function) == (
+        "HashedAccounts",
+        "check_registration_deposit",
+    )
+    assert pow_composed.params["calls"][0].params["max_deposit"] == 0
+    assert (pow_composed.params["calls"][1].module, pow_composed.params["calls"][1].function) == (
+        "SubtensorModule",
+        "pow_register",
+    )
+
+    # Restore non-zero deposit for Shield carrier tests.
+    chain.seed("HashedAccounts", "HashedAccountRegistrationDeposit", [], deposit_rao)
+    chain.seed("System", "Account", [signer.ss58_address], {"data": {"free": 10_000_000_000}})
     monkeypatch.setattr(
         executor_mod._core,
         "encrypt_mlkem768",
@@ -875,9 +911,25 @@ async def test_post_audit_high3_pow_register_unwrapped_and_shielded_outer_deposi
     assert outer_calls[0].params["max_deposit"] == deposit_rao
     assert (outer_calls[1].module, outer_calls[1].function) == ("MevShield", "submit_encrypted")
 
-    # 3. Delegated Sudo (inner call had auto_register_deposit_rao == 0, but outer
-    #    MevShield.submit_encrypted is NOT Sudo-exempt and still auto-registers the sender).
-    chain.seed_constant("HashedAccounts", "OffCurveAutoRegister", True)
+    # 3. Delegated Sudo via Shield: inner call is Sudo-exempt (0 deposit) while outer
+    #    MevShield.submit_encrypted carrier is NOT Sudo-exempt and owes `deposit_rao` (0.5 TAO).
+    #    Policy(max_spend_tao=0.1) MUST reject BEFORE signing!
+    async def _sudo_only_for_inner(_signer, _head, *, call=None, **_kwargs):
+        return getattr(call, "module", None) != "MevShield"
+
+    chain._is_sudo_key_at = _sudo_only_for_inner
+    submitted_calls.clear()
+    with pytest.raises(PolicyError):
+        await Executor(chain).submit_shielded(
+            intents.Transfer(classical_hk.ss58_address, Balance.from_rao(0)),
+            wallet,
+            policy=Policy(max_spend_tao=0.1),
+            wait_for_inclusion=False,
+            wait_for_finalization=False,
+        )
+    assert not submitted_calls
+
+    # With a sufficient Policy(max_spend_tao=1.0), plan approves 0.5 TAO and binds 0.5 TAO.
     delegated_snap = HashedSigningSnapshot(
         block_hash="0x" + "cc" * 32,
         address=signer.ss58_address,
@@ -889,12 +941,10 @@ async def test_post_audit_high3_pow_register_unwrapped_and_shielded_outer_deposi
         auto_register_deposit_rao=0,
     )
     chain.prepare_hashed_snapshot = AsyncMock(return_value=delegated_snap)
-    submitted_calls.clear()
-    await Executor(chain)._submit_encrypted_call(
-        inner_call,
-        signer,
-        {},
-        period=8,
+    await Executor(chain).submit_shielded(
+        intents.Transfer(classical_hk.ss58_address, Balance.from_rao(0)),
+        wallet,
+        policy=Policy(max_spend_tao=1.0),
         wait_for_inclusion=False,
         wait_for_finalization=False,
     )
@@ -908,6 +958,35 @@ async def test_post_audit_high3_pow_register_unwrapped_and_shielded_outer_deposi
     )
     assert d_calls[0].params["max_deposit"] == deposit_rao
     assert (d_calls[1].module, d_calls[1].function) == ("MevShield", "submit_encrypted")
+
+    # 4. If deposit increases AFTER policy approval, _submit_encrypted_call MUST refuse to sign!
+    submitted_calls.clear()
+    chain.seed("HashedAccounts", "HashedAccountRegistrationDeposit", [], deposit_rao * 4)
+    with pytest.raises(PolicyError, match="registration deposit increased"):
+        await Executor(chain)._submit_encrypted_call(
+            inner_call,
+            signer,
+            {"shield_carrier_auto_register_deposit_rao": deposit_rao},
+            period=8,
+            wait_for_inclusion=False,
+            wait_for_finalization=False,
+        )
+    assert not submitted_calls
+
+    # 5. Configurable zero deposit on Shield carrier STILL binds check_registration_deposit(0).
+    chain.seed("HashedAccounts", "HashedAccountRegistrationDeposit", [], 0)
+    await Executor(chain)._submit_encrypted_call(
+        inner_call,
+        signer,
+        {"shield_carrier_auto_register_deposit_rao": 0},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert len(submitted_calls) == 1
+    zero_outer = submitted_calls[0]
+    assert (zero_outer.module, zero_outer.function) == ("Utility", "batch_all")
+    assert zero_outer.params["calls"][0].params["max_deposit"] == 0
 
 
 @pytest.mark.asyncio
@@ -954,4 +1033,84 @@ async def test_post_audit_medium4_stateless_pq_derivative_and_frozen_ed_reserve_
     storage[("HashedAccounts", "HashedAccountRegistrationDeposit", ())] = 101
     assert not await sub._can_reserve_registration_deposit(
         stateless_parent.ss58_address, block_hash, codec
+    )
+
+
+@pytest.mark.asyncio
+async def test_sdk_m4_proxy_mevshield_and_m5_first_use_rotating_pq_as_derivative():
+    """SDK Sudo classifier matches runtime M4 (no proxy-wrapped MevShield) and
+    M5 (first-use rotating PQ outer signer rejected on legacy Utility.as_derivative)."""
+    from bittensor._transport.interface import SubstrateConnection
+
+    sub = SubstrateConnection.__new__(SubstrateConnection)
+    block_hash = "0x" + "55" * 32
+    sudo_kp = Keypair.create_from_seed(bytes([60]) * 32)
+    any_proxy = Keypair.create_from_seed(bytes([61]) * 32)
+    rot_pq = Keypair.create_from_seed(off_curve_seed(62, CRYPTO_MLDSA65), CRYPTO_MLDSA65)
+
+    storage: dict[tuple[str, str, tuple], object] = {
+        ("Sudo", "Key", ()): sudo_kp.ss58_address,
+        ("Proxy", "Proxies", (sudo_kp.ss58_address,)): (
+            [{"delegate": any_proxy.ss58_address, "proxy_type": "Any", "delay": 0}],
+            0,
+        ),
+    }
+
+    async def _fake_query(module, storage_function, params=None, block_hash=None):
+        return storage.get((module, storage_function, tuple(params or ())))
+
+    sub.query = AsyncMock(side_effect=_fake_query)
+
+    class _Codec:
+        def decode_call(self, raw):
+            return raw
+
+    shield_leaf = {
+        "call_module": "MevShield",
+        "call_function": "submit_encrypted",
+        "call_args": [{"name": "ciphertext", "value": b"\x00"}],
+    }
+    proxy_shield = {
+        "call_module": "Proxy",
+        "call_function": "proxy",
+        "call_args": [
+            {"name": "real", "value": {"Id": sudo_kp.ss58_address}},
+            {"name": "force_proxy_type", "value": None},
+            {"name": "call", "value": shield_leaf},
+        ],
+    }
+    # M4: direct Any proxy -> Full; Proxy::proxy(MevShield) -> None.
+    assert (
+        await sub._sudo_override_mode_at(
+            any_proxy.ss58_address, block_hash, call=shield_leaf, codec=_Codec()
+        )
+        == "full"
+    )
+    assert (
+        await sub._sudo_override_mode_at(
+            any_proxy.ss58_address, block_hash, call=proxy_shield, codec=_Codec()
+        )
+        == "none"
+    )
+
+    # M5: first-use rotating PQ outer signer rejected on Utility.as_derivative even when
+    # unregistered (before MlDsaAccounts exists).
+    deriv_sudo = sub._derivative_ss58(rot_pq.ss58_address, 0, safe=False)
+    storage[("Sudo", "Key", ())] = deriv_sudo
+    sudo_leaf = {"call_module": "Sudo", "call_function": "sudo", "call_args": []}
+    as_deriv = {
+        "call_module": "Utility",
+        "call_function": "as_derivative",
+        "call_args": [{"name": "index", "value": 0}, {"name": "call", "value": sudo_leaf}],
+    }
+    assert (
+        await sub._sudo_override_mode_at(
+            rot_pq.ss58_address,
+            block_hash,
+            call=as_deriv,
+            codec=_Codec(),
+            pq_outer_signer=True,
+            rotating_pq_outer_signer=True,
+        )
+        == "none"
     )

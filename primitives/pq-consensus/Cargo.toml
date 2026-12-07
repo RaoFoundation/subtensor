@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bip39 = { version = "2.0", default-features = false, features = ["std"], optional = true }
 codec = { workspace = true, features = ["derive", "max-encoded-len"] }
 hex = { workspace = true, features = ["alloc"] }
 hkdf = { version = "0.12.4", default-features = false, optional = true }
@@ -30,7 +31,9 @@ workspace = true
 [features]
 default = ["std"]
 std = [
+	"bip39?/std",
 	"codec/std",
+	"dep:bip39",
 	"dep:hkdf",
 	"dep:sha2",
 	"dep:zeroize",

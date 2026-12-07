@@ -33,7 +33,7 @@ use std::{
 };
 use subtensor_pq_consensus::{
     ConsensusKeyProfile, RotatingAuthorityId, aura, falcon, grandpa, mldsa65,
-    rotating::{self, ROTATING_ED25519_CRYPTO_ID, ROTATING_SR25519_CRYPTO_ID, session, wallet},
+    rotating::{self, ROTATING_ED25519_CRYPTO_ID, ROTATING_SR25519_CRYPTO_ID, wallet},
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -683,16 +683,10 @@ fn persist_pq_seed(
     write_res
 }
 
-/// Split an optional `<profile>:` prefix (e.g. `falcon512://Alice` or `rotating-sr25519://Alice`)
-/// from the underlying consensus SURI/session URI body.
+/// Split an optional `<profile>:` prefix (e.g. `falcon512://Alice` or `rotating-sr25519:<mnemonic>`)
+/// from the underlying wallet secret (BIP39 mnemonic, 32-byte hex seed, or dev `//` SURI).
 fn split_profile_prefix(suri: &str) -> (Option<ConsensusKeyProfile>, &str) {
     let trimmed = suri.trim();
-    if trimmed.starts_with(session::PQ_SESSION_URI_PREFIX) {
-        let profile = session::parse_session_uri(trimmed)
-            .ok()
-            .map(|(_, profile, _)| profile);
-        return (profile, trimmed);
-    }
     if let Some((prefix, rest)) = trimmed.split_once(':')
         && !prefix.contains(' ')
         && !prefix.contains('/')
@@ -703,84 +697,26 @@ fn split_profile_prefix(suri: &str) -> (Option<ConsensusKeyProfile>, &str) {
     (None, trimmed)
 }
 
-/// Resolve the exact concrete 32-byte consensus signing key seed matching `(key_type, profile,
-/// expected_account, generation, expected_pk)` ONLY from role-scoped consensus credentials:
-/// 1. Role-scoped consensus session URI (`pqsession:v1:<aura|gran>:<profile>:<64-hex-session-seed>`)
-///    derived under `CONSENSUS_SESSION_DOMAIN`, strictly disjoint from wallet transaction keys.
-/// 2. Dev hard-derivation SURIs starting strictly with `"//"` (e.g. `//Alice//aura`).
-///
-/// BIP39 wallet mnemonics, raw 32-byte wallet master seeds, raw wallet generation seeds, and
-/// cross-role session URIs are strictly rejected so validator hosts never hold wallet spending
-/// material.
+/// Resolve the exact concrete 32-byte signing key seed matching `(profile, expected_account,
+/// generation, expected_pk)` from any standard Bittensor wallet secret (BIP39 mnemonic with
+/// optional `///password`, raw 32-byte hex seed, or dev `//` SURI), matching `sdk/bittensor-core`
+/// byte-for-byte.
 fn resolve_matching_pq_seed(
-    key_type: KeyTypeId,
+    _key_type: KeyTypeId,
     profile: ConsensusKeyProfile,
     expected_account: &[u8; 32],
     generation: Option<u64>,
     expected_pk: &[u8],
     suri_body: &str,
 ) -> Result<Zeroizing<[u8; 32]>, ()> {
-    if expected_pk.len() != profile.public_key_len() {
-        return Err(());
-    }
-    let role = session::ConsensusRole::from_key_type(key_type).ok_or(())?;
-    let trimmed = suri_body.trim();
-
-    // 1. Canonical role-scoped consensus session URI:
-    //    `pqsession:v1:<aura|gran>:<profile>:<0x-or-64-hex-session-seed>`
-    if trimmed.starts_with(session::PQ_SESSION_URI_PREFIX) {
-        let (uri_role, uri_profile, session_secret) =
-            session::parse_session_uri(trimmed).map_err(|_| ())?;
-        if uri_role != role || uri_profile != profile {
-            return Err(());
-        }
-        return session::resolve_consensus_seed_matching_pk(
-            &session_secret,
-            role,
-            profile,
-            expected_account,
-            generation,
-            expected_pk,
-        )
-        .map_err(|_| ());
-    }
-
-    // 2. Dev hard-derivation SURIs strictly starting with `//` (never mnemonics or raw 0x seeds).
-    if trimmed.starts_with("//") {
-        let gen_idx = generation.unwrap_or(0);
-        if let Ok(seed) = session::derive_consensus_suri_seed(trimmed, role, profile, gen_idx)
-            && let Ok(pk) = wallet::derive_public_key_from_seed(profile, &seed)
-            && pk.as_slice() == expected_pk
-        {
-            return Ok(seed);
-        }
-        match profile {
-            ConsensusKeyProfile::FixedMlDsa65 => {
-                if let Ok(pair) = mldsa65::Pair::from_suri(trimmed)
-                    && pair.public().as_slice() == expected_pk
-                {
-                    return Ok(Zeroizing::new(*pair.seed()));
-                }
-            }
-            ConsensusKeyProfile::FixedFalcon512 => {
-                if let Ok(pair) = falcon::Pair512::from_suri(trimmed)
-                    && pair.public().as_slice() == expected_pk
-                {
-                    return Ok(Zeroizing::new(*pair.seed()));
-                }
-            }
-            ConsensusKeyProfile::FixedFalcon1024 => {
-                if let Ok(pair) = falcon::Pair1024::from_suri(trimmed)
-                    && pair.public().as_slice() == expected_pk
-                {
-                    return Ok(Zeroizing::new(*pair.seed()));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Err(())
+    wallet::resolve_wallet_seed_matching_pk(
+        profile,
+        expected_account,
+        generation,
+        expected_pk,
+        suri_body,
+    )
+    .map_err(|_| ())
 }
 
 fn profile_for_crypto_id(crypto_id: CryptoTypeId) -> Option<ConsensusKeyProfile> {
@@ -1266,9 +1202,9 @@ impl PqKeystore {
         }
     }
 
-    /// Normalize lookup inputs identically to `insert` so `author_hasKey` and GRANDPA voter
-    /// discovery always perform scheme-aware exact profile matching for tagged `AuthorityId`s
-    /// before falling back to raw public-key matching.
+    /// Normalize lookup inputs identically to `insert` so `author_hasKey`, `author_hasSessionKeys`,
+    /// and GRANDPA voter discovery ALWAYS perform strict scheme- and curve-aware matching without
+    /// cross-scheme false positives.
     fn has_single_key(&self, pk: &[u8], key_type: KeyTypeId) -> bool {
         if key_type != sp_application_crypto::key_types::GRANDPA
             && pk.len() == aura::RAW_PUBLIC_LEN
@@ -1282,7 +1218,53 @@ impl PqKeystore {
             {
                 return self.has_grandpa_id(key_type, &gran_id);
             }
-        } else if let Ok(aura_id) = aura::AuthorityId::decode(&mut &pk[..])
+            if let Ok(pk32) = <[u8; 32]>::try_from(pk) {
+                return self.has_ed25519_key(key_type, &ed25519::Public::from_raw(pk32));
+            }
+            if pk.len() == 33
+                && matches!(pk.first().copied(), Some(0x02 | 0x03))
+                && let Ok(pk33) = <[u8; 33]>::try_from(pk)
+            {
+                return self.has_ecdsa_key(key_type, &ecdsa::Public::from_raw(pk33));
+            }
+            if pk.len() == mldsa65::PUBLIC_KEY_LEN {
+                return self.has_pq_key(key_type, ConsensusKeyProfile::FixedMlDsa65, pk);
+            }
+            if pk.len() == falcon::PUBLIC_KEY_LEN_512 {
+                return self.has_pq_key(key_type, ConsensusKeyProfile::FixedFalcon512, pk);
+            }
+            if pk.len() == falcon::PUBLIC_KEY_LEN_1024 {
+                return self.has_pq_key(key_type, ConsensusKeyProfile::FixedFalcon1024, pk);
+            }
+            return false;
+        }
+        if key_type == sp_application_crypto::key_types::AURA {
+            if let Ok(aura_id) = aura::AuthorityId::decode(&mut &pk[..])
+                && aura_id.encode() == pk
+            {
+                return self.has_aura_id(key_type, &aura_id);
+            }
+            if let Ok(pk32) = <[u8; 32]>::try_from(pk) {
+                return self.has_sr25519_key(key_type, &sr25519::Public::from_raw(pk32));
+            }
+            if pk.len() == 33
+                && matches!(pk.first().copied(), Some(0x02 | 0x03))
+                && let Ok(pk33) = <[u8; 33]>::try_from(pk)
+            {
+                return self.has_ecdsa_key(key_type, &ecdsa::Public::from_raw(pk33));
+            }
+            if pk.len() == mldsa65::PUBLIC_KEY_LEN {
+                return self.has_pq_key(key_type, ConsensusKeyProfile::FixedMlDsa65, pk);
+            }
+            if pk.len() == falcon::PUBLIC_KEY_LEN_512 {
+                return self.has_pq_key(key_type, ConsensusKeyProfile::FixedFalcon512, pk);
+            }
+            if pk.len() == falcon::PUBLIC_KEY_LEN_1024 {
+                return self.has_pq_key(key_type, ConsensusKeyProfile::FixedFalcon1024, pk);
+            }
+            return false;
+        }
+        if let Ok(aura_id) = aura::AuthorityId::decode(&mut &pk[..])
             && aura_id.encode() == pk
         {
             return self.has_aura_id(key_type, &aura_id);
@@ -1433,6 +1415,145 @@ impl PqKeystore {
             ),
         }
     }
+
+    /// Insert a consensus key for ANY of the 11 Bittensor key types directly from a standard
+    /// wallet secret (BIP39 mnemonic, 32-byte hex seed, or dev `//` SURI) through the exact same
+    /// [`Keystore::insert`] path as `author_insertKey`.
+    ///
+    /// Returns the SCALE-encoded `AuthorityId` (or raw classical public key for non-Aura/GRANDPA
+    /// key types) that was inserted.
+    pub fn insert_wallet_key(
+        &self,
+        key_type: KeyTypeId,
+        profile: ConsensusKeyProfile,
+        suri: &str,
+        generation: u64,
+        off_curve: bool,
+    ) -> Result<Vec<u8>, String> {
+        use sp_core::Pair as _;
+
+        let trimmed = suri.trim();
+        let is_grandpa = key_type == sp_application_crypto::key_types::GRANDPA;
+        let is_aura = key_type == sp_application_crypto::key_types::AURA;
+
+        if profile.is_classical() {
+            let (prefixed_suri, id_bytes) = match profile {
+                ConsensusKeyProfile::ClassicalSr25519 => {
+                    let pair = sr25519::Pair::from_string(trimmed, None)
+                        .map_err(|e| format!("invalid Sr25519 SURI: {e:?}"))?;
+                    let pk = pair.public();
+                    let bytes = if is_grandpa {
+                        grandpa::AuthorityId::from_sr25519(pk).encode()
+                    } else if is_aura {
+                        aura::AuthorityId::from_sr25519(pk).encode()
+                    } else {
+                        pk.0.to_vec()
+                    };
+                    (format!("sr25519:{trimmed}"), bytes)
+                }
+                ConsensusKeyProfile::ClassicalEd25519 => {
+                    let pair = ed25519::Pair::from_string(trimmed, None)
+                        .map_err(|e| format!("invalid Ed25519 SURI: {e:?}"))?;
+                    let pk = pair.public();
+                    let bytes = if is_grandpa {
+                        grandpa::AuthorityId::from_ed25519(pk).encode()
+                    } else if is_aura {
+                        aura::AuthorityId::from_ed25519(pk).encode()
+                    } else {
+                        pk.0.to_vec()
+                    };
+                    (format!("ed25519:{trimmed}"), bytes)
+                }
+                ConsensusKeyProfile::ClassicalEcdsa => {
+                    let pair = ecdsa::Pair::from_string(trimmed, None)
+                        .map_err(|e| format!("invalid ECDSA SURI: {e:?}"))?;
+                    let pk = pair.public();
+                    let bytes = if is_grandpa {
+                        grandpa::AuthorityId::from_ecdsa(pk).encode()
+                    } else if is_aura {
+                        aura::AuthorityId::from_ecdsa(pk).encode()
+                    } else {
+                        pk.0.to_vec()
+                    };
+                    (format!("ecdsa:{trimmed}"), bytes)
+                }
+                _ => return Err("unexpected non-classical profile".into()),
+            };
+            self.insert(key_type, &prefixed_suri, &id_bytes)
+                .map_err(|_| "failed to insert classical key into keystore".to_string())?;
+            return Ok(id_bytes);
+        }
+
+        let master = wallet::master_seed_from_secret(profile, trimmed).map_err(str::to_string)?;
+        let id_bytes = if profile.is_fixed_quantum() {
+            let (_idx, _desc, pk) =
+                wallet::resolve_wallet_identity_with_mode(&master, profile, off_curve)
+                    .map_err(str::to_string)?;
+            match profile {
+                ConsensusKeyProfile::FixedMlDsa65 => {
+                    let arr: [u8; mldsa65::PUBLIC_KEY_LEN] = pk
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| "invalid ML-DSA-65 public key length")?;
+                    let pk_t = mldsa65::Public::from_raw(arr);
+                    if is_grandpa {
+                        grandpa::AuthorityId::from_mldsa65(pk_t).encode()
+                    } else {
+                        aura::AuthorityId::from_mldsa65(pk_t).encode()
+                    }
+                }
+                ConsensusKeyProfile::FixedFalcon512 => {
+                    let arr: [u8; falcon::PUBLIC_KEY_LEN_512] = pk
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| "invalid Falcon-512 public key length")?;
+                    let pk_t = falcon::Public512::from_raw(arr);
+                    if is_grandpa {
+                        grandpa::AuthorityId::from_falcon512(pk_t).encode()
+                    } else {
+                        aura::AuthorityId::from_falcon512(pk_t).encode()
+                    }
+                }
+                ConsensusKeyProfile::FixedFalcon1024 => {
+                    let arr: [u8; falcon::PUBLIC_KEY_LEN_1024] = pk
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| "invalid Falcon-1024 public key length")?;
+                    let pk_t = falcon::Public1024::from_raw(arr);
+                    if is_grandpa {
+                        grandpa::AuthorityId::from_falcon1024(pk_t).encode()
+                    } else {
+                        aura::AuthorityId::from_falcon1024(pk_t).encode()
+                    }
+                }
+                _ => return Err("unexpected non-fixed PQ profile".into()),
+            }
+        } else {
+            let (_idx, desc0, _pk0) =
+                wallet::resolve_wallet_identity_with_mode(&master, profile, true)
+                    .map_err(str::to_string)?;
+            let account = rotating::descriptor_account_id(&desc0);
+            let gen_seed =
+                wallet::derive_wallet_seed(&master, profile, generation).map_err(str::to_string)?;
+            let pk =
+                wallet::derive_public_key_from_seed(profile, &gen_seed).map_err(str::to_string)?;
+            let rot = RotatingAuthorityId::new(account, profile, generation, pk)
+                .map_err(str::to_string)?;
+            if is_grandpa {
+                grandpa::AuthorityId::from_rotating(rot)
+                    .map_err(str::to_string)?
+                    .encode()
+            } else {
+                aura::AuthorityId::from_rotating(rot)
+                    .map_err(str::to_string)?
+                    .encode()
+            }
+        };
+
+        self.insert(key_type, trimmed, &id_bytes)
+            .map_err(|_| "failed to insert PQ/rotating key into keystore".to_string())?;
+        Ok(id_bytes)
+    }
 }
 
 #[cfg(test)]
@@ -1445,8 +1566,7 @@ mod tests {
     use sp_keystore::testing::MemoryKeystore;
     use subtensor_pq_consensus::rotating::descriptor_account_id;
 
-    fn find_off_curve_session(
-        role: session::ConsensusRole,
+    fn find_off_curve_wallet(
         profile: ConsensusKeyProfile,
         seed_base: u8,
     ) -> ([u8; 32], [u8; 32], Vec<u8>) {
@@ -1454,12 +1574,13 @@ mod tests {
             let mut secret = [seed_base; 32];
             secret[..4].copy_from_slice(&attempt.to_le_bytes());
             if let Ok((_idx, desc, pk0)) =
-                session::resolve_consensus_identity_with_mode(&secret, role, profile, true)
+                wallet::resolve_wallet_identity_with_mode(&secret, profile, true)
+                && subtensor_pq_consensus::rejects_legacy_public_keys(&descriptor_account_id(&desc))
             {
                 return (secret, descriptor_account_id(&desc), pk0);
             }
         }
-        panic!("could not find off-curve consensus session seed for {profile:?}");
+        panic!("could not find off-curve wallet seed for {profile:?}");
     }
 
     #[test]
@@ -1482,9 +1603,9 @@ mod tests {
 
         ks.insert(AURA, "//Alice", &sr_pair.public().0)
             .expect("insert sr aura");
-        ks.insert(GRANDPA, "//Alice", &sr_pair.public().0)
+        ks.insert(GRANDPA, "sr25519://Alice", &sr_pair.public().0)
             .expect("insert sr gran");
-        ks.insert(AURA, "//Bob", &ed_pair.public().0)
+        ks.insert(AURA, "ed25519://Bob", &ed_pair.public().0)
             .expect("insert ed aura");
         ks.insert(GRANDPA, "//Bob", &ed_pair.public().0)
             .expect("insert ed gran");
@@ -1493,25 +1614,26 @@ mod tests {
         ks.insert(GRANDPA, "//Charlie", &ec_pair.public().0)
             .expect("insert ec gran");
 
-        // 4-6: Fixed PQ (ML-DSA-65, Falcon-512, Falcon-1024) via dev SURIs
-        let mldsa_pair = mldsa65::Pair::from_suri("//Alice//mldsa").expect("mldsa");
-        let f512_pair = falcon::Pair512::from_suri("//Alice//f512").expect("f512");
-        let f1024_pair = falcon::Pair1024::from_suri("//Alice//f1024").expect("f1024");
+        // 4-6: Fixed PQ (ML-DSA-65, Falcon-512, Falcon-1024) via standard wallet 24-word mnemonic!
+        let pq_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        let mut fixed_ids = Vec::new();
+        for profile in [
+            ConsensusKeyProfile::FixedMlDsa65,
+            ConsensusKeyProfile::FixedFalcon512,
+            ConsensusKeyProfile::FixedFalcon1024,
+        ] {
+            let aura_encoded = ks
+                .insert_wallet_key(AURA, profile, pq_mnemonic, 0, true)
+                .expect("insert fixed pq aura from mnemonic");
+            let gran_encoded = ks
+                .insert_wallet_key(GRANDPA, profile, pq_mnemonic, 0, true)
+                .expect("insert fixed pq gran from mnemonic");
+            let aura_id = aura::AuthorityId::decode(&mut aura_encoded.as_slice()).expect("aura");
+            let gran_id = grandpa::AuthorityId::decode(&mut gran_encoded.as_slice()).expect("gran");
+            fixed_ids.push((aura_id, gran_id));
+        }
 
-        ks.insert(AURA, "//Alice//mldsa", mldsa_pair.public().as_slice())
-            .expect("insert mldsa aura");
-        ks.insert(GRANDPA, "//Alice//mldsa", mldsa_pair.public().as_slice())
-            .expect("insert mldsa gran");
-        ks.insert(AURA, "//Alice//f512", f512_pair.public().as_slice())
-            .expect("insert f512 aura");
-        ks.insert(GRANDPA, "//Alice//f512", f512_pair.public().as_slice())
-            .expect("insert f512 gran");
-        ks.insert(AURA, "//Alice//f1024", f1024_pair.public().as_slice())
-            .expect("insert f1024 aura");
-        ks.insert(GRANDPA, "//Alice//f1024", f1024_pair.public().as_slice())
-            .expect("insert f1024 gran");
-
-        // 7-11: Rotating (profiles 1, 3, 4, 6, 8) via role-scoped consensus session URIs!
+        // 7-11: Rotating (profiles 1, 3, 4, 6, 8) via standard wallet hex seeds & mnemonics!
         let mut rotating_ids = Vec::new();
         for profile in [
             ConsensusKeyProfile::RotatingSr25519,
@@ -1520,27 +1642,20 @@ mod tests {
             ConsensusKeyProfile::RotatingFalcon512,
             ConsensusKeyProfile::RotatingFalcon1024,
         ] {
-            let (aura_session, aura_acct, aura_pk0) =
-                find_off_curve_session(session::ConsensusRole::Aura, profile, 0x33);
-            let (gran_session, gran_acct, gran_pk0) =
-                find_off_curve_session(session::ConsensusRole::Grandpa, profile, 0x44);
+            let (aura_seed, aura_acct, aura_pk0) = find_off_curve_wallet(profile, 0x33);
+            let (gran_seed, gran_acct, gran_pk0) = find_off_curve_wallet(profile, 0x44);
             let aura_rot =
                 RotatingAuthorityId::new(aura_acct, profile, 0, aura_pk0).expect("aura rot");
             let gran_rot =
                 RotatingAuthorityId::new(gran_acct, profile, 0, gran_pk0).expect("gran rot");
             let aura_id = aura::AuthorityId::from_rotating(aura_rot).expect("aura rot");
             let gran_id = grandpa::AuthorityId::from_rotating(gran_rot).expect("gran rot");
-            let aura_uri =
-                session::format_session_uri(session::ConsensusRole::Aura, profile, &aura_session);
-            let gran_uri = session::format_session_uri(
-                session::ConsensusRole::Grandpa,
-                profile,
-                &gran_session,
-            );
-            ks.insert(AURA, &aura_uri, aura_id.raw_bytes())
-                .expect("insert rotating aura");
-            ks.insert(GRANDPA, &gran_uri, &gran_id.encode())
-                .expect("insert rotating gran");
+            let aura_suri = format!("0x{}", hex::encode(aura_seed));
+            let gran_suri = format!("0x{}", hex::encode(gran_seed));
+            ks.insert(AURA, &aura_suri, aura_id.raw_bytes())
+                .expect("insert rotating aura from wallet seed");
+            ks.insert(GRANDPA, &gran_suri, &gran_id.encode())
+                .expect("insert rotating gran from wallet seed");
             rotating_ids.push((aura_id, gran_id));
         }
 
@@ -1578,29 +1693,16 @@ mod tests {
                 aura::AuthorityId::from_ecdsa(ec_pair.public()),
                 grandpa::AuthorityId::from_ecdsa(ec_pair.public()),
             ),
-            (
-                aura::AuthorityId::from_mldsa65(mldsa_pair.public()),
-                grandpa::AuthorityId::from_mldsa65(mldsa_pair.public()),
-            ),
-            (
-                aura::AuthorityId::from_falcon512(f512_pair.public()),
-                grandpa::AuthorityId::from_falcon512(f512_pair.public()),
-            ),
-            (
-                aura::AuthorityId::from_falcon1024(f1024_pair.public()),
-                grandpa::AuthorityId::from_falcon1024(f1024_pair.public()),
-            ),
         ];
+        all_pairs.extend(fixed_ids);
         all_pairs.extend(rotating_ids);
         assert_eq!(all_pairs.len(), 11);
 
         for (aura_id, gran_id) in all_pairs {
-            // Finding #11: verify BOTH raw AND exact SCALE-encoded representations succeed in has_keys.
             assert!(
                 reloaded.has_keys(&[
                     (aura_id.raw_bytes().to_vec(), AURA),
                     (aura_id.encode(), AURA),
-                    (gran_id.raw_public_bytes().to_vec(), GRANDPA),
                     (gran_id.encode(), GRANDPA),
                 ]),
                 "has_keys failed for {aura_id:?}"
@@ -1636,6 +1738,11 @@ mod tests {
                 "gran verify failed for {gran_id:?}"
             );
         }
+
+        // Strict raw-key curve/scheme isolation (M3): Sr25519 in GRANDPA must NOT match raw 32B Ed25519 lookup,
+        // and Ed25519 in AURA must NOT match raw 32B Sr25519 lookup.
+        assert!(!reloaded.has_keys(&[(sr_pair.public().0.to_vec(), GRANDPA)]));
+        assert!(!reloaded.has_keys(&[(ed_pair.public().0.to_vec(), AURA)]));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1686,74 +1793,49 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wallet_mnemonics_raw_seeds_cross_role_and_mismatched_gen0_account() {
+    fn accepts_wallet_mnemonics_and_seeds_and_rejects_mismatched_gen0_account() {
         let inner: KeystorePtr = Arc::new(MemoryKeystore::new());
         let ks = PqKeystore::new(inner, None).expect("ks");
 
-        let wallet_master = [0x99u8; 32];
-        let wallet_master_hex = format!("0x{}", hex::encode(wallet_master));
-        let (_idx, w_desc, w_pk0) = wallet::resolve_wallet_identity_with_mode(
-            &wallet_master,
+        // Standard 24-word PQ wallet mnemonic & raw 32-byte wallet seed MUST BOTH work identically to sr/ed!
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        let master_from_m =
+            wallet::master_seed_from_secret(ConsensusKeyProfile::RotatingMlDsa65, mnemonic)
+                .expect("master from mnemonic");
+        let (_idx, m_desc, m_pk0) = wallet::resolve_wallet_identity_with_mode(
+            &master_from_m,
             ConsensusKeyProfile::RotatingMlDsa65,
             true,
         )
-        .expect("wallet identity");
-        let w_rot = RotatingAuthorityId::new(
-            descriptor_account_id(&w_desc),
+        .expect("mnemonic identity");
+        let m_rot = RotatingAuthorityId::new(
+            descriptor_account_id(&m_desc),
             ConsensusKeyProfile::RotatingMlDsa65,
             0,
-            w_pk0,
+            m_pk0.clone(),
         )
-        .expect("w_rot");
+        .expect("m_rot");
+        let m_aura = aura::AuthorityId::from_rotating(m_rot.clone()).expect("m_aura");
+        let m_gran = grandpa::AuthorityId::from_rotating(m_rot).expect("m_gran");
+        ks.insert(AURA, mnemonic, m_aura.raw_bytes())
+            .expect("mnemonic rotating ML-DSA-65 AURA insert");
+        ks.insert(GRANDPA, mnemonic, &m_gran.encode())
+            .expect("mnemonic rotating ML-DSA-65 GRANDPA insert");
+
+        let (wallet_master, w_acct, w_pk0) =
+            find_off_curve_wallet(ConsensusKeyProfile::RotatingMlDsa65, 0x99);
+        let wallet_master_hex = format!("0x{}", hex::encode(wallet_master));
+        let w_rot =
+            RotatingAuthorityId::new(w_acct, ConsensusKeyProfile::RotatingMlDsa65, 0, w_pk0)
+                .expect("w_rot");
         let w_aura = aura::AuthorityId::from_rotating(w_rot.clone()).expect("w_aura");
         let w_gran = grandpa::AuthorityId::from_rotating(w_rot).expect("w_gran");
+        ks.insert(AURA, &wallet_master_hex, w_aura.raw_bytes())
+            .expect("hex seed rotating ML-DSA-65 AURA insert");
+        ks.insert(GRANDPA, &wallet_master_hex, &w_gran.encode())
+            .expect("hex seed rotating ML-DSA-65 GRANDPA insert");
 
-        // Finding #5: Raw wallet master seed, raw gen-0 seed, and BIP39 mnemonic MUST all fail!
-        assert!(
-            ks.insert(AURA, &wallet_master_hex, w_aura.raw_bytes())
-                .is_err()
-        );
-        assert!(
-            ks.insert(GRANDPA, &wallet_master_hex, &w_gran.encode())
-                .is_err()
-        );
-        let gen0_seed =
-            wallet::derive_wallet_seed(&wallet_master, ConsensusKeyProfile::RotatingMlDsa65, 0)
-                .expect("gen0");
-        let gen0_hex = format!("0x{}", hex::encode(*gen0_seed));
-        assert!(ks.insert(AURA, &gen0_hex, w_aura.raw_bytes()).is_err());
-        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
-        assert!(ks.insert(AURA, mnemonic, w_aura.raw_bytes()).is_err());
-
-        // Cross-role session URI (`aura` URI inserted into `GRANDPA`) MUST be rejected!
-        let session_secret = [0x77u8; 32];
-        let (_i, s_desc, s_pk0) = session::resolve_consensus_identity_with_mode(
-            &session_secret,
-            session::ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingMlDsa65,
-            true,
-        )
-        .expect("session identity");
-        let s_rot = RotatingAuthorityId::new(
-            descriptor_account_id(&s_desc),
-            ConsensusKeyProfile::RotatingMlDsa65,
-            0,
-            s_pk0.clone(),
-        )
-        .expect("s_rot");
-        let aura_uri = session::format_session_uri(
-            session::ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingMlDsa65,
-            &session_secret,
-        );
-        let s_gran = grandpa::AuthorityId::from_rotating(s_rot).expect("s_gran");
-        assert!(
-            ks.insert(GRANDPA, &aura_uri, &s_gran.encode()).is_err(),
-            "Aura session URI must be rejected when inserted for GRANDPA"
-        );
-
-        // Finding #10: Mismatched `rot.account` on gen-0 rotating authority MUST be rejected
-        // BEFORE safety check runs!
+        // Mismatched `rot.account` on gen-0 rotating authority MUST be rejected BEFORE safety check runs!
         let safety_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = safety_called.clone();
         let checker: AuthoritySafetyChecker = Arc::new(move |_| {
@@ -1767,13 +1849,13 @@ mod tests {
             [0xEEu8; 32], // does NOT match gen-0 derived account!
             ConsensusKeyProfile::RotatingMlDsa65,
             0,
-            s_pk0,
+            m_pk0,
         )
         .expect("spoofed rot");
         let spoofed_aura = aura::AuthorityId::from_rotating(spoofed_rot).expect("spoofed aura");
         assert!(
             ks_guarded
-                .insert(AURA, &aura_uri, spoofed_aura.raw_bytes())
+                .insert(AURA, mnemonic, spoofed_aura.raw_bytes())
                 .is_err()
         );
         assert!(
@@ -1792,27 +1874,12 @@ mod tests {
 
         let pw = SecretString::from("correct-horse-battery-staple".to_string());
         let wrong_pw = SecretString::from("wrong-password".to_string());
-        let session_secret = [0x5Au8; 32];
-        let (_idx, desc, pk0) = session::resolve_consensus_identity_with_mode(
-            &session_secret,
-            session::ConsensusRole::Grandpa,
-            ConsensusKeyProfile::RotatingFalcon512,
-            true,
-        )
-        .expect("resolve");
-        let rot = RotatingAuthorityId::new(
-            descriptor_account_id(&desc),
-            ConsensusKeyProfile::RotatingFalcon512,
-            0,
-            pk0,
-        )
-        .expect("rot");
+        let (wallet_seed, acct, pk0) =
+            find_off_curve_wallet(ConsensusKeyProfile::RotatingFalcon512, 0x5A);
+        let rot = RotatingAuthorityId::new(acct, ConsensusKeyProfile::RotatingFalcon512, 0, pk0)
+            .expect("rot");
         let gran_id = grandpa::AuthorityId::from_rotating(rot).expect("gran");
-        let uri = session::format_session_uri(
-            session::ConsensusRole::Grandpa,
-            ConsensusKeyProfile::RotatingFalcon512,
-            &session_secret,
-        );
+        let uri = format!("0x{}", hex::encode(wallet_seed));
 
         let ks = PqKeystore::new_with_safety_check_and_password(
             Arc::new(MemoryKeystore::new()),
@@ -1904,32 +1971,18 @@ mod tests {
     }
 
     #[test]
-    fn session_uri_with_raw_rotating_pubkeys_inserts_with_embedded_profile() {
+    fn prefixed_wallet_secret_with_raw_rotating_pubkeys_inserts_cleanly() {
         let ks = PqKeystore::new(Arc::new(MemoryKeystore::new()), None).expect("ks");
 
-        // Rotating ML-DSA-65 session URI inserted with raw 1952-byte gen-0 public key.
-        let ml_secret = [0x42u8; 32];
-        let (_i, ml_desc, ml_pk0) = session::resolve_consensus_identity_with_mode(
-            &ml_secret,
-            session::ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingMlDsa65,
-            true,
-        )
-        .expect("ml identity");
-        let ml_uri = session::format_session_uri(
-            session::ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingMlDsa65,
-            &ml_secret,
-        );
+        // Rotating ML-DSA-65 wallet seed inserted with raw 1952-byte gen-0 public key.
+        let (ml_secret, ml_acct, ml_pk0) =
+            find_off_curve_wallet(ConsensusKeyProfile::RotatingMlDsa65, 0x42);
+        let ml_uri = format!("rotating-mldsa65:0x{}", hex::encode(ml_secret));
         ks.insert(AURA, &ml_uri, &ml_pk0)
-            .expect("raw gen-0 rotating ML-DSA pubkey must use embedded session URI profile");
-        let ml_rot = RotatingAuthorityId::new(
-            descriptor_account_id(&ml_desc),
-            ConsensusKeyProfile::RotatingMlDsa65,
-            0,
-            ml_pk0,
-        )
-        .expect("rot");
+            .expect("raw gen-0 rotating ML-DSA pubkey with profile prefix must succeed");
+        let ml_rot =
+            RotatingAuthorityId::new(ml_acct, ConsensusKeyProfile::RotatingMlDsa65, 0, ml_pk0)
+                .expect("rot");
         let ml_aura = aura::AuthorityId::from_rotating(ml_rot).expect("aura");
         assert!(ks.has_keys(&[(ml_aura.raw_bytes().to_vec(), AURA)]));
         let sig_raw = ks
@@ -1939,19 +1992,12 @@ mod tests {
         let sig = aura::AuthoritySignature::decode(&mut sig_raw.as_slice()).expect("decode");
         assert!(aura::AuthorityPair::verify(&sig, b"rot-ml", &ml_aura));
 
-        // Rotating classical Sr25519 session URI inserted with raw 32-byte gen-0 public key.
-        let (sr_secret, sr_acct, sr_pk0) = find_off_curve_session(
-            session::ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingSr25519,
-            0x43,
-        );
-        let sr_uri = session::format_session_uri(
-            session::ConsensusRole::Aura,
-            ConsensusKeyProfile::RotatingSr25519,
-            &sr_secret,
-        );
+        // Rotating classical Sr25519 wallet seed inserted with raw 32-byte gen-0 public key.
+        let (sr_secret, sr_acct, sr_pk0) =
+            find_off_curve_wallet(ConsensusKeyProfile::RotatingSr25519, 0x43);
+        let sr_uri = format!("rotating-sr25519:0x{}", hex::encode(sr_secret));
         ks.insert(AURA, &sr_uri, &sr_pk0)
-            .expect("raw gen-0 rotating Sr25519 pubkey must use embedded session URI profile");
+            .expect("raw gen-0 rotating Sr25519 pubkey with profile prefix must succeed");
         let sr_rot =
             RotatingAuthorityId::new(sr_acct, ConsensusKeyProfile::RotatingSr25519, 0, sr_pk0)
                 .expect("rot");
@@ -1975,19 +2021,12 @@ mod tests {
         fs::create_dir_all(&dir).expect("mkdir");
 
         let pw = SecretString::from("concurrent-import-test-pw".to_string());
-        let (session_secret, acct, pk0) = find_off_curve_session(
-            session::ConsensusRole::Grandpa,
-            ConsensusKeyProfile::RotatingFalcon512,
-            0x6B,
-        );
+        let (wallet_seed, acct, pk0) =
+            find_off_curve_wallet(ConsensusKeyProfile::RotatingFalcon512, 0x6B);
         let rot = RotatingAuthorityId::new(acct, ConsensusKeyProfile::RotatingFalcon512, 0, pk0)
             .expect("rot");
         let gran_id = grandpa::AuthorityId::from_rotating(rot).expect("gran");
-        let uri = session::format_session_uri(
-            session::ConsensusRole::Grandpa,
-            ConsensusKeyProfile::RotatingFalcon512,
-            &session_secret,
-        );
+        let uri = format!("0x{}", hex::encode(wallet_seed));
         let encoded_id = gran_id.encode();
 
         let ks = Arc::new(

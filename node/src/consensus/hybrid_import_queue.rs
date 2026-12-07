@@ -432,6 +432,27 @@ struct BabeHandoffState {
     cache: Arc<Mutex<BabeHandoffCache<InitializedBabeHandoff>>>,
 }
 
+const BABE_EPOCH_CHANGES_KEY: &[u8] = b"babe_epoch_changes";
+const BABE_EPOCH_CHANGES_VERSION_KEY: &[u8] = b"babe_epoch_changes_version";
+const BABE_EPOCH_CHANGES_CURRENT_VERSION: u32 = 3;
+
+fn persist_babe_epoch_changes(
+    client: &FullClient,
+    epoch_changes: &SharedEpochChanges<Block, sc_consensus_babe::Epoch>,
+) {
+    let encoded = epoch_changes.shared_data().encode();
+    let version = BABE_EPOCH_CHANGES_CURRENT_VERSION.encode();
+    if let Err(err) = client.insert_aux(
+        &[
+            (BABE_EPOCH_CHANGES_KEY, encoded.as_slice()),
+            (BABE_EPOCH_CHANGES_VERSION_KEY, version.as_slice()),
+        ],
+        &[],
+    ) {
+        log::warn!("Failed to persist canonical BABE epoch changes: {err}");
+    }
+}
+
 impl BabeHandoffState {
     fn new(
         client: Arc<FullClient>,
@@ -453,7 +474,11 @@ impl BabeHandoffState {
                 .cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let was_pinned = guard.pinned.is_some();
             guard.advance_finality(finalized_number, |n| self.client.hash(n).ok().flatten());
+            if !was_pinned && let Some(pinned) = guard.pinned.as_ref() {
+                persist_babe_epoch_changes(&self.client, &pinned.epoch_changes);
+            }
             if let Some(existing) = guard.resolve_existing(parent_hash) {
                 return Ok(existing);
             }
@@ -472,7 +497,11 @@ impl BabeHandoffState {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let was_pinned = guard.pinned.is_some();
         guard.advance_finality(finalized_number, |n| self.client.hash(n).ok().flatten());
+        if !was_pinned && let Some(pinned) = guard.pinned.as_ref() {
+            persist_babe_epoch_changes(&self.client, &pinned.epoch_changes);
+        }
         if let Some(existing) = guard.resolve_existing(parent_hash) {
             return Ok(existing);
         }
@@ -506,16 +535,30 @@ impl BabeHandoffState {
         block_number: NumberFor<Block>,
         active: &InitializedBabeHandoff,
     ) {
-        let finalized_number = self.client.info().finalized_number;
+        let info = self.client.info();
+        let finalized_number = info.finalized_number;
+        let best_hash = info.best_hash;
         let key = active.config.encode();
         let mut guard = self
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let was_pinned = guard.pinned.is_some();
         guard.advance_finality(finalized_number, |n| self.client.hash(n).ok().flatten());
         guard.record_imported(block_hash, block_number, &key, finalized_number, |n| {
             self.client.hash(n).ok().flatten()
         });
+        // Ensure a losing/competing handoff branch never leaves its epoch tree overwriting
+        // canonical epoch history on disk under `babe_epoch_changes`.
+        if let Some(pinned) = guard.pinned.as_ref() {
+            if !was_pinned || pinned.config.encode() != key {
+                persist_babe_epoch_changes(&self.client, &pinned.epoch_changes);
+            }
+        } else if let Some(best_branch) = guard.resolve_existing(best_hash)
+            && best_branch.config.encode() != key
+        {
+            persist_babe_epoch_changes(&self.client, &best_branch.epoch_changes);
+        }
     }
 }
 

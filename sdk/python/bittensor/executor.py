@@ -290,15 +290,59 @@ async def _sender_auto_register_deposit_quote(
     if head and callable(is_sudo_key_at):
         try:
             is_sudo = await is_sudo_key_at(
-                signer_pub.ss58_address, head, call=call, pq_outer_signer=mldsa
+                signer_pub.ss58_address,
+                head,
+                call=call,
+                pq_outer_signer=mldsa,
+                rotating_pq_outer_signer=mldsa,
             )
         except TypeError:
-            is_sudo = await is_sudo_key_at(signer_pub.ss58_address, head, call=call)
+            try:
+                is_sudo = await is_sudo_key_at(
+                    signer_pub.ss58_address, head, call=call, pq_outer_signer=mldsa
+                )
+            except TypeError:
+                is_sudo = await is_sudo_key_at(signer_pub.ss58_address, head, call=call)
         if is_sudo:
             return 0, False
     legacy_constant = "MlDsaRegistrationDeposit" if mldsa else "RegistrationDeposit"
     quote = await quote_hashed_registration_deposit(substrate, legacy_constant, block_hash=head)
     return max(0, int(quote.amount_rao)), bool(quote.configurable)
+
+
+async def _with_shield_carrier_deposit_extras(
+    substrate: Substrate,
+    wallet: WalletLike,
+    intent: Intent,
+    extras: dict,
+) -> dict:
+    """Include the outer MEV Shield carrier's first-spend auto-registration reserve
+    in preflight and ``Policy.max_spend_tao`` checks before signing."""
+    if "shield_carrier_auto_register_deposit_rao" in extras:
+        return extras
+    try:
+        signer_pub = public_view(wallet, intent.signer)
+    except Exception:
+        return extras
+    crypto_type = getattr(signer_pub, "crypto_type", None)
+    if crypto_type not in HASHED_CRYPTO_TYPES or not is_off_curve(signer_pub):
+        return extras
+    carrier_probe = await substrate.compose(
+        generated_calls.Call("MevShield", "submit_encrypted", {"ciphertext": b""})
+    )
+    carrier_deposit, carrier_configurable = await _sender_auto_register_deposit_quote(
+        substrate, wallet, intent, carrier_probe
+    )
+    existing_deposit = int(extras.get("sender_auto_register_deposit_rao", 0))
+    updated = {
+        **extras,
+        "shield_carrier_auto_register_deposit_rao": carrier_deposit,
+        "shield_carrier_auto_register_configurable": carrier_configurable,
+    }
+    effective_deposit = max(existing_deposit, carrier_deposit)
+    if effective_deposit > 0:
+        updated["sender_auto_register_deposit_rao"] = effective_deposit
+    return updated
 
 
 async def _with_sender_auto_register_deposit_guard(
@@ -308,18 +352,12 @@ async def _with_sender_auto_register_deposit_guard(
     *,
     configurable: bool,
 ) -> Any:
-    """Bind the quoted live registration deposit into the outer atomic batch so a governance
-    deposit hike after signing aborts before off-curve auto-registration reserves funds."""
-    if sender_deposit <= 0 or not configurable:
+    """Bind the quoted live registration deposit (including configurable zero quotes
+    and PoW registration) into the outer atomic batch so a governance deposit hike
+    after signing aborts before off-curve auto-registration reserves funds."""
+    if sender_deposit < 0 or not configurable:
         return call
-    from .fee_filters import _arg_value, _call_dict, iter_call_leaves
-
-    # Preserve `Pays::No` fee exemption on PoW registration calls (`batch_all` drops it).
-    decoded_call = call
-    if _call_dict(decoded_call) is None and hasattr(decoded_call, "data"):
-        decoded_call = await substrate.decode_scale("Call", decoded_call.data)
-    if any(pair == ("SubtensorModule", "pow_register") for pair in iter_call_leaves(decoded_call)):
-        return call
+    from .fee_filters import _arg_value, _call_dict
 
     leaves = await atomic_calls(substrate, call)
     if leaves:
@@ -386,7 +424,7 @@ async def _compose_intent_call(
         sender_deposit, sender_configurable = await _sender_auto_register_deposit_quote(
             substrate, wallet, intent, final_call
         )
-        if sender_deposit:
+        if sender_deposit or sender_configurable:
             if wrap_sender_deposit_guard:
                 final_call = await _with_sender_auto_register_deposit_guard(
                     substrate,
@@ -394,7 +432,8 @@ async def _compose_intent_call(
                     sender_deposit,
                     configurable=sender_configurable,
                 )
-            final_extras = {**final_extras, "sender_auto_register_deposit_rao": sender_deposit}
+            if sender_deposit:
+                final_extras = {**final_extras, "sender_auto_register_deposit_rao": sender_deposit}
         return final_call, final_extras
 
     # Proxy is the dispatch origin of the inner call. The multisig adapter's
@@ -450,7 +489,7 @@ async def _compose_intent_call(
     sender_deposit, sender_configurable = await _sender_auto_register_deposit_quote(
         substrate, wallet, intent, final_call
     )
-    if sender_deposit:
+    if sender_deposit or sender_configurable:
         if wrap_sender_deposit_guard:
             final_call = await _with_sender_auto_register_deposit_guard(
                 substrate,
@@ -458,7 +497,8 @@ async def _compose_intent_call(
                 sender_deposit,
                 configurable=sender_configurable,
             )
-        final_extras = {**final_extras, "sender_auto_register_deposit_rao": sender_deposit}
+        if sender_deposit:
+            final_extras = {**final_extras, "sender_auto_register_deposit_rao": sender_deposit}
     return final_call, final_extras
 
 
@@ -1021,6 +1061,10 @@ class Executor:
             proxy_type=proxy_type,
         )
         route = await self._use_shield(intent, call, shielded)
+        if route:
+            extras = await _with_shield_carrier_deposit_extras(
+                self.substrate, wallet, intent, extras
+            )
         signing_period = (
             MEV_SHIELD_ERA_PERIOD if route and period in (None, DEFAULT_ERA_PERIOD) else period
         )
@@ -1300,6 +1344,10 @@ class Executor:
         )
         _origin, signer_address = _intent_accounts(self.substrate, intent, wallet, proxy_for)
         route = await self._use_shield(intent, call, shielded)
+        if route:
+            extras = await _with_shield_carrier_deposit_extras(
+                self.substrate, wallet, intent, extras
+            )
         signing_period = (
             MEV_SHIELD_ERA_PERIOD if route and period in (None, DEFAULT_ERA_PERIOD) else period
         )
@@ -1615,6 +1663,7 @@ class Executor:
         """Submit the already selected call; never rebuild after selecting its route."""
         semantic_intent = await _coerce_addresses(self.substrate, intent.semantic_intent())
         dispatch_origin, fee_payer = _intent_accounts(self.substrate, intent, wallet, proxy_for)
+        extras = await _with_shield_carrier_deposit_extras(self.substrate, wallet, intent, extras)
         preflight = await self._preflight(
             intent,
             wallet,
@@ -1741,21 +1790,32 @@ class Executor:
                 is_sudo_key_at = getattr(raw_substrate, "_is_sudo_key_at", None)
                 outer_is_sudo = False
                 if callable(is_sudo_key_at):
+                    is_pq = keypair.crypto_type in PQ_CRYPTO_TYPES
                     try:
                         outer_is_sudo = await is_sudo_key_at(
                             keypair.ss58_address,
                             snapshot.block_hash,
                             call=outer,
-                            pq_outer_signer=keypair.crypto_type in PQ_CRYPTO_TYPES,
+                            pq_outer_signer=is_pq,
+                            rotating_pq_outer_signer=is_pq,
                         )
                     except TypeError:
-                        outer_is_sudo = await is_sudo_key_at(
-                            keypair.ss58_address, snapshot.block_hash, call=outer
-                        )
+                        try:
+                            outer_is_sudo = await is_sudo_key_at(
+                                keypair.ss58_address,
+                                snapshot.block_hash,
+                                call=outer,
+                                pq_outer_signer=is_pq,
+                            )
+                        except TypeError:
+                            outer_is_sudo = await is_sudo_key_at(
+                                keypair.ss58_address, snapshot.block_hash, call=outer
+                            )
                 if not outer_is_sudo:
                     mldsa = keypair.crypto_type in PQ_CRYPTO_TYPES
                     legacy_constant = "MlDsaRegistrationDeposit" if mldsa else "RegistrationDeposit"
-                    if outer_deposit == 0 and getattr(snapshot, "generation", 0) == 0:
+                    needs_auto_register = outer_deposit > 0
+                    if not needs_auto_register and getattr(snapshot, "generation", 0) == 0:
                         storage = "MlDsaAccounts" if mldsa else "Accounts"
                         record = await self.substrate.query(
                             "HashedAccounts", storage, [keypair.ss58_address]
@@ -1767,28 +1827,42 @@ class Executor:
                             )
                             is True
                         ):
-                            deposit_quote = await quote_hashed_registration_deposit(
-                                self.substrate, legacy_constant, block_hash=snapshot.block_hash
-                            )
-                            if deposit_quote.configurable and deposit_quote.amount_rao > 0:
-                                outer_deposit = deposit_quote.amount_rao
-                    elif outer_deposit > 0:
+                            needs_auto_register = True
+                    if needs_auto_register:
                         deposit_quote = await quote_hashed_registration_deposit(
                             self.substrate, legacy_constant, block_hash=snapshot.block_hash
                         )
-                        if not deposit_quote.configurable:
-                            outer_deposit = 0
-                    if outer_deposit > 0:
-                        guard = await self.substrate.compose(
-                            generated_calls.Call(
-                                "HashedAccounts",
-                                "check_registration_deposit",
-                                {"max_deposit": outer_deposit},
+                        live_deposit = max(0, int(deposit_quote.amount_rao))
+                        approved_ceiling = extras.get("shield_carrier_auto_register_deposit_rao")
+                        if (
+                            approved_ceiling is None
+                            and "sender_auto_register_deposit_rao" in extras
+                        ):
+                            approved_ceiling = extras["sender_auto_register_deposit_rao"]
+                        if approved_ceiling is not None and live_deposit > int(approved_ceiling):
+                            raise PolicyError(
+                                [
+                                    "sender registration deposit increased after policy approval "
+                                    f"({Balance.from_rao(int(approved_ceiling))} -> "
+                                    f"{Balance.from_rao(live_deposit)})"
+                                ]
                             )
-                        )
-                        outer = await self.substrate.compose(
-                            generated_calls.Utility.batch_all(calls=[guard, outer])
-                        )
+                        if deposit_quote.configurable:
+                            bound_deposit = (
+                                min(live_deposit, int(approved_ceiling))
+                                if approved_ceiling is not None
+                                else live_deposit
+                            )
+                            guard = await self.substrate.compose(
+                                generated_calls.Call(
+                                    "HashedAccounts",
+                                    "check_registration_deposit",
+                                    {"max_deposit": bound_deposit},
+                                )
+                            )
+                            outer = await self.substrate.compose(
+                                generated_calls.Utility.batch_all(calls=[guard, outer])
+                            )
         except BaseException:
             if is_stateless_pq(keypair):
                 self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)

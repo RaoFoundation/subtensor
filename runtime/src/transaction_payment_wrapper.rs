@@ -105,6 +105,10 @@ where
         let inner = ChargeTransactionPayment::<T>::from(fee);
         Self { inner }
     }
+
+    pub fn tip(&self) -> BalanceOf<T> {
+        self.inner.tip()
+    }
 }
 
 impl<

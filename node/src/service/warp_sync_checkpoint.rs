@@ -132,9 +132,22 @@ fn generate_warp_sync_checkpoint(
         )));
     }
 
+    use sp_consensus_grandpa::GrandpaAuthorityId as _;
+    let encoded_authority_set = if let Some(legacy_authorities) = authorities
+        .iter()
+        .map(|(id, weight)| id.as_legacy_ed25519().map(|ed| (ed, *weight)))
+        .collect::<Option<Vec<_>>>()
+    {
+        // Emit legacy untagged Ed25519 format whenever every authority converts losslessly so
+        // pre-upgrade nodes can bootstrap from the checkpoint while upgraded nodes decode both.
+        (set_id, legacy_authorities).encode()
+    } else {
+        (set_id, authorities).encode()
+    };
+
     let checkpoint = GrandpaWarpSyncCheckpoint {
         finalized_block_header: format!("0x{}", hex::encode(header.encode())),
-        grandpa_authority_set: format!("0x{}", hex::encode((set_id, authorities).encode())),
+        grandpa_authority_set: format!("0x{}", hex::encode(encoded_authority_set)),
     };
 
     Ok(GeneratedGrandpaWarpSyncCheckpoint {

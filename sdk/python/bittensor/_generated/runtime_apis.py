@@ -109,7 +109,9 @@ class GrandpaApi:
     grandpa_authorities = Method('GrandpaApi', 'grandpa_authorities')
     grandpa_authorities_v4 = Method('GrandpaApi', 'grandpa_authorities_v4')
     submit_report_equivocation_unsigned_extrinsic = Method('GrandpaApi', 'submit_report_equivocation_unsigned_extrinsic')
+    submit_report_equivocation_unsigned_extrinsic_v4 = Method('GrandpaApi', 'submit_report_equivocation_unsigned_extrinsic_v4')
     generate_key_ownership_proof = Method('GrandpaApi', 'generate_key_ownership_proof')
+    generate_key_ownership_proof_v4 = Method('GrandpaApi', 'generate_key_ownership_proof_v4')
     current_set_id = Method('GrandpaApi', 'current_set_id')
 
 class Metadata:

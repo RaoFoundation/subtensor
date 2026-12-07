@@ -1170,25 +1170,47 @@ fn audit_round2_stateless_floor_restricted_mev_proxy_and_validate_deposit_plus_f
             0,
         ));
 
+        let mut valid_shield_ct = vec![0xAAu8; 16]; // key_hash(16)
+        valid_shield_ct.extend_from_slice(&4u16.to_le_bytes()); // kem_ct_len(2)
+        valid_shield_ct.extend_from_slice(&[0xBBu8; 4]); // kem_ct(4)
+        valid_shield_ct.extend_from_slice(&[0xCCu8; 24]); // nonce(24)
+        valid_shield_ct.extend_from_slice(&[0xDDu8; 16]); // aead_ct(16)
+        let direct_mev_call = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+            ciphertext: valid_shield_ct.try_into().unwrap(),
+        });
         let mev_proxy_call = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
             real: sudo_acct.into(),
             force_proxy_type: None,
-            call: Box::new(RuntimeCall::MevShield(
-                pallet_shield::Call::submit_encrypted {
-                    ciphertext: vec![0xAAu8; 64].try_into().unwrap(),
-                },
-            )),
+            call: Box::new(direct_mev_call.clone()),
         });
-        // Direct Any proxy gets Full Sudo override (validates unfunded).
+        // Direct Any proxy submitting top-level MevShield gets Full Sudo override.
+        assert_eq!(
+            crate::hashed_auth::classify_sudo_call_with_pq_signer(
+                &any_acct,
+                &direct_mev_call,
+                false
+            ),
+            pallet_hashed_accounts::SudoOverrideMode::Full
+        );
+        // Proxy::proxy(MevShield::submit_encrypted) is NOT decrypted by proposer, so even
+        // an Any proxy MUST get None (M4).
         assert_eq!(
             crate::hashed_auth::classify_sudo_call_with_pq_signer(
                 &any_acct,
                 &mev_proxy_call,
                 false
             ),
-            pallet_hashed_accounts::SudoOverrideMode::Full
+            pallet_hashed_accounts::SudoOverrideMode::None
         );
-        // Restricted NonTransfer and NonCritical proxies MUST get None (rejected unfunded)!
+        // Restricted NonTransfer and NonCritical proxies MUST get None (both direct and wrapped).
+        assert_eq!(
+            crate::hashed_auth::classify_sudo_call_with_pq_signer(
+                &non_transfer_acct,
+                &direct_mev_call,
+                false
+            ),
+            pallet_hashed_accounts::SudoOverrideMode::None
+        );
         assert_eq!(
             crate::hashed_auth::classify_sudo_call_with_pq_signer(
                 &non_transfer_acct,
@@ -1205,7 +1227,40 @@ fn audit_round2_stateless_floor_restricted_mev_proxy_and_validate_deposit_plus_f
             ),
             pallet_hashed_accounts::SudoOverrideMode::None
         );
-        let restricted_xt = sign_sr25519(&non_transfer_pair, mev_proxy_call, 0);
+        let mut shield_ext = extra(0);
+        shield_ext.0.4 = check_mortality::CheckMortality::from(Era::mortal(8, 0));
+        let sign_mortal = |pair: &sr25519::Pair, call: RuntimeCall| {
+            let payload = sign_classical_payload(&call, &shield_ext);
+            let sig = pair.sign(&payload);
+            UncheckedExtrinsic::new_signed(
+                call,
+                AccountId::from(pair.public().0).into(),
+                Signature::Sr25519(sig),
+                shield_ext.clone(),
+            )
+        };
+        let valid_direct_mev_xt = sign_mortal(&any_pair, direct_mev_call.clone());
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                valid_direct_mev_xt,
+                H256::zero()
+            )
+            .is_ok(),
+            "direct Any proxy submitting top-level MevShield must validate unfunded"
+        );
+        let invalid_proxy_mev_xt = sign_sr25519(&any_pair, mev_proxy_call, 0);
+        assert_eq!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                invalid_proxy_mev_xt,
+                H256::zero()
+            )
+            .err(),
+            Some(InvalidTransaction::Payment.into()),
+            "Proxy::proxy(MevShield::submit_encrypted) must NOT get Sudo fee bypass (M4)"
+        );
+        let restricted_xt = sign_mortal(&non_transfer_pair, direct_mev_call);
         assert_eq!(
             Executive::validate_transaction(
                 TransactionSource::External,
@@ -1655,5 +1710,300 @@ fn external_audit_medium10_sender_auto_register_deposit_ceiling_enforced_pre_reg
             ),
             "deposit-guarded hotkey call must still route fee to owning coldkey"
         );
+    });
+}
+
+#[test]
+fn audit_findings_h1_h3_m3_m5_m6_m7_verified() {
+    use pallet_transaction_payment::{FeeDetails, RuntimeDispatchInfo};
+
+    // H1: Empty Aura and GRANDPA authority swaps fail without mutating storage or set ID.
+    new_ext().execute_with(|| {
+        let initial_set_id = Grandpa::current_set_id();
+        assert_noop!(
+            AdminUtils::swap_unified_authorities(RuntimeOrigin::root(), BoundedVec::default()),
+            sp_runtime::DispatchError::Other("EmptyAuraAuthorities")
+        );
+        assert_noop!(
+            AdminUtils::swap_authorities(RuntimeOrigin::root(), BoundedVec::default()),
+            sp_runtime::DispatchError::Other("EmptyAuraAuthorities")
+        );
+        assert_noop!(
+            AdminUtils::schedule_unified_grandpa_change(RuntimeOrigin::root(), Vec::new(), 0, None),
+            sp_runtime::DispatchError::Other("EmptyGrandpaAuthorities")
+        );
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(RuntimeOrigin::root(), Vec::new(), 0, None),
+            sp_runtime::DispatchError::Other("EmptyGrandpaAuthorities")
+        );
+        assert_eq!(Grandpa::current_set_id(), initial_set_id);
+        assert!(pallet_grandpa::PendingChange::<Runtime>::get().is_none());
+    });
+
+    // H3: GenesisBuilder::build_state rejects unregistered on-curve fixed/rotating PQ authorities
+    // and accepts off-curve rotating & classical authorities.
+    {
+        let (_, _, on_curve_pk5) =
+            find_fixed_pq_wallet(ConsensusKeyProfile::FixedMlDsa65, false, 200);
+        let on_curve_fixed_pk = mldsa65::Public::from_raw(on_curve_pk5.try_into().unwrap());
+        let bad_aura_cfg = RuntimeGenesisConfig {
+            aura: AuraConfig {
+                authorities: vec![AuraId::from_mldsa65(on_curve_fixed_pk)],
+            },
+            ..Default::default()
+        };
+        let bad_aura_json = serde_json::to_vec(&bad_aura_cfg).unwrap();
+        let mut ext = sp_io::TestExternalities::default();
+        ext.execute_with(|| {
+            let raw = api::dispatch("GenesisBuilder_build_state", &bad_aura_json.encode())
+                .expect("GenesisBuilder_build_state");
+            let res: sp_genesis_builder::Result = Decode::decode(&mut &raw[..]).unwrap();
+            assert!(
+                res.is_err(),
+                "unregistered on-curve fixed PQ Aura genesis authority must be rejected"
+            );
+        });
+
+        let (_, _, on_curve_rot) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, false, 201);
+        let bad_gran_cfg = RuntimeGenesisConfig {
+            grandpa: GrandpaConfig {
+                authorities: vec![(GrandpaId::from_rotating(on_curve_rot).unwrap(), 1)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bad_gran_json = serde_json::to_vec(&bad_gran_cfg).unwrap();
+        let mut ext = sp_io::TestExternalities::default();
+        ext.execute_with(|| {
+            let raw = api::dispatch("GenesisBuilder_build_state", &bad_gran_json.encode())
+                .expect("GenesisBuilder_build_state");
+            let res: sp_genesis_builder::Result = Decode::decode(&mut &raw[..]).unwrap();
+            assert!(
+                res.is_err(),
+                "unregistered on-curve rotating GRANDPA genesis authority must be rejected"
+            );
+        });
+
+        let (_, _, off_curve_rot) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 202);
+        let good_cfg = RuntimeGenesisConfig {
+            aura: AuraConfig {
+                authorities: vec![AuraId::from_rotating(off_curve_rot.clone()).unwrap()],
+            },
+            grandpa: GrandpaConfig {
+                authorities: vec![(GrandpaId::from_rotating(off_curve_rot.clone()).unwrap(), 1)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let good_json = serde_json::to_vec(&good_cfg).unwrap();
+        let mut ext = sp_io::TestExternalities::default();
+        ext.execute_with(|| {
+            let raw = api::dispatch("GenesisBuilder_build_state", &good_json.encode())
+                .expect("GenesisBuilder_build_state");
+            let res: sp_genesis_builder::Result = Decode::decode(&mut &raw[..]).unwrap();
+            assert!(
+                res.is_ok(),
+                "off-curve rotating genesis authorities must auto-register and succeed: {res:?}"
+            );
+            assert!(
+                pallet_hashed_accounts::MlDsaAccounts::<Runtime>::contains_key(AccountId::from(
+                    off_curve_rot.account
+                ))
+            );
+        });
+    }
+
+    // M3: SessionKeys::decode_session_keys returns 32-byte raw keys for classical (Sr25519, Ed25519)
+    // and compact tagged SCALE bytes for non-default/PQ/rotating keys.
+    new_ext().execute_with(|| {
+        let sr = sr25519::Pair::from_seed(&[0x31u8; 32]).public();
+        let ed = ed25519::Pair::from_seed(&[0x32u8; 32]).public();
+        let classical_bundle = opaque::SessionKeys {
+            aura: AuraId::from_sr25519(sr),
+            grandpa: GrandpaId::from_ed25519(ed),
+        };
+        let raw_classical = api::dispatch(
+            "SessionKeys_decode_session_keys",
+            &classical_bundle.encode().encode(),
+        )
+        .expect("SessionKeys_decode_session_keys");
+        let decoded_classical: Option<Vec<(Vec<u8>, sp_core::crypto::KeyTypeId)>> =
+            Decode::decode(&mut &raw_classical[..]).unwrap();
+        assert_eq!(
+            decoded_classical,
+            Some(vec![
+                (sr.0.to_vec(), sp_core::crypto::key_types::AURA),
+                (ed.0.to_vec(), sp_core::crypto::key_types::GRANDPA),
+            ])
+        );
+
+        let (_, _, off_curve_pk5) =
+            find_fixed_pq_wallet(ConsensusKeyProfile::FixedMlDsa65, true, 203);
+        let pq_aura =
+            AuraId::from_mldsa65(mldsa65::Public::from_raw(off_curve_pk5.try_into().unwrap()));
+        let sr_gran = GrandpaId::from_sr25519(sr);
+        let pq_bundle = opaque::SessionKeys {
+            aura: pq_aura.clone(),
+            grandpa: sr_gran.clone(),
+        };
+        let raw_pq = api::dispatch(
+            "SessionKeys_decode_session_keys",
+            &pq_bundle.encode().encode(),
+        )
+        .expect("SessionKeys_decode_session_keys");
+        let decoded_pq: Option<Vec<(Vec<u8>, sp_core::crypto::KeyTypeId)>> =
+            Decode::decode(&mut &raw_pq[..]).unwrap();
+        assert_eq!(
+            decoded_pq,
+            Some(vec![
+                (pq_aura.encode(), sp_core::crypto::key_types::AURA),
+                (sr_gran.encode(), sp_core::crypto::key_types::GRANDPA),
+            ])
+        );
+    });
+
+    // M5: First-use rotating PQ parent calling legacy Utility::as_derivative for Sudo fails
+    // validation up front without registering or advancing generation, while
+    // Utility::as_protected_derivative validates and executes cleanly.
+    new_ext().execute_with(|| {
+        let (master, desc, _rot) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 204);
+        let parent_acct = AccountId::from(descriptor_account_id(&desc));
+        let deriv_sudo =
+            pallet_utility::Pallet::<Runtime>::derivative_account_id(parent_acct.clone(), 0)
+                .unwrap();
+        pallet_sudo::Key::<Runtime>::put(deriv_sudo);
+
+        let inner_sudo = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+                remark: b"m5".to_vec(),
+            })),
+        });
+        let legacy_deriv_call = RuntimeCall::Utility(pallet_utility::Call::as_derivative {
+            index: 0,
+            call: Box::new(inner_sudo.clone()),
+        });
+        let legacy_xt = sign_rotating_mldsa65_gen(&master, &parent_acct, 0, legacy_deriv_call, 0);
+        assert_eq!(
+            Executive::validate_transaction(TransactionSource::External, legacy_xt, H256::zero())
+                .err(),
+            Some(InvalidTransaction::BadProof.into()),
+            "first-use rotating PQ parent must not validate legacy as_derivative as Sudo"
+        );
+        assert!(!pallet_hashed_accounts::MlDsaAccounts::<Runtime>::contains_key(&parent_acct));
+        assert_eq!(System::account_nonce(&parent_acct), 0);
+
+        let protected_deriv_call =
+            RuntimeCall::Utility(pallet_utility::Call::as_protected_derivative {
+                index: 0,
+                call: Box::new(inner_sudo),
+            });
+        let protected_xt =
+            sign_rotating_mldsa65_gen(&master, &parent_acct, 0, protected_deriv_call, 0);
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                protected_xt.clone(),
+                H256::zero()
+            )
+            .is_ok()
+        );
+        assert_ok!(Executive::apply_extrinsic(protected_xt).unwrap());
+    });
+
+    // M6: Two active Aura generations of the same rotating account are rejected.
+    new_ext().execute_with(|| {
+        let (master, desc, rot_g0) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 205);
+        let seed1 =
+            wallet::derive_wallet_seed(&master, ConsensusKeyProfile::RotatingMlDsa65, 1).unwrap();
+        let pk1 = wallet::derive_public_key_from_seed(ConsensusKeyProfile::RotatingMlDsa65, &seed1)
+            .unwrap();
+        let rot_g1 = RotatingAuthorityId::new(
+            descriptor_account_id(&desc),
+            ConsensusKeyProfile::RotatingMlDsa65,
+            1,
+            pk1,
+        )
+        .unwrap();
+        let both: BoundedVec<AuraId, ConstU32<32>> = vec![
+            AuraId::from_rotating(rot_g0).unwrap(),
+            AuraId::from_rotating(rot_g1).unwrap(),
+        ]
+        .try_into()
+        .unwrap();
+        assert_noop!(
+            AdminUtils::swap_unified_authorities(RuntimeOrigin::root(), both),
+            sp_runtime::DispatchError::Other("DuplicateAuraAuthorityAccount")
+        );
+    });
+
+    // M7: Signed TransactionPaymentApi::{query_info, query_fee_details} quotes 0 fee for
+    // zero-tip fee-exempt Sudo wrappers and direct-Any Shield carriers, and >0 otherwise.
+    new_ext().execute_with(|| {
+        let sudo_pair = sr25519::Pair::from_seed(&[0x41u8; 32]);
+        let sudo_acct = AccountId::from(sudo_pair.public().0);
+        let any_pair = sr25519::Pair::from_seed(&[0x42u8; 32]);
+        let any_acct = AccountId::from(any_pair.public().0);
+        let other_pair = sr25519::Pair::from_seed(&[0x43u8; 32]);
+        pallet_sudo::Key::<Runtime>::put(sudo_acct.clone());
+        let _ = Balances::make_free_balance_be(&sudo_acct, TaoBalance::new(100_000_000_000));
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(sudo_acct.clone()),
+            any_acct.into(),
+            ProxyType::Any,
+            0,
+        ));
+
+        let sudo_call = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+                remark: b"m7".to_vec(),
+            })),
+        });
+        let sudo_xt = sign_sr25519(&sudo_pair, sudo_call.clone(), 0);
+        let sudo_len = sudo_xt.encode().len() as u32;
+        let info_raw = api::dispatch(
+            "TransactionPaymentApi_query_info",
+            &(sudo_xt.clone(), sudo_len).encode(),
+        )
+        .expect("query_info");
+        let sudo_info: RuntimeDispatchInfo<TaoBalance> =
+            Decode::decode(&mut &info_raw[..]).unwrap();
+        assert_eq!(sudo_info.partial_fee, TaoBalance::new(0));
+        let details_raw = api::dispatch(
+            "TransactionPaymentApi_query_fee_details",
+            &(sudo_xt, sudo_len).encode(),
+        )
+        .expect("query_fee_details");
+        let sudo_details: FeeDetails<TaoBalance> = Decode::decode(&mut &details_raw[..]).unwrap();
+        assert_eq!(sudo_details.final_fee(), TaoBalance::new(0));
+
+        // Direct Any-proxy Shield carrier also quotes 0 fee.
+        let shield_call = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+            ciphertext: vec![0xBBu8; 64].try_into().unwrap(),
+        });
+        let shield_xt = sign_sr25519(&any_pair, shield_call, 0);
+        let shield_len = shield_xt.encode().len() as u32;
+        let s_info_raw = api::dispatch(
+            "TransactionPaymentApi_query_info",
+            &(shield_xt, shield_len).encode(),
+        )
+        .expect("query_info");
+        let s_info: RuntimeDispatchInfo<TaoBalance> = Decode::decode(&mut &s_info_raw[..]).unwrap();
+        assert_eq!(s_info.partial_fee, TaoBalance::new(0));
+
+        // Ordinary non-Sudo signer still quotes a positive fee.
+        let non_sudo_xt = sign_sr25519(&other_pair, sudo_call, 0);
+        let ns_len = non_sudo_xt.encode().len() as u32;
+        let ns_info_raw = api::dispatch(
+            "TransactionPaymentApi_query_info",
+            &(non_sudo_xt, ns_len).encode(),
+        )
+        .expect("query_info");
+        let ns_info: RuntimeDispatchInfo<TaoBalance> =
+            Decode::decode(&mut &ns_info_raw[..]).unwrap();
+        assert!(ns_info.partial_fee > TaoBalance::new(0));
     });
 }
