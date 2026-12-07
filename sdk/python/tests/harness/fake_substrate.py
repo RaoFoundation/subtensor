@@ -445,6 +445,9 @@ class FakeSubstrate:
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
         pass
 
+    def clear_nonce_cache(self, address: str) -> None:
+        pass
+
     async def sign_extrinsic(
         self,
         call,
@@ -452,6 +455,7 @@ class FakeSubstrate:
         *,
         nonce: int,
         period: int,
+        era_start: Optional[int] = None,
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:

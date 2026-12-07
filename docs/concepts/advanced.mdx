@@ -155,7 +155,8 @@ call and then the carrier — two approvals. The carrier is encrypted to a
 key that the chain accepts two blocks after it is read, so for these
 signers the SDK reads it as a block arrives, and the inner call's 8-block
 era starts at the last finalized block: each approval has about 20
-seconds. A carrier signed after the key expired is not broadcast.
+seconds. A carrier that could no longer land while both the key and the
+inner call are valid is not broadcast.
 The extension bridge labels them "1 of 2" and "2 of 2".
 
 Shielding is for coldkey-signed operations. The chain accepts a shielded

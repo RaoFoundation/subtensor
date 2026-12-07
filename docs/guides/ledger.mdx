@@ -49,6 +49,11 @@ What happens:
    amount — on its screen. Review and approve with the buttons.
 4. The CLI submits the signed extrinsic and reports inclusion as usual.
 
+A [MEV-shielded](/docs/tx) submission, the default for stake trading and
+registration, asks for two approvals: the transaction, then the encrypted
+carrier that delivers it. Approve each within about 20 seconds; if one is
+too slow, nothing is broadcast and the CLI says so.
+
 Different accounts on the same device are selected with the derivation path
 options:
 

@@ -202,6 +202,7 @@ class VaultSigner:
             "deadlineSeconds": deadline,
             "text": self.summary,
             "stage": stage,
+            "moreComing": self.two_stage and self._sign_index == 1,
             "guideUrl": VAULT_GUIDE_URL,
         }
         try:
@@ -218,8 +219,8 @@ class VaultSigner:
     async def warm_up(self) -> None:
         """Open the page and start its camera before a time-critical flow.
 
-        MEV-shielded signing runs against an 8-block (~96 s) era: warming up
-        first means the countdown starts only once you are ready to scan.
+        MEV-shielded signing gives each scan about 20 s: warming up first
+        means the clock starts only once you are ready to scan.
         """
         server = await self._ensure_server()
         self._status(

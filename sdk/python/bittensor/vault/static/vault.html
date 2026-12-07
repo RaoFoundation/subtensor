@@ -442,6 +442,7 @@
     const BARE_SS58 = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/;
 
     let scanMode = "signature"; // or "text" (address import)
+    let moreComing = false; // a second signature (the Shield carrier) follows
 
     function finishScan(state, headline, detail, message) {
       finished = true;
@@ -468,7 +469,9 @@
         finishScan(
           "scanned",
           "Signature captured",
-          "Switch back to btcli — submitting the transaction.",
+          moreComing
+            ? "Keep Vault's scanner open — scan 2 of 2 appears here at the next block."
+            : "Switch back to btcli — submitting the transaction.",
           { type: "signature", signature: trimmed }
         );
         return;
@@ -552,6 +555,7 @@
         // signs an inner and an outer): reset the capture state each time.
         finished = false;
         scanMode = "signature";
+        moreComing = Boolean(message.summary?.moreComing);
         document.body.classList.remove("scan-only");
         frames = message.frames || [];
         frameIdx = 0;

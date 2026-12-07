@@ -25,14 +25,24 @@ wallet_dir = test_cli.wallet_dir
 runner = CliRunner()
 
 
-@pytest.mark.parametrize("ledger,read_at", [(False, 2), (True, 3)])
-async def test_key_is_read_after_the_inner_approval(monkeypatch, ledger, read_at):
+@pytest.mark.parametrize(
+    "ledger,signing_blocks,expires_at",
+    [
+        (False, 2, 105),  # a local key reads the key at once
+        (True, 2, 106),  # a person gets it as the next block arrives
+        (True, 5, 108),  # no wait: the inner extrinsic ends at 108
+        (False, 6, None),  # the carrier would land when the inner has ended
+    ],
+)
+async def test_key_is_read_after_the_inner_approval(
+    monkeypatch, ledger, signing_blocks, expires_at
+):
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
     sign = substrate.sign_extrinsic
 
     async def slow_sign(*args, **kwargs):
-        substrate.block += 2
+        substrate.block += signing_blocks
         return await sign(*args, **kwargs)
 
     async def blocks(*, finalized=False):
@@ -44,8 +54,7 @@ async def test_key_is_read_after_the_inner_approval(monkeypatch, ledger, read_at
     monkeypatch.setattr(substrate, "blocks", blocks)
     monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
-    start = substrate.block
-    await Executor(substrate)._submit_encrypted_call(
+    submit = Executor(substrate)._submit_encrypted_call(
         ("System", "remark", {"remark": b""}),
         LedgerSigner() if ledger else dev_wallet().coldkey,
         {},
@@ -53,25 +62,42 @@ async def test_key_is_read_after_the_inner_approval(monkeypatch, ledger, read_at
         wait_for_inclusion=False,
         wait_for_finalization=False,
     )
-    # A person gets the key as the next block arrives, so the whole window.
-    assert substrate.submissions[-1][2]["shield_key_expires_at"] == start + read_at + 3
+    if expires_at is None:
+        with pytest.raises(ChainError, match="expires before its carrier"):
+            await submit
+        assert not substrate.submissions
+    else:
+        await submit
+        assert substrate.submissions[-1][2]["shield_key_expires_at"] == expires_at
+
+
+async def no_blocks(*, finalized=False):
+    return
+    yield
+
+
+async def stalled_blocks(*, finalized=False):
+    await asyncio.Event().wait()
+    yield
 
 
 @pytest.mark.parametrize(
-    "ledger,missing", [(False, "NextKey not available"), (True, "subscription ended")]
+    "ledger,blocks,missing",
+    [
+        (False, no_blocks, "NextKey not available"),
+        (True, no_blocks, "subscription ended"),
+        (True, stalled_blocks, "no new block"),
+    ],
 )
 async def test_missing_key_after_the_inner_approval_returns_both_nonces(
-    monkeypatch, ledger, missing
+    monkeypatch, ledger, blocks, missing
 ):
     substrate = FakeSubstrate()
-    released = []
-
-    async def no_blocks(*, finalized=False):
-        return
-        yield
-
+    released, cleared = [], []
     monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
-    monkeypatch.setattr(substrate, "blocks", no_blocks)
+    monkeypatch.setattr(substrate, "clear_nonce_cache", cleared.append)
+    monkeypatch.setattr(substrate, "blocks", blocks)
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0.01))
     monkeypatch.setattr("bittensor.executor.asyncio.sleep", AsyncMock())
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
     signer = LedgerSigner() if ledger else dev_wallet().coldkey
@@ -84,7 +110,34 @@ async def test_missing_key_after_the_inner_approval_returns_both_nonces(
             wait_for_inclusion=False,
             wait_for_finalization=False,
         )
-    assert released == [(signer.ss58_address, 0, 2)]
+    # The pair was never reserved, so the pinned nonce is forgotten instead.
+    assert (released, cleared) == ([], [signer.ss58_address])
+
+
+async def test_expired_inner_forgets_the_pinned_nonce(monkeypatch):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    cleared = []
+    monkeypatch.setattr(substrate, "clear_nonce_cache", cleared.append)
+    monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+    signer = dev_wallet().coldkey
+    # Finalized at 100 when signing, long past the inner era when resolving.
+    finalized = iter([100])
+    monkeypatch.setattr(
+        substrate, "finalized_block_number", AsyncMock(side_effect=lambda: next(finalized, 200))
+    )
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        signer,
+        {},
+        period=8,
+        wait_for_inclusion=True,
+        wait_for_finalization=False,
+    )
+    # The carrier used its nonce; the inner one is free again.
+    assert result.error.name == "ShieldInnerExpired"
+    assert cleared == [signer.ss58_address]
 
 
 async def test_key_and_expiry_are_read_at_one_block():

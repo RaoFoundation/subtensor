@@ -717,9 +717,9 @@ class TestExecuteFlow:
         signed: list = []
         original_sign = substrate.sign_extrinsic
 
-        async def capture_sign(call, keypair, *, nonce, period):
+        async def capture_sign(call, keypair, **options):
             signed.append(call)
-            return await original_sign(call, keypair, nonce=nonce, period=period)
+            return await original_sign(call, keypair, **options)
 
         monkeypatch.setattr(substrate, "sign_extrinsic", capture_sign)
 
@@ -754,9 +754,9 @@ class TestExecuteFlow:
         signed: list = []
         original_sign = substrate.sign_extrinsic
 
-        async def capture_sign(call, keypair, *, nonce, period):
+        async def capture_sign(call, keypair, **options):
             signed.append(call)
-            return await original_sign(call, keypair, nonce=nonce, period=period)
+            return await original_sign(call, keypair, **options)
 
         monkeypatch.setattr(substrate, "sign_extrinsic", capture_sign)
 

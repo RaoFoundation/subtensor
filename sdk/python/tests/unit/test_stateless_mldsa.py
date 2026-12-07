@@ -215,7 +215,8 @@ async def test_shield_unknown_rpc_result_keeps_hidden_inner_nonce(
         conn._session.subscribe.side_effect = error
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
-    substrate.mev_next_key = AsyncMock(return_value=(bytes(1184), 10**9))
+    substrate.mev_next_key = AsyncMock(return_value=(bytes(1184), 3))
+    substrate.finalized_block_number = AsyncMock(return_value=0)
     conn.get_block_number = AsyncMock(return_value=0)
     substrate.sign_extrinsic = AsyncMock(return_value=(b"inner", "0xinner"))
     substrate.compose = AsyncMock(return_value=b"outer")
@@ -345,7 +346,8 @@ async def test_shield_abandoned_nonces_recover_without_reusing_concurrent_reserv
         return b"inner", "0xinner"
 
     substrate = SimpleNamespace(
-        mev_next_key=AsyncMock(return_value=(bytes(1184), 10**9)),
+        mev_next_key=AsyncMock(return_value=(bytes(1184), 3)),
+        finalized_block_number=AsyncMock(return_value=0),
         prepare_hashed_snapshot=conn.prepare_hashed_snapshot,
         release_nonce_reservation=conn.release_nonce_reservation,
         sign_extrinsic=sign,

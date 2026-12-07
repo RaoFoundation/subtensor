@@ -264,6 +264,10 @@ class Substrate(Protocol):
         """Release a known abandoned local reservation without clearing other signers."""
         ...
 
+    def clear_nonce_cache(self, address: str) -> None:
+        """Forget an account's locally tracked nonces; the next one comes from the chain."""
+        ...
+
     async def sign_extrinsic(
         self,
         call,
@@ -271,10 +275,14 @@ class Substrate(Protocol):
         *,
         nonce: int,
         period: int,
+        era_start: Optional[int] = None,
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
-        """A signed extrinsic's (raw bytes, 0x-hex hash), without submitting."""
+        """A signed extrinsic's (raw bytes, 0x-hex hash), without submitting.
+
+        ``era_start`` is the block the mortal era counts from (default: the
+        finalized head)."""
         ...
 
     async def find_extrinsic(
@@ -711,6 +719,9 @@ class RpcSubstrate:
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
         self.raw.release_nonce_reservation(address, first, count)
 
+    def clear_nonce_cache(self, address: str) -> None:
+        self.raw.clear_nonce_cache_for_account(address)
+
     async def sign_extrinsic(
         self,
         call,
@@ -718,6 +729,7 @@ class RpcSubstrate:
         *,
         nonce: int,
         period: int,
+        era_start: Optional[int] = None,
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
@@ -731,7 +743,9 @@ class RpcSubstrate:
                 call,
                 keypair,
                 nonce=nonce,
-                era={"period": period},
+                era={"period": period}
+                if era_start is None
+                else {"period": period, "current": era_start},
                 hashed_generation_offset=hashed_generation_offset,
                 **(
                     {"hashed_signing_snapshot": hashed_signing_snapshot}

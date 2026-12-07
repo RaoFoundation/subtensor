@@ -605,6 +605,7 @@ async def test_executor_reserves_next_generation_only_for_shield_inner(monkeypat
         key,
         nonce=1,
         period=8,
+        era_start=100,
         hashed_generation_offset=1,
         hashed_signing_snapshot=substrate.submissions[0][2]["hashed_signing_snapshot"],
     )

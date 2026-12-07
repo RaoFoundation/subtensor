@@ -181,6 +181,21 @@ async def nest_origin_wrappers(
     return call
 
 
+async def _next_block(substrate: Substrate, after: int) -> None:
+    """Wait for a block above ``after``, failing when none comes in two block times."""
+
+    async def wait() -> None:
+        async for update in substrate.blocks():
+            if update["header"]["number"] > after:
+                return
+        raise ChainError("block subscription ended before the next block")
+
+    try:
+        await asyncio.wait_for(wait(), 2 * await substrate.block_time())
+    except asyncio.TimeoutError:
+        raise ChainError("no new block within two block times") from None
+
+
 async def _prepare_shielded_signer(keypair) -> None:
     """Label two-stage signers and warm up Vault before the 8-block era starts.
 
@@ -1537,19 +1552,20 @@ class Executor:
             inner_options["hashed_generation_offset"] = 1
             inner_options["hashed_signing_snapshot"] = snapshot
         try:
+            # The inner extrinsic must still be valid in its carrier's block.
+            era_start = await self.substrate.finalized_block_number()
+            inner_end = era_start + period
             inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
-                call, keypair, **inner_options
+                call, keypair, era_start=era_start, **inner_options
             )
             # The key is accepted in one block only, so read it after the inner
             # approval. A person approves the carrier next: reading the key as a
-            # block arrives gives that approval the full two blocks before it.
+            # block arrives gives that approval the whole window, when the inner
+            # extrinsic outlives a carrier landing three blocks on.
             if hasattr(keypair, "two_stage"):
                 head = await self.substrate.block_number()
-                async for update in self.substrate.blocks():
-                    if update["header"]["number"] > head:
-                        break
-                else:
-                    raise ChainError("block subscription ended before the next block")
+                if head + 3 < inner_end:
+                    await _next_block(self.substrate, head)
             next_key = await self.substrate.mev_next_key()
             for _ in range(2):
                 if next_key:
@@ -1561,6 +1577,11 @@ class Executor:
                     "MEV Shield NextKey not available; is the MevShield pallet active?"
                 )
             pubkey, key_expires_at = next_key
+            if key_expires_at - 1 >= inner_end:
+                raise ChainError(
+                    "the shielded transaction expires before its carrier can land; "
+                    "submit again and approve the first signature sooner"
+                )
             ciphertext = _core.encrypt_mlkem768(pubkey, inner_bytes, include_key_hash=True)
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
             if len(ciphertext) > limit:
@@ -1573,7 +1594,7 @@ class Executor:
                 )
             )
         except BaseException:
-            self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
+            self._abandon_shielded_nonces(keypair, nonce)
             raise
         result = await self.substrate.submit(
             outer,
@@ -1610,9 +1631,20 @@ class Executor:
             release_reservation = (
                 result.error is not None and result.error.name == "ShieldInnerExpired"
             )
-        if release_reservation and is_stateless_pq(keypair):
-            self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
+        if release_reservation:
+            self._abandon_shielded_nonces(keypair, nonce)
         return result
+
+    def _abandon_shielded_nonces(self, keypair, nonce: int) -> None:
+        """Give back the carrier and inner nonces of a submission that left them unused.
+
+        Stateless PQ keys reserved the pair, so only it is released; other
+        accounts track a pinned nonce, so their cache is cleared as ``submit`` does.
+        """
+        if is_stateless_pq(keypair):
+            self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
+        else:
+            self.substrate.clear_nonce_cache(keypair.ss58_address)
 
     async def _resolve_shielded_inner(
         self,
