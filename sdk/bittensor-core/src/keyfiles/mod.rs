@@ -321,19 +321,27 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
         }
         "hashedDescriptor"
     };
+    let off_curve = match keyfile.get("offCurve") {
+        Some(serde_json::Value::Bool(v)) => *v,
+        Some(_) => return Err(key_err("offCurve must be a boolean")),
+        None => true,
+    };
     let public = match keyfile.get(descriptor_field) {
         Some(serde_json::Value::String(encoded)) => {
             let descriptor = hex::decode(encoded.trim_start_matches("0x"))
                 .map_err(|_| key_err("invalid hashed descriptor encoding"))?;
-            Some(Keypair::from_hashed_descriptor(&descriptor, 42)?)
+            let kp = Keypair::from_hashed_descriptor(&descriptor, 42)?;
+            if crate::keys::is_fixed_pq_crypto(kp.crypto_type()) && off_curve && !kp.is_off_curve()
+            {
+                return Err(key_err(
+                    "on-curve fixed post-quantum keyfile requires explicit offCurve: false",
+                ));
+            }
+            Some(kp)
         }
         Some(_) => return Err(key_err("hashedDescriptor must be a hex string")),
         None => None,
     };
-    let off_curve = keyfile
-        .get("offCurve")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
     let private = if let Some(phrase) = keyfile.get("secretPhrase") {
         let phrase = phrase
             .as_str()

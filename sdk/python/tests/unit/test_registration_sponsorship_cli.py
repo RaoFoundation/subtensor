@@ -79,11 +79,37 @@ def test_off_curve_rotating_transfer_skips_registration_sponsorship(fake, monkey
     make_recipient(fake, code)
     key = Keypair.create_from_seed(off_curve_seed(67, code), code)
     monkeypatch.setattr(Output, "confirm", lambda *a, **k: pytest.fail("must not prompt"))
-    result = runner.invoke(app, command(key))
+    # Transferring to a plain SS58 of an off-curve rotating account skips sponsorship.
+    ss58_cmd = [
+        "--yes",
+        "--json",
+        "--network",
+        "local",
+        "wallet",
+        "transfer",
+        "--dest",
+        key.ss58_address,
+        "--amount",
+        "1",
+        "--no-mev-shield",
+    ]
+    result = runner.invoke(app, ss58_cmd)
     assert result.exit_code == 0, result.output
     assert "permanently" not in result.output
     assert fake.last_call.module == "Balances"
     assert fake.last_call.params["dest"] == key.ss58_address
+
+    # Passing an explicit descriptor-bearing tao_... address still requires sponsorship consent
+    # and registers atomically when authorized.
+    denied = runner.invoke(app, command(key))
+    assert denied.exit_code == 1, denied.output
+    assert "explicit registration sponsorship consent" in denied.output
+    approved = runner.invoke(app, command(key, "--max-registration-deposit", amount(key)))
+    assert approved.exit_code == 0, approved.output
+    assert (fake.last_call.module, fake.last_call.function) == ("Utility", "batch_all")
+    registration, transfer = fake.last_call.params["calls"]
+    assert registration.function == "register"
+    assert transfer.params["dest"] == key.ss58_address
 
 
 def test_yes_alone_does_not_consent(recipient, fake):

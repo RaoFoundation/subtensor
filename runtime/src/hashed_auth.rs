@@ -791,6 +791,26 @@ impl AccountAuthorization {
     pub(crate) fn is_pq_account(&self) -> bool {
         matches!(self, Self::MlDsa(_) | Self::Falcon(_))
     }
+
+    /// True when this authorization represents a stateless off-curve fixed PQ account whose
+    /// `AccountId` cryptographically rejects legacy classical public keys.
+    pub(crate) fn is_off_curve_stateless_fixed(&self) -> bool {
+        self.is_stateless_fixed()
+            && subtensor_hashed::mldsa::rejects_legacy_public_keys(self.account().as_ref())
+    }
+
+    /// True when this authorization is guaranteed to have PQ-protected status during dispatch
+    /// even without an existing `MlDsaAccounts` record: either a rotating PQ account (which
+    /// auto-registers into `MlDsaAccounts` in `prepare`) or an off-curve fixed PQ account.
+    /// Unregistered on-curve fixed PQ accounts are excluded so they cannot be recorded into
+    /// `StatelessPqAuthorities` while classical signatures are still accepted.
+    pub(crate) fn can_act_as_pq_parent_without_prior_registration(&self) -> bool {
+        if !self.is_pq_account() {
+            return false;
+        }
+        !self.is_stateless_fixed()
+            || subtensor_hashed::mldsa::rejects_legacy_public_keys(self.account().as_ref())
+    }
 }
 
 /// Charge each classical hashed-v1 signature scheme independently, including
@@ -910,6 +930,37 @@ fn authorized_extension(extension: TxExtension) -> TxExtension<true> {
     )
 }
 
+/// Extract an explicit caller-signed registration deposit ceiling (`check_registration_deposit`)
+/// when present directly or as the first step of `Utility::batch_all`, so first-spend off-curve
+/// auto-registration cannot lock more than the sender approved if `HashedAccountRegistrationDeposit`
+/// increases between signing and inclusion.
+fn extract_registration_deposit_ceiling(call: &RuntimeCall) -> Option<crate::TaoBalance> {
+    match call {
+        RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::check_registration_deposit {
+            max_deposit,
+        }) => Some(*max_deposit),
+        RuntimeCall::Utility(crate::pallet_utility::Call::batch_all { calls }) => {
+            match calls.first() {
+                Some(RuntimeCall::HashedAccounts(
+                    pallet_hashed_accounts::Call::check_registration_deposit { max_deposit },
+                )) => Some(*max_deposit),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn ensure_auto_register_deposit_within_ceiling(
+    call: &RuntimeCall,
+) -> Result<(), TransactionValidityError> {
+    if let Some(max_deposit) = extract_registration_deposit_ceiling(call) {
+        let current = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get();
+        ensure!(current <= max_deposit, InvalidTransaction::Payment);
+    }
+    Ok(())
+}
+
 impl TransactionExtension<RuntimeCall> for AccountTxExtension {
     const IDENTIFIER: &'static str = "AccountTxExtension";
     type Implicit = <TxExtension as TransactionExtension<RuntimeCall>>::Implicit;
@@ -962,7 +1013,7 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                 InvalidTransaction::BadSigner
             );
             let stateless = address.is_stateless_fixed();
-            let is_pq = address.is_pq_account();
+            let is_pq = address.can_act_as_pq_parent_without_prior_registration();
             let sudo_mode = classify_sudo_call_with_pq_signer(&account, call, is_pq);
             // Fixed stateless keys use the ordinary account nonce, including
             // queued consecutive transactions. Their proof generation is always zero.
@@ -1021,9 +1072,14 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                 }
                 .map_err(|_| InvalidTransaction::BadProof)?
             };
-            let stateless_ctx = stateless.then(|| account.clone());
+            let stateless_ctx = address
+                .is_off_curve_stateless_fixed()
+                .then(|| account.clone());
             let pq_ctx = is_pq.then(|| account.clone());
             let will_reserve_deposit = ticket.is_auto_register() && !sudo_mode.is_full();
+            if will_reserve_deposit {
+                ensure_auto_register_deposit_within_ceiling(call)?;
+            }
             let (mut valid, val, origin) = with_stateless_pq_signer(stateless_ctx, || {
                 with_pq_outer_signer(pq_ctx, || {
                     let run_validate = || {
@@ -1073,7 +1129,8 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         } else {
             if let Ok(signer) = frame_system::ensure_signed(origin.clone()) {
                 ensure!(
-                    !crate::HashedAccounts::is_protected(&signer),
+                    !crate::HashedAccounts::is_protected(&signer)
+                        && !crate::HashedAccounts::is_stateless_pq_authority(&signer),
                     InvalidTransaction::BadSigner
                 );
             }
@@ -1094,12 +1151,15 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
             let is_pq = self
                 .1
                 .as_ref()
-                .is_some_and(AccountAuthorization::is_pq_account);
+                .is_some_and(AccountAuthorization::can_act_as_pq_parent_without_prior_registration);
             let sudo_mode = frame_system::ensure_signed(origin.clone())
                 .ok()
                 .map_or(SudoOverrideMode::None, |who| {
                     classify_sudo_call_with_pq_signer(&who, call, is_pq)
                 });
+            if ticket.is_auto_register() && !sudo_mode.is_full() {
+                ensure_auto_register_deposit_within_ceiling(call)?;
+            }
             match ticket {
                 ValidatedAuthorization::V1(ticket) => {
                     crate::HashedAccounts::advance_with_mode(&ticket, sudo_mode)
@@ -1149,9 +1209,13 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
 
 pub struct OnHashedRegistered;
 
-/// Read-only check verifying all PQ security-floor prerequisites and EVM alias
+/// Read-only check verifying all PQ security-floor prerequisites and (when requested) EVM alias
 /// availability without mutating storage.
-fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
+fn check_pq_authority_ready_inner(
+    account: &AccountId,
+    allow_self_proxy: bool,
+    check_alias: bool,
+) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
     ensure!(
         pallet_subtensor::Owner::<Runtime>::try_get(account)
@@ -1164,12 +1228,13 @@ fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
     );
     let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
     ensure!(
-        proxies
-            .iter()
-            .all(|proxy| crate::HashedAccounts::authority_meets(
-                &proxy.delegate,
-                SecurityFloor::PqRequired
-            )),
+        proxies.iter().all(|proxy| {
+            (allow_self_proxy && proxy.delegate == *account)
+                || crate::HashedAccounts::authority_meets(
+                    &proxy.delegate,
+                    SecurityFloor::PqRequired,
+                )
+        }),
         DispatchError::Other("MlDsaRequiresPqDelegates")
     );
     ensure!(
@@ -1212,7 +1277,14 @@ fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
         }),
         DispatchError::Other("MlDsaPendingOrderApproval")
     );
-    crate::evm_origin::check_hashed_alias_available(account)
+    if check_alias {
+        crate::evm_origin::check_hashed_alias_available(account)?;
+    }
+    Ok(())
+}
+
+fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
+    check_pq_authority_ready_inner(account, false, true)
 }
 
 /// Reject, rather than silently erase, alternate control routes when installing
@@ -1439,28 +1511,11 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
     }
 
     fn on_record_stateless_pq_parent(account: &AccountId) -> DispatchResult {
-        use pallet_hashed_accounts::SecurityFloor;
-        let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
         ensure!(
-            proxies.iter().all(|proxy| {
-                proxy.delegate == *account
-                    || crate::HashedAccounts::authority_meets(
-                        &proxy.delegate,
-                        SecurityFloor::PqRequired,
-                    )
-            }),
-            DispatchError::Other("MlDsaRequiresPqDelegates")
+            subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
+            DispatchError::Other("OnCurveStatelessPqRequiresRegistration")
         );
-        for proxy in &proxies {
-            ensure!(
-                crate::Proxy::announcements(proxy.delegate.clone())
-                    .0
-                    .iter()
-                    .all(|announcement| announcement.real() != account),
-                DispatchError::Other("MlDsaPendingProxyAnnouncement")
-            );
-        }
-        Ok(())
+        check_pq_authority_ready_inner(account, true, false)
     }
 
     fn on_sponsored_deposit(

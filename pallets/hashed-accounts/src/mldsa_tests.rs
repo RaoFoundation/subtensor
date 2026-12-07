@@ -583,7 +583,10 @@ fn on_curve_fixed_mldsa65_requires_registration_and_allows_unregistered_sudo() {
             &sudo_ticket,
             true
         ));
-        assert!(!MlDsaAccounts::<Test>::contains_key(&account));
+        // High #4: first Full Sudo use atomically registers the on-curve fixed-PQ descriptor in
+        // `MlDsaAccounts` (zero deposit) so classical signatures are permanently blocked afterward.
+        assert!(MlDsaAccounts::<Test>::contains_key(&account));
+        assert_eq!(Balances::reserved_balance(&account), 0);
         Enabled::set(true);
 
         // Explicit registration succeeds for on-curve fixed ML-DSA-65 and protects derived accounts.

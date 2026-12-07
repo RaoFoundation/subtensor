@@ -72,6 +72,15 @@ pub mod pallet {
             + MaybeSerializeDeserialize
             + MaxEncodedLen;
 
+        /// The legacy 32-byte Aura authority identifier type preserved on `swap_authorities`
+        /// (call index 0) so pending governance preimages and multisig calls remain valid across upgrades.
+        type LegacyAuthorityId: Member
+            + Parameter
+            + RuntimeAppPublic
+            + MaybeSerializeDeserialize
+            + MaxEncodedLen
+            + Into<<Self as pallet::Config>::AuthorityId>;
+
         /// The identifier type for a GRANDPA authority.
         type GrandpaAuthorityId: GrandpaAuthorityId + MaybeSerializeDeserialize;
 
@@ -377,20 +386,25 @@ pub mod pallet {
     impl<T: Config> Pallet<T> {
         #![deny(clippy::expect_used)]
 
-        /// The extrinsic sets the new authorities for Aura consensus.
-        /// It is only callable by the root account.
-        /// The extrinsic will call the Aura pallet to change the authorities.
+        /// The extrinsic sets the new authorities for Aura consensus using the legacy
+        /// 32-byte Sr25519 encoding (preserving pre-upgrade governance preimages and multisig hashes).
+        /// For unified 11-key-type authorities, use `swap_unified_authorities`.
         #[pallet::call_index(0)]
         #[pallet::weight(<T as pallet::Config>::WeightInfo::swap_authorities(new_authorities.len() as u32))]
         pub fn swap_authorities(
             origin: OriginFor<T>,
-            new_authorities: BoundedVec<<T as Config>::AuthorityId, T::MaxAuthorities>,
+            new_authorities: BoundedVec<<T as Config>::LegacyAuthorityId, T::MaxAuthorities>,
         ) -> DispatchResult {
             ensure_root(origin)?;
 
-            T::Aura::change_authorities(new_authorities.clone())?;
+            let converted: Vec<<T as Config>::AuthorityId> =
+                new_authorities.into_iter().map(Into::into).collect();
+            let bounded =
+                BoundedVec::<<T as Config>::AuthorityId, T::MaxAuthorities>::try_from(converted)
+                    .map_err(|_| DispatchError::Other("TooManyAuraAuthorities"))?;
+            T::Aura::change_authorities(bounded.clone())?;
 
-            log::debug!("Aura authorities changed: {new_authorities:?}");
+            log::debug!("Aura authorities changed: {bounded:?}");
 
             // Return a successful DispatchResultWithPostInfo
             Ok(())
@@ -1740,7 +1754,7 @@ pub mod pallet {
         #[pallet::weight(<T as pallet::Config>::WeightInfo::schedule_grandpa_change(next_authorities.len() as u32))]
         pub fn schedule_grandpa_change(
             origin: OriginFor<T>,
-            next_authorities: AuthorityList<T::GrandpaAuthorityId>,
+            next_authorities: AuthorityList<sp_consensus_grandpa::AuthorityId>,
             in_blocks: BlockNumberFor<T>,
             forced: Option<BlockNumberFor<T>>,
         ) -> DispatchResult {
@@ -1749,7 +1763,15 @@ pub mod pallet {
                 in_blocks.is_zero(),
                 Error::<T>::GrandpaChangeDelayMustBeZero
             );
-            T::Grandpa::schedule_change(next_authorities, in_blocks, forced)
+            let converted = next_authorities
+                .into_iter()
+                .map(|(id, weight)| {
+                    T::GrandpaAuthorityId::from_legacy_ed25519(id)
+                        .map(|converted_id| (converted_id, weight))
+                })
+                .collect::<Option<AuthorityList<T::GrandpaAuthorityId>>>()
+                .ok_or(DispatchError::Other("UnsupportedLegacyGrandpaAuthority"))?;
+            T::Grandpa::schedule_change(converted, in_blocks, forced)
         }
 
         /// Enable or disable atomic alpha transfers for a given subnet.
@@ -3277,6 +3299,39 @@ pub mod pallet {
             Self::deposit_event(Event::SubnetEmissionWeightsRateLimitSet { rate_limit });
             log::debug!("SubnetEmissionWeightsRateLimitSet( rate_limit: {rate_limit:?} )");
             Ok(())
+        }
+
+        /// Sets the new Aura authority set using unified 11-key-type `AuthorityId` entries.
+        /// Root-only. Preserves legacy `swap_authorities` (call index 0) encoding unchanged.
+        #[pallet::call_index(132)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::swap_authorities(new_authorities.len() as u32))]
+        pub fn swap_unified_authorities(
+            origin: OriginFor<T>,
+            new_authorities: BoundedVec<<T as Config>::AuthorityId, T::MaxAuthorities>,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            T::Aura::change_authorities(new_authorities.clone())?;
+            log::debug!("Unified Aura authorities changed: {new_authorities:?}");
+            Ok(())
+        }
+
+        /// Schedules a GRANDPA authority set change using unified 11-key-type `GrandpaAuthorityId`
+        /// entries. Root-only; requires `in_blocks == 0`. Preserves legacy
+        /// `schedule_grandpa_change` (call index 59) encoding unchanged.
+        #[pallet::call_index(133)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::schedule_grandpa_change(next_authorities.len() as u32))]
+        pub fn schedule_unified_grandpa_change(
+            origin: OriginFor<T>,
+            next_authorities: AuthorityList<T::GrandpaAuthorityId>,
+            in_blocks: BlockNumberFor<T>,
+            forced: Option<BlockNumberFor<T>>,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                in_blocks.is_zero(),
+                Error::<T>::GrandpaChangeDelayMustBeZero
+            );
+            T::Grandpa::schedule_change(next_authorities, in_blocks, forced)
         }
     }
 

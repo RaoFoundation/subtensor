@@ -578,8 +578,94 @@ impl Client {
             runtime,
             state_hash,
             sudo_key: &sudo_key,
+            outer_signer: signer_id,
+            pq_outer_signer: is_pq_crypto(signer.crypto_type())
+                && (!crate::keys::is_fixed_pq_crypto(signer.crypto_type())
+                    || subtensor_hashed::mldsa::rejects_legacy_public_keys(&signer_id)),
         };
         self.decoded_call_targets_sudo(&walk, signer_id, &decoded, &[], 0)
+    }
+
+    fn is_known_pq_parent(&self, walk: &SudoCallWalk<'_>, origin: [u8; 32]) -> bool {
+        let ss58 = ss58_from_public(origin, walk.runtime.ss58_format);
+        for storage in [
+            "MlDsaAccounts",
+            "DerivedAuthorities",
+            "StatelessPqAuthorities",
+        ] {
+            if let Ok(val) = self.query_with_runtime(
+                walk.runtime,
+                "HashedAccounts",
+                storage,
+                &[Value::str(ss58.clone())],
+                Some(walk.state_hash),
+            ) {
+                if !matches!(val, Value::Null) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn can_reserve_registration_deposit(&self, walk: &SudoCallWalk<'_>, origin: [u8; 32]) -> bool {
+        let enabled =
+            self.query_with_runtime(
+                walk.runtime,
+                "AdminUtils",
+                "HashedAccountsEnabled",
+                &[],
+                Some(walk.state_hash),
+            )
+            .ok()
+            .and_then(|v| match v {
+                Value::Bool(b) => Some(b),
+                _ => None,
+            }) == Some(true);
+        if !enabled {
+            return false;
+        }
+        let deposit = self
+            .query_with_runtime(
+                walk.runtime,
+                "HashedAccounts",
+                "HashedAccountRegistrationDeposit",
+                &[],
+                Some(walk.state_hash),
+            )
+            .ok()
+            .and_then(|v| as_u128(&v))
+            .or_else(|| {
+                walk.runtime
+                    .constant("HashedAccounts", "MlDsaRegistrationDeposit")
+                    .and_then(|info| {
+                        walk.runtime
+                            .decode_spec(&TypeSpec::Id(info.ty), &info.value, true)
+                            .ok()
+                    })
+                    .and_then(|v| as_u128(&v))
+            })
+            .unwrap_or(0);
+        if deposit == 0 {
+            return true;
+        }
+        let ss58 = ss58_from_public(origin, walk.runtime.ss58_format);
+        let free = self
+            .query_with_runtime(
+                walk.runtime,
+                "System",
+                "Account",
+                &[Value::str(ss58)],
+                Some(walk.state_hash),
+            )
+            .ok()
+            .and_then(|v| {
+                field(&v, "data")
+                    .and_then(|d| field(d, "free"))
+                    .and_then(as_u128)
+            })
+            .unwrap_or(0);
+        free >= deposit
     }
 
     fn is_direct_any_sudo_delegate(&self, walk: &SudoCallWalk<'_>, origin: [u8; 32]) -> bool {
@@ -701,7 +787,7 @@ impl Client {
         proxy_filters: &[String],
         depth: usize,
     ) -> SudoOverrideMode {
-        if depth >= 16 {
+        if depth >= 8 {
             return SudoOverrideMode::None;
         }
         let Some(module) = field(call, "call_module").and_then(as_str) else {
@@ -783,6 +869,16 @@ impl Client {
                 else {
                     return SudoOverrideMode::None;
                 };
+                if func == "as_derivative" && self.is_known_pq_parent(walk, origin) {
+                    return SudoOverrideMode::None;
+                }
+                if func == "as_protected_derivative" {
+                    let allowed_parent = (walk.pq_outer_signer && origin == walk.outer_signer)
+                        || self.is_known_pq_parent(walk, origin);
+                    if !allowed_parent {
+                        return SudoOverrideMode::None;
+                    }
+                }
                 let child = if func == "as_safe_derivative" {
                     subtensor_hashed::safe::safe_derived_account(
                         subtensor_hashed::safe::DERIVATIVE_DOMAIN,
@@ -796,13 +892,47 @@ impl Client {
                 let (Some(child_id), Some(inner)) = (child, call_arg_value(call, "call")) else {
                     return SudoOverrideMode::None;
                 };
-                self.decoded_call_targets_sudo(
+                let mut existing_derived = false;
+                if func == "as_protected_derivative" {
+                    let child_ss58 = ss58_from_public(child_id, walk.runtime.ss58_format);
+                    if let Ok(record) = self.query_with_runtime(
+                        walk.runtime,
+                        "HashedAccounts",
+                        "DerivedAuthorities",
+                        &[Value::str(child_ss58)],
+                        Some(walk.state_hash),
+                    ) {
+                        if !matches!(record, Value::Null) {
+                            existing_derived = true;
+                            let matches_desc = field(&record, "descriptor")
+                                .and_then(|desc| field(desc, "Derivative"))
+                                .is_some_and(|deriv| {
+                                    field(deriv, "parent").and_then(value_account_id)
+                                        == Some(origin)
+                                        && field(deriv, "index").and_then(as_u128)
+                                            == Some(u128::from(index))
+                                });
+                            if !matches_desc {
+                                return SudoOverrideMode::None;
+                            }
+                        }
+                    }
+                }
+                let inner_mode = self.decoded_call_targets_sudo(
                     walk,
                     child_id,
                     inner,
                     proxy_filters,
                     depth.saturating_add(1),
-                )
+                );
+                if func == "as_protected_derivative"
+                    && !existing_derived
+                    && inner_mode != SudoOverrideMode::Full
+                    && !self.can_reserve_registration_deposit(walk, origin)
+                {
+                    return SudoOverrideMode::None;
+                }
+                inner_mode
             }
             (
                 "Multisig",
@@ -2541,6 +2671,8 @@ struct SudoCallWalk<'a> {
     runtime: &'a Runtime,
     state_hash: &'a str,
     sudo_key: &'a [u8; 32],
+    outer_signer: [u8; 32],
+    pq_outer_signer: bool,
 }
 
 fn proxy_filters_allow(filters: &[String], module: &str, func: &str, call: &Value) -> bool {

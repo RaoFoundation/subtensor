@@ -542,6 +542,95 @@ impl Keypair {
         })
     }
 
+    /// Derive a transaction-signing keypair from a role-scoped consensus session URI
+    /// (`pqsession:v1:<aura|gran>:<profile>:<0x-or-64-hex-session-seed>`).
+    ///
+    /// Uses the exact `bittensor/consensus/session/v1` derivation domain so operators can advance
+    /// on-chain `HashedAccounts` generations for rotating `pqsession:v1:` validator authorities
+    /// without sharing wallet spending seeds.
+    pub fn from_consensus_session_uri(uri: &str, ss58_format: u16) -> Result<Self, CoreError> {
+        Self::from_consensus_session_uri_with_mode(uri, ss58_format, true)
+    }
+
+    /// Derive a keypair from a `pqsession:v1:` URI with explicit fixed-PQ curve mode selection.
+    pub fn from_consensus_session_uri_with_mode(
+        uri: &str,
+        ss58_format: u16,
+        off_curve: bool,
+    ) -> Result<Self, CoreError> {
+        let body = uri
+            .trim()
+            .strip_prefix("pqsession:v1:")
+            .ok_or_else(|| crypto_err("invalid consensus session URI"))?;
+        let mut parts = body.splitn(3, ':');
+        let role_str = parts
+            .next()
+            .ok_or_else(|| crypto_err("invalid consensus session URI"))?;
+        let profile_str = parts
+            .next()
+            .ok_or_else(|| crypto_err("invalid consensus session URI"))?;
+        let seed_str = parts
+            .next()
+            .ok_or_else(|| crypto_err("invalid consensus session URI"))?;
+        let role = match role_str.trim().to_ascii_lowercase().as_str() {
+            "aura" => 1u8,
+            "gran" | "grandpa" => 2u8,
+            _ => return Err(crypto_err("invalid consensus session role")),
+        };
+        let crypto_type = match profile_str.trim() {
+            "rotating-sr25519" | "hashed-sr25519" | "1" => CRYPTO_HASHED,
+            "rotating-ed25519" | "hashed-ed25519" | "3" => CRYPTO_HASHED_ED25519,
+            "rotating-mldsa65" | "rotating-ml-dsa-65" | "mldsa65-hashed" | "4" => CRYPTO_MLDSA65,
+            "mldsa65" | "ml-dsa-65" | "fixed-mldsa65" | "fixed-ml-dsa-65" | "ms" | "5" => {
+                CRYPTO_MLDSA65_FIXED
+            }
+            "rotating-falcon512" | "rotating-falcon-512" | "falcon512-hashed" | "6" => {
+                CRYPTO_FALCON512_HASHED
+            }
+            "falcon512" | "falcon-512" | "fixed-falcon512" | "fixed-falcon-512" | "7" => {
+                CRYPTO_FALCON512
+            }
+            "rotating-falcon1024" | "rotating-falcon-1024" | "falcon1024-hashed" | "8" => {
+                CRYPTO_FALCON1024_HASHED
+            }
+            "falcon1024" | "falcon-1024" | "fixed-falcon1024" | "fixed-falcon-1024" | "9" => {
+                CRYPTO_FALCON1024
+            }
+            _ => return Err(crypto_err("unsupported consensus session profile")),
+        };
+        let trimmed_seed = seed_str.trim();
+        let hex_body = trimmed_seed
+            .strip_prefix("0x")
+            .or_else(|| trimmed_seed.strip_prefix("0X"))
+            .unwrap_or(trimmed_seed);
+        let bytes = Zeroizing::new(
+            hex::decode(hex_body).map_err(|_| crypto_err("invalid consensus session seed hex"))?,
+        );
+        if bytes.len() != 32 {
+            return Err(crypto_err("consensus session seed must be 32 bytes"));
+        }
+        let inner = match crypto_type {
+            CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => KeypairInner::Hashed(
+                HashedKeypair::from_seed_with_session_role(&bytes, crypto_type, Some(role))?,
+            ),
+            crypto if is_pq_crypto(crypto) => {
+                KeypairInner::Mldsa(MldsaKeypair::from_seed_with_mode_and_session_role(
+                    &bytes,
+                    crypto_type,
+                    off_curve,
+                    Some(role),
+                )?)
+            }
+            _ => return Err(crypto_err("unsupported consensus session profile")),
+        };
+        Ok(Self {
+            inner,
+            ss58_format,
+            mnemonic: None,
+            seed: None,
+        })
+    }
+
     /// Derive a keypair from a secret URI (e.g. "//Alice" or "<mnemonic>//hard/soft").
     pub fn from_uri(uri: &str, crypto_type: u8) -> Result<Self, CoreError> {
         if is_hashed_crypto(crypto_type) || is_pq_crypto(crypto_type) {

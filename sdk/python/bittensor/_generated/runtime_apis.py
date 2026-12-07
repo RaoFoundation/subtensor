@@ -107,6 +107,7 @@ class GenesisBuilder:
 
 class GrandpaApi:
     grandpa_authorities = Method('GrandpaApi', 'grandpa_authorities')
+    grandpa_authorities_v4 = Method('GrandpaApi', 'grandpa_authorities_v4')
     submit_report_equivocation_unsigned_extrinsic = Method('GrandpaApi', 'submit_report_equivocation_unsigned_extrinsic')
     generate_key_ownership_proof = Method('GrandpaApi', 'generate_key_ownership_proof')
     current_set_id = Method('GrandpaApi', 'current_set_id')
@@ -199,3 +200,6 @@ class TransactionPaymentCallApi:
     query_call_fee_details = Method('TransactionPaymentCallApi', 'query_call_fee_details')
     query_weight_to_fee = Method('TransactionPaymentCallApi', 'query_weight_to_fee')
     query_length_to_fee = Method('TransactionPaymentCallApi', 'query_length_to_fee')
+
+class UnifiedAuraApi:
+    unified_authorities = Method('UnifiedAuraApi', 'unified_authorities')

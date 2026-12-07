@@ -1,5 +1,5 @@
 use jsonrpsee::Methods;
-use node_subtensor_runtime::{AuraId as AuraAuthorityId, opaque::Block};
+use node_subtensor_runtime::opaque::Block;
 use sc_client_api::AuxStore;
 use sc_client_api::BlockOf;
 use sc_consensus::BlockImport;
@@ -16,6 +16,7 @@ use sp_blockchain::HeaderMetadata;
 use sp_consensus::Proposer;
 use sp_consensus::SyncOracle;
 use sp_consensus::{Environment, SelectChain};
+use sp_consensus_aura::sr25519::AuthorityId as LegacyAuraAuthorityId;
 use sp_consensus_babe::BabeApi;
 use sp_consensus_slots::SlotDuration;
 use sp_inherents::CreateInherentDataProviders;
@@ -115,7 +116,7 @@ pub trait ConsensusMechanism {
             + Send
             + Sync
             + 'static,
-        C::Api: AuraApi<Block, AuraAuthorityId> + BabeApi<Block>,
+        C::Api: AuraApi<Block, LegacyAuraAuthorityId> + BabeApi<Block>,
         SC: SelectChain<Block> + 'static,
         I: BlockImport<Block, Error = sp_consensus::Error> + Send + Sync + 'static,
         PF: Environment<Block, Error = Error> + Send + Sync + 'static,

@@ -200,10 +200,11 @@ impl<T: Config> Pallet<T> {
     }
 
     /// True if `account` has PQ protection (`MlDsa`/`DerivedPq`/`StatelessPqAuthorities`) or is
-    /// currently authenticated as a stateless fixed PQ signer in the active extrinsic.
+    /// currently authenticated as an off-curve stateless fixed PQ signer in the active extrinsic.
     pub fn is_known_pq_parent(account: &AccountId32) -> bool {
         Self::authority_meets(account, SecurityFloor::PqRequired)
-            || T::OnRegister::is_stateless_pq_signer(account)
+            || (T::OnRegister::is_stateless_pq_signer(account)
+                && subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()))
     }
 
     /// Worst-case cost of one unified identity query. Callers must also budget
@@ -214,7 +215,7 @@ impl<T: Config> Pallet<T> {
 
     pub(crate) fn check_new_kind(account: &AccountId32) -> DispatchResult {
         ensure!(
-            !Self::is_protected(account),
+            !Self::is_protected(account) && !StatelessPqAuthorities::<T>::contains_key(account),
             Error::<T>::AuthenticationKindConflict
         );
         let alias = Self::evm_alias(account);
@@ -278,7 +279,8 @@ impl<T: Config> Pallet<T> {
     fn dependency(account: &AccountId32) -> Result<Option<(u8, u32)>, DispatchError> {
         if MlDsaAccounts::<T>::contains_key(account)
             || StatelessPqAuthorities::<T>::contains_key(account)
-            || T::OnRegister::is_stateless_pq_signer(account)
+            || (T::OnRegister::is_stateless_pq_signer(account)
+                && subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()))
         {
             return Ok(Some((0, 1)));
         }
@@ -458,6 +460,10 @@ impl<T: Config> Pallet<T> {
                 && !DerivedAuthorities::<T>::contains_key(dep)
                 && !StatelessPqAuthorities::<T>::contains_key(dep)
             {
+                ensure!(
+                    subtensor_hashed::mldsa::rejects_legacy_public_keys(dep.as_ref()),
+                    Error::<T>::NotRegistered
+                );
                 T::OnRegister::on_record_stateless_pq_parent(dep)?;
                 StatelessPqAuthorities::<T>::insert(dep, ());
             }
@@ -540,6 +546,7 @@ impl<T: Config> Pallet<T> {
             .is_valid_fixed_binding()
         };
         ensure!(valid_binding, Error::<T>::WrongCommitment);
+        let mut auto_register_descriptor = None;
         if !subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()) {
             if let Some(record) = MlDsaAccounts::<T>::get(account) {
                 ensure!(
@@ -554,6 +561,12 @@ impl<T: Config> Pallet<T> {
                 );
             } else {
                 ensure!(mode.is_full(), Error::<T>::NotRegistered);
+                Self::check_new_kind(account)?;
+                auto_register_descriptor = Some(subtensor_hashed::mldsa::Descriptor {
+                    version: subtensor_hashed::mldsa::VERSION,
+                    algorithm: profile,
+                    initial_commitment: next_commitment,
+                });
             }
         }
         Ok(ValidatedMlDsaProof {
@@ -562,7 +575,7 @@ impl<T: Config> Pallet<T> {
             generation,
             commitment: next_commitment,
             next_commitment,
-            auto_register_descriptor: None,
+            auto_register_descriptor,
         })
     }
 
@@ -762,16 +775,55 @@ impl<T: Config> Pallet<T> {
         if validated.profile == subtensor_hashed::mldsa::FIXED_ALGORITHM
             || subtensor_hashed::falcon::is_fixed_profile(validated.profile)
         {
+            if let Some(descriptor) = validated.auto_register_descriptor {
+                // First `Full` Sudo use of an unregistered on-curve fixed-PQ account atomically
+                // binds its descriptor in `MlDsaAccounts` so classical signatures are permanently
+                // rejected for this address going forward.
+                ensure!(full_override, Error::<T>::NotRegistered);
+                if let Some(existing) = MlDsaAccounts::<T>::get(&validated.account) {
+                    ensure!(
+                        existing.descriptor == descriptor,
+                        Error::<T>::DescriptorMismatch
+                    );
+                    return Ok(());
+                }
+                return frame_support::storage::with_transaction(|| {
+                    let result = (|| -> DispatchResult {
+                        Self::check_new_kind(&validated.account)?;
+                        T::OnRegister::on_auto_register(&validated.account, true, None)?;
+                        frame_system::Pallet::<T>::inc_providers(&validated.account);
+                        EvmAliases::<T>::insert(
+                            Self::evm_alias(&validated.account),
+                            &validated.account,
+                        );
+                        MlDsaAccounts::<T>::insert(
+                            &validated.account,
+                            MlDsaAccountRecord {
+                                descriptor,
+                                generation: 0,
+                                commitment: descriptor.initial_commitment,
+                            },
+                        );
+                        Self::deposit_event(Event::RegisteredMlDsa {
+                            account: validated.account.clone(),
+                            sponsor: validated.account.clone(),
+                            deposit: Default::default(),
+                        });
+                        Ok(())
+                    })();
+                    match result {
+                        Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                        Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+                    }
+                });
+            }
             // Only a valid first signature can acquire this reference. Keep the
             // native nonce even after all funds are spent so old signatures
             // cannot become valid again on refund. Registered on-curve fixed PQ
             // accounts already hold a provider reference from `do_register_mldsa`.
             if !MlDsaAccounts::<T>::contains_key(&validated.account) {
                 ensure!(
-                    full_override
-                        || subtensor_hashed::mldsa::rejects_legacy_public_keys(
-                            validated.account.as_ref()
-                        ),
+                    subtensor_hashed::mldsa::rejects_legacy_public_keys(validated.account.as_ref()),
                     Error::<T>::NotRegistered
                 );
                 if frame_system::Pallet::<T>::account_nonce(&validated.account)

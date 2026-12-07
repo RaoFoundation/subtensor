@@ -33,7 +33,10 @@ from ...settings import BLOCKTIME, DOCS_URL, query_docs_url, resolve_endpoint
 from ...signing import WalletSigner
 from ...sp_core import keyfile_data_is_encrypted
 from ...timelock import format_duration
-from ...wallet_registration import registration_deposit_for_types
+from ...wallet_registration import (
+    payer_registration_deposit_type,
+    registration_deposit_for_types,
+)
 from .. import multisig_helpers as ms_helpers
 from .. import wallet_addresses
 from ..context import AppContext, address_cli_name, ctx_of, ss58_param_help
@@ -413,10 +416,11 @@ def _prepare_hashed_creation(
         registration_payer = values["registration_payer"]
     payer_wallet = wallets.open_wallet(name=registration_payer, path=app_ctx.wallet_path)
     target_wallet = app_ctx.wallet()
-    if not use_existing_coldkey and (
+    same_coldkey = (
         Path(payer_wallet.coldkey_file.path).resolve()
         == Path(target_wallet.coldkey_file.path).resolve()
-    ):
+    )
+    if not use_existing_coldkey and same_coldkey:
         app_ctx.output.error(
             "the registration payer must be a different existing wallet",
             help="the new coldkey has no funds and cannot pay its own registration deposit",
@@ -424,16 +428,27 @@ def _prepare_hashed_creation(
         raise typer.Exit(1)
     try:
         payer_signer = WalletSigner(payer_wallet, "coldkey", **_unlock_options(app_ctx))
+        payer_public = payer_wallet.coldkeypub
         payer_account = payer_signer.ss58_address
         if not payer_wallet.coldkey_file.exists_on_device():
             raise ValueError("registration payer has no local signing key")
     except (KeyfileError, ValueError, OSError) as error:
         _report_unlock_error(app_ctx, error)
 
+    payer_auto_register = False
+
     async def quote(client):
-        return await registration_deposit_for_types(
-            client, tuple(crypto_types[role] for role in roles)
+        nonlocal payer_auto_register
+        kinds = [crypto_types[role] for role in roles]
+        payer_kind = await payer_registration_deposit_type(
+            client,
+            payer_public,
+            self_registering_coldkey=same_coldkey and "coldkey" in roles,
         )
+        if payer_kind is not None:
+            payer_auto_register = True
+            kinds.append(payer_kind)
+        return await registration_deposit_for_types(client, tuple(kinds))
 
     deposit = app_ctx.run(quote)
     app_ctx.output.message(
@@ -447,6 +462,11 @@ def _prepare_hashed_creation(
         f"{deposit.decimal:f} TAO total from wallet {registration_payer!r} "
         f"({payer_account}), plus transaction fees. The deposit cannot be withdrawn."
     )
+    if payer_auto_register:
+        app_ctx.output.message(
+            "Includes the registration payer wallet's own one-time first-spend "
+            "registration deposit."
+        )
     if not creating:
         app_ctx.output.message(
             "Only missing registrations lock a new deposit; "
@@ -575,6 +595,12 @@ def create(
     for finalization; --yes does not bypass this deposit confirmation.
     """
     app_ctx: AppContext = ctx_of(ctx)
+    if app_ctx.dry_run:
+        app_ctx.output.error(
+            "--dry-run is not supported for wallet key creation",
+            help="no keys were created or replaced and no transaction was submitted",
+        )
+        raise typer.Exit(1)
     confirm_wallet(
         app_ctx,
         help_text="Wallet name to create.",
@@ -682,6 +708,12 @@ def new_coldkey(
     Shield and wait for finalization. No cancels without changing key files.
     """
     app_ctx: AppContext = ctx_of(ctx)
+    if app_ctx.dry_run:
+        app_ctx.output.error(
+            "--dry-run is not supported for wallet key creation",
+            help="no keys were created or replaced and no transaction was submitted",
+        )
+        raise typer.Exit(1)
     confirm_wallet(app_ctx, help_text="Wallet to create the coldkey in.", must_exist=False)
     crypto = _resolve_crypto_type(app_ctx, crypto_type, account_type, creating=True)
     upfront_roles = _upfront_registration_roles({"coldkey": crypto}, off_curve=off_curve)
@@ -754,6 +786,12 @@ def new_hotkey(
     changing key files.
     """
     app_ctx: AppContext = ctx_of(ctx)
+    if app_ctx.dry_run:
+        app_ctx.output.error(
+            "--dry-run is not supported for wallet key creation",
+            help="no keys were created or replaced and no transaction was submitted",
+        )
+        raise typer.Exit(1)
     confirm_wallet(
         app_ctx,
         help_text="Wallet to create the hotkey in.",

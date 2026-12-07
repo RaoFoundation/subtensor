@@ -1062,6 +1062,11 @@ class AdminUtils:
         return Call('AdminUtils', 'schedule_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
 
     @staticmethod
+    def schedule_unified_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:
+        'Schedules a GRANDPA authority set change using unified 11-key-type `GrandpaAuthorityId` entries. Root-only; requires `in_blocks == 0`. Preserves legacy `schedule_grandpa_change` (call index 59) encoding unchanged.'
+        return Call('AdminUtils', 'schedule_unified_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
+
+    @staticmethod
     def sudo_set_activity_cutoff(netuid: 'NetUid', activity_cutoff: 'u16') -> Call:
         'The extrinsic sets the activity cutoff for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the activity cutoff.'
         return Call('AdminUtils', 'sudo_set_activity_cutoff', {'netuid': netuid, 'activity_cutoff': activity_cutoff})
@@ -1628,8 +1633,13 @@ class AdminUtils:
 
     @staticmethod
     def swap_authorities(new_authorities: 'BoundedVec') -> Call:
-        'The extrinsic sets the new authorities for Aura consensus. It is only callable by the root account. The extrinsic will call the Aura pallet to change the authorities.'
+        'The extrinsic sets the new authorities for Aura consensus using the legacy 32-byte Sr25519 encoding (preserving pre-upgrade governance preimages and multisig hashes). For unified 11-key-type authorities, use `swap_unified_authorities`.'
         return Call('AdminUtils', 'swap_authorities', {'new_authorities': new_authorities})
+
+    @staticmethod
+    def swap_unified_authorities(new_authorities: 'BoundedVec') -> Call:
+        'Sets the new Aura authority set using unified 11-key-type `AuthorityId` entries. Root-only. Preserves legacy `swap_authorities` (call index 0) encoding unchanged.'
+        return Call('AdminUtils', 'swap_unified_authorities', {'new_authorities': new_authorities})
 
 
 class SafeMode:

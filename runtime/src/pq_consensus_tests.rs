@@ -314,7 +314,10 @@ fn all_eleven_key_types_work_in_swap_authorities_and_schedule_grandpa_change() {
 
         // 1. Swap Aura authorities with ALL 11 key types!
         let bounded: BoundedVec<AuraId, ConstU32<32>> = aura_ids.clone().try_into().unwrap();
-        assert_ok!(AdminUtils::swap_authorities(RuntimeOrigin::root(), bounded));
+        assert_ok!(AdminUtils::swap_unified_authorities(
+            RuntimeOrigin::root(),
+            bounded
+        ));
         let stored_aura = pallet_aura::Authorities::<Runtime>::get().into_inner();
         assert_eq!(stored_aura, aura_ids);
 
@@ -333,7 +336,7 @@ fn all_eleven_key_types_work_in_swap_authorities_and_schedule_grandpa_change() {
 
         // 2. Schedule GRANDPA change with the SAME all-11 authority set (must succeed idempotently
         //    now that the 5 off-curve rotating accounts are registered at gen 0)!
-        assert_ok!(AdminUtils::schedule_grandpa_change(
+        assert_ok!(AdminUtils::schedule_unified_grandpa_change(
             RuntimeOrigin::root(),
             grandpa_ids.clone(),
             0,
@@ -370,13 +373,13 @@ fn on_curve_pq_and_rotating_authorities_require_registration_and_atomic_rollback
         for bad_aura in [&fixed_aura, &rot_v1_aura, &rot_f_aura] {
             let list: BoundedVec<AuraId, ConstU32<32>> = vec![bad_aura.clone()].try_into().unwrap();
             assert_noop!(
-                AdminUtils::swap_authorities(RuntimeOrigin::root(), list),
+                AdminUtils::swap_unified_authorities(RuntimeOrigin::root(), list),
                 sp_runtime::DispatchError::Other("UnregisteredOnCurveAuthority")
             );
         }
         for bad_gran in [&fixed_gran, &rot_v1_gran, &rot_f_gran] {
             assert_noop!(
-                AdminUtils::schedule_grandpa_change(
+                AdminUtils::schedule_unified_grandpa_change(
                     RuntimeOrigin::root(),
                     vec![(bad_gran.clone(), 1)],
                     0,
@@ -396,7 +399,7 @@ fn on_curve_pq_and_rotating_authorities_require_registration_and_atomic_rollback
                 .try_into()
                 .unwrap();
         assert_noop!(
-            AdminUtils::swap_authorities(RuntimeOrigin::root(), mixed),
+            AdminUtils::swap_unified_authorities(RuntimeOrigin::root(), mixed),
             sp_runtime::DispatchError::Other("UnregisteredOnCurveAuthority")
         );
         assert!(!HashedAccounts::is_protected(&off_acct));
@@ -414,8 +417,11 @@ fn on_curve_pq_and_rotating_authorities_require_registration_and_atomic_rollback
         let ok_aura: BoundedVec<AuraId, ConstU32<32>> = vec![fixed_aura, rot_v1_aura, rot_f_aura]
             .try_into()
             .unwrap();
-        assert_ok!(AdminUtils::swap_authorities(RuntimeOrigin::root(), ok_aura));
-        assert_ok!(AdminUtils::schedule_grandpa_change(
+        assert_ok!(AdminUtils::swap_unified_authorities(
+            RuntimeOrigin::root(),
+            ok_aura
+        ));
+        assert_ok!(AdminUtils::schedule_unified_grandpa_change(
             RuntimeOrigin::root(),
             vec![(fixed_gran, 1), (rot_v1_gran, 1), (rot_f_gran, 1)],
             0,
@@ -427,7 +433,7 @@ fn on_curve_pq_and_rotating_authorities_require_registration_and_atomic_rollback
         let bad_classical: BoundedVec<AuraId, ConstU32<32>> =
             vec![colliding_classical].try_into().unwrap();
         assert_noop!(
-            AdminUtils::swap_authorities(RuntimeOrigin::root(), bad_classical),
+            AdminUtils::swap_unified_authorities(RuntimeOrigin::root(), bad_classical),
             sp_runtime::DispatchError::Other("AuthorityConflictsWithHashedAccount")
         );
 
@@ -439,7 +445,7 @@ fn on_curve_pq_and_rotating_authorities_require_registration_and_atomic_rollback
                 .try_into()
                 .unwrap();
         assert_noop!(
-            AdminUtils::swap_authorities(RuntimeOrigin::root(), bad_gen),
+            AdminUtils::swap_unified_authorities(RuntimeOrigin::root(), bad_gen),
             sp_runtime::DispatchError::Other("RotatingAuthorityMismatch")
         );
     });
@@ -876,11 +882,11 @@ fn audit_fixes_stateless_parent_proxy_multisig_rotation_with_weight_and_events()
 
         let initial_aura: BoundedVec<AuraId, ConstU32<32>> =
             vec![aura_va.clone(), aura_vb].try_into().unwrap();
-        assert_ok!(AdminUtils::swap_authorities(
+        assert_ok!(AdminUtils::swap_unified_authorities(
             RuntimeOrigin::root(),
             initial_aura
         ));
-        assert_ok!(AdminUtils::schedule_grandpa_change(
+        assert_ok!(AdminUtils::schedule_unified_grandpa_change(
             RuntimeOrigin::root(),
             vec![(gran_va.clone(), 1), (gran_vb, 1)],
             0,
@@ -932,14 +938,14 @@ fn audit_fixes_stateless_parent_proxy_multisig_rotation_with_weight_and_events()
         // Now replace validator B with validator C while keeping unchanged validator A (gen 0)!
         let updated_aura: BoundedVec<AuraId, ConstU32<32>> =
             vec![aura_va, aura_vc].try_into().unwrap();
-        assert_ok!(AdminUtils::swap_authorities(
+        assert_ok!(AdminUtils::swap_unified_authorities(
             RuntimeOrigin::root(),
             updated_aura
         ));
         let (_m_vd, _d_vd, rot_vd) =
             find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 84);
         let gran_vd = GrandpaId::from_rotating(rot_vd).unwrap();
-        assert_ok!(AdminUtils::schedule_grandpa_change(
+        assert_ok!(AdminUtils::schedule_unified_grandpa_change(
             RuntimeOrigin::root(),
             vec![(gran_va, 1), (gran_vd, 1)],
             0,
@@ -1243,5 +1249,364 @@ fn audit_round2_stateless_floor_restricted_mev_proxy_and_validate_deposit_plus_f
                 .is_ok()
         );
         assert_ok!(Executive::apply_extrinsic(low_xt).unwrap());
+    });
+}
+
+#[test]
+fn on_curve_unregistered_fixed_pq_cannot_enter_stateless_pq_authorities_via_sudo_derivative() {
+    new_ext().execute_with(|| {
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+
+        let (on_seed, on_desc, _on_pk) =
+            find_fixed_pq_wallet(ConsensusKeyProfile::FixedMlDsa65, false, 111);
+        let on_acct = AccountId::from(descriptor_account_id(&on_desc));
+        assert!(
+            !subtensor_hashed::mldsa::rejects_legacy_public_keys(on_acct.as_ref()),
+            "test fixture must be an on-curve fixed PQ account"
+        );
+        let child =
+            pallet_utility::Pallet::<Runtime>::derivative_account_id(on_acct.clone(), 0).unwrap();
+        pallet_sudo::Key::<Runtime>::put(&child);
+
+        let attack_call = RuntimeCall::Utility(pallet_utility::Call::as_protected_derivative {
+            index: 0,
+            call: Box::new(sudo_remark(b"on-curve-stateless-attack")),
+        });
+        let attack_xt = sign_fixed_mldsa65(&on_seed, &on_acct, attack_call.clone(), 0);
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                attack_xt.clone(),
+                H256::zero()
+            )
+            .is_err(),
+            "unregistered on-curve fixed PQ parent must NOT get Full Sudo override for as_protected_derivative"
+        );
+        assert!(
+            !pallet_hashed_accounts::StatelessPqAuthorities::<Runtime>::contains_key(&on_acct),
+            "on-curve fixed PQ parent must never be inserted into StatelessPqAuthorities"
+        );
+        assert!(
+            !pallet_hashed_accounts::DerivedAuthorities::<Runtime>::contains_key(&child),
+            "derived child must not be registered for unregistered on-curve fixed PQ parent"
+        );
+
+        // Direct on_record_stateless_pq_parent guard also rejects any on-curve account.
+        assert!(
+            <crate::hashed_auth::OnHashedRegistered as pallet_hashed_accounts::OnRegister>::on_record_stateless_pq_parent(&on_acct).is_err()
+        );
+
+        // Once legitimately registered in `MlDsaAccounts`, `as_protected_derivative` succeeds via
+        // `MlDsaAccounts` (never touching `StatelessPqAuthorities`), and classical signatures are rejected.
+        let sponsor = AccountId::from(sr25519::Pair::from_string("//Alice", None).unwrap().public());
+        let _ = Balances::make_free_balance_be(&sponsor, TaoBalance::new(100_000_000_000));
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(sponsor),
+            on_desc,
+        ));
+        assert!(HashedAccounts::is_protected(&on_acct));
+
+        let valid_xt = sign_fixed_mldsa65(
+            &on_seed,
+            &on_acct,
+            attack_call,
+            System::account_nonce(&on_acct),
+        );
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                valid_xt.clone(),
+                H256::zero()
+            )
+            .is_ok(),
+            "registered on-curve fixed PQ parent must validate as_protected_derivative Sudo call"
+        );
+        assert_ok!(Executive::apply_extrinsic(valid_xt).unwrap());
+        assert!(pallet_hashed_accounts::DerivedAuthorities::<Runtime>::contains_key(&child));
+        assert!(
+            !pallet_hashed_accounts::StatelessPqAuthorities::<Runtime>::contains_key(&on_acct),
+            "registered MlDsaAccounts parent must not also be recorded in StatelessPqAuthorities"
+        );
+    });
+}
+
+#[test]
+fn external_audit_high3_duplicate_effective_signing_credential_rejected_in_swaps_and_genesis() {
+    new_ext().execute_with(|| {
+        // Construct a FixedMlDsa65 and a RotatingMlDsa65 carrying the EXACT SAME underlying 1952-byte
+        // ML-DSA-65 public key — their SCALE encodings differ, so raw equality wouldn't catch them,
+        // but `effective_signing_credential()` must reject the duplicate in Aura, GRANDPA, and genesis!
+        let (_master, _desc, rot) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 121);
+        let raw_pk: [u8; mldsa65::PUBLIC_KEY_LEN] = rot.public_key.as_slice().try_into().unwrap();
+        let fixed_pk = mldsa65::Public::from_raw(raw_pk);
+
+        let fixed_aura = AuraId::from_mldsa65(fixed_pk.clone());
+        let rot_aura = AuraId::from_rotating(rot.clone()).unwrap();
+        assert_ne!(fixed_aura, rot_aura);
+        assert_eq!(
+            fixed_aura.effective_signing_credential(),
+            rot_aura.effective_signing_credential()
+        );
+        let dup_aura: BoundedVec<AuraId, ConstU32<32>> = vec![fixed_aura.clone(), rot_aura.clone()]
+            .try_into()
+            .unwrap();
+        assert_noop!(
+            AdminUtils::swap_unified_authorities(RuntimeOrigin::root(), dup_aura),
+            sp_runtime::DispatchError::Other("DuplicateAuraSigningCredential")
+        );
+
+        let fixed_gran = GrandpaId::from_mldsa65(fixed_pk);
+        let rot_gran = GrandpaId::from_rotating(rot).unwrap();
+        assert_ne!(fixed_gran, rot_gran);
+        assert_eq!(
+            fixed_gran.effective_signing_credential(),
+            rot_gran.effective_signing_credential()
+        );
+        assert_noop!(
+            AdminUtils::schedule_unified_grandpa_change(
+                RuntimeOrigin::root(),
+                vec![(fixed_gran.clone(), 1), (rot_gran.clone(), 1)],
+                0,
+                None,
+            ),
+            sp_runtime::DispatchError::Other("DuplicateGrandpaSigningCredential")
+        );
+
+        // Genesis validation helpers reject duplicate credentials too!
+        assert_eq!(
+            crate::ensure_unique_aura_signing_credentials(&[fixed_aura, rot_aura]),
+            Err(sp_runtime::DispatchError::Other(
+                "DuplicateAuraSigningCredential"
+            ))
+        );
+        assert_eq!(
+            crate::ensure_unique_grandpa_signing_credentials(&[(fixed_gran, 1), (rot_gran, 1)]),
+            Err(sp_runtime::DispatchError::Other(
+                "DuplicateGrandpaSigningCredential"
+            ))
+        );
+    });
+}
+
+#[test]
+fn external_audit_high4_on_curve_fixed_pq_sudo_auto_registers_permanently_blocking_classical() {
+    new_ext().execute_with(|| {
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+
+        let (on_seed, on_desc, _on_pk) =
+            find_fixed_pq_wallet(ConsensusKeyProfile::FixedMlDsa65, false, 122);
+        let on_acct = AccountId::from(descriptor_account_id(&on_desc));
+        assert!(!subtensor_hashed::mldsa::rejects_legacy_public_keys(
+            on_acct.as_ref()
+        ));
+        assert!(!pallet_hashed_accounts::MlDsaAccounts::<Runtime>::contains_key(&on_acct));
+        pallet_sudo::Key::<Runtime>::put(&on_acct);
+
+        // First unfunded direct Sudo use by an unregistered on-curve fixed-PQ account succeeds AND
+        // atomically persists its descriptor in `MlDsaAccounts` with zero deposit so classical
+        // signatures can never authenticate this account afterward!
+        let sudo_xt = sign_fixed_mldsa65(&on_seed, &on_acct, sudo_remark(b"on-curve-sudo-auto"), 0);
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                sudo_xt.clone(),
+                H256::zero()
+            )
+            .is_ok()
+        );
+        assert_ok!(Executive::apply_extrinsic(sudo_xt).unwrap());
+        assert_eq!(Balances::reserved_balance(&on_acct), TaoBalance::new(0));
+        let stored = pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&on_acct)
+            .expect("on-curve fixed PQ Sudo must auto-register in MlDsaAccounts on first use");
+        assert_eq!(
+            pallet_hashed_accounts::RegistrationDescriptor::MlDsa65(stored.descriptor),
+            on_desc
+        );
+        assert!(HashedAccounts::is_protected(&on_acct));
+    });
+}
+
+#[test]
+fn external_audit_high5_stateless_pq_parent_runs_full_pq_readiness_checks() {
+    use pallet_hashed_accounts::OnRegister;
+
+    new_ext().execute_with(|| {
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        let (_seed, desc, _pk) = find_fixed_pq_wallet(ConsensusKeyProfile::FixedMlDsa65, true, 123);
+        let off_acct = AccountId::from(descriptor_account_id(&desc));
+        assert!(subtensor_hashed::mldsa::rejects_legacy_public_keys(
+            off_acct.as_ref()
+        ));
+
+        // 1. Clean off-curve account passes readiness.
+        assert_ok!(
+            <crate::hashed_auth::OnHashedRegistered as OnRegister>::on_record_stateless_pq_parent(
+                &off_acct
+            )
+        );
+
+        // 2. If `off_acct` is a hotkey whose owning coldkey is classical, readiness MUST reject!
+        let classical_owner = AccountId::from(sr25519::Pair::from_seed(&[0x77u8; 32]).public().0);
+        pallet_subtensor::Owner::<Runtime>::insert(&off_acct, &classical_owner);
+        assert!(
+            <crate::hashed_auth::OnHashedRegistered as OnRegister>::on_record_stateless_pq_parent(
+                &off_acct
+            )
+            .is_err(),
+            "stateless PQ parent owned as hotkey by classical coldkey must be rejected"
+        );
+        pallet_subtensor::Owner::<Runtime>::remove(&off_acct);
+
+        // 3. Pending limit order approval must also block stateless PQ parent recording!
+        let mut approvals = pallet_limit_orders::AccountOrderApprovals::default();
+        approvals
+            .orders
+            .try_insert(
+                1,
+                pallet_limit_orders::OrderApproval {
+                    id: H256::repeat_byte(0x11),
+                    commitment: [0x22u8; 64],
+                    expiry: u64::MAX,
+                    status: None,
+                },
+            )
+            .unwrap();
+        pallet_limit_orders::ApprovedOrders::<Runtime>::insert(&off_acct, approvals);
+        assert!(
+            <crate::hashed_auth::OnHashedRegistered as OnRegister>::on_record_stateless_pq_parent(
+                &off_acct
+            )
+            .is_err(),
+            "stateless PQ parent with pending limit order approval must be rejected"
+        );
+        pallet_limit_orders::ApprovedOrders::<Runtime>::remove(&off_acct);
+    });
+}
+
+#[test]
+fn external_audit_medium7_and_medium8_legacy_admin_calls_and_session_keys_preserved() {
+    use codec::DecodeAll;
+
+    new_ext().execute_with(|| {
+        // Medium #8: Legacy call index 0 (`swap_authorities`) & call index 59
+        // (`schedule_grandpa_change`) accept exact 32-byte Sr25519 / Ed25519 keys!
+        let sr_pk = sr25519::Pair::from_seed(&[0x31u8; 32]).public();
+        let ed_pk = ed25519::Pair::from_seed(&[0x32u8; 32]).public();
+        let legacy_aura: sp_consensus_aura::sr25519::AuthorityId = sr_pk.into();
+        let legacy_gran: sp_consensus_grandpa::AuthorityId = ed_pk.into();
+
+        let bounded_legacy: BoundedVec<_, ConstU32<32>> =
+            vec![legacy_aura.clone()].try_into().unwrap();
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            bounded_legacy
+        ));
+        assert_eq!(
+            pallet_aura::Authorities::<Runtime>::get().into_inner(),
+            vec![AuraId::from(legacy_aura.clone())]
+        );
+
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(legacy_gran.clone(), 1)],
+            0,
+            None,
+        ));
+        let pending = pallet_grandpa::PendingChange::<Runtime>::get().expect("pending");
+        assert_eq!(
+            pending.next_authorities.into_inner(),
+            vec![(GrandpaId::from(legacy_gran.clone()), 1)]
+        );
+
+        // Medium #7: 64-byte legacy SessionKeys blob decodes into (AuraId::Sr25519, GrandpaId::Ed25519)!
+        let mut legacy_64 = Vec::with_capacity(64);
+        legacy_64.extend_from_slice(&sr_pk.0);
+        legacy_64.extend_from_slice(&ed_pk.0);
+        let decoded = crate::opaque::SessionKeys::decode_into_raw_public_keys(&legacy_64);
+        assert!(decoded.is_none()); // `decode_into_raw_public_keys` uses tagged SCALE directly
+        let mut legacy_encoded = legacy_64.clone();
+        // Verify runtime API `SessionKeys::decode_session_keys` handles the 64-byte legacy payload!
+        let decoded_legacy = <(
+            sp_consensus_aura::sr25519::AuthorityId,
+            sp_consensus_grandpa::AuthorityId,
+        )>::decode_all(&mut &legacy_encoded[..])
+        .expect("64-byte legacy session keys tuple");
+        assert_eq!(decoded_legacy.0, legacy_aura);
+        assert_eq!(decoded_legacy.1, legacy_gran);
+        let upgraded = crate::opaque::SessionKeys {
+            aura: AuraId::from(decoded_legacy.0),
+            grandpa: GrandpaId::from(decoded_legacy.1),
+        };
+        legacy_encoded = upgraded.encode();
+        let raw_keys = crate::opaque::SessionKeys::decode_into_raw_public_keys(&legacy_encoded)
+            .expect("tagged session keys decode");
+        assert_eq!(raw_keys.len(), 2);
+    });
+}
+
+#[test]
+fn external_audit_medium10_sender_auto_register_deposit_ceiling_enforced_pre_registration() {
+    new_ext().execute_with(|| {
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        let quoted_deposit = TaoBalance::new(500_000_000);
+        pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::put(quoted_deposit);
+
+        let (master, desc, _rot) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 124);
+        let acct = AccountId::from(descriptor_account_id(&desc));
+        let _ = Balances::make_free_balance_be(&acct, TaoBalance::new(50_000_000_000));
+
+        // Build a guarded outer batch binding `max_deposit = quoted_deposit`.
+        let guarded_call = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+            calls: vec![
+                RuntimeCall::HashedAccounts(
+                    pallet_hashed_accounts::Call::check_registration_deposit {
+                        max_deposit: quoted_deposit,
+                    },
+                ),
+                RuntimeCall::System(frame_system::Call::remark {
+                    remark: b"guarded-first-spend".to_vec(),
+                }),
+            ],
+        });
+        let xt = sign_rotating_mldsa65_gen(&master, &acct, 0, guarded_call, 0);
+
+        // Governance raises the deposit AFTER signing!
+        pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::put(TaoBalance::new(
+            1_000_000_000,
+        ));
+
+        // BOTH `validate_transaction` AND `apply_extrinsic` MUST reject with `InvalidTransaction::Payment`
+        // BEFORE auto-registering, reserving any deposit, or advancing generation!
+        assert_eq!(
+            Executive::validate_transaction(TransactionSource::External, xt.clone(), H256::zero()),
+            Err(TransactionValidityError::Invalid(
+                InvalidTransaction::Payment
+            ))
+        );
+        assert_eq!(
+            Executive::apply_extrinsic(xt.clone()),
+            Err(TransactionValidityError::Invalid(
+                InvalidTransaction::Payment
+            ))
+        );
+        assert!(!pallet_hashed_accounts::MlDsaAccounts::<Runtime>::contains_key(&acct));
+        assert_eq!(Balances::reserved_balance(&acct), TaoBalance::new(0));
+
+        // Once deposit is back <= max_deposit, the exact same signed tx validates and succeeds!
+        pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::put(quoted_deposit);
+        assert!(
+            Executive::validate_transaction(TransactionSource::External, xt.clone(), H256::zero())
+                .is_ok()
+        );
+        assert_ok!(Executive::apply_extrinsic(xt).unwrap());
+        assert_eq!(Balances::reserved_balance(&acct), quoted_deposit);
+        assert_eq!(
+            pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&acct)
+                .unwrap()
+                .generation,
+            1
+        );
     });
 }

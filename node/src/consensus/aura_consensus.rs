@@ -6,7 +6,7 @@ use crate::{
     service::{BIQ, FullSelectChain, GrandpaBlockImport},
 };
 use jsonrpsee::tokio;
-use node_subtensor_runtime::{AuraId as AuraAuthorityId, opaque::Block};
+use node_subtensor_runtime::opaque::Block;
 use sc_client_api::{AuxStore, BlockOf, UsageProvider};
 use sc_consensus::{BlockImport, BoxBlockImport};
 use sc_consensus_grandpa::BlockNumberOps;
@@ -55,7 +55,7 @@ impl ConsensusMechanism for AuraConsensus {
             + Send
             + Sync
             + 'static,
-        C::Api: AuraApi<Block, AuraAuthorityId>,
+        C::Api: AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId>,
         SC: SelectChain<Block> + 'static,
         I: BlockImport<Block, Error = sp_consensus::Error> + Send + Sync + 'static,
         PF: Environment<Block, Error = Error> + Send + Sync + 'static,
@@ -103,7 +103,7 @@ impl ConsensusMechanism for AuraConsensus {
         Ok(Box::new(fc_aura::AuraConsensusDataProvider::<
             Block,
             FullClient,
-            AuraAuthorityId,
+            sp_consensus_aura::sr25519::AuthorityId,
         >::new(client)))
     }
 
@@ -292,12 +292,14 @@ where
         .authorities(at_hash)?
         .into_iter()
         .map(|a| {
-            (
-                BabeAuthorityId::from(sp_core::sr25519::Public::from_raw(a.to_id32())),
-                1,
-            )
+            let sr = a.as_sr25519().ok_or_else(|| {
+                sp_blockchain::Error::Application(Box::from(
+                    "BABE handoff requires Sr25519 Aura authorities; non-Sr25519 authority present",
+                ))
+            })?;
+            Ok((BabeAuthorityId::from(sr), 1))
         })
-        .collect();
+        .collect::<sp_blockchain::Result<Vec<_>>>()?;
 
     let slot_duration = runtime_api.slot_duration(at_hash)?.as_millis();
     let epoch_config = node_subtensor_runtime::BABE_GENESIS_EPOCH_CONFIG;

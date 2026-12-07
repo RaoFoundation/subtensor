@@ -659,3 +659,56 @@ def test_on_curve_fixed_pq_creation_prompts_and_registers_upfront(
     ) < creation.events.index(("register",))
     assert creation.registrations
     assert creation.details[-1]["coldkey_registration"] == "registered"
+
+
+def test_cli_wallet_create_on_curve_quotes_unregistered_off_curve_rotating_payer(creation):
+    """btcli wallet create --on-curve quotes an unregistered off-curve rotating payer deposit."""
+    from bittensor.sp_core import CRYPTO_MLDSA65
+    from tests.harness.receiving import off_curve_seed
+
+    creation.chain.seed_constant("HashedAccounts", "OffCurveAutoRegister", True)
+    off_payer = Wallet(name="off_payer", path=str(creation.path))
+    off_payer.regenerate_coldkey(
+        seed=off_curve_seed(91, CRYPTO_MLDSA65),
+        crypto_type=CRYPTO_MLDSA65,
+        use_password=False,
+        overwrite=True,
+        suppress=True,
+    )
+    res = invoke(
+        "create",
+        "--crypto-type",
+        "mldsa65",
+        "--type",
+        "hashed",
+        "--on-curve",
+        payer="off_payer",
+    )
+    assert res.exit_code == 0, res.output
+    assert "one-time first-spend registration deposit" in " ".join(res.output.split())
+    assert ("quote", (CRYPTO_MLDSA65, CRYPTO_MLDSA65, CRYPTO_MLDSA65)) in creation.events
+    assert creation.registrations
+
+
+@pytest.mark.parametrize("subcommand", ["create", "new-coldkey", "new-hotkey"])
+def test_cli_wallet_creation_dry_run_overwrite_preserves_existing_keys(creation, subcommand):
+    """High #6: --dry-run --overwrite exits without touching existing coldkey/hotkey files."""
+    existing = Wallet(name="created", path=str(creation.path))
+    existing.create_new_coldkey(use_password=False, overwrite=True, suppress=True)
+    existing.create_new_hotkey(use_password=False, overwrite=True, suppress=True)
+    orig_cold = existing.coldkeypub.ss58_address
+    orig_hot = existing.hotkey.ss58_address
+
+    res = invoke(
+        subcommand,
+        "--overwrite",
+        "--crypto-type",
+        "mldsa65",
+        global_options=("--dry-run",),
+        payer=None,
+    )
+    assert res.exit_code != 0, res.output
+    assert "--dry-run is not supported" in res.output
+    reloaded = Wallet(name="created", path=str(creation.path))
+    assert reloaded.coldkeypub.ss58_address == orig_cold
+    assert reloaded.hotkey.ss58_address == orig_hot

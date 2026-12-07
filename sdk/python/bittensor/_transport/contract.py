@@ -26,6 +26,18 @@ class HashedSigningSnapshot:
     nonce: int
     auto_register_deposit_rao: int = 0
 
+    def same_authority(self, other: HashedSigningSnapshot) -> bool:
+        """Compare pinned finalized authority state ignoring per-call auto-register quotes."""
+        return (
+            self.block_hash == other.block_hash
+            and self.address == other.address
+            and self.crypto_type == other.crypto_type
+            and self.descriptor == other.descriptor
+            and self.generation == other.generation
+            and self.commitment == other.commitment
+            and self.nonce == other.nonce
+        )
+
 
 @dataclass(frozen=True)
 class CallBytes:

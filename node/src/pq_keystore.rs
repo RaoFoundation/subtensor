@@ -48,6 +48,8 @@ const SCRYPT_P: u32 = 1;
 /// Authority metadata passed to [`AuthoritySafetyChecker`] before any key insertion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthoritySafetyTarget {
+    /// Keystore role (`AURA`, `GRANDPA`, etc.) of the key being inserted.
+    pub key_type: KeyTypeId,
     /// Permanent 32-byte `AccountId32` corresponding to the inserted key.
     pub account_id: [u8; 32],
     /// Known profile (`None` only for unprefixed raw 32-byte classical keys where Sr25519 vs
@@ -149,13 +151,6 @@ impl PqKeystore {
             && dir.exists()
         {
             load_pq_dir(dir, password.as_ref(), &mut loaded)?;
-        }
-        // Backward compatibility: also load legacy `<keystore>/mldsa/` files if present,
-        // failing closed if password protection is configured.
-        if let Some(legacy_dir) = keystore_path.map(|p| p.join("mldsa"))
-            && legacy_dir.exists()
-        {
-            load_legacy_mldsa_dir(&legacy_dir, password.as_ref(), &mut loaded)?;
         }
 
         Ok(Arc::new(Self {
@@ -294,6 +289,7 @@ impl PqKeystore {
             suri_body,
         )?;
         self.enforce_safety(&AuthoritySafetyTarget {
+            key_type,
             account_id,
             profile: Some(profile),
             is_classical: false,
@@ -312,7 +308,17 @@ impl PqKeystore {
         suri_body: &str,
         raw_pk: &[u8],
     ) -> Result<(), ()> {
+        let password = self.password.as_ref().map(|p| p.expose_secret().as_str());
+        if !verify_classical_suri_matches_pk(profile, suri_body, password, raw_pk) {
+            log::warn!(
+                target: LOG_TARGET,
+                "Rejecting classical keystore insert for 0x{}: secret URI does not derive the supplied public key",
+                hex::encode(account_id),
+            );
+            return Err(());
+        }
         self.enforce_safety(&AuthoritySafetyTarget {
+            key_type,
             account_id,
             profile,
             is_classical: true,
@@ -320,6 +326,36 @@ impl PqKeystore {
             commitment: None,
         })?;
         self.inner.insert(key_type, suri_body, raw_pk)
+    }
+}
+
+fn verify_classical_suri_matches_pk(
+    profile: Option<ConsensusKeyProfile>,
+    suri_body: &str,
+    password: Option<&str>,
+    raw_pk: &[u8],
+) -> bool {
+    use sp_core::Pair as _;
+    match profile {
+        Some(ConsensusKeyProfile::ClassicalSr25519) => {
+            sr25519::Pair::from_string(suri_body, password)
+                .is_ok_and(|pair| pair.public().0.as_slice() == raw_pk)
+        }
+        Some(ConsensusKeyProfile::ClassicalEd25519) => {
+            ed25519::Pair::from_string(suri_body, password)
+                .is_ok_and(|pair| pair.public().0.as_slice() == raw_pk)
+        }
+        Some(ConsensusKeyProfile::ClassicalEcdsa) => ecdsa::Pair::from_string(suri_body, password)
+            .is_ok_and(|pair| pair.public().0.as_slice() == raw_pk),
+        None if raw_pk.len() == 33 => ecdsa::Pair::from_string(suri_body, password)
+            .is_ok_and(|pair| pair.public().0.as_slice() == raw_pk),
+        None if raw_pk.len() == 32 => {
+            sr25519::Pair::from_string(suri_body, password)
+                .is_ok_and(|pair| pair.public().0.as_slice() == raw_pk)
+                || ed25519::Pair::from_string(suri_body, password)
+                    .is_ok_and(|pair| pair.public().0.as_slice() == raw_pk)
+        }
+        _ => false,
     }
 }
 
@@ -541,48 +577,6 @@ fn load_pq_dir(
     Ok(())
 }
 
-fn load_legacy_mldsa_dir(
-    dir: &Path,
-    password: Option<&SecretString>,
-    out: &mut HashMap<(KeyTypeId, [u8; 32]), StoredPqKey>,
-) -> Result<(), String> {
-    let entries = fs::read_dir(dir)
-        .map_err(|e| format!("failed to read legacy mldsa dir {}: {e}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("failed to read legacy mldsa entry: {e}"))?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let Some((key_type, _legacy_fp)) = parse_pq_filename(name) else {
-            continue;
-        };
-        if password.is_some() {
-            return Err(format!(
-                "plaintext legacy PQ key file {} is not permitted when a keystore password is configured",
-                path.display()
-            ));
-        }
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read legacy mldsa key {}: {e}", path.display()))?;
-        let suri: String = serde_json::from_str(raw.trim())
-            .map_err(|e| format!("invalid JSON in legacy mldsa key {}: {e}", path.display()))?;
-        let pair = mldsa65::Pair::from_suri(&suri)
-            .map_err(|e| format!("invalid legacy mldsa seed in {}: {e}", path.display()))?;
-        let pk = pair.public().as_slice().to_vec();
-        let fp = key_fingerprint(ConsensusKeyProfile::FixedMlDsa65, &pk);
-        out.entry((key_type, fp)).or_insert(StoredPqKey {
-            profile: ConsensusKeyProfile::FixedMlDsa65,
-            seed: *pair.seed(),
-            public_key: pk,
-        });
-    }
-    Ok(())
-}
-
 fn persist_pq_seed(
     dir: &Path,
     key_type: KeyTypeId,
@@ -600,8 +594,8 @@ fn persist_pq_seed(
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
 
-    let final_path = dir.join(pq_filename(key_type, fingerprint));
-    let tmp_path = dir.join(format!(".{}.tmp", pq_filename(key_type, fingerprint)));
+    let base_name = pq_filename(key_type, fingerprint);
+    let final_path = dir.join(&base_name);
     let file_obj = if let Some(pw) = password {
         let mut salt = [0u8; 32];
         let mut nonce_bytes = [0u8; 12];
@@ -643,25 +637,50 @@ fn persist_pq_seed(
     );
 
     let mut open_opts = fs::OpenOptions::new();
-    open_opts.write(true).create(true).truncate(true);
+    open_opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         open_opts.mode(0o600);
     }
 
-    let mut file = open_opts
-        .open(&tmp_path)
-        .map_err(|e| format!("failed to open temp PQ key file: {e}"))?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format!("failed to write temp PQ key file: {e}"))?;
-    file.sync_all()
-        .map_err(|e| format!("failed to sync temp PQ key file: {e}"))?;
-    drop(file);
+    let (tmp_path, mut file) = {
+        let mut created = None;
+        for _ in 0..16 {
+            let mut suffix = [0u8; 16];
+            OsRng.fill_bytes(&mut suffix);
+            let candidate = dir.join(format!(".{base_name}.{}.tmp", hex::encode(suffix)));
+            match open_opts.open(&candidate) {
+                Ok(f) => {
+                    created = Some((candidate, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("failed to open temp PQ key file: {e}")),
+            }
+        }
+        created.ok_or_else(|| "failed to allocate unique temp PQ key file".to_string())?
+    };
 
-    fs::rename(&tmp_path, &final_path)
-        .map_err(|e| format!("failed to commit PQ key file {}: {e}", final_path.display()))?;
-    Ok(())
+    let write_res = (|| -> Result<(), String> {
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("failed to write temp PQ key file: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("failed to sync temp PQ key file: {e}"))?;
+        drop(file);
+        fs::rename(&tmp_path, &final_path)
+            .map_err(|e| format!("failed to commit PQ key file {}: {e}", final_path.display()))?;
+        #[cfg(unix)]
+        if let Ok(dir_handle) = fs::File::open(dir) {
+            let _ = dir_handle.sync_all();
+        }
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 /// Split an optional `<profile>:` prefix (e.g. `falcon512://Alice` or `rotating-sr25519://Alice`)
@@ -1212,21 +1231,15 @@ impl PqKeystore {
         }
     }
 
-    /// Normalize lookup inputs identically to `insert` so `author_hasKey` always returns `true`
-    /// for the exact byte representation accepted by `author_insertKey` (raw pubkeys, 1996-byte
-    /// `aura::AuthorityId`, SCALE-encoded `aura::AuthorityId`, or SCALE-encoded `grandpa::AuthorityId`).
+    /// Normalize lookup inputs identically to `insert` so `author_hasKey` and GRANDPA voter
+    /// discovery always perform scheme-aware exact profile matching for tagged `AuthorityId`s
+    /// before falling back to raw public-key matching.
     fn has_single_key(&self, pk: &[u8], key_type: KeyTypeId) -> bool {
         if key_type != sp_application_crypto::key_types::GRANDPA
             && pk.len() == aura::RAW_PUBLIC_LEN
             && let Ok(aura_id) = aura::AuthorityId::from_raw_bytes(pk)
         {
             return self.has_aura_id(key_type, &aura_id);
-        }
-        if self.has_any_pq_key_matching_pk(key_type, pk) {
-            return true;
-        }
-        if self.inner.has_keys(&[(pk.to_vec(), key_type)]) {
-            return true;
         }
         if key_type == sp_application_crypto::key_types::GRANDPA {
             if let Ok(gran_id) = grandpa::AuthorityId::decode(&mut &pk[..])
@@ -1243,6 +1256,12 @@ impl PqKeystore {
             && gran_id.encode() == pk
         {
             return self.has_grandpa_id(key_type, &gran_id);
+        }
+        if self.has_any_pq_key_matching_pk(key_type, pk) {
+            return true;
+        }
+        if self.inner.has_keys(&[(pk.to_vec(), key_type)]) {
+            return true;
         }
         false
     }
@@ -1391,6 +1410,23 @@ mod tests {
     use sp_keystore::testing::MemoryKeystore;
     use subtensor_pq_consensus::rotating::descriptor_account_id;
 
+    fn find_off_curve_session(
+        role: session::ConsensusRole,
+        profile: ConsensusKeyProfile,
+        seed_base: u8,
+    ) -> ([u8; 32], [u8; 32], Vec<u8>) {
+        for attempt in 0u32..512 {
+            let mut secret = [seed_base; 32];
+            secret[..4].copy_from_slice(&attempt.to_le_bytes());
+            if let Ok((_idx, desc, pk0)) =
+                session::resolve_consensus_identity_with_mode(&secret, role, profile, true)
+            {
+                return (secret, descriptor_account_id(&desc), pk0);
+            }
+        }
+        panic!("could not find off-curve consensus session seed for {profile:?}");
+    }
+
     #[test]
     fn all_eleven_key_types_persist_reload_and_sign_both_aura_and_grandpa() {
         let dir = std::env::temp_dir().join(format!(
@@ -1403,8 +1439,6 @@ mod tests {
         let ks = PqKeystore::new(inner.clone(), Some(&dir)).expect("create PqKeystore");
 
         let msg = b"unified-consensus-payload";
-        let aura_session = [0x33u8; 32];
-        let gran_session = [0x44u8; 32];
 
         // 1-3: Classical Sr25519, Ed25519, ECDSA
         let sr_pair = sr25519::Pair::from_string("//Alice", None).expect("sr");
@@ -1451,26 +1485,14 @@ mod tests {
             ConsensusKeyProfile::RotatingFalcon512,
             ConsensusKeyProfile::RotatingFalcon1024,
         ] {
-            let (_idx, aura_desc, aura_pk0) = session::resolve_consensus_identity_with_mode(
-                &aura_session,
-                session::ConsensusRole::Aura,
-                profile,
-                true,
-            )
-            .expect("resolve aura rot");
-            let (_idx, gran_desc, gran_pk0) = session::resolve_consensus_identity_with_mode(
-                &gran_session,
-                session::ConsensusRole::Grandpa,
-                profile,
-                true,
-            )
-            .expect("resolve gran rot");
+            let (aura_session, aura_acct, aura_pk0) =
+                find_off_curve_session(session::ConsensusRole::Aura, profile, 0x33);
+            let (gran_session, gran_acct, gran_pk0) =
+                find_off_curve_session(session::ConsensusRole::Grandpa, profile, 0x44);
             let aura_rot =
-                RotatingAuthorityId::new(descriptor_account_id(&aura_desc), profile, 0, aura_pk0)
-                    .expect("aura rot");
+                RotatingAuthorityId::new(aura_acct, profile, 0, aura_pk0).expect("aura rot");
             let gran_rot =
-                RotatingAuthorityId::new(descriptor_account_id(&gran_desc), profile, 0, gran_pk0)
-                    .expect("gran rot");
+                RotatingAuthorityId::new(gran_acct, profile, 0, gran_pk0).expect("gran rot");
             let aura_id = aura::AuthorityId::from_rotating(aura_rot).expect("aura rot");
             let gran_id = grandpa::AuthorityId::from_rotating(gran_rot).expect("gran rot");
             let aura_uri =
@@ -1883,14 +1905,11 @@ mod tests {
         assert!(aura::AuthorityPair::verify(&sig, b"rot-ml", &ml_aura));
 
         // Rotating classical Sr25519 session URI inserted with raw 32-byte gen-0 public key.
-        let sr_secret = [0x43u8; 32];
-        let (_i, sr_desc, sr_pk0) = session::resolve_consensus_identity_with_mode(
-            &sr_secret,
+        let (sr_secret, sr_acct, sr_pk0) = find_off_curve_session(
             session::ConsensusRole::Aura,
             ConsensusKeyProfile::RotatingSr25519,
-            true,
-        )
-        .expect("sr identity");
+            0x43,
+        );
         let sr_uri = session::format_session_uri(
             session::ConsensusRole::Aura,
             ConsensusKeyProfile::RotatingSr25519,
@@ -1898,13 +1917,9 @@ mod tests {
         );
         ks.insert(AURA, &sr_uri, &sr_pk0)
             .expect("raw gen-0 rotating Sr25519 pubkey must use embedded session URI profile");
-        let sr_rot = RotatingAuthorityId::new(
-            descriptor_account_id(&sr_desc),
-            ConsensusKeyProfile::RotatingSr25519,
-            0,
-            sr_pk0,
-        )
-        .expect("rot");
+        let sr_rot =
+            RotatingAuthorityId::new(sr_acct, ConsensusKeyProfile::RotatingSr25519, 0, sr_pk0)
+                .expect("rot");
         let sr_aura = aura::AuthorityId::from_rotating(sr_rot).expect("aura");
         assert!(ks.has_keys(&[(sr_aura.raw_bytes().to_vec(), AURA)]));
         let sr_sig_raw = ks
@@ -1913,5 +1928,139 @@ mod tests {
             .expect("sig");
         let sr_sig = aura::AuthoritySignature::decode(&mut sr_sig_raw.as_slice()).expect("decode");
         assert!(aura::AuthorityPair::verify(&sr_sig, b"rot-sr", &sr_aura));
+    }
+
+    #[test]
+    fn concurrent_encrypted_imports_do_not_corrupt_persisted_key() {
+        let mut nonce = [0u8; 8];
+        OsRng.fill_bytes(&mut nonce);
+        let dir =
+            std::env::temp_dir().join(format!("pq-keystore-concurrent-{}", hex::encode(nonce)));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        let pw = SecretString::from("concurrent-import-test-pw".to_string());
+        let (session_secret, acct, pk0) = find_off_curve_session(
+            session::ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingFalcon512,
+            0x6B,
+        );
+        let rot = RotatingAuthorityId::new(acct, ConsensusKeyProfile::RotatingFalcon512, 0, pk0)
+            .expect("rot");
+        let gran_id = grandpa::AuthorityId::from_rotating(rot).expect("gran");
+        let uri = session::format_session_uri(
+            session::ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingFalcon512,
+            &session_secret,
+        );
+        let encoded_id = gran_id.encode();
+
+        let ks = Arc::new(
+            PqKeystore::new_with_safety_check_and_password(
+                Arc::new(MemoryKeystore::new()),
+                Some(&dir),
+                Some(pw.clone()),
+                None,
+            )
+            .expect("create ks"),
+        );
+
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::with_capacity(8);
+        for _ in 0..8 {
+            let ks_c = Arc::clone(&ks);
+            let b_c = Arc::clone(&barrier);
+            let uri_c = uri.clone();
+            let id_c = encoded_id.clone();
+            handles.push(std::thread::spawn(move || {
+                b_c.wait();
+                for _ in 0..3 {
+                    ks_c.insert(GRANDPA, &uri_c, &id_c)
+                        .expect("concurrent encrypted insert must succeed");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker panicked");
+        }
+
+        // Exactly one final key file and zero leftover temp files must exist on disk.
+        let entries: Vec<_> = fs::read_dir(dir.join("pq"))
+            .expect("read pq dir")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("entries");
+        assert_eq!(
+            entries.len(),
+            1,
+            "expected only the final key file, no leftover temp files"
+        );
+
+        // Reopening with password must cleanly decrypt and verify signatures.
+        let reloaded = PqKeystore::new_with_safety_check_and_password(
+            Arc::new(MemoryKeystore::new()),
+            Some(&dir),
+            Some(pw),
+            None,
+        )
+        .expect("reloaded keystore must remain valid after concurrent imports");
+        assert!(reloaded.has_keys(&[(encoded_id, GRANDPA)]));
+        let sig_raw = reloaded
+            .sign_with(
+                GRANDPA,
+                gran_id.crypto_id(),
+                gran_id.raw_public_bytes(),
+                b"concurrent-msg",
+            )
+            .expect("sign")
+            .expect("sig");
+        let sig = gran_id.decode_signature(&sig_raw).expect("decode sig");
+        assert!(gran_id.verify_signature(b"concurrent-msg", &sig));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classical_insert_rejects_mismatched_suri_before_safety_check_or_persistence() {
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_c = Arc::clone(&called);
+        let checker: AuthoritySafetyChecker = Arc::new(move |_| {
+            called_c.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        let ks =
+            PqKeystore::new_with_safety_check(Arc::new(MemoryKeystore::new()), None, Some(checker))
+                .expect("create ks");
+
+        // Mismatched Sr25519 / Ed25519 / ECDSA pubkey vs SURI MUST fail BEFORE calling safety_check.
+        let bob_sr = sp_core::sr25519::Pair::from_string("//Bob", None)
+            .unwrap()
+            .public();
+        let bob_ed = sp_core::ed25519::Pair::from_string("//Bob", None)
+            .unwrap()
+            .public();
+        let bob_ec = sp_core::ecdsa::Pair::from_string("//Bob", None)
+            .unwrap()
+            .public();
+
+        assert!(ks.insert(AURA, "//Alice", bob_sr.as_ref()).is_err());
+        assert!(ks.insert(GRANDPA, "//Alice", bob_ed.as_ref()).is_err());
+        assert!(ks.insert(AURA, "ecdsa://Alice", bob_ec.as_ref()).is_err());
+        assert!(
+            !called.load(std::sync::atomic::Ordering::SeqCst),
+            "safety check must not be invoked when classical SURI does not match public key"
+        );
+        assert!(!ks.has_keys(&[(bob_sr.0.to_vec(), AURA)]));
+        assert!(!ks.has_keys(&[(bob_ed.0.to_vec(), GRANDPA)]));
+        assert!(!ks.has_keys(&[(bob_ec.0.to_vec(), AURA)]));
+
+        // Matching SURI succeeds and invokes safety_check.
+        let alice_sr = sp_core::sr25519::Pair::from_string("//Alice", None)
+            .unwrap()
+            .public();
+        ks.insert(AURA, "//Alice", alice_sr.as_ref())
+            .expect("matching Sr25519 SURI must succeed");
+        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+        let encoded_aura = aura::AuthorityId::from_sr25519(alice_sr).encode();
+        assert!(ks.has_keys(&[(encoded_aura, AURA)]));
     }
 }

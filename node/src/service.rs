@@ -364,11 +364,7 @@ where
         sc_consensus_grandpa::protocol_standard_name(&genesis_hash, &config.chain_spec);
 
     let (grandpa_protocol_config, grandpa_notification_service) =
-        sc_consensus_grandpa::grandpa_peers_set_config_generic::<
-            _,
-            NB,
-            node_subtensor_runtime::GrandpaId,
-        >(
+        sc_consensus_grandpa::grandpa_peers_set_config::<_, NB>(
             grandpa_protocol_name.clone(),
             metrics.clone(),
             peer_store_handle,
@@ -1029,6 +1025,65 @@ fn storage_map_blake2_128_concat_key(pallet: &[u8], item: &[u8], account: &[u8; 
     key
 }
 
+fn is_active_rotating_authority<F>(
+    target: &crate::pq_keystore::AuthoritySafetyTarget,
+    read_storage: &F,
+) -> Result<bool, String>
+where
+    F: Fn(&[u8]) -> Result<Option<Vec<u8>>, String>,
+{
+    use node_subtensor_runtime::{AuraId, GrandpaId};
+    use sp_application_crypto::key_types::{AURA, GRANDPA};
+    use sp_runtime::codec::DecodeAll as _;
+    use subtensor_pq_consensus::RotatingAuthorityId;
+
+    type PendingChangeTuple = (
+        subtensor_runtime_common::BlockNumber,
+        subtensor_runtime_common::BlockNumber,
+        Vec<(GrandpaId, u64)>,
+        Option<subtensor_runtime_common::BlockNumber>,
+    );
+
+    let (Some(profile), Some(gen_num), Some(comm)) =
+        (target.profile, target.generation, target.commitment)
+    else {
+        return Ok(false);
+    };
+    let matches_rot = |rot: &RotatingAuthorityId| -> bool {
+        rot.account == target.account_id
+            && rot.consensus_profile() == Some(profile)
+            && rot.generation == gen_num
+            && rot.commitment().ok() == Some(comm)
+    };
+    if target.key_type == AURA {
+        if let Some(raw) = read_storage(&storage_value_key(b"Aura", b"Authorities"))?
+            && let Ok(auths) = Vec::<AuraId>::decode_all(&mut &raw[..])
+        {
+            return Ok(auths
+                .iter()
+                .any(|id| id.as_rotating().is_some_and(|rot| matches_rot(&rot))));
+        }
+    } else if target.key_type == GRANDPA {
+        if let Some(raw) = read_storage(&storage_value_key(b"Grandpa", b"Authorities"))?
+            && let Ok(auths) = Vec::<(GrandpaId, u64)>::decode_all(&mut &raw[..])
+            && auths
+                .iter()
+                .any(|(id, _)| id.as_rotating().is_some_and(matches_rot))
+        {
+            return Ok(true);
+        }
+        if let Some(raw) = read_storage(&storage_value_key(b"Grandpa", b"PendingChange"))?
+            && let Ok((_, _, next_authorities, _)) = PendingChangeTuple::decode_all(&mut &raw[..])
+            && next_authorities
+                .iter()
+                .any(|(id, _)| id.as_rotating().is_some_and(matches_rot))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn check_authority_safety_with_storage<F>(
     target: &crate::pq_keystore::AuthoritySafetyTarget,
     read_storage: F,
@@ -1079,9 +1134,14 @@ where
     }
 
     // 3. PQ / rotating keys: allow registered (both on-curve and off-curve) when profile,
-    // generation, and commitment match; otherwise require off-curve.
+    // generation, and commitment match; also allow restoring an exact active/pending rotating
+    // authority during a generation transition (after the Sudo::Key block above).
     if derived_raw.is_some() {
         return Err("cannot use derived protected account as validator authority".into());
+    }
+
+    if is_active_rotating_authority(target, &read_storage)? {
+        return Ok(());
     }
 
     if let Some(raw) = accounts_raw {
@@ -1247,10 +1307,13 @@ mod safety_check_tests {
 
         let reader = |k: &[u8]| Ok(storage.get(k).cloned());
 
+        use sp_application_crypto::key_types::{AURA, GRANDPA};
+
         // 1. Classical Sudo::Key MUST be blocked!
         assert!(
             check_authority_safety_with_storage(
                 &AuthoritySafetyTarget {
+                    key_type: AURA,
                     account_id: sudo_classical,
                     profile: Some(ConsensusKeyProfile::ClassicalSr25519),
                     is_classical: true,
@@ -1266,6 +1329,7 @@ mod safety_check_tests {
         assert!(
             check_authority_safety_with_storage(
                 &AuthoritySafetyTarget {
+                    key_type: AURA,
                     account_id: on_curve_unregistered,
                     profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
                     is_classical: false,
@@ -1280,6 +1344,7 @@ mod safety_check_tests {
         // 3. Registered on-curve PQ/rotating key MUST be allowed when generation/commitment match!
         check_authority_safety_with_storage(
             &AuthoritySafetyTarget {
+                key_type: AURA,
                 account_id: on_curve_registered,
                 profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
                 is_classical: false,
@@ -1290,10 +1355,11 @@ mod safety_check_tests {
         )
         .expect("registered on-curve allowed");
 
-        // 4. Registered on-curve with wrong generation MUST be rejected!
+        // 4. Registered on-curve with wrong generation MUST be rejected when NOT active!
         assert!(
             check_authority_safety_with_storage(
                 &AuthoritySafetyTarget {
+                    key_type: AURA,
                     account_id: on_curve_registered,
                     profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
                     is_classical: false,
@@ -1308,6 +1374,7 @@ mod safety_check_tests {
         // 5. Off-curve unregistered PQ/rotating key at gen 0 MUST be allowed, while gen > 0 MUST be rejected!
         check_authority_safety_with_storage(
             &AuthoritySafetyTarget {
+                key_type: AURA,
                 account_id: off_curve_unregistered,
                 profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
                 is_classical: false,
@@ -1320,6 +1387,7 @@ mod safety_check_tests {
         assert!(
             check_authority_safety_with_storage(
                 &AuthoritySafetyTarget {
+                    key_type: AURA,
                     account_id: off_curve_unregistered,
                     profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
                     is_classical: false,
@@ -1336,6 +1404,7 @@ mod safety_check_tests {
         assert!(
             check_authority_safety_with_storage(
                 &AuthoritySafetyTarget {
+                    key_type: GRANDPA,
                     account_id: on_curve_registered,
                     profile: Some(ConsensusKeyProfile::ClassicalEd25519),
                     is_classical: true,
@@ -1369,9 +1438,30 @@ mod safety_check_tests {
             ),
             v1_rec.encode(),
         );
+        // Also verify active-transition recovery: an active generation-0 GRANDPA rotating
+        // authority can still be restored after its HashedAccounts generation advances to 2!
+        let active_pk = subtensor_pq_consensus::mldsa65::Pair::from_seed([0x88u8; 32])
+            .public()
+            .as_slice()
+            .to_vec();
+        let active_rot = subtensor_pq_consensus::RotatingAuthorityId::new(
+            on_curve_registered,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            active_pk,
+        )
+        .expect("active rot");
+        let active_comm = active_rot.commitment().expect("active comm");
+        let active_gran =
+            node_subtensor_runtime::GrandpaId::from_rotating(active_rot).expect("active gran");
+        storage.insert(
+            storage_value_key(b"Grandpa", b"Authorities"),
+            vec![(active_gran, 1u64)].encode(),
+        );
         let reader2 = |k: &[u8]| Ok(storage.get(k).cloned());
         check_authority_safety_with_storage(
             &AuthoritySafetyTarget {
+                key_type: AURA,
                 account_id: on_curve_unregistered,
                 profile: Some(ConsensusKeyProfile::RotatingSr25519),
                 is_classical: false,
@@ -1381,5 +1471,32 @@ mod safety_check_tests {
             reader2,
         )
         .expect("registered on-curve v1 rotating allowed");
+        check_authority_safety_with_storage(
+            &AuthoritySafetyTarget {
+                key_type: GRANDPA,
+                account_id: on_curve_registered,
+                profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
+                is_classical: false,
+                generation: Some(0),
+                commitment: Some(active_comm),
+            },
+            reader2,
+        )
+        .expect("active gen-0 rotating authority must be restorable after wallet advances");
+        assert!(
+            check_authority_safety_with_storage(
+                &AuthoritySafetyTarget {
+                    key_type: AURA,
+                    account_id: on_curve_registered,
+                    profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
+                    is_classical: false,
+                    generation: Some(0),
+                    commitment: Some(active_comm),
+                },
+                reader2,
+            )
+            .is_err(),
+            "role mismatch (GRANDPA active key inserted as AURA) must still be rejected"
+        );
     }
 }

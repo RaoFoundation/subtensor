@@ -10,7 +10,7 @@ use sc_client_api::{BlockBackend, HeaderBackend};
 use sc_consensus_grandpa::{AuthoritySetChanges, AuthoritySetHardFork, SharedAuthoritySet};
 use sc_service::error::Error as ServiceError;
 use serde::Serialize;
-use sp_api::{CallApiAt, CallApiAtParams, ProvideRuntimeApi};
+use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_consensus_grandpa::{AuthorityList, GRANDPA_ENGINE_ID, GrandpaApi, SetId};
 use sp_runtime::codec::{DecodeAll, Encode};
 use sp_runtime::traits::Header as _;
@@ -158,23 +158,18 @@ fn fetch_grandpa_authorities_maybe_legacy(
     client: &FullClient,
     at: sp_core::H256,
 ) -> Result<AuthorityList<GrandpaId>, ServiceError> {
-    if let Ok(authorities) = client.runtime_api().grandpa_authorities(at) {
-        return Ok(authorities);
-    }
-    let raw = client
-        .call_api_at(CallApiAtParams {
-            at,
-            function: "GrandpaApi_grandpa_authorities",
-            arguments: Vec::new(),
-            overlayed_changes: &std::cell::RefCell::new(Default::default()),
-            call_context: sp_core::traits::CallContext::Offchain,
-            recorder: &None,
-            extensions: &std::cell::RefCell::new(Default::default()),
-        })
+    let api = client.runtime_api();
+    let has_v4 = api
+        .has_api_with::<dyn GrandpaApi<Block, GrandpaId>, _>(at, |v| v >= 4)
         .map_err(|error| ServiceError::Other(error.to_string()))?;
-    let legacy =
-        AuthorityList::<sp_consensus_grandpa::AuthorityId>::decode_all(&mut raw.as_slice())
-            .map_err(|error| ServiceError::Other(error.to_string()))?;
+    if has_v4 {
+        return api
+            .grandpa_authorities_v4(at)
+            .map_err(|error| ServiceError::Other(error.to_string()));
+    }
+    let legacy = api
+        .grandpa_authorities(at)
+        .map_err(|error| ServiceError::Other(error.to_string()))?;
     Ok(legacy
         .into_iter()
         .map(|(id, weight)| (GrandpaId::from(id), weight))

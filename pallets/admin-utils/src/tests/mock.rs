@@ -473,6 +473,7 @@ impl crate::RegistrationDepositInterface for MockRegistrationDeposit {
 
 impl crate::Config for Test {
     type AuthorityId = AuraId;
+    type LegacyAuthorityId = AuraId;
     type GrandpaAuthorityId = sp_consensus_grandpa::AuthorityId;
     type MaxAuthorities = ConstU32<32>;
     type Aura = ();

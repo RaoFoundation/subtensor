@@ -228,6 +228,7 @@ RAW_ONLY: dict[str, set[str]] = {
         # Enumerated explicitly (not computed) so a newly added unwrapped call is
         # flagged as missing and requires a deliberate wrap-or-raw-only decision.
         "schedule_grandpa_change",
+        "schedule_unified_grandpa_change",
         # legacy absolute-blocks cutoff — superseded by the owner-settable
         # `sudo_set_activity_cutoff_factor` (per-mille of tempo), which the
         # SetHyperparameter intent wraps as `activity_cutoff_factor`
@@ -311,6 +312,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_weights_set_rate_limit",
         "sudo_toggle_evm_precompile",
         "swap_authorities",
+        "swap_unified_authorities",
     },
     "Contracts": {
         # ink/WASM contract execution — use Ethereum tooling or the raw-call

@@ -28,6 +28,7 @@ from ._transport.utils.receipt import nested_dispatch_error
 from .balance import Balance
 from .fee_filters import COLDKEY_FEE_WARNING, charges_coldkey_fee
 from .hashed import (
+    atomic_calls,
     descriptor_bytes,
     has_receiving_setup_inputs,
     hashed_accounts_enabled,
@@ -250,7 +251,9 @@ async def _compose_nested_intent_call(substrate, intent, wallet, *, wrapper: str
     Dispatch wrappers must propagate the metadata: an outer atomic batch must
     reject an inner guarded batch before a proxy or multisig consumes approval.
     """
-    call, extras = await _compose_intent_call(substrate, intent, wallet)
+    call, extras = await _compose_intent_call(
+        substrate, intent, wallet, wrap_sender_deposit_guard=False
+    )
     if extras.get("hashed_registration"):
         raise ValueError(
             "register the hashed recipient first using a direct sponsor wallet; "
@@ -259,40 +262,88 @@ async def _compose_nested_intent_call(substrate, intent, wallet, *, wrapper: str
     return call, extras
 
 
-async def _sender_auto_register_deposit_rao(
+async def _sender_auto_register_deposit_quote(
     substrate: Substrate,
     wallet: WalletLike,
     intent: Intent,
     call: Any,
-) -> int:
-    """Return the live registration reserve locked on first spend by an unregistered off-curve
-    rotating sender, or 0 if already registered, Sudo-exempt, or unsupported by the runtime."""
+) -> tuple[int, bool]:
+    """Return ``(deposit_rao, configurable)`` locked on first spend by an unregistered off-curve
+    rotating sender, or ``(0, False)`` if already registered, Sudo-exempt, or unsupported."""
     try:
         signer_pub = public_view(wallet, intent.signer)
     except Exception:
-        return 0
+        return 0, False
     crypto_type = getattr(signer_pub, "crypto_type", None)
     if crypto_type not in HASHED_CRYPTO_TYPES or not is_off_curve(signer_pub):
-        return 0
+        return 0, False
     if await substrate.constant("HashedAccounts", "OffCurveAutoRegister") is not True:
-        return 0
+        return 0, False
     mldsa = crypto_type in PQ_CRYPTO_TYPES
     storage = "MlDsaAccounts" if mldsa else "Accounts"
     record = await substrate.query("HashedAccounts", storage, [signer_pub.ss58_address])
     if record is not None:
-        return 0
+        return 0, False
     raw_substrate = getattr(substrate, "_substrate", substrate)
     head = await substrate.block_hash()
     is_sudo_key_at = getattr(raw_substrate, "_is_sudo_key_at", None)
-    if (
-        head
-        and callable(is_sudo_key_at)
-        and await is_sudo_key_at(signer_pub.ss58_address, head, call=call)
-    ):
-        return 0
+    if head and callable(is_sudo_key_at):
+        try:
+            is_sudo = await is_sudo_key_at(
+                signer_pub.ss58_address, head, call=call, pq_outer_signer=mldsa
+            )
+        except TypeError:
+            is_sudo = await is_sudo_key_at(signer_pub.ss58_address, head, call=call)
+        if is_sudo:
+            return 0, False
     legacy_constant = "MlDsaRegistrationDeposit" if mldsa else "RegistrationDeposit"
     quote = await quote_hashed_registration_deposit(substrate, legacy_constant, block_hash=head)
-    return max(0, int(quote.amount_rao))
+    return max(0, int(quote.amount_rao)), bool(quote.configurable)
+
+
+async def _with_sender_auto_register_deposit_guard(
+    substrate: Substrate,
+    call: Any,
+    sender_deposit: int,
+    *,
+    configurable: bool,
+) -> Any:
+    """Bind the quoted live registration deposit into the outer atomic batch so a governance
+    deposit hike after signing aborts before off-curve auto-registration reserves funds."""
+    if sender_deposit <= 0 or not configurable:
+        return call
+    from .fee_filters import _arg_value, _call_dict
+
+    leaves = await atomic_calls(substrate, call)
+    if leaves:
+        first = _call_dict(leaves[0])
+        if first is None and hasattr(leaves[0], "data"):
+            first = await substrate.decode_scale("Call", leaves[0].data)
+        if isinstance(first, dict) and (first.get("call_module"), first.get("call_function")) == (
+            "HashedAccounts",
+            "check_registration_deposit",
+        ):
+            existing_max = int(_arg_value(first, "max_deposit") or 0)
+            if existing_max <= sender_deposit:
+                return call
+            guard = await substrate.compose(
+                generated_calls.Call(
+                    "HashedAccounts",
+                    "check_registration_deposit",
+                    {"max_deposit": min(existing_max, sender_deposit)},
+                )
+            )
+            return await substrate.compose(
+                generated_calls.Utility.batch_all(calls=[guard, *leaves[1:]])
+            )
+    guard = await substrate.compose(
+        generated_calls.Call(
+            "HashedAccounts",
+            "check_registration_deposit",
+            {"max_deposit": sender_deposit},
+        )
+    )
+    return await substrate.compose(generated_calls.Utility.batch_all(calls=[guard, *leaves]))
 
 
 async def _compose_intent_call(
@@ -302,6 +353,7 @@ async def _compose_intent_call(
     *,
     proxy_for: Optional[str] = None,
     proxy_type: Optional[str] = None,
+    wrap_sender_deposit_guard: bool = True,
 ) -> tuple[Any, dict]:
     """Compose semantic call -> sudo -> proxy -> execution adapter."""
     proxy_for = await account_for_read(substrate, proxy_for)
@@ -326,10 +378,17 @@ async def _compose_intent_call(
         else:
             final_call = wrapped
             final_extras = extras
-        sender_deposit = await _sender_auto_register_deposit_rao(
+        sender_deposit, sender_configurable = await _sender_auto_register_deposit_quote(
             substrate, wallet, intent, final_call
         )
         if sender_deposit:
+            if wrap_sender_deposit_guard:
+                final_call = await _with_sender_auto_register_deposit_guard(
+                    substrate,
+                    final_call,
+                    sender_deposit,
+                    configurable=sender_configurable,
+                )
             final_extras = {**final_extras, "sender_auto_register_deposit_rao": sender_deposit}
         return final_call, final_extras
 
@@ -383,8 +442,17 @@ async def _compose_intent_call(
     else:
         final_call = wrapped
         final_extras = extras
-    sender_deposit = await _sender_auto_register_deposit_rao(substrate, wallet, intent, final_call)
+    sender_deposit, sender_configurable = await _sender_auto_register_deposit_quote(
+        substrate, wallet, intent, final_call
+    )
     if sender_deposit:
+        if wrap_sender_deposit_guard:
+            final_call = await _with_sender_auto_register_deposit_guard(
+                substrate,
+                final_call,
+                sender_deposit,
+                configurable=sender_configurable,
+            )
         final_extras = {**final_extras, "sender_auto_register_deposit_rao": sender_deposit}
     return final_call, final_extras
 

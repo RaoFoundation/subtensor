@@ -824,20 +824,39 @@ pub mod pallet {
         pub fn auto_register_off_curve_consensus_authority(
             descriptor: &RegistrationDescriptor,
         ) -> DispatchResult {
-            match descriptor {
+            let (account, is_pq, classical_scheme) = match descriptor {
                 RegistrationDescriptor::Classical(d) => {
                     ensure!(d.is_supported(), Error::<T>::UnsupportedDescriptor);
-                    let account = AccountId32::new(subtensor_hashed::account_id(d));
+                    (
+                        AccountId32::new(subtensor_hashed::account_id(d)),
+                        false,
+                        Some(d.scheme),
+                    )
+                }
+                RegistrationDescriptor::MlDsa65(d) | RegistrationDescriptor::Falcon(d) => {
                     ensure!(
-                        subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
-                        Error::<T>::NotRegistered
+                        d.is_supported() && d.is_rotating(),
+                        Error::<T>::UnsupportedDescriptor
                     );
-                    frame_support::storage::with_transaction(|| {
-                        let result = (|| -> DispatchResult {
-                            Self::check_new_kind(&account)?;
-                            T::OnRegister::on_auto_register(&account, false, Some(d.scheme))?;
-                            frame_system::Pallet::<T>::inc_providers(&account);
-                            EvmAliases::<T>::insert(Self::evm_alias(&account), &account);
+                    (
+                        AccountId32::new(subtensor_hashed::mldsa::account_id(d)),
+                        true,
+                        None,
+                    )
+                }
+            };
+            ensure!(
+                subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
+                Error::<T>::NotRegistered
+            );
+            frame_support::storage::with_transaction(|| {
+                let result = (|| -> DispatchResult {
+                    Self::check_new_kind(&account)?;
+                    T::OnRegister::on_auto_register(&account, is_pq, classical_scheme)?;
+                    frame_system::Pallet::<T>::inc_providers(&account);
+                    EvmAliases::<T>::insert(Self::evm_alias(&account), &account);
+                    match descriptor {
+                        RegistrationDescriptor::Classical(d) => {
                             Accounts::<T>::insert(
                                 &account,
                                 AccountRecord {
@@ -851,32 +870,8 @@ pub mod pallet {
                                 sponsor: account,
                                 deposit: Default::default(),
                             });
-                            Ok(())
-                        })();
-                        match result {
-                            Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
-                            Err(err) => {
-                                frame_support::storage::TransactionOutcome::Rollback(Err(err))
-                            }
                         }
-                    })
-                }
-                RegistrationDescriptor::MlDsa65(d) | RegistrationDescriptor::Falcon(d) => {
-                    ensure!(
-                        d.is_supported() && d.is_rotating(),
-                        Error::<T>::UnsupportedDescriptor
-                    );
-                    let account = AccountId32::new(subtensor_hashed::mldsa::account_id(d));
-                    ensure!(
-                        subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
-                        Error::<T>::NotRegistered
-                    );
-                    frame_support::storage::with_transaction(|| {
-                        let result = (|| -> DispatchResult {
-                            Self::check_new_kind(&account)?;
-                            T::OnRegister::on_auto_register(&account, true, None)?;
-                            frame_system::Pallet::<T>::inc_providers(&account);
-                            EvmAliases::<T>::insert(Self::evm_alias(&account), &account);
+                        RegistrationDescriptor::MlDsa65(d) | RegistrationDescriptor::Falcon(d) => {
                             MlDsaAccounts::<T>::insert(
                                 &account,
                                 MlDsaAccountRecord {
@@ -890,17 +885,15 @@ pub mod pallet {
                                 sponsor: account,
                                 deposit: Default::default(),
                             });
-                            Ok(())
-                        })();
-                        match result {
-                            Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
-                            Err(err) => {
-                                frame_support::storage::TransactionOutcome::Rollback(Err(err))
-                            }
                         }
-                    })
+                    }
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                    Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
                 }
-            }
+            })
         }
     }
 }

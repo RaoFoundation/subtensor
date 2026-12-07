@@ -758,7 +758,9 @@ call_filter_group!(
     RootConfigCalls,
     [
         RuntimeCall::AdminUtils(AdminUtilsCall::swap_authorities),
+        RuntimeCall::AdminUtils(AdminUtilsCall::swap_unified_authorities),
         RuntimeCall::AdminUtils(AdminUtilsCall::schedule_grandpa_change),
+        RuntimeCall::AdminUtils(AdminUtilsCall::schedule_unified_grandpa_change),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_default_take),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tx_rate_limit),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_weights_set_rate_limit),

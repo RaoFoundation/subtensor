@@ -2,7 +2,7 @@ use crate::client::FullClient;
 use crate::conditional_evm_block_import::ConditionalEVMBlockImport;
 use crate::service::GrandpaBlockImport;
 use fc_consensus::FrontierBlockImport;
-use node_subtensor_runtime::{AuraId as AuraAuthorityId, RuntimeApi, opaque::Block};
+use node_subtensor_runtime::{AuraId as AuraAuthorityId, opaque::Block};
 use sc_client_api::AuxStore;
 use sc_client_api::BlockOf;
 use sc_client_api::UsageProvider;
@@ -143,18 +143,87 @@ impl<C: HeaderMetadata<Block, Error = sp_blockchain::Error>> HeaderMetadata<Bloc
     }
 }
 
+mod hybrid_aura_api {
+    use node_subtensor_runtime::{AuraId as AuraAuthorityId, opaque::Block};
+    use sp_api::impl_runtime_apis;
+    use sp_runtime::traits::Block as BlockT;
+
+    #[allow(dead_code)]
+    struct StubRuntime;
+
+    impl_runtime_apis! {
+        impl sp_api::Core<Block> for StubRuntime {
+            fn version() -> sp_version::RuntimeVersion {
+                unimplemented!()
+            }
+
+            fn execute_block(_block: Block) {
+                unimplemented!()
+            }
+
+            fn initialize_block(_header: &<Block as BlockT>::Header) -> sp_runtime::ExtrinsicInclusionMode {
+                unimplemented!()
+            }
+        }
+
+        impl sp_consensus_aura::AuraApi<Block, AuraAuthorityId> for StubRuntime {
+            fn slot_duration() -> sp_consensus_aura::SlotDuration {
+                unimplemented!()
+            }
+
+            fn authorities() -> Vec<AuraAuthorityId> {
+                unimplemented!()
+            }
+        }
+
+        impl sp_block_builder::BlockBuilder<Block> for StubRuntime {
+            fn apply_extrinsic(_extrinsic: <Block as BlockT>::Extrinsic) -> sp_runtime::ApplyExtrinsicResult {
+                unimplemented!()
+            }
+
+            fn finalize_block() -> <Block as BlockT>::Header {
+                unimplemented!()
+            }
+
+            fn inherent_extrinsics(_data: sp_inherents::InherentData) -> Vec<<Block as BlockT>::Extrinsic> {
+                unimplemented!()
+            }
+
+            fn check_inherents(
+                _block: Block,
+                _data: sp_inherents::InherentData,
+            ) -> sp_inherents::CheckInherentsResult {
+                unimplemented!()
+            }
+        }
+    }
+}
+
 impl<C: CallApiAt<Block>> CallApiAt<Block> for HybridAuraClient<C> {
     type StateBackend = C::StateBackend;
 
     fn call_api_at(&self, params: CallApiAtParams<Block>) -> Result<Vec<u8>, ApiError> {
-        let function = params.function;
-        let raw = self.inner.call_api_at(params)?;
-        if function == "AuraApi_authorities"
-            && let Some(upgraded) = upgrade_legacy_aura_authorities(&raw)
-        {
-            return Ok(upgraded);
+        if params.function == "AuraApi_authorities" {
+            let has_unified = self
+                .inner
+                .runtime_version_at(params.at)?
+                .api_version(
+                    &<dyn node_subtensor_runtime::UnifiedAuraApi<Block> as sp_api::RuntimeApiInfo>::ID,
+                )
+                .is_some();
+            if has_unified {
+                return self.inner.call_api_at(CallApiAtParams {
+                    function: "UnifiedAuraApi_unified_authorities",
+                    ..params
+                });
+            }
+            let raw = self.inner.call_api_at(params)?;
+            if let Some(upgraded) = upgrade_legacy_aura_authorities(&raw) {
+                return Ok(upgraded);
+            }
+            return Ok(raw);
         }
-        Ok(raw)
+        self.inner.call_api_at(params)
     }
 
     fn runtime_version_at(&self, at_hash: H256) -> Result<RuntimeVersion, ApiError> {
@@ -175,10 +244,12 @@ impl<C: CallApiAt<Block>> CallApiAt<Block> for HybridAuraClient<C> {
 }
 
 impl<C: CallApiAt<Block> + Send + Sync + 'static> ProvideRuntimeApi<Block> for HybridAuraClient<C> {
-    type Api = <RuntimeApi as ConstructRuntimeApi<Block, Self>>::RuntimeApi;
+    type Api = <hybrid_aura_api::RuntimeApi as ConstructRuntimeApi<Block, Self>>::RuntimeApi;
 
     fn runtime_api(&self) -> ApiRef<'_, Self::Api> {
-        <RuntimeApi as ConstructRuntimeApi<Block, Self>>::construct_runtime_api(self)
+        <hybrid_aura_api::RuntimeApi as ConstructRuntimeApi<Block, Self>>::construct_runtime_api(
+            self,
+        )
     }
 }
 
@@ -292,8 +363,10 @@ where
         + Sync
         + sc_client_api::backend::AuxStore
         + 'static,
-    C::Api:
-        BlockBuilderApi<Block> + BabeApi<Block> + AuraApi<Block, AuraAuthorityId> + ApiExt<Block>,
+    C::Api: BlockBuilderApi<Block>
+        + BabeApi<Block>
+        + AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId>
+        + ApiExt<Block>,
     C: HeaderBackend<Block> + HeaderMetadata<Block, Error = sp_blockchain::Error>,
     SC: SelectChain<Block> + 'static,
 {
@@ -351,8 +424,10 @@ where
         + Sync
         + sc_client_api::backend::AuxStore
         + 'static,
-    C::Api:
-        BlockBuilderApi<Block> + BabeApi<Block> + AuraApi<Block, AuraAuthorityId> + ApiExt<Block>,
+    C::Api: BlockBuilderApi<Block>
+        + BabeApi<Block>
+        + AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId>
+        + ApiExt<Block>,
     C: HeaderBackend<Block> + HeaderMetadata<Block, Error = sp_blockchain::Error>,
     CIDP: CreateInherentDataProviders<Block, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
@@ -409,8 +484,10 @@ pub fn import_queue<I, C, S, CIDP, SC>(
     params: HybridImportQueueParams<I, C, S, CIDP, SC>,
 ) -> Result<DefaultImportQueue<Block>, sp_consensus::Error>
 where
-    C::Api:
-        BlockBuilderApi<Block> + BabeApi<Block> + AuraApi<Block, AuraAuthorityId> + ApiExt<Block>,
+    C::Api: BlockBuilderApi<Block>
+        + BabeApi<Block>
+        + AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId>
+        + ApiExt<Block>,
     C: 'static
         + ProvideRuntimeApi<Block>
         + CallApiAt<Block>

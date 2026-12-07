@@ -1253,39 +1253,24 @@ fn validate_and_prepare_rotating_authority(
             );
             return Ok(());
         }
-        frame_support::ensure!(
-            !HashedAccounts::is_protected(&account),
-            sp_runtime::DispatchError::Other("AuthorityConflictsWithHashedAccount")
-        );
-        frame_support::ensure!(
-            rot.is_off_curve(),
-            sp_runtime::DispatchError::Other("UnregisteredOnCurveAuthority")
-        );
-        frame_support::ensure!(
-            rot.is_valid_gen0_binding(),
-            sp_runtime::DispatchError::Other("InvalidRotatingGen0Binding")
-        );
-        let desc = rot
-            .gen0_descriptor()
-            .map_err(|_| sp_runtime::DispatchError::Other("InvalidRotatingGen0Binding"))?;
-        HashedAccounts::auto_register_off_curve_consensus_authority(&desc)?;
-        return Ok(());
+    } else {
+        let comm = rot
+            .commitment()
+            .map_err(|_| sp_runtime::DispatchError::Other("InvalidRotatingCommitment"))?;
+        if let Some(rec) = pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&account) {
+            frame_support::ensure!(
+                rec.descriptor.algorithm == profile.as_u8()
+                    && rec.generation == rot.generation
+                    && rec.commitment == comm,
+                sp_runtime::DispatchError::Other("RotatingAuthorityMismatch")
+            );
+            return Ok(());
+        }
     }
 
-    let comm = rot
-        .commitment()
-        .map_err(|_| sp_runtime::DispatchError::Other("InvalidRotatingCommitment"))?;
-    if let Some(rec) = pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&account) {
-        frame_support::ensure!(
-            rec.descriptor.algorithm == profile.as_u8()
-                && rec.generation == rot.generation
-                && rec.commitment == comm,
-            sp_runtime::DispatchError::Other("RotatingAuthorityMismatch")
-        );
-        return Ok(());
-    }
     frame_support::ensure!(
-        !HashedAccounts::is_protected(&account),
+        !HashedAccounts::is_protected(&account)
+            && !HashedAccounts::is_stateless_pq_authority(&account),
         sp_runtime::DispatchError::Other("AuthorityConflictsWithHashedAccount")
     );
     frame_support::ensure!(
@@ -1329,7 +1314,8 @@ fn validate_fixed_pq_authority(
 fn validate_classical_authority(account_bytes: [u8; 32]) -> sp_runtime::DispatchResult {
     let account = AccountId::from(account_bytes);
     frame_support::ensure!(
-        !HashedAccounts::is_protected(&account),
+        !HashedAccounts::is_protected(&account)
+            && !HashedAccounts::is_stateless_pq_authority(&account),
         sp_runtime::DispatchError::Other("AuthorityConflictsWithHashedAccount")
     );
     Ok(())
@@ -1371,11 +1357,44 @@ fn validate_and_prepare_grandpa_authority(id: &GrandpaId) -> sp_runtime::Dispatc
     }
 }
 
+pub fn ensure_unique_aura_signing_credentials(
+    authorities: &[AuraId],
+) -> sp_runtime::DispatchResult {
+    let mut seen_credentials = sp_std::collections::btree_set::BTreeSet::new();
+    for authority in authorities {
+        let cred = authority
+            .effective_signing_credential()
+            .ok_or(sp_runtime::DispatchError::Other("InvalidAuraAuthority"))?;
+        frame_support::ensure!(
+            seen_credentials.insert(cred),
+            sp_runtime::DispatchError::Other("DuplicateAuraSigningCredential")
+        );
+    }
+    Ok(())
+}
+
+pub fn ensure_unique_grandpa_signing_credentials(
+    authorities: &[(GrandpaId, u64)],
+) -> sp_runtime::DispatchResult {
+    let mut seen_credentials = sp_std::collections::btree_set::BTreeSet::new();
+    for (authority, _) in authorities {
+        let cred = authority
+            .effective_signing_credential()
+            .ok_or(sp_runtime::DispatchError::Other("InvalidGrandpaAuthority"))?;
+        frame_support::ensure!(
+            seen_credentials.insert(cred),
+            sp_runtime::DispatchError::Other("DuplicateGrandpaSigningCredential")
+        );
+    }
+    Ok(())
+}
+
 pub struct AuraPalletIntrf;
 impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf {
     fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) -> sp_runtime::DispatchResult {
         frame_support::storage::with_transaction(|| {
             let result = (|| -> sp_runtime::DispatchResult {
+                ensure_unique_aura_signing_credentials(&new)?;
                 let existing = pq_consensus_migration::read_aura_authorities_compat();
                 for authority in &new {
                     // Unchanged active authorities remain valid even if the underlying account
@@ -1409,6 +1428,7 @@ impl pallet_admin_utils::GrandpaInterface<Runtime, GrandpaId> for GrandpaInterfa
                     next_authorities.len() <= 32,
                     sp_runtime::DispatchError::Other("TooManyGrandpaAuthorities")
                 );
+                ensure_unique_grandpa_signing_credentials(&next_authorities)?;
                 let existing = pq_consensus_migration::read_grandpa_authorities_compat();
                 for (authority, _) in &next_authorities {
                     // Unchanged active authorities remain valid even if the underlying account
@@ -1443,6 +1463,7 @@ impl pallet_admin_utils::RegistrationDepositInterface for WalletRegistrationDepo
 
 impl pallet_admin_utils::Config for Runtime {
     type AuthorityId = AuraId;
+    type LegacyAuthorityId = sp_consensus_aura::sr25519::AuthorityId;
     type GrandpaAuthorityId = GrandpaId;
     type MaxAuthorities = ConstU32<32>;
     type Aura = AuraPalletIntrf;
@@ -1778,6 +1799,7 @@ impl frame_support::traits::Contains<AccountId> for LimitOrderSignerFilter {
         // The current order envelope only supports classical signatures. Never let
         // that separate authorization path bypass a registered Hashed's policy.
         !HashedAccounts::is_protected(signer)
+            && !HashedAccounts::is_stateless_pq_authority(signer)
             && !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
             && !pallet_subtensor::ColdkeySwapDisputes::<Runtime>::contains_key(signer)
     }
@@ -2171,6 +2193,16 @@ fn generate_genesis_json() -> Vec<u8> {
 
 type EventRecord = frame_system::EventRecord<RuntimeEvent, Hash>;
 
+sp_api::decl_runtime_apis! {
+    /// Unified 11-key-type Aura authority query API, paired with legacy v1
+    /// `sp_consensus_aura::AuraApi` so pre-upgrade Sr25519 nodes keep verifying blocks
+    /// across `set_code` activation while upgraded nodes query all 11 key types directly.
+    pub trait UnifiedAuraApi {
+        /// Return the active unified 11-key-type Aura authority set.
+        fn unified_authorities() -> Vec<AuraId>;
+    }
+}
+
 impl_runtime_apis! {
     impl sp_api::Core<Block> for Runtime {
         fn version() -> RuntimeVersion {
@@ -2223,7 +2255,22 @@ impl_runtime_apis! {
 
     impl sp_genesis_builder::GenesisBuilder<Block> for Runtime {
         fn build_state(config: Vec<u8>) -> sp_genesis_builder::Result {
-            build_state::<RuntimeGenesisConfig>(config)
+            build_state::<RuntimeGenesisConfig>(config)?;
+            ensure_unique_aura_signing_credentials(
+                &pq_consensus_migration::read_aura_authorities_compat(),
+            )
+            .map_err(|_| {
+                alloc::string::String::from("duplicate or invalid Aura genesis signing credential")
+            })?;
+            ensure_unique_grandpa_signing_credentials(
+                &pq_consensus_migration::read_grandpa_authorities_compat(),
+            )
+            .map_err(|_| {
+                alloc::string::String::from(
+                    "duplicate or invalid GRANDPA genesis signing credential",
+                )
+            })?;
+            Ok(())
         }
 
         fn get_preset(id: &Option<sp_genesis_builder::PresetId>) -> Option<Vec<u8>> {
@@ -2266,12 +2313,25 @@ impl_runtime_apis! {
         }
     }
 
-    impl sp_consensus_aura::AuraApi<Block, AuraId> for Runtime {
+    impl sp_consensus_aura::AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId> for Runtime {
         fn slot_duration() -> sp_consensus_aura::SlotDuration {
             sp_consensus_aura::SlotDuration::from_millis(Aura::slot_duration())
         }
 
-        fn authorities() -> Vec<AuraId> {
+        fn authorities() -> Vec<sp_consensus_aura::sr25519::AuthorityId> {
+            // Preserve exact legacy 32-byte Sr25519 response while all active authorities are
+            // classical Sr25519 so pre-upgrade nodes keep verifying blocks across `set_code`.
+            // Fail closed (empty) once any non-Sr25519 authority activates.
+            pq_consensus_migration::read_aura_authorities_compat()
+                .into_iter()
+                .map(|id| id.as_sr25519().map(sp_consensus_aura::sr25519::AuthorityId::from))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        }
+    }
+
+    impl crate::UnifiedAuraApi<Block> for Runtime {
+        fn unified_authorities() -> Vec<AuraId> {
             pq_consensus_migration::read_aura_authorities_compat()
         }
     }
@@ -2284,12 +2344,49 @@ impl_runtime_apis! {
         fn decode_session_keys(
             encoded: Vec<u8>,
         ) -> Option<Vec<(Vec<u8>, KeyTypeId)>> {
-            opaque::SessionKeys::decode_into_raw_public_keys(&encoded)
+            if let Some(decoded) = opaque::SessionKeys::decode_into_raw_public_keys(&encoded) {
+                return Some(decoded);
+            }
+            // Exact-length fallback for pre-500 64-byte classical session-key bundles
+            // (32B Sr25519 Aura || 32B Ed25519 GRANDPA) so `author_hasSessionKeys` keeps working
+            // for previously issued bundles.
+            if encoded.len() == 64
+                && let (Some(a), Some(g)) = (encoded.get(..32), encoded.get(32..64))
+            {
+                let mut aura_raw = [0u8; 32];
+                let mut gran_raw = [0u8; 32];
+                aura_raw.copy_from_slice(a);
+                gran_raw.copy_from_slice(g);
+                return Some(vec![
+                    (
+                        AuraId::from_sr25519(sp_core::sr25519::Public::from_raw(aura_raw))
+                            .encode(),
+                        sp_core::crypto::key_types::AURA,
+                    ),
+                    (
+                        GrandpaId::from_ed25519(sp_core::ed25519::Public::from_raw(gran_raw))
+                            .encode(),
+                        sp_core::crypto::key_types::GRANDPA,
+                    ),
+                ]);
+            }
+            None
         }
     }
 
     impl fg_primitives::GrandpaApi<Block, GrandpaId> for Runtime {
-        fn grandpa_authorities() -> Vec<(GrandpaId, u64)> {
+        fn grandpa_authorities() -> fg_primitives::AuthorityList {
+            use fg_primitives::GrandpaAuthorityId as _;
+            // Preserve exact legacy v3 untagged Ed25519 response while all active authorities are
+            // Ed25519; fail closed (empty) once any non-Ed25519 authority activates.
+            pq_consensus_migration::read_grandpa_authorities_compat()
+                .into_iter()
+                .map(|(id, w)| id.as_legacy_ed25519().map(|ed| (ed, w)))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        }
+
+        fn grandpa_authorities_v4() -> fg_primitives::AuthorityList<GrandpaId> {
             pq_consensus_migration::read_grandpa_authorities_compat()
         }
 

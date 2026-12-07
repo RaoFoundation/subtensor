@@ -126,6 +126,19 @@ impl ConsensusKeyProfile {
         self as u8
     }
 
+    /// Canonical underlying signing scheme tag independent of fixed/classical vs rotating wrapper
+    /// mode, used to reject duplicate effective signing credentials in authority sets.
+    pub const fn base_signing_scheme_tag(self) -> u8 {
+        match self {
+            Self::ClassicalSr25519 | Self::RotatingSr25519 => 1,
+            Self::ClassicalEd25519 | Self::RotatingEd25519 => 2,
+            Self::ClassicalEcdsa => 3,
+            Self::FixedMlDsa65 | Self::RotatingMlDsa65 => 4,
+            Self::FixedFalcon512 | Self::RotatingFalcon512 => 5,
+            Self::FixedFalcon1024 | Self::RotatingFalcon1024 => 6,
+        }
+    }
+
     pub const fn from_u8(tag: u8) -> Option<Self> {
         match tag {
             1 => Some(Self::RotatingSr25519),
@@ -1135,6 +1148,9 @@ pub mod session {
         let comm = key_commitment(profile, &pk0)?;
         let desc = registration_descriptor_from_parts(profile, comm)
             .ok_or("invalid rotating initial commitment")?;
+        if descriptor_is_off_curve(&desc) != off_curve {
+            return Err("rotating consensus session seed does not match requested curve mode");
+        }
         Ok((0, desc, pk0))
     }
 
@@ -1174,13 +1190,17 @@ pub mod session {
             if pk.as_slice() != expected_pk {
                 return Err("session secret does not match expected rotating public key");
             }
-            if gen_idx == 0 {
-                let comm = key_commitment(profile, &pk)?;
-                let desc = registration_descriptor_from_parts(profile, comm)
-                    .ok_or("invalid rotating commitment")?;
-                if descriptor_account_id(&desc) != *expected_account {
-                    return Err("rotating generation-0 account does not match public key");
-                }
+            let pk0 = if gen_idx == 0 {
+                pk
+            } else {
+                let seed0 = derive_consensus_session_seed(session_secret, role, profile, 0)?;
+                wallet::derive_public_key_from_seed(profile, &seed0)?
+            };
+            let comm0 = key_commitment(profile, &pk0)?;
+            let desc0 = registration_descriptor_from_parts(profile, comm0)
+                .ok_or("invalid rotating commitment")?;
+            if descriptor_account_id(&desc0) != *expected_account {
+                return Err("rotating account does not match session secret");
             }
             return Ok(gen_seed);
         }

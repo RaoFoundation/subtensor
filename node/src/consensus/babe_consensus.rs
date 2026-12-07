@@ -8,7 +8,7 @@ use crate::{
 };
 use fc_consensus::FrontierBlockImport;
 use jsonrpsee::Methods;
-use node_subtensor_runtime::{AuraId as AuthorityId, opaque::Block};
+use node_subtensor_runtime::opaque::Block;
 use num_traits::Zero as _;
 use sc_client_api::{AuxStore, BlockOf};
 use sc_consensus::{BlockImport, BoxBlockImport};
@@ -62,7 +62,7 @@ impl ConsensusMechanism for BabeConsensus {
             + Send
             + Sync
             + 'static,
-        C::Api: AuraApi<Block, AuthorityId> + BabeApi<Block>,
+        C::Api: AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId> + BabeApi<Block>,
         SC: SelectChain<Block> + 'static,
         I: BlockImport<Block, Error = sp_consensus::Error> + Send + Sync + 'static,
         PF: Environment<Block, Error = Error> + Send + Sync + 'static,

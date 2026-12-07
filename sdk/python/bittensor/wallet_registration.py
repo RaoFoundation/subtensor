@@ -123,6 +123,43 @@ async def registration_deposit_for_types(client, crypto_types: Iterable[int]) ->
     return Balance.from_rao(total)
 
 
+async def payer_registration_deposit_type(
+    client, payer_public, *, self_registering_coldkey: bool = False
+) -> int | None:
+    """Return the payer's crypto_type if it will auto-register on first spend, else None.
+
+    Raises ValueError before key creation/prompts if the payer must already be
+    registered in finalized state or is attempting to pay for its own coldkey
+    registration while unregistered.
+    """
+    if not requires_registration(payer_public):
+        return None
+    substrate = client._substrate
+    finalized = await _finalized_hash(substrate)
+    payer_registered = await _registered(
+        substrate,
+        payer_public.ss58_address,
+        bytes(payer_public.hashed_descriptor),
+        finalized,
+    )
+    if payer_registered:
+        return None
+    if self_registering_coldkey:
+        raise ValueError("an unregistered wallet cannot pay for its own registration")
+    supports_auto_register = (
+        await substrate.constant("HashedAccounts", "OffCurveAutoRegister", block_hash=finalized)
+        is True
+    )
+    payer_needs_finalized_reg = (
+        requires_upfront_registration(payer_public)
+        if supports_auto_register
+        else requires_registration(payer_public)
+    )
+    if payer_needs_finalized_reg:
+        raise ValueError("registration payer must already be registered in finalized state")
+    return int(payer_public.crypto_type)
+
+
 async def _finalized_hash(substrate) -> str:
     block_hash = await substrate.block_hash(await substrate.finalized_block_number())
     if not block_hash:

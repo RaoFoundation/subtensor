@@ -380,6 +380,51 @@ impl core::fmt::Display for AuthorityId {
     }
 }
 
+impl AuthorityId {
+    /// Canonical underlying signing credential `(base_scheme_tag, raw_public_key_bytes)`.
+    /// Two Aura authority entries sharing the same credential use the exact same signing key.
+    pub fn effective_signing_credential(&self) -> Option<(u8, Vec<u8>)> {
+        if let Some(sr) = self.as_sr25519() {
+            Some((
+                ConsensusKeyProfile::ClassicalSr25519.base_signing_scheme_tag(),
+                sr.0.to_vec(),
+            ))
+        } else if let Some(ed) = self.as_ed25519() {
+            Some((
+                ConsensusKeyProfile::ClassicalEd25519.base_signing_scheme_tag(),
+                ed.0.to_vec(),
+            ))
+        } else if let Some(ec) = self.as_ecdsa() {
+            Some((
+                ConsensusKeyProfile::ClassicalEcdsa.base_signing_scheme_tag(),
+                ec.0.to_vec(),
+            ))
+        } else if let Some(pq) = self.as_mldsa65() {
+            Some((
+                ConsensusKeyProfile::FixedMlDsa65.base_signing_scheme_tag(),
+                pq.as_slice().to_vec(),
+            ))
+        } else if let Some(f512) = self.as_falcon512() {
+            Some((
+                ConsensusKeyProfile::FixedFalcon512.base_signing_scheme_tag(),
+                f512.as_slice().to_vec(),
+            ))
+        } else if let Some(f1024) = self.as_falcon1024() {
+            Some((
+                ConsensusKeyProfile::FixedFalcon1024.base_signing_scheme_tag(),
+                f1024.as_slice().to_vec(),
+            ))
+        } else if let Some(rot) = self.as_rotating() {
+            Some((
+                rot.consensus_profile()?.base_signing_scheme_tag(),
+                rot.public_key.into_inner(),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
 impl From<sr25519::Public> for AuthorityId {
     fn from(pk: sr25519::Public) -> Self {
         Self::from_sr25519(pk)

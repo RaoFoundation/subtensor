@@ -11,7 +11,7 @@ use crate::{
     falcon, mldsa65,
     rotating::{ConsensusKeyProfile, RotatingAuthorityId, verify_rotating_signature},
 };
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sp_consensus_grandpa::{
@@ -39,7 +39,6 @@ use subtensor_hashed::falcon as hashed_falcon;
     TypeInfo,
     MaxEncodedLen,
 )]
-#[allow(clippy::large_enum_variant)]
 pub enum AuthorityId {
     /// Legacy 32-byte Ed25519 GRANDPA authority key.
     Ed25519(ed25519::Public),
@@ -48,13 +47,13 @@ pub enum AuthorityId {
     /// Classical 33-byte compressed secp256k1 ECDSA GRANDPA authority key.
     Ecdsa(ecdsa::Public),
     /// Fixed post-quantum 1952-byte ML-DSA-65 (profile 5) GRANDPA authority key.
-    MlDsa65(mldsa65::Public),
+    MlDsa65(Box<mldsa65::Public>),
     /// Fixed post-quantum 897-byte Falcon-512 (profile 7) GRANDPA authority key.
-    Falcon512(falcon::Public512),
+    Falcon512(Box<falcon::Public512>),
     /// Fixed post-quantum 1793-byte Falcon-1024 (profile 9) GRANDPA authority key.
-    Falcon1024(falcon::Public1024),
+    Falcon1024(Box<falcon::Public1024>),
     /// Rotating GRANDPA authority key (profiles `1, 3, 4, 6, 8`).
-    Rotating(RotatingAuthorityId),
+    Rotating(Box<RotatingAuthorityId>),
 }
 
 impl AuthorityId {
@@ -70,23 +69,23 @@ impl AuthorityId {
         Self::Ecdsa(pk)
     }
 
-    pub const fn from_mldsa65(pk: mldsa65::Public) -> Self {
-        Self::MlDsa65(pk)
+    pub fn from_mldsa65(pk: mldsa65::Public) -> Self {
+        Self::MlDsa65(Box::new(pk))
     }
 
-    pub const fn from_falcon512(pk: falcon::Public512) -> Self {
-        Self::Falcon512(pk)
+    pub fn from_falcon512(pk: falcon::Public512) -> Self {
+        Self::Falcon512(Box::new(pk))
     }
 
-    pub const fn from_falcon1024(pk: falcon::Public1024) -> Self {
-        Self::Falcon1024(pk)
+    pub fn from_falcon1024(pk: falcon::Public1024) -> Self {
+        Self::Falcon1024(Box::new(pk))
     }
 
     pub fn from_rotating(rot: RotatingAuthorityId) -> Result<Self, &'static str> {
         if rot.consensus_profile().is_none() {
             return Err("invalid rotating GRANDPA authority profile or public key length");
         }
-        Ok(Self::Rotating(rot))
+        Ok(Self::Rotating(Box::new(rot)))
     }
 
     pub fn as_ed25519(&self) -> Option<ed25519::Public> {
@@ -163,6 +162,16 @@ impl AuthorityId {
             Self::Rotating(rot) => rot.account,
         }
     }
+
+    /// Canonical underlying signing credential `(base_scheme_tag, raw_public_key_bytes)`.
+    /// Two authority entries with the same effective signing credential share one signing key
+    /// (e.g. `FixedMlDsa65(pk)` and `RotatingMlDsa65 { public_key: pk }`).
+    pub fn effective_signing_credential(&self) -> Option<(u8, &[u8])> {
+        Some((
+            self.profile()?.base_signing_scheme_tag(),
+            self.raw_public_bytes(),
+        ))
+    }
 }
 
 impl core::fmt::Debug for AuthorityId {
@@ -227,19 +236,19 @@ impl From<LegacyGrandpaId> for AuthorityId {
 
 impl From<mldsa65::Public> for AuthorityId {
     fn from(pk: mldsa65::Public) -> Self {
-        Self::MlDsa65(pk)
+        Self::MlDsa65(Box::new(pk))
     }
 }
 
 impl From<falcon::Public512> for AuthorityId {
     fn from(pk: falcon::Public512) -> Self {
-        Self::Falcon512(pk)
+        Self::Falcon512(Box::new(pk))
     }
 }
 
 impl From<falcon::Public1024> for AuthorityId {
     fn from(pk: falcon::Public1024) -> Self {
-        Self::Falcon1024(pk)
+        Self::Falcon1024(Box::new(pk))
     }
 }
 
@@ -326,19 +335,21 @@ impl<'de> serde::Deserialize<'de> for AuthorityId {
                         let arr: [u8; mldsa65::PUBLIC_KEY_LEN] = bytes
                             .try_into()
                             .map_err(|_| serde::de::Error::custom("invalid ML-DSA-65 key"))?;
-                        Ok(Self::MlDsa65(mldsa65::Public::from_raw(arr)))
+                        Ok(Self::MlDsa65(Box::new(mldsa65::Public::from_raw(arr))))
                     }
                     falcon::PUBLIC_KEY_LEN_512 => {
                         let arr: [u8; falcon::PUBLIC_KEY_LEN_512] = bytes
                             .try_into()
                             .map_err(|_| serde::de::Error::custom("invalid Falcon-512 key"))?;
-                        Ok(Self::Falcon512(falcon::Public512::from_raw(arr)))
+                        Ok(Self::Falcon512(Box::new(falcon::Public512::from_raw(arr))))
                     }
                     falcon::PUBLIC_KEY_LEN_1024 => {
                         let arr: [u8; falcon::PUBLIC_KEY_LEN_1024] = bytes
                             .try_into()
                             .map_err(|_| serde::de::Error::custom("invalid Falcon-1024 key"))?;
-                        Ok(Self::Falcon1024(falcon::Public1024::from_raw(arr)))
+                        Ok(Self::Falcon1024(Box::new(falcon::Public1024::from_raw(
+                            arr,
+                        ))))
                     }
                     other => Err(serde::de::Error::custom(format!(
                         "unsupported GRANDPA hex key length {other}"
@@ -357,15 +368,15 @@ impl<'de> serde::Deserialize<'de> for AuthorityId {
 }
 
 /// Unified GRANDPA authority signature supporting all 6 concrete signature schemes.
+/// Large post-quantum variants are boxed so classical votes do not inflate enum memory size.
 #[derive(Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
-#[allow(clippy::large_enum_variant)]
 pub enum AuthoritySignature {
     Ed25519(ed25519::Signature),
     Sr25519(sr25519::Signature),
     Ecdsa(ecdsa::Signature),
-    MlDsa65(mldsa65::Signature),
-    Falcon512(falcon::Signature512),
-    Falcon1024(falcon::Signature1024),
+    MlDsa65(Box<mldsa65::Signature>),
+    Falcon512(Box<falcon::Signature512>),
+    Falcon1024(Box<falcon::Signature1024>),
 }
 
 impl core::fmt::Debug for AuthoritySignature {
@@ -408,19 +419,19 @@ impl From<LegacyGrandpaSignature> for AuthoritySignature {
 
 impl From<mldsa65::Signature> for AuthoritySignature {
     fn from(sig: mldsa65::Signature) -> Self {
-        Self::MlDsa65(sig)
+        Self::MlDsa65(Box::new(sig))
     }
 }
 
 impl From<falcon::Signature512> for AuthoritySignature {
     fn from(sig: falcon::Signature512) -> Self {
-        Self::Falcon512(sig)
+        Self::Falcon512(Box::new(sig))
     }
 }
 
 impl From<falcon::Signature1024> for AuthoritySignature {
     fn from(sig: falcon::Signature1024) -> Self {
-        Self::Falcon1024(sig)
+        Self::Falcon1024(Box::new(sig))
     }
 }
 
@@ -558,21 +569,21 @@ impl GrandpaAuthorityIdTrait for AuthorityId {
             }
             Self::MlDsa65(_) => {
                 let bytes: [u8; mldsa65::SIGNATURE_LEN] = raw.try_into().ok()?;
-                Some(AuthoritySignature::MlDsa65(mldsa65::Signature::from_raw(
-                    bytes,
+                Some(AuthoritySignature::MlDsa65(Box::new(
+                    mldsa65::Signature::from_raw(bytes),
                 )))
             }
             Self::Falcon512(_) => {
                 let bytes: [u8; falcon::SIGNATURE_LEN_512] = raw.try_into().ok()?;
-                Some(AuthoritySignature::Falcon512(
+                Some(AuthoritySignature::Falcon512(Box::new(
                     falcon::Signature512::from_raw(bytes),
-                ))
+                )))
             }
             Self::Falcon1024(_) => {
                 let bytes: [u8; falcon::SIGNATURE_LEN_1024] = raw.try_into().ok()?;
-                Some(AuthoritySignature::Falcon1024(
+                Some(AuthoritySignature::Falcon1024(Box::new(
                     falcon::Signature1024::from_raw(bytes),
-                ))
+                )))
             }
             Self::Rotating(rot) => match rot.consensus_profile()? {
                 ConsensusKeyProfile::RotatingSr25519 => {
@@ -589,21 +600,21 @@ impl GrandpaAuthorityIdTrait for AuthorityId {
                 }
                 ConsensusKeyProfile::RotatingMlDsa65 => {
                     let bytes: [u8; mldsa65::SIGNATURE_LEN] = raw.try_into().ok()?;
-                    Some(AuthoritySignature::MlDsa65(mldsa65::Signature::from_raw(
-                        bytes,
+                    Some(AuthoritySignature::MlDsa65(Box::new(
+                        mldsa65::Signature::from_raw(bytes),
                     )))
                 }
                 ConsensusKeyProfile::RotatingFalcon512 => {
                     let bytes: [u8; falcon::SIGNATURE_LEN_512] = raw.try_into().ok()?;
-                    Some(AuthoritySignature::Falcon512(
+                    Some(AuthoritySignature::Falcon512(Box::new(
                         falcon::Signature512::from_raw(bytes),
-                    ))
+                    )))
                 }
                 ConsensusKeyProfile::RotatingFalcon1024 => {
                     let bytes: [u8; falcon::SIGNATURE_LEN_1024] = raw.try_into().ok()?;
-                    Some(AuthoritySignature::Falcon1024(
+                    Some(AuthoritySignature::Falcon1024(Box::new(
                         falcon::Signature1024::from_raw(bytes),
-                    ))
+                    )))
                 }
                 _ => None,
             },

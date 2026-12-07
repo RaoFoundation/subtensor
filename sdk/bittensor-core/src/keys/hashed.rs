@@ -76,10 +76,19 @@ pub struct HashedKeypair {
     descriptor: Descriptor,
     master_seed: Option<Zeroizing<[u8; 32]>>,
     generation: u64,
+    consensus_session_role: Option<u8>,
 }
 
 impl HashedKeypair {
     pub(super) fn from_seed(seed: &[u8], crypto_type: u8) -> Result<Self, CoreError> {
+        Self::from_seed_with_session_role(seed, crypto_type, None)
+    }
+
+    pub(super) fn from_seed_with_session_role(
+        seed: &[u8],
+        crypto_type: u8,
+        consensus_session_role: Option<u8>,
+    ) -> Result<Self, CoreError> {
         if seed.len() != 32 {
             return Err(crypto_err("hashed master seed must be exactly 32 bytes"));
         }
@@ -94,10 +103,20 @@ impl HashedKeypair {
         };
         let version = VERSION;
         let initial_commitment = match scheme {
-            Scheme::Sr25519 => key_commitment(scheme, &Self::derive(&master_seed, 0)?.public().0),
-            Scheme::Ed25519 => {
-                key_commitment(scheme, &ed25519_public(&Self::derive_ed(&master_seed, 0)?))
-            }
+            Scheme::Sr25519 => key_commitment(
+                scheme,
+                &Self::derive_for_role(&master_seed, 0, consensus_session_role)?
+                    .public()
+                    .0,
+            ),
+            Scheme::Ed25519 => key_commitment(
+                scheme,
+                &ed25519_public(&Self::derive_ed_for_role(
+                    &master_seed,
+                    0,
+                    consensus_session_role,
+                )?),
+            ),
         };
         Ok(Self {
             descriptor: Descriptor {
@@ -107,17 +126,27 @@ impl HashedKeypair {
             },
             master_seed: Some(master_seed),
             generation: 0,
+            consensus_session_role,
         })
     }
 
-    fn derive(master: &[u8; 32], generation: u64) -> Result<sr25519::Pair, CoreError> {
-        // HKDF uses the secret master independently for every generation. In
-        // particular, the next seed is never derived from the current signer.
-        let kdf = Hkdf::<Sha256>::new(Some(DERIVATION_SALT), master);
-        let info = (VERSION, Scheme::Sr25519, generation).encode();
-        let mut seed = Zeroizing::new([0u8; 32]);
-        kdf.expand(&info, seed.as_mut())
-            .map_err(|_| crypto_err("hashed signing-key derivation failed"))?;
+    fn derive_for_role(
+        master: &[u8; 32],
+        generation: u64,
+        consensus_session_role: Option<u8>,
+    ) -> Result<sr25519::Pair, CoreError> {
+        let seed = if let Some(role) = consensus_session_role {
+            super::mldsa::derive_consensus_session_seed(master, role, 1, generation)?
+        } else {
+            // HKDF uses the secret master independently for every generation. In
+            // particular, the next seed is never derived from the current signer.
+            let kdf = Hkdf::<Sha256>::new(Some(DERIVATION_SALT), master);
+            let info = (VERSION, Scheme::Sr25519, generation).encode();
+            let mut seed = Zeroizing::new([0u8; 32]);
+            kdf.expand(&info, seed.as_mut())
+                .map_err(|_| crypto_err("hashed signing-key derivation failed"))?;
+            seed
+        };
         Ok(sr25519::Pair::from_seed(&seed))
     }
 
@@ -125,14 +154,23 @@ impl HashedKeypair {
     /// seed, expanded scalar and nonce prefix when dropped. A
     /// `sp_core::ed25519::Pair` owns the same Zebra key without a wiping
     /// destructor, so it is not used to hold a hashed-account secret.
-    fn derive_ed(master: &[u8; 32], generation: u64) -> Result<Zeroizing<SigningKey>, CoreError> {
-        let kdf = Hkdf::<Sha256>::new(Some(DERIVATION_SALT), master);
-        let mut seed = Zeroizing::new([0u8; 32]);
-        kdf.expand(
-            &(VERSION, Scheme::Ed25519, generation).encode(),
-            seed.as_mut(),
-        )
-        .map_err(|_| crypto_err("Ed25519 signing-key derivation failed"))?;
+    fn derive_ed_for_role(
+        master: &[u8; 32],
+        generation: u64,
+        consensus_session_role: Option<u8>,
+    ) -> Result<Zeroizing<SigningKey>, CoreError> {
+        let seed = if let Some(role) = consensus_session_role {
+            super::mldsa::derive_consensus_session_seed(master, role, 3, generation)?
+        } else {
+            let kdf = Hkdf::<Sha256>::new(Some(DERIVATION_SALT), master);
+            let mut seed = Zeroizing::new([0u8; 32]);
+            kdf.expand(
+                &(VERSION, Scheme::Ed25519, generation).encode(),
+                seed.as_mut(),
+            )
+            .map_err(|_| crypto_err("Ed25519 signing-key derivation failed"))?;
+            seed
+        };
         // Same key as `ed25519::Pair::from_seed`, which also builds a Zebra
         // `SigningKey` from the 32-byte seed.
         let secret = SigningKey::try_from(&seed[..])
@@ -140,11 +178,16 @@ impl HashedKeypair {
         Ok(Zeroizing::new(secret))
     }
 
+    #[cfg(test)]
+    fn derive_ed(master: &[u8; 32], generation: u64) -> Result<Zeroizing<SigningKey>, CoreError> {
+        Self::derive_ed_for_role(master, generation, None)
+    }
+
     fn ed_at(&self, generation: u64) -> Result<Zeroizing<SigningKey>, CoreError> {
         let master = self
             .master_seed()
             .ok_or_else(|| crypto_err("signing requires a private wallet"))?;
-        Self::derive_ed(master, generation)
+        Self::derive_ed_for_role(master, generation, self.consensus_session_role)
     }
 
     pub(super) fn crypto_type(&self) -> u8 {
@@ -167,7 +210,7 @@ impl HashedKeypair {
         let master = self.master_seed().ok_or_else(|| {
             crypto_err("hashed signing-key derivation requires the mnemonic or master seed")
         })?;
-        Self::derive(master, generation)
+        Self::derive_for_role(master, generation, self.consensus_session_role)
     }
 }
 
@@ -182,7 +225,7 @@ impl Keypair {
     /// Restore public account metadata without retaining any signing material.
     pub fn from_hashed_descriptor(encoded: &[u8], ss58_format: u16) -> Result<Self, CoreError> {
         if encoded.first() == Some(&subtensor_hashed::mldsa::VERSION) {
-            return Self::from_mldsa_descriptor(encoded, ss58_format);
+            return Self::from_mldsa_descriptor_with_mode(encoded, ss58_format, true);
         }
         let mut input = encoded;
         let descriptor = Descriptor::decode(&mut input)
@@ -197,6 +240,7 @@ impl Keypair {
                 descriptor,
                 master_seed: None,
                 generation: 0,
+                consensus_session_role: None,
             }),
             ss58_format,
             mnemonic: None,
@@ -242,6 +286,7 @@ impl Keypair {
                 descriptor: hashed.descriptor,
                 master_seed: hashed.master_seed.clone(),
                 generation,
+                consensus_session_role: hashed.consensus_session_role,
             }),
             ss58_format: self.ss58_format,
             mnemonic: self.mnemonic.clone(),

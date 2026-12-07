@@ -394,3 +394,356 @@ def test_round2_finding_11_python_fallback_matches_zip215_negative_zero_y():
     for vec in (neg_zero_1, neg_zero_2):
         assert sp_core._decompresses_edwards_y(vec) is True
         assert sp_core.rejects_legacy_public_keys(vec) is False
+
+
+@pytest.mark.asyncio
+async def test_round3_finding_2_unshielded_fixed_pq_checks_registration_without_nonce_leak():
+    """Unshielded on-curve fixed-PQ signing validates MlDsaAccounts before reserving a nonce."""
+    from bittensor.hashed import descriptor_value
+
+    kp = Keypair.create_from_seed(bytes([71]) * 32, CRYPTO_MLDSA65_FIXED, off_curve=False)
+    assert not is_off_curve(kp)
+    block_hash = "0x" + "aa" * 32
+    sub = object.__new__(SubstrateConnection)
+    sub.ss58_format = 42
+    ml_state: dict[str, object] = {}
+    sudo_key: list[str | None] = [None]
+
+    class _NonceTracker:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def next_for(self, _address: str) -> int:
+            self.calls += 1
+            return 0
+
+        def pin(self, _address: str, _nonce: int) -> None:
+            pass
+
+    class _Codec:
+        spec_version = 500
+
+        def constant(self, pallet: str, name: str):
+            if pallet == "HashedAccounts" and name == "MldsaAccountProfiles":
+                return "0x0405"
+            return None
+
+    class _Runtimes:
+        async def codec_at(self, _block_hash):
+            return _Codec()
+
+    async def _query(pallet, item, params=None, block_hash=None):
+        if pallet == "AdminUtils" and item == "HashedAccountsEnabled":
+            return True
+        if pallet == "HashedAccounts" and item == "MlDsaAccounts":
+            return ml_state.get(params[0]) if params else None
+        if pallet == "Sudo" and item == "Key":
+            return sudo_key[0]
+        return None
+
+    sub._nonces = _NonceTracker()  # type: ignore[assignment]
+    sub._runtimes = _Runtimes()  # type: ignore[assignment]
+    sub.get_chain_finalised_head = AsyncMock(return_value=block_hash)  # type: ignore[method-assign]
+    sub.query = _query  # type: ignore[method-assign]
+    sub._normalize_era_at = AsyncMock(return_value=("00", block_hash))  # type: ignore[method-assign]
+    sub.genesis_hash = AsyncMock(return_value=block_hash)  # type: ignore[method-assign]
+
+    ordinary_call = {
+        "call_module": "System",
+        "call_function": "remark",
+        "call_args": [{"name": "remark", "value": b"hi"}],
+    }
+
+    # 1. Unregistered on-curve fixed-PQ ordinary call MUST fail before touching nonce cache.
+    with pytest.raises(SubstrateRequestException, match="not registered"):
+        await sub.create_signed_extrinsic(ordinary_call, kp)
+    assert sub._nonces.calls == 0
+
+    with pytest.raises(SubstrateRequestException, match="not registered"):
+        await sub.sign_without_nonce_tracking(ordinary_call, kp, nonce=0)
+
+    # 2. Mismatched on-chain descriptor MUST fail before touching nonce cache.
+    other_kp = Keypair.create_from_seed(bytes([72]) * 32, CRYPTO_MLDSA65_FIXED, off_curve=False)
+    ml_state[kp.ss58_address] = {"descriptor": descriptor_value(bytes(other_kp.hashed_descriptor))}
+    with pytest.raises(SubstrateRequestException, match="does not match this wallet"):
+        await sub.create_signed_extrinsic(ordinary_call, kp)
+    assert sub._nonces.calls == 0
+
+    # 3. Direct Sudo call as unregistered on-curve fixed-PQ Sudo::Key passes registration guard.
+    ml_state.clear()
+    sudo_key[0] = kp.ss58_address
+    sudo_call = {
+        "call_module": "Sudo",
+        "call_function": "sudo",
+        "call_args": [{"name": "call", "value": ordinary_call}],
+    }
+    await sub._check_stateless_pq_registration(kp, block_hash, call=sudo_call, codec=_Codec())
+
+    # 4. Matching registered descriptor passes registration guard for ordinary calls too.
+    sudo_key[0] = None
+    ml_state[kp.ss58_address] = {"descriptor": descriptor_value(bytes(kp.hashed_descriptor))}
+    await sub._check_stateless_pq_registration(kp, block_hash, call=ordinary_call, codec=_Codec())
+
+
+@pytest.mark.asyncio
+async def test_round3_finding_3_cli_and_helper_quote_unregistered_off_curve_payer(tmp_path):
+    """Unregistered off-curve rotating payer deposit is quoted so CLI cap matches register."""
+    from bittensor.hashed import descriptor_value
+    from bittensor.wallet_registration import (
+        payer_registration_deposit_type,
+        registration_deposit_for_types,
+    )
+
+    deposit_rao = 500_000_000
+    chain = _setup_hashed_chain(off_curve_auto_register=True, deposit_rao=deposit_rao)
+    chain.mev_key = bytes([0x33]) * 1184
+    off_payer = _wallet_with_seed(
+        tmp_path, "off_payer_cli", CRYPTO_MLDSA65, off_curve_seed(75, CRYPTO_MLDSA65)
+    )
+    on_payer = _wallet_with_seed(
+        tmp_path, "on_payer_cli", CRYPTO_MLDSA65, on_curve_seed(76, CRYPTO_MLDSA65)
+    )
+    target = _wallet_with_seed(
+        tmp_path, "on_target_cli", CRYPTO_MLDSA65, on_curve_seed(77, CRYPTO_MLDSA65)
+    )
+    chain.seed(
+        "System",
+        "Account",
+        [off_payer.coldkeypub.ss58_address],
+        {"data": {"free": 10 * 10**9, "reserved": 0, "frozen": 0}},
+    )
+    client = Client("local", substrate=chain)
+
+    # 1. Unregistered off-curve rotating payer returns its own crypto_type.
+    payer_kind = await payer_registration_deposit_type(client, off_payer.coldkeypub)
+    assert payer_kind == CRYPTO_MLDSA65
+    quoted = await registration_deposit_for_types(client, (CRYPTO_MLDSA65, payer_kind))
+    assert quoted == Balance.from_rao(2 * deposit_rao)
+
+    # 2. Unregistered on-curve payer fails early before key generation / prompt.
+    with pytest.raises(ValueError, match="must already be registered in finalized state"):
+        await payer_registration_deposit_type(client, on_payer.coldkeypub)
+
+    # 3. Unregistered self-registering coldkey fails early.
+    with pytest.raises(ValueError, match="cannot pay for its own registration"):
+        await payer_registration_deposit_type(
+            client, off_payer.coldkeypub, self_registering_coldkey=True
+        )
+
+    # 4. Once payer is registered on-chain, payer_registration_deposit_type returns None.
+    chain.seed(
+        "HashedAccounts",
+        "MlDsaAccounts",
+        [off_payer.coldkeypub.ss58_address],
+        {
+            "descriptor": descriptor_value(bytes(off_payer.coldkeypub.hashed_descriptor)),
+            "generation": 1,
+        },
+    )
+    assert await payer_registration_deposit_type(client, off_payer.coldkeypub) is None
+
+    # 5. End-to-end check: when off_payer is unregistered, the quoted total (2 * deposit_rao)
+    #    equals register_wallet's quote.deposit (no "exceeds the approved maximum" failure!).
+    chain.seed("HashedAccounts", "MlDsaAccounts", [off_payer.coldkeypub.ss58_address], None)
+    payer_kind2 = await payer_registration_deposit_type(client, off_payer.coldkeypub)
+    assert payer_kind2 == CRYPTO_MLDSA65
+    approved_cap = await registration_deposit_for_types(client, (CRYPTO_MLDSA65, payer_kind2))
+    seen_quotes = []
+
+    def _reject_after_quote(quote):
+        seen_quotes.append(quote)
+        return False
+
+    from bittensor.wallet_registration import WalletRegistrationError
+
+    with pytest.raises(WalletRegistrationError, match="declined"):
+        await client.register_wallet(
+            target,
+            payer=off_payer,
+            roles=("coldkey",),
+            max_registration_deposit=approved_cap,
+            on_registration_sponsorship=_reject_after_quote,
+        )
+    assert len(seen_quotes) == 1
+    assert seen_quotes[0].deposit == approved_cap
+
+
+@pytest.mark.asyncio
+async def test_external_audit_medium10_unregistered_off_curve_sender_prepends_deposit_ceiling(
+    tmp_path,
+):
+    """Medium #10: Unregistered off-curve rotating sender wraps outer call with deposit ceiling."""
+    from bittensor.executor import _compose_intent_call
+
+    deposit_rao = 500_000_000
+    chain = _setup_hashed_chain(off_curve_auto_register=True, deposit_rao=deposit_rao)
+    sender = _wallet_with_seed(
+        tmp_path, "off_sender_m10", CRYPTO_MLDSA65, off_curve_seed(81, CRYPTO_MLDSA65)
+    )
+    dest = Keypair.create_from_seed(bytes([82]) * 32, CRYPTO_SR25519).ss58_address
+    chain.seed(
+        "System",
+        "Account",
+        [sender.coldkeypub.ss58_address],
+        {"data": {"free": 10 * 10**9, "reserved": 0, "frozen": 0}},
+    )
+
+    call, extras = await _compose_intent_call(
+        chain,
+        intents.Transfer(dest_ss58=dest, amount_tao=Balance.from_tao(1.0)),
+        sender,
+    )
+    assert extras["sender_auto_register_deposit_rao"] == deposit_rao
+    assert (call.module, call.function) == ("Utility", "batch_all")
+    batch_calls = call.params["calls"]
+    assert len(batch_calls) == 2
+    first = batch_calls[0]
+    assert (first.module, first.function) == (
+        "HashedAccounts",
+        "check_registration_deposit",
+    )
+    assert first.params["max_deposit"] == deposit_rao
+
+
+@pytest.mark.asyncio
+async def test_external_audit_medium11_sdk_sudo_classifier_depth_and_protected_derivative_parity():
+    """Medium #11: Python Sudo classifier matches runtime depth-8 and derivative parent rules."""
+    from bittensor._transport.interface import SubstrateConnection
+    from bittensor.sp_core import CRYPTO_MLDSA65_FIXED, CRYPTO_SR25519
+
+    sub = SubstrateConnection.__new__(SubstrateConnection)
+    block_hash = "0x" + "11" * 32
+
+    classical_signer = Keypair.create_from_seed(bytes([83]) * 32, CRYPTO_SR25519)
+    pq_signer = Keypair.create_from_seed(off_curve_seed(84, CRYPTO_MLDSA65), CRYPTO_MLDSA65)
+    on_curve_fixed = Keypair.create_from_seed(
+        on_curve_seed(85, CRYPTO_MLDSA65_FIXED), CRYPTO_MLDSA65_FIXED, off_curve=False
+    )
+
+    # 1. Depth cap = 8: 7 batch_all wrappers (depth 7) pass; 8 wrappers (depth 8) fail.
+    sudo_leaf = {
+        "call_module": "Sudo",
+        "call_function": "sudo",
+        "call_args": [
+            {
+                "name": "call",
+                "value": {
+                    "call_module": "System",
+                    "call_function": "remark",
+                    "call_args": [{"name": "remark", "value": b"ok"}],
+                },
+            }
+        ],
+    }
+
+    def _wrap_batch(call_dict, times):
+        out = call_dict
+        for _ in range(times):
+            out = {
+                "call_module": "Utility",
+                "call_function": "batch_all",
+                "call_args": [{"name": "calls", "value": [out]}],
+            }
+        return out
+
+    storage: dict[tuple[str, str, tuple], object] = {
+        ("Sudo", "Key", ()): classical_signer.ss58_address,
+    }
+
+    async def _fake_query(module, storage_function, params=None, block_hash=None):
+        return storage.get((module, storage_function, tuple(params or ())))
+
+    sub.query = AsyncMock(side_effect=_fake_query)
+
+    class _Codec:
+        def decode_call(self, raw):
+            return raw
+
+        def constant(self, module, name):
+            return None
+
+    assert (
+        await sub._sudo_override_mode_at(
+            classical_signer.ss58_address,
+            block_hash,
+            call=_wrap_batch(sudo_leaf, 7),
+            codec=_Codec(),
+        )
+        == "full"
+    )
+    assert (
+        await sub._sudo_override_mode_at(
+            classical_signer.ss58_address,
+            block_hash,
+            call=_wrap_batch(sudo_leaf, 8),
+            codec=_Codec(),
+        )
+        == "none"
+    )
+
+    # 2. `Utility.as_protected_derivative`: classical and unregistered on-curve fixed PQ parents
+    #    MUST be rejected; rotating PQ outer signer (`pq_outer_signer=True`) succeeds!
+    for signer_kp, pq_outer, expected in [
+        (classical_signer, False, "none"),
+        (on_curve_fixed, False, "none"),
+        (pq_signer, True, "full"),
+    ]:
+        child = sub._derivative_ss58(signer_kp.ss58_address, 0, safe=False)
+        storage[("Sudo", "Key", ())] = child
+        prot_call = {
+            "call_module": "Utility",
+            "call_function": "as_protected_derivative",
+            "call_args": [
+                {"name": "index", "value": 0},
+                {"name": "call", "value": sudo_leaf},
+            ],
+        }
+        mode = await sub._sudo_override_mode_at(
+            signer_kp.ss58_address,
+            block_hash,
+            call=prot_call,
+            codec=_Codec(),
+            pq_outer_signer=pq_outer,
+        )
+        assert mode == expected, f"expected {expected} for pq_outer={pq_outer}, got {mode}"
+
+
+@pytest.mark.asyncio
+async def test_external_audit_medium12_shielded_snapshot_ignores_per_call_auto_register_quote():
+    """Medium #12: Pinned authority snapshot matches even when outer Shield Sudo has 0 deposit."""
+    from bittensor._transport.contract import HashedSigningSnapshot
+
+    base = HashedSigningSnapshot(
+        block_hash="0x" + "aa" * 32,
+        address="5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+        crypto_type=CRYPTO_MLDSA65,
+        descriptor=b"\x02\x04" + b"\x11" * 64,
+        generation=0,
+        commitment=b"\x11" * 64,
+        nonce=0,
+        auto_register_deposit_rao=500_000_000,
+    )
+    outer_sudo_carrier = HashedSigningSnapshot(
+        block_hash=base.block_hash,
+        address=base.address,
+        crypto_type=base.crypto_type,
+        descriptor=base.descriptor,
+        generation=base.generation,
+        commitment=base.commitment,
+        nonce=base.nonce,
+        auto_register_deposit_rao=0,
+    )
+    assert base != outer_sudo_carrier
+    assert base.same_authority(outer_sudo_carrier)
+    assert not base.same_authority(
+        HashedSigningSnapshot(
+            block_hash=base.block_hash,
+            address=base.address,
+            crypto_type=base.crypto_type,
+            descriptor=base.descriptor,
+            generation=1,
+            commitment=base.commitment,
+            nonce=base.nonce,
+            auto_register_deposit_rao=0,
+        )
+    )

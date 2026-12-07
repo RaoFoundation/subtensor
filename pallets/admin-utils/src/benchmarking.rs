@@ -144,24 +144,13 @@ mod benchmarks {
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
 
         let mut value: BoundedVec<
-            <T as pallet::Config>::AuthorityId,
+            <T as pallet::Config>::LegacyAuthorityId,
             <T as pallet::Config>::MaxAuthorities,
         > = BoundedVec::new();
 
         for idx in 1..=a {
-            let seed: [u8; 32] = account("Authority", idx, 0u32);
-            let mut tagged = [0u8; 33];
-            if let Some(dst) = tagged.get_mut(1..) {
-                dst.copy_from_slice(&seed);
-            }
-            let authority: <T as pallet::Config>::AuthorityId =
-                codec::Decode::decode(&mut sp_runtime::traits::TrailingZeroInput::new(&seed))
-                    .or_else(|_| {
-                        codec::Decode::decode(&mut sp_runtime::traits::TrailingZeroInput::new(
-                            &tagged,
-                        ))
-                    })
-                    .unwrap_or_else(|_| account("Authority", idx, 0u32));
+            let authority: <T as pallet::Config>::LegacyAuthorityId =
+                account("Authority", idx, 0u32);
             let result = value.try_push(authority.clone());
             if result.is_err() {
                 // Handle the error, perhaps by breaking the loop or logging an error message
@@ -177,14 +166,8 @@ mod benchmarks {
         // disable admin freeze window
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
         let next_authorities = (1..=a)
-            .map(|idx| {
-                let (legacy_id, weight): (sp_consensus_grandpa::AuthorityId, u64) =
-                    account("Authority", idx, 0u32);
-                let id = <<T as pallet::Config>::GrandpaAuthorityId as sp_consensus_grandpa::GrandpaAuthorityId>::from_legacy_ed25519(legacy_id)
-                    .unwrap_or_else(|| account("Authority", idx, 0u32));
-                (id, weight)
-            })
-            .collect::<Vec<(<T as pallet::Config>::GrandpaAuthorityId, u64)>>();
+            .map(|idx| account("Authority", idx, 0u32))
+            .collect::<Vec<(sp_consensus_grandpa::AuthorityId, u64)>>();
         let in_blocks = BlockNumberFor::<T>::from(0u32);
 
         #[extrinsic_call]

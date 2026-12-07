@@ -288,7 +288,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                     u32::try_from(call_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
                 ensure_within_mandatory_block_length(address, signature, extension, call_len)?;
                 let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
-                let is_pq_outer = authorization.is_pq_account();
+                let is_pq_outer = authorization.can_act_as_pq_parent_without_prior_registration();
                 let sudo_mode = crate::hashed_auth::classify_sudo_call_with_pq_signer(
                     &account,
                     &xt.0.function,
@@ -522,12 +522,14 @@ impl CheckedExtrinsic {
                 let stateless = extension
                     .1
                     .as_ref()
-                    .is_some_and(AccountAuthorization::is_stateless_fixed)
+                    .is_some_and(AccountAuthorization::is_off_curve_stateless_fixed)
                     .then(|| account.clone());
                 let pq_outer = extension
                     .1
                     .as_ref()
-                    .is_some_and(AccountAuthorization::is_pq_account)
+                    .is_some_and(
+                        AccountAuthorization::can_act_as_pq_parent_without_prior_registration,
+                    )
                     .then(|| account.clone());
                 (stateless, pq_outer)
             }
