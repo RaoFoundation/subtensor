@@ -25,13 +25,11 @@ UNCHANGED_HELP = "Omit to keep the value in force."
 # Bounds of each root parameter, as `validate` has them in
 # pallets/lending/src/params.rs. A value outside them fails on chain with
 # `InvalidParams`, which does not name the field; checking here does.
-# The largest value of a 32-bit parameter. As `max_short_share_bps` it is no cap, and as
-# a longest duration it is about 1,630 years: the chain never ends the position.
+# The largest value of a 32-bit parameter. As a longest duration it is about 1,630
+# years: the chain never ends the long.
 U32_MAX = 2**32 - 1
 SHORT_PARAM_BOUNDS = {
     "cover_bps": (10_000, 100_000),
-    "max_short_share_bps": (1, U32_MAX),
-    "max_short_duration_blocks": (7_200, U32_MAX),
 }
 LONG_PARAM_BOUNDS = {
     "dump_cover_bps": (0, 100_000),
@@ -68,8 +66,8 @@ class SetShortingEnabled(_SetSwitch):
     """Allow or stop the opening of shorts (root only).
 
     Sets the ``IsShortingEnabled`` switch, which is off at launch. The switch
-    stops new shorts only: open shorts still close, pay interest, default,
-    expire and settle while it is off. Verify the effect afterwards with the
+    stops new shorts only: open shorts still close, pay interest, default and
+    settle while it is off. Verify the effect afterwards with the
     ``lending_params`` read (``shorting_enabled``).
     """
 
@@ -234,12 +232,9 @@ class _SetGroup(Intent):
 class SetShortParams(_SetGroup):
     """Set the parameters of shorts (root only).
 
-    Changes the cover multiple, the open-interest cap and the longest duration
-    of shorts. Pass the parameters to change; the others keep the value in
-    force. The change is live at once. The cover and the cap are checked only
-    when a short opens, so they do not touch open shorts. The duration is read
-    when the chain ends a short: a shorter one makes the chain close older
-    shorts at once.
+    Changes the cover multiple of shorts. The change is live at once. The cover
+    is checked only when a short opens, so it does not touch open shorts. Shorts
+    have no open-interest cap and no end date.
 
     Verify the effect afterwards with the ``lending_params`` read (``short``).
     """
@@ -257,27 +252,6 @@ class SetShortParams(_SetGroup):
                 "Cover multiple in bps: a short opens only when its collateral and "
                 "proceeds reach this multiple of its size (40,000 = 4 times).",
                 SHORT_PARAM_BOUNDS["cover_bps"],
-            )
-        },
-    )
-    max_short_share_bps: Optional[int] = field(
-        default=None,
-        metadata={
-            "help": _range_help(
-                "Open-interest cap in bps: the proceeds of a subnet's shorts may be at "
-                "most this share of the TAO its pool has left (100 = 1%). It can be "
-                "above 10,000 (100%); the largest value is no cap.",
-                SHORT_PARAM_BOUNDS["max_short_share_bps"],
-            )
-        },
-    )
-    max_short_duration_blocks: Optional[int] = field(
-        default=None,
-        metadata={
-            "help": _range_help(
-                "Blocks after which the chain closes a short, at a random block of the "
-                "next day (50,400 = 7 days). The largest value is never.",
-                SHORT_PARAM_BOUNDS["max_short_duration_blocks"],
             )
         },
     )

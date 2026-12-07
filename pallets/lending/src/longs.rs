@@ -511,7 +511,7 @@ impl<T: Config> Pallet<T> {
     /// Whether a long of either kind opened at `opened_at` has reached its maximum
     /// duration at `now`: its end window has started.
     pub(crate) fn long_is_due(opened_at: BlockNumberFor<T>, now: BlockNumberFor<T>) -> bool {
-        Self::ends_from(Side::Long, opened_at) <= now
+        Self::ends_from(opened_at) <= now
     }
 
     /// Removes every record of a long that ended (a close, a default, an expiry or a

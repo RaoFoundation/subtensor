@@ -2048,7 +2048,7 @@ class Lending:
 
     @staticmethod
     def set_is_shorting_enabled(enabled: 'bool') -> Call:
-        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, paying interest, defaulting and settling at dissolution while it is off.'
         return Call('Lending', 'set_is_shorting_enabled', {'enabled': enabled})
 
     @staticmethod

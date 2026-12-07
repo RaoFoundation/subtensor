@@ -130,7 +130,7 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
         BlockStartPools::<Test>::remove(netuid);
         // The idle hook, and the reads that find the schedule empty.
         let idle = <() as WeightInfo>::on_initialize_idle()
-            .saturating_add(Lending::schedule_reads_weight(3));
+            .saturating_add(Lending::schedule_reads_weight(2));
 
         // Every switch is off: the hook reads the three switches and records nothing.
         System::set_block_number(2);
@@ -184,10 +184,9 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
 }
 
 // The attack: buy alpha, open a short on the pumped pool in the same block, and sell the
-// alpha back. The pump raises the live pool TAO, which would raise the room under the
-// open-interest cap, and it raises the live spot price, which would let a short below the
-// minimum size open. The checks read the pool of the start of the block: the pump moves
-// none of them.
+// alpha back. The pump raises the live spot price, which would let a short below the
+// minimum size open and would shrink the cover a short is held to. The checks read the
+// pool of the start of the block: the pump moves none of them.
 #[test]
 fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
     new_test_ext().execute_with(|| {
@@ -196,22 +195,7 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
         let calm = start(netuid);
         let cover_bps = ShortParamsStore::<Test>::get().cover_bps;
 
-        // The largest short the cap admits on the calm pool, by the quote, and the
-        // smallest short the minimum size admits.
-        let largest = |netuid: NetUid| {
-            let (mut low, mut high) = (Q, 8_000 * RAO);
-            while high - low > 1 {
-                let mid = low + (high - low) / 2;
-                if Lending::quote_open_short(netuid, mid).is_ok() {
-                    low = mid;
-                } else {
-                    high = mid;
-                }
-            }
-            low
-        };
-        let calm_largest = largest(netuid);
-        let calm_room = Lending::market_view(netuid).unwrap().cap_room;
+        // The smallest short the minimum size admits.
         let min_notional = crate::LendingParamsStore::<Test>::get().min_notional;
         // One rao of notional under the minimum size at the calm price.
         let too_small = (0..)
@@ -222,10 +206,6 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
             open(alice(), netuid, too_small, COLLATERAL),
             Error::<Test>::BelowMinNotional
         );
-        assert_noop!(
-            open(alice(), netuid, calm_largest + 1, 10_000 * RAO),
-            Error::<Test>::ShortInterestCapExceeded
-        );
 
         // The pump, in the same block: 10,000 TAO into a pool of 50,000.
         let pumper = pump(netuid, 1, 10_000 * RAO);
@@ -233,23 +213,14 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
         assert!(spot(netuid).to_num::<f64>() > calm.spot.to_num::<f64>() * 1.3);
         assert_eq!(start(netuid), calm);
 
-        // The live pool would let both through: its quote says so.
+        // The live pool would let it through: its quote says so.
         let pumped = Lending::quote_open_short(netuid, too_small).unwrap();
         assert!(pumped.notional >= min_notional);
-        // The largest short the cap admits on the pumped pool: its proceeds are above the
-        // room the calm pool has.
-        let stretched = largest(netuid);
-        let stretched_quote = Lending::quote_open_short(netuid, stretched).unwrap();
-        assert!(stretched_quote.proceeds > calm_room + 50 * RAO);
 
-        // The open does not: its minimum size and its cap are those of the calm pool.
+        // The open does not: its minimum size is that of the calm pool.
         assert_noop!(
             open(alice(), netuid, too_small, COLLATERAL),
             Error::<Test>::BelowMinNotional
-        );
-        assert_noop!(
-            open(alice(), netuid, stretched, 10_000 * RAO),
-            Error::<Test>::ShortInterestCapExceeded
         );
 
         // A short that does open in the pumped block is held to the calm price: its size
@@ -264,12 +235,7 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
             cover,
             (u128::from(pos.proceeds) * u128::from(cover_bps)).div_ceil(10_000) as u64
         );
-        // The cap counted it on the calm pool TAO less its own proceeds.
-        assert!(crate::math::within_share(
-            u128::from(books(netuid).2),
-            calm.tao - pos.proceeds,
-            100
-        ));
+        assert_eq!(books(netuid).2, pos.proceeds);
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(alice()),
             netuid,

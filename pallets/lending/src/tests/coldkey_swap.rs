@@ -45,7 +45,7 @@ fn rekey_weight(moved: u32) -> frame_support::weights::Weight {
 }
 
 #[test]
-fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
+fn a_swap_moves_every_short_with_its_custody_and_schedule() {
     new_test_ext().execute_with(|| {
         let first = lending_subnet();
         let second = another_subnet(1);
@@ -91,7 +91,7 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
             assert_ne!(new_custody, old_custody[index]);
             assert_eq!(balance(&new_custody), held[index]);
             assert_eq!(balance(&old_custody[index]), 0);
-            // So did its scheduled charge and its expiry entry.
+            // So did its scheduled charge. A short has no end entry to move.
             let pos = before[index];
             assert!(Lending::charge_is_scheduled(
                 Side::Short,
@@ -105,20 +105,8 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
                 &alice(),
                 pos.charge_by
             ));
-            let opened = pos.opened_at;
-            assert!(Lending::end_is_scheduled(
-                Side::Short,
-                netuid,
-                &fresh(),
-                opened
-            ));
-            assert!(!Lending::end_is_scheduled(
-                Side::Short,
-                netuid,
-                &alice(),
-                opened
-            ));
         }
+        assert_eq!(scheduled_ends(), 0);
         assert_eq!(
             HolderPositions::<Test>::get(fresh()).to_vec(),
             vec![(Side::Short, first), (Side::Short, second)]
@@ -172,20 +160,21 @@ fn the_new_key_is_charged_and_closes_the_moved_short() {
 }
 
 #[test]
-fn a_moved_short_expires_under_the_new_key_on_its_own_clock() {
+fn a_moved_short_has_no_end_under_the_new_key() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         run_lending_to(30_000);
         swap(&alice(), &fresh());
+        assert_eq!(scheduled_ends(), 0);
         System::reset_events();
-        run_lending_to(50_400);
+        run_lending_to(60_000);
         assert!(position(fresh(), netuid).is_some());
-        run_lending_to(50_401);
-        assert!(matches!(
-            last_event(),
-            Event::ShortExpired { who, .. } if who == fresh()
-        ));
+        assert!(lending_events().iter().all(|event| matches!(
+            event,
+            Event::InterestCharged { who, .. } if *who == fresh()
+        )));
+        assert_eq!(scheduled_ends(), 0);
         assert_invariants();
     });
 }
@@ -461,7 +450,6 @@ fn a_swap_with_nothing_to_move_does_nothing() {
 fn a_short_moved_before_the_settlement_is_settled_once_under_the_new_key() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         let holders: Vec<U256> = (0..6).map(trader).collect();
         for who in &holders {
             assert_ok!(Lending::open_short(

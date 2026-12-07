@@ -21,7 +21,7 @@ holds `interest_tao`, `interest_alpha_sold`, `repay_tao` and
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_long`](/code/pallets/lending/src/lib.rs#L742-L749) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_long`](/code/pallets/lending/src/lib.rs#L722-L729) |
 
 ## Parameters
 
@@ -70,7 +70,7 @@ result = sub.execute_tool("close_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_long` — [`pallets/lending/src/lib.rs#L746`](/code/pallets/lending/src/lib.rs#L742-L749):
+`Lending.close_long` — [`pallets/lending/src/lib.rs#L726`](/code/pallets/lending/src/lib.rs#L722-L729):
 
 ```rust
 #[pallet::call_index(3)]

@@ -95,9 +95,9 @@ export default function Page() {
               </li>
             </ul>
             <p>
-              Both kinds pay interest and have a fixed collateral with no top-up. At launch a position
-              ends after at most 7 days. That longest life is a root setting, and root can change
-              it. The upgrade adds no price average. It does not change emission, and it does not
+              Both kinds pay interest and have a fixed collateral with no top-up. A short has no end
+              date. At launch a long ends after at most 7 days. That longest life is a root setting,
+              and root can change it. The upgrade adds no price average. It does not change emission, and it does not
               change which subnet is deregistered first.
             </p>
           </div>
@@ -105,8 +105,8 @@ export default function Page() {
             <p>
               Shorting and longing each have their own root switch, and <strong>both are off</strong>{' '}
               when the upgrade activates. No position can open until a root call turns its side on.
-              A switch stops new opens only: positions that are open still close, pay interest,
-              expire and settle. This page announces no activation date.
+              A switch stops new opens only: positions that are open still close, pay interest and
+              settle, and longs still expire. This page announces no activation date.
             </p>
           </Note>
           <Table>
@@ -150,7 +150,7 @@ export default function Page() {
               </tr>
               <tr>
                 <td>Longest life</td>
-                <td>7 days at launch. The chain closes it at a random block of day 8</td>
+                <td>No end date. It stays open until it is closed or defaults</td>
                 <td>7 days at launch. It defaults at a random block of day 8</td>
               </tr>
               <tr>
@@ -214,7 +214,7 @@ export default function Page() {
           </div>
           <Figure
             src='position-lifecycle.png'
-            alt='Two rows. Short: open_short mints alpha, sells it and locks the proceeds with the collateral; while the short is open a check-up every 6 hours takes interest from the collateral; the short ends by a close by the holder, by an expiry after 7 days, by a default, or when the subnet is dissolved. Long: open_long locks alpha and pays borrowed TAO to the holder; while the long is open a check-up every 6 hours sells a little collateral; the long ends by a close by the holder, by a default or expiry after 7 days, or when the subnet is dissolved.'
+            alt='Two rows. Short: open_short mints alpha, sells it and locks the proceeds with the collateral; while the short is open a check-up every 6 hours takes interest from the collateral; the short ends by a close by the holder, by a default, or when the subnet is dissolved. Long: open_long locks alpha and pays borrowed TAO to the holder; while the long is open a check-up every 6 hours sells a little collateral; the long ends by a close by the holder, by a default or expiry after 7 days, or when the subnet is dissolved.'
             width={1819}
             height={1531}
           >
@@ -332,13 +332,9 @@ export default function Page() {
                 changes nothing.
               </li>
               <li>
-                <strong>The end by the chain.</strong> Nothing ends a short in its first 50,400
-                blocks (7 days). In the day after, at a random block that no one knows ahead of
-                time, the chain makes the same full close, with no price limit. The short is
-                always closed, or overdue, by the end of day 8. If <code>P + C</code> cannot pay
-                for all of <code>q</code>, the short stays open and is <strong>overdue</strong>:
-                it pays the highest rate, and the chain tries the full close again at every
-                check-up.
+                <strong>No end date.</strong> The chain never closes a short because of its age. A
+                short stays open until its holder closes it, a check-up defaults it, or its subnet
+                is dissolved.
               </li>
               <li>
                 <strong>Default.</strong> A short defaults only when a check-up leaves{' '}
@@ -659,7 +655,7 @@ so:             base = min(200%, max(20%, 2 × root proportion + 5 points))`}
             <p>
               While <code>u</code> is at or below 1 the position pays the base rate. Above 1 the
               rate grows in a straight line with <code>u</code>, up to the cap. A long whose
-              collateral would sell for nothing pays the cap. An overdue short pays the cap.
+              collateral would sell for nothing pays the cap.
             </p>
           </div>
           <Figure
@@ -830,16 +826,16 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
             <p className={layout.subhead}>Size limits</p>
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
-                <strong>Shorts:</strong> the sale proceeds of all open shorts of a subnet may be at
-                most 1% of its pool TAO at the start of the block, less the new sale.
+                <strong>Shorts:</strong> no cap on the shorts of a subnet. A short is bounded only by
+                its own cover and the 21,000,000 alpha limit.
               </li>
               <li>
                 <strong>Longs:</strong> the borrowed TAO of all open longs of a subnet may be at
                 most 1% of its pool TAO after the new lift, at the start of the block and now.
               </li>
               <li>
-                Each cap is shared by all positions of that side on the subnet. One position can
-                fill it.
+                The cap of the longs is shared by all longs on the subnet. One position can fill
+                it.
               </li>
               <li>
                 A coldkey may hold one short and one long on a subnet, and 32 positions in all.
@@ -899,30 +895,6 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 </td>
                 <td>40,000 (4 times)</td>
                 <td>10,000 to 100,000</td>
-                <td>
-                  <code>set_short_params</code>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <code>max_short_share_bps</code>
-                  <br />
-                  cap on the shorts of a subnet
-                </td>
-                <td>100 (1% of the pool TAO)</td>
-                <td>
-                  1 to 4,294,967,295. Above 10,000 is above 100%; the largest value is no cap
-                </td>
-                <td>
-                  <code>set_short_params</code>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <code>max_short_duration_blocks</code>
-                </td>
-                <td>50,400 (7 days)</td>
-                <td>7,200 to 4,294,967,295. The largest value is never</td>
                 <td>
                   <code>set_short_params</code>
                 </td>
@@ -1117,7 +1089,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 </td>
                 <td>11</td>
                 <td>root</td>
-                <td>Sets the cover multiple, the cap and the longest life of shorts.</td>
+                <td>Sets the cover multiple of shorts.</td>
               </tr>
               <tr>
                 <td>
@@ -1168,15 +1140,6 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 </td>
                 <td>
                   A short paid interest: <code>tao</code> left its collateral and was burned.
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <code>ShortExpired</code>, <code>ShortOverdue</code>
-                </td>
-                <td>
-                  The chain closed a short in its end window or at a later retry, or could not
-                  close it in its end window.
                 </td>
               </tr>
               <tr>
@@ -1304,9 +1267,9 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
               </tr>
               <tr>
                 <td>
-                  <code>ShortInterestCapExceeded</code>, <code>LongInterestCapExceeded</code>
+                  <code>LongInterestCapExceeded</code>
                 </td>
-                <td>The open would pass the cap of that side on the subnet.</td>
+                <td>The open would pass the cap of the longs on the subnet.</td>
               </tr>
               <tr>
                 <td>
@@ -1375,7 +1338,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 </td>
                 <td>
                   The pool, the spot price, what shorts and longs have open, the room left under
-                  each cap, the yield estimate and the base rate.
+                  the cap of the longs, the yield estimate and the base rate.
                 </td>
               </tr>
               <tr>
@@ -1637,11 +1600,9 @@ btcli lending show --netuid 64`}
                 out.
               </li>
               <li>
-                <strong>The close by the chain has no price limit.</strong> After 7 days the chain
-                buys the alpha back at a random block of the next day, at the price of that block.
-                No one can know that block, so no one can move the price for it. Close the short
-                yourself, with your own limit, before the 7 days end. A short that the chain
-                cannot close pays the highest rate from then on.
+                <strong>A short has no end date.</strong> The chain never closes it because of its
+                age. It pays interest from its collateral until you close it or the collateral runs
+                out.
               </li>
               <li>
                 <strong>The rate can rise.</strong> It follows the root proportion of the subnet and
@@ -1675,8 +1636,8 @@ btcli lending show --netuid 64`}
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
                 <strong>Shorts add alpha.</strong> A short mints alpha and sells it, which lowers
-                the price. The cap holds the proceeds of all shorts of a subnet to 1% of its pool
-                TAO at launch, which is a price move of about 2%. Alpha that a defaulted short did
+                the price. No cap holds the shorts of a subnet: each short needs only its own
+                cover, so a large short can move the price a lot. Alpha that a defaulted short did
                 not buy back stays in the supply.
               </li>
               <li>
@@ -1705,9 +1666,10 @@ btcli lending show --netuid 64`}
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
                 <strong>The settlement of a dissolved subnet is one step.</strong> Its weight grows
-                with the number of positions on that subnet and has no hard limit. At the launch
-                caps it is at most about 7% of a block on the largest pool of mainnet. Root should
-                weigh this before it raises a cap or lowers the smallest position.
+                with the number of positions on that subnet and has no hard limit. The shorts of a
+                subnet have no cap, so only the smallest position and the cover bound their number.
+                Root should weigh this before it raises the cap of the longs or lowers the smallest
+                position.
               </li>
               <li>
                 <strong>The weights were measured on development hardware</strong>, not on the

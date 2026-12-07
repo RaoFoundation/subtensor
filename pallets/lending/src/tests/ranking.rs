@@ -128,7 +128,6 @@ fn property_the_ranking_is_the_mainnet_rule_whatever_lending_holds() {
         let subnets = three_subnets();
         let immunity = SubtensorModule::get_network_immunity_period();
         let mut rng = Rng(0x00C0_FFEE_1234_5678);
-        uncap(subnets[0]);
         for round in 0..120u64 {
             for netuid in subnets {
                 // A few price levels, so ties happen; some subnets are still immune.

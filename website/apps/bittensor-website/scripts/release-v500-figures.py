@@ -434,12 +434,6 @@ def figure_lifecycle():
                 9.6,
             ),
             (
-                "Expiry after 7 days",
-                "The chain makes the same full close. If it cannot,\n"
-                "the short is overdue: top rate, retry at each check-up.",
-                9.6,
-            ),
-            (
                 "Default",
                 "A check-up leaves C = 0 with interest due. P buys back\n"
                 "what it can. TAO it does not spend goes into the pool.\n"
@@ -496,8 +490,8 @@ def figure_lifecycle():
     axis.text(
         0,
         bottom - 3.2,
-        "Launch values: a check-up every 1,800 blocks (6 hours), expiry after 50,400 blocks "
-        "(7 days). Collateral is fixed at the open: there is no top-up.",
+        "Launch values: a check-up every 1,800 blocks (6 hours), a long ends after 50,400 "
+        "blocks (7 days). Collateral is fixed at the open: no top-up.",
         fontsize=9,
         color=GRAY,
         va="top",

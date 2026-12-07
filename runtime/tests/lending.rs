@@ -244,14 +244,7 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
         assert_eq!(params.short, ShortParams::default());
         assert_eq!(params.lending, LendingParams::default());
         // The launch values of the spec.
-        assert_eq!(
-            params.short,
-            ShortParams {
-                cover_bps: 40_000,
-                max_short_share_bps: 100,
-                max_short_duration_blocks: 50_400,
-            }
-        );
+        assert_eq!(params.short, ShortParams { cover_bps: 40_000 });
         assert_eq!(
             params.lending,
             LendingParams {
@@ -295,10 +288,7 @@ fn the_upgrade_initialises_a_chain_without_lending_and_never_rewrites_it() {
         );
 
         // A later upgrade keeps what root has set since.
-        let short = ShortParams {
-            max_short_share_bps: 250,
-            ..ShortParams::default()
-        };
+        let short = ShortParams { cover_bps: 25_000 };
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
             short.clone()
@@ -558,46 +548,54 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
 }
 
 // The runtime's block numbers are 32 bits. Under the longest duration root can set, the
-// end window of a short starts after the last block number: the views report that last
-// number and no smaller one, nothing wraps, and the chain charges the short and does not
+// end window of a long starts after the last block number: the views report that last
+// number and no smaller one, nothing wraps, and the chain charges the long and does not
 // end it. A duration that puts the end past the last block number does the same.
 #[test]
 fn the_longest_duration_does_not_wrap_the_block_numbers_of_the_runtime() {
     new_test_ext().execute_with(|| {
-        let netuid = enabled_market();
-        open(&alice(), netuid);
+        let netuid = pool_subnet(7);
+        fund(&alice(), START);
+        give_stake(&alice(), netuid, LONG_COLLATERAL);
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        begin_block();
+        assert_ok!(Lending::open_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            hotkey()
+        ));
         let never = pallet_lending::params::MAX_DURATION_BLOCKS;
         assert_eq!(never, u32::MAX);
-        assert_ok!(Lending::set_short_params(
+        assert_ok!(Lending::set_long_params(
             RuntimeOrigin::root(),
-            ShortParams {
-                max_short_duration_blocks: never,
-                max_short_share_bps: pallet_lending::params::MAX_SHORT_SHARE_BPS,
-                ..ShortParamsStore::<Runtime>::get()
+            LongParams {
+                max_long_duration_blocks: never,
+                ..LongParamsStore::<Runtime>::get()
             }
         ));
-        let view = Api::position(alice(), netuid).expect("the short is open");
+        let view = Api::long_position(alice(), netuid).expect("the long is open");
         assert_eq!((view.ends_from, view.ends_by), (u32::MAX, u32::MAX));
         // The sums are in 64 bits and are cut to the last block number: no opening
         // block gives a window that wraps to a small block number.
         for opened in [1u32, u32::MAX - 50_400, u32::MAX - 1, u32::MAX] {
-            let from = Lending::ends_from(pallet_lending::types::Side::Short, opened);
+            let from = Lending::ends_from(opened);
             assert!(from >= opened, "{opened}: {from}");
             assert_eq!(from, u32::MAX);
         }
-        // The first charge runs, and the short is not ended: here, and at a block a
+        // The first charge runs, and the long is not ended: here, and at a block a
         // thousand years on, where a wrapped end would be far in the past.
         let charge_by = view.position.charge_by;
         System::set_block_number(charge_by);
         <Lending as Hooks<u32>>::on_initialize(charge_by);
-        let after = Api::position(alice(), netuid).expect("the short is open");
-        assert!(after.position.collateral < COLLATERAL);
-        assert!(!after.position.overdue);
+        let after = Api::long_position(alice(), netuid).expect("the long is open");
+        assert!(after.position.collateral < LONG_COLLATERAL);
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
         for now in [u64::from(charge_by), 4_000_000_000, u64::from(u32::MAX) - 1] {
             assert_eq!(
                 Lending::stage(
-                    pallet_lending::schedule::Lane::ShortEnd,
+                    pallet_lending::schedule::Lane::LongEnd,
                     Lending::end_set(1),
                     now,
                     interval
@@ -605,7 +603,7 @@ fn the_longest_duration_does_not_wrap_the_block_numbers_of_the_runtime() {
                 pallet_lending::schedule::Stage::NotYet
             );
         }
-        assert!(Api::position(alice(), netuid).is_some());
+        assert!(Api::long_position(alice(), netuid).is_some());
         assert_ok!(Lending::do_try_state());
     });
 }
@@ -808,7 +806,7 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
     let fixed = Weights::on_initialize_idle()
         + Lending::block_start_weight(u32::from(subnets))
         + Weights::step_debt_indexes(u32::from(subnets))
-        + Lending::schedule_reads_weight(3);
+        + Lending::schedule_reads_weight(2);
     let block = MAXIMUM_BLOCK_WEIGHT.ref_time();
     println!("on_initialize with no item: {fixed:?}");
     assert!(fixed.ref_time() <= block / 10, "{fixed:?}");
@@ -822,7 +820,6 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
             Lending::short_charges_weight as fn(u32) -> Weight,
         ),
         ("charge of a long", Lending::long_charges_weight),
-        ("end of a short", Lending::short_expiries_weight),
         ("end of a long", Lending::long_expiries_weight),
     ] {
         let one = item(weigh);
@@ -839,20 +836,11 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
             (block - fixed.ref_time()) / one
         );
     }
-    // A side is weighed at the heaviest way its items can end: no single measurement of a
-    // short is above the weight the hook charges for that many shorts.
+    // The charges of shorts are weighed by their measurement.
     for n in [1u32, 16, 64, 1_000] {
-        assert!(
-            Lending::short_charges_weight(n).ref_time()
-                >= Weights::charge_due(n)
-                    .ref_time()
-                    .max(Weights::charge_due_overdue(n).ref_time())
-        );
-        assert!(
-            Lending::short_expiries_weight(n).ref_time()
-                >= Weights::expire_shorts(n)
-                    .ref_time()
-                    .max(Weights::expire_shorts_underwater(n).ref_time())
+        assert_eq!(
+            Lending::short_charges_weight(n).ref_time(),
+            Weights::charge_due(n).ref_time()
         );
     }
 }

@@ -9,20 +9,9 @@
 )]
 
 use frame_support::assert_ok;
-use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
-use crate::{
-    Event, LendingParamsStore, ShortParamsStore,
-    math::RATE_DEN,
-    params::{LendingParams, ShortParams},
-};
-
-fn set_short(change: impl FnOnce(&mut ShortParams)) {
-    let mut params = ShortParamsStore::<Test>::get();
-    change(&mut params);
-    assert_ok!(Lending::set_short_params(RuntimeOrigin::root(), params));
-}
+use crate::{Event, LendingParamsStore, math::RATE_DEN, params::LendingParams};
 
 fn set_lending(change: impl FnOnce(&mut LendingParams)) {
     let mut params = LendingParamsStore::<Test>::get();
@@ -97,19 +86,6 @@ fn an_apr_equal_to_the_rate_cap_is_a_flat_rate() {
         assert!(burned >= due && burned <= due + 2, "{burned} against {due}");
         // A year of it is 18% of the lifted TAO.
         assert_eq!(interest_at(LIFT, 1_800, 2_628_000), LIFT / 100 * 18);
-
-        // An overdue short pays the rate cap: the same 18%.
-        set_short(|p| p.max_short_duration_blocks = 7_200);
-        set_spot(netuid, 0.6);
-        run_lending_to(short_end_block(netuid));
-        let overdue = position(alice(), netuid).unwrap();
-        assert!(overdue.overdue);
-        assert_eq!(short_rate(), 1_800);
         assert_invariants();
     });
-}
-
-/// The block at which the chain tries to end the short of Alice.
-fn short_end_block(netuid: NetUid) -> u64 {
-    end_block(Side::Short, alice(), netuid)
 }

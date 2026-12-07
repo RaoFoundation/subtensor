@@ -252,7 +252,6 @@ fn a_moving_price_below_spot_settles_below_the_debt_at_spot() {
 fn every_short_is_settled_at_the_moving_price_the_settlement_reads() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         for index in 0..6 {
             open_small(trader(index), netuid);
         }
@@ -297,7 +296,6 @@ fn every_short_is_settled_at_the_moving_price_the_settlement_reads() {
 fn one_call_settles_150_shorts_into_the_pot_and_leaves_nothing() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         let stakers: Vec<U256> = (0..40)
             .map(|index| stake_external(netuid, index, (10 + index) * RAO))
             .collect();
@@ -388,7 +386,6 @@ fn one_call_settles_150_shorts_into_the_pot_and_leaves_nothing() {
 fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
     let market = || {
         let netuid = lending_subnet();
-        uncap(netuid);
         for index in 0..5 {
             stake_external(netuid, index, 100 * RAO);
         }
@@ -694,7 +691,6 @@ fn settlement_edge_a_fresh_pot_account() {
 fn the_settlement_charges_no_interest() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         for index in 0..4 {
             open_small(trader(index), netuid);
         }

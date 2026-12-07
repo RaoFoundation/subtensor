@@ -6,8 +6,8 @@
 //! A short mints alpha, sells it into the subnet's pool and locks the proceeds and the
 //! holder's collateral in a custody account. It owes the alpha back and pays interest on its
 //! value at the pool's spot price: the interest is taken from the collateral and burned as
-//! TAO, and the pool is not touched. It ends by a close, an expiry, a default or the
-//! dissolution of its subnet.
+//! TAO, and the pool is not touched. It has no end date: it ends by a close, a default or
+//! the dissolution of its subnet.
 //!
 //! A long locks alpha collateral from the holder's stake and lifts TAO and alpha out of the
 //! pool in the pool's own ratio, so the price does not move. The holder gets the TAO and
@@ -22,18 +22,19 @@
 //! TAO and returns the rest to the holder's stake.
 //!
 //! A trade a holder asks for (the sale of an open, the buy-back of a close) pays the swap
-//! fee. A trade the chain makes for lending (interest, a default, an expiry) pays none.
+//! fee. A trade the chain makes for lending (interest, a default, the end of a long) pays
+//! none.
 //!
 //! A position is opened and then ends: there is no top-up and no withdrawal on either side.
 //! Shorts, longs and buying longs each have their own switch, off until root turns it on.
-//! A short has its own cover, cap and duration; the two kinds of long share theirs. The
-//! interest parameters, the minimum size, the per-holder limit and the
-//! schedule of charges and ends are shared.
+//! A short has its own cover and cap; the two kinds of long share their cover, cap and
+//! duration. The interest parameters, the minimum size, the per-holder limit and the
+//! schedule of charges are shared.
 //!
 //! The chain charges the interest of a position once in every charge window, and ends a
-//! position that has reached its maximum duration in the day after it, each at a random
-//! block that the hash of the parent block decides at that block ([`schedule`]). No one
-//! knows the block ahead of time.
+//! long that has reached its maximum duration in the day after it, each at a random block
+//! that the hash of the parent block decides at that block ([`schedule`]). No one knows the
+//! block ahead of time. A short has no maximum duration.
 //!
 //! The pallet keeps no price average and no pool of its own. Inside lending the price is the
 //! pool's spot price and the swap's own simulation; a dissolution settles at the subnet's
@@ -47,10 +48,10 @@
 //! - [`buy_longs`]: `open_buy_long`, `close_buy_long` and the default of a buying long;
 //! - [`interest`]: the debt index interest accrues on, the charges of a block and the
 //!   default of a short;
-//! - [`expiry`]: the ends of a block, the chain's full close of a short, the overdue short
-//!   it could not close, and the end of a long;
-//! - [`schedule`]: the windows of the charges and of the ends, the coin that decides the
-//!   block a position fires at, and the walk that finds the positions that fire;
+//! - [`expiry`]: the ends of longs of a block;
+//! - [`schedule`]: the windows of the charges and of the ends of longs, the coin that
+//!   decides the block a position fires at, and the walk that finds the positions that
+//!   fire;
 //! - [`dissolution`]: the settlement of a dissolved subnet's positions;
 //! - [`hooks`]: what `pallet_subtensor` calls (`LendingInterface`);
 //! - [`pool`]: the pool of a subnet at the start of a block, which the checks of an open
@@ -117,7 +118,6 @@ pub mod pallet {
         math::Price,
         migrations,
         params::{LendingParams, LongParams, ShortParams},
-        positions::CloseBy,
         schedule::{BlockKey, Lane, TicketKey},
         types::{BlockStartPool, DebtIndex, LongPosition, Position, Side},
     };
@@ -151,7 +151,7 @@ pub mod pallet {
         type BenchmarkHelper: crate::BenchmarkHelper;
     }
 
-    /// The one switch of `open_short`. Closing, interest, defaults, expiry and dissolution
+    /// The one switch of `open_short`. Closing, interest, defaults and dissolution
     /// settlement do not read it. False until root turns it on.
     #[pallet::storage]
     pub type IsShortingEnabled<T> = StorageValue<_, bool, ValueQuery>;
@@ -247,7 +247,7 @@ pub mod pallet {
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The proceeds of the open shorts of a subnet, in rao TAO: the sum of their stored `P`.
-    /// The open-interest cap reads it.
+    /// A book only: no check of an open reads it.
     #[pallet::storage]
     pub type ShortProceedsTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -281,11 +281,11 @@ pub mod pallet {
         StorageMap<_, Identity, NetUid, BlockStartPool<BlockNumberFor<T>>, OptionQuery>;
 
     /// When the chain acts on a position by itself (`schedule`): the window of its next
-    /// interest charge and the window of its end. Every open position of a live subnet
-    /// has one entry of the charge lane, in the window that ends at its `charge_by`, and
-    /// one entry of the end lane of its side, in the set of its opening block, until the
-    /// chain has tried to end it: an overdue short and a long whose end was refused have
-    /// none, and their charges try again.
+    /// interest charge and, for a long, the window of its end. Every open position of a
+    /// live subnet has one entry of the charge lane, in the window that ends at its
+    /// `charge_by`. Every open long also has one entry of the end lane, in the set of its
+    /// opening block, until the chain has tried to end it: a long whose end was refused
+    /// has none, and its charges try again. A short has no end entry.
     ///
     /// The keys are stored as they are, so the map iterates a lane by window and a window
     /// by ticket: the place of the position on the circle for that window. The hook reads
@@ -358,21 +358,6 @@ pub mod pallet {
             tao_to_pool: u64,
             residual_alpha: u64,
         },
-        /// A short reached its maximum duration and the chain closed it in full, at that
-        /// block or at a later retry: `alpha_bought`, all of its `q`, was bought back for
-        /// `tao_spent` with no swap fee and burned, and `refund` went back to the holder.
-        ShortExpired {
-            who: T::AccountId,
-            netuid: NetUid,
-            alpha_bought: u64,
-            tao_spent: u64,
-            refund: u64,
-        },
-        /// A short reached its maximum duration and the chain could not close it in full.
-        /// It stays open and is overdue: it accrues at the rate cap from the next block,
-        /// and the chain tries the full close again after each of its scheduled charges,
-        /// until the close goes through or the short defaults.
-        ShortOverdue { who: T::AccountId, netuid: NetUid },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
         /// the subnet's moving price at the settlement. `paid` went into the subnet's pot
         /// and `refund` back to the holder. The settlement charged no interest.
@@ -384,7 +369,7 @@ pub mod pallet {
             refund: u64,
         },
         /// A coldkey swap moved a position (a short or a long), with its interest schedule,
-        /// its expiry entry and its custody, from `old` to `new`.
+        /// the end entry of a long and the custody of a short, from `old` to `new`.
         PositionRekeyed {
             old: T::AccountId,
             new: T::AccountId,
@@ -558,10 +543,6 @@ pub mod pallet {
         /// The position is below `min_notional`: a short's size at the spot price of the
         /// start of the block, a long's lifted TAO.
         BelowMinNotional,
-        /// The open would take the proceeds of the subnet's shorts past
-        /// `max_short_share_bps` of its pool TAO at the start of the block, less the
-        /// proceeds of this short.
-        ShortInterestCapExceeded,
         /// The cover is not met. A short: the collateral and proceeds are below
         /// `M * max(P, q * spot)`, with the spot price of the start of the block. A long: the
         /// collateral and the lifted alpha together are below the dump cover of the lift,
@@ -624,19 +605,19 @@ pub mod pallet {
         /// Records the pool of every subnet as it is at the start of this block, if any
         /// switch is on (`pool`): the checks of an open in this block read that record.
         /// Then adds this block to the debt index of every subnet with open positions, ends
-        /// the positions whose end fires at this block (a short is closed in full or
-        /// becomes overdue, a long defaults) and runs the interest charges that fire at
-        /// this block (`schedule`). There is no per-block budget: every position the draw
-        /// picks, and every position left in a window that has ended, is processed here.
+        /// the longs whose end fires at this block (a long defaults) and runs the interest
+        /// charges that fire at this block (`schedule`). A short has no end. There is no
+        /// per-block budget: every position the draw picks, and every position left in a
+        /// window that has ended, is processed here.
         ///
         /// The weight is counted after the work, from what ran: the measured idle hook
         /// plus the measured parts that ran on top of it, each side by its own measurement
         /// times the number of items it processed. A part that had nothing to do adds
         /// nothing: the idle hook's measurement has its fixed cost. A skipped index entry
         /// (a position of a subnet being dissolved) is charged as the work it replaces. A
-        /// charge and an expiry are charged at the heaviest way each can end
-        /// (`Self::short_charges_weight`, `Self::short_expiries_weight`), and those of a
-        /// long with their searches at their limits (`Self::long_charges_weight`,
+        /// charge of a short is charged at the heaviest way it can end
+        /// (`Self::short_charges_weight`), and a charge and an expiry of a long with their
+        /// searches at their limits (`Self::long_charges_weight`,
         /// `Self::long_expiries_weight`). The keys the walks read are charged at the
         /// database weight (`Self::schedule_reads_weight`), and the records of the pools by
         /// their storage access (`Self::block_start_weight`). The hook has no upper bound
@@ -657,7 +638,6 @@ pub mod pallet {
             <T as Config>::WeightInfo::on_initialize_idle()
                 .saturating_add(Self::block_start_weight(recorded))
                 .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
-                .saturating_add(part(expired.shorts, Self::short_expiries_weight))
                 .saturating_add(part(expired.longs, Self::long_expiries_weight))
                 .saturating_add(part(collected.charges, Self::short_charges_weight))
                 .saturating_add(part(collected.long_charges, Self::long_charges_weight))
@@ -716,7 +696,7 @@ pub mod pallet {
             max_tao_in: u64,
         ) -> DispatchResult {
             let who = ensure_signed(origin)?;
-            Self::do_close_short(&who, netuid, max_tao_in, CloseBy::Holder).map(|_| ())
+            Self::do_close_short(&who, netuid, max_tao_in).map(|_| ())
         }
 
         /// Opens a long on `netuid`: locks `collateral_alpha` of the caller's stake on
@@ -749,8 +729,8 @@ pub mod pallet {
         }
 
         /// Turns shorting on or off: the one switch of `open_short`. Open shorts keep
-        /// closing, paying interest, defaulting, expiring and settling at dissolution while
-        /// it is off.
+        /// closing, paying interest, defaulting and settling at dissolution while it is
+        /// off.
         #[pallet::call_index(10)]
         #[pallet::weight(<T as Config>::WeightInfo::set_is_shorting_enabled())]
         pub fn set_is_shorting_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {

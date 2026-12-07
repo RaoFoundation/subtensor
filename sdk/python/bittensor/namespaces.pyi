@@ -422,9 +422,8 @@ class Lending(_ReadNamespace):
           reads it, in bps: twice the subnet's root proportion.
         - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
           utilisation), `short_alpha_owed` (the alpha the open shorts owe),
-          `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
-          proceeds one more short can add under the cap) and `residual_alpha`
-          (minted alpha that defaulted shorts did not buy back).
+          `short_proceeds_tao` (the TAO their sales paid; shorts have no cap) and
+          `residual_alpha` (minted alpha that defaulted shorts did not buy back).
         - Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs
           borrowed) and `long_room_tao` (the most TAO one more long can borrow under
           the cap).
@@ -435,15 +434,14 @@ class Lending(_ReadNamespace):
 
         `shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`
         (buying longs) are the three root switches. A switch stops new opens only:
-        open positions still close, pay interest and expire.
+        open positions still close, pay interest, and longs still expire.
 
         The parameter groups, with rates and shares in basis points (bps; 10,000 bps
         are 100%) and durations in blocks:
 
         - `short`: `cover_bps` (the collateral and the proceeds of a short must reach
-          this multiple of its size), `max_short_share_bps` (the proceeds of a
-          subnet's shorts may be at most this share of its pool TAO) and
-          `max_short_duration_blocks` (a short expires after it).
+          this multiple of its size). Shorts have no open-interest cap and no end
+          date.
         - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
           check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
           most this share of its pool TAO) and `max_long_duration_blocks`. Borrows
@@ -555,7 +553,7 @@ class Lending(_ReadNamespace):
         lock more than the minimum.
 
         Raises the chain error that stops the open, such as `ShortingDisabled`,
-        `SubnetNotInEmission`, `BelowMinNotional` or `ShortInterestCapExceeded`.
+        `SubnetNotInEmission`, `BelowMinNotional` or `AlphaSupplyCap`.
         """
 
     async def short_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:
@@ -566,15 +564,11 @@ class Lending(_ReadNamespace):
         locked in the `custody` account; interest is taken from the collateral, so it
         falls. The interest is burned as TAO; it does not touch the pool and does not
         lower `amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
-        `rate_bps` is its yearly rate now, in bps. `opened_at`, `charge_by`,
-        `ends_from` and `ends_by` are block numbers. The next interest charge is at
-        a random block, at the latest `charge_by`; no one knows the block ahead of
-        time. The chain does not end the short before `ends_from`. From that block
-        to `ends_by`, at a random block, the chain closes the short in full with no
-        price bound, if the locked TAO can pay for the whole buy-back. If it cannot,
-        the short stays open and `overdue` is true: the short then pays the highest
-        rate, and the chain tries the close again at each interest charge, until
-        the close goes through or the short defaults.
+        `rate_bps` is its yearly rate now, in bps. `opened_at` and `charge_by` are
+        block numbers. The next interest charge is at a random block, at the latest
+        `charge_by`; no one knows the block ahead of time. A short has no end date:
+        it stays open until the holder closes it or a charge finds it under its
+        cover and defaults it.
         """
 
     async def short_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:

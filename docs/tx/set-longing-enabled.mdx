@@ -14,7 +14,7 @@ and settle while it is off. Verify the effect afterwards with the
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_longing_enabled`](/code/pallets/lending/src/lib.rs#L782-L789), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_longing_enabled`](/code/pallets/lending/src/lib.rs#L762-L769), `Sudo.sudo` |
 
 ## Verify
 
@@ -72,7 +72,7 @@ result = sub.execute_tool("set_longing_enabled", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_is_longing_enabled` — [`pallets/lending/src/lib.rs#L784`](/code/pallets/lending/src/lib.rs#L782-L789):
+`Lending.set_is_longing_enabled` — [`pallets/lending/src/lib.rs#L764`](/code/pallets/lending/src/lib.rs#L762-L769):
 
 ```rust
 #[pallet::call_index(14)]

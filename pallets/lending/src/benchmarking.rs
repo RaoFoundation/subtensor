@@ -1,11 +1,11 @@
 //! Benchmarks of every call and of the work the hooks run, for shorts and for longs: the
-//! step of the debt indexes, the scheduled charges, the due bucket scan, the expiries, the
-//! dissolution settlement and the coldkey-swap re-key.
+//! step of the debt indexes, the scheduled charges, the due bucket scan, the expiries of
+//! longs, the dissolution settlement and the coldkey-swap re-key.
 //!
 //! The pool is a real subnet pool and every trade is the swap the chain runs. The hook
 //! benchmarks measure the costliest kind of each unit of work. For a short: a charge that
-//! defaults it (interest, buy-back, burn, residual alpha), an expiry that closes in
-//! full, a settlement that pays both the pot and the holder. For a long: a charge that
+//! defaults it (interest, buy-back, burn, residual alpha), a settlement that pays both the
+//! pot and the holder. A short has no expiry. For a long: a charge that
 //! sells collateral for its interest, a charge that sells all of it and defaults, an
 //! expiry (an interest sale, then a default that sizes the collateral it keeps, refunds
 //! the rest to a hotkey it has to create again and deposits into the pool), a settlement
@@ -78,8 +78,8 @@ const MAX_INDEXED_SUBNETS: u32 = 128;
 /// The most charges the charge benchmarks run in one block. It is the range of the linear
 /// measurement, not a limit of the hook: the hook runs every charge that fires.
 const MAX_BENCHED_CHARGES: u32 = 64;
-/// The most ends the end benchmarks run in one block: the range of the measurement, as for
-/// the charges.
+/// The most ends of longs the end benchmark runs in one block: the range of the
+/// measurement, as for the charges.
 const MAX_BENCHED_EXPIRIES: u32 = 16;
 
 fn fund<T: Config>(who: &T::AccountId, tao: u64) {
@@ -114,17 +114,14 @@ fn long_holder<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
 }
 
 /// The chain the benchmarks run on: the parameters stored, a known block author, shorting
-/// and longing on, and room under the open-interest caps for every position a benchmark
+/// and longing on, and room under the lift cap of the longs for every long a benchmark
 /// opens.
 fn setup_chain<T: Config>() {
     migrations::initialize::<T>();
     <T as Config>::BenchmarkHelper::setup_block_author();
     IsShortingEnabled::<T>::put(true);
     IsLongingEnabled::<T>::put(true);
-    ShortParamsStore::<T>::put(ShortParams {
-        max_short_share_bps: 10_000,
-        ..ShortParams::default()
-    });
+    ShortParamsStore::<T>::put(ShortParams::default());
     LongParamsStore::<T>::put(LongParams {
         max_long_share_bps: 10_000,
         ..LongParams::default()
@@ -302,24 +299,6 @@ fn drain_collateral<T: Config>(netuid: NetUid, who: &T::AccountId) {
     Positions::<T>::insert(netuid, who, pos);
 }
 
-/// Raises the pool price of `netuid` six times, so that the holdings of the benchmark short
-/// on it cannot buy its alpha back: the chain's full close of it fails.
-fn sink_short<T: Config>(netuid: NetUid) {
-    SubnetAlphaIn::<T>::insert(
-        netuid,
-        AlphaBalance::from(POOL_ALPHA.checked_div(6).unwrap_or_default()),
-    );
-}
-
-/// Makes the short of `who` on `netuid` overdue, as an expiry the chain could not close
-/// leaves it: flagged, and with no scheduled end.
-fn make_overdue<T: Config>(netuid: NetUid, who: &T::AccountId) {
-    let mut pos = Positions::<T>::get(netuid, who).expect("the short is open");
-    pos.overdue = true;
-    Positions::<T>::insert(netuid, who, pos);
-    Pallet::<T>::unschedule_end(Side::Short, netuid, who, pos.opened_at);
-}
-
 /// Stores a short of `who` on `netuid` with its custody funded and its index entries, without
 /// a pool: what the re-key of a coldkey swap moves.
 fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
@@ -364,11 +343,11 @@ fn advance_to_charges<T: Config>() -> BlockNumberFor<T> {
     advance_to::<T>(Pallet::<T>::next_charge_by(opened, interval))
 }
 
-/// Moves the chain to the last block of the end window of the positions of `side` opened
-/// in this block: the block at which every one of them that is still open ends.
-fn advance_to_ends<T: Config>(side: Side) -> BlockNumberFor<T> {
+/// Moves the chain to the last block of the end window of the longs opened in this block:
+/// the block at which every one of them that is still open ends.
+fn advance_to_ends<T: Config>() -> BlockNumberFor<T> {
     let opened = frame_system::Pallet::<T>::block_number();
-    advance_to::<T>(Pallet::<T>::ends_by(side, opened))
+    advance_to::<T>(Pallet::<T>::ends_by(opened))
 }
 
 #[benchmarks]
@@ -541,11 +520,7 @@ mod benchmarks {
     #[benchmark]
     fn set_short_params() {
         migrations::initialize::<T>();
-        let params = ShortParams {
-            cover_bps: 50_000,
-            max_short_share_bps: 200,
-            max_short_duration_blocks: 100_000,
-        };
+        let params = ShortParams { cover_bps: 50_000 };
 
         #[extrinsic_call]
         _(RawOrigin::Root, params.clone());
@@ -627,29 +602,6 @@ mod benchmarks {
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
-    /// `n` scheduled charges of overdue shorts in one block, each of them the costliest
-    /// kind that does not default: the charge burns its interest at the rate cap, the short
-    /// is stored and scheduled again, and then the chain's full close of it goes through:
-    /// all of `q` bought back and burned, the rest of custody refunded. A charge that
-    /// defaults is [`charge_due`]. Each short is on a subnet of its own.
-    #[benchmark]
-    fn charge_due_overdue(n: Linear<1, MAX_BENCHED_CHARGES>) {
-        let holders = open_shorts_on_own_subnets::<T>(n);
-        for (index, who) in (0u32..).zip(&holders) {
-            make_overdue::<T>(subnet_of(index), who);
-        }
-        let now = advance_to_charges::<T>();
-        let collected;
-
-        #[block]
-        {
-            collected = Pallet::<T>::collect_due(now);
-        }
-
-        assert_eq!((collected.charges, collected.defaults), (n, 0));
-        assert_eq!(TotalPositions::<T>::get(), 0);
-    }
-
     /// `n` scheduled charges of longs in one block, each of which sells collateral into the
     /// pool for its interest, burns the TAO the sale paid and is scheduled again. Each long
     /// is on a subnet of its own.
@@ -711,48 +663,6 @@ mod benchmarks {
         assert!(paid > 0);
     }
 
-    /// `n` expiries in one block, each a full close: interest burned, all of `q` bought back
-    /// and burned, the rest of custody refunded. Each short is on a subnet of its own.
-    #[benchmark]
-    fn expire_shorts(n: Linear<1, MAX_BENCHED_EXPIRIES>) {
-        open_shorts_on_own_subnets::<T>(n);
-        let now = advance_to_ends::<T>(Side::Short);
-        let taken;
-
-        #[block]
-        {
-            taken = Pallet::<T>::expire_due(now);
-        }
-
-        assert_eq!(taken.shorts, n);
-        assert_eq!(TotalPositions::<T>::get(), 0);
-    }
-
-    /// `n` expiries in one block, each of a short the chain cannot close in full: the close
-    /// is tried and rolled back, the interest is burned and the short becomes overdue.
-    /// Each short is on a subnet of its own.
-    #[benchmark]
-    fn expire_shorts_underwater(n: Linear<1, MAX_BENCHED_EXPIRIES>) {
-        let holders = open_shorts_on_own_subnets::<T>(n);
-        for index in 0..n {
-            sink_short::<T>(subnet_of(index));
-        }
-        let now = advance_to_ends::<T>(Side::Short);
-        let taken;
-
-        #[block]
-        {
-            taken = Pallet::<T>::expire_due(now);
-        }
-
-        assert_eq!(taken.shorts, n);
-        assert_eq!(TotalPositions::<T>::get(), n);
-        for (index, who) in (0u32..).zip(&holders) {
-            let pos = Positions::<T>::get(subnet_of(index), who).expect("the short is open");
-            assert!(pos.overdue && pos.collateral > 0);
-        }
-    }
-
     /// `n` expiries of longs in one block. Each sells collateral for the interest of its
     /// whole duration, sizes the collateral the pool keeps for the lifted TAO, refunds the
     /// rest to a hotkey it has to create again and puts the lifted alpha and the kept
@@ -760,7 +670,7 @@ mod benchmarks {
     #[benchmark]
     fn expire_longs(n: Linear<1, MAX_BENCHED_EXPIRIES>) {
         open_longs_on_own_subnets::<T>(n);
-        let now = advance_to_ends::<T>(Side::Long);
+        let now = advance_to_ends::<T>();
         let taken;
 
         #[block]

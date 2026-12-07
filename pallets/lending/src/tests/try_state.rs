@@ -118,7 +118,7 @@ fn invariant_8_no_collateral_with_interest_due() {
                 pos.accrual.due = 1;
             });
         },
-        "8: a position that is not overdue has no collateral and interest due",
+        "8: a position has no collateral and interest due",
     );
     // Either one alone is a state the pallet reaches.
     assert_eq!(
@@ -126,22 +126,6 @@ fn invariant_8_no_collateral_with_interest_due() {
             Positions::<Test>::mutate(netuid, alice(), |pos| {
                 pos.as_mut().unwrap().accrual.due = 1;
             });
-        }),
-        Ok(())
-    );
-    // So is an overdue short with both: the expiry the chain could not close charged
-    // it, and its next scheduled charge defaults it.
-    assert_eq!(
-        broken(|netuid| {
-            let pos = position(alice(), netuid).unwrap();
-            Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
-            Positions::<Test>::mutate(netuid, alice(), |pos| {
-                let pos = pos.as_mut().unwrap();
-                pos.overdue = true;
-                pos.collateral = 0;
-                pos.accrual.due = 1;
-            });
-            Lending::burn(&custody(alice(), netuid), COLLATERAL);
         }),
         Ok(())
     );
@@ -211,29 +195,11 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
         },
         "position without a scheduled charge",
     );
-    fails_with(
-        |netuid| {
-            let pos = position(alice(), netuid).unwrap();
-            Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
-        },
-        "10: position with no scheduled end",
-    );
-    // An overdue short has no scheduled end: the hook took it.
-    fails_with(
-        |netuid| {
-            Positions::<Test>::mutate(netuid, alice(), |pos| {
-                pos.as_mut().unwrap().overdue = true;
-            });
-        },
-        "10: an overdue short has a scheduled end",
-    );
+    // A short has no end entry, and needs none.
     assert_eq!(
         broken(|netuid| {
             let pos = position(alice(), netuid).unwrap();
             Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
-            Positions::<Test>::mutate(netuid, alice(), |pos| {
-                pos.as_mut().unwrap().overdue = true;
-            });
         }),
         Ok(())
     );
@@ -261,21 +227,17 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
         "10: schedule entry is not in the window of its position",
     );
     fails_with(
-        entry(Lane::ShortEnd, 7, 0, carol()),
+        entry(Lane::LongEnd, 7, 0, carol()),
         "10: schedule entry without a position",
     );
-    fails_with(
-        entry(Lane::ShortEnd, 7, 0, alice()),
-        "10: schedule entry is not in the window of its position",
-    );
+    // A short has no end: an end entry of a short is in the lane of another side.
     fails_with(
         entry(Lane::LongEnd, 0, 0, alice()),
         "10: schedule entry in the lane of another side",
     );
-    // The short of Alice was opened in the first set: an entry of that set at another
-    // place than her ticket is not hers.
+    // An entry of the charge window of Alice at another place than her ticket is not hers.
     fails_with(
-        entry(Lane::ShortEnd, 0, 0, alice()),
+        entry(Lane::Charge, 3_599, 0, alice()),
         "10: schedule entry is not at the place of its ticket",
     );
 }
@@ -355,10 +317,7 @@ fn invariant_11_the_positions_of_a_flagged_subnet_wait_for_the_one_settlement() 
 fn invariant_13_the_parameters() {
     fails_with(
         |_| {
-            ShortParamsStore::<Test>::put(ShortParams {
-                cover_bps: 9_999,
-                ..ShortParams::default()
-            });
+            ShortParamsStore::<Test>::put(ShortParams { cover_bps: 9_999 });
         },
         "13: ShortParams out of bounds",
     );
@@ -548,7 +507,7 @@ fn long_invariant_9_the_schedule_and_the_expiry_index_by_side() {
         |netuid| {
             crate::Schedule::<Test>::insert(
                 (
-                    Lane::ShortEnd,
+                    Lane::Charge,
                     0u64.to_be_bytes(),
                     0u64.to_be_bytes(),
                     (Side::Short, netuid, alice()),

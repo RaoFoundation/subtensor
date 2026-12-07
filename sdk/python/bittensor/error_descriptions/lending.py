@@ -13,7 +13,7 @@ DESCRIPTIONS: dict[str, str] = {
     "ShortingDisabled": (
         "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root "
         "sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still "
-        "closes, pays interest, expires and settles. Longs have their own switch. "
+        "closes, pays interest, defaults and settles. Longs have their own switch. "
         "`btcli lending params` shows both switches. The error also comes in the block in "
         "which root turned on the first switch of the pallet: the chain has no record of "
         "the pool at the start of that block, which the checks of an open read. Retry in "
@@ -100,14 +100,6 @@ DESCRIPTIONS: dict[str, str] = {
         "runtime API gives the size as `notional`, on the pool as it is when the quote "
         "runs. For a long, `lifted_tao` is below `min_notional`. Open a larger position."
     ),
-    "ShortInterestCapExceeded": (
-        "The open would take the proceeds of the subnet's open shorts "
-        "(`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's TAO at the "
-        "start of the block, less the proceeds of this short. A buy earlier in the same "
-        "block does not add room. The `market` runtime API gives the room left as "
-        "`cap_room`, and `btcli lending market --netuid N` shows it. Open a smaller short "
-        "or wait for other shorts to end."
-    ),
     "LongInterestCapExceeded": (
         "The open would take the lifted TAO of the subnet's open longs and buying longs "
         "(`Lending.LongLiftTotal`) past `max_long_share_bps` of the pool's TAO after the "
@@ -151,12 +143,10 @@ DESCRIPTIONS: dict[str, str] = {
         "buy-back of its alpha at the current pool price. A close is paid from the locked TAO "
         "only, never from the free balance, and it is all or nothing, so the short stays open "
         "until the price falls enough or its collateral runs out. The buy-back price "
-        "includes a safety margin on the rounded-up pool cost. Once the chain has tried to "
-        "close it, at a random block of the day after its longest duration, it pays "
-        "the highest rate, and the chain tries the full close again at each interest charge, "
-        "until the close can be paid or the short defaults. Collateral is fixed at the open "
-        "and cannot be added. A buying long fails with this error at its close when all "
-        "its locked alpha would sell for less than the TAO it borrowed, or when the pool "
+        "includes a safety margin on the rounded-up pool cost. The chain never closes a "
+        "short by its age. Collateral is fixed at the open and cannot be added. A buying "
+        "long fails with this error at its close when all its locked alpha would sell for "
+        "less than the TAO it borrowed, or when the pool "
         "takes only a part of that sale: the buying long stays open until the price rises "
         "enough or it defaults. A borrow (`close_long`) never fails with this error."
     ),
@@ -298,8 +288,8 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "NoPosition",
             "You have no open position of this kind on this subnet.",
             "There is nothing to close or quote. The position was never opened, was "
-            "already closed, or the chain ended it: it ran out of collateral, reached "
-            "its longest duration, or its subnet was shut down.",
+            "already closed, or the chain ended it: it ran out of collateral, a long "
+            "reached its longest duration, or its subnet was shut down.",
             "List what you hold with `btcli lending positions`, or look at this subnet "
             "with `btcli lending show --netuid {netuid}`.",
         ),
@@ -342,15 +332,6 @@ GUIDES: dict[str, LendingErrorGuide] = {
         ),
         _guide(
             10,
-            "ShortInterestCapExceeded",
-            "There is not enough room left for new shorts on this subnet.",
-            "The chain caps the total size of all shorts on a subnet compared with the "
-            "size of its pool, and this short would go past that cap.",
-            "See the room left with `btcli lending market --netuid {netuid}`. Open a "
-            "smaller short, or wait for other shorts to close.",
-        ),
-        _guide(
-            11,
             "CoverageNotMet",
             "The collateral is not enough to back this position.",
             "Every position must lock enough collateral to survive a large price move. "
@@ -361,7 +342,7 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "safety cushion, or lock more with `--collateral`.",
         ),
         _guide(
-            12,
+            11,
             "InsufficientBalance",
             "Your wallet does not have enough free TAO for this.",
             "Opening a short locks TAO collateral from your free balance, and closing a "
@@ -370,7 +351,7 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "Check your balance with `btcli wallet balance`, then add TAO or use a smaller amount.",
         ),
         _guide(
-            13,
+            12,
             "CloseInsolvent",
             "This position cannot be closed now: what it has locked would not pay for the close.",
             "For a short, the locked TAO cannot buy back all the alpha it owes at the "
@@ -378,11 +359,11 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "borrowed TAO. A close never takes from your free balance, so the position "
             "stays open.",
             "See what a close would do with `btcli lending show --netuid {netuid}` and "
-            "try again when the price has moved your way. The chain ends the position by "
-            "itself after its longest duration.",
+            "try again when the price has moved your way. A short stays open until then; "
+            "the chain ends a long by itself after its longest duration.",
         ),
         _guide(
-            14,
+            13,
             "InvalidParams",
             "A lending setting is outside its allowed range; nothing was changed.",
             "Only the chain's administrators can change lending settings, and every "
@@ -391,7 +372,7 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "the limits in the lending documentation.",
         ),
         _guide(
-            15,
+            14,
             "Overflow",
             "An amount was too large to compute, so nothing changed.",
             "A number in this operation went past what the chain can hold.",
@@ -400,7 +381,7 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "amount, report it.",
         ),
         _guide(
-            16,
+            15,
             "LongingDisabled",
             "Opening new borrows is switched off on this network.",
             "The network's administrators have turned off new borrows. Borrows that are "
@@ -409,7 +390,7 @@ GUIDES: dict[str, LendingErrorGuide] = {
             _SWITCHED_OFF_RETRY,
         ),
         _guide(
-            17,
+            16,
             "LongInterestCapExceeded",
             "There is not enough room left to borrow on this subnet.",
             "The chain caps the total TAO that borrows and longs take from a subnet's "
@@ -418,7 +399,7 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "less (a lower `--tao` or `--alpha`), or wait for other positions to close.",
         ),
         _guide(
-            18,
+            17,
             "InsufficientStake",
             "You do not have enough free stake on this hotkey on this subnet.",
             "Borrows and longs lock alpha from your stake on the hotkey you name. Stake "
@@ -427,7 +408,7 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "`--hotkey`, or add stake first with `btcli stake add`.",
         ),
         _guide(
-            19,
+            18,
             "BuyLongingDisabled",
             "Opening new longs is switched off on this network.",
             "The network's administrators have turned off new longs. Longs that are "
@@ -436,7 +417,7 @@ GUIDES: dict[str, LendingErrorGuide] = {
             _SWITCHED_OFF_RETRY,
         ),
         _guide(
-            20,
+            19,
             "BuyBackUnderfilled",
             "The buy-back came out slightly short, so the close was refused. Nothing changed.",
             "Closing a short buys back the alpha it owes. The pool returned a little less "

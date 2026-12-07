@@ -554,7 +554,6 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "AlphaSupplyCap": _C.LIMIT_EXCEEDED,
     "SlippageExceeded": _C.INSUFFICIENT_LIQUIDITY,
     "BelowMinNotional": _C.INVALID_ARGUMENT,
-    "ShortInterestCapExceeded": _C.LIMIT_EXCEEDED,
     "LongInterestCapExceeded": _C.LIMIT_EXCEEDED,
     "CoverageNotMet": _C.INSUFFICIENT_BALANCE,
     "InsufficientStake": _C.INSUFFICIENT_BALANCE,

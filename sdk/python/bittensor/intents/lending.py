@@ -132,22 +132,21 @@ async def _term_facts(substrate, side: str) -> list[tuple[str, str]]:
             lending_runtime_call(substrate, LendingRuntimeApi.long_params, []),
             substrate.block_time(),
         )
-        if side == "short":
-            longest = int(params["short"]["max_short_duration_blocks"])
-            ending = "the chain closes it at a random block within the next day"
-        else:
-            longest = int(long_params["long"]["max_long_duration_blocks"])
-            ending = "the chain ends it at a random block within the next day"
+        longest = int(long_params["long"]["max_long_duration_blocks"])
         lending = params["lending"]
         interval = int(lending["charge_interval_blocks"])
         cap = int(lending["rate_cap_bps"])
     except Exception:
         return []
+    if side == "short":
+        duration = "none: a short stays open until you close it or it defaults"
+    else:
+        duration = (
+            f"{longest:,} blocks ({_approx_time(longest, seconds)}); after that the "
+            "chain ends it at a random block within the next day"
+        )
     return [
-        (
-            "longest duration",
-            f"{longest:,} blocks ({_approx_time(longest, seconds)}); after that {ending}",
-        ),
+        ("longest duration", duration),
         (
             "interest charged",
             f"every {interval:,} blocks ({_approx_time(interval, seconds)}); "
@@ -343,13 +342,8 @@ class OpenShort(Intent):
     back with the proceeds, as far as they reach, and the position ends. A
     default refunds nothing: TAO the buy-back does not spend goes into the
     pool. Close a short that is in profit before its collateral runs out. A
-    short that is still open after the longest duration (7 days at launch) is
-    closed by the chain, in full and with no price bound, at a random block of
-    the next day: no one knows the block ahead of time. If the locked TAO cannot
-    pay for the whole buy-back, the short stays open and pays the highest rate,
-    and the chain tries the close again at each interest charge until the close
-    goes through or the short defaults. Close it yourself before the 7 days end
-    if you want your own price limit.
+    short has no end date: the chain never closes it because of its age. It
+    stays open until you close it, it defaults, or its subnet is dissolved.
 
     A coldkey holds at most one short on a subnet. The open fails rather than
     selling for less than the quote less ``rate_tolerance``. A plan's

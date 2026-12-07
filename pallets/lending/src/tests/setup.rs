@@ -5,7 +5,7 @@
 //! the parent block decides (`schedule`). A test must know that block to read the state
 //! before it. So unless a test sets `OrdinaryHashes`, [`begin_block`] gives each block the
 //! parent hash that makes every position fire at a block the test can name: a charge at
-//! `opened_at + n * interval`, an end at `opened_at + duration`. That is one of the
+//! `opened_at + n * interval`, the end of a long at `opened_at + duration`. That is one of the
 //! histories the rule allows. The tests of the rule itself, in `schedule`, and half of the
 //! random sequences of `fuzz`, run on ordinary hashes.
 
@@ -45,7 +45,6 @@ use crate::{
     LongPositions, Positions, ResidualAlpha, Schedule, ShortProceedsTotal, SyntheticOutstanding,
     dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
-    positions::{CloseBy, Closed},
     schedule::{Stage, arc, on_arc, window_end},
     types::{LongPosition, Position},
 };
@@ -167,30 +166,6 @@ pub fn set_root_proportion(netuid: NetUid, r: f64) {
     let issuance = alpha_issuance(netuid) as f64;
     let root_tao = issuance * r / (1.0 - r) / weight;
     SubnetTAO::<Test>::insert(NetUid::ROOT, TaoBalance::from(root_tao as u64));
-}
-
-/// What the chain's full close of the short of `who` on `netuid` would do now, with no swap
-/// fee, without doing it.
-pub fn chain_close_quote(who: U256, netuid: NetUid) -> Result<Closed, DispatchError> {
-    with_transaction(|| {
-        TransactionOutcome::Rollback(Lending::do_close_short(
-            &who,
-            netuid,
-            u64::MAX,
-            CloseBy::Chain,
-        ))
-    })
-}
-
-/// What the chain's full close of the short of `who` on `netuid` would do in the hook of
-/// the next block: the interest of the blocks up to it, the cost of the buy-back with no
-/// swap fee, and the refund.
-pub fn chain_close_next_block(who: U256, netuid: NetUid) -> Result<Closed, DispatchError> {
-    let now = System::block_number();
-    System::set_block_number(now + 1);
-    let closed = chain_close_quote(who, netuid);
-    System::set_block_number(now);
-    closed
 }
 
 /// The alpha a buy of `tao` from the pool of `netuid` returns now with no swap fee: what
@@ -705,18 +680,6 @@ pub fn open_min(who: U256, netuid: NetUid, q: u64) {
     ));
 }
 
-/// Lifts the open-interest cap to the whole pool, for tests that are not about it.
-pub fn uncap(netuid: NetUid) {
-    let _ = netuid;
-    assert_ok!(Lending::set_short_params(
-        RuntimeOrigin::root(),
-        crate::params::ShortParams {
-            max_short_share_bps: 10_000,
-            ..crate::ShortParamsStore::<Test>::get()
-        }
-    ));
-}
-
 /// The hash of an ordinary chain for the parent of block `block`: a fixed pseudo-random
 /// hash of its number, so every block points at its own place on the circle of the
 /// schedule and a test run is the same every time.
@@ -730,7 +693,7 @@ pub fn parent_hash_of(block: u64) -> H256 {
 /// at the block the tests name, with the schedule as it is before the hook of the block:
 ///
 /// * a charge fires at the block `opened_at + n * interval` of its window;
-/// * an end fires at `opened_at + duration`, the first block of its window;
+/// * the end of a long fires at `opened_at + duration`, the first block of its window;
 /// * nothing fires at any other block before the last block of its window.
 ///
 /// The rule lets a position fire at any block of its window, so this is one of the
@@ -763,7 +726,7 @@ fn scripted_draw(block: u64) -> Option<u64> {
                 let grid = start + (opened_at % step + step - start % step) % step;
                 block >= grid
             }
-            Lane::ShortEnd | Lane::LongEnd => block >= Lending::ends_from(side, opened_at),
+            Lane::LongEnd => block >= Lending::ends_from(opened_at),
         };
         pending.push((u64::from_be_bytes(place), places, due));
     }
@@ -898,9 +861,9 @@ pub fn scheduled_charges() -> usize {
     scheduled(Lane::Charge)
 }
 
-/// The ends that are scheduled, of both sides.
+/// The ends that are scheduled: of longs only, since a short has no end.
 pub fn scheduled_ends() -> usize {
-    scheduled(Lane::ShortEnd) + scheduled(Lane::LongEnd)
+    scheduled(Lane::LongEnd)
 }
 
 /// [`run_lending_to`] for `n` more blocks.
@@ -1122,10 +1085,7 @@ pub fn trader(index: u64) -> U256 {
 pub fn thin_cover() {
     assert_ok!(Lending::set_short_params(
         RuntimeOrigin::root(),
-        crate::params::ShortParams {
-            cover_bps: 10_000,
-            ..crate::ShortParamsStore::<Test>::get()
-        }
+        crate::params::ShortParams { cover_bps: 10_000 }
     ));
 }
 

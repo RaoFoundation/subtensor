@@ -48,7 +48,7 @@ fn params_shows_the_switch_and_every_group_in_force() {
 }
 
 #[test]
-fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
+fn market_shows_the_pool_the_spot_price_and_the_books() {
     new_test_ext().execute_with(|| {
         assert_eq!(Lending::market_view(NetUid::from(9)), None);
         let netuid = lending_subnet();
@@ -65,8 +65,6 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
         );
         assert_eq!((empty.staker_yield_bps, empty.base_rate_bps), (0, 2_000));
         assert!(empty.in_emission_set && !empty.is_dissolving);
-        // The room under a 1% cap on the pool as a sale leaves it: `T / 101`.
-        assert_eq!(empty.cap_room, POOL_TAO / 101);
 
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
@@ -77,20 +75,6 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
             (view.pool_tao, view.pool_alpha),
             (pool_tao(netuid), pool_alpha(netuid))
         );
-        assert!(view.cap_room < empty.cap_room - pos.proceeds);
-        // A sale of the room's size fits the cap; the fee makes the true limit a little
-        // lower, so a sale a little over it does not.
-        let room = view.cap_room;
-        assert!(within_share(
-            u128::from(pos.proceeds + room),
-            view.pool_tao - room,
-            100
-        ));
-        assert!(!within_share(
-            u128::from(pos.proceeds + room + 2),
-            view.pool_tao - room - 2,
-            100
-        ));
 
         // A dissolving subnet is still shown, with its flag.
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
@@ -121,14 +105,12 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         assert!(view.notional.abs_diff(1_000 * RAO) < RAO / 1_000);
         assert_eq!(view.rate_bps, pos.rate_bps(spot(second), 2_000, 20_000));
         assert!(view.rate_bps > 4_000);
-        assert_eq!(view.ends_from, 12 + 50_400);
 
         let all = Lending::positions_of(&alice());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], Lending::position_view(&alice(), first).unwrap());
         assert_eq!(all[1], view);
         assert_eq!(all[0].rate_bps, 2_000);
-        assert_eq!(all[0].ends_from, 1 + 50_400);
         assert!(Lending::positions_of(&bob()).is_empty());
     });
 }
@@ -189,10 +171,8 @@ fn quote_open_short_fails_as_the_open_would_before_it_reads_the_caller() {
             quote(netuid, 50 * RAO),
             Err(Error::<Test>::BelowMinNotional.into())
         );
-        assert_eq!(
-            quote(netuid, 6_000 * RAO),
-            Err(Error::<Test>::ShortInterestCapExceeded.into())
-        );
+        // No cap on the subnet's shorts: a short of more than 1% of the pool is quoted.
+        assert_ok!(quote(netuid, 6_000 * RAO));
         assert_eq!(
             quote(NetUid::from(9), Q),
             Err(Error::<Test>::SubnetNotInEmission.into())
