@@ -216,7 +216,7 @@ async def test_shield_unknown_rpc_result_keeps_hidden_inner_nonce(
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
     substrate.mev_next_key = AsyncMock(return_value=(bytes(1184), 10**9))
-    substrate.block_number = AsyncMock(return_value=0)
+    conn.get_block_number = AsyncMock(return_value=0)
     substrate.sign_extrinsic = AsyncMock(return_value=(b"inner", "0xinner"))
     substrate.compose = AsyncMock(return_value=b"outer")
     monkeypatch.setattr(

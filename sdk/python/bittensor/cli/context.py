@@ -1842,8 +1842,10 @@ class AppContext:
                     False,
                 )
 
+        use_shield = shield
+
         async def _execute(client):
-            use_shield = shield
+            nonlocal use_shield
             if use_shield and await client.read("mev_shield_next_key") is None:
                 # The MevShield pallet isn't active here (e.g. localnet). A
                 # forced / required shield must fail loudly; the built-in
@@ -2073,11 +2075,11 @@ class AppContext:
         )
         if not rendered:
             if (
-                shield
+                use_shield
                 and result.data.get("shielded") is not True
                 and result.error is not None
                 and result.error.name == "Payment"
-                and not (shield_forced or semantic_intent.mev_shield_required)
+                and not semantic_intent.mev_shield_required
                 and _can_pay_fee_in_alpha(intent, options.get("proxy_for"))
             ):
                 # The encrypted pool submission could not pay its carrier fee.

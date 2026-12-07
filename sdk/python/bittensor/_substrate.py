@@ -805,7 +805,7 @@ class RpcSubstrate:
             )
             expired = (
                 shield_key_expires_at is not None
-                and await self.block_number() + 1 >= shield_key_expires_at
+                and await self.raw.get_block_number(None) + 1 >= shield_key_expires_at
             )
         except Exception as error:
             # Signing may already have consumed a cached nonce; see _failed_submit.
