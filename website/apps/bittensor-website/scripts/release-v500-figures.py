@@ -423,8 +423,8 @@ def figure_lifecycle():
         ),
         (
             "2  While the short is open",
-            "A check-up every 6 hours takes\ninterest from C. The interest buys\n"
-            "alpha from the pool, and that alpha\nis burned. q does not change.",
+            "A check-up every 6 hours takes\ninterest from C. The interest is\n"
+            "burned as TAO: the pool is not\ntouched. q does not change.",
         ),
         (
             (

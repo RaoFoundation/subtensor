@@ -93,7 +93,8 @@ Otherwise the open is refused with `CoverageNotMet`.
   * `X` counts no alpha that comes later. It has no term for the emission over the life of the long and no room for the alpha that shorts mint. Both terms were removed on 2026-12-03.
 * `dump_cover_bps` is a sudo-settable parameter, default **10,000**. Zero turns the whole check off, the headroom with it.
 * `h` is the **interest headroom**: the alpha whose sale raises the most interest the long can owe, on the pool as it is after a dump.
-  * The most interest is every block of the longest life at the rate cap: `I_max = ⌈L × rate_cap_bps × max_long_duration_blocks / (10,000 × 2,628,000)⌉`.
+  * The most interest is every block of the maximum duration at the rate cap: `I_max = ⌈L × rate_cap_bps × max_long_duration_blocks / (10,000 × 2,628,000)⌉`.
+  * **So the cover grows with the duration** (decision 42). A longer `max_long_duration_blocks` asks for more alpha at an open, and at a duration whose `I_max` the dumped pool cannot pay, no long opens. The headroom counts the maximum duration in force at the open, and no block more: not the day of the end window (section 9), and not the blocks root adds by a later raise of the duration (FILL-IN 45).
   * The pool after a dump holds all the alpha but this long's: `R_d = max(X − (A + α_lift), R_after)`. Its TAO is what the pool's invariant leaves it: `T_d = ⌊T_after × (R_after / R_d)^(w_α / w_τ)⌋`. `T_after` and `R_after` are the reserves after this open's lift.
   * `h = net + 1`. `net = R_d × ((T_d / (T_d − I_max))^(w_τ / w_α) − 1)` is the alpha the pool's invariant asks for `I_max` TAO, rounded up. An interest sale pays no swap fee (decision 28), so `h` has no fee in it.
   * If `I_max ≥ T_d`, the dumped pool cannot pay that interest at any size of sale. No amount of alpha covers the lift, and the open is refused.
@@ -124,6 +125,8 @@ Each subnet keeps a running sum `LongLiftTotal[netuid]`, equal to Σ `L` over al
 * `L_new` is this open's lifted TAO.
 * `T_after` is the pool TAO after this open's own lift. The open must be within the cap on **two** pools: the pool at the start of the block (decision 37), and the live pool (FILL-IN 13).
 * The default for `max_long_share_bps` is **100 (1%)**. It is sudo-settable (section 14).
+* **The share can be above 100%, up to a hard bound of 90,000 bps (900%)** (decision 42; FILL-IN 44). The lifted TAO comes out of the pool, so a share of `s` lets the longs lift at most `s / (1 + s)` of the TAO, and of the alpha, the pool would hold with no long: 1% of it at the default, half of it at 10,000 bps, nine tenths at the bound. The pool always keeps at least a tenth.
+* Why longs keep a bound and shorts do not: a short gets TAO by a sale, which lowers the price as it goes, and the TAO stays locked in custody. A lift does not move the price, and the holder keeps the TAO. Only the dump cover makes a large lift dear, and root can turn the dump cover off. With no bound and no cover, one long could lift all of a pool but one rao, and a pool below the swap's minimum reserve trades for no one.
 
 The sum uses stored `L`, not current value, so it does not creep as the price moves. It changes by exactly the change in a position's stored `L`:
 
@@ -256,7 +259,7 @@ The dump cover of section 4 is sized for this default. If the holder never repay
 
 ## 9. Maximum duration and the end by the chain
 
-The maximum duration of a long, of either kind, is `max_long_duration_blocks`. The default is **50,400 (7 days)**, with bounds 7,200 to 2,628,000. This is a launch hyperparameter, sudo-settable, and is a separate store from the short duration.
+The maximum duration of a long, of either kind, is `max_long_duration_blocks`. The default is **50,400 (7 days)**, with bounds 7,200 to 4,294,967,295 (decision 42). The largest value is about 1,630 years at 12 seconds a block: the chain then never ends a long by itself, and no long opens while the dump cover is on (section 4; FILL-IN 45). "7 days" and "day 8" below are the default: read them as the duration in force and the day after it. This is a launch hyperparameter, sudo-settable, and is a separate store from the short duration.
 
 * **Nothing ends a long before its maximum duration** (decision 40). For the first 7 days the holder is in control: it can close the long itself.
 * **Day 8 is the end window.** From `opened_at + max_long_duration_blocks` the chain **defaults** the long (section 8) at a random block of the next day of blocks (7,200), decided at that block by the rule of `SPEC-v2.3.md` section 7, "The schedule". The long has always ended by the end of day 8. The chain does not try to pull `L` from the holder's free balance. Holders who want to repay close before day 7 ends.
@@ -378,8 +381,8 @@ All parameters are sudo-settable, and every change applies in the block of the c
 | `IsLongingEnabled` | false at launch | bool | `set_is_longing_enabled` |
 | `IsBuyLongingEnabled` (section 20) | false at launch | bool | `set_is_buy_longing_enabled` |
 | `dump_cover_bps` | 10,000 (the whole dump cover) | 0 – 100,000; 0 turns the cover check off | `set_long_params` |
-| `max_long_share_bps` | 100 (1% of the pool TAO, at the start of the block and live) | 1 – 10,000 | `set_long_params` |
-| `max_long_duration_blocks` | 50,400 (7 days) | 7,200 – 2,628,000 | `set_long_params` |
+| `max_long_share_bps` | 100 (1% of the pool TAO, at the start of the block and live) | 1 – 90,000 (a hard bound; FILL-IN 44) | `set_long_params` |
+| `max_long_duration_blocks` | 50,400 (7 days) | 7,200 – 4,294,967,295 (never; FILL-IN 45) | `set_long_params` |
 | `min_notional` | 10 TAO (shared with shorts) | 0.1 – 10,000 TAO | `set_lending_params` |
 | `apr_bps` | 2,000 (20%), shared | 1 – 10,000 | `set_lending_params` |
 | `yield_margin_bps` (m) | 500 (5 pts), shared | 0 – 10,000 | `set_lending_params` |
@@ -526,6 +529,23 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
     * Removed: `max_charges_per_block`, `max_expiries_per_block`, `WorkBudgetsStore`, `set_work_budgets` with its benchmark and weight, the runtime hard maxima, the `budgets` field of the `params` view, and `btcli lending set-work-budgets`.
     * Kept: the random block of each window, the shared windows, the random end in day 8, the ends before the charges, the order inside a block, the retries, and longs following the same rule.
     * It supersedes the budget parts of FILL-INs 26, 29, 30, 31, 32 and 36. Every rule that Jacob did not state is a fill-in: FILL-INs 37 to 42, in section 20. The same decision for shorts is update 35 of `SPEC-v2.3.md`.
+
+42. **Wider bounds of the caps and of the durations (2026-12-07).** Decided by Jacob: the release starts with shorts at a 1% cap and 7 days and longs at a 1% cap, and root raises the caps and the durations step by step after it. The bounds of `set_short_params` and `set_long_params` widen. The launch values do not change. The three upper bounds are fill-ins (FILL-INs 43 to 45).
+    * `max_short_share_bps`: 1 to 4,294,967,295 (was 10,000). `max_long_share_bps`: 1 to 90,000 (was 10,000). Both durations: 7,200 to 4,294,967,295 (was 2,628,000).
+    * **What was checked for large values.**
+      * *Block numbers.* The runtime's block numbers are 32 bits. Every sum of an opening block and a duration, and every sum of the end windows, is made in 64 bits and saturates. Nothing wraps. An end window that would start after the last block number never starts; the views report the last block number for it.
+      * *The end windows.* A set of ends that has not started costs the hook one read for each of the two end lanes, however long the duration.
+      * *The caps.* `total × 10,000 ≤ share × pool TAO` is in 128 bits: the largest product is below 2^96.
+      * *Weights.* No weight and no benchmark depends on a duration or on a share. The benchmarks set a cap of 10,000 bps and run at the launch durations.
+      * *The interest headroom.* `I_max` that does not fit, or that the dumped pool cannot pay, refuses the open. It is never read as zero.
+    * **What a large value costs. Each point awaits Jacob.**
+      * *More open positions.* The count of open positions on a subnet is limited by the caps and by `min_notional`. With wider caps and longer lives it grows. The settlement of a dissolved subnet has no weight limit (decision 35), and the hook has no per-block budget (decision 41): both grow with that count.
+      * *A cut after a raise.* A lower duration ends, in the next block, every position whose window has ended, with no budget (FILL-IN 37). After months of raises that can be every open position at once. Raise in steps; do not cut by much while many positions are open.
+      * *Longs get dearer.* The cover of a long holds the interest of the whole duration at the rate cap. On the pool of the tests (50,000 TAO and 500,000 alpha, on a subnet with about 900,000 alpha) a long of 100 TAO needs 7,143 alpha at 7 days, 8,953 at 30 days, 16,002 at 120 days and 34,926 at a year, with the rate cap at 200%. With a flat rate of 18% (`apr_bps = rate_cap_bps = 1,800`) it needs 6,642, 6,805, 7,443 and 9,177.
+      * *Open longs are not covered for a raise.* The cover is checked at the open only (section 4). A long opened under 7 days and kept open under a longer duration has headroom for 7 days of interest at the cap. Interest above that is paid out of the alpha the dump cover counted.
+      * *The dump cover off.* With `dump_cover_bps = 0` nothing but the lift cap limits a lift. At a cap of 900% and no cover, longs with next to no collateral could take nine tenths of a pool's TAO and keep it. The risk of turning the cover off grows with the cap.
+      * *A refused end and a raise.* A long whose end was refused (FILL-IN 23) has no scheduled end. If root raises the duration, that long is not due any more and is not retried until it is due again. The try-state check "position with no scheduled end" would report it.
+43. **The interest of a short is burned as TAO (2026-12-07).** Decided by Jacob (`SPEC-v2.3.md`, update 37). Nothing changes for a long: its interest was already burned as TAO, after a sale of collateral. The two differ in one way: the interest of a short leaves its TAO collateral and never reaches the pool; the interest of a long is alpha sold into the pool for TAO, and that TAO is burned.
 
 ## 19. Open points for Jacob
 
@@ -719,6 +739,25 @@ Fill-ins of the random schedule (decision 40; `SPEC-v2.3.md` update 34). Words: 
 40. **The weight is counted from what ran (FILL-IN 40), awaiting Jacob.** The hook returns, after the work, the fixed part (the idle step, the start of the block, the step of the debt indexes) plus the measured weight of each kind of charge and end times the count that ran, plus the reads of the walk at the database weight. The benchmarks keep measuring up to 64 charges and 16 ends; beyond that the weight is extrapolated as a line. No node benchmark was run: the generated weights still count one read of the removed `WorkBudgetsStore`, which over-counts by one read until the weights are measured again.
 41. **The order and the last block (FILL-IN 41), awaiting Jacob.** Kept as before: at the last block of a window every position left fires; a window that has ended is taken whole in the next block, the oldest first; the ends run before the charges in the order of FILL-IN 32.
 42. **The SDK and `btcli` (FILL-IN 42), awaiting Jacob.** The intent `SetLendingWorkBudgets`, the command `btcli lending set-work-budgets` and the work-budget lines of `btcli lending params` are removed, with the generated bindings and docs.
+
+Fill-ins of the wide bounds and of the burned interest (decisions 42 and 43).
+
+43. **The upper bound of `max_short_share_bps` (FILL-IN 43), awaiting Jacob.** 4,294,967,295 bps: the largest value of the field's type, and no hard bound.
+    * The cap is `ShortProceedsTotal ≤ share × T`, with `T` the TAO the pool has left. A share of `s` lets the shorts take `s / (1 + s)` of the TAO the pool would hold with no short. So 100% is not "no cap": it stops the shorts at half. At the largest value the cap would bind only when the shorts hold 429,497 times what the pool has left.
+    * Why no hard bound: a short takes TAO by a sale. The price falls as it goes, the cover asks for collateral and proceeds of four times the size, the TAO stays locked in custody, and the mint stops at the alpha supply cap. Taking nine tenths of a pool's TAO takes a sale that lowers the price a hundred times.
+    * A test opens shorts that hold more than ten times the TAO the pool has left.
+44. **The upper bound of `max_long_share_bps` (FILL-IN 44), awaiting Jacob.** 90,000 bps (900%): a hard safety bound. Section 5 has the reason. The pool keeps at least `1 / (1 + 9)`, a tenth, of the TAO and of the alpha it would hold with no long.
+    * The number is a choice. 190,000 bps would keep a twentieth, 990,000 a hundredth. A tenth leaves a pool that still trades with ten times the slippage. The bound is one constant, `MAX_LONG_SHARE_BPS`.
+    * With the dump cover on, the cover stops a large lift long before this bound: a lift of half of an even pool asks for three quarters of the subnet's alpha. The bound is for a chain where root has lowered or turned off the cover.
+    * A test lifts nine tenths of a pool with the cover off, is refused one rao more, and checks that the pool still trades.
+45. **The upper bound of both durations (FILL-IN 45), awaiting Jacob.** 4,294,967,295 blocks: the largest value of the field's type, about 1,630 years. It means never.
+    * A position under it has an end scheduled that never starts. Root can still end it by a cut of the duration, and the holder by a close. Charges and defaults run as before.
+    * For a long the largest value has a second effect: `I_max` of 1,630 years is more than any pool can pay, so no long opens while the dump cover is on. That is a refusal with `CoverageNotMet`. The largest duration at which a long can open depends on the rate cap and on the pool.
+    * **Not changed, and to decide:** the headroom counts `max_long_duration_blocks` blocks. Since decision 40 a long can live up to one day more, its end window, and that day is not in the headroom: at the launch values the headroom is seven eighths of the most interest a long can owe. Counting `max_long_duration_blocks + 7,200` is a one-line change, and it raises the collateral of every open of a long a little.
+46. **What follows from the burned interest (FILL-IN 46), awaiting Jacob.**
+    * The event `InterestCharged` has no field `alpha_burned` any more: no alpha is burned, and a field that is always zero says nothing. `tao` is the interest burned.
+    * The measured weights of a charge, of a close and of the chain's close of a short were measured with the interest buy. They are not measured again. They are too high now, which is the safe side.
+    * The adapter function `lending_buy_and_burn` stays: the buy-back of a close and of a default use it.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

@@ -336,8 +336,9 @@ class OpenShort(Intent):
     lock your own amount; the command then adds no cushion.
 
     Interest accrues in every block and is charged on a fixed interval. It is
-    taken from the collateral: the chain buys alpha from the pool with it and
-    burns that alpha. This does not lower the alpha the short owes. A short
+    taken from the collateral and burned as TAO: it leaves the total supply of
+    TAO, and the pool is not touched. This does not lower the alpha the short
+    owes. A short
     whose collateral cannot pay a charge defaults: the chain buys the alpha
     back with the proceeds, as far as they reach, and the position ends. A
     default refunds nothing: TAO the buy-back does not spend goes into the
@@ -571,7 +572,7 @@ class CloseShort(Intent):
                     f"pays the interest; the rest, about {refund}, returns to your free "
                     "balance",
                 ),
-                ("interest", f"~{interest} (buys alpha, which is burned)"),
+                ("interest", f"~{interest} (burned)"),
                 ("buy-back costs", f"~{cost}"),
                 ("most accepted", str(max_in)),
                 ("you get back", f"~{refund}"),

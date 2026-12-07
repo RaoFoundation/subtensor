@@ -135,7 +135,7 @@ export default function Page() {
               </tr>
               <tr>
                 <td>Interest is paid from</td>
-                <td>The TAO collateral. It buys alpha, and that alpha is burned</td>
+                <td>The TAO collateral. The interest is burned as TAO</td>
                 <td>The alpha collateral. The chain sells a little of it and burns the TAO</td>
               </tr>
               <tr>
@@ -318,8 +318,9 @@ export default function Page() {
               <li>
                 <strong>While it is open.</strong> Once in every 6 hours, at a random block, a
                 check-up takes interest from <code>C</code>: all that is owed since the check-up
-                before. The interest buys alpha from the pool, and that alpha is burned.
-                This does not lower <code>q</code>: the short still owes all of it.{' '}
+                before. The interest is burned as TAO: it leaves the total supply of TAO, and
+                the pool is not touched. This does not lower <code>q</code>: the short still
+                owes all of it.{' '}
                 <code>C</code> only falls.
               </li>
               <li>
@@ -682,9 +683,9 @@ so:             base = min(200%, max(20%, 2 × root proportion + 5 points))`}
                 block, and when a position is closed or ended by the chain.
               </li>
               <li>
-                <strong>Short interest</strong> is taken from <code>C</code>. It buys alpha from
-                the pool, and that alpha is burned. If the pool cannot take that buy, the TAO goes
-                into the pool and the interest still counts as paid.
+                <strong>Short interest</strong> is taken from <code>C</code> and burned as TAO.
+                It leaves the total supply of TAO. The pool is not touched: no TAO goes into it
+                and no alpha leaves it.
               </li>
               <li>
                 <strong>Long interest</strong> is paid by a sale of collateral. The TAO from the
@@ -909,7 +910,9 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   cap on the shorts of a subnet
                 </td>
                 <td>100 (1% of the pool TAO)</td>
-                <td>1 to 10,000</td>
+                <td>
+                  1 to 4,294,967,295. Above 10,000 is above 100%; the largest value is no cap
+                </td>
                 <td>
                   <code>set_short_params</code>
                 </td>
@@ -919,7 +922,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>max_short_duration_blocks</code>
                 </td>
                 <td>50,400 (7 days)</td>
-                <td>7,200 to 2,628,000</td>
+                <td>7,200 to 4,294,967,295. The largest value is never</td>
                 <td>
                   <code>set_short_params</code>
                 </td>
@@ -943,7 +946,9 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   cap on the longs of a subnet
                 </td>
                 <td>100 (1% of the pool TAO)</td>
-                <td>1 to 10,000</td>
+                <td>
+                  1 to 90,000 (900%). At the largest value the pool keeps a tenth of its TAO
+                </td>
                 <td>
                   <code>set_long_params</code>
                 </td>
@@ -953,7 +958,9 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>max_long_duration_blocks</code>
                 </td>
                 <td>50,400 (7 days)</td>
-                <td>7,200 to 2,628,000</td>
+                <td>
+                  7,200 to 4,294,967,295. A longer duration needs more collateral at the open
+                </td>
                 <td>
                   <code>set_long_params</code>
                 </td>
@@ -1160,8 +1167,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>InterestCharged</code>
                 </td>
                 <td>
-                  A short paid interest: <code>tao</code> left its collateral and bought{' '}
-                  <code>alpha_burned</code>.
+                  A short paid interest: <code>tao</code> left its collateral and was burned.
                 </td>
               </tr>
               <tr>
