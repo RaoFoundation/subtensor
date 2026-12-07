@@ -2348,26 +2348,14 @@ impl_runtime_apis! {
                 return Some(decoded);
             }
             // Exact-length fallback for pre-500 64-byte classical session-key bundles
-            // (32B Sr25519 Aura || 32B Ed25519 GRANDPA) so `author_hasSessionKeys` keeps working
-            // for previously issued bundles.
+            // (32B Sr25519 Aura || 32B Ed25519 GRANDPA) returning raw 32-byte keys so BOTH
+            // pre-upgrade `LocalKeystore::has_keys` and upgraded `PqKeystore::has_keys` match.
             if encoded.len() == 64
                 && let (Some(a), Some(g)) = (encoded.get(..32), encoded.get(32..64))
             {
-                let mut aura_raw = [0u8; 32];
-                let mut gran_raw = [0u8; 32];
-                aura_raw.copy_from_slice(a);
-                gran_raw.copy_from_slice(g);
                 return Some(vec![
-                    (
-                        AuraId::from_sr25519(sp_core::sr25519::Public::from_raw(aura_raw))
-                            .encode(),
-                        sp_core::crypto::key_types::AURA,
-                    ),
-                    (
-                        GrandpaId::from_ed25519(sp_core::ed25519::Public::from_raw(gran_raw))
-                            .encode(),
-                        sp_core::crypto::key_types::GRANDPA,
-                    ),
+                    (a.to_vec(), sp_core::crypto::key_types::AURA),
+                    (g.to_vec(), sp_core::crypto::key_types::GRANDPA),
                 ]);
             }
             None

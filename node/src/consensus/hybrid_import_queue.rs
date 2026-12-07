@@ -261,16 +261,18 @@ pub struct HybridBlockImport {
         GrandpaBlockImport,
         FrontierBlockImport<Block, GrandpaBlockImport, FullClient>,
     >,
-    inner_babe: ConditionalEVMBlockImport<
-        Block,
-        BabeBlockImport<Block, FullClient, GrandpaBlockImport>,
-        FrontierBlockImport<
+    inner_babe: Option<
+        ConditionalEVMBlockImport<
             Block,
             BabeBlockImport<Block, FullClient, GrandpaBlockImport>,
-            FullClient,
+            FrontierBlockImport<
+                Block,
+                BabeBlockImport<Block, FullClient, GrandpaBlockImport>,
+                FullClient,
+            >,
         >,
     >,
-    babe_link: BabeLink<Block>,
+    babe_link: Option<BabeLink<Block>>,
     client: Arc<FullClient>,
 }
 
@@ -278,7 +280,7 @@ impl HybridBlockImport {
     pub fn new(
         client: Arc<FullClient>,
         grandpa_block_import: GrandpaBlockImport,
-        babe_config: BabeConfiguration,
+        babe_config: Option<BabeConfiguration>,
         skip_history_backfill: bool,
     ) -> Self {
         let inner_aura = ConditionalEVMBlockImport::new(
@@ -287,19 +289,24 @@ impl HybridBlockImport {
             skip_history_backfill,
         );
 
-        #[allow(clippy::expect_used)]
-        let (babe_import, babe_link) = sc_consensus_babe::block_import(
-            babe_config,
-            grandpa_block_import.clone(),
-            client.clone(),
-        )
-        .expect("Failed to create Babe block_import");
+        let (inner_babe, babe_link) = if let Some(babe_config) = babe_config {
+            #[allow(clippy::expect_used)]
+            let (babe_import, babe_link) = sc_consensus_babe::block_import(
+                babe_config,
+                grandpa_block_import.clone(),
+                client.clone(),
+            )
+            .expect("Failed to create Babe block_import");
 
-        let inner_babe = ConditionalEVMBlockImport::new(
-            babe_import.clone(),
-            FrontierBlockImport::new(babe_import.clone(), client.clone()),
-            skip_history_backfill,
-        );
+            let inner_babe = ConditionalEVMBlockImport::new(
+                babe_import.clone(),
+                FrontierBlockImport::new(babe_import.clone(), client.clone()),
+                skip_history_backfill,
+            );
+            (Some(inner_babe), Some(babe_link))
+        } else {
+            (None, None)
+        };
 
         HybridBlockImport {
             inner_aura,
@@ -309,8 +316,8 @@ impl HybridBlockImport {
         }
     }
 
-    pub fn babe_link(&self) -> &BabeLink<Block> {
-        &self.babe_link
+    pub fn babe_link(&self) -> Option<&BabeLink<Block>> {
+        self.babe_link.as_ref()
     }
 }
 
@@ -333,10 +340,13 @@ impl BlockImport<Block> for HybridBlockImport {
         block: BlockImportParams<Block>,
     ) -> Result<ImportResult, Self::Error> {
         if is_babe_digest(block.header.digest()) {
-            self.inner_babe
-                .import_block(block)
-                .await
-                .map_err(Into::into)
+            let inner_babe = self.inner_babe.as_ref().ok_or_else(|| {
+                ConsensusError::ClientImport(
+                    "BABE handoff requires Sr25519 Aura authorities; non-Sr25519 authority present"
+                        .into(),
+                )
+            })?;
+            inner_babe.import_block(block).await.map_err(Into::into)
         } else {
             self.inner_aura
                 .import_block(block)
@@ -347,10 +357,10 @@ impl BlockImport<Block> for HybridBlockImport {
 }
 
 /// `Verifier` implementation that supports verifying both Aura (pre-500 Sr25519 and post-500
-/// hybrid Sr25519/ML-DSA-65) and Babe blocks.
+/// hybrid 11-key-type) and Babe blocks.
 struct HybridVerifier<C, CIDP, SC> {
     inner_aura: AuraVerifier<HybridAuraClient<C>, AuraAuthorityPair, CIDP, NumberFor<Block>>,
-    inner_babe: BabeVerifier<Block, C, SC, CIDP>,
+    inner_babe: Option<BabeVerifier<Block, C, SC, CIDP>>,
 }
 
 impl<C, CIDP, SC> HybridVerifier<C, CIDP, SC>
@@ -378,8 +388,7 @@ where
         check_for_equivocation: CheckForEquivocation,
         compatibility_mode: sc_consensus_aura::CompatibilityMode<NumberFor<Block>>,
         select_chain: SC,
-        babe_config: BabeConfiguration,
-        epoch_changes: SharedEpochChanges<Block, Epoch>,
+        babe: Option<(BabeConfiguration, SharedEpochChanges<Block, Epoch>)>,
         offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
     ) -> Self {
         let aura_client = Arc::new(HybridAuraClient::new(client.clone()));
@@ -398,15 +407,17 @@ where
             NumberFor<Block>,
         >(aura_params);
 
-        let inner_babe = BabeVerifier::new(
-            client,
-            select_chain,
-            create_inherent_data_providers,
-            babe_config,
-            epoch_changes,
-            telemetry,
-            offchain_tx_pool_factory,
-        );
+        let inner_babe = babe.map(|(babe_config, epoch_changes)| {
+            BabeVerifier::new(
+                client,
+                select_chain,
+                create_inherent_data_providers,
+                babe_config,
+                epoch_changes,
+                telemetry,
+                offchain_tx_pool_factory,
+            )
+        });
 
         HybridVerifier {
             inner_aura,
@@ -440,7 +451,12 @@ where
         let number: NumberFor<Block> = *block.post_header().number();
         log::debug!("Verifying block: {number:?}");
         if is_babe_digest(block.header.digest()) {
-            self.inner_babe.verify(block).await
+            let inner_babe = self.inner_babe.as_ref().ok_or_else(|| {
+                String::from(
+                    "BABE handoff requires Sr25519 Aura authorities; non-Sr25519 authority present",
+                )
+            })?;
+            inner_babe.verify(block).await
         } else {
             self.inner_aura.verify(block).await
         }
@@ -471,10 +487,9 @@ pub struct HybridImportQueueParams<'a, I, C, S, CIDP, SC> {
     pub compatibility_mode: CompatibilityMode<NumberFor<Block>>,
     /// SelectChain strategy to use.
     pub select_chain: SC,
-    /// The configuration for the BABE consensus algorithm.
-    pub babe_config: BabeConfiguration,
-    /// The epoch changes for the BABE consensus algorithm.
-    pub epoch_changes: SharedEpochChanges<Block, Epoch>,
+    /// Optional BABE handoff configuration and epoch changes (present only when all active Aura
+    /// authorities are classical Sr25519).
+    pub babe: Option<(BabeConfiguration, SharedEpochChanges<Block, Epoch>)>,
     /// The offchain transaction pool factory.
     pub offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
 }
@@ -511,8 +526,7 @@ where
         params.check_for_equivocation,
         params.compatibility_mode,
         params.select_chain,
-        params.babe_config,
-        params.epoch_changes,
+        params.babe,
         params.offchain_tx_pool_factory,
     );
 

@@ -1018,8 +1018,8 @@ class SubstrateConnection:
             return False
         return rejects_legacy_public_keys(bytes(pk))
 
-    async def _is_known_pq_parent(self, origin: str, block_hash: str) -> bool:
-        for storage in ("MlDsaAccounts", "DerivedAuthorities", "StatelessPqAuthorities"):
+    async def _requires_pq_derived_protection(self, origin: str, block_hash: str) -> bool:
+        for storage in ("MlDsaAccounts", "DerivedAuthorities"):
             try:
                 if (
                     await self.query("HashedAccounts", storage, [origin], block_hash=block_hash)
@@ -1029,6 +1029,19 @@ class SubstrateConnection:
             except Exception:
                 continue
         return False
+
+    async def _is_known_pq_parent(self, origin: str, block_hash: str) -> bool:
+        if await self._requires_pq_derived_protection(origin, block_hash):
+            return True
+        try:
+            return (
+                await self.query(
+                    "HashedAccounts", "StatelessPqAuthorities", [origin], block_hash=block_hash
+                )
+                is not None
+            )
+        except Exception:
+            return False
 
     async def _can_reserve_registration_deposit(
         self, origin: str, block_hash: str, codec: Any
@@ -1047,8 +1060,11 @@ class SubstrateConnection:
         if deposit_rao == 0:
             return True
         account = await self.query("System", "Account", [origin], block_hash=block_hash)
-        free = int(((account or {}).get("data") or {}).get("free", 0))
-        return free >= deposit_rao
+        data = (account or {}).get("data") or {}
+        free = int(data.get("free", 0))
+        frozen = int(data.get("frozen", 0))
+        ed = int(codec.constant("Balances", "ExistentialDeposit") or 0)
+        return free >= deposit_rao + max(frozen, ed)
 
     async def _call_targets_sudo(
         self,
@@ -1134,7 +1150,7 @@ class SubstrateConnection:
             if func in ("as_derivative", "as_protected_derivative", "as_safe_derivative"):
                 index = int(args["index"])
                 if func == "as_derivative":
-                    if await self._is_known_pq_parent(origin, block_hash):
+                    if await self._requires_pq_derived_protection(origin, block_hash):
                         return "none"
                 elif func == "as_protected_derivative":
                     allowed_parent = (

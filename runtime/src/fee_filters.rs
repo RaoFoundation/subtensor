@@ -36,6 +36,10 @@ call_filter_group!(
 
 impl ColdkeyFeeCallFilter<RuntimeCall> for Runtime {
     fn charges_coldkey(call: &RuntimeCall) -> bool {
-        ColdkeyPaysFeeCalls::contains(call)
+        ColdkeyPaysFeeCalls::contains(crate::hashed_extrinsic::unwrap_deposit_guarded_call(call))
+    }
+
+    fn unwrap_deposit_guard(call: &RuntimeCall) -> &RuntimeCall {
+        crate::hashed_extrinsic::unwrap_deposit_guarded_call(call)
     }
 }

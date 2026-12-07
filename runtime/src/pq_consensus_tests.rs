@@ -1608,5 +1608,52 @@ fn external_audit_medium10_sender_auto_register_deposit_ceiling_enforced_pre_reg
                 .generation,
             1
         );
+
+        // Nested batch_all and deposit-guarded MevShield carrier + fee filter unwrapping checks:
+        let mut shielded_ct = vec![0xAAu8; 16]; // key_hash(16)
+        shielded_ct.extend_from_slice(&4u16.to_le_bytes()); // kem_ct_len(2)
+        shielded_ct.extend_from_slice(&[0xBBu8; 4]); // kem_ct(4)
+        shielded_ct.extend_from_slice(&[0xCCu8; 24]); // nonce(24)
+        shielded_ct.extend_from_slice(&[0xDDu8; 16]); // aead_ct(16)
+        let guarded_shield = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+            calls: vec![
+                RuntimeCall::HashedAccounts(
+                    pallet_hashed_accounts::Call::check_registration_deposit {
+                        max_deposit: quoted_deposit,
+                    },
+                ),
+                RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+                    ciphertext: shielded_ct.try_into().unwrap(),
+                }),
+            ],
+        });
+        let shield_xt = sign_sr25519(
+            &sr25519::Pair::from_seed(&[0x91u8; 32]),
+            guarded_shield.clone(),
+            0,
+        );
+        assert!(
+            crate::hashed_extrinsic::shielded_transaction(shield_xt).is_some(),
+            "deposit-guarded MevShield::submit_encrypted must be recognized by proposer"
+        );
+        let guarded_coldkey_fee = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+            calls: vec![
+                RuntimeCall::HashedAccounts(
+                    pallet_hashed_accounts::Call::check_registration_deposit {
+                        max_deposit: quoted_deposit,
+                    },
+                ),
+                RuntimeCall::Commitments(pallet_commitments::Call::set_commitment {
+                    netuid: subtensor_runtime_common::NetUid::from(1),
+                    info: Box::default(),
+                }),
+            ],
+        });
+        assert!(
+            <Runtime as crate::transaction_payment_wrapper::ColdkeyFeeCallFilter<RuntimeCall>>::charges_coldkey(
+                &guarded_coldkey_fee
+            ),
+            "deposit-guarded hotkey call must still route fee to owning coldkey"
+        );
     });
 }

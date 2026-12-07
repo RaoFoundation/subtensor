@@ -586,13 +586,9 @@ impl Client {
         self.decoded_call_targets_sudo(&walk, signer_id, &decoded, &[], 0)
     }
 
-    fn is_known_pq_parent(&self, walk: &SudoCallWalk<'_>, origin: [u8; 32]) -> bool {
+    fn requires_pq_derived_protection(&self, walk: &SudoCallWalk<'_>, origin: [u8; 32]) -> bool {
         let ss58 = ss58_from_public(origin, walk.runtime.ss58_format);
-        for storage in [
-            "MlDsaAccounts",
-            "DerivedAuthorities",
-            "StatelessPqAuthorities",
-        ] {
+        for storage in ["MlDsaAccounts", "DerivedAuthorities"] {
             if let Ok(val) = self.query_with_runtime(
                 walk.runtime,
                 "HashedAccounts",
@@ -603,6 +599,25 @@ impl Client {
                 if !matches!(val, Value::Null) {
                     return true;
                 }
+            }
+        }
+        false
+    }
+
+    fn is_known_pq_parent(&self, walk: &SudoCallWalk<'_>, origin: [u8; 32]) -> bool {
+        if self.requires_pq_derived_protection(walk, origin) {
+            return true;
+        }
+        let ss58 = ss58_from_public(origin, walk.runtime.ss58_format);
+        if let Ok(val) = self.query_with_runtime(
+            walk.runtime,
+            "HashedAccounts",
+            "StatelessPqAuthorities",
+            &[Value::str(ss58)],
+            Some(walk.state_hash),
+        ) {
+            if !matches!(val, Value::Null) {
+                return true;
             }
         }
         false
@@ -650,7 +665,7 @@ impl Client {
             return true;
         }
         let ss58 = ss58_from_public(origin, walk.runtime.ss58_format);
-        let free = self
+        let account = self
             .query_with_runtime(
                 walk.runtime,
                 "System",
@@ -658,14 +673,27 @@ impl Client {
                 &[Value::str(ss58)],
                 Some(walk.state_hash),
             )
-            .ok()
-            .and_then(|v| {
-                field(&v, "data")
-                    .and_then(|d| field(d, "free"))
-                    .and_then(as_u128)
-            })
+            .ok();
+        let data = account.as_ref().and_then(|v| field(v, "data"));
+        let free = data
+            .and_then(|d| field(d, "free"))
+            .and_then(as_u128)
             .unwrap_or(0);
-        free >= deposit
+        let frozen = data
+            .and_then(|d| field(d, "frozen"))
+            .and_then(as_u128)
+            .unwrap_or(0);
+        let ed = walk
+            .runtime
+            .constant("Balances", "ExistentialDeposit")
+            .and_then(|info| {
+                walk.runtime
+                    .decode_spec(&TypeSpec::Id(info.ty), &info.value, true)
+                    .ok()
+            })
+            .and_then(|v| as_u128(&v))
+            .unwrap_or(0);
+        free >= deposit.saturating_add(frozen.max(ed))
     }
 
     fn is_direct_any_sudo_delegate(&self, walk: &SudoCallWalk<'_>, origin: [u8; 32]) -> bool {
@@ -869,7 +897,7 @@ impl Client {
                 else {
                     return SudoOverrideMode::None;
                 };
-                if func == "as_derivative" && self.is_known_pq_parent(walk, origin) {
+                if func == "as_derivative" && self.requires_pq_derived_protection(walk, origin) {
                     return SudoOverrideMode::None;
                 }
                 if func == "as_protected_derivative" {

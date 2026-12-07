@@ -36,6 +36,13 @@ const MAX_REAL_PAYS_FEE_PROXY_DEPTH: u8 = 3;
 /// lets this generic extension stay free of a hardcoded allow-list.
 pub trait ColdkeyFeeCallFilter<Call> {
     fn charges_coldkey(call: &Call) -> bool;
+
+    /// Unwrap a top-level deposit-ceiling guard (`Utility::batch_all([check_registration_deposit,
+    /// inner])`) so proxy `RealPaysFee` and coldkey fee policies stay intact on first-spend
+    /// off-curve auto-registration.
+    fn unwrap_deposit_guard(call: &Call) -> &Call {
+        call
+    }
 }
 
 /// Weight subsidies apply only to fees, never to block admission or execution accounting.
@@ -116,7 +123,7 @@ where
     /// Resolve the real account and inner call of an ordinary `proxy`.
     /// `proxy_announced` does not participate in fee propagation.
     fn resolve_proxy_call(call: &RuntimeCallOf<T>) -> Option<(AccountIdOf<T>, &RuntimeCallOf<T>)> {
-        match call.is_sub_type()? {
+        match T::unwrap_deposit_guard(call).is_sub_type()? {
             pallet_proxy::Call::proxy { real, call, .. } => {
                 let real = LookupOf::<T>::lookup(real.clone()).ok()?;
                 Some((real, call.as_ref().into_ref()))

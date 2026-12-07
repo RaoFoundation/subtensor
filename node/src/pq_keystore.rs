@@ -1176,13 +1176,13 @@ impl Keystore for PqKeystore {
 impl PqKeystore {
     fn has_aura_id(&self, key_type: KeyTypeId, aura_id: &aura::AuthorityId) -> bool {
         if let Some(sr) = aura_id.as_sr25519() {
-            return self.inner.has_keys(&[(sr.0.to_vec(), key_type)]);
+            return self.inner.sr25519_public_keys(key_type).contains(&sr);
         }
         if let Some(ed) = aura_id.as_ed25519() {
-            return self.inner.has_keys(&[(ed.0.to_vec(), key_type)]);
+            return self.inner.ed25519_public_keys(key_type).contains(&ed);
         }
         if let Some(ec) = aura_id.as_ecdsa() {
-            return self.inner.has_keys(&[(ec.0.to_vec(), key_type)]);
+            return self.inner.ecdsa_public_keys(key_type).contains(&ec);
         }
         if let Some(pq) = aura_id.as_mldsa65() {
             return self.has_pq_key(key_type, ConsensusKeyProfile::FixedMlDsa65, pq.as_slice());
@@ -1211,9 +1211,13 @@ impl PqKeystore {
 
     fn has_grandpa_id(&self, key_type: KeyTypeId, gran_id: &grandpa::AuthorityId) -> bool {
         match gran_id {
-            grandpa::AuthorityId::Ed25519(pk) => self.inner.has_keys(&[(pk.0.to_vec(), key_type)]),
-            grandpa::AuthorityId::Sr25519(pk) => self.inner.has_keys(&[(pk.0.to_vec(), key_type)]),
-            grandpa::AuthorityId::Ecdsa(pk) => self.inner.has_keys(&[(pk.0.to_vec(), key_type)]),
+            grandpa::AuthorityId::Ed25519(pk) => {
+                self.inner.ed25519_public_keys(key_type).contains(pk)
+            }
+            grandpa::AuthorityId::Sr25519(pk) => {
+                self.inner.sr25519_public_keys(key_type).contains(pk)
+            }
+            grandpa::AuthorityId::Ecdsa(pk) => self.inner.ecdsa_public_keys(key_type).contains(pk),
             grandpa::AuthorityId::MlDsa65(pk) => {
                 self.has_pq_key(key_type, ConsensusKeyProfile::FixedMlDsa65, pk.as_slice())
             }
@@ -2062,5 +2066,10 @@ mod tests {
         assert!(called.load(std::sync::atomic::Ordering::SeqCst));
         let encoded_aura = aura::AuthorityId::from_sr25519(alice_sr).encode();
         assert!(ks.has_keys(&[(encoded_aura, AURA)]));
+        // Curve-awareness: an Sr25519 key stored under AURA must NOT match tagged Ed25519(same_bytes).
+        let wrong_curve =
+            aura::AuthorityId::from_ed25519(sp_core::ed25519::Public::from_raw(alice_sr.0))
+                .encode();
+        assert!(!ks.has_keys(&[(wrong_curve, AURA)]));
     }
 }

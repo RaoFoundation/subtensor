@@ -934,21 +934,28 @@ fn authorized_extension(extension: TxExtension) -> TxExtension<true> {
 /// when present directly or as the first step of `Utility::batch_all`, so first-spend off-curve
 /// auto-registration cannot lock more than the sender approved if `HashedAccountRegistrationDeposit`
 /// increases between signing and inclusion.
-fn extract_registration_deposit_ceiling(call: &RuntimeCall) -> Option<crate::TaoBalance> {
+fn extract_registration_deposit_ceiling_inner(
+    call: &RuntimeCall,
+    depth: usize,
+) -> Option<crate::TaoBalance> {
+    if depth >= MAX_SUDO_WRAPPER_DEPTH {
+        return None;
+    }
     match call {
         RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::check_registration_deposit {
             max_deposit,
         }) => Some(*max_deposit),
         RuntimeCall::Utility(crate::pallet_utility::Call::batch_all { calls }) => {
-            match calls.first() {
-                Some(RuntimeCall::HashedAccounts(
-                    pallet_hashed_accounts::Call::check_registration_deposit { max_deposit },
-                )) => Some(*max_deposit),
-                _ => None,
-            }
+            calls.first().and_then(|first| {
+                extract_registration_deposit_ceiling_inner(first, depth.saturating_add(1))
+            })
         }
         _ => None,
     }
+}
+
+fn extract_registration_deposit_ceiling(call: &RuntimeCall) -> Option<crate::TaoBalance> {
+    extract_registration_deposit_ceiling_inner(call, 0)
 }
 
 fn ensure_auto_register_deposit_within_ceiling(
@@ -957,6 +964,35 @@ fn ensure_auto_register_deposit_within_ceiling(
     if let Some(max_deposit) = extract_registration_deposit_ceiling(call) {
         let current = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get();
         ensure!(current <= max_deposit, InvalidTransaction::Payment);
+    }
+    Ok(())
+}
+
+/// Enforce MEV Shield carrier era and ciphertext validity when a `MevShield::submit_encrypted`
+/// carrier is wrapped in `[HashedAccounts::check_registration_deposit, submit_encrypted]`.
+fn ensure_deposit_guarded_shield_valid(
+    era: sp_runtime::generic::Era,
+    call: &RuntimeCall,
+) -> Result<(), TransactionValidityError> {
+    let unwrapped = crate::hashed_extrinsic::unwrap_deposit_guarded_call(call);
+    if core::ptr::eq(unwrapped, call) {
+        return Ok(());
+    }
+    if let RuntimeCall::MevShield(shield_call) = unwrapped
+        && let Some(ciphertext) = crate::MevShield::carrier_ciphertext(shield_call)
+    {
+        let era_too_long = match era {
+            sp_runtime::generic::Era::Immortal => true,
+            sp_runtime::generic::Era::Mortal(period, _) => period > 8,
+        };
+        if era_too_long {
+            return Err(InvalidTransaction::Stale.into());
+        }
+        if stp_shield::ShieldedTransaction::parse(ciphertext).is_none() {
+            return Err(
+                subtensor_runtime_common::CustomTransactionError::FailedShieldedTxParsing.into(),
+            );
+        }
     }
     Ok(())
 }
@@ -1006,6 +1042,7 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         implication: &impl Implication,
         source: TransactionSource,
     ) -> ValidateResult<Self::Val, RuntimeCall> {
+        ensure_deposit_guarded_shield_valid(self.0.0.4.0, call)?;
         if let Some(address) = &self.1 {
             let account = address.account();
             ensure!(

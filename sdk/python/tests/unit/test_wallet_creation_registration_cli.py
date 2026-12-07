@@ -712,3 +712,52 @@ def test_cli_wallet_creation_dry_run_overwrite_preserves_existing_keys(creation,
     reloaded = Wallet(name="created", path=str(creation.path))
     assert reloaded.coldkeypub.ss58_address == orig_cold
     assert reloaded.hotkey.ss58_address == orig_hot
+
+
+@pytest.mark.parametrize(
+    "subcommand,extra",
+    [
+        ("regen-coldkey", ("--seed", "0x" + "11" * 32, "--no-password")),
+        ("regen-hotkey", ("--seed", "0x" + "22" * 32)),
+        (
+            "regen-coldkeypub",
+            (
+                "--address",
+                "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+                "--public-key",
+                "0x" + "33" * 32,
+            ),
+        ),
+    ],
+)
+def test_cli_wallet_regeneration_dry_run_overwrite_preserves_existing_keys(
+    creation, subcommand, extra
+):
+    """--dry-run --overwrite exits without modifying existing coldkey/hotkey on regen commands."""
+    existing = Wallet(name="created", path=str(creation.path))
+    existing.create_new_coldkey(use_password=False, overwrite=True, suppress=True)
+    existing.create_new_hotkey(use_password=False, overwrite=True, suppress=True)
+    orig_cold = existing.coldkeypub.ss58_address
+    orig_hot = existing.hotkey.ss58_address
+
+    res = runner.invoke(
+        app,
+        [
+            "--dry-run",
+            "--network",
+            "local",
+            "--wallet",
+            "created",
+            "--wallet-hotkey",
+            "default",
+            "wallet",
+            subcommand,
+            "--overwrite",
+            *extra,
+        ],
+    )
+    assert res.exit_code != 0, res.output
+    assert "--dry-run is not supported" in res.output
+    reloaded = Wallet(name="created", path=str(creation.path))
+    assert reloaded.coldkeypub.ss58_address == orig_cold
+    assert reloaded.hotkey.ss58_address == orig_hot

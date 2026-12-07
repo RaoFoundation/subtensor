@@ -930,6 +930,12 @@ def regen_coldkey(
     Restore with the original --crypto-type and --type; either choice changes the address.
     """
     app_ctx: AppContext = ctx_of(ctx)
+    if app_ctx.dry_run:
+        app_ctx.output.error(
+            "--dry-run is not supported for wallet key regeneration",
+            help="no keys were created or replaced and no transaction was submitted",
+        )
+        raise typer.Exit(1)
     warn_argv_secrets(
         app_ctx.output,
         {
@@ -1009,6 +1015,12 @@ def regen_hotkey(
     created with, or the regenerated key will have a different address.
     """
     app_ctx: AppContext = ctx_of(ctx)
+    if app_ctx.dry_run:
+        app_ctx.output.error(
+            "--dry-run is not supported for wallet key regeneration",
+            help="no keys were created or replaced and no transaction was submitted",
+        )
+        raise typer.Exit(1)
     warn_argv_secrets(
         app_ctx.output,
         {"--mnemonic": mnemonic, "--seed": seed, "--private-key": private_key},
@@ -1069,6 +1081,12 @@ def regen_coldkey_pub(
     Legacy ss58 addresses also require --public-key.
     """
     app_ctx: AppContext = ctx_of(ctx)
+    if app_ctx.dry_run:
+        app_ctx.output.error(
+            "--dry-run is not supported for wallet key regeneration",
+            help="no keys were created or replaced and no transaction was submitted",
+        )
+        raise typer.Exit(1)
     confirm_wallet(app_ctx, help_text="Wallet to regenerate the coldkeypub in.", must_exist=False)
     crypto = _resolve_crypto_type(app_ctx, crypto_type, account_type)
     try:

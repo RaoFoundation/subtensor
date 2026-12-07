@@ -707,6 +707,41 @@ async def test_external_audit_medium11_sdk_sudo_classifier_depth_and_protected_d
         )
         assert mode == expected, f"expected {expected} for pq_outer={pq_outer}, got {mode}"
 
+    # 3. `Utility.as_derivative` allows `StatelessPqAuthorities` parent (matching runtime
+    #    `HashedDerivedPolicy::requires_protection`), while blocking `MlDsaAccounts` parent.
+    stateless_child = sub._derivative_ss58(pq_signer.ss58_address, 1, safe=False)
+    storage[("Sudo", "Key", ())] = stateless_child
+    storage[("HashedAccounts", "StatelessPqAuthorities", (pq_signer.ss58_address,))] = True
+    as_deriv_call = {
+        "call_module": "Utility",
+        "call_function": "as_derivative",
+        "call_args": [
+            {"name": "index", "value": 1},
+            {"name": "call", "value": sudo_leaf},
+        ],
+    }
+    assert (
+        await sub._sudo_override_mode_at(
+            pq_signer.ss58_address,
+            block_hash,
+            call=as_deriv_call,
+            codec=_Codec(),
+            pq_outer_signer=True,
+        )
+        == "full"
+    )
+    storage[("HashedAccounts", "MlDsaAccounts", (pq_signer.ss58_address,))] = {"generation": 0}
+    assert (
+        await sub._sudo_override_mode_at(
+            pq_signer.ss58_address,
+            block_hash,
+            call=as_deriv_call,
+            codec=_Codec(),
+            pq_outer_signer=True,
+        )
+        == "none"
+    )
+
 
 @pytest.mark.asyncio
 async def test_external_audit_medium12_shielded_snapshot_ignores_per_call_auto_register_quote():
@@ -746,4 +781,132 @@ async def test_external_audit_medium12_shielded_snapshot_ignores_per_call_auto_r
             nonce=base.nonce,
             auto_register_deposit_rao=0,
         )
+    )
+
+
+@pytest.mark.asyncio
+async def test_post_audit_high3_pow_register_unwrapped_and_shielded_outer_deposit_guarded(
+    monkeypatch,
+):
+    """High #3: pow_register stays unwrapped (Pays::No); shielded carrier gets deposit guard."""
+    import bittensor.executor as executor_mod
+    from bittensor._generated.calls import Call
+    from bittensor._transport.interface import HashedSigningSnapshot
+    from bittensor.executor import (
+        Executor,
+        ExtrinsicResult,
+        _with_sender_auto_register_deposit_guard,
+    )
+
+    chain = FakeSubstrate()
+    deposit_rao = 500_000_000
+    chain.seed("HashedAccounts", "HashedAccountRegistrationDeposit", [], deposit_rao)
+
+    # 1. pow_register must NOT be wrapped in Utility.batch_all (preserves Pays::No).
+    pow_call = await chain.compose(
+        Call("SubtensorModule", "pow_register", {"netuid": 1, "block_number": 1, "nonce": 0})
+    )
+    guarded_pow = await _with_sender_auto_register_deposit_guard(
+        chain, pow_call, deposit_rao, configurable=True
+    )
+    assert (guarded_pow.module, guarded_pow.function) == ("SubtensorModule", "pow_register")
+
+    # 2. _submit_encrypted_call wraps outer MevShield.submit_encrypted with
+    #    check_registration_deposit when an unregistered off-curve sender has
+    #    auto_register_deposit_rao > 0.
+    signer = Keypair.create_from_seed(off_curve_seed(91, CRYPTO_MLDSA65), CRYPTO_MLDSA65)
+    monkeypatch.setattr(
+        executor_mod._core,
+        "encrypt_mlkem768",
+        lambda _pk, _pt, include_key_hash=True: b"\x00" * 64,
+    )
+    chain.mev_next_key = AsyncMock(return_value=b"\x00" * 1184)
+    snap = HashedSigningSnapshot(
+        block_hash="0x" + "cc" * 32,
+        address=signer.ss58_address,
+        crypto_type=CRYPTO_MLDSA65,
+        descriptor=bytes(signer.hashed_descriptor),
+        generation=0,
+        commitment=bytes(signer.hashed_descriptor)[2:],
+        nonce=0,
+        auto_register_deposit_rao=deposit_rao,
+    )
+    chain.prepare_hashed_snapshot = AsyncMock(return_value=snap)
+    chain.sign_extrinsic = AsyncMock(return_value=(b"\x01\x02\x03\x04", "0x" + "dd" * 32))
+    submitted_calls: list[object] = []
+
+    async def _fake_submit(call, keypair, **kwargs):
+        submitted_calls.append(call)
+        return ExtrinsicResult(
+            success=True,
+            block_hash="0x" + "ff" * 32,
+        )
+
+    chain.submit = AsyncMock(side_effect=_fake_submit)
+    inner_call = await chain.compose(Call("System", "remark", {"remark": b"hi"}))
+    await Executor(chain)._submit_encrypted_call(
+        inner_call,
+        signer,
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert len(submitted_calls) == 1
+    outer = submitted_calls[0]
+    assert (outer.module, outer.function) == ("Utility", "batch_all")
+    outer_calls = outer.params["calls"]
+    assert len(outer_calls) == 2
+    assert (outer_calls[0].module, outer_calls[0].function) == (
+        "HashedAccounts",
+        "check_registration_deposit",
+    )
+    assert outer_calls[0].params["max_deposit"] == deposit_rao
+    assert (outer_calls[1].module, outer_calls[1].function) == ("MevShield", "submit_encrypted")
+
+
+@pytest.mark.asyncio
+async def test_post_audit_medium4_stateless_pq_derivative_and_frozen_ed_reserve_check():
+    """Medium #4: StatelessPqAuthorities does not force protected derivative on as_derivative,
+    and can_reserve_registration_deposit enforces free >= deposit + max(frozen, ED)."""
+    from bittensor._transport.interface import SubstrateConnection
+    from bittensor.sp_core import CRYPTO_MLDSA65_FIXED
+
+    sub = SubstrateConnection.__new__(SubstrateConnection)
+    block_hash = "0x" + "22" * 32
+    stateless_parent = Keypair.create_from_seed(
+        on_curve_seed(92, CRYPTO_MLDSA65_FIXED), CRYPTO_MLDSA65_FIXED, off_curve=False
+    )
+
+    storage: dict[tuple[str, str, tuple], object] = {
+        ("AdminUtils", "HashedAccountsEnabled", ()): True,
+        ("HashedAccounts", "HashedAccountRegistrationDeposit", ()): 100,
+        ("HashedAccounts", "StatelessPqAuthorities", (stateless_parent.ss58_address,)): {"algo": 1},
+        ("System", "Account", (stateless_parent.ss58_address,)): {
+            "data": {"free": 600, "frozen": 200}
+        },
+    }
+
+    async def _fake_query(module, storage_function, params=None, block_hash=None):
+        return storage.get((module, storage_function, tuple(params or ())))
+
+    sub.query = AsyncMock(side_effect=_fake_query)
+
+    class _Codec:
+        def constant(self, module, name):
+            if (module, name) == ("Balances", "ExistentialDeposit"):
+                return 500
+            return None
+
+    codec = _Codec()
+    assert not await sub._requires_pq_derived_protection(stateless_parent.ss58_address, block_hash)
+    assert await sub._is_known_pq_parent(stateless_parent.ss58_address, block_hash)
+
+    # free=600, frozen=200, ED=500 -> max(frozen, ED) = 500 -> deposit 100 fits, deposit 101 fails!
+    assert await sub._can_reserve_registration_deposit(
+        stateless_parent.ss58_address, block_hash, codec
+    )
+    storage[("HashedAccounts", "HashedAccountRegistrationDeposit", ())] = 101
+    assert not await sub._can_reserve_registration_deposit(
+        stateless_parent.ss58_address, block_hash, codec
     )

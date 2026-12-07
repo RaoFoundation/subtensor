@@ -593,6 +593,23 @@ impl Applyable for CheckedExtrinsic {
     }
 }
 
+/// Unwrap a single-level `Utility::batch_all([HashedAccounts::check_registration_deposit, inner])`
+/// wrapper used to cap first-spend off-curve auto-registration deposits without breaking top-level
+/// call rules (`MevShield::submit_encrypted`, `ColdkeyPaysFeeCalls`, `Proxy::proxy` `RealPaysFee`).
+pub(crate) fn unwrap_deposit_guarded_call(call: &RuntimeCall) -> &RuntimeCall {
+    if let RuntimeCall::Utility(crate::pallet_utility::Call::batch_all { calls }) = call
+        && let [
+            RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::check_registration_deposit {
+                ..
+            }),
+            inner,
+        ] = calls.as_slice()
+    {
+        return inner;
+    }
+    call
+}
+
 /// Syntactic proposer recognition, not authorization. The API's extrinsic
 /// decoder already enforces memory and call-depth bounds. Inspect only the
 /// signed outer call, without repeating expensive signature verification.
@@ -605,8 +622,8 @@ pub(crate) fn shielded_transaction(
     if !matches!(xt.0.preamble, Preamble::Signed(..)) {
         return None;
     }
-    let RuntimeCall::MevShield(call) = xt.0.function else {
+    let RuntimeCall::MevShield(call) = unwrap_deposit_guarded_call(&xt.0.function) else {
         return None;
     };
-    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext(&call)?)
+    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext(call)?)
 }

@@ -312,7 +312,11 @@ async def _with_sender_auto_register_deposit_guard(
     deposit hike after signing aborts before off-curve auto-registration reserves funds."""
     if sender_deposit <= 0 or not configurable:
         return call
-    from .fee_filters import _arg_value, _call_dict
+    from .fee_filters import _arg_value, _call_dict, iter_call_leaves
+
+    # Preserve `Pays::No` fee exemption on PoW registration calls (`batch_all` drops it).
+    if any(pair == ("SubtensorModule", "pow_register") for pair in iter_call_leaves(call)):
+        return call
 
     leaves = await atomic_calls(substrate, call)
     if leaves:
@@ -324,8 +328,6 @@ async def _with_sender_auto_register_deposit_guard(
             "check_registration_deposit",
         ):
             existing_max = int(_arg_value(first, "max_deposit") or 0)
-            if existing_max <= sender_deposit:
-                return call
             guard = await substrate.compose(
                 generated_calls.Call(
                     "HashedAccounts",
@@ -1725,6 +1727,41 @@ class Executor:
                     {"ciphertext": ciphertext},
                 )
             )
+            if snapshot is not None and getattr(snapshot, "auto_register_deposit_rao", 0) > 0:
+                raw_substrate = getattr(self.substrate, "_substrate", self.substrate)
+                is_sudo_key_at = getattr(raw_substrate, "_is_sudo_key_at", None)
+                outer_is_sudo = False
+                if callable(is_sudo_key_at):
+                    try:
+                        outer_is_sudo = await is_sudo_key_at(
+                            keypair.ss58_address,
+                            snapshot.block_hash,
+                            call=outer,
+                            pq_outer_signer=keypair.crypto_type in PQ_CRYPTO_TYPES,
+                        )
+                    except TypeError:
+                        outer_is_sudo = await is_sudo_key_at(
+                            keypair.ss58_address, snapshot.block_hash, call=outer
+                        )
+                legacy_constant = (
+                    "MlDsaRegistrationDeposit"
+                    if keypair.crypto_type in PQ_CRYPTO_TYPES
+                    else "RegistrationDeposit"
+                )
+                deposit_quote = await quote_hashed_registration_deposit(
+                    self.substrate, legacy_constant, block_hash=snapshot.block_hash
+                )
+                if not outer_is_sudo and deposit_quote.configurable:
+                    guard = await self.substrate.compose(
+                        generated_calls.Call(
+                            "HashedAccounts",
+                            "check_registration_deposit",
+                            {"max_deposit": snapshot.auto_register_deposit_rao},
+                        )
+                    )
+                    outer = await self.substrate.compose(
+                        generated_calls.Utility.batch_all(calls=[guard, outer])
+                    )
         except BaseException:
             if is_stateless_pq(keypair):
                 self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
