@@ -1132,6 +1132,12 @@ def regen_hotkey_pub(
     Legacy ss58 addresses also require --public-key.
     """
     app_ctx: AppContext = ctx_of(ctx)
+    if app_ctx.dry_run:
+        app_ctx.output.error(
+            "--dry-run is not supported for wallet key regeneration",
+            help="no keys were created or replaced and no transaction was submitted",
+        )
+        raise typer.Exit(1)
     confirm_wallet(
         app_ctx,
         help_text="Wallet to regenerate the hotkeypub in.",

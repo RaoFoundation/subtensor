@@ -1173,16 +1173,51 @@ impl Keystore for PqKeystore {
     }
 }
 
+const CURVE_CHECK_PROBE: &[u8] = b"subtensor-keystore-curve-check-v1";
+
 impl PqKeystore {
+    /// Verify actual curve ownership on both `MemoryKeystore` and production `LocalKeystore`:
+    /// `LocalKeystore::public_keys<T>` does not re-derive from the stored SURI, so we confirm
+    /// with a probe signature and verify it against the expected public key.
+    fn has_sr25519_key(&self, key_type: KeyTypeId, pk: &sr25519::Public) -> bool {
+        if !self.inner.has_keys(&[(pk.0.to_vec(), key_type)]) {
+            return false;
+        }
+        matches!(
+            self.inner.sr25519_sign(key_type, pk, CURVE_CHECK_PROBE),
+            Ok(Some(sig)) if <sr25519::Pair as sp_core::Pair>::verify(&sig, CURVE_CHECK_PROBE, pk)
+        )
+    }
+
+    fn has_ed25519_key(&self, key_type: KeyTypeId, pk: &ed25519::Public) -> bool {
+        if !self.inner.has_keys(&[(pk.0.to_vec(), key_type)]) {
+            return false;
+        }
+        matches!(
+            self.inner.ed25519_sign(key_type, pk, CURVE_CHECK_PROBE),
+            Ok(Some(sig)) if <ed25519::Pair as sp_core::Pair>::verify(&sig, CURVE_CHECK_PROBE, pk)
+        )
+    }
+
+    fn has_ecdsa_key(&self, key_type: KeyTypeId, pk: &ecdsa::Public) -> bool {
+        if !self.inner.has_keys(&[(pk.0.to_vec(), key_type)]) {
+            return false;
+        }
+        matches!(
+            self.inner.ecdsa_sign(key_type, pk, CURVE_CHECK_PROBE),
+            Ok(Some(sig)) if <ecdsa::Pair as sp_core::Pair>::verify(&sig, CURVE_CHECK_PROBE, pk)
+        )
+    }
+
     fn has_aura_id(&self, key_type: KeyTypeId, aura_id: &aura::AuthorityId) -> bool {
         if let Some(sr) = aura_id.as_sr25519() {
-            return self.inner.sr25519_public_keys(key_type).contains(&sr);
+            return self.has_sr25519_key(key_type, &sr);
         }
         if let Some(ed) = aura_id.as_ed25519() {
-            return self.inner.ed25519_public_keys(key_type).contains(&ed);
+            return self.has_ed25519_key(key_type, &ed);
         }
         if let Some(ec) = aura_id.as_ecdsa() {
-            return self.inner.ecdsa_public_keys(key_type).contains(&ec);
+            return self.has_ecdsa_key(key_type, &ec);
         }
         if let Some(pq) = aura_id.as_mldsa65() {
             return self.has_pq_key(key_type, ConsensusKeyProfile::FixedMlDsa65, pq.as_slice());
@@ -1211,13 +1246,9 @@ impl PqKeystore {
 
     fn has_grandpa_id(&self, key_type: KeyTypeId, gran_id: &grandpa::AuthorityId) -> bool {
         match gran_id {
-            grandpa::AuthorityId::Ed25519(pk) => {
-                self.inner.ed25519_public_keys(key_type).contains(pk)
-            }
-            grandpa::AuthorityId::Sr25519(pk) => {
-                self.inner.sr25519_public_keys(key_type).contains(pk)
-            }
-            grandpa::AuthorityId::Ecdsa(pk) => self.inner.ecdsa_public_keys(key_type).contains(pk),
+            grandpa::AuthorityId::Ed25519(pk) => self.has_ed25519_key(key_type, pk),
+            grandpa::AuthorityId::Sr25519(pk) => self.has_sr25519_key(key_type, pk),
+            grandpa::AuthorityId::Ecdsa(pk) => self.has_ecdsa_key(key_type, pk),
             grandpa::AuthorityId::MlDsa65(pk) => {
                 self.has_pq_key(key_type, ConsensusKeyProfile::FixedMlDsa65, pk.as_slice())
             }
@@ -2071,5 +2102,50 @@ mod tests {
             aura::AuthorityId::from_ed25519(sp_core::ed25519::Public::from_raw(alice_sr.0))
                 .encode();
         assert!(!ks.has_keys(&[(wrong_curve, AURA)]));
+    }
+
+    #[test]
+    fn local_keystore_has_keys_rejects_wrong_curve_sr25519_ed25519_collisions() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pq-keystore-local-curve-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = Arc::new(sc_keystore::LocalKeystore::open(&dir, None).expect("open local ks"));
+        let ks = PqKeystore::new(local, Some(dir.as_path())).expect("wrap local ks");
+
+        let alice_sr = sp_core::sr25519::Pair::from_string("//Alice", None)
+            .unwrap()
+            .public();
+        let alice_ed = sp_core::ed25519::Pair::from_string("//Alice", None)
+            .unwrap()
+            .public();
+        ks.insert(AURA, "//Alice", alice_sr.as_ref())
+            .expect("insert Sr25519 AURA");
+        ks.insert(GRANDPA, "//Alice", alice_ed.as_ref())
+            .expect("insert Ed25519 GRANDPA");
+
+        // Correct curves match on production LocalKeystore.
+        assert!(ks.has_keys(&[(aura::AuthorityId::from_sr25519(alice_sr).encode(), AURA)]));
+        assert!(ks.has_keys(&[(
+            grandpa::AuthorityId::from_ed25519(alice_ed).encode(),
+            GRANDPA
+        )]));
+
+        // Wrong curves MUST be rejected even though LocalKeystore::public_keys<T> returns raw bytes.
+        let sr_as_ed_aura =
+            aura::AuthorityId::from_ed25519(sp_core::ed25519::Public::from_raw(alice_sr.0))
+                .encode();
+        let ed_as_sr_gran =
+            grandpa::AuthorityId::from_sr25519(sp_core::sr25519::Public::from_raw(alice_ed.0))
+                .encode();
+        assert!(!ks.has_keys(&[(sr_as_ed_aura, AURA)]));
+        assert!(!ks.has_keys(&[(ed_as_sr_gran, GRANDPA)]));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

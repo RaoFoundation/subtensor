@@ -728,6 +728,15 @@ def test_cli_wallet_creation_dry_run_overwrite_preserves_existing_keys(creation,
                 "0x" + "33" * 32,
             ),
         ),
+        (
+            "regen-hotkeypub",
+            (
+                "--address",
+                "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+                "--public-key",
+                "0x" + "44" * 32,
+            ),
+        ),
     ],
 )
 def test_cli_wallet_regeneration_dry_run_overwrite_preserves_existing_keys(

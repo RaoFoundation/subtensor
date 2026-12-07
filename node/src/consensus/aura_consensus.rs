@@ -7,7 +7,7 @@ use crate::{
 };
 use jsonrpsee::tokio;
 use node_subtensor_runtime::opaque::Block;
-use sc_client_api::{AuxStore, BlockOf, UsageProvider};
+use sc_client_api::{AuxStore, BlockOf};
 use sc_consensus::{BlockImport, BoxBlockImport};
 use sc_consensus_grandpa::BlockNumberOps;
 use sc_consensus_slots::{BackoffAuthoringBlocksStrategy, InherentDataProviderExt};
@@ -20,8 +20,6 @@ use sp_api::{CallApiAt, ProvideRuntimeApi};
 use sp_blockchain::{HeaderBackend, HeaderMetadata};
 use sp_consensus::{Environment, Proposer, SelectChain, SyncOracle};
 use sp_consensus_aura::AuraApi;
-use sp_consensus_babe::AuthorityId as BabeAuthorityId;
-use sp_consensus_babe::BabeConfiguration;
 use sp_consensus_slots::SlotDuration;
 use sp_inherents::CreateInherentDataProviders;
 use sp_keystore::KeystorePtr;
@@ -157,11 +155,9 @@ impl ConsensusMechanism for AuraConsensus {
                   telemetry: Option<TelemetryHandle>,
                   grandpa_block_import: GrandpaBlockImport,
                   transaction_pool: Arc<TransactionPoolHandle<Block, FullClient>>| {
-                let expected_babe_config = get_expected_babe_configuration(client.clone())?;
                 let conditional_block_import = HybridBlockImport::new(
                     client.clone(),
                     grandpa_block_import.clone(),
-                    expected_babe_config.clone(),
                     skip_history_backfill,
                 );
 
@@ -178,14 +174,12 @@ impl ConsensusMechanism for AuraConsensus {
 
                 // Aura needs the hybrid import queue, because it needs to
                 // 1. Validate the first Babe block it encounters before switching into Babe
-                //    consensus mode (when all active Aura authorities are classical Sr25519)
+                //    consensus mode, resolving BABE handoff eligibility lazily from the handoff
+                //    parent state so nodes booted under non-Sr25519 Aura authorities accept a
+                //    later rotation back to classical Sr25519 before BABE activation.
                 // 2. Import the entire blockchain without restarting during warp sync, because
                 //    warp sync does not allow restarting sync midway.
-                let babe = expected_babe_config.and_then(|config| {
-                    conditional_block_import
-                        .babe_link()
-                        .map(|link| (config, link.epoch_changes().clone()))
-                });
+                let babe_handoff = conditional_block_import.babe_handoff_resolver();
                 let import_queue = super::hybrid_import_queue::import_queue(
                     crate::consensus::hybrid_import_queue::HybridImportQueueParams {
                         block_import: conditional_block_import.clone(),
@@ -198,7 +192,7 @@ impl ConsensusMechanism for AuraConsensus {
                         telemetry,
                         compatibility_mode: sc_consensus_aura::CompatibilityMode::None,
                         select_chain: sc_consensus::LongestChain::new(backend.clone()),
-                        babe,
+                        babe_handoff,
                         offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(
                             transaction_pool,
                         ),
@@ -274,47 +268,4 @@ impl ConsensusMechanism for AuraConsensus {
         // Aura requires no special RPC methods.
         Ok(Default::default())
     }
-}
-
-/// Returns what the Babe configuration is expected to be at the first Babe block, or `None` when
-/// any active Aura authority is non-Sr25519 (so Aura nodes with PQ/Ed25519/ECDSA/rotating
-/// authorities start cleanly while rejecting any BABE handoff block).
-fn get_expected_babe_configuration<C>(
-    client: Arc<C>,
-) -> sp_blockchain::Result<Option<BabeConfiguration>>
-where
-    C: AuxStore + CallApiAt<Block> + UsageProvider<Block> + Send + Sync + 'static,
-{
-    let at_hash = if client.usage_info().chain.finalized_state.is_some() {
-        client.usage_info().chain.best_hash
-    } else {
-        client.usage_info().chain.genesis_hash
-    };
-
-    let compat_client = HybridAuraClient::new(client);
-    let runtime_api = compat_client.runtime_api();
-    let Some(authorities) = runtime_api
-        .authorities(at_hash)?
-        .into_iter()
-        .map(|a| a.as_sr25519().map(|sr| (BabeAuthorityId::from(sr), 1)))
-        .collect::<Option<Vec<_>>>()
-    else {
-        log::debug!(
-            "Non-Sr25519 Aura authority active; disabling BABE handoff while keeping Aura active"
-        );
-        return Ok(None);
-    };
-
-    let slot_duration = runtime_api.slot_duration(at_hash)?.as_millis();
-    let epoch_config = node_subtensor_runtime::BABE_GENESIS_EPOCH_CONFIG;
-    let config = sp_consensus_babe::BabeConfiguration {
-        slot_duration,
-        epoch_length: node_subtensor_runtime::EPOCH_DURATION_IN_SLOTS,
-        c: epoch_config.c,
-        authorities,
-        randomness: Default::default(),
-        allowed_slots: epoch_config.allowed_slots,
-    };
-
-    Ok(Some(config))
 }

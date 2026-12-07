@@ -802,7 +802,8 @@ async def test_post_audit_high3_pow_register_unwrapped_and_shielded_outer_deposi
     deposit_rao = 500_000_000
     chain.seed("HashedAccounts", "HashedAccountRegistrationDeposit", [], deposit_rao)
 
-    # 1. pow_register must NOT be wrapped in Utility.batch_all (preserves Pays::No).
+    # 1. pow_register must NOT be wrapped in Utility.batch_all (preserves Pays::No),
+    #    both for ComposedCall and for production opaque CallBytes.
     pow_call = await chain.compose(
         Call("SubtensorModule", "pow_register", {"netuid": 1, "block_number": 1, "nonce": 0})
     )
@@ -810,6 +811,16 @@ async def test_post_audit_high3_pow_register_unwrapped_and_shielded_outer_deposi
         chain, pow_call, deposit_rao, configurable=True
     )
     assert (guarded_pow.module, guarded_pow.function) == ("SubtensorModule", "pow_register")
+
+    opaque_pow = SimpleNamespace(data=b"\xab\xcd")
+    chain.decode_scale = AsyncMock(
+        return_value={"call_module": "SubtensorModule", "call_function": "pow_register"}
+    )
+    guarded_opaque_pow = await _with_sender_auto_register_deposit_guard(
+        chain, opaque_pow, deposit_rao, configurable=True
+    )
+    assert guarded_opaque_pow is opaque_pow
+    chain.decode_scale.assert_awaited_once_with("Call", b"\xab\xcd")
 
     # 2. _submit_encrypted_call wraps outer MevShield.submit_encrypted with
     #    check_registration_deposit when an unregistered off-curve sender has
@@ -863,6 +874,40 @@ async def test_post_audit_high3_pow_register_unwrapped_and_shielded_outer_deposi
     )
     assert outer_calls[0].params["max_deposit"] == deposit_rao
     assert (outer_calls[1].module, outer_calls[1].function) == ("MevShield", "submit_encrypted")
+
+    # 3. Delegated Sudo (inner call had auto_register_deposit_rao == 0, but outer
+    #    MevShield.submit_encrypted is NOT Sudo-exempt and still auto-registers the sender).
+    chain.seed_constant("HashedAccounts", "OffCurveAutoRegister", True)
+    delegated_snap = HashedSigningSnapshot(
+        block_hash="0x" + "cc" * 32,
+        address=signer.ss58_address,
+        crypto_type=CRYPTO_MLDSA65,
+        descriptor=bytes(signer.hashed_descriptor),
+        generation=0,
+        commitment=bytes(signer.hashed_descriptor)[2:],
+        nonce=0,
+        auto_register_deposit_rao=0,
+    )
+    chain.prepare_hashed_snapshot = AsyncMock(return_value=delegated_snap)
+    submitted_calls.clear()
+    await Executor(chain)._submit_encrypted_call(
+        inner_call,
+        signer,
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert len(submitted_calls) == 1
+    delegated_outer = submitted_calls[0]
+    assert (delegated_outer.module, delegated_outer.function) == ("Utility", "batch_all")
+    d_calls = delegated_outer.params["calls"]
+    assert (d_calls[0].module, d_calls[0].function) == (
+        "HashedAccounts",
+        "check_registration_deposit",
+    )
+    assert d_calls[0].params["max_deposit"] == deposit_rao
+    assert (d_calls[1].module, d_calls[1].function) == ("MevShield", "submit_encrypted")
 
 
 @pytest.mark.asyncio
