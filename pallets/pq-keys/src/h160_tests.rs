@@ -3,7 +3,7 @@
 use super::mock::*;
 use crate::*;
 use bip32::secp256k1::elliptic_curve::sec1::ToEncodedPoint;
-use frame_support::{assert_noop, assert_ok, pallet_prelude::ValidateUnsigned};
+use frame_support::{BoundedVec, assert_noop, assert_ok, pallet_prelude::ValidateUnsigned};
 use pallet_evm::AddressMapping;
 use sp_core::{H160, Pair, U256, ecdsa};
 use sp_runtime::transaction_validity::{InvalidTransaction, TransactionSource};
@@ -379,5 +379,210 @@ fn h160_binding_rejects_contracts_clears_eip7702_delegation_and_enforces_eip191_
             commitment,
             eip191_sig,
         ));
+    });
+}
+
+// A pre-existing one-sided H160 or mapped-account PQ binding must be recoverable
+// by completing the missing mirror when the submitted key/commitment matches,
+// while rejecting conflicting keys and replayed complete bindings (#37).
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn one_sided_h160_bindings_can_be_completed_and_recover_evm_call_access() {
+    // 1. Pre-existing H160-only direct key -> complete native mirror via EC bind.
+    new_test_ext().execute_with(|| {
+        let pair = pair();
+        let h160 = address(&pair);
+        let mapped = <Test as Config>::EvmAddressMapping::into_account_id(h160);
+        let public = ml_dsa_65_public_from_seed(&[3; 32]);
+        let other_public = ml_dsa_65_public_from_seed(&[4; 32]);
+        let genesis: [u8; 32] = System::block_hash(0).into();
+        let (eth, pq) = signatures(&pair, &public, &[3; 32], genesis);
+        let (other_eth, other_pq) = signatures(&pair, &other_public, &[4; 32], genesis);
+
+        let target = H160::from_low_u64_be(9);
+        let target_mapped = <Test as Config>::EvmAddressMapping::into_account_id(target);
+        assert_ok!(Balances::force_set_balance(
+            RuntimeOrigin::root(),
+            mapped.clone(),
+            1_000_000_000_000
+        ));
+        PqKeyOfH160::<Test>::insert(
+            h160,
+            BoundPqKey {
+                scheme: PqScheme::MlDsa65,
+                public: public.to_vec().try_into().unwrap(),
+            },
+        );
+        assert!(!PqKeys::ethereum_tx_allowed(&h160));
+        // EVM calls fail before completion.
+        assert_noop!(
+            PqKeys::evm_call(
+                RuntimeOrigin::signed(mapped.clone()),
+                h160,
+                target,
+                vec![],
+                U256::from(1_000_000_000_u64),
+                21_000,
+                1_000_000_000_u64.into(),
+                None,
+                vec![],
+            ),
+            Error::<Test>::UnboundH160
+        );
+        // Conflicting public key must be rejected in validate_unsigned and dispatch.
+        let conflicting = call(&pair, other_public.to_vec(), other_eth, other_pq);
+        assert_eq!(
+            PqKeys::validate_unsigned(TransactionSource::External, &conflicting),
+            Err(InvalidTransaction::Stale.into())
+        );
+        assert_noop!(
+            PqKeys::bind_h160_with_ec_signature(
+                RuntimeOrigin::none(),
+                h160,
+                PqScheme::MlDsa65,
+                other_public.to_vec().try_into().unwrap(),
+                other_eth,
+                other_pq.to_vec().try_into().unwrap(),
+            ),
+            Error::<Test>::AlreadyBound
+        );
+        // Matching public key completes the missing native mirror.
+        let matching = call(&pair, public.to_vec(), eth, pq);
+        assert_ok!(PqKeys::validate_unsigned(
+            TransactionSource::External,
+            &matching
+        ));
+        assert_ok!(PqKeys::bind_h160_with_ec_signature(
+            RuntimeOrigin::none(),
+            h160,
+            PqScheme::MlDsa65,
+            public.to_vec().try_into().unwrap(),
+            eth,
+            pq.to_vec().try_into().unwrap(),
+        ));
+        assert_eq!(
+            PqKeyOf::<Test>::get(&mapped).unwrap().public.as_slice(),
+            public
+        );
+        // EVM call now passes origin check and transfers actual funds out of the recovered H160.
+        let target_balance_before = Balances::free_balance(&target_mapped);
+        assert_ok!(PqKeys::evm_call(
+            RuntimeOrigin::signed(mapped),
+            h160,
+            target,
+            vec![],
+            U256::from(1_000_000_000_u64),
+            21_000,
+            1_000_000_000_u64.into(),
+            None,
+            vec![],
+        ));
+        assert!(Balances::free_balance(&target_mapped) > target_balance_before);
+        // Replaying once both sides exist is rejected.
+        assert_eq!(
+            PqKeys::validate_unsigned(TransactionSource::External, &matching),
+            Err(InvalidTransaction::Stale.into())
+        );
+        assert_noop!(
+            PqKeys::bind_h160_with_ec_signature(
+                RuntimeOrigin::none(),
+                h160,
+                PqScheme::MlDsa65,
+                public.to_vec().try_into().unwrap(),
+                eth,
+                pq.to_vec().try_into().unwrap(),
+            ),
+            Error::<Test>::AlreadyBound
+        );
+    });
+
+    // 2. Pre-existing native-only commitment during EcFrozen -> complete H160 side via proof.
+    new_test_ext().execute_with(|| {
+        let pair = pair();
+        let h160 = address(&pair);
+        let mapped = <Test as Config>::EvmAddressMapping::into_account_id(h160);
+        let public = ml_dsa_65_public_from_seed(&[5; 32]);
+        let commitment = key_commitment(KeyAlg::MlDsa65, &public);
+        let other_commitment =
+            key_commitment(KeyAlg::MlDsa65, &ml_dsa_65_public_from_seed(&[6; 32]));
+
+        let target = H160::from_low_u64_be(9);
+        let target_mapped = <Test as Config>::EvmAddressMapping::into_account_id(target);
+        assert_ok!(Balances::force_set_balance(
+            RuntimeOrigin::root(),
+            mapped.clone(),
+            1_000_000_000_000
+        ));
+        EcFrozen::<Test>::put(true);
+        frame_system::Pallet::<Test>::inc_sufficients(&mapped);
+        let sufficients_before = frame_system::Pallet::<Test>::sufficients(&mapped);
+        PqCommitmentOf::<Test>::insert(&mapped, commitment);
+        assert!(!PqKeys::ethereum_tx_allowed(&h160));
+
+        let proof: BoundedVec<u8, MaxProofLen> =
+            b"valid mock migration proof".to_vec().try_into().unwrap();
+
+        let bad_call = Call::migrate_h160_with_commitment {
+            address: h160,
+            commitment: other_commitment,
+            proof: proof.clone(),
+        };
+        assert_eq!(
+            PqKeys::validate_unsigned(TransactionSource::External, &bad_call),
+            Err(InvalidTransaction::Stale.into())
+        );
+        assert_noop!(
+            PqKeys::migrate_h160_with_commitment(
+                RuntimeOrigin::none(),
+                h160,
+                other_commitment,
+                proof.clone(),
+            ),
+            Error::<Test>::AlreadyBound
+        );
+
+        let good_call = Call::migrate_h160_with_commitment {
+            address: h160,
+            commitment,
+            proof: proof.clone(),
+        };
+        assert_ok!(PqKeys::validate_unsigned(
+            TransactionSource::External,
+            &good_call
+        ));
+        assert_ok!(PqKeys::migrate_h160_with_commitment(
+            RuntimeOrigin::none(),
+            h160,
+            commitment,
+            proof,
+        ));
+        assert_eq!(PqCommitmentOfH160::<Test>::get(h160), Some(commitment));
+        assert_eq!(
+            PqCommitmentAccountOfH160::<Test>::get(h160),
+            Some(mapped.clone())
+        );
+        assert_eq!(PqCommitmentH160OfAccount::<Test>::get(&mapped), Some(h160));
+        // Native account already had sufficients incremented; must not double-increment.
+        assert_eq!(
+            frame_system::Pallet::<Test>::sufficients(&mapped),
+            sufficients_before
+        );
+        let target_balance_before = Balances::free_balance(&target_mapped);
+        assert_ok!(PqKeys::evm_call(
+            RuntimeOrigin::signed(mapped),
+            h160,
+            target,
+            vec![],
+            U256::from(1_000_000_000_u64),
+            21_000,
+            1_000_000_000_u64.into(),
+            None,
+            vec![],
+        ));
+        assert!(Balances::free_balance(&target_mapped) > target_balance_before);
+        assert_eq!(
+            PqKeys::validate_unsigned(TransactionSource::External, &good_call),
+            Err(InvalidTransaction::Stale.into())
+        );
     });
 }

@@ -7,7 +7,7 @@ use crate::{
 };
 use jsonrpsee::tokio;
 use node_subtensor_runtime::opaque::Block;
-use sc_client_api::{AuxStore, BlockOf, CallExecutor, ExecutorProvider, UsageProvider};
+use sc_client_api::{AuxStore, BlockOf, ExecutorProvider, UsageProvider};
 use sc_consensus::{BlockImport, BoxBlockImport};
 use sc_consensus_aura::{PqAuraPair, PqConsensusApi};
 use sc_consensus_grandpa::BlockNumberOps;
@@ -20,7 +20,7 @@ use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_blockchain::{HeaderBackend, HeaderMetadata};
 use sp_consensus::{Environment, Proposer, SelectChain, SyncOracle};
-use sp_consensus_aura::AuraApi;
+use sp_consensus_aura::{AuraApi, sr25519::AuthorityId as LegacyAuraAuthorityId};
 use sp_consensus_babe::AuthorityId as BabeAuthorityId;
 use sp_consensus_babe::BabeConfiguration;
 use sp_consensus_slots::SlotDuration;
@@ -31,7 +31,6 @@ use sp_runtime::traits::NumberFor;
 use stc_shield::InherentDataProvider as ShieldInherentDataProvider;
 use std::{error::Error, sync::Arc};
 use stp_shield::ShieldKeystorePtr;
-use subtensor_pq_consensus::PqAuthorityId as AuraAuthorityId;
 
 pub struct AuraConsensus;
 
@@ -57,7 +56,7 @@ impl ConsensusMechanism for AuraConsensus {
             + Sync
             + ExecutorProvider<Block>
             + 'static,
-        C::Api: AuraApi<Block, AuraAuthorityId> + ApiExt<Block> + PqConsensusApi<Block>,
+        C::Api: AuraApi<Block, LegacyAuraAuthorityId> + ApiExt<Block> + PqConsensusApi<Block>,
         SC: SelectChain<Block> + 'static,
         I: BlockImport<Block, Error = sp_consensus::Error> + Send + Sync + 'static,
         PF: Environment<Block, Error = Error> + Send + Sync + 'static,
@@ -280,7 +279,7 @@ fn get_expected_babe_configuration<B: BlockT, C>(
 ) -> sp_blockchain::Result<BabeConfiguration>
 where
     C: AuxStore + ProvideRuntimeApi<B> + UsageProvider<B> + ExecutorProvider<B>,
-    C::Api: AuraApi<B, AuraAuthorityId> + ApiExt<B> + PqConsensusApi<B>,
+    C::Api: AuraApi<B, LegacyAuraAuthorityId> + ApiExt<B> + PqConsensusApi<B>,
 {
     let at_hash = if client.usage_info().chain.finalized_state.is_some() {
         client.usage_info().chain.best_hash
@@ -289,32 +288,13 @@ where
     };
 
     let runtime_api = client.runtime_api();
-    let authorities = if runtime_api.has_api::<dyn PqConsensusApi<B>>(at_hash)? {
-        runtime_api.authorities(at_hash)?
-    } else {
-        let raw = client.executor().call(
-            at_hash,
-            "AuraApi_authorities",
-            &[],
-            sp_api::CallContext::Offchain,
-        )?;
-        subtensor_pq_consensus::PqAuthorityId::decode_legacy_authorities(&raw)
-            .ok_or_else(|| sp_blockchain::Error::InvalidAuthoritiesSet)?
-    };
-    let authorities = authorities
+    // Both pre-501 and v501+ runtimes expose classical 32-byte authorities on
+    // `AuraApi::authorities` (and an empty list once PQ Aura activates).
+    let authorities = runtime_api
+        .authorities(at_hash)?
         .into_iter()
-        .map(|a| {
-            a.legacy_bytes().copied().map(|bytes| {
-                (
-                    BabeAuthorityId::from(sp_core::sr25519::Public::from_raw(bytes)),
-                    1,
-                )
-            })
-        })
-        .collect::<Option<_>>()
-        // The unused Babe bridge cannot represent PQ authorities. An empty configuration
-        // lets Aura operate; any actual Babe transition remains unsupported and fails closed.
-        .unwrap_or_default();
+        .map(|a| (BabeAuthorityId::from(a.into_inner()), 1))
+        .collect();
 
     let slot_duration = runtime_api.slot_duration(at_hash)?.as_millis();
     let epoch_config = node_subtensor_runtime::BABE_GENESIS_EPOCH_CONFIG;

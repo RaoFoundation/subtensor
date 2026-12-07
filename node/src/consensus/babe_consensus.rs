@@ -61,7 +61,7 @@ impl ConsensusMechanism for BabeConsensus {
             + Send
             + Sync
             + 'static,
-        C::Api: AuraApi<Block, subtensor_pq_consensus::PqAuthorityId> + BabeApi<Block>,
+        C::Api: AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId> + BabeApi<Block>,
         SC: SelectChain<Block> + 'static,
         I: BlockImport<Block, Error = sp_consensus::Error> + Send + Sync + 'static,
         PF: Environment<Block, Error = Error> + Send + Sync + 'static,

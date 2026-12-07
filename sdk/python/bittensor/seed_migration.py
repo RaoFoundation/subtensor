@@ -16,7 +16,7 @@ from . import config as cfg
 from . import pq_migration as pq
 from . import wallets
 from .evm.addresses import normalize_h160
-from .keyfiles import resolve_key_password
+from .keyfiles import Keyfile, resolve_key_password
 from .masked_input import masked_input
 from .sp_core import ss58_decode, ss58_encode
 
@@ -185,6 +185,238 @@ def match_existing_binding(
     return False, None
 
 
+def _normalize_genesis_hash(value: str) -> str:
+    raw = value.strip()
+    if raw.startswith(("0x", "0X")):
+        raw = raw[2:]
+    try:
+        decoded = bytes.fromhex(raw)
+    except ValueError as error:
+        raise ValueError("genesis hash must be 32 bytes of hex") from error
+    if len(decoded) != 32:
+        raise ValueError("genesis hash must be 32 bytes of hex")
+    return "0x" + decoded.hex()
+
+
+def _write_proof_package(path: Path, package: dict[str, Any]) -> None:
+    import json
+
+    path = Path(path)
+    payload = (json.dumps(package, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    Keyfile(str(path))._write_data(payload, overwrite=True)
+
+
+def _commitment_matches(record: Any, expected_alg: str, expected_hash: bytes) -> bool:
+    if not isinstance(record, dict):
+        return False
+    stored_alg = record.get("alg")
+    if isinstance(stored_alg, dict):
+        stored_alg = next(iter(stored_alg), None)
+    return (
+        stored_alg in (expected_alg, expected_alg[0].lower() + expected_alg[1:])
+        and pq.public_bytes(record.get("hash")) == expected_hash
+    )
+
+
+def submit_proof_package(
+    app_ctx,
+    *,
+    proof_path: Path,
+    expected_kind: str | None = None,
+) -> None:
+    """Submit a previously generated offline migration proof package without local secrets."""
+    import json
+
+    reject_unsupported_tx_options(app_ctx, "offline proof submission")
+    try:
+        raw_text = Path(proof_path).read_text(encoding="utf-8")
+        package = json.loads(raw_text)
+        if not isinstance(package, dict) or package.get("version") != 1:
+            raise ValueError("unsupported proof package version")
+        kind = package.get("kind")
+        if kind not in {"ledger", "evm", "mini-secret"}:
+            raise ValueError("proof package has an invalid migration kind")
+        if expected_kind is not None and kind != expected_kind:
+            raise ValueError(
+                f"proof package kind {kind!r} does not match requested mode {expected_kind!r}"
+            )
+        target = str(package["address"])
+        if kind == "evm":
+            target = normalize_h160(target)
+            derived_h160 = bytes.fromhex(target[2:])
+            bound_address = hashlib.blake2b(b"evm:" + derived_h160, digest_size=32).digest()
+            public_ss58 = ss58_encode(bound_address, 42)
+        else:
+            ss58_decode(target)
+            public_ss58 = target
+        scheme = str(package.get("scheme", "ml-dsa-65"))
+        if scheme not in {"ml-dsa-65", "p384-rolling"}:
+            raise ValueError("proof package has an unsupported scheme")
+        expected_genesis = _normalize_genesis_hash(str(package["genesis_hash"]))
+        raw_commitment = package.get("commitment")
+        if not isinstance(raw_commitment, dict):
+            raise ValueError("proof package is missing commitment")
+        alg = str(raw_commitment.get("alg", ""))
+        if alg not in {"MlDsa65", "P384Rolling"}:
+            raise ValueError("proof package commitment has an unsupported algorithm")
+        commit_hash = bytes.fromhex(str(raw_commitment["hash"]).removeprefix("0x"))
+        if len(commit_hash) != 32:
+            raise ValueError("proof package commitment hash must be 32 bytes")
+        commitment = {"alg": alg, "hash": commit_hash}
+        receipt = bytes.fromhex(str(package["proof"]).removeprefix("0x"))
+        if not receipt:
+            raise ValueError("proof package contains an empty proof")
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        app_ctx.output.error(f"invalid proof package: {error}")
+        raise typer.Exit(1)
+
+    if getattr(app_ctx, "dry_run", False):
+        app_ctx.output.detail(
+            "PQ offline proof submission preview",
+            {
+                "dry_run": True,
+                "kind": kind,
+                "address": target,
+                "scheme": scheme,
+                "genesis_hash": expected_genesis,
+                "proof_file": str(proof_path),
+            },
+        )
+        return
+
+    storage_item = "PqKeyOf" if kind != "evm" else "PqKeyOfH160"
+    commitment_item = "PqCommitmentOf" if kind != "evm" else "PqCommitmentOfH160"
+    query_key = public_ss58 if kind != "evm" else target
+
+    async def submit(client):
+        substrate = client._substrate.raw
+        chain_genesis = _normalize_genesis_hash(await substrate.genesis_hash())
+        if chain_genesis != expected_genesis:
+            raise ValueError(
+                f"proof package genesis hash {expected_genesis} does not match "
+                f"connected chain genesis hash {chain_genesis}"
+            )
+        finalized = (
+            await substrate.get_chain_finalised_head()
+            if hasattr(substrate, "get_chain_finalised_head")
+            else None
+        )
+        if finalized is not None:
+            bound, existing_committed = await asyncio.gather(
+                substrate.query("PqKeys", storage_item, [query_key], block_hash=finalized),
+                substrate.query("PqKeys", commitment_item, [query_key], block_hash=finalized),
+            )
+            if bound is None and existing_committed is None:
+                best_bound, best_committed = await asyncio.gather(
+                    substrate.query("PqKeys", storage_item, [query_key]),
+                    substrate.query("PqKeys", commitment_item, [query_key]),
+                )
+                if best_bound is not None or best_committed is not None:
+                    raise ValueError(
+                        "an unfinalized PQ binding is present in the best block; "
+                        "wait for finalization before retrying"
+                    )
+        else:
+            bound, existing_committed = await asyncio.gather(
+                substrate.query("PqKeys", storage_item, [query_key]),
+                substrate.query("PqKeys", commitment_item, [query_key]),
+            )
+        if _commitment_matches(existing_committed, alg, commit_hash):
+            if kind != "evm":
+                return None
+            mirrored = await (
+                substrate.query("PqKeys", "PqCommitmentOf", [public_ss58], block_hash=finalized)
+                if finalized is not None
+                else substrate.query("PqKeys", "PqCommitmentOf", [public_ss58])
+            )
+            if _commitment_matches(mirrored, alg, commit_hash):
+                return None
+        elif bound is not None or existing_committed is not None:
+            raise ValueError("on-chain PQ key or commitment does not match this proof package")
+
+        if kind == "ledger":
+            function = "migrate_with_seed_commitment"
+            params = {
+                "address": target,
+                "statement": "LedgerEd25519Bip32",
+                "commitment": commitment,
+                "proof": receipt,
+            }
+        elif kind == "mini-secret":
+            function = "migrate_with_commitment"
+            params = {
+                "address": target,
+                "commitment": commitment,
+                "proof": receipt,
+            }
+        else:
+            function = "migrate_h160_with_commitment"
+            params = {
+                "address": target,
+                "commitment": commitment,
+                "proof": receipt,
+            }
+        call = await substrate.compose_call("PqKeys", function, params)
+        report = await substrate.submit_extrinsic(
+            unsigned_extrinsic(call.data),
+            wait_for_inclusion=True,
+            wait_for_finalization=True,
+        )
+        if not report.is_success:
+            raise ValueError(f"unsigned migration failed: {report.error_message}")
+        stored = await substrate.query(
+            "PqKeys", commitment_item, [query_key], block_hash=report.block_hash
+        )
+        if not _commitment_matches(stored, alg, commit_hash):
+            raise ValueError("on-chain commitment did not match the proof package")
+        if kind == "evm":
+            mirrored = await substrate.query(
+                "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=report.block_hash
+            )
+            if not _commitment_matches(mirrored, alg, commit_hash):
+                raise ValueError(
+                    "on-chain native commitment mirror did not match the H160 commitment"
+                )
+        return report
+
+    try:
+        report = app_ctx.run(submit)
+    except typer.Exit:
+        raise
+    except Exception as error:
+        app_ctx.output.error(f"proof submission failed: {error}")
+        raise typer.Exit(1)
+
+    if report is None:
+        app_ctx.output.detail(
+            "PQ migration already complete",
+            {
+                "address": target,
+                "kind": kind,
+                "scheme": scheme,
+                "already_bound": True,
+                "proof_file": str(proof_path),
+            },
+        )
+        return
+
+    fields: dict[str, Any] = {
+        "address": target,
+        "kind": kind,
+        "scheme": scheme,
+        "proof_file": str(proof_path),
+        "bound": True,
+        "unsigned": True,
+        "fee": report.total_fee_amount,
+        "block_hash": report.block_hash,
+        "stored_key_verified": True,
+    }
+    if kind == "evm":
+        fields["evm_enforcement"] = True
+        fields["mirrored_key_verified"] = True
+    app_ctx.output.detail("PQ seed migration complete", fields)
+
+
 def migrate_seed(
     app_ctx,
     *,
@@ -199,6 +431,8 @@ def migrate_seed(
     unlock_options=None,
     migration_type: str = "ml-dsa-65",
     overwrite: bool = False,
+    genesis_hash: str | None = None,
+    proof_out: Path | None = None,
 ):
     """Derive, save an encrypted PQ key, prove locally, submit unsigned, and verify."""
     reject_unsupported_tx_options(app_ctx, f"{kind} migration")
@@ -207,6 +441,19 @@ def migrate_seed(
         raise ValueError("migration type must be ml-dsa-65 or p384-rolling")
     if kind not in {"ledger", "evm", "mini-secret"}:
         raise ValueError("seed migration must be ledger, evm, or mini-secret")
+    if proof_out is not None and genesis_hash is None:
+        app_ctx.output.error("--genesis-hash is required with --proof-out for offline proving")
+        raise typer.Exit(2)
+    if genesis_hash is not None and proof_out is None:
+        app_ctx.output.error("--genesis-hash is only used with --proof-out")
+        raise typer.Exit(2)
+    normalized_offline_genesis: str | None = None
+    if genesis_hash is not None:
+        try:
+            normalized_offline_genesis = _normalize_genesis_hash(genesis_hash)
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(2)
     if passphrase_stdin and kind == "mini-secret":
         app_ctx.output.error("--passphrase-stdin is not used with --zk")
         raise typer.Exit(2)
@@ -261,6 +508,9 @@ def migrate_seed(
         }
         if derivation_path:
             preview["derivation_path"] = derivation_path
+        if proof_out is not None:
+            preview["proof_out"] = str(proof_out)
+            preview["genesis_hash"] = normalized_offline_genesis
         app_ctx.output.detail("PQ seed migration preview", preview)
         return
 
@@ -320,15 +570,43 @@ def migrate_seed(
     query_key = public_ss58 if kind != "evm" else target
 
     async def check(client):
-        bound, committed = await asyncio.gather(
-            client._substrate.raw.query("PqKeys", storage_item, [query_key]),
-            client._substrate.raw.query(
-                "PqKeys", "PqCommitmentOfH160" if kind == "evm" else "PqCommitmentOf", [query_key]
-            ),
+        substrate = client._substrate.raw
+        commitment_item = "PqCommitmentOfH160" if kind == "evm" else "PqCommitmentOf"
+        finalized = (
+            await substrate.get_chain_finalised_head()
+            if hasattr(substrate, "get_chain_finalised_head")
+            else None
         )
-        return await client._substrate.raw.genesis_hash(), bound, committed
+        if finalized is not None:
+            bound, committed = await asyncio.gather(
+                substrate.query("PqKeys", storage_item, [query_key], block_hash=finalized),
+                substrate.query("PqKeys", commitment_item, [query_key], block_hash=finalized),
+            )
+            if bound is None and committed is None:
+                best_bound, best_committed = await asyncio.gather(
+                    substrate.query("PqKeys", storage_item, [query_key]),
+                    substrate.query("PqKeys", commitment_item, [query_key]),
+                )
+                if best_bound is not None or best_committed is not None:
+                    raise ValueError(
+                        "an unfinalized PQ binding is present in the best block; "
+                        "wait for finalization before retrying"
+                    )
+        else:
+            bound, committed = await asyncio.gather(
+                substrate.query("PqKeys", storage_item, [query_key]),
+                substrate.query("PqKeys", commitment_item, [query_key]),
+            )
+        return await substrate.genesis_hash(), bound, committed
 
-    genesis, bound, committed = app_ctx.run(check)
+    if normalized_offline_genesis is not None:
+        genesis, bound, committed = normalized_offline_genesis, None, None
+    else:
+        try:
+            genesis, bound, committed = app_ctx.run(check)
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(1)
     extra_metadata = (
         {"evmAddress": target, "h160": target, "evmEnforcement": True} if kind == "evm" else None
     )
@@ -458,9 +736,45 @@ def migrate_seed(
             del mini
         else:
             del seed
+        if proof_out is not None:
+            package: dict[str, Any] = {
+                "version": 1,
+                "kind": kind,
+                "address": target,
+                "scheme": migration_type,
+                "genesis_hash": _normalize_genesis_hash(genesis),
+                "commitment": {
+                    "alg": commitment["alg"],
+                    "hash": "0x" + commitment["hash"].hex(),
+                },
+                "proof": "0x" + receipt.hex(),
+                "pq_fingerprint": pq.fingerprint(migration_public),
+            }
+            if kind == "evm":
+                package["mapped_ss58"] = public_ss58
+            _write_proof_package(proof_out, package)
     except (ValueError, TypeError, OSError) as error:
         app_ctx.output.error(f"seed migration preparation failed: {error}")
         raise typer.Exit(1)
+
+    if proof_out is not None:
+        submit_cmd = (
+            f"btcli evm migrate --proof-in {proof_out}"
+            if kind == "evm"
+            else f"btcli wallet migrate --proof-in {proof_out}"
+        )
+        app_ctx.output.detail(
+            "PQ offline migration proof saved",
+            {
+                **fields,
+                "offline": True,
+                "submitted": False,
+                "genesis_hash": _normalize_genesis_hash(genesis),
+                "proof_file": str(proof_out),
+                "next_step": f"transfer {proof_out} to an online machine and run `{submit_cmd}`",
+            },
+        )
+        return
 
     async def submit(client):
         substrate = client._substrate.raw

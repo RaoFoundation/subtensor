@@ -351,6 +351,93 @@ class PqMigrationSigner:
         )
         return self.sign(payload)
 
+    def transition_signer(
+        self,
+        *,
+        next_alg: int,
+        next_hash: bytes,
+    ) -> "P384TransitionSigner":
+        """Build a variant-7 signer transitioning to ``(next_alg, next_hash)``."""
+        if not self.is_p384_rolling:
+            raise ValueError("rolling transition requires a p384-rolling wallet")
+        return P384TransitionSigner(self, next_alg=next_alg, next_hash=bytes(next_hash))
+
+    def transition_to_mldsa65(
+        self,
+        *,
+        target_public_key: bytes | None = None,
+    ) -> "P384TransitionSigner":
+        """Build a variant-7 signer transitioning this rolling account to an ML-DSA-65 commitment.
+
+        Defaults to the deterministic ML-DSA-65 key derived from the same PQ wallet seed.
+        """
+        if not self.is_p384_rolling:
+            raise ValueError("rolling transition requires a p384-rolling wallet")
+        public = (
+            bytes(target_public_key)
+            if target_public_key is not None
+            else bytes(self._unlock().public_key)
+        )
+        if len(public) != 1952:
+            raise ValueError("ML-DSA-65 target public key must be 1,952 bytes")
+        next_hash = bytes.fromhex(commitment(public, "MlDsa65"))
+        return self.transition_signer(next_alg=1, next_hash=next_hash)
+
+
+class P384TransitionSigner:
+    """Variant-7 signer transitioning a P-384 rolling commitment to ``(next_alg, next_hash)``."""
+
+    is_pq_migration = True
+    is_p384_rolling = True
+    is_p384_transition = True
+
+    def __init__(self, base: PqMigrationSigner, *, next_alg: int, next_hash: bytes):
+        if next_alg not in (0, 1):
+            raise ValueError("next_alg must be 0 (P384Rolling) or 1 (MlDsa65)")
+        if len(next_hash) != 32:
+            raise ValueError("next_hash must be 32 bytes")
+        self._base = base
+        self.scheme = base.scheme
+        self.ss58_address = base.ss58_address
+        self.crypto_type = 7
+        self.next_alg = next_alg
+        self.next_hash = bytes(next_hash)
+        self.cached_index = base.cached_index
+
+    def _unlock(self):
+        return self._base._unlock()
+
+    @property
+    def public_key(self) -> bytes:
+        return self._base.public_key
+
+    @property
+    def pq_public_key(self) -> bytes:
+        return self._base.pq_public_key
+
+    def sign(self, payload: bytes) -> bytes:
+        index = self.cached_index
+        signer = self._unlock()
+        if hasattr(signer, "sign_p384_transition"):
+            signed = bytes(
+                signer.sign_p384_transition(index, payload, self.next_alg, self.next_hash)
+            )
+        else:
+            signed = bytes(
+                signer.p384_rolling_keypair(index).sign_transition(
+                    payload, self.next_alg, self.next_hash
+                )
+            )
+        self.cached_index = index + 1
+        self._base.cached_index = self.cached_index
+        return signed
+
+    def sign_unsigned_extrinsic(self, unsigned) -> bytes:
+        payload = (
+            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
+        )
+        return self.sign(payload)
+
 
 class _ScopedMldsaRevealSigner:
     """Non-mutating view of a PqMigrationSigner pinned to reveal (v5) or standard (v3)."""
@@ -396,7 +483,14 @@ async def prepare_shielded_pq_signers(substrate, signer) -> tuple[Any, Any]:
       ``inner`` as post-reveal standard v3 (nonce + 1).
     - Already-revealed ``ml-dsa-65`` and ``slh-dsa-shake-128s`` return ``(signer, signer)``.
     """
-    if getattr(signer, "is_p384_rolling", False):
+    if (
+        getattr(signer, "is_p384_rolling", False)
+        or getattr(signer, "is_p384_transition", False)
+        or (
+            getattr(signer, "is_pq_migration", False)
+            and getattr(signer, "crypto_type", None) in (4, 7)
+        )
+    ):
         raise ValueError(
             "MEV Shield is not supported for p384-rolling accounts; "
             "submit without shielding (--no-mev-shield)"

@@ -233,3 +233,75 @@ async def _async_none():
 
 async def _async_value(value):
     return value
+
+
+def test_rolling_transition_variant_7_sign_attach_fee_and_mev_shield(tmp_path, monkeypatch):
+    import asyncio
+
+    import pytest
+
+    from bittensor._transport import interface
+
+    signer, key = rolling_wallet(tmp_path)
+    monkeypatch.setattr(
+        pq,
+        "unlock_pq_signer",
+        lambda *args, **kwargs: key.signer(pq.ss58_decode(signer.ss58_address)),
+    )
+    transition = signer.transition_to_mldsa65()
+    assert transition.crypto_type == 7
+    assert transition.is_p384_rolling is True
+    assert transition.is_p384_transition is True
+    assert transition.next_alg == 1
+    assert transition.next_hash == bytes.fromhex(pq.commitment(bytes(key.public_key), "MlDsa65"))
+
+    # verify_binding recovers the active rolling index while preserving variant 7.
+    active = key.p384_rolling_keypair(2)
+
+    class Substrate:
+        async def query(self, pallet, storage, args):
+            return {"alg": "P384Rolling", "hash": "0x" + bytes(active.commitment).hex()}
+
+    asyncio.run(pq.verify_binding(Substrate(), transition))
+    assert transition.cached_index == 2
+    assert transition.crypto_type == 7
+
+    # Variant 7 keeps full >256-byte payloads and attach_signature validates 178 bytes.
+    codec, request, address = unsigned(7)
+    sig = transition.sign_unsigned_extrinsic(request)
+    assert len(sig) == 49 + 96 + 1 + 32
+    assert sig[:49] == bytes(active.public_key)
+    assert sig[49 + 96] == 1
+    assert sig[49 + 96 + 1 :] == transition.next_hash
+    assert transition.cached_index == 3
+    assert signer.cached_index == 3
+
+    encoded = Mock(return_value=(b"signed", b"hash"))
+    monkeypatch.setattr(codec, "encode_pq_commitment_extrinsic", encoded, raising=False)
+    ex.attach_signature(codec, request, sig)
+    assert encoded.call_args.kwargs["signature"] == sig
+    assert encoded.call_args.kwargs["signature_version"] == 7
+    assert encoded.call_args.kwargs["public_key"] == address
+
+    # Wrong length is rejected.
+    with pytest.raises(ValueError, match="transition signature"):
+        ex.attach_signature(codec, request, sig[:-1])
+
+    # Fee placeholder matches variant 7 wire length (178 bytes) and MEV Shield rejects it.
+    placeholder = interface._fee_placeholder_signature(transition)
+    assert len(placeholder) == 178
+    asyncio.run(
+        ex.create_signed_extrinsic(
+            codec,
+            b"call",
+            transition,
+            era="00",
+            nonce=0,
+            genesis_hash="0x" + "08" * 32,
+            era_block_hash="0x" + "08" * 32,
+            signature=placeholder,
+        )
+    )
+    assert encoded.call_args.kwargs["signature_version"] == 7
+    with pytest.raises(ValueError, match="MEV Shield is not supported"):
+        asyncio.run(pq.prepare_shielded_pq_signers(Substrate(), transition))

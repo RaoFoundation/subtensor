@@ -63,6 +63,32 @@ pub fn aura_authorities_before_migration() -> Option<Vec<PqAuthorityId>> {
     Vec::<PqAuthorityId>::decode_all(&mut canonical.as_slice()).ok()
 }
 
+/// Current Aura authorities in canonical `PqAuthorityId` form, valid both before
+/// and after `MigrateAuthorityCodec` runs.
+pub fn current_aura_authorities() -> Vec<PqAuthorityId> {
+    aura_authorities_before_migration()
+        .unwrap_or_else(|| pallet_aura::Authorities::<Runtime>::get().into_inner())
+}
+
+/// Raw 32-byte legacy Aura authorities for `AuraApi::authorities()`.
+///
+/// Keeps the runtime-first rollout wire-compatible with v498 nodes (which decode
+/// `AuraApi_authorities` as `Vec<sp_consensus_aura::sr25519::AuthorityId>`) prior
+/// to PQ activation. Once any PQ authority is active, returns an empty list so
+/// un-upgraded v498 nodes fail closed instead of misdecoding tagged PQ keys.
+pub fn legacy_aura_authorities_for_v498() -> Vec<sp_consensus_aura::sr25519::AuthorityId> {
+    current_aura_authorities()
+        .into_iter()
+        .map(|id| {
+            id.legacy_bytes()
+                .copied()
+                .map(sp_core::sr25519::Public::from_raw)
+                .map(Into::into)
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
 /// GRANDPA authorities for runtime APIs, valid before `MigrateAuthorityCodec` has run.
 pub fn grandpa_authorities_before_migration() -> Option<Vec<(PqAuthorityId, u64)>> {
     if unhashed::exists(FLAG) {
@@ -661,6 +687,58 @@ mod tests {
             let pre3 = MigrateAuthorityCodec::pre_upgrade().unwrap();
             MigrateAuthorityCodec::on_runtime_upgrade();
             MigrateAuthorityCodec::post_upgrade(pre3).unwrap();
+        });
+    }
+
+    // Runtime-first rollout must preserve exact 32-byte untagged AuraApi::authorities()
+    // wire compatibility for v498 nodes before PQ activation, fail closed once PQ activates,
+    // and expose canonical tagged authorities on PqConsensusApi::aura_authorities() throughout.
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    fn aura_api_authorities_stays_v498_compatible_pre_pq_and_fails_closed_post_pq() {
+        let mut state = sp_io::TestExternalities::new_empty();
+        state.execute_with(|| {
+            let key_a = [0x82u8; 32];
+            let key_b = [0x42u8; 32];
+            let legacy_wire = [vec![8u8], key_a.to_vec(), key_b.to_vec()].concat();
+            unhashed::put_raw(&aura_authorities_key(), &legacy_wire);
+
+            // Before MigrateAuthorityCodec runs: v498 AuraApi decodes exact 32-byte keys.
+            let pre_v498 = legacy_aura_authorities_for_v498();
+            assert_eq!(pre_v498.encode(), legacy_wire);
+            assert_eq!(
+                Vec::<sp_consensus_aura::sr25519::AuthorityId>::decode_all(
+                    &mut pre_v498.encode().as_slice()
+                )
+                .unwrap(),
+                vec![
+                    sp_core::sr25519::Public::from_raw(key_a).into(),
+                    sp_core::sr25519::Public::from_raw(key_b).into(),
+                ]
+            );
+            assert_eq!(
+                current_aura_authorities(),
+                vec![PqAuthorityId::Legacy(key_a), PqAuthorityId::Legacy(key_b)]
+            );
+
+            // After MigrateAuthorityCodec runs: storage uses tagged PqAuthorityId, while
+            // AuraApi::authorities() STILL returns exact 32-byte v498 wire format!
+            MigrateAuthorityCodec::on_runtime_upgrade();
+            let post_v498 = legacy_aura_authorities_for_v498();
+            assert_eq!(post_v498.encode(), legacy_wire);
+            assert_eq!(
+                current_aura_authorities(),
+                vec![PqAuthorityId::Legacy(key_a), PqAuthorityId::Legacy(key_b)]
+            );
+
+            // Once PQ authorities activate: AuraApi::authorities() fails closed (empty),
+            // while PqConsensusApi::aura_authorities() returns the canonical tagged PQ set.
+            let pq_ml = PqAuthorityId::new(ConsensusSchemeId::MlDsa44, vec![6; 1312]).unwrap();
+            pallet_aura::Authorities::<Runtime>::put(
+                BoundedVec::try_from(vec![pq_ml.clone()]).unwrap(),
+            );
+            assert!(legacy_aura_authorities_for_v498().is_empty());
+            assert_eq!(current_aura_authorities(), vec![pq_ml]);
         });
     }
 }

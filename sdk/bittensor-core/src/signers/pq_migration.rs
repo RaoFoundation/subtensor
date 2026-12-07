@@ -3,8 +3,8 @@
 use crate::{
     error::CoreError,
     keys::{
-        P384RollingKeypair, P384RollingSignature, PqMigrationKeypair, PqMigrationSignature,
-        SlhPqMigrationKeypair, SlhPqMigrationSignature,
+        P384RollingKeypair, P384RollingSignature, P384TransitionSignature, PqMigrationKeypair,
+        PqMigrationSignature, SlhPqMigrationKeypair, SlhPqMigrationSignature,
     },
 };
 
@@ -58,6 +58,18 @@ impl PqMigrationSigner {
         self.key
             .p384_rolling_keypair(index)
             .sign_next_owned(payload)
+    }
+
+    pub fn sign_p384_transition(
+        &self,
+        index: u32,
+        payload: &[u8],
+        next_alg: u8,
+        next_hash: [u8; 32],
+    ) -> Result<P384TransitionSignature, CoreError> {
+        self.key
+            .p384_rolling_keypair(index)
+            .sign_transition(payload, next_alg, next_hash)
     }
 
     pub fn key(&self) -> &PqMigrationKeypair {

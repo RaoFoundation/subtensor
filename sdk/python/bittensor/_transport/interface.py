@@ -139,6 +139,11 @@ def _fee_placeholder_signature(keypair: Any) -> bytes:
     if is_hashed_account_key(keypair):
         return bytes(64)
     if getattr(keypair, "is_pq_migration", False):
+        if (
+            getattr(keypair, "is_p384_transition", False)
+            or getattr(keypair, "crypto_type", None) == 7
+        ):
+            return bytes(49 + 96 + 1 + 32)
         if getattr(keypair, "is_p384_rolling", False) or getattr(keypair, "crypto_type", None) == 4:
             return bytes(49 + 96 + 32)
         raw_pub = getattr(keypair, "public_key", None)
@@ -1376,7 +1381,14 @@ class SubstrateConnection:
         Shield uses the next nonce for the inner transaction and a mortal era for
         both envelopes. Only a zero-filled carrier is sent to the fee RPC.
         """
-        if getattr(keypair, "is_p384_rolling", False):
+        if (
+            getattr(keypair, "is_p384_rolling", False)
+            or getattr(keypair, "is_p384_transition", False)
+            or (
+                getattr(keypair, "is_pq_migration", False)
+                and getattr(keypair, "crypto_type", None) in (4, 7)
+            )
+        ):
             raise ValueError(
                 "MEV Shield is not supported for p384-rolling accounts; "
                 "submit without shielding (--no-mev-shield)"

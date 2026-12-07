@@ -59,7 +59,7 @@ impl PqKeystore {
         password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
         let (sr_pair, raw_seed) = sp_core::sr25519::Pair::from_string_with_seed(suri, password)
-            .map_err(|error| Error::ValidationError(format!("invalid PQ secret URI: {error:?}")))?;
+            .map_err(|_| Error::ValidationError("invalid PQ secret URI".into()))?;
         let secret = raw_seed.map_or_else(|| sr_pair.to_raw_vec(), |seed| seed.to_vec());
         if scheme == ConsensusSchemeId::SlhDsaShake128s {
             let mini = <[u8; 32]>::try_from(secret.as_slice())
@@ -151,9 +151,8 @@ impl PqKeystore {
                 self.key_phrase_by_type(authority.raw_public_bytes(), storage_key_type(id))?
         {
             let pair = self.with_password(|password| {
-                Pair::from_string(&suri, password).map_err(|error| {
-                    Error::ValidationError(format!("invalid stored SLH secret URI: {error:?}"))
-                })
+                Pair::from_string(&suri, password)
+                    .map_err(|_| Error::ValidationError("invalid stored SLH secret URI".into()))
             })?;
             if pair.public().as_ref() != authority.raw_public_bytes() {
                 return Err(Error::ValidationError(
@@ -176,9 +175,8 @@ impl PqKeystore {
 
     pub fn insert(&self, key_type: KeyTypeId, suri: &str, public: &Public) -> Result<(), Error> {
         let pair = self.with_password(|password| {
-            Pair::from_string(suri, password).map_err(|error| {
-                Error::ValidationError(format!("invalid SLH secret URI: {error:?}"))
-            })
+            Pair::from_string(suri, password)
+                .map_err(|_| Error::ValidationError("invalid SLH secret URI".into()))
         })?;
         if pair.public() != *public {
             return Err(Error::ValidationError(
@@ -193,9 +191,7 @@ impl PqKeystore {
         let (pair, phrase) = self.with_password(|password| match seed {
             Some(seed) => Pair::from_string(seed, password)
                 .map(|pair| (pair, seed.to_owned()))
-                .map_err(|error| {
-                    Error::ValidationError(format!("invalid SLH secret URI: {error:?}"))
-                }),
+                .map_err(|_| Error::ValidationError("invalid SLH secret URI".into())),
             None => {
                 let (pair, phrase, _) = Pair::generate_with_phrase(password);
                 Ok((pair, phrase))
@@ -242,9 +238,8 @@ impl PqKeystore {
             return Ok(None);
         };
         let pair = self.with_password(|password| {
-            Pair::from_string(&suri, password).map_err(|error| {
-                Error::ValidationError(format!("invalid stored SLH secret URI: {error:?}"))
-            })
+            Pair::from_string(&suri, password)
+                .map_err(|_| Error::ValidationError("invalid stored SLH secret URI".into()))
         })?;
         if pair.public() != *public {
             return Err(Error::ValidationError(
@@ -297,9 +292,8 @@ impl Keystore for PqKeystore {
             return Ok(None);
         };
         let pair = self.with_password(|password| {
-            Pair::from_string(&suri, password).map_err(|error| {
-                Error::ValidationError(format!("invalid stored SLH secret URI: {error:?}"))
-            })
+            Pair::from_string(&suri, password)
+                .map_err(|_| Error::ValidationError("invalid stored SLH secret URI".into()))
         })?;
         if pair.public() != public {
             return Err(Error::ValidationError(

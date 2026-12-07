@@ -411,12 +411,19 @@ def test_failed_evm_bind_preserves_preexisting_keyfiles(tmp_path, monkeypatch):
     async def precheck(*args):
         return None
 
-    def boom(*args, **kwargs):
+    saved = []
+
+    def boom_save(*args, **kwargs):
+        saved.append(True)
         raise OSError("disk full")
+
+    async def fail_submit(*args, **kwargs):
+        raise ValueError("rpc unavailable")
 
     monkeypatch.setattr(pq, "_chain_genesis", genesis)
     monkeypatch.setattr(pq, "_bind_precheck", precheck)
-    monkeypatch.setattr(pq, "save_wallet", boom)
+    monkeypatch.setattr(pq, "_bind_chain", fail_submit)
+    monkeypatch.setattr(pq, "save_wallet", boom_save)
     monkeypatch.setattr(
         pq,
         "_secret",
@@ -448,9 +455,233 @@ def test_failed_evm_bind_preserves_preexisting_keyfiles(tmp_path, monkeypatch):
             password_stdin=True,
             overwrite=True,
         )
-    # Pre-existing files must NEVER be unlinked on failure (#26).
+    # Submission failure with --overwrite must never touch save_wallet or existing files (#26).
+    assert saved == []
     assert secret_path.read_bytes() == b"pre-existing secret"
     assert public_path.read_bytes() == b'{"ss58Address":"pre-existing"}'
+
+    # A post-submission save failure also leaves pre-existing files untouched.
+    async def ok_submit(*args, **kwargs):
+        return {"verified": True}
+
+    monkeypatch.setattr(pq, "_bind_chain", ok_submit)
+    with pytest.raises(typer.Exit):
+        pq.bind(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="pq_evm",
+            migration_type="ml-dsa-65",
+            index=None,
+            path=None,
+            private_key_stdin=False,
+            mnemonic_stdin=True,
+            passphrase_stdin=False,
+            password_stdin=True,
+            overwrite=True,
+        )
+    assert saved == [True]
+    assert secret_path.read_bytes() == b"pre-existing secret"
+    assert public_path.read_bytes() == b'{"ss58Address":"pre-existing"}'
+
+
+def test_evm_bind_private_key_refuses_overwrite_existing_wallet(tmp_path):
+    import pytest
+    import typer
+
+    wallet_dir = tmp_path / "wallets" / "pq_evm"
+    wallet_dir.mkdir(parents=True)
+    secret_path = wallet_dir / "coldkey"
+    public_path = wallet_dir / "coldkeypub.txt"
+    secret_path.write_bytes(b"first-candidate-secret")
+    public_path.write_bytes(b'{"ss58Address":"first-candidate"}')
+
+    errors = []
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path / "wallets"),
+        dry_run=False,
+        run=lambda *a: (_ for _ in ()).throw(AssertionError("must refuse before RPC")),
+        output=SimpleNamespace(
+            json_mode=False,
+            alert=lambda *a, **kw: None,
+            detail=lambda *a, **kw: None,
+            error=lambda msg, **kw: errors.append((msg, kw)),
+            message=lambda *a, **kw: None,
+        ),
+        confirm=lambda *a: True,
+    )
+    with pytest.raises(typer.Exit) as exc:
+        pq.bind(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="pq_evm",
+            migration_type="ml-dsa-65",
+            index=None,
+            path=None,
+            private_key_stdin=True,
+            mnemonic_stdin=False,
+            passphrase_stdin=False,
+            password_stdin=True,
+            overwrite=True,
+        )
+    assert exc.value.exit_code == 2
+    assert "refusing to overwrite" in errors[0][0]
+    assert secret_path.read_bytes() == b"first-candidate-secret"
+    assert public_path.read_bytes() == b'{"ss58Address":"first-candidate"}'
+
+
+def test_evm_bind_private_key_json_mode_emits_mnemonic_on_timeout(tmp_path, monkeypatch):
+    import pytest
+    import typer
+
+    private = bytes(
+        bittensor_core.evm_private_key_from_mnemonic(MNEMONIC, bittensor_core.EVM_DEFAULT_PATH)
+    )
+    seen_errors = []
+
+    async def genesis(client):
+        return bytes([7]) * 32
+
+    async def precheck(*args):
+        return None
+
+    async def timeout_submit(*args, **kwargs):
+        raise TimeoutError("rpc timed out after broadcast")
+
+    monkeypatch.setattr(pq, "_chain_genesis", genesis)
+    monkeypatch.setattr(pq, "_bind_precheck", precheck)
+    monkeypatch.setattr(pq, "_bind_chain", timeout_submit)
+    monkeypatch.setattr(
+        pq,
+        "_secret",
+        lambda *args: "0x" + private.hex() if "private" in args[1] else "local-test-password",
+    )
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path / "wallets"),
+        dry_run=False,
+        run=lambda fn: asyncio.run(fn(None)),
+        output=SimpleNamespace(
+            json_mode=True,
+            alert=lambda *a, **kw: None,
+            detail=lambda *a, **kw: None,
+            error=lambda msg, **kw: seen_errors.append((msg, kw)),
+            message=lambda *a, **kw: None,
+        ),
+        confirm=lambda *a: True,
+    )
+    with pytest.raises(typer.Exit) as exc:
+        pq.bind(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="pq_evm_timeout",
+            migration_type="ml-dsa-65",
+            index=None,
+            path=None,
+            private_key_stdin=True,
+            mnemonic_stdin=False,
+            passphrase_stdin=False,
+            password_stdin=True,
+            overwrite=False,
+        )
+    assert exc.value.exit_code == 1
+    assert len(seen_errors) == 1
+    assert "timed out" in seen_errors[0][0]
+    mnemonic = seen_errors[0][1]["data"]["mnemonic"]
+    assert len(mnemonic.split()) == 24
+
+
+def test_evm_bind_restores_wallet_during_freeze_and_requires_finality(tmp_path, monkeypatch):
+    import pytest
+
+    derived = bittensor_core.evm_bind_from_mnemonic(MNEMONIC, bytes([7]) * 32)
+    h160_hex = "0x" + derived["h160"].hex()
+    expected_commit = {
+        "alg": "MlDsa65",
+        "hash": "0x" + pq.commitment(derived["pq_public"], "MlDsa65"),
+    }
+
+    # Unfinalized binding only in best block must be rejected (#83).
+    class UnfinalizedClient:
+        def __init__(self):
+            self._substrate = SimpleNamespace(
+                raw=SimpleNamespace(get_chain_finalised_head=self._fin)
+            )
+
+        async def _fin(self):
+            return "0x" + "aa" * 32
+
+        async def query(self, storage, args=None, block_hash=None):
+            if storage == ("PqKeys", "EcFrozen"):
+                return False
+            if block_hash is not None:
+                return None
+            return (
+                expected_commit if storage[1] in ("PqCommitmentOfH160", "PqCommitmentOf") else None
+            )
+
+    with pytest.raises(ValueError, match="unfinalized"):
+        asyncio.run(pq._bind_precheck(UnfinalizedClient(), h160_hex, derived["mapped_account"]))
+
+    # Finalized matching binding must restore local wallet even while EcFrozen is True (#32).
+    class FrozenFinalizedClient:
+        def __init__(self):
+            self._substrate = SimpleNamespace(
+                raw=SimpleNamespace(get_chain_finalised_head=self._fin)
+            )
+
+        async def _fin(self):
+            return "0x" + "bb" * 32
+
+        async def query(self, storage, args=None, block_hash=None):
+            if storage == ("PqKeys", "EcFrozen"):
+                return True
+            if block_hash == "0x" + "bb" * 32 and storage[1] in (
+                "PqCommitmentOfH160",
+                "PqCommitmentOf",
+            ):
+                return expected_commit
+            return None
+
+    async def genesis(client):
+        return bytes([7]) * 32
+
+    monkeypatch.setattr(pq, "_chain_genesis", genesis)
+    monkeypatch.setattr(
+        pq,
+        "_bind_chain",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("restore must not submit")),
+    )
+    monkeypatch.setattr(
+        pq,
+        "_secret",
+        lambda *args: MNEMONIC if args[1] == "BIP39 mnemonic" else "local-test-password",
+    )
+    details = []
+    client = FrozenFinalizedClient()
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path / "wallets"),
+        dry_run=False,
+        run=lambda fn: asyncio.run(fn(client)),
+        output=SimpleNamespace(
+            json_mode=False,
+            alert=lambda *a, **kw: None,
+            detail=lambda title, fields: details.append(fields),
+            error=lambda *a, **kw: (_ for _ in ()).throw(AssertionError(a)),
+            message=lambda *a, **kw: None,
+        ),
+        confirm=lambda *a: (_ for _ in ()).throw(AssertionError("restore needs no bind confirm")),
+    )
+    pq.bind(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="restored_frozen_evm",
+        migration_type="ml-dsa-65",
+        index=None,
+        path=None,
+        private_key_stdin=False,
+        mnemonic_stdin=True,
+        passphrase_stdin=False,
+        password_stdin=True,
+        overwrite=False,
+    )
+    assert details[-1]["already_bound"] is True
+    assert details[-1]["wallet_saved"] is True
+    assert (tmp_path / "wallets" / "restored_frozen_evm" / "coldkey").is_file()
 
 
 def test_evm_bind_private_key_emits_mnemonic_in_quiet_and_json_modes(tmp_path, monkeypatch):

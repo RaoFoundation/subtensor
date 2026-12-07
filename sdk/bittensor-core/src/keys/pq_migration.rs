@@ -286,17 +286,31 @@ fn decode_secret_hex_field(encoded: &str) -> Result<Zeroizing<Vec<u8>>, CoreErro
 }
 
 #[cfg(feature = "host")]
+fn encode_prefixed_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(2 + bytes.len().saturating_mul(2));
+    out.push_str("0x");
+    for &byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+#[cfg(feature = "host")]
 pub fn pq_keyfile_data(
     key: &PqMigrationKeypair,
     address: [u8; 32],
     ss58_format: u16,
 ) -> Result<Zeroizing<Vec<u8>>, CoreError> {
     // Store only the derived seed; the source mini secret is never serialized.
+    // Encode the seed directly into `PqKeyfileJson::secret_seed` (which zeroizes on Drop)
+    // without allocating an intermediate unzeroized `hex::encode` String (#110).
     let keyfile = PqKeyfileJson {
         account_id: format!("0x{}", hex::encode(address)),
         ss58_address: Some(super::ss58_from_public(address, ss58_format)),
         pq_public_key: format!("0x{}", hex::encode(key.public)),
-        secret_seed: format!("0x{}", hex::encode(key.seed.as_slice())),
+        secret_seed: encode_prefixed_hex(key.seed.as_slice()),
         crypto_type: super::CRYPTO_SR25519,
         key_type: "pqMigrationMlDsa65".into(),
         version: 1,
@@ -516,7 +530,7 @@ pub fn slh_pq_keyfile_data(
         account_id: format!("0x{}", hex::encode(address)),
         ss58_address: Some(super::ss58_from_public(address, ss58_format)),
         pq_public_key: format!("0x{}", hex::encode(key.public)),
-        secret_seed: format!("0x{}", hex::encode(key.seed.as_slice())),
+        secret_seed: encode_prefixed_hex(key.seed.as_slice()),
         crypto_type: super::CRYPTO_SR25519,
         key_type: "pqMigrationSlhDsaShake128s".into(),
         version: 1,

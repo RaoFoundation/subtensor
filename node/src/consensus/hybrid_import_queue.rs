@@ -31,7 +31,7 @@ use sp_blockchain::HeaderBackend;
 use sp_blockchain::HeaderMetadata;
 use sp_consensus::SelectChain;
 use sp_consensus::error::Error as ConsensusError;
-use sp_consensus_aura::AuraApi;
+use sp_consensus_aura::{AuraApi, sr25519::AuthorityId as LegacyAuraAuthorityId};
 use sp_consensus_babe::BABE_ENGINE_ID;
 use sp_consensus_babe::BabeApi;
 use sp_consensus_babe::BabeConfiguration;
@@ -42,7 +42,6 @@ use sp_runtime::traits::NumberFor;
 use sp_runtime::traits::{Block as BlockT, Header as HeaderT};
 use std::sync::Arc;
 use substrate_prometheus_endpoint::Registry;
-use subtensor_pq_consensus::PqAuthorityId as AuraAuthorityId;
 
 /// `BlockImport` implementations that supports importing both Aura and Babe blocks.
 #[derive(Clone)]
@@ -154,7 +153,7 @@ where
         + sc_client_api::ExecutorProvider<B>,
     C::Api: BlockBuilderApi<B>
         + BabeApi<B>
-        + AuraApi<B, AuraAuthorityId>
+        + AuraApi<B, LegacyAuraAuthorityId>
         + ApiExt<B>
         + PqConsensusApi<B>,
     C: HeaderBackend<B> + HeaderMetadata<B, Error = sp_blockchain::Error>,
@@ -209,7 +208,7 @@ where
         + sc_client_api::ExecutorProvider<B>,
     C::Api: BlockBuilderApi<B>
         + BabeApi<B>
-        + AuraApi<B, AuraAuthorityId>
+        + AuraApi<B, LegacyAuraAuthorityId>
         + ApiExt<B>
         + PqConsensusApi<B>,
     C: HeaderBackend<B> + HeaderMetadata<B, Error = sp_blockchain::Error>,
@@ -268,7 +267,7 @@ where
     B: BlockT,
     C::Api: BlockBuilderApi<B>
         + BabeApi<B>
-        + AuraApi<B, AuraAuthorityId>
+        + AuraApi<B, LegacyAuraAuthorityId>
         + ApiExt<B>
         + PqConsensusApi<B>,
     C: 'static

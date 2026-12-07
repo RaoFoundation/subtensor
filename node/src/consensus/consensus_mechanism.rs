@@ -16,6 +16,7 @@ use sp_blockchain::HeaderMetadata;
 use sp_consensus::Proposer;
 use sp_consensus::SyncOracle;
 use sp_consensus::{Environment, SelectChain};
+use sp_consensus_aura::sr25519::AuthorityId as LegacyAuraAuthorityId;
 use sp_consensus_babe::BabeApi;
 use sp_consensus_slots::SlotDuration;
 use sp_inherents::CreateInherentDataProviders;
@@ -24,7 +25,6 @@ use sp_runtime::traits::NumberFor;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use stp_shield::ShieldKeystorePtr;
-use subtensor_pq_consensus::PqAuthorityId as AuraAuthorityId;
 
 use crate::client::FullClient;
 use crate::service::BIQ;
@@ -116,7 +116,7 @@ pub trait ConsensusMechanism {
             + Sync
             + sc_client_api::ExecutorProvider<Block>
             + 'static,
-        C::Api: AuraApi<Block, AuraAuthorityId>
+        C::Api: AuraApi<Block, LegacyAuraAuthorityId>
             + BabeApi<Block>
             + sp_api::ApiExt<Block>
             + sc_consensus_aura::PqConsensusApi<Block>,

@@ -169,27 +169,58 @@ def _evm_failure_reason(result: Any) -> Optional[str]:
 
 
 async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict[str, Any]]:
-    if await client.query(("PqKeys", "EcFrozen")):
-        raise ValueError("PQ H160 binding is frozen")
-    bound = await client.query(("PqKeys", "PqKeyOfH160"), [h160])
-    committed = await client.query(("PqKeys", "PqCommitmentOfH160"), [h160])
     mapped_ss58 = _mapped_ss58(mapped)
-    mapped_bound = await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58])
-    mapped_committed = await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58])
+    raw = getattr(getattr(client, "_substrate", None), "raw", None)
+    finalized_hash: Optional[str] = None
+    if raw is not None and hasattr(raw, "get_chain_finalised_head"):
+        finalized_hash = await raw.get_chain_finalised_head()
+
+    async def _query_pair(block_hash: Optional[str]):
+        if block_hash is None:
+            return (
+                await client.query(("PqKeys", "PqKeyOfH160"), [h160]),
+                await client.query(("PqKeys", "PqCommitmentOfH160"), [h160]),
+                await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58]),
+                await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58]),
+            )
+        return (
+            await client.query(("PqKeys", "PqKeyOfH160"), [h160], block_hash=block_hash),
+            await client.query(("PqKeys", "PqCommitmentOfH160"), [h160], block_hash=block_hash),
+            await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58], block_hash=block_hash),
+            await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58], block_hash=block_hash),
+        )
+
+    bound, committed, mapped_bound, mapped_committed = await _query_pair(finalized_hash)
     existing = bound is not None or committed is not None
     if existing != (mapped_bound is not None or mapped_committed is not None):
         raise ValueError("the H160 and mapped-account PQ bindings are inconsistent")
-    if not existing:
-        recipient = await resolve_evm_recipient(client._substrate, h160)
-        if bytes.fromhex(ss58_decode(recipient.account)) != mapped:
-            raise ValueError("an existing hashed alias makes this H160 ineligible for binding")
-        return None
-    return {
-        "bound": bound,
-        "committed": committed,
-        "mapped_bound": mapped_bound,
-        "mapped_committed": mapped_committed,
-    }
+    if existing:
+        # Allow deterministic wallet restoration even while EcFrozen is active (#32),
+        # but only from finalized chain state (#83).
+        return {
+            "bound": bound,
+            "committed": committed,
+            "mapped_bound": mapped_bound,
+            "mapped_committed": mapped_committed,
+        }
+    if finalized_hash is not None:
+        best_bound, best_committed, best_mapped_bound, best_mapped_committed = await _query_pair(
+            None
+        )
+        if any(
+            record is not None
+            for record in (best_bound, best_committed, best_mapped_bound, best_mapped_committed)
+        ):
+            raise ValueError(
+                "an unfinalized PQ binding is present in the best block; "
+                "wait for finalization before retrying"
+            )
+    if await client.query(("PqKeys", "EcFrozen")):
+        raise ValueError("PQ H160 binding is frozen")
+    recipient = await resolve_evm_recipient(client._substrate, h160)
+    if bytes.fromhex(ss58_decode(recipient.account)) != mapped:
+        raise ValueError("an existing hashed alias makes this H160 ineligible for binding")
+    return None
 
 
 async def _bind_chain(client: Any, app_ctx: Any, derivation: dict[str, Any]):
@@ -316,6 +347,17 @@ def bind(
     try:
         derivation_path = _path(index, path)
         dest_exists = keyfile.exists() or public_keyfile.exists()
+        if private_key_stdin and dest_exists:
+            app_ctx.output.error(
+                "refusing to overwrite an existing PQ wallet with --private-key-stdin",
+                note=(
+                    "each --private-key-stdin bind generates a fresh random PQ mnemonic; "
+                    "overwriting an existing wallet would destroy a previously saved key "
+                    "if an earlier bind transaction lands on-chain"
+                ),
+                help="check `btcli evm pq-status` first, or choose a distinct --pq-wallet.name",
+            )
+            raise typer.Exit(2)
         if not overwrite and dest_exists:
             raise ValueError(f"PQ wallet already exists: {keyfile}")
         if getattr(app_ctx, "dry_run", False):
@@ -446,22 +488,40 @@ def bind(
         linked = SimpleNamespace(
             coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
         )
-        save_wallet(
-            key,
-            linked,
-            destination,
-            password,
-            pq_key_type=migration_type,
-            overwrite=overwrite,
-            extra_public_metadata={"h160": h160_hex},
-        )
-        fields = app_ctx.run(lambda client: _bind_chain(client, app_ctx, derived))
+        if not dest_exists:
+            # New destination: persist before submission so a timeout after inclusion
+            # never strands a freshly created wallet.
+            save_wallet(
+                key,
+                linked,
+                destination,
+                password,
+                pq_key_type=migration_type,
+                overwrite=False,
+                extra_public_metadata={"h160": h160_hex},
+            )
+            fields = app_ctx.run(lambda client: _bind_chain(client, app_ctx, derived))
+        else:
+            # Existing destination with --overwrite (deterministic mnemonic mode only):
+            # submit first so a failed bind never destroys the existing wallet (#26).
+            fields = app_ctx.run(lambda client: _bind_chain(client, app_ctx, derived))
+            save_wallet(
+                key,
+                linked,
+                destination,
+                password,
+                pq_key_type=migration_type,
+                overwrite=True,
+                extra_public_metadata={"h160": h160_hex},
+            )
         if generated_mnemonic is not None and getattr(app_ctx.output, "json_mode", False):
             fields = {**fields, "mnemonic": generated_mnemonic}
         app_ctx.output.detail("PQ EVM binding", fields)
         if generated_mnemonic is not None and hasattr(app_ctx.output, "mnemonic_clear_hint"):
             app_ctx.output.mnemonic_clear_hint()
-    except (ValueError, OSError, json.JSONDecodeError) as error:
+    except typer.Exit:
+        raise
+    except Exception as error:
         if generated_mnemonic is not None and getattr(app_ctx.output, "json_mode", False):
             app_ctx.output.error(str(error), data={"mnemonic": generated_mnemonic})
         else:

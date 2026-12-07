@@ -43,7 +43,7 @@ The signature message is `SHA-384("bittensor/p384-rolling/v1/transaction" || ful
 
 The runtime verifies the signature and advances the stored commitment before inner dispatch (inside the outer validity transaction so a validity-rejected extrinsic rolls back without mutating the commitment, while a valid extrinsic whose inner call fails still commits the rotation). Retrying after failed dispatch requires the next index and a new nonce. The pool tag is constructed by `ValidTransaction::with_tag_prefix("PqKeys:P384Rolling")`; both the prefix and the byte-vector tag are SCALE encoded by that builder. Rolling transactions provide the **current** commitment tag `(b"p384-current", account, current)` being consumed, so at most one rolling transaction per commitment can sit in the mempool at a time. Wait for inclusion before submitting the successor rolling transaction, or transition to `MlDsa65` via additive signature variant 7 (`P384RollingTransition`, signing `"bittensor/p384-rolling/v1/transition" || payload || [next_alg] || next_hash`) if mempool pipelining is needed.
 
-The generic seed derivation is deterministic and recoverable. Wallets search indices `0..scan_limit`, with a default limit of 1,024. An account rotated beyond that bound needs a larger scan bound or restored wallet state; an unbounded scan is not implicit.
+The generic seed derivation is deterministic and recoverable. Wallets search indices `0..scan_limit`, with a default limit of 100,000 (configurable via `BT_PQ_ROLLING_SCAN_LIMIT` or the `max_scan` parameter). An account rotated beyond that bound needs a larger scan bound or restored wallet state; an unbounded scan is not implicit.
 
 ## Mirrors and freeze
 

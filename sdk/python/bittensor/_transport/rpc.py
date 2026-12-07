@@ -92,6 +92,24 @@ def _redacted_frame_for_log(frame: Any) -> Any:
     return frame
 
 
+def _redacted_response_for_log(frame: Any, sensitive_ids: set[Any]) -> Any:
+    if isinstance(frame, list):
+        return [_redacted_response_for_log(item, sensitive_ids) for item in frame]
+    if isinstance(frame, dict) and frame.get("id") in sensitive_ids:
+        redacted = dict(frame)
+        if "error" in redacted:
+            err = redacted["error"]
+            redacted["error"] = (
+                {"code": err.get("code"), "message": "<redacted>"}
+                if isinstance(err, dict)
+                else "<redacted>"
+            )
+        if "result" in redacted:
+            redacted["result"] = "<redacted>"
+        return redacted
+    return frame
+
+
 # Cap per-subscription buffering so a slow consumer cannot grow memory without
 # bound; on overflow the oldest update is dropped in favor of the newest.
 _SUBSCRIPTION_QUEUE_MAXSIZE = 2048
@@ -801,13 +819,31 @@ class RpcSession:
             self._consecutive_failures = 0
             if isinstance(raw, bytes):
                 raw = raw.decode()
-            if raw_logger.isEnabledFor(logging.DEBUG):
-                raw_logger.debug(f"WEBSOCKET_RECEIVE> {raw}")
             try:
                 message = json.loads(raw)
             except ValueError:
+                if raw_logger.isEnabledFor(logging.DEBUG):
+                    has_sensitive_pending = any(
+                        p.frame.get("method") in _SENSITIVE_RPC_METHODS
+                        for p in self._pending.values()
+                    )
+                    if has_sensitive_pending:
+                        raw_logger.debug("WEBSOCKET_RECEIVE> <redacted unparseable frame>")
+                    else:
+                        raw_logger.debug(f"WEBSOCKET_RECEIVE> {raw}")
                 logger.warning("Dropping unparseable frame from node")
                 continue
+            if raw_logger.isEnabledFor(logging.DEBUG):
+                sensitive_ids = {
+                    req_id
+                    for req_id, pending in self._pending.items()
+                    if pending.frame.get("method") in _SENSITIVE_RPC_METHODS
+                }
+                if sensitive_ids:
+                    redacted_payload = _dumps(_redacted_response_for_log(message, sensitive_ids))
+                    raw_logger.debug(f"WEBSOCKET_RECEIVE> {redacted_payload}")
+                else:
+                    raw_logger.debug(f"WEBSOCKET_RECEIVE> {raw}")
             if isinstance(message, list):
                 for item in message:
                     self._dispatch(item)

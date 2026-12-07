@@ -510,3 +510,199 @@ def test_h160_status_note_covers_all_four_states(
     seed.h160_status(app_ctx, EVM)
     fields = output.detail.call_args.args[1]
     assert expected_substr in fields["note"]
+
+
+def test_disconnected_offline_proof_and_online_submission(tmp_path, monkeypatch):
+    import json
+    import stat
+
+    genesis_hex = "0x" + "11" * 32
+    proof_file = tmp_path / "ledger-proof.json"
+    monkeypatch.setattr(
+        bittensor_core, "prove_ledger_migration", lambda *a: b"\xde\xad\xbe\xef", raising=False
+    )
+    monkeypatch.setattr(seed, "read_mnemonic_and_passphrase", lambda **kw: (ABANDON, ""))
+    monkeypatch.setattr(seed.wallets, "resolve_wallet_password", lambda *a, **kw: "offline-pw")
+
+    offline_output = SimpleNamespace(detail=Mock(), error=Mock())
+    offline_ctx = SimpleNamespace(
+        output=offline_output,
+        wallet_path=str(tmp_path / "offline-wallets"),
+        confirm=Mock(),
+        run=Mock(side_effect=AssertionError("offline proof generation must make zero RPC calls")),
+        dry_run=False,
+    )
+    seed.migrate_seed(
+        offline_ctx,
+        kind="ledger",
+        address=LEDGER,
+        derivation_path="m/44'/354'/0'/0'/0'",
+        pq_wallet_name="offline-ledger-pq",
+        mnemonic_stdin=True,
+        migration_type="ml-dsa-65",
+        genesis_hash=genesis_hex,
+        proof_out=proof_file,
+    )
+    assert offline_ctx.run.call_count == 0
+    assert proof_file.is_file()
+    assert stat.S_IMODE(proof_file.stat().st_mode) == 0o600
+    assert (tmp_path / "offline-wallets" / "offline-ledger-pq" / "coldkey").is_file()
+    package = json.loads(proof_file.read_text())
+    assert package["version"] == 1
+    assert package["kind"] == "ledger"
+    assert package["address"] == LEDGER
+    assert package["genesis_hash"] == genesis_hex
+    assert package["proof"] == "0xdeadbeef"
+    assert offline_output.detail.call_args.args[1]["offline"] is True
+    assert offline_output.detail.call_args.args[1]["submitted"] is False
+
+    # Online submission verifies genesis hash mismatch.
+    class WrongGenesisSubstrate:
+        async def genesis_hash(self):
+            return "0x" + "22" * 32
+
+    bad_output = SimpleNamespace(detail=Mock(), error=Mock())
+    bad_ctx = SimpleNamespace(
+        output=bad_output,
+        dry_run=False,
+        run=lambda cb: asyncio.run(
+            cb(SimpleNamespace(_substrate=SimpleNamespace(raw=WrongGenesisSubstrate())))
+        ),
+    )
+    with pytest.raises(typer.Exit):
+        seed.submit_proof_package(bad_ctx, proof_path=proof_file, expected_kind="ledger")
+    assert "genesis hash" in bad_output.error.call_args.args[0]
+
+    # Online submission rejects unfinalized best-block binding (#83).
+    class UnfinalizedSubstrate:
+        async def genesis_hash(self):
+            return genesis_hex
+
+        async def get_chain_finalised_head(self):
+            return "0x" + "aa" * 32
+
+        async def query(self, pallet, storage, args, block_hash=None):
+            if block_hash is not None:
+                return None
+            return (
+                {"alg": "MlDsa65", "hash": package["commitment"]["hash"]}
+                if storage == "PqCommitmentOf"
+                else None
+            )
+
+    unfin_output = SimpleNamespace(detail=Mock(), error=Mock())
+    unfin_ctx = SimpleNamespace(
+        output=unfin_output,
+        dry_run=False,
+        run=lambda cb: asyncio.run(
+            cb(SimpleNamespace(_substrate=SimpleNamespace(raw=UnfinalizedSubstrate())))
+        ),
+    )
+    with pytest.raises(typer.Exit):
+        seed.submit_proof_package(unfin_ctx, proof_path=proof_file, expected_kind="ledger")
+    assert "unfinalized" in unfin_output.error.call_args.args[0]
+
+    # Online submission succeeds without any local secrets or prover.
+    submitted_calls = []
+
+    class OnlineSubstrate:
+        async def genesis_hash(self):
+            return genesis_hex
+
+        async def get_chain_finalised_head(self):
+            return "0x" + "bb" * 32
+
+        async def query(self, pallet, storage, args, block_hash=None):
+            if block_hash == "0x" + "cc" * 32 and storage == "PqCommitmentOf":
+                return {"alg": "MlDsa65", "hash": package["commitment"]["hash"]}
+            return None
+
+        async def compose_call(self, pallet, function, params):
+            submitted_calls.append((pallet, function, params))
+            return SimpleNamespace(data=b"\x01\x02")
+
+        async def submit_extrinsic(self, extrinsic, **kwargs):
+            assert kwargs["wait_for_finalization"] is True
+            return SimpleNamespace(is_success=True, total_fee_amount=0, block_hash="0x" + "cc" * 32)
+
+    online_output = SimpleNamespace(detail=Mock(), error=Mock())
+    online_ctx = SimpleNamespace(
+        output=online_output,
+        dry_run=False,
+        run=lambda cb: asyncio.run(
+            cb(SimpleNamespace(_substrate=SimpleNamespace(raw=OnlineSubstrate())))
+        ),
+    )
+    seed.submit_proof_package(online_ctx, proof_path=proof_file, expected_kind="ledger")
+    assert submitted_calls[0][0] == "PqKeys"
+    assert submitted_calls[0][1] == "migrate_with_seed_commitment"
+    assert submitted_calls[0][2]["proof"] == b"\xde\xad\xbe\xef"
+    assert online_output.detail.call_args.args[1]["bound"] is True
+    assert online_output.detail.call_args.args[1]["stored_key_verified"] is True
+
+    # CLI flags are exposed for both wallet migrate and evm migrate.
+    for cmd in (["wallet", "migrate", "--help"], ["evm", "migrate", "--help"]):
+        res = CliRunner().invoke(app, cmd)
+        assert res.exit_code == 0, res.output
+        assert "--proof-out" in res.output
+        assert "--proof-in" in res.output
+        assert "--genesis-hash" in res.output
+
+
+def test_submit_proof_package_completes_one_sided_evm_commitment(tmp_path):
+    import json
+
+    genesis_hex = "0x" + "33" * 32
+    commit_hex = "0x" + "44" * 32
+    proof_file = tmp_path / "evm-proof.json"
+    proof_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "kind": "evm",
+                "address": EVM,
+                "scheme": "ml-dsa-65",
+                "genesis_hash": genesis_hex,
+                "commitment": {"alg": "MlDsa65", "hash": commit_hex},
+                "proof": "0xabcd",
+            }
+        )
+    )
+    submitted = []
+
+    class OneSidedEvmSubstrate:
+        async def genesis_hash(self):
+            return genesis_hex
+
+        async def get_chain_finalised_head(self):
+            return "0x" + "aa" * 32
+
+        async def query(self, pallet, storage, args, block_hash=None):
+            if block_hash == "0x" + "aa" * 32:
+                # H160 commitment exists, native mirror missing -> must NOT short-circuit!
+                if storage == "PqCommitmentOfH160":
+                    return {"alg": "MlDsa65", "hash": commit_hex}
+                return None
+            if block_hash == "0x" + "dd" * 32:
+                return {"alg": "MlDsa65", "hash": commit_hex}
+            return None
+
+        async def compose_call(self, pallet, function, params):
+            submitted.append((pallet, function, params))
+            return SimpleNamespace(data=b"\x01")
+
+        async def submit_extrinsic(self, extrinsic, **kwargs):
+            return SimpleNamespace(is_success=True, total_fee_amount=0, block_hash="0x" + "dd" * 32)
+
+    output = SimpleNamespace(detail=Mock(), error=Mock())
+    app_ctx = SimpleNamespace(
+        output=output,
+        dry_run=False,
+        run=lambda cb: asyncio.run(
+            cb(SimpleNamespace(_substrate=SimpleNamespace(raw=OneSidedEvmSubstrate())))
+        ),
+    )
+    seed.submit_proof_package(app_ctx, proof_path=proof_file, expected_kind="evm")
+    assert len(submitted) == 1
+    assert submitted[0][1] == "migrate_h160_with_commitment"
+    assert output.detail.call_args.args[1]["mirrored_key_verified"] is True

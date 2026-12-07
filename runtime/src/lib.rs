@@ -2201,14 +2201,13 @@ impl_runtime_apis! {
         }
     }
 
-    impl sp_consensus_aura::AuraApi<Block, AuraId> for Runtime {
+    impl sp_consensus_aura::AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId> for Runtime {
         fn slot_duration() -> sp_consensus_aura::SlotDuration {
             sp_consensus_aura::SlotDuration::from_millis(Aura::slot_duration())
         }
 
-        fn authorities() -> Vec<AuraId> {
-            authority_codec_migration::aura_authorities_before_migration()
-                .unwrap_or_else(|| pallet_aura::Authorities::<Runtime>::get().into_inner())
+        fn authorities() -> Vec<sp_consensus_aura::sr25519::AuthorityId> {
+            authority_codec_migration::legacy_aura_authorities_for_v498()
         }
     }
 
@@ -2224,6 +2223,13 @@ impl_runtime_apis! {
                     authorities.into_iter().map(|id| id.encode()).collect(),
                 )
             })
+        }
+
+        fn aura_authorities() -> Vec<Vec<u8>> {
+            authority_codec_migration::current_aura_authorities()
+                .into_iter()
+                .map(|id| id.encode())
+                .collect()
         }
     }
 

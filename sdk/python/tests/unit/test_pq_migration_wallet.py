@@ -600,3 +600,101 @@ def test_wallet_migrate_dry_run_and_frozen_error_message(tmp_path, monkeypatch):
     assert "EC binding is frozen" in err_args[0]
     assert "--zk" in err_kwargs.get("help", "")
     assert "--ledger" in err_kwargs.get("help", "")
+
+    # SLH freeze guidance must not tell the user to run proof migration with SLH (#115).
+    with pytest.raises(typer.Exit):
+        wallet_commands.migrate_wallet(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="frozen-slh",
+            migration_type="slh-dsa-shake-128s",
+            seed_stdin=False,
+            generate_pq=False,
+            zk=False,
+            ledger=False,
+            address=None,
+            derivation_path="m/44'/354'/0'/0'/0'",
+            mnemonic_stdin=False,
+            passphrase_stdin=False,
+            overwrite=False,
+        )
+    slh_help = output.error.call_args[1].get("help", "")
+    assert "not slh-dsa-shake-128s" in slh_help
+
+    # --generate-pq freeze guidance must reject proof migration combination (#115).
+    with pytest.raises(typer.Exit):
+        wallet_commands.migrate_wallet(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="frozen-gen",
+            migration_type="ml-dsa-65",
+            seed_stdin=False,
+            generate_pq=True,
+            zk=False,
+            ledger=False,
+            address=None,
+            derivation_path="m/44'/354'/0'/0'/0'",
+            mnemonic_stdin=False,
+            passphrase_stdin=False,
+            overwrite=False,
+        )
+    gen_help = output.error.call_args[1].get("help", "")
+    assert "cannot be combined with --generate-pq" in gen_help
+
+
+def test_wallet_migrate_rejects_unfinalized_best_block_binding(tmp_path, monkeypatch):
+    import asyncio
+
+    import typer
+
+    from bittensor.cli.commands import wallet as wallet_commands
+
+    source = Wallet("src", path=str(tmp_path))
+    source.regenerate_coldkey(
+        seed=bytes([7]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+
+    class Raw:
+        async def get_chain_finalised_head(self):
+            return "0x" + "aa" * 32
+
+        async def query(self, pallet, storage, args=None, block_hash=None):
+            if storage == "EcFrozen":
+                return False
+            if block_hash is not None:
+                return None
+            return (
+                {"alg": "MlDsa65", "hash": "0x" + "11" * 32}
+                if storage == "PqCommitmentOf"
+                else None
+            )
+
+    client = SimpleNamespace(_substrate=SimpleNamespace(raw=Raw()))
+    output = SimpleNamespace(detail=Mock(), error=Mock(), alert=Mock(), json_mode=False)
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        wallet=lambda: source,
+        dry_run=False,
+        wallet_password_file=None,
+        macos_password=False,
+        keychain_password=False,
+        confirm=Mock(),
+        run=lambda cb: asyncio.run(cb(client)),
+        output=output,
+    )
+    monkeypatch.setattr(wallet_commands, "ctx_of", lambda ctx: app_ctx)
+    monkeypatch.setattr(wallet_commands, "confirm_wallet", lambda *a, **kw: None)
+    with pytest.raises(typer.Exit):
+        wallet_commands.migrate_wallet(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="unfin-dest",
+            migration_type="ml-dsa-65",
+            seed_stdin=False,
+            generate_pq=False,
+            zk=False,
+            ledger=False,
+            address=None,
+            derivation_path="m/44'/354'/0'/0'/0'",
+            mnemonic_stdin=False,
+            passphrase_stdin=False,
+            overwrite=False,
+        )
+    assert "unfinalized" in output.error.call_args[0][0]

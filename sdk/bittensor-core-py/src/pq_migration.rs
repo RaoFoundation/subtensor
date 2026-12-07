@@ -367,6 +367,29 @@ impl PqMigrationSignerPy {
         Ok(PyBytes::new(py, &encoded))
     }
 
+    /// Sign a rolling P-384 -> ML-DSA (or rolling) commitment transition at `index`
+    /// inside Rust without exposing raw seed bytes to Python (signature variant 7).
+    fn sign_p384_transition<'py>(
+        &self,
+        py: Python<'py>,
+        index: u32,
+        payload: &[u8],
+        next_alg: u8,
+        next_hash: &[u8],
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let next_hash = commitment32(next_hash)?;
+        let signature = self
+            .inner
+            .sign_p384_transition(index, payload, next_alg, next_hash)
+            .map_err(to_py_err)?;
+        let mut encoded = Vec::with_capacity(49 + 96 + 1 + 32);
+        encoded.extend_from_slice(&signature.pubkey);
+        encoded.extend_from_slice(&signature.sig);
+        encoded.push(signature.next_alg);
+        encoded.extend_from_slice(&signature.next_hash);
+        Ok(PyBytes::new(py, &encoded))
+    }
+
     /// Return SCALE `PqMlDsa65Reveal { signer, pubkey, sig }` fields, without the enum variant.
     fn sign_reveal<'py>(&self, py: Python<'py>, payload: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
         Ok(PyBytes::new(

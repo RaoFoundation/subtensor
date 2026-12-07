@@ -128,6 +128,7 @@ class OffchainWorkerApi:
 class PqConsensusApi:
     pq_aura_from_slot = Method('PqConsensusApi', 'pq_aura_from_slot')
     pending_aura_authorities = Method('PqConsensusApi', 'pending_aura_authorities')
+    aura_authorities = Method('PqConsensusApi', 'aura_authorities')
 
 class PqGrandpaConsensusApi:
     pq_aura_from_slot = Method('PqGrandpaConsensusApi', 'pq_aura_from_slot')

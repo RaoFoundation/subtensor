@@ -248,16 +248,24 @@ async def test_pq_migration_cli_mnemonic_transfer_and_refusals(tmp_path):
         )
         assert transferred["success"] is True
         assert await free_balance(client, recipient.ss58_address) > before
-        await run.cli(
-            "source",
-            "wallet",
-            "regen-coldkey",
-            "--seed",
-            os.urandom(32).hex(),
-            "--no-password",
-            "--overwrite",
+        raw_wallet = bt.Wallet("source", path=run.path)
+        raw_wallet._set_coldkey(
+            Keypair.create_from_seed(os.urandom(32)),
+            encrypt=False,
+            overwrite=True,
+            save_coldkey_to_env=False,
+            coldkey_password=None,
         )
-        raw_address = bt.Wallet("source", path=run.path).coldkeypub.ss58_address
+        run.evidence.append(
+            {
+                "wallet": "source",
+                "args": ("<local raw-seed wallet setup>",),
+                "code": 0,
+                "stdout": "Local raw-seed wallet prepared (secret not passed in process args).\n",
+                "stderr": "",
+            }
+        )
+        raw_address = raw_wallet.coldkeypub.ss58_address
         result = await client.execute(
             bt.intents.Transfer(raw_address, 20), dev_wallet(), shielded=False
         )

@@ -1,11 +1,13 @@
 use sc_client_api::{AuxStore, UsageProvider};
 use sp_api::ProvideRuntimeApi;
-use sp_consensus_aura::{AuraApi, Slot, SlotDuration, digests::CompatibleDigestItem};
+use sp_consensus_aura::{
+    AuraApi, Slot, SlotDuration, digests::CompatibleDigestItem,
+    sr25519::AuthorityId as LegacyAuraAuthorityId,
+};
 use sp_inherents::InherentData;
 use sp_runtime::{Digest, DigestItem, traits::Block as BlockT};
 use sp_timestamp::TimestampInherentData;
 use std::{marker::PhantomData, sync::Arc};
-use subtensor_pq_consensus::PqAuthorityId;
 
 /// Aura slot pre-digests do not contain an authority signature. Keeping this
 /// provider authority-generic avoids imposing the stock fixed-size Aura type.
@@ -33,7 +35,7 @@ impl<B, C> AuraDataProvider<B, C>
 where
     B: BlockT,
     C: AuxStore + ProvideRuntimeApi<B> + UsageProvider<B>,
-    C::Api: AuraApi<B, PqAuthorityId>,
+    C::Api: AuraApi<B, LegacyAuraAuthorityId>,
 {
     #[allow(clippy::expect_used)]
     pub fn new(client: Arc<C>) -> Self {

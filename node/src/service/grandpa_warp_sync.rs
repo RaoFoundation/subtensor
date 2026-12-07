@@ -3,7 +3,7 @@ use sc_chain_spec::ChainType;
 use sc_consensus_grandpa::{AuthoritySetHardFork, warp_proof::HardForks};
 use sc_network_sync::strategy::warp::{EncodedProof, VerificationResult, WarpSyncProvider};
 use sp_consensus_grandpa::{AuthorityId, AuthorityList, SetId};
-use sp_core::{ByteArray, H256};
+use sp_core::H256;
 
 const FINNEY_GENESIS: H256 = H256(hex_literal::hex!(
     "2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03"
@@ -140,12 +140,7 @@ fn testnet_checkpoint_authorities() -> AuthorityList {
         hex_literal::hex!("d97a64267f177505b0565a18677c9f5d4284d7f2eb96d515556e7e52217f82e9"),
     ]
     .into_iter()
-    .map(|bytes| {
-        (
-            AuthorityId::from_slice(&bytes).expect("authority IDs are exactly 32 bytes"),
-            1,
-        )
-    })
+    .map(|bytes| (AuthorityId::from(bytes), 1))
     .collect()
 }
 

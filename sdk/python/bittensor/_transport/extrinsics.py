@@ -262,7 +262,7 @@ def prepare_extrinsic(
         metadata_hash=metadata_hash,
     )
     payload = call_data + included_in_extrinsic + included_in_signed_data
-    if len(payload) > 256 and crypto_type not in (3, 4, 5, 6):
+    if len(payload) > 256 and crypto_type not in (3, 4, 5, 6, 7):
         # Substrate signing convention: oversized payloads are signed by hash.
         payload = blake2b(payload, digest_size=32).digest()
     return UnsignedExtrinsic(
@@ -343,14 +343,19 @@ def attach_signature(
     is spliced back in from its raw bytes, so nothing needs re-composing.
     """
     signature, signature_version = _normalize_signature(signature, unsigned.crypto_type)
-    if signature_version in (3, 4, 5, 6) and not unsigned._pq_migration:
+    if signature_version in (3, 4, 5, 6, 7) and not unsigned._pq_migration:
         raise ValueError("hashed accounts require the synchronized local wallet signing path")
     if unsigned._pq_migration:
-        if signature_version not in (3, 4, 5, 6):
+        if signature_version not in (3, 4, 5, 6, 7):
             raise ValueError("PQ migration requires a supported signature variant")
         if signature_version == 4 and len(signature) != 49 + 96 + 32:
             raise ValueError(
                 "P-384 rolling signature must contain pubkey, r||s, and next commitment"
+            )
+        if signature_version == 7 and len(signature) != 49 + 96 + 1 + 32:
+            raise ValueError(
+                "P-384 rolling transition signature must contain pubkey, r||s, next_alg, "
+                "and next commitment"
             )
         if signature_version in (3, 5):
             expected = 32 + (3309 if signature_version == 3 else 1953 + 3312)
@@ -459,17 +464,22 @@ async def create_signed_extrinsic(
         # estimation runs this path for every quote.
         signature, signature_version = _normalize_signature(signature, keypair.crypto_type)
         if not is_pq:
-            if signature_version in (3, 4, 5, 6):
+            if signature_version in (3, 4, 5, 6, 7):
                 raise ValueError(
                     "hashed accounts require the synchronized local wallet signing path"
                 )
             encoder = codec.encode_signed_extrinsic
         else:
-            if signature_version not in (3, 4, 5, 6):
+            if signature_version not in (3, 4, 5, 6, 7):
                 raise ValueError("PQ migration requires a supported signature variant")
             if signature_version == 4 and len(signature) != 49 + 96 + 32:
                 raise ValueError(
                     "P-384 rolling signature must contain pubkey, r||s, and next commitment"
+                )
+            if signature_version == 7 and len(signature) != 49 + 96 + 1 + 32:
+                raise ValueError(
+                    "P-384 rolling transition signature must contain pubkey, r||s, next_alg, "
+                    "and next commitment"
                 )
             if signature_version in (3, 5):
                 expected = 32 + (3309 if signature_version == 3 else 1954 + 3311)

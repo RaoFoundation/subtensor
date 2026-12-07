@@ -487,14 +487,9 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_supported_proof_scheme(scheme)?;
-            ensure!(
-                !PqKeyOfH160::<T>::contains_key(address)
-                    && !PqCommitmentOfH160::<T>::contains_key(address),
-                Error::<T>::AlreadyBound
-            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            ensure!(!Self::is_bound(&account), Error::<T>::AlreadyBound);
+            Self::ensure_can_bind_or_complete_h160_key(address, &account, scheme, &pq_public)?;
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&account)?;
             T::BindGuard::ensure_can_bind(&account)?;
@@ -595,14 +590,9 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
-            ensure!(
-                !PqKeyOfH160::<T>::contains_key(address)
-                    && !PqCommitmentOfH160::<T>::contains_key(address),
-                Error::<T>::AlreadyBound
-            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            ensure!(!Self::is_bound(&account), Error::<T>::AlreadyBound);
+            Self::ensure_can_bind_or_complete_h160_commitment(address, &account, commitment)?;
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&account)?;
             T::BindGuard::ensure_can_bind(&account)?;
@@ -973,8 +963,67 @@ pub mod pallet {
             Ok(account)
         }
 
+        fn ensure_can_bind_or_complete_h160_key(
+            address: sp_core::H160,
+            account: &T::AccountId,
+            scheme: PqScheme,
+            public: &[u8],
+        ) -> DispatchResult {
+            ensure!(
+                !PqCommitmentOfH160::<T>::contains_key(address)
+                    && !PqCommitmentOf::<T>::contains_key(account),
+                Error::<T>::AlreadyBound
+            );
+            match (PqKeyOfH160::<T>::get(address), PqKeyOf::<T>::get(account)) {
+                (None, None) => Ok(()),
+                (Some(existing), None) | (None, Some(existing)) => {
+                    ensure!(
+                        existing.scheme == scheme && existing.public.as_slice() == public,
+                        Error::<T>::AlreadyBound
+                    );
+                    Ok(())
+                }
+                (Some(_), Some(_)) => Err(Error::<T>::AlreadyBound.into()),
+            }
+        }
+
+        fn ensure_can_bind_or_complete_h160_commitment(
+            address: sp_core::H160,
+            account: &T::AccountId,
+            commitment: KeyCommitment,
+        ) -> DispatchResult {
+            ensure!(
+                !PqKeyOfH160::<T>::contains_key(address) && !PqKeyOf::<T>::contains_key(account),
+                Error::<T>::AlreadyBound
+            );
+            match (
+                PqCommitmentOfH160::<T>::get(address),
+                PqCommitmentOf::<T>::get(account),
+            ) {
+                (None, None) => Ok(()),
+                (Some(existing), None) | (None, Some(existing)) => {
+                    ensure!(existing == commitment, Error::<T>::AlreadyBound);
+                    Ok(())
+                }
+                (Some(existing_h160), Some(existing_native)) => {
+                    let links_complete = PqCommitmentAccountOfH160::<T>::get(address).as_ref()
+                        == Some(account)
+                        && PqCommitmentH160OfAccount::<T>::get(account) == Some(address);
+                    ensure!(
+                        !links_complete
+                            && existing_h160 == commitment
+                            && existing_native == commitment,
+                        Error::<T>::AlreadyBound
+                    );
+                    Ok(())
+                }
+            }
+        }
+
         /// Shared by the pre-freeze bind and post-crack seed-proof migration.
         /// Bindings are permanent and mirror the exact native balance account.
+        /// Also completes pre-existing one-sided H160/native bindings when the
+        /// existing side matches the requested key (#37).
         pub fn do_bind_h160(
             address: sp_core::H160,
             scheme: PqScheme,
@@ -984,33 +1033,35 @@ pub mod pallet {
                 valid_public_key(scheme, &public),
                 Error::<T>::InvalidPublicKey
             );
-            ensure!(
-                !PqKeyOfH160::<T>::contains_key(address)
-                    && !PqCommitmentOfH160::<T>::contains_key(address),
-                Error::<T>::AlreadyBound
-            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            Self::ensure_unbound(&account)?;
+            T::BindGuard::ensure_can_bind(&account)?;
+            Self::ensure_can_bind_or_complete_h160_key(address, &account, scheme, &public)?;
             Self::clear_eip7702_delegation_if_present(address)?;
-            frame_system::Pallet::<T>::inc_sufficients(&account);
-            PqKeyOf::<T>::insert(
-                &account,
-                BoundPqKey {
+            let native_missing = !PqKeyOf::<T>::contains_key(&account);
+            let h160_missing = !PqKeyOfH160::<T>::contains_key(address);
+            if native_missing {
+                frame_system::Pallet::<T>::inc_sufficients(&account);
+                PqKeyOf::<T>::insert(
+                    &account,
+                    BoundPqKey {
+                        scheme,
+                        public: public.clone(),
+                    },
+                );
+                Self::deposit_event(Event::PqKeyBound {
+                    account: account.clone(),
                     scheme,
-                    public: public.clone(),
-                },
-            );
-            PqKeyOfH160::<T>::insert(address, BoundPqKey { scheme, public });
-            Self::deposit_event(Event::PqKeyBound {
-                account: account.clone(),
-                scheme,
-            });
-            Self::deposit_event(Event::PqH160Bound {
-                address,
-                account,
-                scheme,
-            });
+                });
+            }
+            if h160_missing {
+                PqKeyOfH160::<T>::insert(address, BoundPqKey { scheme, public });
+                Self::deposit_event(Event::PqH160Bound {
+                    address,
+                    account,
+                    scheme,
+                });
+            }
             Ok(())
         }
 
@@ -1062,29 +1113,33 @@ pub mod pallet {
             commitment: KeyCommitment,
         ) -> DispatchResult {
             Self::ensure_commitment_supported(commitment)?;
-            ensure!(
-                !PqKeyOfH160::<T>::contains_key(address)
-                    && !PqCommitmentOfH160::<T>::contains_key(address),
-                Error::<T>::AlreadyBound
-            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            Self::ensure_unbound(&account)?;
+            T::BindGuard::ensure_can_bind(&account)?;
+            Self::ensure_can_bind_or_complete_h160_commitment(address, &account, commitment)?;
             Self::clear_eip7702_delegation_if_present(address)?;
-            frame_system::Pallet::<T>::inc_sufficients(&account);
-            PqCommitmentOf::<T>::insert(&account, commitment);
-            PqCommitmentOfH160::<T>::insert(address, commitment);
+            let native_missing = !PqCommitmentOf::<T>::contains_key(&account);
+            let h160_missing = !PqCommitmentOfH160::<T>::contains_key(address);
+            if native_missing {
+                frame_system::Pallet::<T>::inc_sufficients(&account);
+                PqCommitmentOf::<T>::insert(&account, commitment);
+                Self::deposit_event(Event::PqCommitmentBound {
+                    account: account.clone(),
+                    commitment,
+                });
+            }
+            if h160_missing {
+                PqCommitmentOfH160::<T>::insert(address, commitment);
+            }
             PqCommitmentAccountOfH160::<T>::insert(address, &account);
             PqCommitmentH160OfAccount::<T>::insert(&account, address);
-            Self::deposit_event(Event::PqCommitmentBound {
-                account: account.clone(),
-                commitment,
-            });
-            Self::deposit_event(Event::PqH160CommitmentBound {
-                address,
-                account,
-                commitment,
-            });
+            if h160_missing {
+                Self::deposit_event(Event::PqH160CommitmentBound {
+                    address,
+                    account,
+                    commitment,
+                });
+            }
             Ok(())
         }
 
@@ -1104,15 +1159,10 @@ pub mod pallet {
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
             Self::ensure_h160_account_state(&address)?;
             Self::ensure_commitment_supported(commitment)?;
-            ensure!(
-                !PqKeyOfH160::<T>::contains_key(address)
-                    && !PqCommitmentOfH160::<T>::contains_key(address),
-                Error::<T>::AlreadyBound
-            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
             T::BindGuard::ensure_h160_ec_bind(address, &account)?;
-            Self::ensure_unbound(&account)?;
+            Self::ensure_can_bind_or_complete_h160_commitment(address, &account, commitment)?;
             Self::ensure_h160_eoa_or_delegation(address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             let genesis: [u8; 32] = genesis
@@ -1211,15 +1261,10 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
             Self::ensure_supported_proof_scheme(scheme)?;
-            ensure!(
-                !PqKeyOfH160::<T>::contains_key(address)
-                    && !PqCommitmentOfH160::<T>::contains_key(address),
-                Error::<T>::AlreadyBound
-            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
             T::BindGuard::ensure_h160_ec_bind(address, &account)?;
-            Self::ensure_unbound(&account)?;
+            Self::ensure_can_bind_or_complete_h160_key(address, &account, scheme, public)?;
             Self::ensure_h160_eoa_or_delegation(address)?;
             ensure!(
                 valid_public_key(scheme, public),
@@ -1580,18 +1625,46 @@ pub mod pallet {
                     ensure!(!Self::is_bound(address), InvalidTransaction::Stale);
                     address.clone()
                 }
-                Call::migrate_h160_with_proof { address, .. }
-                | Call::migrate_h160_with_commitment { address, .. }
-                | Call::bind_h160_with_ec_signature { address, .. }
-                | Call::bind_h160_with_commitment { address, .. } => {
-                    ensure!(
-                        !PqKeyOfH160::<T>::contains_key(address)
-                            && !PqCommitmentOfH160::<T>::contains_key(address),
-                        InvalidTransaction::Stale
-                    );
+                Call::migrate_h160_with_proof {
+                    address,
+                    scheme,
+                    pq_public,
+                    ..
+                }
+                | Call::bind_h160_with_ec_signature {
+                    address,
+                    scheme,
+                    pq_public,
+                    ..
+                } => {
                     let mapped =
                         T::h160_binding_account(*address).ok_or(InvalidTransaction::BadProof)?;
-                    ensure!(!Self::is_bound(&mapped), InvalidTransaction::Stale);
+                    Self::ensure_can_bind_or_complete_h160_key(
+                        *address, &mapped, *scheme, pq_public,
+                    )
+                    .map_err(|_| InvalidTransaction::Stale)?;
+                    Self::ensure_h160_eoa_or_delegation(*address)
+                        .map_err(|_| InvalidTransaction::BadProof)?;
+                    mapped
+                }
+                Call::migrate_h160_with_commitment {
+                    address,
+                    commitment,
+                    ..
+                }
+                | Call::bind_h160_with_commitment {
+                    address,
+                    commitment,
+                    ..
+                } => {
+                    let mapped =
+                        T::h160_binding_account(*address).ok_or(InvalidTransaction::BadProof)?;
+                    Self::ensure_can_bind_or_complete_h160_commitment(
+                        *address,
+                        &mapped,
+                        *commitment,
+                    )
+                    .map_err(|_| InvalidTransaction::Stale)?;
                     Self::ensure_h160_eoa_or_delegation(*address)
                         .map_err(|_| InvalidTransaction::BadProof)?;
                     mapped

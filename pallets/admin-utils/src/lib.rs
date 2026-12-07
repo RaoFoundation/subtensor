@@ -3686,8 +3686,14 @@ pub mod pallet {
             grandpa_pop: BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
         ) -> DispatchResult {
             ensure_root(origin)?;
+            // Block staging while an Aura rotation is still pending (use
+            // `cancel_slh_consensus_activation` first) or while GRANDPA already
+            // has an in-flight change. Once Aura has enacted but before GRANDPA
+            // signals, allow staging a replacement roster for `force_activate_slh_consensus` (#38).
             ensure!(
-                !Self::has_pending_pq_rotation(),
+                !PendingAuraAccounts::<T>::exists()
+                    && T::Aura::pending_authorities().is_none()
+                    && !T::Grandpa::has_pending_change(),
                 Error::<T>::SlhConsensusAlreadyActivated
             );
             // All four PQ consensus schemes (SLH-DSA-SHAKE-128s, ML-DSA-44/65/87) are supported.

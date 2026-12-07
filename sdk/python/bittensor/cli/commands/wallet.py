@@ -2158,17 +2158,13 @@ def generate_authority_keys(
         )
         data = bytes.fromhex(encoded.removeprefix("0x"))
         scheme, public_len, signature_len = schemes[key_type]
-        encoded_len = public_len + 1
-        if len(data) < 2 * encoded_len + 2 * signature_len + 4:
-            raise ValueError("node returned a malformed authority-key response")
-        aura, grandpa = data[:encoded_len], data[encoded_len : 2 * encoded_len]
-        if aura[0] != 0x80 + scheme or grandpa[0] != aura[0]:
-            raise ValueError("node returned an unexpected authority scheme")
-        offset = 2 * encoded_len
+        offset = 0
+        aura, offset = _decode_pq_authority(data, offset, scheme, public_len)
+        grandpa, offset = _decode_pq_authority(data, offset, scheme, public_len)
         proofs = []
         for _ in range(2):
             length, offset = _compact_uint(data, offset)
-            if length != signature_len:
+            if length != signature_len or offset + length > len(data):
                 raise ValueError("node returned an invalid proof length")
             proofs.append(data[offset : offset + length])
             offset += length
@@ -2176,13 +2172,35 @@ def generate_authority_keys(
             raise ValueError("node returned trailing authority-key data")
         return aura, grandpa, proofs
 
+    def _decode_pq_authority(
+        data: bytes, offset: int, expected_scheme: int, expected_public_len: int
+    ) -> tuple[bytes, int]:
+        start = offset
+        if offset + 2 >= len(data):
+            raise ValueError("node returned a malformed authority-key response")
+        # Canonical derived enum SCALE for PqAuthorityId::Pq { scheme, public }:
+        # 0x01 || scheme_u8 || Compact<u32>(public_len) || public_bytes.
+        if data[offset] != 0x01 or data[offset + 1] != expected_scheme:
+            raise ValueError("node returned an unexpected authority scheme")
+        pub_len, offset = _compact_uint(data, offset + 2)
+        if pub_len != expected_public_len or offset + pub_len > len(data):
+            raise ValueError("node returned an invalid authority public key length")
+        offset += pub_len
+        return data[start:offset], offset
+
     def _compact_uint(data: bytes, offset: int) -> tuple[int, int]:
+        if offset >= len(data):
+            raise ValueError("node returned a malformed authority-key response")
         mode = data[offset] & 3
         if mode == 0:
             return data[offset] >> 2, offset + 1
         if mode == 1:
+            if offset + 2 > len(data):
+                raise ValueError("node returned a malformed authority-key response")
             return int.from_bytes(data[offset : offset + 2], "little") >> 2, offset + 2
         if mode == 2:
+            if offset + 4 > len(data):
+                raise ValueError("node returned a malformed authority-key response")
             return int.from_bytes(data[offset : offset + 4], "little") >> 2, offset + 4
         raise ValueError("non-canonical compact authority response")
 
@@ -2223,7 +2241,9 @@ def generate_authority_keys(
 @with_tx_globals
 def migrate_wallet(
     ctx: typer.Context,
-    pq_wallet_name: str = typer.Option(..., "--pq-wallet-name", "--pq-wallet.name"),
+    pq_wallet_name: Optional[str] = typer.Option(
+        None, "--pq-wallet-name", "--pq-wallet.name", help="Name for the new PQ wallet."
+    ),
     migration_type: str = typer.Option("ml-dsa-65", "--type"),
     seed_stdin: bool = typer.Option(
         False, "--seed-stdin", help="Read the 32-byte hex mini secret from stdin."
@@ -2256,6 +2276,27 @@ def migrate_wallet(
             "(with --ledger --mnemonic-stdin)."
         ),
     ),
+    genesis_hash: Optional[str] = typer.Option(
+        None,
+        "--genesis-hash",
+        help="32-byte 0x-hex chain genesis hash for offline proving (with --proof-out).",
+    ),
+    proof_out: Optional[Path] = typer.Option(
+        None,
+        "--proof-out",
+        help=(
+            "Generate the local proof and PQ wallet completely offline and "
+            "write the proof JSON here."
+        ),
+    ),
+    proof_in: Optional[Path] = typer.Option(
+        None,
+        "--proof-in",
+        help=(
+            "Submit a previously generated offline proof JSON from an online "
+            "machine without secrets."
+        ),
+    ),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
 ):
     """Bind a deterministic PQ key to this sr25519 or ed25519 coldkey before the EC freeze."""
@@ -2265,12 +2306,45 @@ def migrate_wallet(
         match_existing_binding,
         migrate_seed,
         reject_unsupported_tx_options,
+        submit_proof_package,
     )
 
     app_ctx: AppContext = ctx_of(ctx)
     if not isinstance(passphrase_stdin, bool):
         passphrase_stdin = bool(passphrase_stdin.default)
+    if isinstance(genesis_hash, typer.models.OptionInfo):
+        genesis_hash = genesis_hash.default
+    if isinstance(proof_out, typer.models.OptionInfo):
+        proof_out = proof_out.default
+    if isinstance(proof_in, typer.models.OptionInfo):
+        proof_in = proof_in.default
     reject_unsupported_tx_options(app_ctx, "wallet migrate")
+    if proof_in is not None:
+        if (
+            proof_out is not None
+            or genesis_hash is not None
+            or generate_pq
+            or mnemonic_stdin
+            or passphrase_stdin
+            or seed_stdin
+        ):
+            app_ctx.output.error(
+                "--proof-in cannot be combined with --proof-out, --genesis-hash, --generate-pq, "
+                "--mnemonic-stdin, --passphrase-stdin, or --seed-stdin"
+            )
+            raise typer.Exit(2)
+        if ledger and zk:
+            app_ctx.output.error("--ledger and --zk are mutually exclusive")
+            raise typer.Exit(2)
+        expected_kind = "ledger" if ledger else ("mini-secret" if zk else None)
+        submit_proof_package(app_ctx, proof_path=proof_in, expected_kind=expected_kind)
+        return
+    if (proof_out is not None or genesis_hash is not None) and not (ledger or zk):
+        app_ctx.output.error("--proof-out and --genesis-hash require --ledger or --zk")
+        raise typer.Exit(2)
+    if pq_wallet_name is None:
+        app_ctx.output.error("--pq-wallet-name is required")
+        raise typer.Exit(2)
     if generate_pq and (zk or ledger or seed_stdin or passphrase_stdin):
         app_ctx.output.error(
             "--generate-pq cannot be combined with --zk, --ledger, --seed-stdin, "
@@ -2310,6 +2384,8 @@ def migrate_wallet(
             migration_type=migration_type,
             unlock_options=_unlock_options(app_ctx),
             overwrite=overwrite,
+            genesis_hash=genesis_hash,
+            proof_out=proof_out,
         )
         return
     if zk:
@@ -2336,6 +2412,8 @@ def migrate_wallet(
             migration_type=migration_type,
             unlock_options=_unlock_options(app_ctx),
             overwrite=overwrite,
+            genesis_hash=genesis_hash,
+            proof_out=proof_out,
         )
         return
     confirm_wallet(app_ctx, help_text="Existing sr25519 or ed25519 wallet to migrate.")
@@ -2369,13 +2447,54 @@ def migrate_wallet(
     except (KeyfileError, ValueError, OSError) as error:
         _report_unlock_error(app_ctx, error)
 
+    def _freeze_help() -> str:
+        if migration_type == "slh-dsa-shake-128s":
+            return (
+                "proof migration (--zk / --ledger) supports --type ml-dsa-65 or "
+                "--type p384-rolling, not slh-dsa-shake-128s; rerun with --zk or --ledger "
+                "using --type ml-dsa-65 or --type p384-rolling on a pq-prover build"
+            )
+        if generate_pq:
+            return (
+                "proof migration (--zk / --ledger) derives keys deterministically from a "
+                "mini secret or recovery phrase and cannot be combined with --generate-pq; "
+                "rerun without --generate-pq using --zk or --ledger on a pq-prover build, "
+                "or wait for governance recovery if the wallet has no base mini secret"
+            )
+        return (
+            "rerun with --zk (sr25519 or ed25519 wallet) or --ledger (Ledger wallet) "
+            "using a pq-prover build"
+        )
+
     async def check(client):
         substrate = client._substrate.raw
-        bound, _committed, frozen = await asyncio.gather(
-            substrate.query("PqKeys", "PqKeyOf", [address]),
-            substrate.query("PqKeys", "PqCommitmentOf", [address]),
-            substrate.query("PqKeys", "EcFrozen"),
+        finalized = (
+            await substrate.get_chain_finalised_head()
+            if hasattr(substrate, "get_chain_finalised_head")
+            else None
         )
+        if finalized is not None:
+            bound, _committed, frozen = await asyncio.gather(
+                substrate.query("PqKeys", "PqKeyOf", [address], block_hash=finalized),
+                substrate.query("PqKeys", "PqCommitmentOf", [address], block_hash=finalized),
+                substrate.query("PqKeys", "EcFrozen", block_hash=finalized),
+            )
+            if bound is None and _committed is None:
+                best_bound, best_committed = await asyncio.gather(
+                    substrate.query("PqKeys", "PqKeyOf", [address]),
+                    substrate.query("PqKeys", "PqCommitmentOf", [address]),
+                )
+                if best_bound is not None or best_committed is not None:
+                    raise ValueError(
+                        "an unfinalized PQ binding is present in the best block; "
+                        "wait for finalization before retrying"
+                    )
+        else:
+            bound, _committed, frozen = await asyncio.gather(
+                substrate.query("PqKeys", "PqKeyOf", [address]),
+                substrate.query("PqKeys", "PqCommitmentOf", [address]),
+                substrate.query("PqKeys", "EcFrozen"),
+            )
         genesis = await substrate.genesis_hash() if migration_type == "slh-dsa-shake-128s" else None
         confirmed_nonce = None
         next_index = None
@@ -2387,7 +2506,11 @@ def migrate_wallet(
             confirmed_nonce = int((account or {}).get("nonce", 0))
         return genesis, bound, _committed, frozen, confirmed_nonce, next_index
 
-    genesis, bound, committed, frozen, confirmed_nonce, next_index = app_ctx.run(check)
+    try:
+        genesis, bound, committed, frozen, confirmed_nonce, next_index = app_ctx.run(check)
+    except ValueError as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(1)
     if getattr(app_ctx, "dry_run", False):
         app_ctx.output.detail(
             "PQ migration preview",
@@ -2406,10 +2529,7 @@ def migrate_wallet(
     if frozen and bound is None and committed is None:
         app_ctx.output.error(
             "EC binding is frozen; EC-signed migration is unavailable",
-            help=(
-                "rerun with --zk (sr25519 or ed25519 wallet) or --ledger (Ledger wallet) "
-                "using a pq-prover build"
-            ),
+            help=_freeze_help(),
         )
         raise typer.Exit(1)
 
@@ -2487,10 +2607,7 @@ def migrate_wallet(
     if frozen:
         app_ctx.output.error(
             "EC binding is frozen; EC-signed migration is unavailable",
-            help=(
-                "rerun with --zk (sr25519 or ed25519 wallet) or --ledger (Ledger wallet) "
-                "using a pq-prover build"
-            ),
+            help=_freeze_help(),
         )
         raise typer.Exit(1)
 

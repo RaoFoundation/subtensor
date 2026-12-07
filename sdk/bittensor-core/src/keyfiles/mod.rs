@@ -139,19 +139,10 @@ pub fn write_keyfile_atomic(path: &Path, data: &[u8], overwrite: bool) -> Result
         if overwrite {
             #[cfg(unix)]
             std::fs::rename(&temporary, path).map_err(|error| key_err(error.to_string()))?;
-            #[cfg(not(unix))]
-            {
-                if let Err(error) = std::fs::rename(&temporary, path) {
-                    if path.exists() {
-                        std::fs::remove_file(path)
-                            .map_err(|remove_err| key_err(remove_err.to_string()))?;
-                        std::fs::rename(&temporary, path)
-                            .map_err(|rename_err| key_err(rename_err.to_string()))?;
-                    } else {
-                        return Err(key_err(error.to_string()));
-                    }
-                }
-            }
+            #[cfg(windows)]
+            replace_file_windows(&temporary, path)?;
+            #[cfg(all(not(unix), not(windows)))]
+            replace_file_with_backup(&temporary, path)?;
         } else {
             std::fs::hard_link(&temporary, path).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -181,6 +172,102 @@ pub fn write_keyfile_atomic(path: &Path, data: &[u8], overwrite: bool) -> Result
         let _ = std::fs::remove_file(&temporary);
     }
     result
+}
+
+/// Atomically replace an existing file on Windows using `MoveFileExW` without
+/// ever unlinking the destination before the replacement succeeds.
+#[cfg(windows)]
+fn replace_file_windows(temporary: &Path, path: &Path) -> Result<(), CoreError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+
+    let src: Vec<u16> = temporary
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: both pointers reference null-terminated UTF-16 buffers valid for the call duration.
+    let ok = unsafe {
+        MoveFileExW(
+            src.as_ptr(),
+            dst.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(key_err(std::io::Error::last_os_error().to_string()));
+    }
+    Ok(())
+}
+
+/// Safe fallback file replacement for non-Unix/non-Windows platforms: move the
+/// existing file to a unique sibling backup before renaming the temporary file
+/// into place, and restore the backup if the replacement rename fails.
+#[cfg(any(all(not(unix), not(windows)), test))]
+fn replace_file_with_backup_using<F>(
+    temporary: &Path,
+    path: &Path,
+    mut rename_fn: F,
+) -> Result<(), CoreError>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    if rename_fn(temporary, path).is_ok() {
+        return Ok(());
+    }
+    if !path.exists() {
+        return rename_fn(temporary, path).map_err(|error| key_err(error.to_string()));
+    }
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| key_err("keyfile path must name a file"))?;
+    let mut backup = None;
+    for _ in 0..100 {
+        let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{}.{}.{}.bak",
+            name.to_string_lossy(),
+            std::process::id(),
+            sequence
+        ));
+        if !candidate.exists() {
+            backup = Some(candidate);
+            break;
+        }
+    }
+    let backup = backup.ok_or_else(|| key_err("could not allocate a backup keyfile path"))?;
+    rename_fn(path, &backup).map_err(|error| key_err(error.to_string()))?;
+    if let Err(rename_err) = rename_fn(temporary, path) {
+        let _ = std::fs::rename(&backup, path);
+        return Err(key_err(rename_err.to_string()));
+    }
+    let _ = std::fs::remove_file(&backup);
+    Ok(())
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn replace_file_with_backup(temporary: &Path, path: &Path) -> Result<(), CoreError> {
+    replace_file_with_backup_using(temporary, path, std::fs::rename)
 }
 
 pub fn encrypt_keyfile_data(keyfile_data: &[u8], password: &str) -> Result<Vec<u8>, CoreError> {
@@ -281,12 +368,26 @@ pub fn serialized_keypair_to_keyfile_data(keypair: &Keypair) -> Result<Vec<u8>, 
         data.insert("secretPhrase", json!(mnemonic));
     }
     if let Some(seed) = keypair.seed_bytes() {
-        data.insert("secretSeed", json!(format!("0x{}", hex::encode(seed))));
+        let mut seed_hex = String::with_capacity(2 + seed.len() * 2);
+        seed_hex.push_str("0x");
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for &byte in seed {
+            seed_hex.push(HEX[usize::from(byte >> 4)] as char);
+            seed_hex.push(HEX[usize::from(byte & 0x0f)] as char);
+        }
+        data.insert("secretSeed", serde_json::Value::String(seed_hex));
     }
 
-    if let Some(private_key) = keypair.private_key_bytes() {
-        let private_key_str = hex::encode(private_key);
-        data.insert("privateKey", json!(format!("0x{private_key_str}")));
+    if let Some(mut private_key) = keypair.private_key_bytes() {
+        let mut private_hex = String::with_capacity(2 + private_key.len() * 2);
+        private_hex.push_str("0x");
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for &byte in &private_key {
+            private_hex.push(HEX[usize::from(byte >> 4)] as char);
+            private_hex.push(HEX[usize::from(byte & 0x0f)] as char);
+        }
+        private_key.zeroize();
+        data.insert("privateKey", serde_json::Value::String(private_hex));
     }
 
     data.insert("ss58Address", json!(keypair.ss58_address()));
@@ -307,9 +408,15 @@ pub fn serialized_keypair_to_keyfile_data(keypair: &Keypair) -> Result<Vec<u8>, 
         // machine. Restore the identity; select rotating authority from chain.
     }
 
-    serde_json::to_string(&data)
+    let serialized = serde_json::to_string(&data)
         .map(|json_data| json_data.into_bytes())
-        .map_err(|error| key_err(format!("serialization error: {error}")))
+        .map_err(|error| key_err(format!("serialization error: {error}")));
+    for secret_field in ["secretPhrase", "secretSeed", "privateKey"] {
+        if let Some(serde_json::Value::String(mut secret)) = data.remove(secret_field) {
+            secret.zeroize();
+        }
+    }
+    serialized
 }
 
 /// Stored ss58Address, including the legacy leading-space `" ss58Address"`
@@ -995,5 +1102,65 @@ mod tests {
             .err()
             .expect("unknown fields must fail");
         assert!(error.to_string().contains("foo"));
+    }
+
+    #[test]
+    fn backup_replacement_restores_original_on_second_rename_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "bt_keyfile_backup_test_{}_{}",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("coldkey");
+        let temp = dir.join(".coldkey.tmp");
+        std::fs::write(&target, b"original-wallet").unwrap();
+        std::fs::write(&temp, b"new-wallet").unwrap();
+
+        let mut attempts = 0usize;
+        let err = replace_file_with_backup_using(&temp, &target, |src, dst| {
+            attempts += 1;
+            if attempts == 1 {
+                // Simulate Windows/non-Unix rename failing because target exists.
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination exists",
+                ))
+            } else if attempts == 2 {
+                // Moving original target -> backup succeeds.
+                std::fs::rename(src, dst)
+            } else {
+                // Moving temp -> target fails; original must be restored from backup.
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated rename failure",
+                ))
+            }
+        })
+        .expect_err("simulated second rename failure must error");
+        assert!(err.to_string().contains("simulated rename failure"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-wallet");
+
+        // Now verify the happy path replaces the file and removes the backup.
+        let mut happy_attempts = 0usize;
+        replace_file_with_backup_using(&temp, &target, |src, dst| {
+            happy_attempts += 1;
+            if happy_attempts == 1 {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination exists",
+                ))
+            } else {
+                std::fs::rename(src, dst)
+            }
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-wallet");
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(remaining.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

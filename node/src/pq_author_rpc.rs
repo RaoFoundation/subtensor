@@ -30,8 +30,7 @@ fn derive_role_suri(
     label: &str,
     role: &str,
 ) -> Result<String, jsonrpsee::types::ErrorObject<'static>> {
-    let parsed = SecretUri::from_str(suri)
-        .map_err(|source| error(format!("invalid secret URI: {source:?}")))?;
+    let parsed = SecretUri::from_str(suri).map_err(|_| error("invalid secret URI"))?;
     if parsed.phrase.expose_secret().starts_with("0x") && parsed.password.is_some() {
         return Err(error(
             "raw hex seed URIs do not support ///password suffixes",
@@ -251,6 +250,22 @@ mod tests {
         assert!(
             rpc.generate_keys_inner(Some(&hex_seed_with_path_and_pw), Some("ml-dsa-44"))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn malformed_suri_error_does_not_echo_secret_material() {
+        let keystore = Arc::new(PqKeystore::new(Arc::new(LocalKeystore::in_memory())));
+        let rpc = PqAuthor::new(keystore);
+        let secret_marker = "supersecret-validator-phrase-46";
+        let malformed = format!("{secret_marker}///unterminated/bad//\\x00");
+        let err = rpc
+            .generate_keys_inner(Some(&malformed), Some("ml-dsa-44"))
+            .unwrap_err();
+        let rendered = format!("{err:?}");
+        assert!(
+            !rendered.contains(secret_marker),
+            "RPC parse error must never echo secret URI material: {rendered}"
         );
     }
 }
