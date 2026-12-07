@@ -10,6 +10,7 @@ mod close;
 mod coldkey_swap;
 mod dissolution;
 mod expiry;
+mod flat_rate;
 mod fuzz;
 mod interest;
 mod long_attacks;
