@@ -226,8 +226,9 @@ def show_params(ctx: typer.Context):
     """Show the three switches and every lending parameter in force.
 
     Shows whether new shorts, borrows and longs can open anywhere, how much
-    collateral each needs, the caps, the longest durations (in blocks, with the
-    approximate time), and the interest settings. With --json it prints the
+    collateral each needs, the cap and the longest duration of longs (in blocks,
+    with the approximate time), and the interest settings. Shorts have no cap
+    and no end date. With --json it prints the
     `lending_params` read: rates and shares in basis points, durations in blocks.
 
     Examples:
@@ -685,12 +686,11 @@ _ROOT_HELP = {
     ),
     "set_short_params": (
         "Change the settings of shorts: how much collateral a short must lock (cover, "
-        "in basis points; 10,000 = 1 times), the share of a pool all shorts may take, "
-        "and the longest duration in blocks. Settings you leave out keep their value; "
-        "see the values in force with `btcli lending params`.",
+        "in basis points; 10,000 = 1 times). Shorts have no cap and no end date. See "
+        "the value in force with `btcli lending params`.",
         [
             "btcli lending params",
-            "btcli lending set-short-params --max-short-duration-blocks 50400",
+            "btcli lending set-short-params --cover-bps 50000",
         ],
     ),
     "set_long_params": (

@@ -13,7 +13,7 @@ DESCRIPTIONS: dict[str, str] = {
     "ShortingDisabled": (
         "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root "
         "sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still "
-        "closes, pays interest, expires and settles. Longs have their own switch. "
+        "closes, pays interest, defaults and settles. Longs have their own switch. "
         "`btcli lending params` shows both switches. The error also comes in the block in "
         "which root turned on the first switch of the pallet: the chain has no record of "
         "the pool at the start of that block, which the checks of an open read. Retry in "
@@ -143,12 +143,10 @@ DESCRIPTIONS: dict[str, str] = {
         "buy-back of its alpha at the current pool price. A close is paid from the locked TAO "
         "only, never from the free balance, and it is all or nothing, so the short stays open "
         "until the price falls enough or its collateral runs out. The buy-back price "
-        "includes a safety margin on the rounded-up pool cost. Once the chain has tried to "
-        "close it, at a random block of the day after its longest duration, it pays "
-        "the highest rate, and the chain tries the full close again at each interest charge, "
-        "until the close can be paid or the short defaults. Collateral is fixed at the open "
-        "and cannot be added. A buying long fails with this error at its close when all "
-        "its locked alpha would sell for less than the TAO it borrowed, or when the pool "
+        "includes a safety margin on the rounded-up pool cost. The chain never closes a "
+        "short by its age. Collateral is fixed at the open and cannot be added. A buying "
+        "long fails with this error at its close when all its locked alpha would sell for "
+        "less than the TAO it borrowed, or when the pool "
         "takes only a part of that sale: the buying long stays open until the price rises "
         "enough or it defaults. A borrow (`close_long`) never fails with this error."
     ),
@@ -290,8 +288,8 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "NoPosition",
             "You have no open position of this kind on this subnet.",
             "There is nothing to close or quote. The position was never opened, was "
-            "already closed, or the chain ended it: it ran out of collateral, reached "
-            "its longest duration, or its subnet was shut down.",
+            "already closed, or the chain ended it: it ran out of collateral, a long "
+            "reached its longest duration, or its subnet was shut down.",
             "List what you hold with `btcli lending positions`, or look at this subnet "
             "with `btcli lending show --netuid {netuid}`.",
         ),
@@ -361,8 +359,8 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "borrowed TAO. A close never takes from your free balance, so the position "
             "stays open.",
             "See what a close would do with `btcli lending show --netuid {netuid}` and "
-            "try again when the price has moved your way. The chain ends the position by "
-            "itself after its longest duration.",
+            "try again when the price has moved your way. A short stays open until then; "
+            "the chain ends a long by itself after its longest duration.",
         ),
         _guide(
             13,
