@@ -2038,17 +2038,17 @@ class Lending:
 
     @staticmethod
     def set_is_buy_longing_enabled(enabled: 'bool') -> Call:
-        'Turns buying longs on or off. Open buying longs keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        'Turns buying longs on or off. Open buying longs keep closing, paying interest, defaulting and settling at dissolution while it is off.'
         return Call('Lending', 'set_is_buy_longing_enabled', {'enabled': enabled})
 
     @staticmethod
     def set_is_longing_enabled(enabled: 'bool') -> Call:
-        'Turns longing on or off: the one switch of `open_long`. Open longs keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        'Turns longing on or off: the one switch of `open_long`. Open longs keep closing, paying interest, defaulting and settling at dissolution while it is off.'
         return Call('Lending', 'set_is_longing_enabled', {'enabled': enabled})
 
     @staticmethod
     def set_is_shorting_enabled(enabled: 'bool') -> Call:
-        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, paying interest, defaulting, expiring and settling at dissolution while it is off.'
+        'Turns shorting on or off: the one switch of `open_short`. Open shorts keep closing, paying interest, defaulting and settling at dissolution while it is off.'
         return Call('Lending', 'set_is_shorting_enabled', {'enabled': enabled})
 
     @staticmethod

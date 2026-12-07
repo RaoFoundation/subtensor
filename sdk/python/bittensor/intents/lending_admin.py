@@ -27,8 +27,6 @@ UNCHANGED_HELP = "Omit to keep the value in force."
 # `InvalidParams`, which does not name the field; checking here does.
 SHORT_PARAM_BOUNDS = {
     "cover_bps": (10_000, 100_000),
-    "max_short_share_bps": (1, 10_000),
-    "max_short_duration_blocks": (7_200, 2_628_000),
 }
 LONG_PARAM_BOUNDS = {
     "dump_cover_bps": (0, 100_000),
@@ -64,8 +62,8 @@ class SetShortingEnabled(_SetSwitch):
     """Allow or stop the opening of shorts (root only).
 
     Sets the ``IsShortingEnabled`` switch, which is off at launch. The switch
-    stops new shorts only: open shorts still close, pay interest, default,
-    expire and settle while it is off. Verify the effect afterwards with the
+    stops new shorts only: open shorts still close, pay interest, default and
+    settle while it is off. Verify the effect afterwards with the
     ``lending_params`` read (``shorting_enabled``).
     """
 
@@ -88,8 +86,8 @@ class SetLongingEnabled(_SetSwitch):
     Sets the ``IsLongingEnabled`` switch, which is off at launch. It is the
     switch of the borrow (``btcli lending borrow``); buying longs have their own
     (``set_buy_longing_enabled``). The switch
-    stops new longs only: open longs still close, pay interest, default, expire
-    and settle while it is off. Verify the effect afterwards with the
+    stops new longs only: open longs still close, pay interest, default and
+    settle while it is off. Verify the effect afterwards with the
     ``lending_params`` read (``longing_enabled``).
     """
 
@@ -112,8 +110,8 @@ class SetBuyLongingEnabled(_SetSwitch):
     Sets the ``IsBuyLongingEnabled`` switch, which is off at launch. It is a
     switch of its own: borrows (``set_longing_enabled``) and shorts
     (``set_shorting_enabled``) have theirs. The switch stops new buying longs
-    only: open ones still close, pay interest, default, expire and settle while
-    it is off. Verify the effect afterwards with the ``lending_params`` read
+    only: open ones still close, pay interest, default and settle while it is
+    off. Verify the effect afterwards with the ``lending_params`` read
     (``buy_longing_enabled``).
     """
 
@@ -230,12 +228,10 @@ class _SetGroup(Intent):
 class SetShortParams(_SetGroup):
     """Set the parameters of shorts (root only).
 
-    Changes the cover multiple, the open-interest cap and the longest duration
-    of shorts. Pass the parameters to change; the others keep the value in
-    force. The change is live at once. The cover and the cap are checked only
-    when a short opens, so they do not touch open shorts. The duration is read
-    when the chain ends a short: a shorter one makes the chain close older
-    shorts at once.
+    Changes the cover multiple of shorts, the one parameter of the group.
+    Shorts have no open-interest cap and no end date. The change is live at
+    once. The cover is checked only when a short opens, so it does not touch
+    open shorts.
 
     Verify the effect afterwards with the ``lending_params`` read (``short``).
     """
@@ -256,26 +252,6 @@ class SetShortParams(_SetGroup):
             )
         },
     )
-    max_short_share_bps: Optional[int] = field(
-        default=None,
-        metadata={
-            "help": _range_help(
-                "Open-interest cap in bps: the proceeds of a subnet's shorts may be at "
-                "most this share of its pool TAO (100 = 1%).",
-                SHORT_PARAM_BOUNDS["max_short_share_bps"],
-            )
-        },
-    )
-    max_short_duration_blocks: Optional[int] = field(
-        default=None,
-        metadata={
-            "help": _range_help(
-                "Blocks after which the chain closes a short, at a random block of the "
-                "next day (50,400 = 7 days).",
-                SHORT_PARAM_BOUNDS["max_short_duration_blocks"],
-            )
-        },
-    )
 
     def __post_init__(self):
         self._require_a_change()
@@ -293,12 +269,11 @@ class SetShortParams(_SetGroup):
 class SetLongParams(_SetGroup):
     """Set the parameters of longs (root only).
 
-    Changes the scale of the cover, the cap on borrowed TAO and the longest
-    duration of longs. Pass the parameters to change; the others keep the value
-    in force. The change is live at once. The cover and the cap are checked
-    only when a long opens, so they do not touch open longs. The duration is
-    read when the chain ends a long: a shorter one makes older longs default at
-    once.
+    Changes the scale of the cover, the cap on borrowed TAO and the interest
+    headroom of the cover of longs. Pass the parameters to change; the others
+    keep the value in force. The change is live at once. All three are read
+    only when a long opens, so they do not touch open longs. No long ends by
+    time.
 
     Verify the effect afterwards with the ``lending_params`` read (``long``).
     """
@@ -332,8 +307,8 @@ class SetLongParams(_SetGroup):
         default=None,
         metadata={
             "help": _range_help(
-                "Blocks after which a long defaults, at a random block of the next day "
-                "(50,400 = 7 days).",
+                "Blocks of interest at the highest rate that the cover of an open holds "
+                "as headroom (50,400 = 7 days). It ends no long.",
                 LONG_PARAM_BOUNDS["max_long_duration_blocks"],
             )
         },
