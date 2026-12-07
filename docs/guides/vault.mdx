@@ -147,13 +147,13 @@ finalized block, and the transaction must land inside it.
 
 The CLI sets you up to make the window: it opens the signing page and waits
 for your webcam *before* starting the clock, tells you to have Vault's
-scanner ready, labels each QR ("scan 1 of 2", "scan 2 of 2"), and shows a
-live countdown on the page. If the second scan misses its window, nothing
-is broadcast and the CLI reports it; re-run the command and scan faster. A
-slow first scan can instead cost the carrier's fee: the carrier lands, but
-the transaction inside it has expired. With the phone unlocked and in hand,
-20 seconds per scan is comfortable; fumbling for the phone after confirming
-is what misses it.
+scanner ready, and labels each QR ("scan 1 of 2", "scan 2 of 2"); the
+page's countdown is the era's, not the 20-second scan window. If the second
+scan misses its window, nothing is broadcast and the CLI reports it; re-run
+the command and scan faster. A slow first scan can instead cost the
+carrier's fee: the carrier lands, but the transaction inside it has expired.
+With the phone unlocked and in hand, 20 seconds per scan is comfortable;
+fumbling for the phone after confirming is what misses it.
 
 To skip the shield (and the time pressure) on a stake command, pass
 `--no-mev-shield` — the transaction then submits like any other, visible in

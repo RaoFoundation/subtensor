@@ -124,20 +124,25 @@ async def test_carrier_is_not_broadcast_once_the_key_expired(head, broadcast):
         assert result.error.name == "ShieldKeyExpired"
 
 
-async def test_expired_carrier_returns_only_its_own_reservation():
+@pytest.mark.parametrize("head", [102, asyncio.CancelledError()])
+async def test_expired_carrier_returns_only_its_own_reservation(head):
     key = mock_key()
     conn, _ = connection(key, pending=63)
     snapshot = await conn.prepare_hashed_snapshot(key, reserve_nonces=True)
     assert await conn._nonces.next_for(key.ss58_address) == 65
     conn.create_signed_extrinsic = AsyncMock(return_value=object())
     conn.submit_extrinsic = AsyncMock()
-    conn.get_block_number = AsyncMock(return_value=102)
+    conn.get_block_number = AsyncMock(side_effect=[head])
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
-    result = await substrate.submit(
+    submit = substrate.submit(
         b"carrier", key, hashed_signing_snapshot=snapshot, shield_key_expires_at=103
     )
-    assert result.error.name == "ShieldKeyExpired"
+    if isinstance(head, BaseException):
+        with pytest.raises(asyncio.CancelledError):
+            await submit
+    else:
+        assert (await submit).error.name == "ShieldKeyExpired"
     conn.submit_extrinsic.assert_not_awaited()
     # 65 is still pending from the concurrent submission.
     assert [await conn._nonces.next_for(key.ss58_address) for _ in range(3)] == [63, 64, 66]
