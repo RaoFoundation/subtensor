@@ -199,8 +199,8 @@ pub struct OpenQuote {
 #[freeze_struct("17e632e9d6f84715")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct CloseQuote {
-    /// Interest the close would settle first, in rao TAO. It buys alpha from the pool, and
-    /// that alpha is burned.
+    /// Interest the close would settle first, in rao TAO. It is burned as TAO from the
+    /// collateral.
     pub interest: u64,
     /// What buying `q` back would cost, in rao TAO.
     pub cost: u64,

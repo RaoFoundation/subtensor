@@ -5,8 +5,8 @@
 //!
 //! A short mints alpha, sells it into the subnet's pool and locks the proceeds and the
 //! holder's collateral in a custody account. It owes the alpha back and pays interest on its
-//! value at the pool's spot price: the interest buys alpha from the pool, and that alpha is
-//! burned. It ends by its holder's close, a default or the dissolution of its subnet.
+//! value at the pool's spot price: the interest is taken from the collateral and burned as
+//! TAO. It ends by its holder's close, a default or the dissolution of its subnet.
 //!
 //! A long locks alpha collateral from the holder's stake and lifts TAO and alpha out of the
 //! pool in the pool's own ratio, so the price does not move. The holder gets the TAO and
@@ -22,11 +22,13 @@
 //! TAO and returns the rest to the holder's stake.
 //!
 //! A trade a holder asks for (the sale of an open, the buy-back of a close) pays the swap
-//! fee. A trade the chain makes for lending (interest, a default) pays none.
+//! fee. A trade the chain makes for lending (a default, the interest sale of a long) pays
+//! none.
 //!
 //! A position is opened and then ends: there is no top-up and no withdrawal on either side.
 //! Shorts, longs and buying longs each have their own switch, off until root turns it on.
-//! A short has its own cover and cap; the two kinds of long share theirs. The interest
+//! A short has its own cover and no cap beyond it; the two kinds of long share their cover
+//! and their lift cap. The interest
 //! parameters, the minimum size, the per-holder limit and the schedule of charges are
 //! shared.
 //!
@@ -327,16 +329,13 @@ pub mod pallet {
             refund: u64,
         },
         /// Interest was charged from a short's collateral: `tao` rao, the interest of the
-        /// blocks since the short's last accrual, left the collateral and went into the
-        /// pool. It bought `alpha_burned` alpha with no swap fee, and that alpha was
-        /// burned. `alpha_burned` is zero if the pool did not take the buy: the TAO went
-        /// into the pool all the same. `rate_bps` is the short's yearly rate at this block,
-        /// before the charge.
+        /// blocks since the short's last accrual, left the collateral and was burned. It
+        /// left total issuance; no pool or account was credited, and no alpha was traded.
+        /// `rate_bps` is the short's yearly rate at this block, before the charge.
         InterestCharged {
             who: T::AccountId,
             netuid: NetUid,
             tao: u64,
-            alpha_burned: u64,
             rate_bps: u32,
         },
         /// A short defaulted at a scheduled charge that left its collateral at zero with

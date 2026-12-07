@@ -10,8 +10,8 @@
 //! formula ([`Pallet::buy_cost`]).
 //!
 //! Fees ([`Fee`]). The sale of an open and the buy-back of a holder's close pay the swap
-//! fee. The trades the chain makes pay none: the interest buy and the buy-back of a
-//! default.
+//! fee. The trade the chain makes pays none: the buy-back of a default. Interest makes no
+//! trade: it is burned as TAO from the collateral.
 //!
 //! A close takes TAO from the short's custody only, its proceeds and its collateral, and
 //! never from the holder's free balance. If they do not pay for all of `q`, the close is
@@ -90,7 +90,7 @@ pub struct BoughtBack {
 /// What a close did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Closed {
-    /// Interest settled from the collateral and burned.
+    /// Interest settled from the collateral and burned as TAO.
     pub interest: u64,
     /// TAO the buy-back cost.
     pub cost: u64,
@@ -143,14 +143,16 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Accrues `pos` to the debt sums `sums` of its subnet and pays the interest its
-    /// collateral pays ([`Self::pay_short_interest`]). Then writes the books down to what
-    /// custody holds, if the payment left dust the chain removed. Returns the interest
-    /// paid, in rao TAO.
+    /// Accrues `pos` to the debt sums `sums` of its subnet and burns the interest its
+    /// collateral pays: the TAO leaves custody and total issuance, and no pool or account is
+    /// credited. The amount comes out of the collateral only ([`Position::accrue_to`]):
+    /// the proceeds are never charged. Then writes the books down to what custody holds,
+    /// if the burn left dust the chain removed. Returns the interest burned, in rao TAO.
     ///
     /// This is the accrual of a close and of a scheduled charge. It never defaults the
     /// position: interest the collateral cannot pay stays due until a scheduled charge
-    /// defaults the short, and is forgiven at a close.
+    /// defaults the short, and is forgiven at a close. It makes no trade, so it moves
+    /// neither the pool's TAO nor its alpha.
     pub(crate) fn settle_interest(
         netuid: NetUid,
         who: &T::AccountId,
@@ -164,44 +166,21 @@ impl<T: Config> Pallet<T> {
         if amount == 0 {
             return 0;
         }
-        // The rate of the charge, at the price before the charge's own buy moves it.
         let rate_bps = before.rate_bps(
             Self::spot_price(netuid),
             Self::base_rate_bps(netuid, lending),
             lending.rate_cap_bps,
         );
-        let (tao, alpha_burned) = Self::pay_short_interest(netuid, custody, amount);
+        let tao = Self::burn(custody, amount);
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
             netuid,
             tao,
-            alpha_burned,
             rate_bps,
         });
         let written_off = Self::follow_custody(pos, custody);
         Self::lower_proceeds_total(netuid, written_off);
         tao
-    }
-
-    /// Pays `amount` rao of interest out of `custody`: buys alpha from the pool with it,
-    /// with no swap fee, and burns the alpha. The debt of the short is not lowered by it.
-    /// If the pool does not take the buy, the TAO goes into the pool's reserve with no
-    /// alpha out. Either way the interest is paid: nothing is retried. Returns the TAO
-    /// that left custody and the alpha burned.
-    fn pay_short_interest(netuid: NetUid, custody: &T::AccountId, amount: u64) -> (u64, u64) {
-        let bought = with_storage_layer(|| {
-            pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
-                netuid,
-                custody,
-                TaoBalance::from(amount),
-                AlphaBalance::from(u64::MAX),
-                true,
-            )
-        });
-        match bought {
-            Ok(alpha) => (amount, alpha.to_u64()),
-            Err(_) => (Self::into_pool(netuid, custody, amount), 0),
-        }
     }
 
     /// Moves up to `amount` rao of `from` into the pool of `netuid`, with no alpha out: TAO

@@ -15,7 +15,7 @@ A short lets an account bet that a subnet's alpha price will fall.
 
 * At open the chain **mints** `q` new alpha and **sells it into the subnet's pool** with the normal swap (fees included). The sale's TAO, the proceeds `P`, is locked in a custody account for the position.
 * The holder also locks collateral `C`, in TAO, in the same custody account.
-* The short owes `q` alpha. It pays interest on the value of that debt. The interest is taken from `C`. It buys alpha from the pool, and that alpha is burned. It does not lower `q`.
+* The short owes `q` alpha. It pays interest on the value of that debt. The interest is taken from `C` and burned as TAO (update 38). It does not lower `q`.
 * Everything a short pays after its open comes out of its custody account: `P` and `C`. The chain never takes TAO from the holder's free balance.
 * The short ends in one of three ways, and each one retires the debt:
   * **close**: the holder buys `q` back;
@@ -178,14 +178,15 @@ The rate is linear above `u = 1` and has no exponent parameter. The rate rule is
 * The work per block is one step per subnet with open shorts. It does not grow with the number of positions. A charge or a close costs the same after one block as after a thousand.
 * A subnet gets its index with its first short and loses it with its last. A short accrues from the block after its open to the block in which it ends.
 
-**Interest buys alpha, and the alpha is burned** (update 16). No TAO is burned.
+**Interest is burned as TAO from the deposit** (update 38).
 
-* The interest taken from `C` buys alpha from the subnet's pool, with no swap fee (update 19). The TAO goes into the pool's reserve (`SubnetTAO`).
-* The alpha bought is **burned**. Alpha issuance falls by it.
+* The interest is taken from `C` only, never from `P`: an accrual charges `min(owed, C)`. Interest `C` cannot pay stays due until a scheduled charge defaults the short (section 8), and is forgiven at a close (section 6).
+* The TAO taken is **burned**: it leaves the custody account and TAO total issuance. No pool and no account is credited.
+* The charge makes **no trade**. The pool's TAO and alpha, its price and alpha issuance do not move. A charge cannot fail for want of a pool that trades.
 * `q` is **not** reduced. The short still owes all of `q`, and `SyntheticOutstanding` does not change.
-* If the buy fails, the interest counts as paid anyway. The TAO goes into the pool's reserve with no alpha out, and no alpha is burned. Nothing is retried, and no state records the failure.
+* The rate rule is unchanged: the flat base rate with its floor `apr`, the utilisation step and the cap.
 
-Event: `InterestCharged { who, netuid, tao, alpha_burned, rate_bps }`. `tao` is the interest that left `C`. `rate_bps` is the rate of the short at the block of the charge, read before the charge's own buy moves the price.
+Event: `InterestCharged { who, netuid, tao, rate_bps }`. `tao` is the interest that left `C` and was burned. `rate_bps` is the rate of the short at the block of the charge. The event has no `alpha_burned` field.
 
 **Parameter changes apply at once** (update 25). Every sudo change of a parameter applies in the block of the call, also a change that raises a rate. There is no delay, no pending change and nothing to cancel. A new `apr_bps`, `yield_margin_bps` or `rate_cap_bps` counts from the next block's step of the debt index. Changes in `y` or `u` are not parameter changes and apply from the next block.
 
@@ -255,8 +256,8 @@ A short's profit from a deregistration it helped cause is `P − q × S_dereg` m
 * **A short can trigger the halving** (update 33). Alpha minted by an open short counts toward the subnet's total alpha supply. The alpha emission of a subnet halves when that supply crosses a halving line: the first line is 10,500,000 alpha. A mint can therefore move the subnet across the line, and the subnet's alpha emission is halved while the short is open. That is allowed.
   * The supply falls again by the alpha that a close or a default buys back and burns. If that takes the supply back under the line, the emission is no longer halved.
   * Residual alpha of a default is never burned. It stays counted in the supply.
-* Alpha is minted only by `open_short`. It is burned only by a close, a default buy-back or an interest payment, and only the amount bought. `ResidualAlpha` is never burned.
-* **Swap fees** (update 19). The trades a holder makes pay the normal swap fee: the sale of `open_short` and the buy-back of `close_short`. The trades the chain makes for lending pay no swap fee: every interest buy (also the one inside a holder's close), and the buy-back of a default. The deregistration settlement makes no trade.
+* Alpha is minted only by `open_short`. It is burned only by a close or a default buy-back, and only the amount bought. `ResidualAlpha` is never burned. Interest burns TAO, not alpha (update 38).
+* **Swap fees** (update 19). The trades a holder makes pay the normal swap fee: the sale of `open_short` and the buy-back of `close_short`. The trade the chain makes for a short pays no swap fee: the buy-back of a default. Interest and the deregistration settlement make no trade.
 * Every TAO movement goes through the custody account of its position, which is a sub-account derived from a hash of (side, holder, subnet, opening block).
 * **Coldkey swap** (update 24). A swap is refused if the new coldkey has any open lending position, short or long, on any subnet.
   * **At the request.** `announce_coldkey_swap_v2` names the new coldkey in clear. It is refused with `ColdkeySwapDestinationHasLendingPositions`, before the swap fee is taken. The older `announce_coldkey_swap` announces only a hash of the new coldkey, so the chain cannot check it at the request.
@@ -328,8 +329,8 @@ Each of these is checked in try-state and in tests.
 3. Custody TAO of each position = its `C + P`.
 4. Every open ends with `C + P ≥ M × max(P, q × spot)` for that position, with spot read at the start of the block of the open.
 5. No open is refused for the size of the subnet's shorts: a short is bounded only by its own cover (invariant 4) and the alpha supply cap. Invariants 1 and 2 hold after every open, close, default and deregistration settlement.
-6. Alpha issuance changes only by `+q` at an open, by `−bought` at a close or default, and by the alpha an interest payment buys and burns. A close buys all of `q` or nothing. Residual alpha comes only from a default and is never burned. An interest payment never lowers `q`.
-7. Interest charged = TAO that leaves `C` and goes into the pool's reserve (`SubnetTAO`). No TAO is burned for interest, and no account is credited. A close is paid from custody only: it takes nothing from the holder's free balance.
+6. Alpha issuance changes only by `+q` at an open and by `−bought` at a close or default. A close buys all of `q` or nothing. Residual alpha comes only from a default and is never burned. An interest payment never lowers `q` and moves no alpha.
+7. Interest charged = TAO that leaves `C` and is burned: custody falls by exactly the interest, TAO total issuance falls by the same amount, and the pool's TAO and alpha do not change. No account is credited. A close is paid from custody only: it takes nothing from the holder's free balance.
 8. No position is stored with `C = 0` and interest due; a charge that leaves a position so defaults it.
 9. `apr ≤ base ≤ rate ≤ cap` at every accrual.
 10. No position is ended by time. A short ends only by its holder's close, a default at a scheduled charge, or the deregistration settlement of its subnet. Every open short of a live subnet has exactly one scheduled charge, in the window of its next charge.
@@ -340,7 +341,7 @@ Each of these is checked in try-state and in tests.
 
 ## 15. Not in v2.3
 
-Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-block mint limit, partial close, increase, top-up of collateral, the rate exponent `k`, the settlement retry queue and forced settlement, the 7-day slow price and every other new price average, any change of the deregistration ranking, the rate tightening delay and pending parameters, a burn of TAO for interest, a pull from the holder's free balance at a close, a price-triggered default, interest at the deregistration settlement, swap fees on the trades the chain makes for lending, the maximum duration with every end by time (update 36), and the open-interest cap of the shorts (update 37).
+Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-block mint limit, partial close, increase, top-up of collateral, the rate exponent `k`, the settlement retry queue and forced settlement, the 7-day slow price and every other new price average, any change of the deregistration ranking, the rate tightening delay and pending parameters, an interest buy of alpha for the pool (update 38), a pull from the holder's free balance at a close, a price-triggered default, interest at the deregistration settlement, swap fees on the trades the chain makes for lending, the maximum duration with every end by time (update 36), and the open-interest cap of the shorts (update 37).
 
 ## 16. Decisions on the writing-time gaps (Jacob, 2026-12-02 UTC)
 
@@ -374,7 +375,7 @@ These updates are applied in the sections above.
 13. **Deregistration share of a long (2026-12-03).** The share of a long is computed on the pot with the lifted TAO of the subnet's longs in it, and the long's own debt is then deducted (`SPEC-longs.md` section 10, decision 23). The settlement of the shorts is not changed.
 14. **Close is custody-only (2026-12-03).** A close is paid from `P + C` and from nothing else. There is no pull from the holder's free balance. If buying `q` back costs more than `P + C`, the close is refused, all or nothing, and the short stays open until the price drops or `C` runs out. There is no price-triggered default (section 6).
 15. **Interest `C` could not cover is forgiven at close (2026-12-03)** (section 6).
-16. **Short interest buys and burns alpha (2026-12-03).** Short interest no longer burns TAO. The interest taken from `C` buys alpha from the subnet's pool and that alpha is burned. `q` is not reduced by it. If the buy fails, the interest is treated as paid anyway, with no retry state (section 7). Jacob did not state these parts; each is the simplest choice:
+16. **Short interest buys and burns alpha (2026-12-03; replaced by update 38: interest is burned as TAO).** Short interest no longer burns TAO. The interest taken from `C` buys alpha from the subnet's pool and that alpha is burned. `q` is not reduced by it. If the buy fails, the interest is treated as paid anyway, with no retry state (section 7). Jacob did not state these parts; each is the simplest choice:
     * When the buy fails, the TAO goes into the pool's reserve with no alpha out. It is not burned and not kept in custody.
     * `InterestCharged` now reports `tao` and `alpha_burned` in place of `burned`.
 17. **Default (2026-12-03).** A short defaults only at a scheduled charge that leaves `C = 0` with interest due. `P` buys back as much of `q` as it can, the bought alpha is burned, and the rest of `q` becomes residual. If the buy-back trade fails, the locked TAO is sent into the subnet's pool at once, the alpha that was not bought becomes residual, and nothing is refunded to the holder. The path that refunded custody to the holder on a failed buy is removed (section 8). Jacob did not state these parts; each is the simplest choice:
@@ -397,7 +398,7 @@ These updates are applied in the sections above.
 25. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks`, the event `LendingParamsScheduled` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the default stays 20,000 (200%). The other bounds are unchanged (sections 7 and 12).
 26. **Staker yield (2026-12-03).** `y = 2 × root_proportion`, a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate is unchanged: `min(max(apr, y + m), cap)` (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state.
 27. **Choices kept as coded (2026-12-04).** Updates 12 to 26 list choices that Jacob had not stated. Jacob reviewed them and decided on 2026-12-04 UTC to keep each of the choices below as it is coded. No code changed with this update.
-    * **An interest buy that cannot be spent** (update 16; section 7). When the pool does not take the interest buy, the TAO goes into the pool's reserve with no alpha out.
+    * **An interest buy that cannot be spent** (update 16; section 7). When the pool does not take the interest buy, the TAO goes into the pool's reserve with no alpha out. Moot since update 38: interest makes no buy.
     * **A default that buys a part of `q`** (update 17; section 8). TAO that the buy-back could not spend goes into the pool, with no refund.
     * **The overdue short** (update 12; section 9). Every rule stays as coded:
         * the retries run at the short's scheduled charges, on its own grid, within `max_charges_per_block` (the grid is replaced by update 34 and the budget is removed by update 35);
@@ -448,4 +449,11 @@ These updates are applied in the sections above.
     * **Removed.** `max_short_share_bps` and its bounds from `ShortParams`, the error `ShortInterestCapExceeded`, and the short `cap_room` of the `market` view. The open has nine checks (section 3).
     * **Kept.** `ShortProceedsTotal` as the book of the proceeds of a subnet's open shorts (invariant 2), with every path that keeps it: open, close, default and deregistration settlement. The lift cap of the longs, its view `long_cap_room` and `LongInterestCapExceeded` are not changed (`SPEC-longs.md`, section 5).
     * This update supersedes section 5 as it stood, update 5, the cap part of update 31 and FILL-IN 11, and invariant 5 as it stood.
+    * `spec_version` is not changed by this update.
+38. **Short interest is burned as TAO from the deposit (2026-12-07).** The interest of a short is taken from its collateral `C`, as before, and burned: the TAO leaves custody and total issuance. It no longer buys alpha from the pool, and no TAO goes into the pool's reserve.
+    * **Why.** A charge no longer trades, so it cannot move the price, cannot be sandwiched and cannot fail for want of a pool that trades. The same rule already applies to the interest of a long, whose sale pays TAO that is burned (`SPEC-longs.md`, section 7).
+    * **Kept.** The amount and the rate: everything owed since the last accrual, charged from `C` only, at the flat base rate with its floor `apr_bps`, the utilisation step and the cap (section 7). The default at a charge that leaves `C = 0` with interest due (section 8). The forgiveness at a close (section 6).
+    * **Removed.** The interest buy of alpha, its path into the pool when the buy fails, and the field `alpha_burned` of `InterestCharged`.
+    * **Not built.** No adaptive rate, no second rate lane, no labels on stake and no new rate rule.
+    * This update supersedes update 16 and its first choice under update 27, the interest parts of update 19, and invariants 6 and 7 as they stood.
     * `spec_version` is not changed by this update.
