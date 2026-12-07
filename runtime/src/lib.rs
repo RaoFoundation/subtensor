@@ -148,7 +148,7 @@ pub struct FindAuraAuthors;
 impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
     fn find_current_author() -> Option<sp_consensus_aura::sr25519::AuthorityId> {
         let slot = Aura::current_slot_from_digests()?;
-        let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
+        let authorities = pq_consensus_migration::read_aura_authorities_compat();
         if authorities.is_empty() {
             return None;
         }
@@ -161,7 +161,7 @@ impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
 
     fn find_next_next_author() -> Option<sp_consensus_aura::sr25519::AuthorityId> {
         let slot = Aura::current_slot_from_digests()?.checked_add(2)?;
-        let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
+        let authorities = pq_consensus_migration::read_aura_authorities_compat();
         if authorities.is_empty() {
             return None;
         }
@@ -569,7 +569,7 @@ impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
         let binding = frame_system::Pallet::<Runtime>::digest();
         let digest_logs = binding.logs();
         let author_index = F::find_author(digest_logs.iter().filter_map(|d| d.as_pre_runtime()))?;
-        let authority_id = pallet_aura::Authorities::<Runtime>::get()
+        let authority_id = pq_consensus_migration::read_aura_authorities_compat()
             .get(author_index as usize)?
             .clone();
         Some(AccountId32::new(authority_id.to_id32()))
@@ -1376,7 +1376,13 @@ impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf
     fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) -> sp_runtime::DispatchResult {
         frame_support::storage::with_transaction(|| {
             let result = (|| -> sp_runtime::DispatchResult {
+                let existing = pq_consensus_migration::read_aura_authorities_compat();
                 for authority in &new {
+                    // Unchanged active authorities remain valid even if the underlying account
+                    // subsequently advanced its rotating wallet generation on-chain.
+                    if existing.contains(authority) {
+                        continue;
+                    }
                     validate_and_prepare_aura_authority(authority)?;
                 }
                 Aura::change_authorities(new);
@@ -1399,7 +1405,17 @@ impl pallet_admin_utils::GrandpaInterface<Runtime, GrandpaId> for GrandpaInterfa
     ) -> sp_runtime::DispatchResult {
         frame_support::storage::with_transaction(|| {
             let result = (|| -> sp_runtime::DispatchResult {
+                frame_support::ensure!(
+                    next_authorities.len() <= 32,
+                    sp_runtime::DispatchError::Other("TooManyGrandpaAuthorities")
+                );
+                let existing = pq_consensus_migration::read_grandpa_authorities_compat();
                 for (authority, _) in &next_authorities {
+                    // Unchanged active authorities remain valid even if the underlying account
+                    // subsequently advanced its rotating wallet generation on-chain.
+                    if existing.iter().any(|(id, _)| id == authority) {
+                        continue;
+                    }
                     validate_and_prepare_grandpa_authority(authority)?;
                 }
                 let next_set_id = Grandpa::current_set_id()
@@ -1457,7 +1473,7 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
         I: 'a + IntoIterator<Item = (ConsensusEngineId, &'a [u8])>,
     {
         if let Some(author_index) = F::find_author(digests) {
-            pallet_aura::Authorities::<Runtime>::get()
+            pq_consensus_migration::read_aura_authorities_compat()
                 .get(author_index as usize)
                 .and_then(|authority_id| {
                     let id32 = authority_id.to_id32();
@@ -2256,7 +2272,7 @@ impl_runtime_apis! {
         }
 
         fn authorities() -> Vec<AuraId> {
-            pallet_aura::Authorities::<Runtime>::get().into_inner()
+            pq_consensus_migration::read_aura_authorities_compat()
         }
     }
 
@@ -2274,7 +2290,7 @@ impl_runtime_apis! {
 
     impl fg_primitives::GrandpaApi<Block, GrandpaId> for Runtime {
         fn grandpa_authorities() -> Vec<(GrandpaId, u64)> {
-            Grandpa::grandpa_authorities()
+            pq_consensus_migration::read_grandpa_authorities_compat()
         }
 
         fn current_set_id() -> fg_primitives::SetId {

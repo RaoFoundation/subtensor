@@ -782,8 +782,6 @@ class SubstrateConnection:
             return False
         if not sudo_key:
             return False
-        if sudo_key == signer_address:
-            return True
         candidates: list[Any] = []
         if call is not None:
             candidates.append(call)
@@ -910,11 +908,6 @@ class SubstrateConnection:
                     ):
                         return False
                 return True
-            if func == "with_weight":
-                inner = await self._decode_call_dict(args.get("call"), codec)
-                return inner is not None and await self._call_targets_sudo(
-                    origin, inner, sudo_key, block_hash, codec, proxy_filters, depth + 1
-                )
             if func == "if_else":
                 main = await self._decode_call_dict(args.get("main"), codec)
                 fallback = await self._decode_call_dict(args.get("fallback"), codec)
@@ -1208,13 +1201,15 @@ class SubstrateConnection:
             self.query("System", "Account", [keypair.ss58_address], block_hash=block_hash),
         )
         if state is None:
+            from ..hashed import quote_hashed_registration_deposit
+
             free_balance = int(((account or {}).get("data") or {}).get("free", 0))
             off_curve = rejects_legacy_public_keys(bytes(keypair.public_key))
-            if (not off_curve or free_balance == 0) and is_sudo_key is None:
+            if is_sudo_key is None:
                 is_sudo_key = await self._is_sudo_key_at(
                     keypair.ss58_address, block_hash, call=call, codec=codec
                 )
-            if (off_curve and free_balance > 0) or is_sudo_key:
+            if is_sudo_key:
                 descriptor = bytes(keypair.hashed_descriptor)
                 return HashedSigningSnapshot(
                     block_hash,
@@ -1224,6 +1219,33 @@ class SubstrateConnection:
                     0,
                     descriptor[2:],
                     int((account or {}).get("nonce", 0)),
+                    0,
+                )
+            if (
+                off_curve
+                and free_balance > 0
+                and codec.constant("HashedAccounts", "OffCurveAutoRegister") is True
+            ):
+                legacy_constant = "MlDsaRegistrationDeposit" if mldsa else "RegistrationDeposit"
+                quote = await quote_hashed_registration_deposit(
+                    self, legacy_constant, block_hash=block_hash
+                )
+                if free_balance >= quote.amount_rao:
+                    descriptor = bytes(keypair.hashed_descriptor)
+                    return HashedSigningSnapshot(
+                        block_hash,
+                        keypair.ss58_address,
+                        keypair.crypto_type,
+                        descriptor,
+                        0,
+                        descriptor[2:],
+                        int((account or {}).get("nonce", 0)),
+                        quote.amount_rao,
+                    )
+                raise SubstrateRequestException(
+                    "unregistered off-curve hashed account has insufficient free balance "
+                    f"({free_balance} rao) for the first-spend registration deposit "
+                    f"({quote.amount_rao} rao)"
                 )
             raise SubstrateRequestException(
                 "hashed account is not registered; fund or swap to its local wallet name "

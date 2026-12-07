@@ -422,6 +422,12 @@ impl Runtime {
         self.supports_registration_variant("MlDsa65")
     }
 
+    /// True iff the connected runtime advertises first-spend off-curve rotating auto-registration.
+    pub fn supports_off_curve_auto_register(&self) -> bool {
+        self.constant("HashedAccounts", "OffCurveAutoRegister")
+            .is_some_and(|constant| constant.value == [1])
+    }
+
     fn supports_registration_variant(&self, variant: &str) -> bool {
         self.pallets
             .iter()

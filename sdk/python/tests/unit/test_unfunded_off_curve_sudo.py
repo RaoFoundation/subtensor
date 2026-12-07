@@ -82,6 +82,31 @@ class _FakeTransport(SubstrateConnection):
         raise AssertionError(f"unexpected query {module}.{storage_function}")
 
 
+_DIRECT_SUDO_CALL = {
+    "call_module": "Sudo",
+    "call_function": "sudo",
+    "call_args": [
+        {
+            "name": "call",
+            "value": {
+                "call_module": "System",
+                "call_function": "remark",
+                "call_args": [{"name": "remark", "value": "0x01"}],
+            },
+        }
+    ],
+}
+
+_NON_SUDO_TRANSFER_CALL = {
+    "call_module": "Balances",
+    "call_function": "transfer_keep_alive",
+    "call_args": [
+        {"name": "dest", "value": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"},
+        {"name": "value", "value": 1},
+    ],
+}
+
+
 def test_unfunded_off_curve_rotating_sudo_auto_registers_whether_enabled_or_disabled():
     for crypto_type in HASHED_CRYPTO_TYPES:
         kp = _find_off_curve_rotating_keypair(crypto_type)
@@ -91,10 +116,25 @@ def test_unfunded_off_curve_rotating_sudo_auto_registers_whether_enabled_or_disa
                 enabled=enabled,
                 free_balance=0,
             )
-            snapshot = asyncio.run(transport._hashed_snapshot_at(kp, block_hash="0x" + "11" * 32))
+            snapshot = asyncio.run(
+                transport._hashed_snapshot_at(
+                    kp, block_hash="0x" + "11" * 32, call=_DIRECT_SUDO_CALL
+                )
+            )
             assert snapshot.address == kp.ss58_address
             assert snapshot.generation == 0
             assert snapshot.nonce == 0
+            # Finding #15: Sudo::Key sending a non-Sudo call must NOT get Sudo bypass.
+            try:
+                asyncio.run(
+                    transport._hashed_snapshot_at(
+                        kp, block_hash="0x" + "11" * 32, call=_NON_SUDO_TRANSFER_CALL
+                    )
+                )
+            except Exception:
+                pass
+            else:
+                raise AssertionError("non-Sudo call from Sudo::Key must not receive Sudo bypass")
 
 
 def test_unfunded_non_sudo_off_curve_rotating_account_still_rejected():
@@ -105,7 +145,9 @@ def test_unfunded_non_sudo_off_curve_rotating_account_still_rejected():
         free_balance=0,
     )
     try:
-        asyncio.run(transport._hashed_snapshot_at(kp, block_hash="0x" + "22" * 32))
+        asyncio.run(
+            transport._hashed_snapshot_at(kp, block_hash="0x" + "22" * 32, call=_DIRECT_SUDO_CALL)
+        )
     except Exception as exc:
         assert "not registered" in str(exc)
     else:
@@ -121,7 +163,11 @@ def test_unfunded_on_curve_rotating_sudo_auto_registers_whether_enabled_or_disab
                 enabled=enabled,
                 free_balance=0,
             )
-            snapshot = asyncio.run(transport._hashed_snapshot_at(kp, block_hash="0x" + "11" * 32))
+            snapshot = asyncio.run(
+                transport._hashed_snapshot_at(
+                    kp, block_hash="0x" + "11" * 32, call=_DIRECT_SUDO_CALL
+                )
+            )
             assert snapshot.address == kp.ss58_address
             assert snapshot.generation == 0
 

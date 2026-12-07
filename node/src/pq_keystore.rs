@@ -11,15 +11,19 @@
 //! filenames (`<hex(key_type)><hex(blake2_256(profile_tag || pk))>`, 72 ASCII bytes, `0o600`)
 //! so large PQ public keys never trigger `ENAMETOOLONG` on POSIX filesystems.
 
-use bip39::Mnemonic;
+use chacha20poly1305::{
+    ChaCha20Poly1305, Nonce,
+    aead::{Aead, KeyInit, Payload},
+};
+use rand_core::{OsRng, RngCore as _};
+use scrypt::{Params as ScryptParams, scrypt};
 use serde::{Deserialize, Serialize};
 use sp_core::{
-    Pair as _,
-    crypto::{CryptoTypeId, KeyTypeId},
+    crypto::{CryptoTypeId, ExposeSecret as _, KeyTypeId, SecretString},
     ecdsa, ed25519, sr25519,
 };
 use sp_keystore::{Error as KeystoreError, Keystore, KeystorePtr};
-use sp_runtime::codec::{self, Decode as _};
+use sp_runtime::codec::{self, Decode as _, Encode as _};
 use std::{
     collections::HashMap,
     fs,
@@ -29,12 +33,17 @@ use std::{
 };
 use subtensor_pq_consensus::{
     ConsensusKeyProfile, RotatingAuthorityId, aura, falcon, grandpa, mldsa65,
-    rotating::{self, ROTATING_ED25519_CRYPTO_ID, ROTATING_SR25519_CRYPTO_ID, wallet},
+    rotating::{self, ROTATING_ED25519_CRYPTO_ID, ROTATING_SR25519_CRYPTO_ID, session, wallet},
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const LOG_TARGET: &str = "pq-keystore";
-const PERSISTED_KEY_VERSION: u8 = 1;
+const PERSISTED_KEY_VERSION_PLAINTEXT: u8 = 1;
+const PERSISTED_KEY_VERSION_ENCRYPTED: u8 = 2;
+const ENCRYPTED_KEY_AAD_PREFIX: &[u8] = b"subtensor-pq-keystore-v2";
+const SCRYPT_LOG_N: u8 = 15;
+const SCRYPT_R: u32 = 8;
+const SCRYPT_P: u32 = 1;
 
 /// Authority metadata passed to [`AuthoritySafetyChecker`] before any key insertion.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,15 +76,31 @@ struct StoredPqKey {
 }
 
 #[derive(Serialize, Deserialize)]
-struct PersistedPqKeyFile {
-    version: u8,
-    profile: u8,
-    seed_hex: String,
+#[serde(untagged)]
+enum PersistedPqKeyFile {
+    EncryptedV2 {
+        version: u8,
+        profile: u8,
+        kdf: String,
+        log_n: u8,
+        r: u32,
+        p: u32,
+        salt_hex: String,
+        nonce_hex: String,
+        ciphertext_hex: String,
+    },
+    PlaintextV1 {
+        version: u8,
+        profile: u8,
+        seed_hex: String,
+    },
 }
 
 impl Drop for PersistedPqKeyFile {
     fn drop(&mut self) {
-        self.seed_hex.zeroize();
+        if let Self::PlaintextV1 { seed_hex, .. } = self {
+            seed_hex.zeroize();
+        }
     }
 }
 
@@ -83,6 +108,7 @@ impl Drop for PersistedPqKeyFile {
 pub struct PqKeystore {
     inner: KeystorePtr,
     pq_dir: Option<PathBuf>,
+    password: Option<SecretString>,
     pq_keys: RwLock<HashMap<(KeyTypeId, [u8; 32]), StoredPqKey>>,
     safety_check: Option<AuthoritySafetyChecker>,
 }
@@ -91,13 +117,29 @@ impl PqKeystore {
     /// Wrap an inner keystore with optional on-disk PQ/rotating persistence under `keystore_path/pq`.
     #[cfg(test)]
     pub fn new(inner: KeystorePtr, keystore_path: Option<&Path>) -> Result<Arc<Self>, String> {
-        Self::new_with_safety_check(inner, keystore_path, None)
+        Self::new_with_safety_check_and_password(inner, keystore_path, None, None)
     }
 
     /// Wrap an inner keystore with optional on-disk persistence and a live [`AuthoritySafetyChecker`].
+    #[cfg(test)]
     pub fn new_with_safety_check(
         inner: KeystorePtr,
         keystore_path: Option<&Path>,
+        safety_check: Option<AuthoritySafetyChecker>,
+    ) -> Result<Arc<Self>, String> {
+        Self::new_with_safety_check_and_password(inner, keystore_path, None, safety_check)
+    }
+
+    /// Wrap an inner keystore with optional password-protected on-disk persistence and a live
+    /// [`AuthoritySafetyChecker`].
+    ///
+    /// When `password` is `Some(_)`, all persisted PQ/rotating session seeds are encrypted at rest
+    /// with `scrypt` + `ChaCha20Poly1305` (AAD-bound to key type, profile, and fingerprint) and
+    /// any plaintext v1/legacy PQ key file on disk fails closed on startup.
+    pub fn new_with_safety_check_and_password(
+        inner: KeystorePtr,
+        keystore_path: Option<&Path>,
+        password: Option<SecretString>,
         safety_check: Option<AuthoritySafetyChecker>,
     ) -> Result<Arc<Self>, String> {
         let pq_dir = keystore_path.map(|p| p.join("pq"));
@@ -106,18 +148,20 @@ impl PqKeystore {
         if let Some(ref dir) = pq_dir
             && dir.exists()
         {
-            load_pq_dir(dir, &mut loaded)?;
+            load_pq_dir(dir, password.as_ref(), &mut loaded)?;
         }
-        // Backward compatibility: also load legacy `<keystore>/mldsa/` files if present.
+        // Backward compatibility: also load legacy `<keystore>/mldsa/` files if present,
+        // failing closed if password protection is configured.
         if let Some(legacy_dir) = keystore_path.map(|p| p.join("mldsa"))
             && legacy_dir.exists()
         {
-            load_legacy_mldsa_dir(&legacy_dir, &mut loaded)?;
+            load_legacy_mldsa_dir(&legacy_dir, password.as_ref(), &mut loaded)?;
         }
 
         Ok(Arc::new(Self {
             inner,
             pq_dir,
+            password,
             pq_keys: RwLock::new(loaded),
             safety_check,
         }))
@@ -130,7 +174,7 @@ impl PqKeystore {
             log::warn!(
                 target: LOG_TARGET,
                 "Rejected keystore insertion for account 0x{} (profile={:?}): {reason}",
-                hex::encode(&target.account_id[..8]),
+                hex::encode(target.account_id.get(..8).unwrap_or(&target.account_id)),
                 target.profile,
             );
             return Err(());
@@ -147,7 +191,7 @@ impl PqKeystore {
     ) -> Result<(), String> {
         let fp = key_fingerprint(profile, &public_key);
         if let Some(ref dir) = self.pq_dir {
-            persist_pq_seed(dir, key_type, &fp, profile, &seed)?;
+            persist_pq_seed(dir, key_type, &fp, profile, &seed, self.password.as_ref())?;
         }
         let mut guard = self
             .pq_keys
@@ -232,8 +276,23 @@ impl PqKeystore {
         suri_body: &str,
     ) -> Result<(), ()> {
         let comm = rotating::key_commitment(profile, expected_pk).map_err(|_| ())?;
-        let seed =
-            resolve_matching_pq_seed(profile, &account_id, generation, expected_pk, suri_body)?;
+        // Cryptographically bind fixed PQ and generation-0 rotating authorities to the exact
+        // derived account ID BEFORE running safety checks (e.g. Sudo::Key / on-curve guards) so
+        // a caller cannot spoof a mismatched `account_id` to evade the Sudo guard.
+        if profile.is_fixed_quantum() || (profile.is_rotating() && generation == Some(0)) {
+            let desc = rotating::registration_descriptor_from_parts(profile, comm).ok_or(())?;
+            if rotating::descriptor_account_id(&desc) != account_id {
+                return Err(());
+            }
+        }
+        let seed = resolve_matching_pq_seed(
+            key_type,
+            profile,
+            &account_id,
+            generation,
+            expected_pk,
+            suri_body,
+        )?;
         self.enforce_safety(&AuthoritySafetyTarget {
             account_id,
             profile: Some(profile),
@@ -286,8 +345,63 @@ fn parse_pq_filename(name: &str) -> Option<(KeyTypeId, [u8; 32])> {
     Some((KeyTypeId(key_type_bytes), fp_bytes))
 }
 
+fn encrypted_key_aad(
+    key_type: KeyTypeId,
+    profile: ConsensusKeyProfile,
+    fingerprint: &[u8; 32],
+) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(
+        ENCRYPTED_KEY_AAD_PREFIX
+            .len()
+            .saturating_add(4)
+            .saturating_add(1)
+            .saturating_add(32),
+    );
+    aad.extend_from_slice(ENCRYPTED_KEY_AAD_PREFIX);
+    aad.extend_from_slice(&key_type.0);
+    aad.push(profile.as_u8());
+    aad.extend_from_slice(fingerprint);
+    aad
+}
+
+fn derive_keystore_aead_key(
+    password: &SecretString,
+    salt: &[u8; 32],
+    log_n: u8,
+    r: u32,
+    p: u32,
+) -> Result<Zeroizing<[u8; 32]>, String> {
+    if !(10..=20).contains(&log_n) || !(1..=16).contains(&r) || !(1..=16).contains(&p) {
+        return Err("invalid scrypt parameters in PQ key file".into());
+    }
+    let params =
+        ScryptParams::new(log_n, r, p, 32).map_err(|e| format!("invalid scrypt params: {e}"))?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    scrypt(
+        password.expose_secret().as_bytes(),
+        salt,
+        &params,
+        &mut *key,
+    )
+    .map_err(|e| format!("scrypt key derivation failed: {e}"))?;
+    Ok(key)
+}
+
+fn decode_hex_fixed<const N: usize>(s: &str, label: &str) -> Result<[u8; N], String> {
+    let trimmed = s.trim();
+    let hex_body = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    let bytes = hex::decode(hex_body).map_err(|e| format!("invalid hex {label}: {e}"))?;
+    bytes
+        .try_into()
+        .map_err(|_| format!("{label} must be {N} bytes"))
+}
+
 fn load_pq_dir(
     dir: &Path,
+    password: Option<&SecretString>,
     out: &mut HashMap<(KeyTypeId, [u8; 32]), StoredPqKey>,
 ) -> Result<(), String> {
     let entries = fs::read_dir(dir)
@@ -312,26 +426,100 @@ fn load_pq_dir(
             .map_err(|e| format!("failed to read PQ key file {}: {e}", path.display()))?;
         let file: PersistedPqKeyFile = serde_json::from_str(raw.trim())
             .map_err(|e| format!("invalid JSON in PQ key file {}: {e}", path.display()))?;
-        if file.version != PERSISTED_KEY_VERSION {
-            return Err(format!(
-                "unsupported PQ key file version {} in {}",
-                file.version,
-                path.display()
-            ));
-        }
-        let profile = ConsensusKeyProfile::from_u8(file.profile)
-            .filter(|p| !p.is_classical())
-            .ok_or_else(|| format!("invalid PQ profile {} in {}", file.profile, path.display()))?;
-        let hex_body = file
-            .seed_hex
-            .strip_prefix("0x")
-            .or_else(|| file.seed_hex.strip_prefix("0X"))
-            .unwrap_or(&file.seed_hex);
-        let seed_bytes = hex::decode(hex_body)
-            .map_err(|e| format!("invalid hex seed in {}: {e}", path.display()))?;
-        let seed: [u8; 32] = seed_bytes
-            .try_into()
-            .map_err(|_| format!("PQ seed must be 32 bytes in {}", path.display()))?;
+        let (profile, seed) = match &file {
+            PersistedPqKeyFile::EncryptedV2 {
+                version,
+                profile: profile_u8,
+                kdf,
+                log_n,
+                r,
+                p,
+                salt_hex,
+                nonce_hex,
+                ciphertext_hex,
+            } => {
+                if *version != PERSISTED_KEY_VERSION_ENCRYPTED {
+                    return Err(format!(
+                        "unsupported encrypted PQ key file version {version} in {}",
+                        path.display()
+                    ));
+                }
+                let pw = password.ok_or_else(|| {
+                    format!(
+                        "encrypted PQ key file {} requires a keystore password",
+                        path.display()
+                    )
+                })?;
+                if kdf != "scrypt" {
+                    return Err(format!(
+                        "unsupported KDF '{kdf}' in PQ key file {}",
+                        path.display()
+                    ));
+                }
+                let profile = ConsensusKeyProfile::from_u8(*profile_u8)
+                    .filter(|p| !p.is_classical())
+                    .ok_or_else(|| {
+                        format!("invalid PQ profile {profile_u8} in {}", path.display())
+                    })?;
+                let salt = decode_hex_fixed::<32>(salt_hex, "salt")?;
+                let nonce_bytes = decode_hex_fixed::<12>(nonce_hex, "nonce")?;
+                let ct_trimmed = ciphertext_hex.trim();
+                let ct_hex = ct_trimmed
+                    .strip_prefix("0x")
+                    .or_else(|| ct_trimmed.strip_prefix("0X"))
+                    .unwrap_or(ct_trimmed);
+                let ciphertext = hex::decode(ct_hex)
+                    .map_err(|e| format!("invalid hex ciphertext in {}: {e}", path.display()))?;
+                let aead_key = derive_keystore_aead_key(pw, &salt, *log_n, *r, *p)?;
+                let cipher = ChaCha20Poly1305::new((&*aead_key).into());
+                let aad = encrypted_key_aad(key_type, profile, &expected_fp);
+                let plaintext = Zeroizing::new(
+                    cipher
+                        .decrypt(
+                            Nonce::from_slice(&nonce_bytes),
+                            Payload {
+                                msg: ciphertext.as_slice(),
+                                aad: aad.as_slice(),
+                            },
+                        )
+                        .map_err(|_| {
+                            format!(
+                                "failed to decrypt PQ key file {} (wrong password or corrupted file)",
+                                path.display()
+                            )
+                        })?,
+                );
+                let seed_arr: [u8; 32] = plaintext.as_slice().try_into().map_err(|_| {
+                    format!("decrypted PQ seed must be 32 bytes in {}", path.display())
+                })?;
+                (profile, Zeroizing::new(seed_arr))
+            }
+            PersistedPqKeyFile::PlaintextV1 {
+                version,
+                profile: profile_u8,
+                seed_hex,
+            } => {
+                if *version != PERSISTED_KEY_VERSION_PLAINTEXT {
+                    return Err(format!(
+                        "unsupported PQ key file version {version} in {}",
+                        path.display()
+                    ));
+                }
+                if password.is_some() {
+                    return Err(format!(
+                        "plaintext PQ key file {} is not permitted when a keystore password is configured",
+                        path.display()
+                    ));
+                }
+                let profile = ConsensusKeyProfile::from_u8(*profile_u8)
+                    .filter(|p| !p.is_classical())
+                    .ok_or_else(|| {
+                        format!("invalid PQ profile {profile_u8} in {}", path.display())
+                    })?;
+                let seed_arr = decode_hex_fixed::<32>(seed_hex, "PQ seed")?;
+                (profile, Zeroizing::new(seed_arr))
+            }
+        };
         let public_key = wallet::derive_public_key_from_seed(profile, &seed)
             .map_err(|e| format!("failed deriving PQ public key in {}: {e}", path.display()))?;
         let actual_fp = key_fingerprint(profile, &public_key);
@@ -345,7 +533,7 @@ fn load_pq_dir(
             (key_type, actual_fp),
             StoredPqKey {
                 profile,
-                seed,
+                seed: *seed,
                 public_key,
             },
         );
@@ -355,6 +543,7 @@ fn load_pq_dir(
 
 fn load_legacy_mldsa_dir(
     dir: &Path,
+    password: Option<&SecretString>,
     out: &mut HashMap<(KeyTypeId, [u8; 32]), StoredPqKey>,
 ) -> Result<(), String> {
     let entries = fs::read_dir(dir)
@@ -371,6 +560,12 @@ fn load_legacy_mldsa_dir(
         let Some((key_type, _legacy_fp)) = parse_pq_filename(name) else {
             continue;
         };
+        if password.is_some() {
+            return Err(format!(
+                "plaintext legacy PQ key file {} is not permitted when a keystore password is configured",
+                path.display()
+            ));
+        }
         let raw = fs::read_to_string(&path)
             .map_err(|e| format!("failed to read legacy mldsa key {}: {e}", path.display()))?;
         let suri: String = serde_json::from_str(raw.trim())
@@ -394,6 +589,7 @@ fn persist_pq_seed(
     fingerprint: &[u8; 32],
     profile: ConsensusKeyProfile,
     seed: &[u8; 32],
+    password: Option<&SecretString>,
 ) -> Result<(), String> {
     fs::create_dir_all(dir)
         .map_err(|e| format!("failed to create PQ keystore dir {}: {e}", dir.display()))?;
@@ -406,10 +602,40 @@ fn persist_pq_seed(
 
     let final_path = dir.join(pq_filename(key_type, fingerprint));
     let tmp_path = dir.join(format!(".{}.tmp", pq_filename(key_type, fingerprint)));
-    let file_obj = PersistedPqKeyFile {
-        version: PERSISTED_KEY_VERSION,
-        profile: profile.as_u8(),
-        seed_hex: format!("0x{}", hex::encode(seed)),
+    let file_obj = if let Some(pw) = password {
+        let mut salt = [0u8; 32];
+        let mut nonce_bytes = [0u8; 12];
+        OsRng.fill_bytes(&mut salt);
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let aead_key = derive_keystore_aead_key(pw, &salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)?;
+        let cipher = ChaCha20Poly1305::new((&*aead_key).into());
+        let aad = encrypted_key_aad(key_type, profile, fingerprint);
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: seed.as_slice(),
+                    aad: aad.as_slice(),
+                },
+            )
+            .map_err(|_| "failed to encrypt PQ seed".to_string())?;
+        PersistedPqKeyFile::EncryptedV2 {
+            version: PERSISTED_KEY_VERSION_ENCRYPTED,
+            profile: profile.as_u8(),
+            kdf: "scrypt".to_string(),
+            log_n: SCRYPT_LOG_N,
+            r: SCRYPT_R,
+            p: SCRYPT_P,
+            salt_hex: format!("0x{}", hex::encode(salt)),
+            nonce_hex: format!("0x{}", hex::encode(nonce_bytes)),
+            ciphertext_hex: format!("0x{}", hex::encode(ciphertext)),
+        }
+    } else {
+        PersistedPqKeyFile::PlaintextV1 {
+            version: PERSISTED_KEY_VERSION_PLAINTEXT,
+            profile: profile.as_u8(),
+            seed_hex: format!("0x{}", hex::encode(seed)),
+        }
     };
     let content = Zeroizing::new(
         serde_json::to_string(&file_obj)
@@ -438,10 +664,13 @@ fn persist_pq_seed(
     Ok(())
 }
 
-/// Split an optional `<profile>:` prefix (e.g. `falcon512://Alice` or `rotating-sr25519:0x...`)
-/// from the underlying SURI/seed/mnemonic body.
+/// Split an optional `<profile>:` prefix (e.g. `falcon512://Alice` or `rotating-sr25519://Alice`)
+/// from the underlying consensus SURI/session URI body.
 fn split_profile_prefix(suri: &str) -> (Option<ConsensusKeyProfile>, &str) {
     let trimmed = suri.trim();
+    if trimmed.starts_with(session::PQ_SESSION_URI_PREFIX) {
+        return (None, trimmed);
+    }
     if let Some((prefix, rest)) = trimmed.split_once(':')
         && !prefix.contains(' ')
         && !prefix.contains('/')
@@ -452,53 +681,17 @@ fn split_profile_prefix(suri: &str) -> (Option<ConsensusKeyProfile>, &str) {
     (None, trimmed)
 }
 
-/// Derive a 32-byte wallet `master_seed` from hex, BIP39 mnemonic (matching `bittensor-core`),
-/// or dev SURI (`//Alice`, `//Alice//aura`, ...).
-fn parse_wallet_master_seed(
-    profile: ConsensusKeyProfile,
-    suri_body: &str,
-) -> Option<Zeroizing<[u8; 32]>> {
-    let trimmed = suri_body.trim();
-    if let Some(hex_body) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-        && !hex_body.contains('/')
-        && let Ok(bytes) = hex::decode(hex_body)
-        && let Ok(arr) = <[u8; 32]>::try_from(bytes)
-    {
-        return Some(Zeroizing::new(arr));
-    }
-
-    // Try BIP39 mnemonic matching `sdk/bittensor-core::Keypair::from_mnemonic`.
-    if !trimmed.starts_with('/') && trimmed.contains(' ') {
-        let (phrase_part, password) = match trimmed.split_once("///") {
-            Some((p, pw)) => (p.trim(), Some(pw)),
-            None => (trimmed, None),
-        };
-        if profile.is_hashed_v1() {
-            if let Ok((_pair, seed)) = sr25519::Pair::from_phrase(phrase_part, password) {
-                return Some(Zeroizing::new(seed));
-            }
-        } else if let Ok(mnemonic) = Mnemonic::parse_in(bip39::Language::English, phrase_part)
-            && mnemonic.word_count() == 24
-        {
-            let expanded = Zeroizing::new(mnemonic.to_seed(password.unwrap_or("")));
-            if let Some(prefix) = expanded.get(..32)
-                && let Ok(arr) = <[u8; 32]>::try_from(prefix)
-            {
-                return Some(Zeroizing::new(arr));
-            }
-        }
-    }
-
-    None
-}
-
-/// Resolve the exact concrete 32-byte signing key seed matching `(profile, account_id, generation,
-/// expected_pk)` from either:
-/// 1. A direct key SURI (`mldsa65::Pair::from_suri` / `falcon::Pair*::from_suri` / raw 32B seed), or
-/// 2. A Bittensor wallet `master_seed` (hex or BIP39 mnemonic) via `wallet::derive_wallet_seed`.
+/// Resolve the exact concrete 32-byte consensus signing key seed matching `(key_type, profile,
+/// expected_account, generation, expected_pk)` ONLY from role-scoped consensus credentials:
+/// 1. Role-scoped consensus session URI (`pqsession:v1:<aura|gran>:<profile>:<64-hex-session-seed>`)
+///    derived under `CONSENSUS_SESSION_DOMAIN`, strictly disjoint from wallet transaction keys.
+/// 2. Dev hard-derivation SURIs starting strictly with `"//"` (e.g. `//Alice//aura`).
+///
+/// BIP39 wallet mnemonics, raw 32-byte wallet master seeds, raw wallet generation seeds, and
+/// cross-role session URIs are strictly rejected so validator hosts never hold wallet spending
+/// material.
 fn resolve_matching_pq_seed(
+    key_type: KeyTypeId,
     profile: ConsensusKeyProfile,
     expected_account: &[u8; 32],
     generation: Option<u64>,
@@ -508,67 +701,61 @@ fn resolve_matching_pq_seed(
     if expected_pk.len() != profile.public_key_len() {
         return Err(());
     }
+    let role = session::ConsensusRole::from_key_type(key_type).ok_or(())?;
+    let trimmed = suri_body.trim();
 
-    // 1. Direct SURI derivation for fixed PQ profiles (e.g. `//Alice//aura` or direct key seed).
-    match profile {
-        ConsensusKeyProfile::FixedMlDsa65 => {
-            if let Ok(pair) = mldsa65::Pair::from_suri(suri_body)
-                && pair.public().as_slice() == expected_pk
-            {
-                return Ok(Zeroizing::new(*pair.seed()));
-            }
-        }
-        ConsensusKeyProfile::FixedFalcon512 => {
-            if let Ok(pair) = falcon::Pair512::from_suri(suri_body)
-                && pair.public().as_slice() == expected_pk
-            {
-                return Ok(Zeroizing::new(*pair.seed()));
-            }
-        }
-        ConsensusKeyProfile::FixedFalcon1024 => {
-            if let Ok(pair) = falcon::Pair1024::from_suri(suri_body)
-                && pair.public().as_slice() == expected_pk
-            {
-                return Ok(Zeroizing::new(*pair.seed()));
-            }
-        }
-        _ => {}
-    }
-
-    // 2. Direct raw 32-byte key seed (for any of the 8 PQ/rotating profiles).
-    if let Some(hex_body) = suri_body
-        .strip_prefix("0x")
-        .or_else(|| suri_body.strip_prefix("0X"))
-        && !hex_body.contains('/')
-        && let Ok(bytes) = hex::decode(hex_body)
-        && let Ok(direct_seed) = <[u8; 32]>::try_from(bytes)
-        && let Ok(pk) = wallet::derive_public_key_from_seed(profile, &direct_seed)
-        && pk.as_slice() == expected_pk
-    {
-        return Ok(Zeroizing::new(direct_seed));
-    }
-
-    // 3. Bittensor wallet master_seed (hex or BIP39 mnemonic) via HKDF matching `bittensor-core`.
-    let master_seed = parse_wallet_master_seed(profile, suri_body).ok_or(())?;
-    if profile.is_fixed_quantum() {
-        let (index, _desc, pk) =
-            wallet::resolve_wallet_identity_matching_id(&master_seed, profile, expected_account)
-                .map_err(|_| ())?;
-        if pk.as_slice() != expected_pk {
+    // 1. Canonical role-scoped consensus session URI:
+    //    `pqsession:v1:<aura|gran>:<profile>:<0x-or-64-hex-session-seed>`
+    if trimmed.starts_with(session::PQ_SESSION_URI_PREFIX) {
+        let (uri_role, uri_profile, session_secret) =
+            session::parse_session_uri(trimmed).map_err(|_| ())?;
+        if uri_role != role || uri_profile != profile {
             return Err(());
         }
-        return wallet::derive_wallet_seed(&master_seed, profile, index).map_err(|_| ());
+        return session::resolve_consensus_seed_matching_pk(
+            &session_secret,
+            role,
+            profile,
+            expected_account,
+            generation,
+            expected_pk,
+        )
+        .map_err(|_| ());
     }
 
-    if profile.is_rotating() {
+    // 2. Dev hard-derivation SURIs strictly starting with `//` (never mnemonics or raw 0x seeds).
+    if trimmed.starts_with("//") {
         let gen_idx = generation.unwrap_or(0);
-        let gen_seed =
-            wallet::derive_wallet_seed(&master_seed, profile, gen_idx).map_err(|_| ())?;
-        let pk = wallet::derive_public_key_from_seed(profile, &gen_seed).map_err(|_| ())?;
-        if pk.as_slice() != expected_pk {
-            return Err(());
+        if let Ok(seed) = session::derive_consensus_suri_seed(trimmed, role, profile, gen_idx)
+            && let Ok(pk) = wallet::derive_public_key_from_seed(profile, &seed)
+            && pk.as_slice() == expected_pk
+        {
+            return Ok(seed);
         }
-        return Ok(gen_seed);
+        match profile {
+            ConsensusKeyProfile::FixedMlDsa65 => {
+                if let Ok(pair) = mldsa65::Pair::from_suri(trimmed)
+                    && pair.public().as_slice() == expected_pk
+                {
+                    return Ok(Zeroizing::new(*pair.seed()));
+                }
+            }
+            ConsensusKeyProfile::FixedFalcon512 => {
+                if let Ok(pair) = falcon::Pair512::from_suri(trimmed)
+                    && pair.public().as_slice() == expected_pk
+                {
+                    return Ok(Zeroizing::new(*pair.seed()));
+                }
+            }
+            ConsensusKeyProfile::FixedFalcon1024 => {
+                if let Ok(pair) = falcon::Pair1024::from_suri(trimmed)
+                    && pair.public().as_slice() == expected_pk
+                {
+                    return Ok(Zeroizing::new(*pair.seed()));
+                }
+            }
+            _ => {}
+        }
     }
 
     Err(())
@@ -866,53 +1053,9 @@ impl Keystore for PqKeystore {
     }
 
     fn has_keys(&self, public_keys: &[(Vec<u8>, KeyTypeId)]) -> bool {
-        public_keys.iter().all(|(pk, key_type)| {
-            if pk.len() == aura::RAW_PUBLIC_LEN {
-                let Ok(aura_id) = aura::AuthorityId::from_raw_bytes(pk) else {
-                    return false;
-                };
-                if let Some(sr) = aura_id.as_sr25519() {
-                    return self.inner.has_keys(&[(sr.0.to_vec(), *key_type)]);
-                }
-                if let Some(ed) = aura_id.as_ed25519() {
-                    return self.inner.has_keys(&[(ed.0.to_vec(), *key_type)]);
-                }
-                if let Some(ec) = aura_id.as_ecdsa() {
-                    return self.inner.has_keys(&[(ec.0.to_vec(), *key_type)]);
-                }
-                if let Some(pq) = aura_id.as_mldsa65() {
-                    return self.has_pq_key(
-                        *key_type,
-                        ConsensusKeyProfile::FixedMlDsa65,
-                        pq.as_slice(),
-                    );
-                }
-                if let Some(f512) = aura_id.as_falcon512() {
-                    return self.has_pq_key(
-                        *key_type,
-                        ConsensusKeyProfile::FixedFalcon512,
-                        f512.as_slice(),
-                    );
-                }
-                if let Some(f1024) = aura_id.as_falcon1024() {
-                    return self.has_pq_key(
-                        *key_type,
-                        ConsensusKeyProfile::FixedFalcon1024,
-                        f1024.as_slice(),
-                    );
-                }
-                if let Some(rot) = aura_id.as_rotating()
-                    && let Some(profile) = rot.consensus_profile()
-                {
-                    return self.has_pq_key(*key_type, profile, rot.public_key.as_slice());
-                }
-                return false;
-            }
-            if self.has_any_pq_key_matching_pk(*key_type, pk) {
-                return true;
-            }
-            self.inner.has_keys(&[(pk.clone(), *key_type)])
-        })
+        public_keys
+            .iter()
+            .all(|(pk, key_type)| self.has_single_key(pk, *key_type))
     }
 
     fn sign_with(
@@ -1009,6 +1152,98 @@ impl Keystore for PqKeystore {
 }
 
 impl PqKeystore {
+    fn has_aura_id(&self, key_type: KeyTypeId, aura_id: &aura::AuthorityId) -> bool {
+        if let Some(sr) = aura_id.as_sr25519() {
+            return self.inner.has_keys(&[(sr.0.to_vec(), key_type)]);
+        }
+        if let Some(ed) = aura_id.as_ed25519() {
+            return self.inner.has_keys(&[(ed.0.to_vec(), key_type)]);
+        }
+        if let Some(ec) = aura_id.as_ecdsa() {
+            return self.inner.has_keys(&[(ec.0.to_vec(), key_type)]);
+        }
+        if let Some(pq) = aura_id.as_mldsa65() {
+            return self.has_pq_key(key_type, ConsensusKeyProfile::FixedMlDsa65, pq.as_slice());
+        }
+        if let Some(f512) = aura_id.as_falcon512() {
+            return self.has_pq_key(
+                key_type,
+                ConsensusKeyProfile::FixedFalcon512,
+                f512.as_slice(),
+            );
+        }
+        if let Some(f1024) = aura_id.as_falcon1024() {
+            return self.has_pq_key(
+                key_type,
+                ConsensusKeyProfile::FixedFalcon1024,
+                f1024.as_slice(),
+            );
+        }
+        if let Some(rot) = aura_id.as_rotating()
+            && let Some(profile) = rot.consensus_profile()
+        {
+            return self.has_pq_key(key_type, profile, rot.public_key.as_slice());
+        }
+        false
+    }
+
+    fn has_grandpa_id(&self, key_type: KeyTypeId, gran_id: &grandpa::AuthorityId) -> bool {
+        match gran_id {
+            grandpa::AuthorityId::Ed25519(pk) => self.inner.has_keys(&[(pk.0.to_vec(), key_type)]),
+            grandpa::AuthorityId::Sr25519(pk) => self.inner.has_keys(&[(pk.0.to_vec(), key_type)]),
+            grandpa::AuthorityId::Ecdsa(pk) => self.inner.has_keys(&[(pk.0.to_vec(), key_type)]),
+            grandpa::AuthorityId::MlDsa65(pk) => {
+                self.has_pq_key(key_type, ConsensusKeyProfile::FixedMlDsa65, pk.as_slice())
+            }
+            grandpa::AuthorityId::Falcon512(pk) => {
+                self.has_pq_key(key_type, ConsensusKeyProfile::FixedFalcon512, pk.as_slice())
+            }
+            grandpa::AuthorityId::Falcon1024(pk) => self.has_pq_key(
+                key_type,
+                ConsensusKeyProfile::FixedFalcon1024,
+                pk.as_slice(),
+            ),
+            grandpa::AuthorityId::Rotating(rot) => rot.consensus_profile().is_some_and(|profile| {
+                self.has_pq_key(key_type, profile, rot.public_key.as_slice())
+            }),
+        }
+    }
+
+    /// Normalize lookup inputs identically to `insert` so `author_hasKey` always returns `true`
+    /// for the exact byte representation accepted by `author_insertKey` (raw pubkeys, 1996-byte
+    /// `aura::AuthorityId`, SCALE-encoded `aura::AuthorityId`, or SCALE-encoded `grandpa::AuthorityId`).
+    fn has_single_key(&self, pk: &[u8], key_type: KeyTypeId) -> bool {
+        if key_type != sp_application_crypto::key_types::GRANDPA
+            && pk.len() == aura::RAW_PUBLIC_LEN
+            && let Ok(aura_id) = aura::AuthorityId::from_raw_bytes(pk)
+        {
+            return self.has_aura_id(key_type, &aura_id);
+        }
+        if self.has_any_pq_key_matching_pk(key_type, pk) {
+            return true;
+        }
+        if self.inner.has_keys(&[(pk.to_vec(), key_type)]) {
+            return true;
+        }
+        if key_type == sp_application_crypto::key_types::GRANDPA {
+            if let Ok(gran_id) = grandpa::AuthorityId::decode(&mut &pk[..])
+                && gran_id.encode() == pk
+            {
+                return self.has_grandpa_id(key_type, &gran_id);
+            }
+        } else if let Ok(aura_id) = aura::AuthorityId::decode(&mut &pk[..])
+            && aura_id.encode() == pk
+        {
+            return self.has_aura_id(key_type, &aura_id);
+        }
+        if let Ok(gran_id) = grandpa::AuthorityId::decode(&mut &pk[..])
+            && gran_id.encode() == pk
+        {
+            return self.has_grandpa_id(key_type, &gran_id);
+        }
+        false
+    }
+
     fn insert_aura_id(
         &self,
         key_type: KeyTypeId,
@@ -1149,8 +1384,8 @@ mod tests {
     use super::*;
     use sp_application_crypto::key_types::{AURA, GRANDPA};
     use sp_consensus_grandpa::GrandpaAuthorityId as _;
+    use sp_core::Pair as _;
     use sp_keystore::testing::MemoryKeystore;
-    use sp_runtime::codec::Encode as _;
     use subtensor_pq_consensus::rotating::descriptor_account_id;
 
     #[test]
@@ -1165,8 +1400,8 @@ mod tests {
         let ks = PqKeystore::new(inner.clone(), Some(&dir)).expect("create PqKeystore");
 
         let msg = b"unified-consensus-payload";
-        let master = [0x33u8; 32];
-        let master_hex = format!("0x{}", hex::encode(master));
+        let aura_session = [0x33u8; 32];
+        let gran_session = [0x44u8; 32];
 
         // 1-3: Classical Sr25519, Ed25519, ECDSA
         let sr_pair = sr25519::Pair::from_string("//Alice", None).expect("sr");
@@ -1186,7 +1421,7 @@ mod tests {
         ks.insert(GRANDPA, "//Charlie", &ec_pair.public().0)
             .expect("insert ec gran");
 
-        // 4-6: Fixed PQ (ML-DSA-65, Falcon-512, Falcon-1024)
+        // 4-6: Fixed PQ (ML-DSA-65, Falcon-512, Falcon-1024) via dev SURIs
         let mldsa_pair = mldsa65::Pair::from_suri("//Alice//mldsa").expect("mldsa");
         let f512_pair = falcon::Pair512::from_suri("//Alice//f512").expect("f512");
         let f1024_pair = falcon::Pair1024::from_suri("//Alice//f1024").expect("f1024");
@@ -1204,7 +1439,7 @@ mod tests {
         ks.insert(GRANDPA, "//Alice//f1024", f1024_pair.public().as_slice())
             .expect("insert f1024 gran");
 
-        // 7-11: Rotating (profiles 1, 3, 4, 6, 8) via Bittensor wallet master seed!
+        // 7-11: Rotating (profiles 1, 3, 4, 6, 8) via role-scoped consensus session URIs!
         let mut rotating_ids = Vec::new();
         for profile in [
             ConsensusKeyProfile::RotatingSr25519,
@@ -1213,16 +1448,38 @@ mod tests {
             ConsensusKeyProfile::RotatingFalcon512,
             ConsensusKeyProfile::RotatingFalcon1024,
         ] {
-            let (_idx, desc, pk0) =
-                wallet::resolve_wallet_identity_with_mode(&master, profile, true)
-                    .expect("resolve rot");
-            let rot = RotatingAuthorityId::new(descriptor_account_id(&desc), profile, 0, pk0)
-                .expect("rot");
-            let aura_id = aura::AuthorityId::from_rotating(rot.clone()).expect("aura rot");
-            let gran_id = grandpa::AuthorityId::from_rotating(rot).expect("gran rot");
-            ks.insert(AURA, &master_hex, aura_id.raw_bytes())
+            let (_idx, aura_desc, aura_pk0) = session::resolve_consensus_identity_with_mode(
+                &aura_session,
+                session::ConsensusRole::Aura,
+                profile,
+                true,
+            )
+            .expect("resolve aura rot");
+            let (_idx, gran_desc, gran_pk0) = session::resolve_consensus_identity_with_mode(
+                &gran_session,
+                session::ConsensusRole::Grandpa,
+                profile,
+                true,
+            )
+            .expect("resolve gran rot");
+            let aura_rot =
+                RotatingAuthorityId::new(descriptor_account_id(&aura_desc), profile, 0, aura_pk0)
+                    .expect("aura rot");
+            let gran_rot =
+                RotatingAuthorityId::new(descriptor_account_id(&gran_desc), profile, 0, gran_pk0)
+                    .expect("gran rot");
+            let aura_id = aura::AuthorityId::from_rotating(aura_rot).expect("aura rot");
+            let gran_id = grandpa::AuthorityId::from_rotating(gran_rot).expect("gran rot");
+            let aura_uri =
+                session::format_session_uri(session::ConsensusRole::Aura, profile, &aura_session);
+            let gran_uri = session::format_session_uri(
+                session::ConsensusRole::Grandpa,
+                profile,
+                &gran_session,
+            );
+            ks.insert(AURA, &aura_uri, aura_id.raw_bytes())
                 .expect("insert rotating aura");
-            ks.insert(GRANDPA, &master_hex, &gran_id.encode())
+            ks.insert(GRANDPA, &gran_uri, &gran_id.encode())
                 .expect("insert rotating gran");
             rotating_ids.push((aura_id, gran_id));
         }
@@ -1278,10 +1535,13 @@ mod tests {
         assert_eq!(all_pairs.len(), 11);
 
         for (aura_id, gran_id) in all_pairs {
+            // Finding #11: verify BOTH raw AND exact SCALE-encoded representations succeed in has_keys.
             assert!(
                 reloaded.has_keys(&[
                     (aura_id.raw_bytes().to_vec(), AURA),
+                    (aura_id.encode(), AURA),
                     (gran_id.raw_public_bytes().to_vec(), GRANDPA),
+                    (gran_id.encode(), GRANDPA),
                 ]),
                 "has_keys failed for {aura_id:?}"
             );
@@ -1363,5 +1623,223 @@ mod tests {
             .expect("eve ec");
         ks.insert(AURA, "//Dave//mldsa", ok_pq.public().as_slice())
             .expect("dave pq");
+    }
+
+    #[test]
+    fn rejects_wallet_mnemonics_raw_seeds_cross_role_and_mismatched_gen0_account() {
+        let inner: KeystorePtr = Arc::new(MemoryKeystore::new());
+        let ks = PqKeystore::new(inner, None).expect("ks");
+
+        let wallet_master = [0x99u8; 32];
+        let wallet_master_hex = format!("0x{}", hex::encode(wallet_master));
+        let (_idx, w_desc, w_pk0) = wallet::resolve_wallet_identity_with_mode(
+            &wallet_master,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            true,
+        )
+        .expect("wallet identity");
+        let w_rot = RotatingAuthorityId::new(
+            descriptor_account_id(&w_desc),
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            w_pk0,
+        )
+        .expect("w_rot");
+        let w_aura = aura::AuthorityId::from_rotating(w_rot.clone()).expect("w_aura");
+        let w_gran = grandpa::AuthorityId::from_rotating(w_rot).expect("w_gran");
+
+        // Finding #5: Raw wallet master seed, raw gen-0 seed, and BIP39 mnemonic MUST all fail!
+        assert!(
+            ks.insert(AURA, &wallet_master_hex, w_aura.raw_bytes())
+                .is_err()
+        );
+        assert!(
+            ks.insert(GRANDPA, &wallet_master_hex, &w_gran.encode())
+                .is_err()
+        );
+        let gen0_seed =
+            wallet::derive_wallet_seed(&wallet_master, ConsensusKeyProfile::RotatingMlDsa65, 0)
+                .expect("gen0");
+        let gen0_hex = format!("0x{}", hex::encode(*gen0_seed));
+        assert!(ks.insert(AURA, &gen0_hex, w_aura.raw_bytes()).is_err());
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        assert!(ks.insert(AURA, mnemonic, w_aura.raw_bytes()).is_err());
+
+        // Cross-role session URI (`aura` URI inserted into `GRANDPA`) MUST be rejected!
+        let session_secret = [0x77u8; 32];
+        let (_i, s_desc, s_pk0) = session::resolve_consensus_identity_with_mode(
+            &session_secret,
+            session::ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            true,
+        )
+        .expect("session identity");
+        let s_rot = RotatingAuthorityId::new(
+            descriptor_account_id(&s_desc),
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            s_pk0.clone(),
+        )
+        .expect("s_rot");
+        let aura_uri = session::format_session_uri(
+            session::ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            &session_secret,
+        );
+        let s_gran = grandpa::AuthorityId::from_rotating(s_rot).expect("s_gran");
+        assert!(
+            ks.insert(GRANDPA, &aura_uri, &s_gran.encode()).is_err(),
+            "Aura session URI must be rejected when inserted for GRANDPA"
+        );
+
+        // Finding #10: Mismatched `rot.account` on gen-0 rotating authority MUST be rejected
+        // BEFORE safety check runs!
+        let safety_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = safety_called.clone();
+        let checker: AuthoritySafetyChecker = Arc::new(move |_| {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        let ks_guarded =
+            PqKeystore::new_with_safety_check(Arc::new(MemoryKeystore::new()), None, Some(checker))
+                .expect("ks guarded");
+        let spoofed_rot = RotatingAuthorityId::new(
+            [0xEEu8; 32], // does NOT match gen-0 derived account!
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            s_pk0,
+        )
+        .expect("spoofed rot");
+        let spoofed_aura = aura::AuthorityId::from_rotating(spoofed_rot).expect("spoofed aura");
+        assert!(
+            ks_guarded
+                .insert(AURA, &aura_uri, spoofed_aura.raw_bytes())
+                .is_err()
+        );
+        assert!(
+            !safety_called.load(std::sync::atomic::Ordering::SeqCst),
+            "spoofed gen-0 account must fail binding check before safety checker"
+        );
+    }
+
+    #[test]
+    fn password_protected_pq_keystore_encrypts_at_rest_and_fails_closed() {
+        let dir = std::env::temp_dir().join(format!(
+            "subtensor-pq-keystore-pw-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        let pw = SecretString::from("correct-horse-battery-staple".to_string());
+        let wrong_pw = SecretString::from("wrong-password".to_string());
+        let session_secret = [0x5Au8; 32];
+        let (_idx, desc, pk0) = session::resolve_consensus_identity_with_mode(
+            &session_secret,
+            session::ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingFalcon512,
+            true,
+        )
+        .expect("resolve");
+        let rot = RotatingAuthorityId::new(
+            descriptor_account_id(&desc),
+            ConsensusKeyProfile::RotatingFalcon512,
+            0,
+            pk0,
+        )
+        .expect("rot");
+        let gran_id = grandpa::AuthorityId::from_rotating(rot).expect("gran");
+        let uri = session::format_session_uri(
+            session::ConsensusRole::Grandpa,
+            ConsensusKeyProfile::RotatingFalcon512,
+            &session_secret,
+        );
+
+        let ks = PqKeystore::new_with_safety_check_and_password(
+            Arc::new(MemoryKeystore::new()),
+            Some(&dir),
+            Some(pw.clone()),
+            None,
+        )
+        .expect("create encrypted ks");
+        ks.insert(GRANDPA, &uri, &gran_id.encode())
+            .expect("insert encrypted");
+
+        // Verify persisted file on disk is encrypted v2 JSON without any plaintext `seed_hex`.
+        let entries: Vec<_> = fs::read_dir(dir.join("pq"))
+            .expect("read pq dir")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("entries");
+        assert_eq!(entries.len(), 1);
+        let first_entry = entries.first().expect("one keyfile");
+        let raw_on_disk = fs::read_to_string(first_entry.path()).expect("read keyfile");
+        assert!(!raw_on_disk.contains("seed_hex"));
+        assert!(raw_on_disk.contains("\"ciphertext_hex\""));
+        assert!(raw_on_disk.contains("\"kdf\":\"scrypt\""));
+
+        // Missing password MUST fail closed!
+        assert!(
+            PqKeystore::new_with_safety_check_and_password(
+                Arc::new(MemoryKeystore::new()),
+                Some(&dir),
+                None,
+                None,
+            )
+            .is_err()
+        );
+        // Wrong password MUST fail closed!
+        assert!(
+            PqKeystore::new_with_safety_check_and_password(
+                Arc::new(MemoryKeystore::new()),
+                Some(&dir),
+                Some(wrong_pw),
+                None,
+            )
+            .is_err()
+        );
+        // Correct password reloads and signs cleanly!
+        let reloaded = PqKeystore::new_with_safety_check_and_password(
+            Arc::new(MemoryKeystore::new()),
+            Some(&dir),
+            Some(pw.clone()),
+            None,
+        )
+        .expect("reload with correct pw");
+        assert!(reloaded.has_keys(&[(gran_id.encode(), GRANDPA)]));
+        let sig_raw = reloaded
+            .sign_with(
+                GRANDPA,
+                gran_id.crypto_id(),
+                gran_id.raw_public_bytes(),
+                b"pw-msg",
+            )
+            .expect("sign")
+            .expect("sig");
+        let sig = gran_id.decode_signature(&sig_raw).expect("decode sig");
+        assert!(gran_id.verify_signature(b"pw-msg", &sig));
+
+        // Plaintext v1 file on disk MUST fail closed when a password is configured!
+        let dir_plain = std::env::temp_dir().join(format!(
+            "subtensor-pq-keystore-plain-fail-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir_plain);
+        let ks_plain =
+            PqKeystore::new(Arc::new(MemoryKeystore::new()), Some(&dir_plain)).expect("plain ks");
+        ks_plain
+            .insert(GRANDPA, &uri, &gran_id.encode())
+            .expect("insert plain");
+        assert!(
+            PqKeystore::new_with_safety_check_and_password(
+                Arc::new(MemoryKeystore::new()),
+                Some(&dir_plain),
+                Some(pw),
+                None,
+            )
+            .is_err(),
+            "plaintext PQ key file must fail closed when keystore password is configured"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir_plain);
     }
 }

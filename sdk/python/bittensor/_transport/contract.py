@@ -24,6 +24,7 @@ class HashedSigningSnapshot:
     generation: int
     commitment: bytes
     nonce: int
+    auto_register_deposit_rao: int = 0
 
 
 @dataclass(frozen=True)

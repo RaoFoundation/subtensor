@@ -672,3 +672,398 @@ fn unfunded_sudo_parity_across_classical_fixed_pq_rotating_and_wrappers() {
         assert!(!pallet_hashed_accounts::MlDsaAccounts::<Runtime>::contains_key(&ms_signer_acct));
     });
 }
+
+#[test]
+fn audit_fixes_stateless_parent_proxy_multisig_rotation_with_weight_and_events() {
+    use frame_support::traits::Contains as _;
+
+    new_ext().execute_with(|| {
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+
+        // --- Finding #4: Stateless fixed-PQ parent proxy protection ---
+        let (parent_seed, parent_desc, _parent_pk) =
+            find_fixed_pq_wallet(ConsensusKeyProfile::FixedMlDsa65, true, 71);
+        let parent_acct = AccountId::from(descriptor_account_id(&parent_desc));
+        let classical_proxy = AccountId::new([0xC1u8; 32]);
+        let _ = Balances::make_free_balance_be(&parent_acct, TaoBalance::new(100_000_000_000));
+
+        // Before creating any protected child, parent adds a classical Any proxy.
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(parent_acct.clone()),
+            classical_proxy.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+
+        // Creating a protected derivative while a classical proxy exists MUST FAIL!
+        let make_child_call = RuntimeCall::Utility(pallet_utility::Call::as_protected_derivative {
+            index: 0,
+            call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+                remark: b"child".to_vec(),
+            })),
+        });
+        let blocked_xt = sign_fixed_mldsa65(&parent_seed, &parent_acct, make_child_call.clone(), 0);
+        let res = Executive::apply_extrinsic(blocked_xt).unwrap();
+        assert!(
+            res.is_err(),
+            "stateless fixed-PQ parent with existing classical proxy must not create protected child"
+        );
+        assert!(!HashedAccounts::is_stateless_pq_authority(&parent_acct));
+
+        // Remove the classical proxy -> now creating the protected child SUCCEEDS and records
+        // parent in `StatelessPqAuthorities` with a permanent PqRequired proxy floor!
+        assert_ok!(Proxy::remove_proxies(RuntimeOrigin::signed(
+            parent_acct.clone()
+        )));
+        let ok_xt = sign_fixed_mldsa65(&parent_seed, &parent_acct, make_child_call, 1);
+        assert_ok!(Executive::apply_extrinsic(ok_xt).unwrap());
+        assert!(HashedAccounts::is_stateless_pq_authority(&parent_acct));
+        assert!(
+            !crate::hashed_auth::HashedProxyPolicy::contains(&(
+                parent_acct.clone(),
+                classical_proxy.clone()
+            )),
+            "StatelessPqAuthorities parent must reject classical delegates"
+        );
+        // Granting a new classical proxy on parent MUST now fail with AccountPolicyViolation!
+        assert_noop!(
+            Proxy::add_proxy(
+                RuntimeOrigin::signed(parent_acct.clone()),
+                classical_proxy.into(),
+                ProxyType::Any,
+                0,
+            ),
+            pallet_proxy::Error::<Runtime>::AccountPolicyViolation
+        );
+
+        // --- Finding #15-runtime: Utility::with_weight MUST NOT get Sudo exemption ---
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+        let ww_pair = sr25519::Pair::from_seed(&[75u8; 32]);
+        let ww_acct = AccountId::from(ww_pair.public().0);
+        pallet_sudo::Key::<Runtime>::put(&ww_acct);
+        let with_weight_sudo = RuntimeCall::Utility(pallet_utility::Call::with_weight {
+            call: Box::new(sudo_remark(b"with-weight")),
+            weight: Weight::from_parts(1_000, 0),
+        });
+        let ww_xt = sign_sr25519(&ww_pair, with_weight_sudo, 0);
+        assert_eq!(
+            Executive::validate_transaction(TransactionSource::External, ww_xt, H256::zero()).err(),
+            Some(InvalidTransaction::Payment.into()),
+            "signed Utility::with_weight must NOT receive Sudo exemption"
+        );
+
+        // --- Finding #8: Fully approved N-of-N PQ Sudo multisig finalized by an already-approved
+        //     signatory under HashedAccountsEnabled = false ---
+        let (m_a, desc_a, _rot_a) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 76);
+        let (_m_b, desc_b, _rot_b) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 77);
+        let acct_a = AccountId::from(descriptor_account_id(&desc_a));
+        let acct_b = AccountId::from(descriptor_account_id(&desc_b));
+        let mut ms_members = vec![acct_a.clone(), acct_b.clone()];
+        ms_members.sort();
+        let ms_sudo = pallet_multisig::Pallet::<Runtime>::multi_account_id(&ms_members, 2);
+        pallet_sudo::Key::<Runtime>::put(&ms_sudo);
+
+        // Pre-register both PQ members and fund them for initial hash-only approvals while enabled.
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        let sponsor_pair = sr25519::Pair::from_seed(&[78u8; 32]);
+        let sponsor_acct = AccountId::from(sponsor_pair.public().0);
+        let _ = Balances::make_free_balance_be(&sponsor_acct, TaoBalance::new(500_000_000_000));
+        let _ = Balances::make_free_balance_be(&acct_a, TaoBalance::new(50_000_000_000));
+        let _ = Balances::make_free_balance_be(&acct_b, TaoBalance::new(50_000_000_000));
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(sponsor_acct.clone()),
+            desc_a,
+        ));
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(sponsor_acct.clone()),
+            desc_b,
+        ));
+        let sudo_call = sudo_remark(b"ms-finalized-by-approver");
+        let call_hash = sp_core::hashing::blake2_256(&sudo_call.encode());
+        // Both members submit hash-only approvals (reaching threshold 2/2 without executing).
+        assert_ok!(Multisig::approve_as_multi(
+            RuntimeOrigin::signed(acct_a.clone()),
+            2,
+            vec![acct_b.clone()],
+            None,
+            call_hash,
+            Weight::from_parts(1_000_000_000, 64_000),
+        ));
+        let tp = pallet_multisig::Multisigs::<Runtime>::get(&ms_sudo, call_hash)
+            .expect("pending multisig")
+            .when;
+        assert_ok!(Multisig::approve_as_multi(
+            RuntimeOrigin::signed(acct_b.clone()),
+            2,
+            vec![acct_a.clone()],
+            Some(tp),
+            call_hash,
+            Weight::from_parts(1_000_000_000, 64_000),
+        ));
+        // Now pause HashedAccounts! Already-approved member A submits `as_multi` with full call:
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+        let finalize_call = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+            threshold: 2,
+            other_signatories: vec![acct_b],
+            maybe_timepoint: Some(tp),
+            call: Box::new(sudo_call),
+            max_weight: Weight::from_parts(1_000_000_000, 64_000),
+        });
+        let finalize_xt = sign_rotating_mldsa65_gen(
+            &m_a,
+            &acct_a,
+            0,
+            finalize_call,
+            System::account_nonce(&acct_a),
+        );
+        let finalize_val = Executive::validate_transaction(
+            TransactionSource::External,
+            finalize_xt.clone(),
+            H256::zero(),
+        );
+        assert!(
+            finalize_val.is_ok(),
+            "already-approved signatory finalizing a threshold-met Sudo multisig must stay pause-exempt: {finalize_val:?}"
+        );
+        assert_ok!(Executive::apply_extrinsic(finalize_xt).unwrap());
+
+        // --- Fresh Utility::as_protected_derivative Sudo child works unfunded & while paused ---
+        let (fresh_seed, fresh_desc, _) =
+            find_fixed_pq_wallet(ConsensusKeyProfile::FixedMlDsa65, true, 79);
+        let fresh_parent = AccountId::from(descriptor_account_id(&fresh_desc));
+        let fresh_child =
+            pallet_utility::Pallet::<Runtime>::derivative_account_id(fresh_parent.clone(), 3)
+                .unwrap();
+        assert_eq!(Balances::free_balance(&fresh_parent), TaoBalance::new(0));
+        assert!(!pallet_hashed_accounts::DerivedAuthorities::<Runtime>::contains_key(&fresh_child));
+        pallet_sudo::Key::<Runtime>::put(&fresh_child);
+        let fresh_call = RuntimeCall::Utility(pallet_utility::Call::as_protected_derivative {
+            index: 3,
+            call: Box::new(sudo_remark(b"fresh-protected-sudo")),
+        });
+        let fresh_xt = sign_fixed_mldsa65(&fresh_seed, &fresh_parent, fresh_call, 0);
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                fresh_xt.clone(),
+                H256::zero()
+            )
+            .is_ok(),
+            "fresh unfunded as_protected_derivative Sudo child must validate while paused"
+        );
+        assert_ok!(Executive::apply_extrinsic(fresh_xt).unwrap());
+        assert!(pallet_hashed_accounts::DerivedAuthorities::<Runtime>::contains_key(&fresh_child));
+
+        // --- Finding #9 & #17: Rotating validator advances wallet generation; replacing a
+        //     DIFFERENT validator succeeds, AND PQ consensus auto-reg emits RegisteredMlDsa ---
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        System::reset_events();
+        let (m_va, _d_va, rot_va) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 81);
+        let (_m_vb, _d_vb, rot_vb) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 82);
+        let (_m_vc, _d_vc, rot_vc) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 83);
+        let va_acct = AccountId::from(rot_va.account);
+        let aura_va = AuraId::from_rotating(rot_va.clone()).unwrap();
+        let aura_vb = AuraId::from_rotating(rot_vb.clone()).unwrap();
+        let aura_vc = AuraId::from_rotating(rot_vc.clone()).unwrap();
+        let gran_va = GrandpaId::from_rotating(rot_va).unwrap();
+        let gran_vb = GrandpaId::from_rotating(rot_vb).unwrap();
+        let gran_vc = GrandpaId::from_rotating(rot_vc).unwrap();
+
+        let initial_aura: BoundedVec<AuraId, ConstU32<32>> =
+            vec![aura_va.clone(), aura_vb].try_into().unwrap();
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            initial_aura
+        ));
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(gran_va.clone(), 1), (gran_vb, 1)],
+            0,
+            None,
+        ));
+        // Enact the scheduled GRANDPA change so `Grandpa::Authorities` holds [gran_va, gran_vb].
+        pallet_grandpa::Authorities::<Runtime>::put(
+            sp_runtime::WeakBoundedVec::force_from(
+                vec![(gran_va.clone(), 1), (gran_vc.clone(), 1)],
+                None,
+            ),
+        );
+        pallet_grandpa::PendingChange::<Runtime>::kill();
+
+        // Finding #17: Verify PQ consensus auto-registration emitted `Event::RegisteredMlDsa`!
+        let has_mldsa_event = System::events().iter().any(|ev| {
+            matches!(
+                ev.event,
+                RuntimeEvent::HashedAccounts(pallet_hashed_accounts::Event::RegisteredMlDsa {
+                    ref account,
+                    ..
+                }) if *account == va_acct
+            )
+        });
+        assert!(
+            has_mldsa_event,
+            "off-curve PQ consensus auto-registration must emit Event::RegisteredMlDsa"
+        );
+
+        // Validator A executes a normal wallet transaction, advancing its generation from 0 -> 1!
+        let _ = Balances::make_free_balance_be(&va_acct, TaoBalance::new(50_000_000_000));
+        let spend_xt = sign_rotating_mldsa65_gen(
+            &m_va,
+            &va_acct,
+            0,
+            RuntimeCall::System(frame_system::Call::remark {
+                remark: b"rotate-va".to_vec(),
+            }),
+            0,
+        );
+        assert_ok!(Executive::apply_extrinsic(spend_xt).unwrap());
+        assert_eq!(
+            pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&va_acct)
+                .unwrap()
+                .generation,
+            1
+        );
+
+        // Now replace validator B with validator C while keeping unchanged validator A (gen 0)!
+        let updated_aura: BoundedVec<AuraId, ConstU32<32>> =
+            vec![aura_va, aura_vc].try_into().unwrap();
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            updated_aura
+        ));
+        let (_m_vd, _d_vd, rot_vd) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 84);
+        let gran_vd = GrandpaId::from_rotating(rot_vd).unwrap();
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(gran_va, 1), (gran_vd, 1)],
+            0,
+            None,
+        ));
+    });
+}
+
+#[test]
+fn audit_fix_pq_pre_verify_defers_auto_register_scan_until_post_signature() {
+    new_ext().execute_with(|| {
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        let classical_delegate = AccountId::from(sr25519::Pair::from_seed(&[91u8; 32]).public().0);
+
+        // 1) Rotating ML-DSA-65 off-curve account with an incompatible classical proxy.
+        let (m_ml, d_ml, _) = find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 92);
+        let ml_acct = AccountId::from(descriptor_account_id(&d_ml));
+        let _ = Balances::make_free_balance_be(&ml_acct, TaoBalance::new(50_000_000_000));
+        let ml_cur_seed =
+            wallet::derive_wallet_seed(&m_ml, ConsensusKeyProfile::RotatingMlDsa65, 0).unwrap();
+        let ml_next_seed =
+            wallet::derive_wallet_seed(&m_ml, ConsensusKeyProfile::RotatingMlDsa65, 1).unwrap();
+        let ml_cur_pk = h_mldsa::public_key_from_seed(&ml_cur_seed).unwrap();
+        let ml_next_pk = h_mldsa::public_key_from_seed(&ml_next_seed).unwrap();
+        let ml_next_comm = h_mldsa::commitment(&ml_next_pk);
+
+        pallet_proxy::Proxies::<Runtime>::insert(
+            &ml_acct,
+            (
+                sp_runtime::BoundedVec::try_from(vec![pallet_proxy::ProxyDefinition {
+                    delegate: classical_delegate.clone(),
+                    proxy_type: crate::ProxyType::Any,
+                    delay: 0,
+                }])
+                .unwrap(),
+                TaoBalance::new(0),
+            ),
+        );
+
+        let ml_ticket = HashedAccounts::check_mldsa_authorization_pre_verify(
+            &ml_acct,
+            h_mldsa::ALGORITHM,
+            &ml_cur_pk,
+            0,
+            ml_next_comm,
+            pallet_hashed_accounts::SudoOverrideMode::None,
+        )
+        .expect("pre_verify must skip OnRegister::can_auto_register before signature verification");
+        assert!(
+            HashedAccounts::check_mldsa_auto_register_ready(&ml_ticket).is_err(),
+            "post-signature auto_register_ready must reject incompatible classical proxy"
+        );
+        let ml_xt = sign_rotating_mldsa65_gen(
+            &m_ml,
+            &ml_acct,
+            0,
+            RuntimeCall::System(frame_system::Call::remark {
+                remark: b"post-sig-ready".to_vec(),
+            }),
+            0,
+        );
+        assert_eq!(
+            Executive::validate_transaction(TransactionSource::External, ml_xt.clone(), H256::zero())
+                .err(),
+            Some(InvalidTransaction::BadProof.into()),
+        );
+        pallet_proxy::Proxies::<Runtime>::remove(&ml_acct);
+        assert!(
+            Executive::validate_transaction(TransactionSource::External, ml_xt, H256::zero())
+                .is_ok(),
+            "clearing incompatible proxy allows off-curve ML-DSA auto-register tx to validate"
+        );
+
+        // 2) Rotating Falcon-512 off-curve account with an incompatible classical proxy.
+        let (m_fa, d_fa, _) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingFalcon512, true, 93);
+        let fa_acct = AccountId::from(descriptor_account_id(&d_fa));
+        let _ = Balances::make_free_balance_be(&fa_acct, TaoBalance::new(50_000_000_000));
+        let fa_cur_seed =
+            wallet::derive_wallet_seed(&m_fa, ConsensusKeyProfile::RotatingFalcon512, 0).unwrap();
+        let fa_next_seed =
+            wallet::derive_wallet_seed(&m_fa, ConsensusKeyProfile::RotatingFalcon512, 1).unwrap();
+        let fa_cur_pk = subtensor_hashed::falcon::public_key_from_seed(
+            subtensor_hashed::falcon::ALGORITHM_512,
+            &fa_cur_seed,
+        )
+        .unwrap();
+        let fa_next_pk = subtensor_hashed::falcon::public_key_from_seed(
+            subtensor_hashed::falcon::ALGORITHM_512,
+            &fa_next_seed,
+        )
+        .unwrap();
+        let fa_next_comm = subtensor_hashed::falcon::commitment(
+            subtensor_hashed::falcon::ALGORITHM_512,
+            &fa_next_pk,
+        )
+        .unwrap();
+
+        pallet_proxy::Proxies::<Runtime>::insert(
+            &fa_acct,
+            (
+                sp_runtime::BoundedVec::try_from(vec![pallet_proxy::ProxyDefinition {
+                    delegate: classical_delegate,
+                    proxy_type: crate::ProxyType::Any,
+                    delay: 0,
+                }])
+                .unwrap(),
+                TaoBalance::new(0),
+            ),
+        );
+        let fa_ticket = HashedAccounts::check_mldsa_authorization_pre_verify(
+            &fa_acct,
+            subtensor_hashed::falcon::ALGORITHM_512,
+            &fa_cur_pk,
+            0,
+            fa_next_comm,
+            pallet_hashed_accounts::SudoOverrideMode::None,
+        )
+        .expect(
+            "Falcon pre_verify must skip OnRegister::can_auto_register before signature verification",
+        );
+        assert!(
+            HashedAccounts::check_mldsa_auto_register_ready(&fa_ticket).is_err(),
+            "post-signature Falcon auto_register_ready must reject incompatible classical proxy"
+        );
+    });
+}

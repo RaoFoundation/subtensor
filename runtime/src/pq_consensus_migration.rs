@@ -23,6 +23,50 @@ type MaxAuthorities = ConstU32<32>;
 
 const LOG_TARGET: &str = "runtime::pq_consensus_migration";
 
+/// Read `Aura::Authorities` from storage across the pre-500 -> post-500 runtime-upgrade boundary.
+///
+/// At the block that installs the new runtime (`System::set_code`), `Aura::Authorities` still holds
+/// legacy 32-byte `sr25519::AuthorityId` values until the next block executes `on_runtime_upgrade`.
+/// Decoding both representations here guarantees `AuraApi::authorities()` never returns an empty
+/// list on the upgrade block, so Aura can author and verify the child block that runs the migration.
+pub fn read_aura_authorities_compat() -> Vec<AuraId> {
+    let aura_key = pallet_aura::Authorities::<Runtime>::hashed_key();
+    let Some(raw) = sp_io::storage::get(&aura_key) else {
+        return Vec::new();
+    };
+    if let Ok(hybrid) = BoundedVec::<AuraId, MaxAuthorities>::decode_all(&mut &raw[..]) {
+        return hybrid.into_inner();
+    }
+    if let Ok(legacy) = BoundedVec::<LegacyAuraId, MaxAuthorities>::decode_all(&mut &raw[..]) {
+        return legacy.into_iter().map(AuraId::from).collect();
+    }
+    Vec::new()
+}
+
+/// Read `Grandpa::Authorities` from storage across the pre-500 -> post-500 runtime-upgrade boundary
+/// so `GrandpaApi::grandpa_authorities()` remains accurate at the `set_code` block before
+/// `on_runtime_upgrade` rewrites storage in place.
+pub fn read_grandpa_authorities_compat() -> Vec<(GrandpaId, u64)> {
+    let grandpa_key = pallet_grandpa::Authorities::<Runtime>::hashed_key();
+    let Some(raw) = sp_io::storage::get(&grandpa_key) else {
+        return Vec::new();
+    };
+    if let Ok(hybrid) = BoundedAuthorityList::<MaxAuthorities, GrandpaId>::decode_all(&mut &raw[..])
+    {
+        return hybrid.into_inner();
+    }
+    if let Ok(legacy) =
+        BoundedAuthorityList::<MaxAuthorities, LegacyGrandpaId>::decode_all(&mut &raw[..])
+    {
+        return legacy
+            .into_inner()
+            .into_iter()
+            .map(|(id, weight)| (GrandpaId::from(id), weight))
+            .collect();
+    }
+    Vec::new()
+}
+
 /// Migrates pre-500 `Aura::Authorities`, `Grandpa::Authorities`, and `Grandpa::PendingChange`
 /// entries in place from bare 32-byte keys to tagged hybrid [`AuraId`] / [`GrandpaId`] values.
 pub struct MigrateLegacyConsensusAuthorities;
@@ -437,6 +481,73 @@ mod tests {
                 Some(sp_consensus_aura::sr25519::AuthorityId::from(
                     sr25519::Public::from_raw(pq_id32)
                 ))
+            );
+        });
+    }
+
+    #[test]
+    fn set_code_upgrade_boundary_aura_and_grandpa_apis_read_legacy_storage_and_seal_child() {
+        use sp_core::Pair as _;
+        use subtensor_pq_consensus::AuraAuthorityPair;
+
+        new_test_ext().execute_with(|| {
+            // Simulate exact post-`set_code` state before `on_runtime_upgrade` has executed:
+            // `Aura::Authorities` and `Grandpa::Authorities` still contain legacy 32-byte keys.
+            let alice_sr = sr25519::Pair::from_seed(&[0x11u8; 32]);
+            let bob_sr = sr25519::Pair::from_seed(&[0x22u8; 32]);
+            let alice_legacy_aura = LegacyAuraId::from(alice_sr.public());
+            let bob_legacy_aura = LegacyAuraId::from(bob_sr.public());
+            let legacy_aura_vec: BoundedVec<LegacyAuraId, MaxAuthorities> =
+                vec![alice_legacy_aura.clone(), bob_legacy_aura.clone()]
+                    .try_into()
+                    .unwrap();
+            sp_io::storage::set(
+                &pallet_aura::Authorities::<Runtime>::hashed_key(),
+                &legacy_aura_vec.encode(),
+            );
+
+            let alice_ed = sp_core::ed25519::Public::from_raw([0x33u8; 32]);
+            let legacy_grandpa_vec: BoundedAuthorityList<MaxAuthorities, LegacyGrandpaId> =
+                WeakBoundedVec::force_from(vec![(LegacyGrandpaId::from(alice_ed), 1u64)], None);
+            sp_io::storage::set(
+                &pallet_grandpa::Authorities::<Runtime>::hashed_key(),
+                &legacy_grandpa_vec.encode(),
+            );
+
+            // 1. Direct pallet getter fails to decode legacy 32-byte keys (returns empty),
+            //    proving why `AuraApi::authorities()` MUST use `read_aura_authorities_compat()`.
+            assert!(pallet_aura::Authorities::<Runtime>::get().is_empty());
+            assert!(pallet_grandpa::Authorities::<Runtime>::get().is_empty());
+
+            // 2. Runtime authority API compat readers return the full upgraded authority sets!
+            let api_aura = read_aura_authorities_compat();
+            assert_eq!(
+                api_aura,
+                vec![
+                    AuraId::from(alice_legacy_aura.clone()),
+                    AuraId::from(bob_legacy_aura.clone()),
+                ]
+            );
+            let api_grandpa = read_grandpa_authorities_compat();
+            assert_eq!(api_grandpa, vec![(GrandpaId::from(LegacyGrandpaId::from(alice_ed)), 1)]);
+
+            // 3. Author & verify an Aura child block for slot 0 using the upgraded authority list
+            //    returned at the `set_code` block!
+            let slot0_author = api_aura.first().expect("slot0 author");
+            let child_pre_hash = sp_core::H256::repeat_byte(0x5A);
+            let raw_sig = alice_sr.sign(child_pre_hash.as_bytes());
+            let aura_sig = subtensor_pq_consensus::AuraAuthoritySignature::from_sr25519(raw_sig);
+            assert!(
+                AuraAuthorityPair::verify(&aura_sig, child_pre_hash.as_bytes(), slot0_author),
+                "Aura child block sealed at set_code boundary must verify against upgraded authority"
+            );
+
+            // 4. Child block runs `on_runtime_upgrade()`, migrating storage in place cleanly!
+            let _ = MigrateLegacyConsensusAuthorities::on_runtime_upgrade();
+            assert_eq!(pallet_aura::Authorities::<Runtime>::get().into_inner(), api_aura);
+            assert_eq!(
+                pallet_grandpa::Authorities::<Runtime>::get().into_inner(),
+                api_grandpa
             );
         });
     }

@@ -568,9 +568,6 @@ impl Client {
             return false;
         };
         let signer_id = signer.public_key_bytes();
-        if signer_id == sudo_key {
-            return true;
-        }
         let Some(bytes) = call_data else {
             return false;
         };
@@ -646,9 +643,6 @@ impl Client {
                         )
                     })
             }
-            ("Utility", "with_weight") => call_arg_value(call, "call").is_some_and(|inner| {
-                self.decoded_call_targets_sudo(walk, origin, inner, proxy_filters, depth + 1)
-            }),
             ("Utility", "if_else") => {
                 call_arg_value(call, "main").is_some_and(|m| {
                     self.decoded_call_targets_sudo(walk, origin, m, proxy_filters, depth + 1)
@@ -960,8 +954,38 @@ impl Client {
                 .and_then(as_u128)
                 .unwrap_or(0);
             let off_curve = crate::keys::rejects_legacy_public_keys(&signer.public_key_bytes());
-            let auto_registering = matches!(record, Value::Null)
-                && ((off_curve && free_balance > 0) || check_is_sudo());
+            let auto_registering = if matches!(record, Value::Null) {
+                if check_is_sudo() {
+                    true
+                } else if off_curve && runtime.supports_off_curve_auto_register() {
+                    let deposit = query("HashedAccounts", "HashedAccountRegistrationDeposit", &[])
+                        .ok()
+                        .and_then(|v| as_u128(&v))
+                        .or_else(|| {
+                            let const_name = if mldsa {
+                                "MlDsaRegistrationDeposit"
+                            } else {
+                                "RegistrationDeposit"
+                            };
+                            runtime
+                                .constant("HashedAccounts", const_name)
+                                .and_then(|info| {
+                                    runtime
+                                        .decode_spec(&TypeSpec::Id(info.ty), &info.value, true)
+                                        .ok()
+                                })
+                                .and_then(|v| as_u128(&v))
+                        });
+                    match deposit {
+                        Some(required_deposit) => free_balance >= required_deposit,
+                        None => false,
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             let (generation, active) = if auto_registering {
                 (0u64, signer.at_generation(0)?)
             } else {
@@ -3167,6 +3191,37 @@ mod registered_signing_tests {
                 .unwrap()
         }
 
+        fn sudo_call(&self) -> Vec<u8> {
+            let inner = self.call();
+            self.client
+                .compose_call(
+                    "Sudo",
+                    "sudo",
+                    &Value::record(vec![("call".into(), Value::Bytes(inner))]),
+                )
+                .unwrap()
+        }
+
+        fn with_weight_sudo_call(&self) -> Vec<u8> {
+            let sudo_inner = self.sudo_call();
+            self.client
+                .compose_call(
+                    "Utility",
+                    "with_weight",
+                    &Value::record(vec![
+                        ("call".into(), Value::Bytes(sudo_inner)),
+                        (
+                            "weight".into(),
+                            Value::record(vec![
+                                ("ref_time".into(), Value::Uint(1)),
+                                ("proof_size".into(), Value::Uint(1)),
+                            ]),
+                        ),
+                    ]),
+                )
+                .unwrap()
+        }
+
         fn decrypt(&self, ciphertext: &[u8]) -> Vec<u8> {
             let blob = &ciphertext[16..];
             let kem_len = usize::from(u16::from_le_bytes([blob[0], blob[1]]));
@@ -3697,9 +3752,26 @@ mod registered_signing_tests {
                     state.sudo_key = Some(signer.public_key_bytes());
                     state.nonce_override = Some(0);
                 }
-                let call = node.call();
+                let call = node.sudo_call();
                 let (signed, _) = node.client.sign_extrinsic(&call, &signer, 0, None).unwrap();
                 assert_proof(&node, &signer, &signed, &call, 0, 0);
+
+                // Even for `Sudo::Key`, non-Sudo calls and `Utility::with_weight` must NOT get
+                // Sudo bypass (Finding #15).
+                let non_sudo = node.call();
+                assert!(
+                    node.client
+                        .sign_extrinsic(&non_sudo, &signer, 0, None)
+                        .is_err(),
+                    "non-Sudo call from Sudo::Key must not receive Sudo exemption"
+                );
+                let with_weight = node.with_weight_sudo_call();
+                assert!(
+                    node.client
+                        .sign_extrinsic(&with_weight, &signer, 0, None)
+                        .is_err(),
+                    "Utility::with_weight wrapping Sudo must not receive Sudo exemption"
+                );
             }
 
             // Unfunded non-Sudo off-curve rotating account must still be rejected.
@@ -3711,7 +3783,7 @@ mod registered_signing_tests {
                 state.sudo_key = Some([0xFFu8; 32]);
                 state.nonce_override = Some(0);
             }
-            let call = node.call();
+            let call = node.sudo_call();
             let err = node
                 .client
                 .sign_extrinsic(&call, &signer, 0, None)
@@ -3746,9 +3818,17 @@ mod registered_signing_tests {
                     state.sudo_key = Some(signer.public_key_bytes());
                     state.nonce_override = Some(0);
                 }
-                let call = node.call();
+                let call = node.sudo_call();
                 let (signed, _) = node.client.sign_extrinsic(&call, &signer, 0, None).unwrap();
                 assert_proof(&node, &signer, &signed, &call, 0, 0);
+
+                let non_sudo = node.call();
+                assert!(
+                    node.client
+                        .sign_extrinsic(&non_sudo, &signer, 0, None)
+                        .is_err(),
+                    "non-Sudo call from on-curve Sudo::Key must not receive Sudo exemption"
+                );
             }
 
             // Unregistered on-curve non-Sudo rotating account must STILL be rejected!
@@ -3760,7 +3840,7 @@ mod registered_signing_tests {
                 state.sudo_key = Some([0xFFu8; 32]);
                 state.nonce_override = Some(0);
             }
-            let call = node.call();
+            let call = node.sudo_call();
             let err = node
                 .client
                 .sign_extrinsic(&call, &signer, 0, None)

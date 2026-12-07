@@ -3,6 +3,7 @@ use super::*;
 use alloc::vec::Vec;
 use frame_support::{
     BoundedVec, ensure,
+    pallet_prelude::Zero,
     traits::{ConstU32, Get},
     transactional,
     weights::Weight,
@@ -167,6 +168,10 @@ impl<T: Config> Pallet<T> {
 
     pub fn is_registered_mldsa(account: &AccountId32) -> bool {
         MlDsaAccounts::<T>::contains_key(account)
+    }
+
+    pub fn is_stateless_pq_authority(account: &AccountId32) -> bool {
+        StatelessPqAuthorities::<T>::contains_key(account)
     }
 
     pub fn authority_meets(account: &AccountId32, floor: SecurityFloor) -> bool {
@@ -405,13 +410,33 @@ impl<T: Config> Pallet<T> {
 
     /// Registration authority and deposit consent are independent. Runtime
     /// hooks must authenticate both; a sponsor never substitutes for the owner.
-    #[transactional]
     pub fn register_derived_with_authorization(
         owner: &AccountId32,
         deposit_payer: &AccountId32,
         descriptor: DerivedDescriptor,
     ) -> DispatchResult {
-        ensure!(T::Enabled::get(), Error::<T>::Disabled);
+        Self::register_derived_with_authorization_with_mode(
+            owner,
+            deposit_payer,
+            descriptor,
+            SudoOverrideMode::None,
+        )
+    }
+
+    /// Same as [`Self::register_derived_with_authorization`], optionally permitting an active
+    /// full Sudo call (`SudoOverrideMode::Full`) to bootstrap a freshly derived Sudo child while
+    /// `T::Enabled` is `false` or while the parent is unfunded. All security invariants
+    /// (`check_new_kind`, `derived_shape`, `ensure_acyclic`, `on_register_derived`,
+    /// `on_record_stateless_pq_parent`) still run unconditionally.
+    #[transactional]
+    pub fn register_derived_with_authorization_with_mode(
+        owner: &AccountId32,
+        deposit_payer: &AccountId32,
+        descriptor: DerivedDescriptor,
+        mode: SudoOverrideMode,
+    ) -> DispatchResult {
+        let full_override = mode.is_full();
+        ensure!(full_override || T::Enabled::get(), Error::<T>::Disabled);
         let account = descriptor.account_id();
         if let Some(record) = DerivedAuthorities::<T>::get(&account) {
             ensure!(
@@ -427,14 +452,21 @@ impl<T: Config> Pallet<T> {
             T::OnRegister::on_sponsored_deposit(&account, deposit_payer, &descriptor)?;
         }
         T::OnRegister::on_register_derived(&account, owner, &descriptor)?;
-        let deposit = HashedAccountRegistrationDeposit::<T>::get();
-        T::Currency::reserve(deposit_payer, deposit)?;
+        let deposit: BalanceOf<T> = if full_override {
+            Default::default()
+        } else {
+            HashedAccountRegistrationDeposit::<T>::get()
+        };
+        if !deposit.is_zero() {
+            T::Currency::reserve(deposit_payer, deposit)?;
+        }
         Self::retain_account_and_alias(&account);
         for dep in &pq_dependencies {
             if !MlDsaAccounts::<T>::contains_key(dep)
                 && !DerivedAuthorities::<T>::contains_key(dep)
                 && !StatelessPqAuthorities::<T>::contains_key(dep)
             {
+                T::OnRegister::on_record_stateless_pq_parent(dep)?;
                 StatelessPqAuthorities::<T>::insert(dep, ());
             }
         }
@@ -553,7 +585,36 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Same as [`Self::check_mldsa_authorization`], applying granular [`SudoOverrideMode`].
+    ///
+    /// Runs both cheap pre-verification checks and, for generation-0 auto-registration,
+    /// the broader readiness scan (`OnRegister::can_auto_register`). Transaction validation
+    /// entry points that have not yet verified the PQ signature should call
+    /// [`Self::check_mldsa_authorization_pre_verify`] before verifying the signature and
+    /// [`Self::check_mldsa_auto_register_ready`] immediately after.
     pub fn check_mldsa_authorization_with_mode(
+        account: &AccountId32,
+        profile: u8,
+        public_key: &[u8],
+        generation: u64,
+        next_commitment: [u8; 64],
+        mode: SudoOverrideMode,
+    ) -> Result<ValidatedMlDsaProof, DispatchError> {
+        let ticket = Self::check_mldsa_authorization_pre_verify(
+            account,
+            profile,
+            public_key,
+            generation,
+            next_commitment,
+            mode,
+        )?;
+        Self::check_mldsa_auto_register_ready(&ticket)?;
+        Ok(ticket)
+    }
+
+    /// Cheap pre-signature checks for ML-DSA / Falcon authorization, deliberately omitting
+    /// `OnRegister::can_auto_register` so unauthenticated transaction-pool submissions cannot
+    /// trigger broad owner/proxy/order/alias scans before signature verification succeeds.
+    pub fn check_mldsa_authorization_pre_verify(
         account: &AccountId32,
         profile: u8,
         public_key: &[u8],
@@ -653,7 +714,6 @@ impl<T: Config> Pallet<T> {
             descriptor.accepts_next_commitment(&commitment, &next_commitment),
             Error::<T>::InvalidNextCommitment
         );
-        T::OnRegister::can_auto_register(account, true, None)?;
         Ok(ValidatedMlDsaProof {
             account: account.clone(),
             profile,
@@ -662,6 +722,15 @@ impl<T: Config> Pallet<T> {
             next_commitment,
             auto_register_descriptor: Some(descriptor),
         })
+    }
+
+    /// Post-signature readiness check for generation-0 ML-DSA / Falcon auto-registration.
+    /// Must be called after cryptographic signature verification succeeds.
+    pub fn check_mldsa_auto_register_ready(validated: &ValidatedMlDsaProof) -> DispatchResult {
+        if validated.is_auto_register() {
+            T::OnRegister::can_auto_register(&validated.account, true, None)?;
+        }
+        Ok(())
     }
 
     /// Consume in transaction-extension preparation, outside inner-call rollback.

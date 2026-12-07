@@ -25,6 +25,7 @@ from .sp_core import (
     CLASSICAL_HASHED_CRYPTO_TYPES,
     REGISTERED_CRYPTO_TYPES,
     Keypair,
+    requires_registration,
     requires_upfront_registration,
 )
 
@@ -83,7 +84,7 @@ def registration_targets(wallet, roles: Iterable[str]) -> tuple[dict[str, str], 
     descriptors: dict[str, bytes] = {}
     for role in dict.fromkeys(roles):
         public = public_view(wallet, role)
-        if not requires_upfront_registration(public):
+        if not requires_registration(public):
             continue
         descriptor = bytes(public.hashed_descriptor)
         if Keypair.from_hashed_descriptor(descriptor).ss58_address != public.ss58_address:
@@ -182,7 +183,16 @@ async def register_wallet(
         payer_account = payer_public.ss58_address
         if payer_account in missing:
             raise ValueError("an unregistered wallet cannot pay for its own registration")
-        if requires_upfront_registration(payer_public) and not await _registered(
+        supports_auto_register = (
+            await substrate.constant("HashedAccounts", "OffCurveAutoRegister", block_hash=finalized)
+            is True
+        )
+        payer_needs_finalized_reg = (
+            requires_upfront_registration(payer_public)
+            if supports_auto_register
+            else requires_registration(payer_public)
+        )
+        if payer_needs_finalized_reg and not await _registered(
             substrate, payer_account, bytes(payer_public.hashed_descriptor), finalized
         ):
             raise ValueError("registration payer must already be registered in finalized state")

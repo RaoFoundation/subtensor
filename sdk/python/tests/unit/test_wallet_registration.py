@@ -698,20 +698,25 @@ def test_sync_standard_wallet_does_not_connect(monkeypatch):
 
 
 @pytest.mark.parametrize("crypto_type", HASHED_CRYPTO_TYPES)
-async def test_off_curve_rotating_wallet_skips_registration(crypto_type):
+async def test_off_curve_rotating_wallet_registers_explicitly(crypto_type):
+    # Finding #12: Explicit register_wallet() must register off-curve rotating keys
+    # (for older chains without auto-registration or operators registering upfront).
     chain, client = setup_client()
     coldkey = Keypair.create_from_seed(off_curve_seed(71, crypto_type), crypto_type)
     hotkey = Keypair.create_from_seed(off_curve_seed(72, crypto_type), crypto_type)
     wallet = SimpleNamespace(coldkey=coldkey, coldkeypub=coldkey, hotkey=hotkey, hotkeypub=hotkey)
-    outcome = await client.register_wallet(wallet, payer=dev_wallet())
-    assert not outcome.accounts
-    assert not outcome.roles
-    assert outcome.result is None
-    assert not chain.registration_submissions
+    outcome = await client.register_wallet(
+        wallet,
+        payer=dev_wallet(),
+        max_registration_deposit=Balance.from_rao(2 * DEPOSIT),
+    )
+    assert outcome.roles == {"coldkey": coldkey.ss58_address, "hotkey": hotkey.ss58_address}
+    assert outcome.accounts == (coldkey.ss58_address, hotkey.ss58_address)
+    assert len(chain.registration_submissions) >= 1
 
 
 @pytest.mark.parametrize("crypto_type", HASHED_CRYPTO_TYPES)
-async def test_mixed_on_curve_and_off_curve_wallet_registers_only_on_curve_key(crypto_type):
+async def test_mixed_on_curve_and_off_curve_wallet_registers_both_rotating_keys(crypto_type):
     chain, client = setup_client()
     coldkey = Keypair.create_from_seed(on_curve_seed(73, crypto_type), crypto_type)
     hotkey = Keypair.create_from_seed(off_curve_seed(74, crypto_type), crypto_type)
@@ -719,8 +724,8 @@ async def test_mixed_on_curve_and_off_curve_wallet_registers_only_on_curve_key(c
     outcome = await client.register_wallet(
         wallet,
         payer=dev_wallet(),
-        max_registration_deposit=Balance.from_rao(DEPOSIT),
+        max_registration_deposit=Balance.from_rao(2 * DEPOSIT),
     )
-    assert outcome.roles == {"coldkey": coldkey.ss58_address}
-    assert outcome.accounts == (coldkey.ss58_address,)
-    assert len(chain.registration_submissions) == 1
+    assert outcome.roles == {"coldkey": coldkey.ss58_address, "hotkey": hotkey.ss58_address}
+    assert outcome.accounts == (coldkey.ss58_address, hotkey.ss58_address)
+    assert len(chain.registration_submissions) >= 1

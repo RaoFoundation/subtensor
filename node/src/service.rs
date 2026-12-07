@@ -329,15 +329,18 @@ where
         other: (mut telemetry, block_import, grandpa_link, frontier_backend, storage_override),
     } = new_partial(&config, &eth_config, build_import_queue)?;
 
-    let keystore_path = match &config.keystore {
-        sc_service::config::KeystoreConfig::Path { path, .. } => Some(path.as_path()),
-        sc_service::config::KeystoreConfig::InMemory => None,
+    let (keystore_path, keystore_password) = match &config.keystore {
+        sc_service::config::KeystoreConfig::Path { path, password } => {
+            (Some(path.as_path()), password.clone())
+        }
+        sc_service::config::KeystoreConfig::InMemory => (None, None),
     };
     let safety_checker = build_authority_safety_checker(client.clone());
     let pq_keystore: sp_keystore::KeystorePtr =
-        crate::pq_keystore::PqKeystore::new_with_safety_check(
+        crate::pq_keystore::PqKeystore::new_with_safety_check_and_password(
             keystore_container.keystore(),
             keystore_path,
+            keystore_password,
             Some(safety_checker),
         )
         .map_err(ServiceError::Other)?;
@@ -361,7 +364,11 @@ where
         sc_consensus_grandpa::protocol_standard_name(&genesis_hash, &config.chain_spec);
 
     let (grandpa_protocol_config, grandpa_notification_service) =
-        sc_consensus_grandpa::grandpa_peers_set_config::<_, NB>(
+        sc_consensus_grandpa::grandpa_peers_set_config_generic::<
+            _,
+            NB,
+            node_subtensor_runtime::GrandpaId,
+        >(
             grandpa_protocol_name.clone(),
             metrics.clone(),
             peer_store_handle,
@@ -1139,6 +1146,13 @@ where
         return Ok(());
     }
 
+    if target.generation.unwrap_or(0) != 0 {
+        return Err(
+            "unregistered rotating PQ/classical authority with generation > 0 must be registered in HashedAccounts before validator use"
+                .into(),
+        );
+    }
+
     if subtensor_pq_consensus::rejects_legacy_public_keys(&target.account_id) {
         return Ok(());
     }
@@ -1291,7 +1305,7 @@ mod safety_check_tests {
             .is_err()
         );
 
-        // 5. Off-curve unregistered PQ/rotating key MUST be allowed!
+        // 5. Off-curve unregistered PQ/rotating key at gen 0 MUST be allowed, while gen > 0 MUST be rejected!
         check_authority_safety_with_storage(
             &AuthoritySafetyTarget {
                 account_id: off_curve_unregistered,
@@ -1302,7 +1316,21 @@ mod safety_check_tests {
             },
             reader,
         )
-        .expect("off-curve unregistered allowed");
+        .expect("off-curve unregistered gen-0 allowed");
+        assert!(
+            check_authority_safety_with_storage(
+                &AuthoritySafetyTarget {
+                    account_id: off_curve_unregistered,
+                    profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
+                    is_classical: false,
+                    generation: Some(1),
+                    commitment: Some([0x33u8; 64]),
+                },
+                reader,
+            )
+            .is_err(),
+            "unregistered off-curve rotating authority with generation > 0 must be rejected"
+        );
 
         // 6. Classical key colliding with registered HashedAccounts entry MUST be rejected!
         assert!(

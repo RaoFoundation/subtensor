@@ -96,10 +96,13 @@ pub fn decode_hashed_receiving_address(address: &str) -> Result<Vec<u8>, CoreErr
 }
 
 impl Keypair {
-    /// Return the ordinary SS58 address for fixed ML-DSA, or the receiving
-    /// descriptor for a registered account, without exposing a signing key.
+    /// Return the ordinary SS58 address for off-curve (registration-free) fixed PQ accounts,
+    /// or the descriptor-bearing receiving address for rotating and on-curve fixed PQ accounts
+    /// that require upfront registration, without exposing a signing key.
     pub fn hashed_receiving_address(&self) -> Result<String, CoreError> {
-        if is_fixed_pq_crypto(self.crypto_type()) {
+        if is_fixed_pq_crypto(self.crypto_type())
+            && super::rejects_legacy_public_keys(&self.public_key_bytes())
+        {
             return Ok(self.ss58_address());
         }
         encode_hashed_receiving_address(&self.authorization_descriptor()?)
@@ -114,17 +117,16 @@ fn mldsa_checksum(descriptor: &[u8]) -> [u8; CHECKSUM_LEN] {
     checksum
 }
 
-/// Registered profiles retain their descriptor-bearing receiving address.
-/// Registration-free profiles use ordinary SS58; their descriptor cannot be
-/// recovered from the address and is unnecessary for receiving funds.
+/// Registered profiles (all rotating profiles and on-curve fixed PQ profiles that require upfront
+/// registration) emit descriptor-bearing receiving addresses. Off-curve registration-free fixed PQ
+/// profiles use ordinary SS58 because their descriptor is unnecessary for receiving funds.
 pub fn encode_mldsa_receiving_address(descriptor: &[u8]) -> Result<String, CoreError> {
     let parsed = subtensor_hashed::mldsa::Descriptor::from_bytes(descriptor)
         .map_err(|_| crypto_err("invalid post-quantum receiving descriptor"))?;
-    if parsed.is_stateless() {
-        return Ok(
-            AccountId32::new(subtensor_hashed::mldsa::account_id(&parsed))
-                .to_ss58check_with_version(Ss58AddressFormat::custom(super::DEFAULT_SS58_FORMAT)),
-        );
+    let acct = subtensor_hashed::mldsa::account_id(&parsed);
+    if parsed.is_stateless() && subtensor_hashed::mldsa::rejects_legacy_public_keys(&acct) {
+        return Ok(AccountId32::new(acct)
+            .to_ss58check_with_version(Ss58AddressFormat::custom(super::DEFAULT_SS58_FORMAT)));
     }
     let mut body = descriptor.to_vec();
     body.extend_from_slice(&mldsa_checksum(descriptor));
@@ -153,7 +155,8 @@ pub fn decode_mldsa_receiving_address(address: &str) -> Result<Vec<u8>, CoreErro
     }
     let parsed = subtensor_hashed::mldsa::Descriptor::from_bytes(descriptor)
         .map_err(|_| crypto_err("invalid post-quantum receiving descriptor"))?;
-    if parsed.is_stateless() {
+    let acct = subtensor_hashed::mldsa::account_id(&parsed);
+    if parsed.is_stateless() && subtensor_hashed::mldsa::rejects_legacy_public_keys(&acct) {
         return Err(crypto_err("unsupported post-quantum receiving descriptor"));
     }
     Ok(descriptor.to_vec())
@@ -351,6 +354,31 @@ mod tests {
             let mut payload = network.to_vec();
             payload.extend_from_slice(&descriptor());
             assert!(decode_hashed_receiving_address(&envelope(&payload)).is_err());
+        }
+    }
+
+    #[test]
+    fn on_curve_fixed_pq_emits_and_decodes_descriptor_receiving_address() {
+        use crate::keys::{CRYPTO_FALCON1024, CRYPTO_FALCON512, CRYPTO_MLDSA65_FIXED};
+
+        for crypto_type in [CRYPTO_MLDSA65_FIXED, CRYPTO_FALCON512, CRYPTO_FALCON1024] {
+            let seed = [0x42u8; 32];
+            let off_curve_kp = Keypair::from_seed_with_mode(&seed, crypto_type, true).unwrap();
+            let on_curve_kp = Keypair::from_seed_with_mode(&seed, crypto_type, false).unwrap();
+
+            // Off-curve fixed PQ uses bare SS58.
+            let off_addr = off_curve_kp.hashed_receiving_address().unwrap();
+            assert_eq!(off_addr, off_curve_kp.ss58_address());
+            assert!(!off_addr.starts_with("tao_"));
+
+            // On-curve fixed PQ requires upfront registration -> emits descriptor-bearing `tao_...`!
+            let on_addr = on_curve_kp.hashed_receiving_address().unwrap();
+            assert!(
+                on_addr.starts_with("tao_"),
+                "on-curve fixed PQ ({crypto_type}) must emit descriptor-bearing receiving address"
+            );
+            let decoded = decode_mldsa_receiving_address(&on_addr).unwrap();
+            assert_eq!(decoded, on_curve_kp.authorization_descriptor().unwrap());
         }
     }
 }

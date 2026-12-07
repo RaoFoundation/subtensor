@@ -248,11 +248,11 @@ def test_yes_registers_exact_on_curve_roles_with_approved_live_deposit(
     [
         (wallets.CRYPTO_HASHED, wallets.CRYPTO_SR25519, False, False, ("coldkey",)),
         (wallets.CRYPTO_SR25519, wallets.CRYPTO_HASHED, False, False, ("hotkey",)),
-        (wallets.CRYPTO_HASHED, wallets.CRYPTO_HASHED, False, True, ("coldkey",)),
-        (wallets.CRYPTO_HASHED, wallets.CRYPTO_HASHED, True, False, ("hotkey",)),
+        (wallets.CRYPTO_HASHED, wallets.CRYPTO_SR25519, True, False, ("coldkey",)),
+        (wallets.CRYPTO_SR25519, wallets.CRYPTO_HASHED, False, True, ("hotkey",)),
     ],
 )
-def test_mixed_wallet_only_registers_the_on_curve_rotating_key(
+def test_mixed_wallet_register_targets_all_rotating_keys(
     creation, cold_crypto, hot_crypto, cold_off_curve, hot_off_curve, roles
 ):
     create_on_curve_wallet(
@@ -267,17 +267,123 @@ def test_mixed_wallet_only_registers_the_on_curve_rotating_key(
     wallet, options = creation.registrations[0]
     assert options["roles"] == roles
     assert creation.events[0] == ("quote", (wallets.CRYPTO_HASHED,))
-    assert wallets.requires_upfront_registration(wallet.coldkeypub) is ("coldkey" in roles)
-    assert wallets.requires_upfront_registration(wallet.hotkeypub) is ("hotkey" in roles)
+    assert wallets.requires_registration(wallet.coldkeypub) is ("coldkey" in roles)
+    assert wallets.requires_registration(wallet.hotkeypub) is ("hotkey" in roles)
 
 
-def test_register_command_skips_off_curve_rotating_keys(creation, monkeypatch):
+def test_register_command_registers_off_curve_rotating_keys_and_skips_classical(
+    creation, monkeypatch
+):
+    # Finding #12: Explicit `wallet register` must register off-curve rotating keys
+    # (for older chains or operators registering upfront).
     create_on_curve_wallet(creation.path, cold_off_curve=True, hot_off_curve=True)
     forbid_generation(monkeypatch)
-    result = invoke("register", "--key", "both", payer=None)
+    result = invoke("register", "--key", "both")
     assert result.exit_code == 0, result.output
-    assert "do not require" in result.output
+    assert len(creation.registrations) == 1
+    assert creation.registrations[0][1]["roles"] == ("coldkey", "hotkey")
+
+    # Classical keys do not require registration and are skipped.
+    creation.registrations.clear()
+    creation.quote.reset_mock()
+    create_on_curve_wallet(
+        creation.path,
+        cold_crypto=wallets.CRYPTO_SR25519,
+        hot_crypto=wallets.CRYPTO_SR25519,
+        cold_off_curve=False,
+        hot_off_curve=False,
+    )
+    classical_res = invoke("register", "--key", "both", payer=None)
+    assert classical_res.exit_code == 0, classical_res.output
+    assert "do not require" in classical_res.output
     creation.quote.assert_not_awaited()
+    assert not creation.registrations
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["create", "new-coldkey", "new-hotkey"],
+)
+@pytest.mark.parametrize("answer", ["n\n", "\n", ""])
+def test_creation_decline_empty_and_eof_preserve_existing_keys_with_overwrite(
+    creation, monkeypatch, command, answer
+):
+    # Finding #2: Declining upfront registration on creation commands with `--on-curve --overwrite`
+    # must NEVER generate or overwrite existing coldkey/hotkey files.
+    existing = create_on_curve_wallet(creation.path)
+    before = snapshot(existing)
+    forbid_generation(monkeypatch)
+    result = invoke(
+        command,
+        "--on-curve",
+        "--overwrite",
+        answer=answer,
+        global_options=("--yes",),
+    )
+    assert result.exit_code != 0, result.output
+    assert "Cancelled" in result.output
+    assert snapshot(existing) == before
+    assert [event[0] for event in creation.events] == ["quote"]
+    assert not creation.registrations
+    assert not creation.chain.submissions
+
+
+@pytest.mark.parametrize("command", ["create", "new-coldkey", "new-hotkey"])
+@pytest.mark.parametrize("mode", ["json", "noninteractive", "quiet"])
+def test_creation_noninteractive_modes_preserve_existing_keys_with_overwrite(
+    creation, monkeypatch, command, mode
+):
+    existing = create_on_curve_wallet(creation.path)
+    before = snapshot(existing)
+    forbid_generation(monkeypatch)
+    extra = ("--yes",)
+    if mode == "noninteractive":
+        monkeypatch.setattr("typer.testing._NamedTextIOWrapper.isatty", lambda _: False)
+    else:
+        extra += ("--" + mode,)
+    result = invoke(command, "--on-curve", "--overwrite", global_options=extra)
+    assert result.exit_code != 0, result.output
+    assert "explicit y/n" in result.output
+    assert snapshot(existing) == before
+    creation.quote.assert_not_awaited()
+    assert not creation.registrations
+
+
+@pytest.mark.parametrize("command", ["create", "new-coldkey", "new-hotkey"])
+def test_creation_dry_run_and_disabled_chain_and_payer_mismatch_preserve_existing_keys(
+    creation, monkeypatch, command
+):
+    existing = create_on_curve_wallet(creation.path)
+    before = snapshot(existing)
+    forbid_generation(monkeypatch)
+
+    # Dry-run refuses before quote, unlock, or key generation.
+    dry = invoke(command, "--on-curve", "--overwrite", global_options=("--dry-run", "--yes"))
+    assert dry.exit_code != 0, dry.output
+    assert "--dry-run is not supported" in dry.output
+    assert snapshot(existing) == before
+    creation.quote.assert_not_awaited()
+
+    # Disabled chain stops before unlock or key generation.
+    creation.quote.side_effect = ValueError("account registration is not enabled on this chain")
+    disabled = invoke(command, "--on-curve", "--overwrite")
+    assert disabled.exit_code != 0, disabled.output
+    assert "not enabled" in disabled.output
+    assert snapshot(existing) == before
+    assert not creation.registrations
+
+    # Payer identity mismatch stops before key generation.
+    async def ok_quote(_client, kinds):
+        creation.events.append(("quote", tuple(kinds)))
+        return DEPOSIT
+
+    creation.quote.side_effect = ok_quote
+    wrong_private = Keypair.create_from_seed(bytes([83]) * 32, wallets.CRYPTO_SR25519)
+    monkeypatch.setattr(signing, "signing_keypair", lambda *_args, **_kwargs: wrong_private)
+    mismatch = invoke(command, "--on-curve", "--overwrite")
+    assert mismatch.exit_code != 0, mismatch.output
+    assert "does not match" in mismatch.output
+    assert snapshot(existing) == before
     assert not creation.registrations
 
 
@@ -516,14 +622,19 @@ def test_on_curve_fixed_pq_creation_prompts_and_registers_upfront(
             input=answer,
         )
 
+    # Finding #2: Cancelling `--on-curve --overwrite` must leave pre-existing keyfiles untouched.
+    existing = create_on_curve_wallet(creation.path)
+    before = snapshot(existing)
     denied = invoke_fixed(
         "--crypto-type",
         scheme,
         "--on-curve",
+        "--overwrite",
         answer="n",
     )
     assert denied.exit_code != 0, denied.output
     assert "Cancelled" in denied.output
+    assert snapshot(existing) == before
     assert not creation.registrations
 
     res = invoke_fixed(
@@ -533,10 +644,15 @@ def test_on_curve_fixed_pq_creation_prompts_and_registers_upfront(
         "--overwrite",
     )
     assert res.exit_code == 0, res.output
+    # Finding #14: On-curve fixed PQ creation prints `--on-curve` in the recovery hint
+    # and outputs a descriptor-bearing `tao_...` receiving address.
+    assert "--on-curve" in res.output
+    assert "tao_" in res.output
     wallet = creation.target
     assert wallet.coldkeypub.crypto_type == expected_crypto
     assert not is_off_curve(wallet.coldkeypub)
     assert wallets.requires_upfront_registration(wallet.coldkeypub)
+    assert wallet.coldkeypub.hashed_receiving_address().startswith("tao_")
     assert ("quote", (expected_crypto, expected_crypto)) in creation.events
     assert creation.events.index(
         ("quote", (expected_crypto, expected_crypto))

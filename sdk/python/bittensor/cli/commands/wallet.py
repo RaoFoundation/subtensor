@@ -142,15 +142,35 @@ def _address_fields(app_ctx: AppContext, public, *, role: str = "") -> dict[str,
     return wallet_addresses.address_fields(public, network=app_ctx.network, role=role)
 
 
-def _hashed_recovery_hint(app_ctx: AppContext, *crypto_types: int) -> None:
+def _hashed_recovery_hint(app_ctx: AppContext, *crypto_types: int, off_curve: bool = True) -> None:
     if (
         any(kind in wallets.REGISTERED_CRYPTO_TYPES for kind in crypto_types)
         and not app_ctx.output.json_mode
     ):
-        app_ctx.output.message(
-            "Recovery: save the signing scheme and account type with each phrase; "
-            "restore with matching `--crypto-type` and `--type`."
-        )
+        if not off_curve:
+            app_ctx.output.message(
+                "Recovery: save the signing scheme, account type, and curve mode with each phrase; "
+                "restore with matching `--crypto-type`, `--type`, and `--on-curve`."
+            )
+        else:
+            app_ctx.output.message(
+                "Recovery: save the signing scheme and account type with each phrase; "
+                "restore with matching `--crypto-type` and `--type`."
+            )
+
+
+def _upfront_registration_roles(crypto_types: dict[str, int], *, off_curve: bool) -> dict[str, int]:
+    """Return roles that will require upfront on-chain registration before writing any keyfiles.
+
+    With ``--off-curve`` (default), newly sampled rotating and fixed PQ keys are guaranteed
+    off-curve and do not require upfront registration. With ``--on-curve``, all PQ and rotating
+    keys require upfront registration approval BEFORE any keyfile is generated or replaced.
+    """
+    if off_curve:
+        return {}
+    return {
+        role: kind for role, kind in crypto_types.items() if kind in wallets.REGISTERED_CRYPTO_TYPES
+    }
 
 
 def _public_recovery_type(
@@ -576,6 +596,14 @@ def create(
             creating=True,
         )
     )
+    upfront_roles = _upfront_registration_roles(
+        {"coldkey": coldkey_crypto, "hotkey": hotkey_crypto}, off_curve=off_curve
+    )
+    prepared = (
+        _prepare_hashed_creation(app_ctx, upfront_roles, registration_payer)
+        if upfront_roles
+        else None
+    )
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(role: str, mnemonic: str) -> None:
@@ -598,16 +626,6 @@ def create(
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
-    on_curve_roles = {
-        role: pub.crypto_type
-        for role, pub in (("coldkey", wallet.coldkeypub), ("hotkey", wallet.hotkeypub))
-        if wallets.requires_upfront_registration(pub)
-    }
-    prepared = (
-        _prepare_hashed_creation(app_ctx, on_curve_roles, registration_payer)
-        if on_curve_roles
-        else None
-    )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
         "coldkey": app_ctx.wallet_name,
@@ -628,7 +646,7 @@ def create(
     # Human mode already showed the mnemonics above; JSON carries them in the
     # payload so scripted consumers can capture them.
     app_ctx.output.wallet_detail("created wallet", fields, json_fields={**fields, **mnemonics})
-    _hashed_recovery_hint(app_ctx, coldkey_crypto, hotkey_crypto)
+    _hashed_recovery_hint(app_ctx, coldkey_crypto, hotkey_crypto, off_curve=off_curve)
     app_ctx.output.mnemonic_clear_hint()
 
 
@@ -666,6 +684,12 @@ def new_coldkey(
     app_ctx: AppContext = ctx_of(ctx)
     confirm_wallet(app_ctx, help_text="Wallet to create the coldkey in.", must_exist=False)
     crypto = _resolve_crypto_type(app_ctx, crypto_type, account_type, creating=True)
+    upfront_roles = _upfront_registration_roles({"coldkey": crypto}, off_curve=off_curve)
+    prepared = (
+        _prepare_hashed_creation(app_ctx, upfront_roles, registration_payer)
+        if upfront_roles
+        else None
+    )
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(mnemonic: str) -> None:
@@ -686,11 +710,6 @@ def new_coldkey(
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
-    prepared = (
-        _prepare_hashed_creation(app_ctx, {"coldkey": crypto}, registration_payer)
-        if wallets.requires_upfront_registration(wallet.coldkeypub)
-        else None
-    )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
         "wallet": app_ctx.wallet_name,
@@ -700,7 +719,7 @@ def new_coldkey(
         **_creation_address_fields(app_ctx, wallet.coldkeypub, registration),
     }
     app_ctx.output.wallet_detail("created coldkey", fields, json_fields={**fields, **mnemonics})
-    _hashed_recovery_hint(app_ctx, crypto)
+    _hashed_recovery_hint(app_ctx, crypto, off_curve=off_curve)
     app_ctx.output.mnemonic_clear_hint()
 
 
@@ -743,6 +762,14 @@ def new_hotkey(
         hotkey_must_exist=False,
     )
     crypto = _resolve_crypto_type(app_ctx, crypto_type, account_type, creating=True)
+    upfront_roles = _upfront_registration_roles({"hotkey": crypto}, off_curve=off_curve)
+    prepared = (
+        _prepare_hashed_creation(
+            app_ctx, upfront_roles, registration_payer, use_existing_coldkey=True
+        )
+        if upfront_roles
+        else None
+    )
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(mnemonic: str) -> None:
@@ -763,13 +790,6 @@ def new_hotkey(
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
-    prepared = (
-        _prepare_hashed_creation(
-            app_ctx, {"hotkey": crypto}, registration_payer, use_existing_coldkey=True
-        )
-        if wallets.requires_upfront_registration(wallet.hotkeypub)
-        else None
-    )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
         "wallet": app_ctx.wallet_name,
@@ -780,7 +800,7 @@ def new_hotkey(
         **_creation_address_fields(app_ctx, wallet.hotkeypub, registration),
     }
     app_ctx.output.wallet_detail("created hotkey", fields, json_fields={**fields, **mnemonics})
-    _hashed_recovery_hint(app_ctx, crypto)
+    _hashed_recovery_hint(app_ctx, crypto, off_curve=off_curve)
     app_ctx.output.mnemonic_clear_hint()
 
 
@@ -809,7 +829,7 @@ def register_wallet(
         crypto_types = {
             role: pub.crypto_type
             for role in roles
-            if wallets.requires_upfront_registration(pub := getattr(wallet, role + "pub"))
+            if wallets.requires_registration(pub := getattr(wallet, role + "pub"))
         }
     except (KeyfileError, ValueError, OSError) as error:
         _report_unlock_error(app_ctx, error)
@@ -818,10 +838,7 @@ def register_wallet(
     )
     result = _finish_hashed_creation(app_ctx, wallet, prepared)
     if result is None:
-        app_ctx.output.message(
-            "These keys do not require hashed-account registration "
-            "(standard and off-curve rotating keys do not require upfront registration)."
-        )
+        app_ctx.output.message("These standard keys do not require hashed-account registration.")
         return
     fields: dict[str, Any] = {"wallet": app_ctx.wallet_name}
     for role in result.roles:

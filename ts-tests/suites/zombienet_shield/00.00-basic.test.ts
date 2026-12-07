@@ -52,7 +52,14 @@ describeSuite({
 
                 let foundKeys = 0;
                 for (const authority of authorities) {
-                    const key = await api.query.MevShield.AuthorKeys.getValue(authority);
+                    const authorId =
+                        typeof authority === "object" && authority !== null && "type" in authority
+                            ? authority.type === "Sr25519"
+                                ? authority.value
+                                : null
+                            : authority;
+                    if (!authorId) continue;
+                    const key = await api.query.MevShield.AuthorKeys.getValue(authorId);
                     if (key) foundKeys++;
                 }
 

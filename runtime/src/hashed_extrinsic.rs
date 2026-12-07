@@ -397,7 +397,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         if (is_fixed || is_unregistered_rotating) && header.generation != 0 {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        let ticket = crate::HashedAccounts::check_mldsa_authorization_with_mode(
+                        let ticket = crate::HashedAccounts::check_mldsa_authorization_pre_verify(
                             &account,
                             header.algorithm,
                             &header.public_key,
@@ -412,6 +412,8 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         if !address.verify_signature_encoded(&payload) {
                             return Err(InvalidTransaction::BadProof.into());
                         }
+                        crate::HashedAccounts::check_mldsa_auto_register_ready(&ticket)
+                            .map_err(|_| InvalidTransaction::BadProof)?;
                         if is_fixed {
                             validated_stateless = Some(ticket);
                         }
@@ -448,7 +450,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         if (is_fixed || is_unregistered_rotating) && header.generation != 0 {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        let ticket = crate::HashedAccounts::check_mldsa_authorization_with_mode(
+                        let ticket = crate::HashedAccounts::check_mldsa_authorization_pre_verify(
                             &account,
                             header.algorithm,
                             &header.public_key,
@@ -463,6 +465,8 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         if !address.verify_signature_encoded(&payload) {
                             return Err(InvalidTransaction::BadProof.into());
                         }
+                        crate::HashedAccounts::check_mldsa_auto_register_ready(&ticket)
+                            .map_err(|_| InvalidTransaction::BadProof)?;
                         if is_fixed {
                             validated_stateless = Some(ticket);
                         }
@@ -555,21 +559,29 @@ impl Applyable for CheckedExtrinsic {
         let (stateless_signer, pq_outer_signer) = self.signer_contexts();
         crate::hashed_auth::with_stateless_pq_signer(stateless_signer, || {
             crate::hashed_auth::with_pq_outer_signer(pq_outer_signer, || {
-                crate::hashed_auth::with_registration_extrinsic_length(len, || {
-                    let authorized = matches!(&self.0.signed,
-                        fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
-                    if !authorized {
-                        return self.0.apply::<U>(info, len);
-                    }
-                    frame_support::storage::transactional::with_transaction_opaque_err(|| {
-                        let result = self.0.apply::<U>(info, len);
-                        if result.is_ok() {
-                            frame_support::storage::TransactionOutcome::Commit(result)
-                        } else {
-                            frame_support::storage::TransactionOutcome::Rollback(result)
+                let full_sudo = match &self.0.signed {
+                    fp_self_contained::CheckedSignature::GenericDelegated(
+                        ExtrinsicFormat::Signed(account, _),
+                    ) => crate::hashed_auth::is_active_sudo_call(account, &self.0.function),
+                    _ => false,
+                };
+                crate::hashed_auth::with_full_sudo_override(full_sudo, || {
+                    crate::hashed_auth::with_registration_extrinsic_length(len, || {
+                        let authorized = matches!(&self.0.signed,
+                            fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
+                        if !authorized {
+                            return self.0.apply::<U>(info, len);
                         }
+                        frame_support::storage::transactional::with_transaction_opaque_err(|| {
+                            let result = self.0.apply::<U>(info, len);
+                            if result.is_ok() {
+                                frame_support::storage::TransactionOutcome::Commit(result)
+                            } else {
+                                frame_support::storage::TransactionOutcome::Rollback(result)
+                            }
+                        })
+                        .map_err(|_| InvalidTransaction::ExhaustsResources)?
                     })
-                    .map_err(|_| InvalidTransaction::ExhaustsResources)?
                 })
             })
         })

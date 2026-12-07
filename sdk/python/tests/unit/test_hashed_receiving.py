@@ -1227,7 +1227,9 @@ async def test_batch_allows_announced_proxy_without_recipient_guard(setup):
 
 
 @pytest.mark.parametrize("code", [4, 6, 7, 10, 12])
-async def test_off_curve_rotating_recipient_skips_registration_batch(code):
+async def test_off_curve_rotating_recipient_keeps_registration_batch(code):
+    # Finding #3: Descriptor-bearing receiving addresses for off-curve rotating recipients
+    # must preserve atomic HashedAccounts.register so first-payment registration is never dropped.
     chain = FakeSubstrate()
     chain.seed("AdminUtils", "HashedAccountsEnabled", [], True)
     chain.seed_constant("HashedAccounts", "MldsaAccountProfiles", "0x0405")
@@ -1239,11 +1241,14 @@ async def test_off_curve_rotating_recipient_skips_registration_batch(code):
     address = receiving_address(key)
     executor = Executor(chain)
     plan = await executor.plan(Transfer(address, 1), dev_wallet())
-    assert (plan.call.module, plan.call.function) == ("Balances", "transfer_keep_alive")
-    assert plan.call.params["dest"] == key.ss58_address
+    assert (plan.call.module, plan.call.function) == ("Utility", "batch_all")
+    guard, transfer = plan.call.params["calls"]
+    assert (guard.module, guard.function) == ("HashedAccounts", "register")
+    assert (transfer.module, transfer.function) == ("Balances", "transfer_keep_alive")
+    assert transfer.params["dest"] == key.ss58_address
     preview = await executor.preflight(Transfer(address, 1), dev_wallet())
-    assert preview.registration_sponsorship is None
-    assert not preview.account_registration
+    assert preview.registration_sponsorship is not None
+    assert preview.account_registration
 
 
 @pytest.mark.parametrize("code", [4, 6, 7, 10, 12])

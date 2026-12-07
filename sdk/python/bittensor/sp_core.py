@@ -336,9 +336,14 @@ def generate_mnemonic_for_crypto_type(
     native = getattr(Keypair, "generate_off_curve_mnemonic", None)
     if native is not None:
         return str(native(n_words, crypto_type, None, off_curve))
+    if not off_curve and crypto_type in FIXED_PQ_CRYPTO_TYPES:
+        raise RuntimeError(
+            "generating --on-curve fixed post-quantum keys requires bittensor-core>=0.1.17; "
+            "rebuild or upgrade bittensor-core together with bittensor."
+        )
     for _ in range(256):
         mnemonic = Keypair.generate_mnemonic(n_words)
-        kp = Keypair.create_from_mnemonic(mnemonic, crypto_type, off_curve=off_curve)
+        kp = Keypair.create_from_mnemonic(mnemonic, crypto_type)
         if rejects_legacy_public_keys(bytes(kp.public_key)) == off_curve:
             return mnemonic
     mode = "off-curve" if off_curve else "on-curve"

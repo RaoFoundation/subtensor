@@ -33,6 +33,7 @@ from .hashed import (
     hashed_accounts_enabled,
     prepare_recipient_intent,
     protected_account_record,
+    quote_hashed_registration_deposit,
     with_recipient_registration,
 )
 from .intents import Intent, Plan, Policy, list_tools
@@ -63,7 +64,15 @@ from .signing import (
     public_view,
     resolve_signer,
 )
-from .sp_core import REGISTERED_CRYPTO_TYPES, Keypair, is_stateless_pq, ss58_decode
+from .sp_core import (
+    HASHED_CRYPTO_TYPES,
+    PQ_CRYPTO_TYPES,
+    REGISTERED_CRYPTO_TYPES,
+    Keypair,
+    is_off_curve,
+    is_stateless_pq,
+    ss58_decode,
+)
 
 # Transaction-pool rejections that resolve themselves within a block or so (a
 # competing extrinsic at the same nonce, or a race against pool state). Worth
@@ -250,6 +259,41 @@ async def _compose_nested_intent_call(substrate, intent, wallet, *, wrapper: str
     return call, extras
 
 
+async def _sender_auto_register_deposit_rao(
+    substrate: Substrate,
+    wallet: WalletLike,
+    intent: Intent,
+    call: Any,
+) -> int:
+    """Return the live registration reserve locked on first spend by an unregistered off-curve
+    rotating sender, or 0 if already registered, Sudo-exempt, or unsupported by the runtime."""
+    try:
+        signer_pub = public_view(wallet, intent.signer)
+    except Exception:
+        return 0
+    crypto_type = getattr(signer_pub, "crypto_type", None)
+    if crypto_type not in HASHED_CRYPTO_TYPES or not is_off_curve(signer_pub):
+        return 0
+    if await substrate.constant("HashedAccounts", "OffCurveAutoRegister") is not True:
+        return 0
+    mldsa = crypto_type in PQ_CRYPTO_TYPES
+    storage = "MlDsaAccounts" if mldsa else "Accounts"
+    record = await substrate.query("HashedAccounts", storage, [signer_pub.ss58_address])
+    if record is not None:
+        return 0
+    raw_substrate = getattr(substrate, "_substrate", substrate)
+    head = await substrate.block_hash()
+    if (
+        head
+        and hasattr(raw_substrate, "_is_sudo_key_at")
+        and await raw_substrate._is_sudo_key_at(signer_pub.ss58_address, head, call=call)
+    ):
+        return 0
+    legacy_constant = "MlDsaRegistrationDeposit" if mldsa else "RegistrationDeposit"
+    quote = await quote_hashed_registration_deposit(substrate, legacy_constant, block_hash=head)
+    return max(0, int(quote.amount_rao))
+
+
 async def _compose_intent_call(
     substrate: Substrate,
     intent: Intent,
@@ -276,8 +320,17 @@ async def _compose_intent_call(
         # throw before wrap_call can apply the pin.
         wrapped = await intent.wrap_call(substrate, wallet, None)
         if isinstance(wrapped, BuiltCall):
-            return wrapped.call, merge_approval_metadata(extras, wrapped.extras)
-        return wrapped, extras
+            final_call = wrapped.call
+            final_extras = merge_approval_metadata(extras, wrapped.extras)
+        else:
+            final_call = wrapped
+            final_extras = extras
+        sender_deposit = await _sender_auto_register_deposit_rao(
+            substrate, wallet, intent, final_call
+        )
+        if sender_deposit:
+            final_extras = {**final_extras, "sender_auto_register_deposit_rao": sender_deposit}
+        return final_call, final_extras
 
     # Proxy is the dispatch origin of the inner call. The multisig adapter's
     # origin_view is the multisig itself — correct only when there is no
@@ -324,8 +377,15 @@ async def _compose_intent_call(
         )
     wrapped = await intent.wrap_call(substrate, wallet, call)
     if isinstance(wrapped, BuiltCall):
-        return wrapped.call, merge_approval_metadata(extras, wrapped.extras)
-    return wrapped, extras
+        final_call = wrapped.call
+        final_extras = merge_approval_metadata(extras, wrapped.extras)
+    else:
+        final_call = wrapped
+        final_extras = extras
+    sender_deposit = await _sender_auto_register_deposit_rao(substrate, wallet, intent, final_call)
+    if sender_deposit:
+        final_extras = {**final_extras, "sender_auto_register_deposit_rao": sender_deposit}
+    return final_call, final_extras
 
 
 def _intent_origin_view(
@@ -750,6 +810,7 @@ class Executor:
         return Balance.from_rao(
             int(extras.get("hashed_registration_max_deposit_rao", 0))
             + int(extras.get("protected_pure_registration_deposit_rao", 0))
+            + int(extras.get("sender_auto_register_deposit_rao", 0))
         )
 
     async def _use_shield(self, intent, call, shielded: bool | None) -> bool:
@@ -969,6 +1030,29 @@ class Executor:
             if not (extras or {}).get("hashed_registration"):
                 preview.effects.insert(
                     0, "recipient is already set up; no new reserve unless chain state rolls back"
+                )
+        if extras and "sender_auto_register_deposit_rao" in extras:
+            sender_dep = Balance.from_rao(extras["sender_auto_register_deposit_rao"])
+            preview.effects.insert(
+                0,
+                f"auto-register sender on first spend and permanently reserve {sender_dep}",
+            )
+            preview.facts.append(
+                ("First-spend sender registration reserve (permanent)", str(sender_dep))
+            )
+            account = await self.substrate.query("System", "Account", [fee_payer])
+            data = (account or {}).get("data") or {}
+            free = int(data.get("free", 0))
+            frozen = int(data.get("frozen", 0))
+            minimum = int(await self.substrate.constant("Balances", "ExistentialDeposit") or 0)
+            base_required = preview.required_free.rao if preview.required_free is not None else 0
+            required = max(base_required + sender_dep.rao, sender_dep.rao + max(frozen, minimum))
+            preview.required_free = Balance.from_rao(required)
+            preview.available_free = Balance.from_rao(free)
+            if free < required:
+                preview.blocks.append(
+                    "insufficient spendable balance for first-spend account registration reserve "
+                    f"({sender_dep})"
                 )
         if extras and "hashed_registration_deposit_rao" in extras:
             deposit = Balance.from_rao(extras["hashed_registration_deposit_rao"])

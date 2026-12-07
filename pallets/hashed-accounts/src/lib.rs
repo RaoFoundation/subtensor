@@ -138,6 +138,13 @@ pub trait OnRegister {
         false
     }
 
+    /// Validate an unregistered stateless fixed-PQ parent before permanently recording it
+    /// in `StatelessPqAuthorities` as a qualifying dependency of a protected derived account.
+    /// Implementations must reject existing non-PQ control paths (such as classical proxies).
+    fn on_record_stateless_pq_parent(_: &AccountId32) -> DispatchResult {
+        Ok(())
+    }
+
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_benchmark(_: &AccountId32, _: &AccountId32, _: &Descriptor) -> DispatchResult {
         Ok(())
@@ -322,6 +329,13 @@ pub mod pallet {
                 subtensor_hashed::falcon::ALGORITHM_1024,
                 subtensor_hashed::falcon::FIXED_ALGORITHM_1024,
             ]
+        }
+
+        /// Signals that this runtime supports first-spend auto-registration for off-curve
+        /// rotating hashed/PQ accounts. Pre-upgrade runtimes omit this constant.
+        #[pallet::constant_name(OffCurveAutoRegister)]
+        pub fn off_curve_auto_register() -> bool {
+            true
         }
     }
 
@@ -871,7 +885,7 @@ pub mod pallet {
                                     commitment: d.initial_commitment,
                                 },
                             );
-                            Self::deposit_event(Event::Registered {
+                            Self::deposit_event(Event::RegisteredMlDsa {
                                 account: account.clone(),
                                 sponsor: account,
                                 deposit: Default::default(),

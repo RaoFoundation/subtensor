@@ -191,6 +191,49 @@ pub(crate) fn is_current_pq_outer_signer(account: &AccountId) -> bool {
     .unwrap_or(false)
 }
 
+/// Thread/dispatch-scoped marker indicating the active extrinsic is executing a full Sudo call
+/// (`SudoOverrideMode::Full`), allowing a freshly bootstrapped `Utility::as_protected_derivative`
+/// Sudo child to register without requiring `HashedAccounts::Enabled` or a parent balance reserve.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FullSudoOverride(bool);
+
+struct FullSudoOverrideGuard(Option<FullSudoOverride>);
+impl Drop for FullSudoOverrideGuard {
+    fn drop(&mut self) {
+        frame_support::dispatch_context::with_context::<FullSudoOverride, _>(|value| {
+            if let Some(previous) = self.0.take() {
+                value.set(previous);
+            } else {
+                value.clear();
+            }
+        });
+    }
+}
+
+pub(crate) fn with_full_sudo_override<R>(active: bool, apply: impl FnOnce() -> R) -> R {
+    if !active {
+        return apply();
+    }
+    use frame_support::dispatch_context::{run_in_context, with_context};
+    run_in_context(|| {
+        let previous = with_context::<FullSudoOverride, _>(|value| {
+            let previous = value.get().copied();
+            value.set(FullSudoOverride(true));
+            previous
+        })
+        .flatten();
+        let _guard = FullSudoOverrideGuard(previous);
+        apply()
+    })
+}
+
+pub(crate) fn is_current_full_sudo_override() -> bool {
+    frame_support::dispatch_context::with_context::<FullSudoOverride, _>(|value| {
+        value.get().is_some_and(|s| s.0)
+    })
+    .unwrap_or(false)
+}
+
 fn combine_sudo_modes(a: SudoOverrideMode, b: SudoOverrideMode) -> SudoOverrideMode {
     match (a, b) {
         (SudoOverrideMode::None, _) | (_, SudoOverrideMode::None) => SudoOverrideMode::None,
@@ -395,17 +438,6 @@ fn classify_sudo_call_inner(
                 }
                 acc
             }
-            crate::pallet_utility::Call::with_weight { call: inner, .. } => {
-                classify_sudo_call_inner(
-                    origin,
-                    inner,
-                    sudo_key,
-                    proxy_filters,
-                    depth.saturating_add(1),
-                    pq_outer_signer,
-                    outer_signer,
-                )
-            }
             crate::pallet_utility::Call::if_else { main, fallback } => {
                 let m = classify_sudo_call_inner(
                     origin,
@@ -461,23 +493,13 @@ fn classify_sudo_call_inner(
                     parent: origin.clone(),
                     index: *index,
                 };
-                let child_ready =
-                    pallet_hashed_accounts::DerivedAuthorities::<Runtime>::get(&child).map_or_else(
-                        || {
-                            <Runtime as pallet_hashed_accounts::Config>::Enabled::get()
-                                && crate::Balances::can_reserve(
-                                    origin,
-                                    pallet_hashed_accounts::HashedAccountRegistrationDeposit::<
-                                        Runtime,
-                                    >::get(),
-                                )
-                        },
-                        |record| record.descriptor == expected_descriptor,
-                    );
-                if !child_ready {
+                let existing = pallet_hashed_accounts::DerivedAuthorities::<Runtime>::get(&child);
+                if let Some(record) = &existing
+                    && record.descriptor != expected_descriptor
+                {
                     return SudoOverrideMode::None;
                 }
-                classify_sudo_call_inner(
+                let inner_mode = classify_sudo_call_inner(
                     &child,
                     inner,
                     sudo_key,
@@ -485,7 +507,18 @@ fn classify_sudo_call_inner(
                     depth.saturating_add(1),
                     pq_outer_signer,
                     outer_signer,
-                )
+                );
+                if existing.is_none()
+                    && !inner_mode.is_full()
+                    && !(<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                        && crate::Balances::can_reserve(
+                            origin,
+                            pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get(),
+                        ))
+                {
+                    return SudoOverrideMode::None;
+                }
+                inner_mode
             }
             crate::pallet_utility::Call::as_safe_derivative { index, call: inner } => {
                 let Ok(child) = crate::Utility::safe_derivative_account_id(origin.clone(), *index)
@@ -665,16 +698,27 @@ fn multisig_call_mode(
             let Some(tp) = maybe_timepoint else {
                 return SudoOverrideMode::None;
             };
-            if pending.when != *tp || pending.approvals.binary_search(origin).is_ok() {
+            if pending.when != *tp {
                 return SudoOverrideMode::None;
             }
-            let approvals = (pending.approvals.len() as u16).saturating_add(1);
+            let existing_approvals = pending.approvals.len() as u16;
+            let already_approved = pending.approvals.binary_search(origin).is_ok();
+            let approvals = if !already_approved && existing_approvals < threshold {
+                existing_approvals.saturating_add(1)
+            } else {
+                existing_approvals
+            };
             if approvals >= threshold {
+                // Once hash-only or prior approvals reach threshold, pallet_multisig permits any
+                // signatory (including one already in `pending.approvals`) to submit `as_multi`
+                // / `as_multi_safe` with the full call to execute it.
                 if inner.get_dispatch_info().call_weight.all_lte(*max_weight) {
                     SudoOverrideMode::Full
                 } else {
                     SudoOverrideMode::None
                 }
+            } else if already_approved {
+                SudoOverrideMode::None
             } else {
                 SudoOverrideMode::DisabledPauseOnly
             }
@@ -1357,6 +1401,30 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
         is_current_stateless_pq_signer(account)
     }
 
+    fn on_record_stateless_pq_parent(account: &AccountId) -> DispatchResult {
+        use pallet_hashed_accounts::SecurityFloor;
+        let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
+        ensure!(
+            proxies
+                .iter()
+                .all(|proxy| crate::HashedAccounts::authority_meets(
+                    &proxy.delegate,
+                    SecurityFloor::PqRequired
+                )),
+            DispatchError::Other("MlDsaRequiresPqDelegates")
+        );
+        for proxy in &proxies {
+            ensure!(
+                crate::Proxy::announcements(proxy.delegate.clone())
+                    .0
+                    .iter()
+                    .all(|announcement| announcement.real() != account),
+                DispatchError::Other("MlDsaPendingProxyAnnouncement")
+            );
+        }
+        Ok(())
+    }
+
     fn on_sponsored_deposit(
         account: &AccountId,
         payer: &AccountId,
@@ -1773,7 +1841,13 @@ fn sponsored_registration_consent_traverses_safe_wrappers_without_changing_its_c
 pub(crate) fn compatible_authority(account: &AccountId, authority: &AccountId) -> bool {
     use pallet_hashed_accounts::{AuthenticationKind, SecurityFloor};
     let floor = match crate::HashedAccounts::authentication_kind(account) {
-        AuthenticationKind::Ordinary => SecurityFloor::Unrestricted,
+        AuthenticationKind::Ordinary => {
+            if crate::HashedAccounts::is_stateless_pq_authority(account) {
+                SecurityFloor::PqRequired
+            } else {
+                SecurityFloor::Unrestricted
+            }
+        }
         AuthenticationKind::HashedV1 => SecurityFloor::Committed,
         AuthenticationKind::MlDsa | AuthenticationKind::DerivedPq => SecurityFloor::PqRequired,
     };
@@ -1863,7 +1937,9 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
         )
     }
     fn on_grant(real: &AccountId, delegate: &AccountId) {
-        if crate::HashedAccounts::is_protected(real) {
+        if crate::HashedAccounts::is_protected(real)
+            || crate::HashedAccounts::is_stateless_pq_authority(real)
+        {
             crate::Proxy::invalidate_announcements(real, delegate);
         }
     }
@@ -1903,7 +1979,14 @@ impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPol
             );
             return Ok(());
         }
-        crate::HashedAccounts::register_derived_with_sponsor(parent, descriptor)
+        let mode = if is_current_full_sudo_override() {
+            SudoOverrideMode::Full
+        } else {
+            SudoOverrideMode::None
+        };
+        crate::HashedAccounts::register_derived_with_authorization_with_mode(
+            parent, parent, descriptor, mode,
+        )
     }
     /// The benchmark uses the derivative at index 0.
     #[cfg(feature = "runtime-benchmarks")]
