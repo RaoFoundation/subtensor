@@ -41,7 +41,7 @@ use sp_runtime::codec::{DecodeAll, Encode};
 use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor};
 use sp_runtime::{Digest, DigestItem};
 use sp_version::RuntimeVersion;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use substrate_prometheus_endpoint::Registry;
 use subtensor_pq_consensus::AuraAuthorityPair;
@@ -279,46 +279,103 @@ struct BabeHandoffCache<T> {
     /// Pinned only once a BABE block is finalized on the canonical chain, ensuring unfinalized
     /// competing Aura forks cannot pin a non-canonical authority set based on import order.
     pinned: Option<T>,
-    /// Branch-scoped candidates keyed by SCALE-encoded `BabeConfiguration`.
-    candidates: HashMap<Vec<u8>, T>,
-    /// Unfinalized imported BABE blocks mapped to `(block_number, config_key)` so child BABE
+    /// Next compact branch identifier assigned to a distinct SCALE-encoded `BabeConfiguration`.
+    next_branch_id: u64,
+    /// Maps SCALE-encoded `BabeConfiguration` to its compact branch identifier.
+    config_ids: HashMap<Vec<u8>, u64>,
+    /// Branch-scoped candidates keyed by compact branch identifier.
+    candidates: HashMap<u64, T>,
+    /// Unfinalized imported BABE blocks mapped to their compact branch identifier so child BABE
     /// blocks stay bound to their parent branch's epoch state until finality settles the handoff.
-    imported_blocks: HashMap<H256, (NumberFor<Block>, Vec<u8>)>,
+    imported_blocks: HashMap<H256, u64>,
+    /// Height-indexed unfinalized BABE blocks so advancing finality drains each height at most
+    /// once in amortized O(1) time instead of rescanning the unfinalized backlog.
+    blocks_by_height: BTreeMap<NumberFor<Block>, Vec<(H256, u64)>>,
+    /// Highest `finalized_number` already drained from `blocks_by_height`.
+    last_checked_finalized: Option<NumberFor<Block>>,
 }
 
 impl<T> Default for BabeHandoffCache<T> {
     fn default() -> Self {
         Self {
             pinned: None,
+            next_branch_id: 0,
+            config_ids: HashMap::new(),
             candidates: HashMap::new(),
             imported_blocks: HashMap::new(),
+            blocks_by_height: BTreeMap::new(),
+            last_checked_finalized: None,
         }
     }
 }
 
 impl<T: Clone> BabeHandoffCache<T> {
-    /// Promote any imported BABE block that is now finalized on the canonical chain to `pinned`
-    /// and prune non-canonical fork candidates.
-    fn try_pin_finalized<F>(&mut self, finalized_number: NumberFor<Block>, mut canonical_hash: F)
+    fn pin_branch(&mut self, branch_id: u64) -> bool {
+        if let Some(active) = self.candidates.remove(&branch_id) {
+            self.pinned = Some(active);
+            self.config_ids.clear();
+            self.candidates.clear();
+            self.imported_blocks.clear();
+            self.blocks_by_height.clear();
+            return true;
+        }
+        false
+    }
+
+    fn insert_candidate(&mut self, config_key: Vec<u8>, value: T) -> u64 {
+        if let Some(&existing_id) = self.config_ids.get(&config_key) {
+            self.candidates.entry(existing_id).or_insert(value);
+            return existing_id;
+        }
+        let branch_id = self.next_branch_id;
+        self.next_branch_id = self.next_branch_id.saturating_add(1);
+        self.config_ids.insert(config_key, branch_id);
+        self.candidates.insert(branch_id, value);
+        branch_id
+    }
+
+    fn get_candidate(&self, config_key: &[u8]) -> Option<T> {
+        let branch_id = self.config_ids.get(config_key)?;
+        self.candidates.get(branch_id).cloned()
+    }
+
+    /// Drain tracked BABE heights at or below `finalized_number` when finality advances,
+    /// promoting any canonical finalized BABE block to `pinned` and pruning stale forks.
+    /// Returns immediately in O(1) when `finalized_number` has not advanced or no tracked
+    /// height is finalized yet.
+    fn advance_finality<F>(&mut self, finalized_number: NumberFor<Block>, mut canonical_hash: F)
     where
         F: FnMut(NumberFor<Block>) -> Option<H256>,
     {
-        if self.pinned.is_some() {
+        if self.pinned.is_some()
+            || self
+                .last_checked_finalized
+                .is_some_and(|checked| finalized_number <= checked)
+        {
             return;
         }
-        let finalized_key = self
-            .imported_blocks
-            .iter()
-            .find_map(|(&hash, &(number, ref key))| {
-                (number <= finalized_number && canonical_hash(number) == Some(hash))
-                    .then(|| key.clone())
-            });
-        if let Some(key) = finalized_key
-            && let Some(active) = self.candidates.remove(&key)
-        {
-            self.pinned = Some(active);
-            self.candidates.clear();
-            self.imported_blocks.clear();
+        self.last_checked_finalized = Some(finalized_number);
+
+        let Some(&lowest_height) = self.blocks_by_height.keys().next() else {
+            return;
+        };
+        if lowest_height > finalized_number {
+            return;
+        }
+
+        let remaining = match finalized_number.checked_add(1) {
+            Some(next) => self.blocks_by_height.split_off(&next),
+            None => BTreeMap::new(),
+        };
+        let finalized_heights = std::mem::replace(&mut self.blocks_by_height, remaining);
+        for (height, entries) in finalized_heights {
+            let canonical = canonical_hash(height);
+            for (hash, branch_id) in entries {
+                self.imported_blocks.remove(&hash);
+                if canonical == Some(hash) && self.pin_branch(branch_id) {
+                    return;
+                }
+            }
         }
     }
 
@@ -326,19 +383,37 @@ impl<T: Clone> BabeHandoffCache<T> {
         if let Some(pinned) = self.pinned.as_ref() {
             return Some(pinned.clone());
         }
-        let (_, key) = self.imported_blocks.get(&parent_hash)?;
-        self.candidates.get(key).cloned()
+        let branch_id = self.imported_blocks.get(&parent_hash)?;
+        self.candidates.get(branch_id).cloned()
     }
 
-    fn record_imported(
+    fn record_imported<F>(
         &mut self,
         block_hash: H256,
         block_number: NumberFor<Block>,
-        config_key: Vec<u8>,
-    ) {
-        if self.pinned.is_none() {
-            self.imported_blocks
-                .insert(block_hash, (block_number, config_key));
+        config_key: &[u8],
+        finalized_number: NumberFor<Block>,
+        mut canonical_hash: F,
+    ) where
+        F: FnMut(NumberFor<Block>) -> Option<H256>,
+    {
+        if self.pinned.is_some() {
+            return;
+        }
+        let Some(&branch_id) = self.config_ids.get(config_key) else {
+            return;
+        };
+        if block_number <= finalized_number {
+            if canonical_hash(block_number) == Some(block_hash) {
+                self.pin_branch(branch_id);
+            }
+            return;
+        }
+        if self.imported_blocks.insert(block_hash, branch_id).is_none() {
+            self.blocks_by_height
+                .entry(block_number)
+                .or_default()
+                .push((block_hash, branch_id));
         }
     }
 }
@@ -378,7 +453,7 @@ impl BabeHandoffState {
                 .cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.try_pin_finalized(finalized_number, |n| self.client.hash(n).ok().flatten());
+            guard.advance_finality(finalized_number, |n| self.client.hash(n).ok().flatten());
             if let Some(existing) = guard.resolve_existing(parent_hash) {
                 return Ok(existing);
             }
@@ -397,12 +472,12 @@ impl BabeHandoffState {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.try_pin_finalized(finalized_number, |n| self.client.hash(n).ok().flatten());
+        guard.advance_finality(finalized_number, |n| self.client.hash(n).ok().flatten());
         if let Some(existing) = guard.resolve_existing(parent_hash) {
             return Ok(existing);
         }
-        if let Some(existing) = guard.candidates.get(&key) {
-            return Ok(existing.clone());
+        if let Some(existing) = guard.get_candidate(&key) {
+            return Ok(existing);
         }
 
         let (babe_import, babe_link) = sc_consensus_babe::block_import(
@@ -421,7 +496,7 @@ impl BabeHandoffState {
             config: babe_config,
             epoch_changes: babe_link.epoch_changes().clone(),
         };
-        guard.candidates.insert(key, initialized.clone());
+        guard.insert_candidate(key, initialized.clone());
         Ok(initialized)
     }
 
@@ -432,12 +507,15 @@ impl BabeHandoffState {
         active: &InitializedBabeHandoff,
     ) {
         let finalized_number = self.client.info().finalized_number;
+        let key = active.config.encode();
         let mut guard = self
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.record_imported(block_hash, block_number, active.config.encode());
-        guard.try_pin_finalized(finalized_number, |n| self.client.hash(n).ok().flatten());
+        guard.advance_finality(finalized_number, |n| self.client.hash(n).ok().flatten());
+        guard.record_imported(block_hash, block_number, &key, finalized_number, |n| {
+            self.client.hash(n).ok().flatten()
+        });
     }
 }
 
@@ -893,17 +971,38 @@ mod tests {
         let mut cache = BabeHandoffCache::<&'static str>::default();
         let key_a = vec![1u8];
         let key_b = vec![2u8];
-        cache.candidates.insert(key_a.clone(), "branch_a");
-        cache.candidates.insert(key_b.clone(), "branch_b");
+        cache.insert_candidate(key_a.clone(), "branch_a");
+        cache.insert_candidate(key_b.clone(), "branch_b");
 
         let aura_parent_a = H256::repeat_byte(0x10);
         let aura_parent_b = H256::repeat_byte(0x20);
+        let stale_fork = H256::repeat_byte(0x99);
         let babe_a1 = H256::repeat_byte(0xa1);
         let babe_b1 = H256::repeat_byte(0xb1);
 
-        // Importing an unfinalized BABE block on branch A must NOT pin branch A globally.
-        cache.record_imported(babe_a1, 100, key_a.clone());
-        cache.try_pin_finalized(99, |_| None);
+        // Importing unfinalized BABE blocks must NOT pin globally and must NOT rescan while
+        // local finality remains stationary.
+        let mut lookups = 0usize;
+        cache.record_imported(stale_fork, 99, &key_a, 98, |_| {
+            lookups += 1;
+            None
+        });
+        cache.record_imported(babe_a1, 100, &key_a, 98, |_| {
+            lookups += 1;
+            None
+        });
+        cache.advance_finality(98, |_| {
+            lookups += 1;
+            None
+        });
+        cache.advance_finality(98, |_| {
+            lookups += 1;
+            None
+        });
+        assert_eq!(
+            lookups, 0,
+            "stationary or below-lowest-height finality must not query canonical hashes"
+        );
         assert!(cache.pinned.is_none());
 
         // Children of babe_a1 follow branch A, while competing Aura parent B remains unpinned.
@@ -911,16 +1010,35 @@ mod tests {
         assert_eq!(cache.resolve_existing(aura_parent_a), None);
         assert_eq!(cache.resolve_existing(aura_parent_b), None);
 
+        // Advancing finality past height 99 with a different canonical hash prunes stale_fork.
+        cache.advance_finality(99, |n| {
+            lookups += 1;
+            (n == 99).then_some(H256::repeat_byte(0xee))
+        });
+        assert_eq!(lookups, 1);
+        assert!(cache.pinned.is_none());
+        assert_eq!(cache.resolve_existing(stale_fork), None);
+        assert_eq!(cache.resolve_existing(babe_a1), Some("branch_a"));
+
         // Importing a competing BABE block on branch B keeps both branches isolated.
-        cache.record_imported(babe_b1, 100, key_b.clone());
+        cache.record_imported(babe_b1, 100, &key_b, 99, |_| {
+            lookups += 1;
+            None
+        });
         assert_eq!(cache.resolve_existing(babe_a1), Some("branch_a"));
         assert_eq!(cache.resolve_existing(babe_b1), Some("branch_b"));
 
-        // Once branch B finalizes at block 100, branch B pins and branch A is pruned.
-        cache.try_pin_finalized(100, |n| (n == 100).then_some(babe_b1));
+        // Once branch B finalizes at block 100, branch B pins and competing state is pruned.
+        cache.advance_finality(100, |n| {
+            lookups += 1;
+            (n == 100).then_some(babe_b1)
+        });
+        assert_eq!(lookups, 2);
         assert_eq!(cache.pinned, Some("branch_b"));
+        assert!(cache.config_ids.is_empty());
         assert!(cache.candidates.is_empty());
         assert!(cache.imported_blocks.is_empty());
+        assert!(cache.blocks_by_height.is_empty());
         assert_eq!(cache.resolve_existing(babe_a1), Some("branch_b"));
         assert_eq!(cache.resolve_existing(aura_parent_b), Some("branch_b"));
     }
